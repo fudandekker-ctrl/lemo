@@ -134,7 +134,7 @@ validate_plan沿源catch-all将失败包装为INTERNAL_ERROR/XX000并附原计�
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
-| View、ResolvedInlineTable及view schema显式metadata / logical-nodes + resolver validation | View正式描述已有[合同](#eliminate-view)，single-pass视图配置/validator仍未接入；[ResolvedInlineTable正式描述与原生求值](#eval-inline-tables)已有，single-pass validator的inline rows表达式分支仍待接入，当前继续拒绝该域。开放single-pass View前补源schema binding及AUTO_GENERATED_ALIAS忽略合同 |
+| View、ResolvedInlineTable及view schema显式metadata / logical-nodes + resolver validation | View正式描述已有[合同](#eliminate-view)，single-pass 视图配置/validator 已按[ViewResolver](catalyst-catalog.md#single-pass-view-resolver)接续；[ResolvedInlineTable正式描述与原生求值](#eval-inline-tables)已有，single-pass validator的inline rows表达式分支仍待接入，当前继续拒绝该域。源 schema binding 及 AUTO_GENERATED_ALIAS 忽略合同已写入，同包未执行运行验证 |
 | Union不同STRUCT字段名的原生类型对齐 / analysis type coercion + logical Union | 既有Union.output明确拒绝未对齐类型；补原生类型对齐及输出合并合同后再验证该形状，不靠删除输出校验或静默Gather接受 |
 | ArraysZip/TimeZoneAwareExpression / expressions + resolver validation | ArraysZip仍缺names描述；[TimeZoneAwareExpression及validator的时区分支](#compute-current-time)已有。当前Cast沿已确定DuckDB语义检查native binding，不臆造JVM逐表达式timezone；完整原生BindingEnvironment仍待闭合 |
 | 完整ExpressionIdAssigner/Resolver组合验证 / analysis resolver | 类机制已移植；仍需真实Resolver叶子/Union选中输出、嵌套分支、名称/metadata及源SQL/DataFrame组合证据。直接类测试不等于数据帧API支持 |
@@ -167,7 +167,7 @@ validate_plan沿源catch-all将失败包装为INTERNAL_ERROR/XX000并附原计�
 
 UnresolvedRelation先按源name查可见CTE，命中则构造SubqueryAlias(name, definition)再走同一个Resolver，沿既有CTERelationDef→CTERelationRef/newInstance路径分配引用输出ID。定义与引用由cte_id关联，不用definition输出ExprId充当reference输出身份；定义本身保留至Optimizer/InlineCTE决定是否内联。普通嵌套WITH的known定义汇入根host，但visible名称不随known列表向外泄漏，内层遮蔽退出后恢复外层可见性。
 
-未命中CTE时现由[metadata provider](catalyst-catalog.md#metadata-provider)查询已预取map；缺provider明确拒绝，bridge miss按源报TABLE_OR_VIEW_NOT_FOUND且不回查。原生metadata lookup仍拒绝，不伪造目录结果或回退旧planner。ViewResolver.withSourceUnresolvedRelation仍未移植，不能据当前CTE/bridge组合推导View或正式PG SQL入口完成。原UnresolvedWith.allow_recursion在这段源方法中没有独立处理，本批不据此声明递归解析；自引用未命中时拒绝，UnionLoop/递归CTE机制仍待对应原模块。
+未命中CTE时现由[metadata provider](catalyst-catalog.md#metadata-provider)查询已预取map；缺provider明确拒绝，bridge miss按源报TABLE_OR_VIEW_NOT_FOUND且不回查。原生metadata lookup仍拒绝，不伪造目录结果或回退旧planner。ViewResolver.withSourceUnresolvedRelation 与 opaque/root CTE、metadata 递归已按[原模块](catalyst-catalog.md#single-pass-view-resolver)接续；生产/native 资格未闭合，不能推导正式 PG SQL 入口完成。原UnresolvedWith.allow_recursion在这段源方法中没有独立处理，本批不据此声明递归解析；自引用未命中时拒绝，UnionLoop/递归CTE机制仍待对应原模块。
 
 异常退出按既有三个scope合同恢复栈；之前已注册的定义不会被整个WITH事务回滚，失败的一次性Resolver必须丢弃。未引用定义也先解析，不能通过省略它们掩盖非法名称/未支持表达式。一个WITH内重名仍属于前端Parser/PG Analyze检查责任，不在此重设计registry规则。
 
@@ -272,7 +272,7 @@ NameScopeStack初始空scope，overwrite_top创建新scope（不会修改保留�
 | MetadataResolver/BridgedRelationMetadataProvider、RelationResolution与FunctionResolution / analysis与目录适配 | metadata入口/预遍历/bridge身份与持续性已按源接入；native table/temp-view/time-travel和完整FunctionResolution/永久函数目录仍拒绝或未接入，继续接受控PG/DuckDB目录，不以测试fixture的None替代真实查询。全局规划仍只有新框架，不能为接线调用旧整体DuckDB planner |
 | 其余operator resolver与配置 / analysis resolver | UnresolvedWith、UnresolvedRelation的CTE命中及已预取metadata/bridge命中路径已接入；真实native关系lookup、View、Union、inline table、subquery列别名、Local/GlobalLimit等仍未完成；补原职责与scope/mapping/config调用，再验证合法/拒绝路径，不能从节点已定义推导解析已支持 |
 | 专用表达式resolver与原生类型准备 / analysis及DuckDB适配 | BinaryArithmetic/Predicate/Conditional/Function/Aggregate/UpCast/TimeZone等专用分派及generic binder尚未接，当前明确拒绝；按源相同位置与顺序调用DuckDB并回写永久Cast/绑定事实，未支持重载/类型分支登记而不吞错误 |
-| Star/View-column及诊断 / analysis expressions | Star/ResolvedStar描述已有[节点合同](catalyst-expressions.md#star)，UnresolvedStar/Base 已有永久节点，NameScope.expand_star 已按[Star 消费包](#resolve-references-star)接入；View-column 与 single-pass Guard/Project 分派仍未完整接通，不能据 helper 存在称已放行 SQL。补节点后保留源Project专用展开与outside-Project明确控制流异常。已有UnresolvedNamedLambdaVariable按源抛ExplicitlyUnsupportedResolverFeature，不把其他未知NamedExpression归入Hybrid可回退类 |
+| Star/View-column及诊断 / analysis expressions | Star/ResolvedStar描述已有[节点合同](catalyst-expressions.md#star)，UnresolvedStar/Base 已有永久节点，NameScope.expand_star 已按[Star 消费包](#resolve-references-star)接入；View-column 与 single-pass Guard/ExpressionResolver 已按[ViewResolver](catalyst-catalog.md#single-pass-view-resolver)接续；Star 的 Project 分派仍未完整接通，不能据 helper 存在称已放行 SQL。补节点后保留源Project专用展开与outside-Project明确控制流异常。已有UnresolvedNamedLambdaVariable按源抛ExplicitlyUnsupportedResolverFeature，不把其他未知NamedExpression归入Hybrid可回退类 |
 | ResolverRunner/Hybrid/默认Analyzer / analysis | owned LP、metadata与[ResolverRunner](#resolver-runner)的context/独立validator/CleanupAliases/extended checks已组合；Hybrid已接当前节点域；native元信息/函数类型、默认Analyzer及PG仍未接。不声明已经生产切换 |
 | PlanLogger非ASCII展示宽度 / analysis诊断 | ASCII逐行差异与对齐已实现；源JVM为UTF-16单元宽度，当前按UTF-8字节。后续统一元信息字宽并补非ASCII展示验证，不影响本批名称/身份合同 |
 
@@ -299,7 +299,7 @@ ResolverRunnerSettings为源SQLConf/RuleExecutor配置的查询适配，保留va
 |---|---|
 | HybridAnalyzer/ResolverGuard与默认Analyzer / analysis | Guard已按下节接当前节点形状域；[Hybrid](#hybrid-analyzer)已接单双路选择、bridge恢复与比较、失败分类和Tracker顺序；默认Analyzer实际目录发布与完整配置装配仍待接。Runner只是完成单次解析结果处理，不把validator或post-processing当完整Analyzer批次/CheckAnalysis |
 | native关系/函数/类型与PG入口 / analysis及DuckDB、PG适配 | metadata、表达式resolver和目录owner的明确拒绝仍有效；Runner不会修复未绑定计划或吞掉失败。接真实能力后验证整个入口，不以fixture结果代替生产来源 |
-| 查询/View配置与一次性对象生命周期 / analysis | Resolver由调用方按查询创建；Runner不支持用已有mapping的Resolver再次分析新查询。后续View递归须另按ViewResolver源码核查context和配置交接；不能据Runner入口推导View隔离已实现，也不能靠重建resolver丢掉scope/bridge |
+| 查询/View配置与一次性对象生命周期 / analysis | Resolver由调用方按查询创建；Runner不支持用已有mapping的Resolver再次分析新查询。View 递归已按[ViewResolver](catalyst-catalog.md#single-pass-view-resolver)保同一实例及 opaque CTE/context/config 恢复；生产配置资格未闭合，不能据 Runner 入口推导已验收，也不能靠重建 resolver 丢掉 scope/bridge |
 
 ## 执行及失败合同
 
@@ -1261,7 +1261,7 @@ OptimizeUpdateFields 保留源匹配顺序：先对全部 WithField 的重复名
 | Alias、BinaryArithmetic、ConditionalExpression、Cast、UnresolvedAlias | 递归对应child/左右/全部children，不读取resolved/dataType或执行native绑定 |
 | UnresolvedAttribute | 源IdentifierMap大小写不敏感地检查**第一段**名字，拒绝current_date/current_timestamp/current_user/user/session_user/grouping__id/_metadata，并拒绝任何已存在PLAN_ID_TAG（值为0仍存在）。沿已有IdentifierMap，非ASCII folding明确拒绝；空nameParts从源head失败适配为out_of_range |
 | Predicate、Literal、AttributeReference、CreateNamedStruct | Predicate若同时是SubqueryExpression则拒绝，否则检查全部children（InSubquery通过其ListQuery子节点拒绝）；Literal/AttributeReference直接接受；NamedStruct检查全部children。其余表达式默认false |
-| 尚缺节点/分派 | UnresolvedSubqueryColumnAliases已有[fixed-point描述与规则](#subquery-outputs)，但single-pass Resolver/Guard分派尚未接入，Guard继续拒绝；UnresolvedStar/Base 永久节点与 NameScope helper 已按[Star 消费包](#resolve-references-star)接续，Guard 分派仍待接；GetViewColumnByNameAndOrdinal 永久节点与 fixed-point 消费已按[定向列 owner](#column-resolution-directed)写入，single-pass 分派仍未接；[View永久描述](../../include/lemo/catalyst/plans/logical/view.hpp)已有，但single-pass Resolver/Guard分派尚未接入并继续拒绝；UpCast已有[永久描述与fixed-point规则](#resolve-up-cast)，single-pass Resolver/Guard分派尚未接入并继续拒绝；Unresolved/ResolvedInlineTable正式节点、fixed-point分析与原生求值已有，single-pass Guard分派尚未接入，继续拒绝；UnresolvedFunction已有永久描述但Guard函数分派尚未接入。没有以node_name字符串、占位节点或native callable冒充源case，未知类型仍false |
+| 尚缺节点/分派 | UnresolvedSubqueryColumnAliases已有[fixed-point描述与规则](#subquery-outputs)，但single-pass Resolver/Guard分派尚未接入，Guard继续拒绝；UnresolvedStar/Base 永久节点与 NameScope helper 已按[Star 消费包](#resolve-references-star)接续，Guard 分派仍待接；GetViewColumnByNameAndOrdinal 与 View 的 single-pass Resolver/Guard/Validator 分派已按[ViewResolver](catalyst-catalog.md#single-pass-view-resolver)接续，生产/native 配置资格仍待闭合；UpCast已有[永久描述与fixed-point规则](#resolve-up-cast)，single-pass Resolver/Guard分派尚未接入并继续拒绝；Unresolved/ResolvedInlineTable正式节点、fixed-point分析与原生求值已有，single-pass Guard分派尚未接入，继续拒绝；UnresolvedFunction已有永久描述但Guard函数分派尚未接入。没有以node_name字符串、占位节点或native callable冒充源case，未知类型仍false |
 
 **Guard为原形状门禁，不等于当前Resolver能力认证。** 例如UnresolvedRelation可通过Guard，但真实RelationResolution native lookup仍明确拒绝；Cast/算术/复杂表达式可符合源形状，实际ExpressionResolver的native类型准备仍未完成。Hybrid已消费该形状门禁，默认Analyzer/生产入口尚未装配；不能把Guard返回true推导为SQL可接受，Hybrid只回退源ExplicitlyUnsupportedResolverFeature，不能吞掉真实绑定错误或任意未实现异常。
 
@@ -1307,7 +1307,7 @@ Scala NonFatal在C++中只捕获普通std::exception参与双路仲裁；std::ba
 |---|---|
 | 默认Analyzer完整batches/CheckAnalysis及入口装配 / analysis | Analyzer.execute_and_check已按下节接入Hybrid。仍须按源装配真实规则及检查，保留已完成路径选择/状态，不以测试fixture或空batch发布生产能力 |
 | 真实legacy目录发布点与PG/native metadata / analysis、frontend适配 | Hybrid有真实bridge生命周期与consumer，legacy发布仍通过fixture验证；须移植原RelationResolution发布点、权限/标识符/缓存和完整目录lookup，再接受业务表路径 |
-| 完整View及配置权威 / analysis、QueryExecution | ViewResolver节点/局部配置仍缺；正式组合须统一查询快照与View恢复，不能由独立的Hybrid嵌套测试外推View完成 |
+| 完整View及配置权威 / analysis、QueryExecution | ViewResolver/局部配置/Guard/Validator 源码已按[原模块](catalyst-catalog.md#single-pass-view-resolver)写入；正式组合仍须闭合 captured 名字/类型服务资格，不能由独立的Hybrid嵌套测试外推View完成 |
 | NormalizePlan剩余节点与非空LocalRelation / planning、DuckDB适配 | 当前NormalizePlan已有明确拒绝，比较时原样暴露该缺口，不跳过比较或降级same_result；完成条件归NormalizePlan owner |
 | 嵌套类型注解诊断展开、JVM文字/stack/QueryContext / 错误描述及语义适配 | 当前完整schema比较已包含注解；后续补文字展开和对应断言，不为这些非阻塞细节延迟默认Analyzer结构推进 |
 
@@ -1557,7 +1557,7 @@ GetColumnByOrdinal 是零基 ordinal（与 SQL ORDER/GROUP 的一基 UnresolvedO
 
 新增错误沿原 QueryCompilationErrors 工厂，condition/SQLSTATE/参数及原表达式 origin 对齐固定资源；诊断沿既有 to_pretty_sql/to_sql_id。所有长期节点用 PlanningFields/Member Trace、prepare/noexcept consume 及原 native qualification；递归只持当前 owner frame 内借用，不持 Catalog/Connection/执行结果。实现仍在 analysis target，基础表达式库不反向链接 analysis。
 
-**证据与保留范围：** 实读固定 ColumnResolutionHelper 的整组 resolveDataFrameColumn/ByPlanId/Recursively、resolveDataFrameStar/ByPlanId/Recursively 与 tryResolveColumnByPlanChildren，以及 unresolved.scala:916–923/1029–1048、QueryCompilationErrors 对应四工厂和固定 error-conditions.json。现有 column_resolution_helper_test.cpp:100–130 的 strict/probe、tags、native failure 与旧 plan ID 拒绝断言、固定 SQLViewSuite:885–896 的 schema 改变诊断及 DataFrameSelfJoinSuite 的 alias/歧义场景仅作源码阅读依据，均未执行；经典 Dataset 自连接测试不等于 Connect plan ID 路径验证；尝试读取固定 SparkConnectPlannerSuite 的缺失 Git blob 时上游网络失败，未据此文件作实现或覆盖声明。PG 不新增 DataFrame API 或 View 目录 producer；single-pass Resolver/Guard 与 native 输入资格仍保原域，View captured comparator/provider 匹配仍归[原 owner](catalyst-catalog.md#view-resolution)。当前只写代码，没有编译、测试、测试修改或独立 review，不宣称正式 SQL/Connect/View 可执行。
+**证据与保留范围：** 实读固定 ColumnResolutionHelper 的整组 resolveDataFrameColumn/ByPlanId/Recursively、resolveDataFrameStar/ByPlanId/Recursively 与 tryResolveColumnByPlanChildren，以及 unresolved.scala:916–923/1029–1048、QueryCompilationErrors 对应四工厂和固定 error-conditions.json。现有 column_resolution_helper_test.cpp:100–130 的 strict/probe、tags、native failure 与旧 plan ID 拒绝断言、固定 SQLViewSuite:885–896 的 schema 改变诊断及 DataFrameSelfJoinSuite 的 alias/歧义场景仅作源码阅读依据，均未执行；经典 Dataset 自连接测试不等于 Connect plan ID 路径验证；尝试读取固定 SparkConnectPlannerSuite 的缺失 Git blob 时上游网络失败，未据此文件作实现或覆盖声明。PG 不新增 DataFrame API 或 View 目录 producer；single-pass View/视图列分派已按[后续原模块](catalyst-catalog.md#single-pass-view-resolver)接续，native 输入资格仍保原域，View captured comparator/provider 匹配仍归[原 owner](catalyst-catalog.md#view-resolution)。当前只写代码，没有编译、测试、测试修改或独立 review，不宣称正式 SQL/Connect/View 可执行。
 
 <a id="resolve-references"></a>
 ## ResolveReferences：属性分派与专用边界
@@ -2514,7 +2514,7 @@ C++规则借用所属query Optimizer，生命周期不得超过owner；这是Sca
 
 [正式 View](../../include/lemo/catalyst/plans/logical/view.hpp)持有不可变目录快照，输出沿用child，metadata_output为空；已分析临时视图仅检查属性key存在并要求child已解析。canonical总是消去View包装；只在已解析Project全部为原列同名、同完整类型Cast并按源位置匹配时消去该Project。类型附件纳入比较，避免遗漏native类型以外的collation等语义。[EliminateView](../../src/catalyst/analysis/eliminate_view.cpp)使用源普通向上遍历，一轮消去相邻View，不主动进入持有子查询；子查询收尾归完整FinishAnalysis。
 
-ResolveHints同步正式View作用域屏障。AddMetadataColumns没有新增View专属规则，沿用源节点metadata_output屏障；不承诺伪造/预绑定隐藏属性都被泛化拦截。ResolveRelations 已按[ViewResolution 生命周期](catalyst-catalog.md#view-resolution)消费目录返回的 View，预先输入树中的未解析 View 仍在底向上遍历前明确拒绝；单路Resolver/Guard/Validator也未开放View路径。没有通用递归后静默宣称解析完成。
+ResolveHints同步正式View作用域屏障。AddMetadataColumns没有新增View专属规则，沿用源节点metadata_output屏障；不承诺伪造/预绑定隐藏属性都被泛化拦截。ResolveRelations 已按[ViewResolution 生命周期](catalyst-catalog.md#view-resolution)消费目录返回的 View，预先输入树中的未解析 View 仍在底向上遍历前明确拒绝；single-pass Resolver/Guard/Validator 已按[原模块](catalyst-catalog.md#single-pass-view-resolver)接续 View 路径，生产与 native 配置资格仍未闭合。没有通用递归后静默宣称解析完成。
 
 [聚焦测试](../../tests/catalyst/view_contract_test.cpp)覆盖描述保真、构造保护、canonical反例、hint/metadata屏障、移除和拒绝合同，运行结果单独报告；不证明PG CREATE VIEW、目录持久化、权限或Task执行可用。
 
@@ -2522,7 +2522,7 @@ ResolveHints同步正式View作用域屏障。AddMetadataColumns没有新增View
 |---|---|
 | catalog / 元信息方法与持久化 | 21字段及直接描述类型已有；MetadataMapSupport展示/JSON、CatalogTable属性companion及视图JSON引用/命名空间/SchemaMode读取尚未完整移植；保持唯一目录权威，按源完整错误合同及真实目录往返补齐 |
 | catalog / 目录统计转换 | CatalogColumnStat::to_plan_stat/to_map及CatalogStatistics::to_plan_stats当前明确拒绝；需用DuckDB绑定外部min/max字符串，按源version和开关映射Attribute及size，验证未知/禁用统计不传播rowCount，不在规划层计算SQL值 |
-| analysis / 完整ViewResolution | fixed-point context/SQLConf/depth/恢复后 eager checkAnalysis 已按[ViewResolution](catalyst-catalog.md#view-resolution)写入并接同一 Analyzer；生产 View 构造/per-view native 配置资格及 single-pass ViewResolver/Guard/Validator 仍未闭合，预先输入未解析 View 仍拒绝 |
+| analysis / 完整ViewResolution | fixed-point context/SQLConf/depth/恢复后 eager checkAnalysis 已按[ViewResolution](catalyst-catalog.md#view-resolution)写入并接同一 Analyzer；single-pass ViewResolver/Guard/Validator 已按[原模块](catalyst-catalog.md#single-pass-view-resolver)写入，生产 View 构造/per-view native 配置资格仍未闭合，预先输入未解析 View 仍拒绝 |
 | catalog / 默认值与标识符接入 | owner/创建时间当前由调用方显式提供；LookupCatalog.AsTableIdentifier仍明确未支持，后续按源补正式提取与PG目录调用，不以新TableIdentifier类型冒称入口已接通 |
 | optimizer / 完整FinishAnalysis | View真实清理组件已有；[完整17条源规则及显式子查询递归](#finish-analysis-pipeline)已组装，默认Optimizer继续明确拒绝；不新增隐式gather或普通算子物化 |
 

@@ -145,6 +145,10 @@ SQLConfModule::SQLConfModule()
       default_num_shuffle_partitions(declaration("spark.sql.shuffle.partitions", "Default number of partitions for joins and aggregations.", "1.1.0", false)->int_conf().check_value([](int32_t value) { return value > 0; }, "must be positive").create_with_default(200)),
       tvf_allow_multiple_table_arguments_enabled(declaration("spark.sql.tvf.allowMultipleTableArguments.enabled", "Allow multiple table arguments, receiving their cartesian product.", "3.5.0", false)->boolean_conf().create_with_default(false)),
       allow_star_with_single_table_identifier_in_count(declaration("spark.sql.legacy.allowStarWithSingleTableIdentifierInCount", "Allow count(table.*) expansion.", "3.2", true)->boolean_conf().create_with_default(false)),
+      hive_case_sensitive_inference_mode(declaration("spark.sql.hive.caseSensitiveInferenceMode", "Action for case-sensitive Hive schema inference.", "2.1.1", true)->string_conf().transform(root_upper).check_values({"INFER_AND_SAVE", "INFER_ONLY", "NEVER_INFER"}).create_with_default("NEVER_INFER")),
+      legacy_inline_cte_in_commands(declaration("spark.sql.legacy.inlineCTEInCommands", "Always inline CTEs in commands under legacy semantics.", "4.0.0", true)->boolean_conf().create_with_default(false)),
+      legacy_cte_precedence_policy(declaration("spark.sql.legacy.ctePrecedencePolicy", "Precedence of nested CTE definitions.", "3.0.0", true)->string_conf().transform(root_upper).check_values({"LEGACY", "EXCEPTION", "CORRECTED"}).create_with_default("CORRECTED")),
+      view_schema_binding_enabled(declaration("spark.sql.legacy.viewSchemaBindingMode", "Enable view schema binding modes.", "4.0.0", true)->boolean_conf().create_with_default(true)),
       max_nested_view_depth(declaration("spark.sql.view.maxNestedViewDepth", "Maximum nested view resolution depth.", "2.2.0", true)->int_conf().check_value([](int32_t value) { return value > 0; }, "must be positive").create_with_default(100)),
       use_current_sql_configs_for_view(declaration("spark.sql.legacy.useCurrentConfigsForView", "Use active session settings for permanent views instead of captured settings.", "3.1.0", true)->boolean_conf().create_with_default(false)),
       assume_ansi_false_if_not_persisted(declaration("spark.sql.assumeAnsiFalseIfNotPersisted.enabled", "Assume ANSI is false when not persisted for views or SQL routines.", "4.0.1", true)->boolean_conf().create_with_default(true)),
@@ -275,6 +279,10 @@ int32_t SQLConf::coalesce_buckets_in_join_max_bucket_ratio() const { return get_
 int32_t SQLConf::default_num_shuffle_partitions() const { return get_conf(*SQLConfModule::get().default_num_shuffle_partitions); }
 bool SQLConf::tvf_allow_multiple_table_arguments() const { return get_conf(*SQLConfModule::get().tvf_allow_multiple_table_arguments_enabled); }
 bool SQLConf::allow_star_with_single_table_identifier_in_count() const { return get_conf(*SQLConfModule::get().allow_star_with_single_table_identifier_in_count); }
+std::string SQLConf::hive_case_sensitive_inference_mode() const { return get_conf(*SQLConfModule::get().hive_case_sensitive_inference_mode); }
+bool SQLConf::legacy_inline_cte_in_commands() const { return get_conf(*SQLConfModule::get().legacy_inline_cte_in_commands); }
+std::string SQLConf::legacy_cte_precedence_policy() const { return get_conf(*SQLConfModule::get().legacy_cte_precedence_policy); }
+bool SQLConf::view_schema_binding_enabled() const { return get_conf(*SQLConfModule::get().view_schema_binding_enabled); }
 int32_t SQLConf::max_nested_view_depth() const { return get_conf(*SQLConfModule::get().max_nested_view_depth); }
 bool SQLConf::use_current_sql_configs_for_view() const { return get_conf(*SQLConfModule::get().use_current_sql_configs_for_view); }
 bool SQLConf::assume_ansi_false_if_not_persisted() const { return get_conf(*SQLConfModule::get().assume_ansi_false_if_not_persisted); }

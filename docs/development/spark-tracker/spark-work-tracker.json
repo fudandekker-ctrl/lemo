@@ -2826,7 +2826,7 @@
       "published": true,
       "accepted": false,
       "delivery": "源码提交 a7ed8b81f 已推送远端 main；未编译/测试/review。",
-      "next": "继续普通Analyzer依赖；View生产provider与per-view名字/类型服务匹配资格留本owner，不提前开放输入域。",
+      "next": "single-pass ViewResolver已接续；生产View构造及per-view native名字/类型服务资格仍留原owner。",
       "note": "预先输入的未解析View仍保护；没有PG/Worker或捕获配置组合运行证据。",
       "documents": [
         "docs/reference/catalyst-catalog.md#view-resolution"
@@ -2859,6 +2859,35 @@
       "note": "当前column_resolution_helper_test.cpp的UnsupportedAnalysisPath旧断言已不适用；按用户要求未修改或执行测试。",
       "documents": [
         "docs/reference/catalyst-rules.md#column-resolution-directed"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-SINGLE-PASS-VIEW-RESOLVER",
+      "title": "翻译single-pass ViewResolver及完整调用边界",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-SINGLE-PASS-VIEW-RESOLVER",
+      "source": "固定Spark4.0.1 ViewResolver全文、Resolver/Guard/ExpressionResolver/Validator原View分支、schema mode和四个SQLConf配置。",
+      "goal": "保同一Resolver/CTE/metadata、来源/深度栈及配置生命周期，补View结果校验不增状态权威。",
+      "acceptance": "源码真实调用链、opaque/root CTE、schema binding校验和原错误；生产/native配置组合另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/review。",
+      "next": "继续Analyzer完整源码依赖；生产View重建和captured native名字/类型服务资格留原owner。",
+      "note": "captured caseSensitive=true明确拒绝；未改默认Hybrid/native输入门禁，未声明View SQL或Worker执行。",
+      "documents": [
+        "docs/reference/catalyst-catalog.md#single-pass-view-resolver"
       ],
       "related_task_ids": [],
       "depends_on": [],

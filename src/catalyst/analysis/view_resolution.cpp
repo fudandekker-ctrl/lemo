@@ -4,6 +4,7 @@
 #include "lemo/catalyst/analysis/analyzer.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include <set>
 namespace lemo::catalyst {
 void Analyzer::retain_resolution_configs_for_analysis(const sql::internal::SQLConf::Ptr &target,
@@ -56,18 +57,8 @@ PlanningBorrow<const View> ViewResolution::resolve(PlanningBorrow<const View> vi
         std::set<std::string>(functions.begin(), functions.end()), desc.view_referred_temp_variable_names(), desc.collation};
     const auto child = AnalysisContext::with_analysis_context(metadata, maximum, [&] {
         const auto nested = AnalysisContext::get()->values();
-        if (nested.nested_view_depth > nested.max_nested_view_depth) {
-            std::string name;
-            for (const auto &part : desc.identifier.name_parts()) {
-                if (!name.empty()) name += '.';
-                name += '`';
-                for (char c : part) { name += c; if (c == '`') name += c; }
-                name += '`';
-            }
-            throw AnalysisException("VIEW_EXCEED_MAX_NESTED_DEPTH", "",
-                {{"viewName", name}, {"maxNestedDepth", std::to_string(nested.max_nested_view_depth)}}, view->origin(),
-                "view exceeds maximum nested resolution depth");
-        }
+        if (nested.nested_view_depth > nested.max_nested_view_depth)
+            throw QueryCompilationErrors::view_depth_exceeds_max_resolution_depth_error(desc.identifier, nested.max_nested_view_depth, *view);
         return sql::internal::SQLConf::with_existing_conf(
             View::effective_sql_conf(desc.view_sql_configs(), view->is_temp_view(), desc.create_version), [&] {
                 auto result = resolve_child(view->child());

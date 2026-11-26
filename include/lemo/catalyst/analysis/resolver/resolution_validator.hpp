@@ -21,6 +21,7 @@
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include <unordered_set>
 namespace lemo::catalyst {
+class View;
 class ResolutionValidator final : public execution::PlanningHeapObject {
     struct GCArgs{std::tuple<cppgc::Member<const ExpressionResolutionValidator>,cppgc::Member<const AttributeScopeStack>,std::unordered_set<int64_t>> fields;};friend struct NodeFactory<ResolutionValidator>;
     static GCArgs prepare(PlanningOwnerAccess &access){auto scope=NodeFactory<AttributeScopeStack>::make(access);auto expressions=NodeFactory<ExpressionResolutionValidator>::make(access,scope);return {{access.member(expressions),access.member(scope),std::unordered_set<int64_t>{}}};}
@@ -38,6 +39,7 @@ private:
     void validate_project(const Project &) const;
     void validate_filter(const Filter &) const;
     void validate_subquery_alias(const SubqueryAlias &) const;
+    void validate_view(const View &) const;
     void validate_global_limit(const GlobalLimit &) const;
     void validate_local_limit(const LocalLimit &) const;
     void validate_distinct(const Distinct &) const;

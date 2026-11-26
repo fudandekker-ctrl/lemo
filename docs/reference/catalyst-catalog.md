@@ -67,7 +67,7 @@ r5变量管理器夹具跨owner拒绝来自原测试在一个owner帧同步进�
 
 RelationId由RelationResolution.expand_identifier之后的LookupCatalog定位结果构造：catalog.name + namespace + name，另含原options和isStreaming。名字保留分量和大小写，不额外全局lowercase；options沿既有只读CaseInsensitiveStringMap的key等价；C++ hash遵循相等合同而非JVM数值编码。Provider的get将不存在或null元信息值视为None，和源Option(HashMap.get)相同。元信息map为每个provider独占，不是第二个可发布目录或结果缓存。
 
-名称展开直接消费AnalysisContext：不在View上下文或命中该View记录的临时名称时返回原名；单部名称补创建View时的catalog/namespace，多部名的首部若是已注册catalog则原样保留，否则只补保存catalog。比较器是查询配置适配的快照，与Resolver的NameScope使用同一个输入；真正ViewResolver的SQLConf局部恢复/比较器交接仍未接，不能由手工context测试推导完整View解析。
+名称展开直接消费AnalysisContext：不在View上下文或命中该View记录的临时名称时返回原名；单部名称补创建View时的catalog/namespace，多部名的首部若是已注册catalog则原样保留，否则只补保存catalog。比较器是查询配置适配的快照，与Resolver的NameScope使用同一个输入；single-pass ViewResolver 的 SQLConf 局部恢复已按[原模块](#single-pass-view-resolver)写入；captured comparator/provider 资格仍未闭合，不能由手工 context 或源码接线推导完整 View 解析。
 
 ### 两类 provider 的合同
 
@@ -86,14 +86,14 @@ RelationId由RelationResolution.expand_identifier之后的LookupCatalog定位结
 
 resolve_relation先查可见CTE；命中走既有definition/ref解析，优先于同名bridge关系。否则查当前provider，再解析得到的metadata LP，未命中按源TABLE_OR_VIEW_NOT_FOUND/42P01附原relation位置；不回查别的provider或旧DuckDB全局规划。直接resolve是已预取元信息后的内部递归入口，不能据未预取map的miss判断真实目录是否存在。
 
-底层RelationResolution已有永久batch表加载/cache组件，但默认SessionCatalog temp registry和生产TableCatalog尚未绑定，因此不能由组件合同推导默认provider已完成业务表查询。metadata扩展fallback仍以明确测试RelationResolution返回None来验证，生产不以fixture替代目录适配。Bridge模式可消费已有owned元信息LP并完成当前受支持算子的解析，已由Hybrid协调消费；但尚无默认Analyzer真实目录发布bridge、真实PG/目录适配、ViewResolver或完整函数/类型解析接线；这不是完整SQL分析完成。
+底层RelationResolution已有永久batch表加载/cache组件，但默认SessionCatalog temp registry和生产TableCatalog尚未绑定，因此不能由组件合同推导默认provider已完成业务表查询。metadata扩展fallback仍以明确测试RelationResolution返回None来验证，生产不以fixture替代目录适配。Bridge模式可消费已有owned元信息LP并完成当前受支持算子的解析，已由Hybrid协调消费；但尚无默认Analyzer真实目录发布bridge、真实PG/目录适配或完整函数/类型解析接线；ViewResolver 已按[原模块](#single-pass-view-resolver)接续；这不是完整SQL分析完成。
 
 [catalyst_relation_metadata](../../tests/catalyst/relation_metadata_test.cpp)验证canonical身份/同名不同options和streaming拒绝复用、context刷新与旧ID保留、临时名例外、null值、精确遍历次序/成功去重/不缓存miss、None扩展/异常不回退/禁止重入、实际Resolver metadata入口、CTE优先以及bridge miss。可接受结果交给真实ResolutionValidator。元信息lookup实现为测试fixture；另验证真实RelationResolution在目录适配未配置时明确拒绝。未验证业务表读取、PG SQL、完整View/时间旅行、JVM、Runner/Hybrid或Task执行。
 
 | 剩余主干 / 所属模块 | 完成条件 |
 |---|---|
 | RelationResolution native lookup与SessionCatalog/TableCatalog / analysis、PG/DuckDB适配 | 永久batch路径已按下节接入temp查询前置→完整identifier→relationCache/MultiInstanceRelation→表加载及权限/time-travel/options；生产目录和未支持分支继续独立补齐，保持失败与None不同 |
-| ViewResolver与配置 / analysis | fixed-point ViewResolution 的 context/SQLConf/depth/eager-check 及目录返回 View 消费已按[后续包](#view-resolution)写入；single-pass ViewResolver/metadata刷新/Guard 和生产 View/native 配置资格仍待接 |
+| ViewResolver与配置 / analysis | fixed-point ViewResolution 的 context/SQLConf/depth/eager-check 及目录返回 View 消费已按[后续包](#view-resolution)写入；single-pass ViewResolver/metadata刷新/Guard/Validator 已按[原模块](#single-pass-view-resolver)写入，生产 View/native 配置资格仍待闭合 |
 | Hybrid/默认Analyzer发布bridge / analysis | [ResolverRunner](catalyst-rules.md#resolver-runner)已消费context/新validator、cleanup和extended checks；使用调用方传入的一次性Resolver，不在Runner偷偷重建。[Hybrid](catalyst-rules.md#hybrid-analyzer)已有真实consumer与fixture发布的双路交接验证；Provider持续性已有静态合同，真实递归View仍未运行，不把provider绿测当双路Analyzer完成 |
 | Native函数/类型/临时变量与完整diagnostic / analysis及DuckDB适配 | 延续各owner的明确拒绝与覆盖待办；本层只做元信息身份/遍历，不引入C++计算、行codec、物化或另一个全局规划权威 |
 
@@ -514,8 +514,28 @@ View.effectiveSQLConf 保源两路：legacy.useCurrentConfigsForView=true 且非
 
 CatalogTable 新增四个源读取方法：catalog/namespace 分量数量及 missing-part 错误、旧 view.default.database→spark_catalog 回退，以及 temp view/function/variable 的 JSON 数组读取/对应损坏元数据错误和 cause。特别保留源拼写 view.referredTempFunctionsNames 与 view.referredTempVariablesNames，不误用 SQLFunction 的同类键。JSON 沿原 metadata yyjson adapter，仅返回 owned 字符串向量，不保图或行/值对象。
 
-**保留边界：** ResolveRelations 仍在遍历前拒绝预先嵌入输入树的未解析 View；本包按源消费目录解析回调新返回的 View，在其 child 进入外层 bottom-up walk 之前解析。没有将整个遍历改为 top-down，也不把普通 View child 先交外层环境。无两个 Analyzer callback 的组件规则继续明确拒绝需要 ViewResolution 的返回值。生产 SessionCatalog/temp View 构造、V1 View 目录加载、前端/native read verifier 和 single-pass Guard/Resolver/Validator 均未由本包开放。现有 query-owned ResolutionServices/名字比较与类型 provider 在 captured 配置下的匹配资格仍须补齐；**SQLConf 环境代码存在，不证明 per-view case/type 绑定已正确运行**。
+**保留边界：** ResolveRelations 仍在遍历前拒绝预先嵌入输入树的未解析 View；本包按源消费目录解析回调新返回的 View，在其 child 进入外层 bottom-up walk 之前解析。没有将整个遍历改为 top-down，也不把普通 View child 先交外层环境。无两个 Analyzer callback 的组件规则继续明确拒绝需要 ViewResolution 的返回值。生产 SessionCatalog/temp View 构造、V1 View 目录加载、前端/native read verifier 未由该 fixed-point 包开放；single-pass Guard/Resolver/Validator 已由[后续原模块](#single-pass-view-resolver)接续。现有 query-owned ResolutionServices/名字比较与类型 provider 在 captured 配置下的匹配资格仍须补齐；**SQLConf 环境代码存在，不证明 per-view case/type 绑定已正确运行**。
 
 实现归属：纯 View、目录 metadata getters/JSON 在 plans；View.effectiveSQLConf 虽沿源 View 静态接口，定义与 Analyzer companion helper 一起位于 analysis/view_resolution.cpp，只由 analysis 调用，不把 plans 链接到 analysis。SQLConf 本体/配置项仍归原 configuration 库；friend 只给原 Analyzer/View 配置所有者，不新增通用 raw mutation API。
 
 来源实际读：固定 ViewResolution.scala 全文、basicLogicalOperators.scala 的 View.effectiveSQLConf；Analyzer.scala:201–225/246–294/1126–1133/1178–1180；interface.scala:483–501/553–599 及相应属性常量；SQLConf 原三个配置和 QueryCompilationErrors 深度/损坏元信息工厂。已用 Git blob SHA 对实际本地 Analyzer、catalog interface、SQLConf 缓存与固定 tree 对账；不宣称全仓源码已审。上游 SQLViewSuite:535–548 的嵌套/跨 database View，以及当前 analysis_context_test:57–80 的共享 cache/独立引用集/继承上限/恢复断言仅作源码依据，均未执行。按用户要求本包未编译、测试、新增或修改测试、独立 review；没有 PG、多 Worker、真实目录或 per-view native 服务配置组合运行证据，父 Analyzer/SQL 模块仍移植中。
+
+
+<a id="single-pass-view-resolver"></a>
+## single-pass ViewResolver：递归解析与视图边界
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ViewResolver.scala 全文已翻译到 [声明](../../include/lemo/catalyst/analysis/resolver/view_resolver.hpp)和[实现](../../src/catalyst/analysis/resolver/view_resolver.cpp)。原 Resolver 持有唯一 ViewResolver；resolve_relation 在查 CTE/metadata、递归 resolve 外包 with_source_unresolved_relation，保嵌套来源栈和异常退出恢复。栈里的 UnresolvedRelation 是原 Member/Trace，不是 plan ID 表或目录状态权威。固定源虽然注释提到 options/descriptor 重建，实际 resolve 只复制原 desc/temp 标记并替换 child，本实现亦不发明 options 写回或更新 Catalog。
+
+View 的解析顺序为：同 owner/heap 校验→当前环境的新 ResolverGuard→专属 ViewResolutionContext（最外读 SQLConf.maxNestedViewDepth，嵌套仅继承该上限并递增）→View.effectiveSQLConf→原 CteRegistry.with_new_scope(root=true,opaque=true)→**同一个 Resolver.lookup_metadata_and_resolve**。不新建 Resolver/NameScopeStack/ExpressionIdAssigner，不重置已经选中的 BridgedRelationMetadataProvider；provider 的 resolve 和 get 仍属于原实例。opaque/root scope 遮住外层 CTE，视图内 WITH 的定义不会 merge 到外层，退出按原 registry 恢复。Context 在校验成功后才入栈，normal/exception 下弹栈；Int 深度溢出显式拒绝。来源/深度栈是源 ViewResolver 自有状态，与 fixed-point AnalysisContext 的不同源角色分开，不串用或互相伪造。没有另造 metadata、Attempt 或恢复权威。
+
+**保留源调用差别：** single-pass 这里调用 View.effective_sql_conf(configs,is_temp_view) 两参数版本，未像 fixed-point ViewResolution 一样传 create_version；因此 ANSI 缺省行为沿固定源，不借统一 helper 改掉两条源链差别。SQLConf scope 和 CTE/context scope 退出后才复制 View；深度错误由统一 QueryCompilationErrors.view_depth_exceeds_max_resolution_depth_error 保 identifier/最大值/原 origin，fixed-point 也改用同一原错误工厂。
+
+Guard 新增 View child 递归与 GetViewColumnByNameAndOrdinal 源形状分支。其余尚未翻译的分派仍拒绝，Guard 返回 true 不等于 native 能执行。ViewResolver 用 ResolverGuardSettings.from_current_sql_conf 读取当前实际 SQLConf，顺序保 caseSensitive→Hive inference→inlineCTE→CTE precedence 短路，再由原 Guard 查变量及结构。对应三个原配置及 viewSchemaBindingMode 已在原 SQLConfModule 注册，值、验证和默认值沿固定源；不在 helper 保存另一份全局配置。
+
+GetViewColumnByNameAndOrdinal 在原 ExpressionResolver 的非 NamedExpression 路径消费，沿当前 NameScope.find_attributes_by_name 取得保持顺序的候选，核对 expectedNumCandidates，再取 ordinal；使用前包的 INCOMPATIBLE_VIEW_SCHEMA_CHANGE 工厂，不套普通 UnresolvedAttribute/LCA 或重分配 ExprId。preserve_tags 与原 expression context 仍由原入口执行。ResolutionValidator 新增 validate_view：先校验 child；SchemaBinding 下比较真实 schema 与 catalog schema，**仅去掉各顶层 StructField 的 AUTO_GENERATED_ALIAS metadata**，名称、类型/嵌套注解、nullable 及其他 metadata 必须相等；检查直接 Project list 不残留视图列 marker；最后沿原 handle_operator_output 校验 AttributeReference 输出。CatalogTable.view_schema_mode 接显式 binding_enabled 边界，保 BINDING 缺省与 COMPENSATION/TYPE EVOLUTION/EVOLUTION/UNSUPPORTED 源状态；关闭开关时不读取无效持久 mode，开启时非法 mode 明确失败。plans 不反向依赖 SQLConf/analysis。
+
+**必要 C++ 生命周期适配：** helper 沿 ProjectResolver 的显式 ownerBorrow resolve(owner,view) 入口，prepare 时只存原 CatalogManager/CteRegistry，不保存尚未发布的 Resolver 回链；调用前用真实 ViewResolver/CTE 身份拒绝 foreign owner。长期字段为 Member、owned native 标量 pair 栈和 PlanningFields，consume 构造 noexcept；两个作用域 functor 只在调用期借用，非长期 std::function 图捕获。
+
+**尚未闭合：** 原 NameScope/名字比较和 native type 服务仍采用查询快照；captured caseSensitive=true 在 inner SQLConf 已安装、CTE/metadata 触碰前明确抛 ExplicitlyUnsupportedResolverFeature，不能以外层不敏感 comparator 静默解析。该额外 native 资格拒绝须随 captured 服务适配一起退出。生产 SessionCatalog/temp/permanent View 重建、实际目录加载、native read/PG 输入资格、Cast/函数/类型的 single-pass 专用 resolver 和真实配置组合均未由本包补齐。没有改变默认 Hybrid 开关或旧全局链退出门槛，也没有声明 View SQL/多 Worker 已可执行。
+
+源码实际读：固定 [ViewResolver.scala](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/resolver/ViewResolver.scala) 全文；Resolver 的 helper 构造、View 分派、resolveRelation/lookupMetadataAndResolve；ResolverGuard 的 View/视图列及 checkConfValues；ExpressionResolver.resolveGetViewColumnByNameAndOrdinal；ResolutionValidator.validateView/schemaWithExplicitMetadata；interface.scala.viewSchemaMode、view.scala 的五个状态及 SQLConf 对应四项。读取固定 core ViewResolverSuite:36–125 的临时/永久、nested missing-table 与最大深度场景及其实际 Runner 组合，并读 ResolutionValidatorSuite 的 resolve/validate counterpart 约束；本地既有 Guard 短路/变量失败和 Resolver owner/opaque CTE 断言只作源码依据。Git promisor 获取 ViewResolver blob 网络失败后采用上述固定官方 raw 源码，未将网络结果当构建或产品失败。**本包没有编译、测试、修改测试或独立 review**；当前只是源码迁移及调用接入证据，全部真实运行组合仍待集中验收。

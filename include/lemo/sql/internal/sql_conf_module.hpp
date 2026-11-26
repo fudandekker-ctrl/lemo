@@ -100,6 +100,10 @@ public:
     const Entry<int32_t> default_num_shuffle_partitions;
     const Entry<bool> tvf_allow_multiple_table_arguments_enabled;
     const Entry<bool> allow_star_with_single_table_identifier_in_count;
+    const Entry<std::string> hive_case_sensitive_inference_mode;
+    const Entry<bool> legacy_inline_cte_in_commands;
+    const Entry<std::string> legacy_cte_precedence_policy;
+    const Entry<bool> view_schema_binding_enabled;
     const Entry<int32_t> max_nested_view_depth;
     const Entry<bool> use_current_sql_configs_for_view;
     const Entry<bool> assume_ansi_false_if_not_persisted;

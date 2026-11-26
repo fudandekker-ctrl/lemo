@@ -33,6 +33,7 @@ class ExpressionIdAssigner;
 class UnresolvedWith;
 class ExpressionIdAssigner;
 class ProjectResolver;
+class ViewResolver;
 class AnalyzerBridgeState;
 struct ResolverSettings {
     NameScopeSettings name_scope;
@@ -84,7 +85,7 @@ class Resolver : public execution::PlanningHeapObject,public LogicalPlanResolver
 public:using Extensions=std::vector<PlanningBorrow<const ResolverExtension>>;
 protected:
     using StoredExtensions=std::vector<cppgc::Member<const ResolverExtension>>;
-    struct BaseGCArgs{std::tuple<cppgc::Member<const CatalogManager>,StoredExtensions,StoredExtensions,ResolverSettingsStored,cppgc::Member<const NameScopeStack>,cppgc::Member<const CteRegistry>,cppgc::Member<const PlanLogger>,cppgc::Member<const RelationResolution>,cppgc::Member<const FunctionResolution>,cppgc::Member<const ExpressionResolver>,cppgc::Member<const ProjectResolver>,cppgc::Member<const RelationMetadataProvider>> fields;};
+    struct BaseGCArgs{std::tuple<cppgc::Member<const CatalogManager>,StoredExtensions,StoredExtensions,ResolverSettingsStored,cppgc::Member<const NameScopeStack>,cppgc::Member<const CteRegistry>,cppgc::Member<const PlanLogger>,cppgc::Member<const RelationResolution>,cppgc::Member<const FunctionResolution>,cppgc::Member<const ExpressionResolver>,cppgc::Member<const ProjectResolver>,cppgc::Member<const RelationMetadataProvider>,cppgc::Member<const ViewResolver>> fields;};
     static BaseGCArgs prepare_base(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,Extensions = {},Extensions = {},ResolverSettings = {});
     Resolver(PlanningOwnerAccess &access,BaseGCArgs &&args) noexcept
         : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
@@ -105,6 +106,7 @@ public:
     PlanningBorrow<const NameScopeStack> get_name_scopes()const{auto access=CurrentAccess::get();return access.local(fields_.get<4>());}
     PlanningBorrow<const CteRegistry> get_cte_registry()const{auto access=CurrentAccess::get();return access.local(fields_.get<5>());}
     PlanningBorrow<const ExpressionResolver> get_expression_resolver()const;
+    PlanningBorrow<const ViewResolver> get_view_resolver()const;
 private:
     LogicalPlan::Ptr resolve_with(const PlanningBorrow<const UnresolvedWith> &)const;
     LogicalPlan::Ptr resolve_relation(const PlanningBorrow<const UnresolvedRelation> &)const;
@@ -117,6 +119,6 @@ private:
     PlanningBorrow<const ProjectResolver> project_resolver()const;
     PlanningBorrow<const RelationMetadataProvider> relation_metadata_provider()const;
     PlanningBorrow<const ExpressionIdAssigner> expression_id_assigner()const;
-    mutable PlanningFields<cppgc::Member<const CatalogManager>,StoredExtensions,StoredExtensions,ResolverSettingsStored,cppgc::Member<const NameScopeStack>,cppgc::Member<const CteRegistry>,cppgc::Member<const PlanLogger>,cppgc::Member<const RelationResolution>,cppgc::Member<const FunctionResolution>,cppgc::Member<const ExpressionResolver>,cppgc::Member<const ProjectResolver>,cppgc::Member<const RelationMetadataProvider>> fields_;
+    mutable PlanningFields<cppgc::Member<const CatalogManager>,StoredExtensions,StoredExtensions,ResolverSettingsStored,cppgc::Member<const NameScopeStack>,cppgc::Member<const CteRegistry>,cppgc::Member<const PlanLogger>,cppgc::Member<const RelationResolution>,cppgc::Member<const FunctionResolution>,cppgc::Member<const ExpressionResolver>,cppgc::Member<const ProjectResolver>,cppgc::Member<const RelationMetadataProvider>,cppgc::Member<const ViewResolver>> fields_;
 };
 } // namespace lemo::catalyst

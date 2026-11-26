@@ -21,6 +21,8 @@
 #include "lemo/catalyst/analysis/resolver/alias_resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/get_view_column_by_name_and_ordinal.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/lambda_function.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
@@ -79,6 +81,13 @@ Expression::Ptr ExpressionResolver::resolve(const Expression::Ptr &expression) c
         Expression::Ptr result;
         if (CurrentAccess::get().cast<const NamedExpression>(expression)) result = resolve_named_expression(expression);
         else if (CurrentAccess::get().cast<const Literal>(expression)) result = expression;
+        else if (const auto view_column = CurrentAccess::get().cast<const GetViewColumnByNameAndOrdinal>(expression)) {
+            const auto candidates = get_name_scopes()->top()->find_attributes_by_name(view_column->col_name());
+            if (view_column->expected_num_candidates() < 0 || candidates.size() != static_cast<size_t>(view_column->expected_num_candidates()))
+                throw QueryCompilationErrors::incompatible_view_schema_change_error(view_column->view_name(), view_column->col_name(),
+                    view_column->expected_num_candidates(), candidates, view_column->view_ddl());
+            result = candidates.at(static_cast<size_t>(view_column->ordinal()));
+        }
         else result = resolve_expression_generically_with_type_coercion(expression);
         preserve_tags(expression, result);
         pop_resolution_context();

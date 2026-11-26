@@ -21,8 +21,10 @@
 namespace lemo::catalyst {
 // Only the explicitly ported fixed source factories are defined here.
 class GroupingID;
+struct TableIdentifier;
 class QueryCompilationErrors {
 public:
+    static AnalysisException view_depth_exceeds_max_resolution_depth_error(const TableIdentifier &, int32_t, const LogicalPlan &);
     static AnalysisException ordinal_out_of_bounds_error(int32_t, const LogicalPlan::Attributes &);
     static AnalysisException incompatible_view_schema_change_error(const std::string &, const std::string &, int32_t,
         const LogicalPlan::Attributes &, const std::optional<std::string> &);

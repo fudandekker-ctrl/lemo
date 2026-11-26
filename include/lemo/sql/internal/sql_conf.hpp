@@ -167,6 +167,10 @@ public:
     int32_t default_num_shuffle_partitions() const;
     bool tvf_allow_multiple_table_arguments() const;
     bool allow_star_with_single_table_identifier_in_count() const;
+    std::string hive_case_sensitive_inference_mode() const;
+    bool legacy_inline_cte_in_commands() const;
+    std::string legacy_cte_precedence_policy() const;
+    bool view_schema_binding_enabled() const;
     int32_t max_nested_view_depth() const;
     bool use_current_sql_configs_for_view() const;
     bool assume_ansi_false_if_not_persisted() const;

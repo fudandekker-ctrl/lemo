@@ -18,6 +18,9 @@
 #include "lemo/catalyst/analysis/resolver/resolver_guard.hpp"
 #include "lemo/catalyst/analysis/resolver/identifier_map.hpp"
 #include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/get_view_column_by_name_and_ordinal.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include "lemo/catalyst/analysis/unresolved_relation.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
@@ -43,6 +46,26 @@ const IdentifierMap<bool> &unsupported_attribute_names() {
     return names;
 }
 } // namespace
+ResolverGuardSettings ResolverGuardSettings::from_current_sql_conf() {
+    const auto conf = sql::internal::SQLConf::get();
+    ResolverGuardSettings result;
+    result.case_sensitive_analysis = conf->case_sensitive_analysis();
+    if (result.case_sensitive_analysis) return result;
+    const auto inference = conf->hive_case_sensitive_inference_mode();
+    if (inference == "NEVER_INFER") result.case_sensitive_inference_mode = HiveCaseSensitiveInferenceMode::NEVER_INFER;
+    else if (inference == "INFER_ONLY") result.case_sensitive_inference_mode = HiveCaseSensitiveInferenceMode::INFER_ONLY;
+    else if (inference == "INFER_AND_SAVE") result.case_sensitive_inference_mode = HiveCaseSensitiveInferenceMode::INFER_AND_SAVE;
+    else throw std::invalid_argument("unknown Hive case-sensitive inference mode");
+    if (result.case_sensitive_inference_mode != HiveCaseSensitiveInferenceMode::NEVER_INFER) return result;
+    result.legacy_inline_cte_in_commands = conf->legacy_inline_cte_in_commands();
+    if (result.legacy_inline_cte_in_commands) return result;
+    const auto precedence = conf->legacy_cte_precedence_policy();
+    if (precedence == "CORRECTED") result.legacy_cte_precedence_policy = LegacyBehaviorPolicy::CORRECTED;
+    else if (precedence == "LEGACY") result.legacy_cte_precedence_policy = LegacyBehaviorPolicy::LEGACY;
+    else if (precedence == "EXCEPTION") result.legacy_cte_precedence_policy = LegacyBehaviorPolicy::EXCEPTION;
+    else throw std::invalid_argument("unknown CTE precedence policy");
+    return result;
+}
 ResolverGuard::BaseGCArgs ResolverGuard::prepare_base(PlanningOwnerAccess &access,
     PlanningBorrow<const CatalogManager> catalog, ResolverGuardSettings settings) {
     if (!catalog) throw std::invalid_argument("null ResolverGuard CatalogManager");
@@ -89,6 +112,7 @@ bool ResolverGuard::check_operator(const LogicalPlan &plan) const {
     if (const auto *node = dynamic_cast<const LocalLimit *>(&plan))
         return check_operator(*node->child()) && check_expression(*node->limit_expr());
     if (const auto *node = dynamic_cast<const Distinct *>(&plan)) return check_operator(*node->child());
+    if (const auto *node = dynamic_cast<const View *>(&plan)) return check_operator(*node->child());
     if (dynamic_cast<const UnresolvedRelation *>(&plan)) return true;
     if (const auto *node = dynamic_cast<const LocalRelation *>(&plan)) {
         for (const auto &attribute : node->output()) if (!check_expression(*attribute)) return false;
@@ -124,6 +148,7 @@ bool ResolverGuard::check_expression(const Expression &expression) const {
         for (const auto &child : expression.children()) if (!check_expression(*child)) return false;
         return true;
     }
+    if (dynamic_cast<const GetViewColumnByNameAndOrdinal *>(&expression)) return true;
     if (dynamic_cast<const Literal *>(&expression) || dynamic_cast<const AttributeReference *>(&expression)) return true;
     if (const auto *node = dynamic_cast<const CreateNamedStruct *>(&expression)) {
         for (const auto &child : node->children()) if (!check_expression(*child)) return false;

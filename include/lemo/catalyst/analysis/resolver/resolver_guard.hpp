@@ -24,6 +24,7 @@ namespace lemo::catalyst {
 // the configuration snapshot rather than introducing a second global SQLConf.
 enum class HiveCaseSensitiveInferenceMode { INFER_AND_SAVE, INFER_ONLY, NEVER_INFER };
 struct ResolverGuardSettings {
+    static ResolverGuardSettings from_current_sql_conf();
     bool case_sensitive_analysis = false;
     HiveCaseSensitiveInferenceMode case_sensitive_inference_mode = HiveCaseSensitiveInferenceMode::NEVER_INFER;
     bool legacy_inline_cte_in_commands = false;

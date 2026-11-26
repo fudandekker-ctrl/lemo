@@ -20,6 +20,7 @@
 #include "lemo/catalyst/util/pretty_expression.hpp"
 #include "lemo/catalyst/util/attribute_name_parser.hpp"
 #include "lemo/catalyst/expressions/grouping.hpp"
+#include "lemo/catalyst/table_identifier.hpp"
 #include <cmath>
 #include <iomanip>
 #include <limits>
@@ -262,6 +263,11 @@ AnalysisException QueryCompilationErrors::hybrid_analyzer_logical_plan_compariso
     return AnalysisException("HYBRID_ANALYZER_EXCEPTION.LOGICAL_PLAN_COMPARISON_MISMATCH", "XX000",
         {{"fixedPointOutput", fixed_point->tree_string()}, {"singlePassOutput", single_pass->tree_string()}},
         Origin{}, "Outputs of fixed-point and single-pass analyzers do not match.");
+}
+AnalysisException QueryCompilationErrors::view_depth_exceeds_max_resolution_depth_error(const TableIdentifier &identifier,
+        int32_t maximum, const LogicalPlan &plan) {
+    return {"VIEW_EXCEED_MAX_NESTED_DEPTH", "", {{"viewName", quote_resolution_name(identifier.name_parts())},
+        {"maxNestedDepth", std::to_string(maximum)}}, plan.origin(), "View exceeds maximum nested resolution depth"};
 }
 AnalysisException QueryCompilationErrors::ordinal_out_of_bounds_error(int32_t ordinal, const LogicalPlan::Attributes &attributes) {
     std::string names;

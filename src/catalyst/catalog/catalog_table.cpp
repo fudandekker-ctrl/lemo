@@ -160,6 +160,16 @@ std::map<std::string,std::string> CatalogTable::view_sql_configs() const {
         result.emplace(entry.first.substr(prefix.size()),entry.second);
     return result;
 }
+ViewSchemaMode CatalogTable::view_schema_mode(bool schema_binding_enabled) const {
+    if (!schema_binding_enabled) return ViewSchemaMode::Unsupported;
+    const auto found = properties.find("view.schemaMode");
+    const auto mode = found == properties.end() ? std::string("BINDING") : found->second;
+    if (mode == "BINDING") return ViewSchemaMode::Binding;
+    if (mode == "COMPENSATION") return ViewSchemaMode::Compensation;
+    if (mode == "TYPE EVOLUTION") return ViewSchemaMode::TypeEvolution;
+    if (mode == "EVOLUTION") return ViewSchemaMode::Evolution;
+    throw std::logic_error("Unexpected ViewSchemaMode");
+}
 std::vector<std::string> CatalogTable::view_catalog_and_namespace() const {
     if (const auto count = properties.find("view.catalogAndNamespace.numParts"); count != properties.end()) {
         size_t consumed = 0;

@@ -19,6 +19,7 @@
 #include "lemo/catalyst/analysis/resolver/resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/expression_resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/project_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/view_resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/metadata_resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/bridged_relation_metadata_provider.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
@@ -53,12 +54,14 @@ Resolver::BaseGCArgs Resolver::prepare_base(PlanningOwnerAccess &access,Planning
     auto projects=NodeFactory<ProjectResolver>::make(access,scopes,expressions,settings.name_scope.lateral_column_alias_implicit_enabled);
     PlanningBorrow<const RelationMetadataProvider> metadata;
     if(relations)metadata=NodeFactory<MetadataResolver>::make(access,catalog,relations,metadata_extensions,settings.lookup_catalog);
+    PlanningBorrow<const ViewResolver> views;
+    if(catalog)views=NodeFactory<ViewResolver>::make(access,catalog,ctes);
     for(const auto &extension:extensions)if(!extension)throw std::invalid_argument("null ResolverExtension");
     for(const auto &extension:metadata_extensions)if(!extension)throw std::invalid_argument("null metadata ResolverExtension");
     StoredExtensions stored_extensions,stored_metadata;
     for(const auto &extension:extensions)stored_extensions.push_back(access.member(extension));
     for(const auto &extension:metadata_extensions)stored_metadata.push_back(access.member(extension));
-    return {{access.member(catalog),std::move(stored_extensions),std::move(stored_metadata),FieldCodec<ResolverSettings>::store(access,std::move(settings)),access.member(scopes),access.member(ctes),access.member(logger),access.member(relations),access.member(functions),access.member(expressions),access.member(projects),access.member(metadata)}};
+    return {{access.member(catalog),std::move(stored_extensions),std::move(stored_metadata),FieldCodec<ResolverSettings>::store(access,std::move(settings)),access.member(scopes),access.member(ctes),access.member(logger),access.member(relations),access.member(functions),access.member(expressions),access.member(projects),access.member(metadata),access.member(views)}};
 }
 void Resolver::Trace(cppgc::Visitor *v)const{PlanningHeapObject::Trace(v);LogicalPlanResolver::Trace(v);fields_.Trace(v);}
 PlanningBorrow<const CatalogManager> Resolver::catalog_manager()const{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
@@ -67,6 +70,7 @@ PlanningBorrow<const RelationResolution> Resolver::relation_resolution()const{au
 PlanningBorrow<const ExpressionResolver> Resolver::get_expression_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<9>());}
 PlanningBorrow<const ProjectResolver> Resolver::project_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<10>());}
 PlanningBorrow<const RelationMetadataProvider> Resolver::relation_metadata_provider()const{auto access=CurrentAccess::get();return access.local(fields_.get<11>());}
+PlanningBorrow<const ViewResolver> Resolver::get_view_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<12>());}
 PlanningBorrow<const ExpressionIdAssigner> Resolver::expression_id_assigner()const{return get_expression_resolver()->get_expression_id_assigner();}
 LogicalPlan::Ptr Resolver::lookup_metadata_and_resolve(const LogicalPlan::Ptr &plan,
     PlanningBorrow<const AnalyzerBridgeState> bridge) const {
@@ -101,6 +105,9 @@ LogicalPlan::Ptr Resolver::resolve(const LogicalPlan::Ptr &plan) const {
             LogicalPlan::Attributes output;
             for (const auto &attribute : get_name_scopes()->top()->output()) output.push_back(attribute->with_qualifier(qualifier));
             get_name_scopes()->overwrite_top(std::move(output));
+        } else if (auto view = CurrentAccess::get().cast<const View>(plan)) {
+            if (!get_view_resolver()) throw UnsupportedAnalysisPath("ViewResolver requires CatalogManager");
+            result = get_view_resolver()->resolve(local_self<Resolver>(), view);
         } else if (auto distinct = CurrentAccess::get().cast<const Distinct>(plan)) {
             result = with_resolved_children(distinct, [&](const LogicalPlan::Ptr &child) { return resolve(child); });
         } else if (auto definition = CurrentAccess::get().cast<const CTERelationDef>(plan)) {
@@ -146,18 +153,22 @@ LogicalPlan::Ptr Resolver::resolve_with(const PlanningBorrow<const UnresolvedWit
 }
 LogicalPlan::Ptr Resolver::resolve_relation(const PlanningBorrow<const UnresolvedRelation> &relation) const {
     try {
-        auto definition = get_cte_registry()->resolve_cte_name(relation->name());
-        if (definition) {
-            plan_logger()->log_plan_resolution_event(*definition, "CTE definition resolved");
-            return resolve([&] { auto planning_access = CurrentAccess::get(); return NodeFactory<SubqueryAlias>::make(planning_access,relation->name(), *definition); }());
-        }
-        if (!relation_metadata_provider()) throw UnsupportedAnalysisPath(
-            "RelationMetadataProvider for non-CTE relation: " + relation->name());
-        auto metadata = relation_metadata_provider()->get_relation_with_resolved_metadata(relation);
-        if (!metadata) throw AnalysisException("TABLE_OR_VIEW_NOT_FOUND", "42P01",
-            {{"relationName", quote_resolution_name(relation->multipart_identifier())}}, relation->origin(), "Table or view not found");
-        plan_logger()->log_plan_resolution_event(*metadata, "Relation metadata retrieved");
-        return resolve(*metadata);
+        const auto resolve_metadata = [&]() -> LogicalPlan::Ptr {
+            auto definition = get_cte_registry()->resolve_cte_name(relation->name());
+            if (definition) {
+                plan_logger()->log_plan_resolution_event(*definition, "CTE definition resolved");
+                return resolve([&] { auto planning_access = CurrentAccess::get(); return NodeFactory<SubqueryAlias>::make(planning_access,relation->name(), *definition); }());
+            }
+            if (!relation_metadata_provider()) throw UnsupportedAnalysisPath(
+                "RelationMetadataProvider for non-CTE relation: " + relation->name());
+            auto metadata = relation_metadata_provider()->get_relation_with_resolved_metadata(relation);
+            if (!metadata) throw AnalysisException("TABLE_OR_VIEW_NOT_FOUND", "42P01",
+                {{"relationName", quote_resolution_name(relation->multipart_identifier())}}, relation->origin(), "Table or view not found");
+            plan_logger()->log_plan_resolution_event(*metadata, "Relation metadata retrieved");
+            return resolve(*metadata);
+        };
+        const auto views = get_view_resolver();
+        return views ? views->with_source_unresolved_relation(relation, resolve_metadata) : resolve_metadata();
     } catch (const AnalysisException &error) {
         throw AnalysisException(error.condition, error.sql_state, error.parameters, relation->origin(), error.what());
     }

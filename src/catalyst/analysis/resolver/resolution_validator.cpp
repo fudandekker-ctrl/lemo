@@ -20,6 +20,10 @@
 #include "lemo/catalyst/analysis/resolver/expression_id_assigner.hpp"
 #include "lemo/catalyst/extended_analysis_exception.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
+#include "lemo/catalyst/analysis/get_view_column_by_name_and_ordinal.hpp"
+#include "lemo/catalyst/util/pretty_expression.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include <exception>
 namespace lemo::catalyst {
 namespace {
@@ -59,6 +63,7 @@ void ResolutionValidator::validate(const LogicalPlan::Ptr &p) const {
     else if (const auto n=CurrentAccess::get().cast<const Project>(p)) validate_project(*n);
     else if (const auto n=CurrentAccess::get().cast<const Filter>(p)) validate_filter(*n);
     else if (const auto n=CurrentAccess::get().cast<const SubqueryAlias>(p)) validate_subquery_alias(*n);
+    else if (const auto n=CurrentAccess::get().cast<const View>(p)) validate_view(*n);
     else if (const auto n=CurrentAccess::get().cast<const GlobalLimit>(p)) validate_global_limit(*n);
     else if (const auto n=CurrentAccess::get().cast<const LocalLimit>(p)) validate_local_limit(*n);
     else if (const auto n=CurrentAccess::get().cast<const Distinct>(p)) validate_distinct(*n);
@@ -88,6 +93,22 @@ void ResolutionValidator::validate_filter(const Filter &p) const {
     validate(p.child());require(p.condition()->data_type()==duckdb::LogicalType::BOOLEAN,"Output type of a filter must be boolean");expression_validator()->validate(p.condition());
 }
 void ResolutionValidator::validate_subquery_alias(const SubqueryAlias &p) const { validate(p.child());handle_operator_output(p); }
+void ResolutionValidator::validate_view(const View &view) const {
+    validate(view.child());
+    if (view.desc().view_schema_mode(sql::internal::SQLConf::get()->view_schema_binding_enabled()) == ViewSchemaMode::Binding) {
+        const auto explicit_fields = [](const PlanSchema &schema) {
+            auto fields = schema.fields;
+            for (auto &field : fields) field.metadata = field.metadata.without({auto_generated_alias});
+            return fields;
+        };
+        require(explicit_fields(view.schema()) == explicit_fields(view.desc().schema), "View output schema does not match the view description schema");
+    }
+    if (const auto project = CurrentAccess::get().cast<const Project>(view.child()))
+        for (const auto &expression : project->project_list())
+            require(!CurrentAccess::get().cast<const GetViewColumnByNameAndOrdinal>(expression),
+                "Resolved Project under a View cannot contain GetViewColumnByNameAndOrdinal");
+    handle_operator_output(view);
+}
 void ResolutionValidator::validate_global_limit(const GlobalLimit &p) const { validate(p.child());expression_validator()->validate(p.limit_expr()); }
 void ResolutionValidator::validate_local_limit(const LocalLimit &p) const { validate(p.child());expression_validator()->validate(p.limit_expr()); }
 void ResolutionValidator::validate_distinct(const Distinct &p) const { validate(p.child()); }

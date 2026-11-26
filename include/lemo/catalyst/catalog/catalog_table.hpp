@@ -82,6 +82,7 @@ struct BucketSpec {
             std::tie(o.num_buckets,o.bucket_column_names,o.sort_column_names);
     }
 };
+enum class ViewSchemaMode { Binding, Compensation, TypeEvolution, Unsupported, Evolution };
 enum class CatalogTableType { EXTERNAL, MANAGED, VIEW };
 struct CatalogTable {
     TableIdentifier identifier;
@@ -154,6 +155,7 @@ struct CatalogTable {
     PlanSchema partition_schema() const;
     PlanSchema data_schema() const;
     std::map<std::string,std::string> view_sql_configs() const;
+    ViewSchemaMode view_schema_mode(bool schema_binding_enabled) const;
     std::vector<std::string> view_catalog_and_namespace() const;
     std::vector<std::vector<std::string>> view_referred_temp_view_names() const;
     std::vector<std::string> view_referred_temp_function_names() const;
