@@ -171,7 +171,7 @@ c::PlanningBorrow<const c::NativeAggregateFunction> qualify_native_basic_window_
     // restore, including paired statistics. Private binding authentication and
     // native argument/result typing remain mandatory below; a name alone does
     // not qualify a callable or add another aggregate implementation.
-    if(name=="first" || name=="any_value")
+    if(name=="first" || name=="any_value" || name=="last")
         native_window_contract(name,function->children().size(),false);
     else native_aggregate_contract(name,function->children().size(),false);
     return function;
@@ -192,6 +192,9 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d
     const auto frame=access.cast<const c::SpecifiedWindowFrame>(spec->frame_specification());
     if(!spec->resolved() || !frame || !native_basic_window_frame_supported(*frame,!spec->order_spec().empty()))
         throw std::invalid_argument("native aggregate Window requires its analyzed native frame");
+    const bool last=function->definition()->name()=="last";
+    const auto last_policy=last?native_last_ignore_nulls(connection,*function):std::optional<bool>{};
+    if(last && !last_policy)throw std::invalid_argument("native Window Last requires its fixed builtin definition and NULL policy");
     auto bound=restore_native_aggregate_function(connection,*function,false);
     CatalystExpressionCompiler compiler(connection,input);
     std::vector<d::unique_ptr<d::Expression>> arguments;
@@ -203,10 +206,15 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d
         value=arguments[reference.Index()]->Copy();
     });
     auto &call=root->Cast<d::BoundAggregateExpression>();
-    if(call.GetFilter() || call.IsDistinct() || call.GetOrderBys())
+    if((call.GetFilter() && !last_policy) || call.IsDistinct() || call.GetOrderBys())
         throw std::invalid_argument("native Window aggregate has an unsupported intrinsic modifier");
-    auto result=d::make_uniq<d::BoundWindowExpression>(call.GetReturnType(),d::make_uniq<d::BoundAggregateFunction>(call.Function()),
-        nullptr,std::move(call.BindInfoMutable()));
+    // The intrinsic aggregate FILTER is a binding/state description only.
+    // LastValue owns the row-local NULL policy and reads the input once, even
+    // when that input is volatile or can fail; do not copy the FILTER into
+    // the Window or evaluate the argument again for a null test.
+    auto result=last_policy?bind_native_last_value_window(connection,call.GetReturnType(),*last_policy):
+        d::make_uniq<d::BoundWindowExpression>(call.GetReturnType(),d::make_uniq<d::BoundAggregateFunction>(call.Function()),
+            nullptr,std::move(call.BindInfoMutable()));
     result->GetChildrenMutable()=std::move(call.GetChildrenMutable());
     for(auto partition:spec->partition_spec()) {
         auto key=prepare_native_grouping_key(connection,compiler.compile(partition));result->PartitionsMutable().push_back(std::move(key.key));

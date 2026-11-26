@@ -21,23 +21,25 @@ auto properties(const d::WindowFunctionProperties &p){return std::tie(p.stabilit
 d::WindowFunction value_builtin(c::NativeValueWindowKind kind) {
     if(kind==c::NativeValueWindowKind::Lead)return d::LeadFun::GetFunction();
     if(kind==c::NativeValueWindowKind::Lag)return d::LagFun::GetFunction();
+    if(kind==c::NativeValueWindowKind::LastValue)return d::LastValueFun::GetFunction();
     return d::NthValueFun::GetFunction();
 }
 void validate(const d::BoundWindowExpression &window,const d::LogicalType &type,bool ignore,c::NativeValueWindowKind kind=c::NativeValueWindowKind::NthValue){
     const auto expected=value_builtin(kind);const auto &fn=window.WindowFunction();
     if(!fn || window.AggregateFunction() || fn->window_enum!=expected.window_enum ||
         callbacks(fn->GetCallbacks())!=callbacks(expected.GetCallbacks()) || properties(fn->GetProperties())!=properties(expected.GetProperties()) ||
-        !window.GetReturnType().EqualsIncludingCollation(type) || window.IgnoreNulls()!=ignore || window.GetChildren().size()!=(kind==c::NativeValueWindowKind::NthValue?size_t(2):size_t(3)))
+        !window.GetReturnType().EqualsIncludingCollation(type) || window.IgnoreNulls()!=ignore || window.GetChildren().size()!=(kind==c::NativeValueWindowKind::LastValue?size_t(1):kind==c::NativeValueWindowKind::NthValue?size_t(2):size_t(3)))
         throw std::invalid_argument("native NthValue is not the fixed builtin value-window implementation");
 }
 d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,const d::LogicalType &type,int32_t offset,bool ignore,c::NativeValueWindowKind kind=c::NativeValueWindowKind::NthValue){
     d::unique_ptr<d::BoundWindowExpression> result;
     connection.context->RunFunctionInTransaction([&]{
-        auto &entry=d::Catalog::GetEntry<d::WindowFunctionCatalogEntry>(*connection.context,d::QualifiedName(d::Identifier("system"),d::Identifier("main"),d::Identifier(kind==c::NativeValueWindowKind::Lead?"lead":kind==c::NativeValueWindowKind::Lag?"lag":"nth_value")));
+        auto &entry=d::Catalog::GetEntry<d::WindowFunctionCatalogEntry>(*connection.context,d::QualifiedName(d::Identifier("system"),d::Identifier("main"),d::Identifier(kind==c::NativeValueWindowKind::Lead?"lead":kind==c::NativeValueWindowKind::Lag?"lag":kind==c::NativeValueWindowKind::LastValue?"last_value":"nth_value")));
         d::vector<std::pair<d::Identifier,d::unique_ptr<d::Expression>>> arguments;
         arguments.emplace_back(d::Identifier(),d::make_uniq<d::BoundReferenceExpression>(type,0));
-        arguments.emplace_back(d::Identifier(),d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(offset)));
-        if(kind!=c::NativeValueWindowKind::NthValue)
+        if(kind!=c::NativeValueWindowKind::LastValue)
+            arguments.emplace_back(d::Identifier(),d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(offset)));
+        if(kind==c::NativeValueWindowKind::Lead || kind==c::NativeValueWindowKind::Lag)
             arguments.emplace_back(d::Identifier(),d::make_uniq<d::BoundConstantExpression>(d::Value(type)));
         d::vector<d::LogicalType> orders,arg_orders;d::ErrorData error;
         result=d::FunctionBinder(*connection.context).BindWindowFunction(entry,std::move(arguments),error,orders,arg_orders);
@@ -115,6 +117,14 @@ void validate_native_nth_value_window(const d::BoundWindowExpression &window) {
     if(!window.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()) ||
         window.GetChildren()[1]->GetReturnType()!=d::LogicalType::BIGINT)
         throw std::invalid_argument("native NthValue Window argument types differ from its fixed kernel");
+}
+d::unique_ptr<d::BoundWindowExpression> bind_native_last_value_window(d::Connection &connection,const d::LogicalType &type,bool ignore) {
+    return bind_template(connection,type,0,ignore,c::NativeValueWindowKind::LastValue);
+}
+void validate_native_last_value_window(const d::BoundWindowExpression &window) {
+    validate(window,window.GetReturnType(),window.IgnoreNulls(),c::NativeValueWindowKind::LastValue);
+    if(!window.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()))
+        throw std::invalid_argument("native LastValue Window argument type changed");
 }
 void validate_native_lead_lag_window(const d::BoundWindowExpression &window) {
     const auto kind=window.WindowFunction() && window.WindowFunction()->window_enum==d::ExpressionType::WINDOW_LEAD?

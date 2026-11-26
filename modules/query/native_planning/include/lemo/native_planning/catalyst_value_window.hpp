@@ -14,6 +14,9 @@ void validate_native_lead_lag_window(const duckdb::BoundWindowExpression &);
 // the lazy default CASE and a separate presence kernel over one input slot.
 duckdb::unique_ptr<duckdb::BoundWindowExpression> compile_native_lead_lag_kernel(
     duckdb::Connection &, const catalyst::WindowExpression &, const catalyst::AttributeSeq &, bool presence = false);
+duckdb::unique_ptr<duckdb::BoundWindowExpression> bind_native_last_value_window(
+    duckdb::Connection &, const duckdb::LogicalType &, bool ignore_nulls);
+void validate_native_last_value_window(const duckdb::BoundWindowExpression &);
 void validate_native_nth_value_window(const duckdb::BoundWindowExpression &);
 duckdb::unique_ptr<duckdb::BoundWindowExpression> restore_native_nth_value(duckdb::Connection &, const catalyst::NthValue &);
 execution::PlanningBorrow<const catalyst::OptimizeWindowFunctionsBackend> make_native_window_functions_backend(

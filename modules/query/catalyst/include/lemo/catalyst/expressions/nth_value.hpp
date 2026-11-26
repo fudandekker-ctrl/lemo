@@ -19,7 +19,7 @@
 #include "lemo/catalyst/expressions/window_functions.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 namespace lemo::catalyst {
-enum class NativeValueWindowKind { NthValue, Lead, Lag };
+enum class NativeValueWindowKind { NthValue, Lead, Lag, LastValue };
 class NativeNthValueDefinition : public execution::PlanningHeapObject {
 protected:
     explicit NativeNthValueDefinition(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}

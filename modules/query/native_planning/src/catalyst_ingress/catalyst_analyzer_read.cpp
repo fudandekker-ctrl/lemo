@@ -567,7 +567,10 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
             // Authenticate the real private aggregate owner/environment without
             // evaluating arguments or inventing a frame in this read callback.
             const auto restored=restore_native_aggregate_function(connection,*native);
-            require(!restored->GetFilter() && !restored->IsDistinct() && !restored->GetOrderBys(),
+            const auto last_policy=native_last_ignore_nulls(connection,*native);
+            require(native->definition()->name()!="last" || last_policy.has_value(),
+                "native Window Last requires its fixed builtin definition and NULL policy");
+            require((!restored->GetFilter() || last_policy.has_value()) && !restored->IsDistinct() && !restored->GetOrderBys(),
                 "native Window aggregate has an unsupported intrinsic modifier");
             const auto frame=expression->window_spec()->frame_specification();
             const bool unspecified=bool(c::CurrentAccess::get().cast<const c::UnspecifiedFrame>(frame));
