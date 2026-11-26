@@ -1509,6 +1509,18 @@ Worker 准入后，原 Coordinator 调用 source observer 的 validate_source_re
 
 本包经用户明确确认扩大现有准入状态转换后实现，初始源码提交 `2f28e9556`，合并并发模块拆分 `5c2e81f8c`；occurrence alias/LP 记录交接随同完成。实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ASPE.scala:585–642 的两次缓存选择、QueryStageExec.scala:200–220 的真实 Shuffle 与复用 outcome，以及 AdaptiveQueryExecSuite.scala:520–536 的 reuse 断言；项目实读原 action receipt/close、registry runtime/record/close、compiler 输入复核与 TreeNode transform 的 equal-copy 行为，并读取 reuse_exchange_and_subquery_test.cpp 的实际 fixture。未核读完整上游失败/取消 suite。未新增或执行测试、未编译或独立 review，无本包运行报告；仍需集中覆盖不同 cut 的第一次/第二次命中、未提交缓存 Stage、共享分支、同 cut 直接复用、首次无物化围栏、关闭优化、Worker 拒绝、缓存变化、失效/取消与 GC。mapper/split、特殊属性输入域及旧 CollectMetrics 断言不在本次新增支持范围。
 
+### Mapper／split 输入域：下一完整工作包
+
+当前取证基线 `240cb85a9`。`NativeAQEShuffleReadGeneration::select` / `read_range` 已把四种 source PartitionSpec 映射为半开 mapper×reducer 矩形；`PlanInput::shuffle` 已携带 Task-ID 排序 mapper 范围及 reducer 范围，原 Worker Shuffle 路径可以承接这些坐标。这个事实不证明 source candidate 已可采用：`PhysicalShuffleReadGroup` / `shuffle_read_analysis.hpp` 仍只证明完整 mapper 域下的连续 reducer 分组，`replay_source_shuffle_read_boundaries` 只合并既有 reducer Task。typed validation 的 MapRange 目前限定 probe 能力，普通 Shuffle 覆盖要求每个 reducer 的完整 mapper 域，且拒绝重复输入；不能只移除 source replay 的 mapper/split 拒绝分支。
+
+拟议完整包扩展原输入合同及其证明，沿原模块实现，不新增 Worker 数据协议、Stage 类型、执行引擎或运行时输出权威。source compiler 保存四种 specs 的实际二维域、原 mapper Task-ID 排序及真实 read occurrence；原 plan 层区分独立 row/probe 覆盖与 Join 的联合配对覆盖，签发 typed 结果；master replay 从原计算模板生成对应 Task 输入/分区身份，并同步后续完整 mapper 域与 immutable Job definition；entry prefix/registry 保存原 specs 和来源围栏，source 回执/恢复消费同一已认证版本。mapper 序号绝不能当作 Task ID；改变后缀 Task 个数须继续保原 Result/source Job、冻结域、输入输出 schema 与现有取消/安装失败合同。
+
+覆盖证明须区分两类语义。local／单侧 split 的矩形并集必须覆盖原输入不重不漏；普通 coalesced reducers 继续用原紧凑边界路径。skew Join 不能要求两侧 specs 相等，也不能把重复 partner 判成多读错误：按 source 顺序将左右 specs 配对，证明每个 reducer 的左右 mapper 配对空间恰好覆盖，并按 join type 限制可拆的一侧，避免 outer/semi/anti 重复产生未匹配结果。物理属性与本地计算能力仍由原 source ValidateRequirements／native fragment contract 判定；不能用放宽验证把本地不支持的计算签发为可执行。零 mapper、真实全零、被统计省略的空域分别证明；未知统计不等于空数据，不逐 cell 展开大矩阵。
+
+固定上游已实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ShuffledRowRDD.scala:175–226 四种 reader 坐标、OptimizeShuffleWithLocalRead.scala 的 PartialMapper 生成与 OptimizeSkewedJoin.scala:100–190 的按 join type 分侧拆分和笛卡尔配对；AdaptiveQueryExecSuite.scala:258–282 的 local read 分区计数及 817–845 的 SMJ/SHJ join-type suite 入口。尚未核读完整用例和 MapOutputTracker preferred-location 合同，不能据输入矩形已有源码宣称 locality 或端到端 skew 已迁移。需要集中验非连续 Task ID、共享输入独立布局、不同侧分片数、配对重复/遗漏、零域、关闭规则、Worker 拒绝、输入失效和取消/GC。
+
+已向用户说明这次需要扩展原 Task 输入覆盖合同并请求确认；该完整包尚未实现，不把方案记为能力。当前继续保 mapper/split 资格拒绝。仅完成源码取证及方案记录，未编译、测试或独立 review，无本包运行报告。
+
 ### 共享 producer 的见证与消费位置
 
 当前 native qualified reuse 在 `ReuseExchangeAndSubquery::apply` 中用同一个实际 Hash Exchange 加各 occurrence 的 Project/Alias 表达共享；一般 `ReusedExchangeExec` 叶子仍被 native preparation 明确拒绝。本次不扩展隐藏 child 的叶子遍历，也不增加 Stage 创建、缓存或调度权威。候选归一化已有按实际节点的 memo；cut 见证收集现在同样按节点身份只遍历一次，避免共享子图随消费路径重复展开和重复持有同一 producer 的 Roots。读取路径收集继续逐 occurrence 运行，保留各分支独立位置、输出身份和 read specs；不能把 producer 去重移到消费路径收集。
