@@ -5,7 +5,7 @@
 ## 共享原生分析交接
 
 该阶段核对固定 DuckDB 2.0.0 的 `src/planner/planner.cpp::CreatePlan`、
-`src/optimizer/optimizer.cpp::OptimizeStatement`、`src/function/function_binder.cpp` 的
+`modules/query/optimizer/src/optimizer.cpp::OptimizeStatement`、`src/function/function_binder.cpp` 的
 NULL handling/bind-expression callback、`src/parser/literal.cpp` 及
 `test/common/test_literal.cpp`，以及 VALUES Binder 的
 `src/planner/binder/tableref/bind_expressionlistref.cpp`。采用公开 Planner API、SPECIAL_HANDLING 与绑定后移除观察器；

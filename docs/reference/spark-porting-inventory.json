@@ -147,7 +147,7 @@
       "depends_on": [],
       "contract_to_preserve": "TreeNode/Origin/tag、children、复制、上下行改写、结构相等、pattern/pruning",
       "cspark_candidates": [
-        "include/lemo/catalyst/trees/tree_node.hpp"
+        "modules/query/catalyst/include/lemo/catalyst/trees/tree_node.hpp"
       ],
       "adaptation_to_review": "永久 TreeNode；C++ 显式复制代替 Product/反射，不简化合同",
       "source_anchors": [
@@ -170,7 +170,7 @@
       ],
       "contract_to_preserve": "Expression/NamedExpression/ExprId、Attribute/Alias、引用、canonicalized/semanticEquals、非确定性",
       "cspark_candidates": [
-        "include/lemo/catalyst/expressions/expression.hpp",
+        "modules/query/catalyst/include/lemo/catalyst/expressions/expression.hpp",
         "include/cspark/common/expression.hpp"
       ],
       "adaptation_to_review": "自有表达式树；DuckDB 绑定为语义附件，不能用原生槽代替全局身份",
@@ -220,7 +220,7 @@
       "contract_to_preserve": "Rule/Batch/Once/FixedPoint、终止与上限、输入/结果完整性、幂等和观测",
       "cspark_candidates": [
         "include/cspark/plan/native_optimizer.hpp",
-        "src/native_planning/optimizer.cpp"
+        "modules/query/native_planning/src/optimizer.cpp"
       ],
       "adaptation_to_review": "执行机制按源码移植；必要规则不随可选优化禁用",
       "source_anchors": [
@@ -243,7 +243,7 @@
       ],
       "contract_to_preserve": "LogicalPlan、叶/单子/双子、Project/Filter/Join/Aggregate、集合/窗口/CTE/子查询/写入描述",
       "cspark_candidates": [
-        "include/lemo/catalyst/plans/logical/logical_plan.hpp",
+        "modules/query/catalyst/include/lemo/catalyst/plans/logical/logical_plan.hpp",
         "include/cspark/plan/native_query.hpp"
       ],
       "adaptation_to_review": "按上游字段建模；不沿用临时 groups/calls 聚合模型",
@@ -269,8 +269,8 @@
       "contract_to_preserve": "类型、函数/CAST、NULL/错误/稳定性、聚合/窗口定义、排序比较",
       "cspark_candidates": [
         "include/cspark/native_planning/semantic.hpp",
-        "src/native_planning/query.cpp",
-        "src/duckdb/types.cpp"
+        "modules/query/native_planning/src/query.cpp",
+        "modules/engine/duckdb/src/types.cpp"
       ],
       "adaptation_to_review": "不搬 Spark 计算内核和类型规则；保留框架所需节点/属性，由 DuckDB 定型与执行",
       "source_anchors": [
@@ -300,9 +300,9 @@
       ],
       "contract_to_preserve": "Analyzer/CheckAnalysis、解析/校验批次、作用域与输出完整性",
       "cspark_candidates": [
-        "src/frontend/pg/plan_adapter.c",
-        "src/frontend/pg_adapter.cpp",
-        "src/native_planning/analysis.cpp"
+        "modules/frontend/postgres/src/pg/plan_adapter.c",
+        "modules/frontend/postgres/src/pg_adapter.cpp",
+        "modules/query/native_planning/src/analysis.cpp"
       ],
       "adaptation_to_review": "PG 权限/已解析关系保留；后端类型/函数绑定适配 DuckDB",
       "source_anchors": [
@@ -329,7 +329,7 @@
       ],
       "contract_to_preserve": "Optimizer 批次/不可排除规则、谓词/投影/聚合/子查询/集合等改写",
       "cspark_candidates": [
-        "src/native_planning/optimizer.cpp",
+        "modules/query/native_planning/src/optimizer.cpp",
         "src/optimizer"
       ],
       "adaptation_to_review": "规则逐项保留前置条件；计算语义条件向 DuckDB 取事实",
@@ -360,7 +360,7 @@
       "contract_to_preserve": "Statistics/ColumnStat/LogicalPlanStats、估算与失效、JoinReorderDP/搜索",
       "cspark_candidates": [
         "include/cspark/common/statistics.hpp",
-        "src/optimizer/join_order.cpp",
+        "modules/query/optimizer/src/join_order.cpp",
         "docs/reference/optimizer-statistics.md"
       ],
       "adaptation_to_review": "固定事实、模型估计、运行统计分开；类型宽度适配，不以文件字节代替内存",
@@ -389,8 +389,8 @@
       ],
       "contract_to_preserve": "QueryPlanner/GenericStrategy、planLater、SparkPlanner/Strategies、候选与逻辑链接",
       "cspark_candidates": [
-        "src/cli/query_planning.cpp",
-        "src/native_planning/physical.cpp",
+        "modules/application/src/query_planning.cpp",
+        "modules/query/native_planning/src/physical.cpp",
         "include/cspark/optimizer/physical.hpp"
       ],
       "adaptation_to_review": "直接消费长期 LP；不得 LP→DuckDB 全局关系树→识别回 PP",
@@ -418,7 +418,7 @@
       "cspark_candidates": [
         "include/cspark/plan/physical_plan.hpp",
         "include/cspark/plan/physical_nodes.hpp",
-        "src/cli/query_planning.cpp"
+        "modules/application/src/query_planning.cpp"
       ],
       "adaptation_to_review": "引入同体系物理树；现有端口图降为运行编译表示，唯一规划权威",
       "source_anchors": [
@@ -442,9 +442,9 @@
       ],
       "contract_to_preserve": "Project/Filter、Join、Partial/Final Aggregate、Sort/Limit/Window/Union 等节点和输入域",
       "cspark_candidates": [
-        "src/native_planning/physical.cpp",
+        "modules/query/native_planning/src/physical.cpp",
         "include/cspark/plan/physical_node_list.inc",
-        "src/native_planning/physical_aggregate.cpp"
+        "modules/query/native_planning/src/physical_aggregate.cpp"
       ],
       "adaptation_to_review": "移植描述/要求和策略；完整本地计算区域统一降低到 DuckDB，不搬逐行执行器",
       "source_anchors": [
@@ -474,7 +474,7 @@
       "contract_to_preserve": "Distribution/Partitioning/ShuffleSpec、satisfies/createPartitioning、SortOrder、键兼容",
       "cspark_candidates": [
         "include/cspark/plan/physical_types.hpp",
-        "src/plan/physical_properties.cpp"
+        "modules/query/plan/src/physical_properties.cpp"
       ],
       "adaptation_to_review": "DuckDB Hash/比较；核对后保留精确桶/键证明，补齐上游组合合同",
       "source_anchors": [
@@ -498,9 +498,9 @@
       ],
       "contract_to_preserve": "EnsureRequirements、Exchange、Shuffle/Broadcast/Reuse、排序和两侧兼容",
       "cspark_candidates": [
-        "src/master/planning/physical.cpp",
-        "src/plan/physical_rdd.cpp",
-        "src/optimizer/hash_partitioning.cpp"
+        "modules/distributed/master/src/planning/physical.cpp",
+        "modules/query/plan/src/physical_rdd.cpp",
+        "modules/query/optimizer/src/hash_partitioning.cpp"
       ],
       "adaptation_to_review": "必要满足与可选复用分离；对接现有 Shuffle 和原生批次边界",
       "source_anchors": [
@@ -528,7 +528,7 @@
       "contract_to_preserve": "LogicalQueryStage/QueryStageExec、物化统计、剩余 LP/PP 重优化和安装",
       "cspark_candidates": [
         "include/cspark/master/planning.hpp",
-        "src/native_planning/adaptive.cpp",
+        "modules/query/native_planning/src/adaptive.cpp",
         "include/cspark/master/adaptive_plan_state.hpp"
       ],
       "adaptation_to_review": "保留 generation/Attempt/选中输出权威；有界片段修订不等同完整 AQE",
@@ -557,9 +557,9 @@
       ],
       "contract_to_preserve": "扫描分区、固定来源、写入描述与提交交接",
       "cspark_candidates": [
-        "src/plan/source_binding.cpp",
-        "src/native_planning/task.cpp",
-        "src/worker/fragment_execution.cpp"
+        "modules/query/plan/src/source_binding.cpp",
+        "modules/query/native_planning/src/task.cpp",
+        "modules/distributed/worker/src/fragment_execution.cpp"
       ],
       "adaptation_to_review": "原始读取/结果/表写入归 DuckDB/现有存储；Spark 数据源插件不是整体替换范围",
       "source_anchors": [
@@ -585,8 +585,8 @@
       ],
       "contract_to_preserve": "会话/配置、Planner/Analyzer/Optimizer 装配、语义环境",
       "cspark_candidates": [
-        "src/native_planning/runtime.cpp",
-        "src/cli/sql_execution.cpp"
+        "modules/query/native_planning/src/runtime.cpp",
+        "modules/application/src/sql_execution.cpp"
       ],
       "adaptation_to_review": "PG 会话与固定 BindingEnvironment；不搬 SparkSession/JVM 进程布局",
       "source_anchors": [
@@ -640,7 +640,7 @@
       "contract_to_preserve": "RDD/Dependency/Partition、窄依赖/Shuffle 与分区计算合同",
       "cspark_candidates": [
         "include/cspark/plan/rdd.hpp",
-        "src/plan/physical_rdd.cpp"
+        "modules/query/plan/src/physical_rdd.cpp"
       ],
       "adaptation_to_review": "现有运行图按源码核对；compute 对接完整 DuckDB Task",
       "source_anchors": [
@@ -687,7 +687,7 @@
       "cspark_candidates": [
         "include/cspark/master/dag_scheduler.hpp",
         "include/cspark/master/task_scheduler.hpp",
-        "src/master/recovery"
+        "modules/distributed/master/src/recovery"
       ],
       "adaptation_to_review": "保留唯一状态权威；不搬 JVM/RPC 基础设施，差异逐项核对",
       "source_anchors": [
@@ -762,8 +762,8 @@
       "contract_to_preserve": "Shuffle 依赖、map 输出、读取/失效与失败交接",
       "cspark_candidates": [
         "include/cspark/master/shuffle_manager.hpp",
-        "src/master/query/shuffle_manager.cpp",
-        "src/worker/shuffle_io.cpp"
+        "modules/distributed/master/src/query/shuffle_manager.cpp",
+        "modules/distributed/worker/src/shuffle_io.cpp"
       ],
       "adaptation_to_review": "复用现有传输/物化；按输出/Attempt 合同适配，Task 内算子不强制物化",
       "source_anchors": [

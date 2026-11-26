@@ -4,7 +4,7 @@
 
 ## frontend：保留后端契约，删除旧编译器专属断言
 
-原 tests/frontend/frontend_test.cpp 移为 tests/plan/planning_contracts_test.cpp，入口 frontend 改为 planning_contracts。用显式 owned Projection/Filter、Join、Grouped SUM 测试计划，沿既有 validate/lower API 检查，不解析 SQL。移除 entry/frontend 链接和私有 Planner wrapper/debug 环境；标签由 frontend 改为 integration/master/plan/storage。benchmarking 中引用与命令已更新，历史交付记录不追改。
+原 modules/frontend/postgres/tests/frontend_test.cpp 移为 modules/query/plan/tests/planning_contracts_test.cpp，入口 frontend 改为 planning_contracts。用显式 owned Projection/Filter、Join、Grouped SUM 测试计划，沿既有 validate/lower API 检查，不解析 SQL。移除 entry/frontend 链接和私有 Planner wrapper/debug 环境；标签由 frontend 改为 integration/master/plan/storage。benchmarking 中引用与命令已更新，历史交付记录不追改。
 
 保留：稳定字段和 relation 身份、NULL/类型/宽 DECIMAL 运算与溢出、非法日期/表达式拒绝、源 Schema 变化拒绝、Parquet 类型/重复文件/统计、Auto/Broadcast/Shuffle 与字节/分区阈值、物理 Schema、编码/解码、恢复用 pinned snapshot/HDFS/empty 描述和损坏 wire 拒绝。
 
@@ -12,7 +12,7 @@
 
 - 私有 SQL 编译器必须拒绝 DECIMAL 乘法及 INSERT 的旧限制；不再把旧 helper 的能力边界声明为正式 PG 前端边界。
 - PG 导出必须为格式 3 的实现形状断言；保留两份 self Join 来源和实际 owned lowering 检查，公开支持格式本身未修改。
-- Count/Sum 输出类型与 grouped aggregate 阶段数的重复断言：tests/plan/bound_plan_test.cpp 已有 AggregateSet 的类型/nullability 校验、COUNT merge overflow、having/group/result ID 空间及两阶段 lowering 实际检查（本次实际运行通过）。保留本项 grouped SUM 物理计划的恢复 codec 观察。
+- Count/Sum 输出类型与 grouped aggregate 阶段数的重复断言：modules/query/plan/tests/bound_plan_test.cpp 已有 AggregateSet 的类型/nullability 校验、COUNT merge overflow、having/group/result ID 空间及两阶段 lowering 实际检查（本次实际运行通过）。保留本项 grouped SUM 物理计划的恢复 codec 观察。
 - 绑定字符串/数值混用的重复 SQL 检查改由保留的 comparison_expression 类型拒绝覆盖；SUM text 仍显式检查 sum_type 拒绝，不宣称测试 PG parser。
 
 本片只改变测试输入和依赖，不修改算子、规划、调度或恢复机制，不新增上游实现迁移声明。

@@ -1,0 +1,253 @@
+#include "native_rdd_compile_internal.hpp"
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/main/connection.hpp>
+#include "lemo/spark_task/scalar_eval.hpp"
+#include "lemo/execution/window/window_group_limit_exec.hpp"
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/rdd_scan_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/expand_exec.hpp"
+#include "lemo/spark_task/expand.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/spark_task/input.hpp"
+#include "lemo/spark_task/region.hpp"
+#include "lemo/native_planning/fragment_compilation.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/rdd/dependency.hpp"
+#include <unordered_set>
+#include "lemo/catalyst/expressions/bound_attribute.hpp"
+#include <limits>
+#include <numeric>
+namespace lemo {
+namespace e = execution;
+namespace c = catalyst;
+namespace d = duckdb;
+using namespace native_rdd_compile_detail;
+NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD &rdd,
+        const Schema &input_storage, const std::optional<Schema> &output_storage) {
+    auto access = e::CurrentAccess::get();
+    const auto actual = access.cast<const e::ExpandExec>(rdd.region());
+    require(actual && rdd.parent(), "Expand body requires its actual unary RDD owner");
+    NativeNarrowPlanningRDD::validate_input(rdd.region(), rdd.parent(), {}, {}, rdd.services(), rdd.context());
+    auto input_layout = native_rdd_output_layout(rdd.parent(), input_storage);
+    input_layout->validate(*rdd.parent(), input_storage);
+    NativeTaskSource source; source.port = 1; source.identity = "__native_expand_seed_output";
+    source.schema = input_storage;
+    auto session = rdd.planning_services()->open_compile_session();
+    require(bool(session), "Expand body compile session unavailable");
+    auto &connection = session->connection(); auto binder = d::Binder::CreateBinder(*connection.context);
+    const auto input = [&] {
+        return compile_native_boundary_input(connection, actual->child()->output(), source, *binder,
+            NativeInputProjection::columns(input_layout->business_to_storage()));
+    };
+    NativeLogicalPlan plan; NativeRDDOutputLayout::Ptr layout; Schema output;
+    if (actual->output().empty()) {
+        // Only the ordinary zero-business consumer may certify its public layout.
+        output = native_rdd_task_output_schema(rdd, output_storage);
+        const auto unnest = binder->GenerateTableIndex(), projection = binder->GenerateTableIndex();
+        plan.root = compile_native_expand_row_witness(connection, *actual, input(), unnest,
+            projection, binder->GenerateTableIndex());
+    } else {
+        NativeTaskRegionOptions options;options.binder=binder.get(); options.allocate_index = [&] { return binder->GenerateTableIndex(); };
+        NativeTaskInputBinding binding{actual->child(), [&](d::Connection &, const NativeTaskIndexAllocator &) { return input(); }};
+        plan.root = compile_native_task_region(connection, rdd.region(), {binding}, options);
+        layout = native_rdd_output_layout(rdd.self(), output_storage);
+        const auto proof = retain_native_row_domains(plan.root, *binder);
+        layout->validate_native(rdd, *plan.root, proof); output = layout->storage_schema();
+    }
+    plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
+    for (const auto &field : output) plan.names.emplace_back(field.name);
+    auto checked = finalize_native_task_fragment(serialize_native_expand_fragment(connection, plan), {source}, output);
+    return {std::move(checked), 1, {{0, 1}}, std::move(layout)};
+}
+
+NativeRDDCompiledRegion compile_native_expand_output(const NativeNarrowPlanningRDD &rdd,
+        const std::optional<Schema> &output_storage) {
+    const auto actual = e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region());
+    require(actual && actual->output().empty(), "Expand row-domain output requires its actual zero-business owner");
+    auto layout = native_rdd_output_layout(rdd.self(), output_storage);
+    NativeTaskSource source; source.port = 1; source.identity = "__native_expand_private_marker";
+    source.schema = native_rdd_task_output_schema(rdd);
+    auto session = rdd.planning_services()->open_compile_session();
+    require(bool(session), "Expand row-domain compile session unavailable");
+    auto &connection = session->connection(); auto binder = d::Binder::CreateBinder(*connection.context);
+    NativeLogicalPlan plan;
+    plan.root = compile_native_boundary_input(connection, actual->output(), source, *binder, NativeInputProjection::columns({}));
+    const auto proof = retain_native_row_domains(plan.root, *binder); layout->validate_native(rdd, *plan.root, proof);
+    plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
+    for (const auto &field : layout->storage_schema()) plan.names.emplace_back(field.name);
+    auto checked = finalize_native_task_fragment(serialize_native_fragment(connection, plan), {source}, layout->storage_schema());
+    return {std::move(checked), 1, {{0, 1}}, std::move(layout)};
+}
+
+namespace native_rdd_compile_detail {
+bool has_local_expand(const NativeBatchPlanningRDD &root) {
+    auto current = root.self();
+    while (const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(current)) {
+        if (e::CurrentAccess::get().cast<const e::ExpandExec>(narrow->region())) return true;
+        if (!::lemo::is_native_projection(narrow->region()) &&
+            !e::CurrentAccess::get().cast<const e::FilterExec>(narrow->region()) &&
+            !e::CurrentAccess::get().cast<const e::SortExec>(narrow->region()) &&
+            !e::CurrentAccess::get().cast<const e::BaseLimitExec>(narrow->region())) return false;
+        current = narrow->parent();
+    }
+    return false;
+}
+} // namespace native_rdd_compile_detail
+
+namespace native_rdd_compile_detail {
+NativeRDDCompiledRegion compose_expand_output(NativeRDDCompiledRegion producer, NativeRDDCompiledRegion consumer) {
+    NativeTaskRegion region; std::vector<std::shared_ptr<const TaskComputationBase>> children;
+    uint32_t input_node = 1; const auto &fragment = producer.computation->fragment();
+    if (const auto existing = producer.computation->region()) {
+        region = *existing;
+        require(region.outputs.size() == 1 && region.outputs[0].port == 0, "Expand requires one complete producer output");
+        input_node = region.outputs[0].node; children = producer.computation->children();
+    } else {
+        NativeExecutionRegionNode node; node.identity = 1; node.fragment = fragment;
+        for (const auto &source : fragment.sources) node.inputs.push_back({source.port, 0, source.port, {}});
+        if (fragment.range_input || fragment.collection_partitions) {
+            require(fragment.sources.empty(), "Expand source recipe cannot acquire external inputs");
+            region.version = 4; node.partition_id = 0; node.computation_identity = 1;
+        }
+        region.nodes.push_back(std::move(node)); children.push_back(producer.computation);
+    }
+    const auto &output = consumer.computation->fragment();
+    require(!consumer.computation->region() && output.sources.size() == 1 && output.sources[0].schema == fragment.output_schema,
+        "Expand consumer must read its exact complete producer schema");
+    const auto identity = uint32_t(region.nodes.size() + 1);
+    region.nodes.push_back({identity, output, {{output.sources[0].port, input_node, 0, {}}}});
+    region.outputs = {{0, identity}}; children.push_back(consumer.computation);
+    auto checked = make_native_region_base(std::move(region), fragment.sources, std::move(children));
+    return {std::move(checked), producer.source_port, std::move(producer.ports), std::move(consumer.output_layout)};
+}
+} // namespace native_rdd_compile_detail
+
+NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &rdd, const std::optional<Schema> &storage_schema) {
+    const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(rdd.self());
+    if (narrow && has_local_expand(rdd)) {
+        if (!rdd.get_num_partitions())
+            return compile_native_rdd_region(NativeRDDRegionSelection{rdd.self(), {}}, storage_schema);
+        auto producer = compile_native_rdd_region(*narrow->parent());
+        if (e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region())) {
+            auto body = compile_native_expand_body(*narrow, producer.output_layout->storage_schema(), storage_schema);
+            auto result = compose_expand_output(std::move(producer), std::move(body));
+            if (rdd.region()->output().empty())
+                result = compose_expand_output(std::move(result), compile_native_expand_output(*narrow, storage_schema));
+            return result;
+        }
+        NativeRDDRegionSelection selection{rdd.self(), {{rdd.region()->children()[0], narrow->parent(),
+            producer.output_layout->storage_schema()}}};
+        if (native_ordered_local_input_mapping(*narrow))
+            selection.inputs[0].role = NativeRDDRegionInputRole::OrderedLocalInput;
+        return compose_expand_output(std::move(producer), compile_native_rdd_region(selection, storage_schema));
+    }
+    const auto aggregate = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(rdd.self());
+    if (aggregate && aggregate->phase_binding()->phase() == c::AggregateMode::Partial &&
+            has_local_expand(*aggregate->parent())) {
+        auto producer = compile_native_rdd_region(*aggregate->parent());
+        NativeRDDRegionSelection selected{rdd.self(), {{rdd.region()->children()[0], aggregate->parent(),
+            producer.output_layout->storage_schema()}}};
+        return compose_expand_output(std::move(producer), compile_native_rdd_region(selected, storage_schema));
+    }
+    if(find_native_coalesced_input(rdd))
+        return compile_native_coalesced_region(rdd,storage_schema);
+    if(const auto union_rdd=find_native_union_input(rdd))
+        require(&rdd==union_rdd,"native Union consumer compilation requires its actual Union computed cutoff");
+    if(const auto window_rdd=find_native_window_input(rdd))
+        require(&rdd==window_rdd,"native Window consumer compilation requires its actual Window computed cutoff");
+    NativeRDDRegionSelection selection;selection.root=local_owner(rdd);
+    for (const auto &input:rdd.task_inputs()) selection.inputs.push_back({input.boundary,input.owner,
+        dynamic_cast<const NativeWindowPlanningRDD *>(&rdd)?std::optional<Schema>(native_rdd_task_output_schema(*input.owner)):std::optional<Schema>{},
+        (dynamic_cast<const NativeCollectTailPlanningRDD *>(&rdd) || dynamic_cast<const NativeCollectLimitPlanningRDD *>(&rdd) || dynamic_cast<const NativeTakeOrderedPlanningRDD *>(&rdd)) && e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner)?
+            NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary});
+    return compile_native_rdd_region(selection,storage_schema);
+}
+
+std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_mapping(const NativeNarrowPlanningRDD &rdd) {
+    const auto project=::lemo::native_project_view(rdd.region());
+    const auto filter=e::CurrentAccess::get().cast<const e::FilterExec>(rdd.region());
+    if((!project && !filter) || rdd.region()->output_ordering().empty())return {};
+    require(rdd.parent() && rdd.region()->children().size()==1 &&
+        rdd.region()->children()[0]->fast_equals(*rdd.parent()->region()) &&
+        same_attributes(rdd.region()->children()[0]->output(),rdd.parent()->region()->output()),
+        "ordered local metadata has no actual immediate parent");
+    const auto input=rdd.parent()->region()->output(),output=rdd.region()->output();
+    const auto ordering=rdd.parent()->region()->output_ordering();
+    if(ordering.empty() || output.empty())return {};
+    std::vector<std::optional<uint32_t>> mapping(output.size());
+    for(size_t i=0;i<output.size();++i) {
+        c::Expression::Ptr expression=filter?c::Expression::Ptr(output[i]):c::Expression::Ptr(project->project_list().at(i));
+        while(const auto alias=e::CurrentAccess::get().cast<const c::Alias>(expression))expression=alias->child();
+        const auto reference=e::CurrentAccess::get().cast<const c::AttributeReference>(expression);
+        if(!reference)continue;
+        const int32_t index=c::AttributeSeq(input).index_of(reference->expr_id());
+        require(index>=0 && size_t(index)<input.size(),"ordered local direct reference has no actual input occurrence");
+        const auto &actual=input[size_t(index)];
+        if(filter && output[i]->nullable()!=actual->nullable())return {};
+        require(same_key_reference(*reference,*actual),"ordered local direct reference differs from its actual input occurrence");
+        const auto normalized=output[i]->with_name(actual->name())->with_expr_id(actual->expr_id())->with_qualifier(actual->qualifier());
+        // Do not change an existing ValueId's nullable or annotation contract.
+        // Filter refinement and metadata-changing aliases retain the old path.
+        if(!normalized->fast_equals(*actual))return {};
+        mapping[i]=uint32_t(index);
+    }
+    for(const auto &order:ordering) {
+        const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
+        const int32_t index=key?c::AttributeSeq(input).index_of(key->expr_id()):-1;
+        if(index<0 || !same_key_reference(*key,*input[size_t(index)]) ||
+            std::none_of(mapping.begin(),mapping.end(),[&](const auto &slot){return slot && *slot==uint32_t(index);}))return {};
+    }
+    return mapping;
+}
+
+bool native_expand_in_local_lineage(const NativeBatchPlanningRDD &root) { return has_local_expand(root); }
+
+e::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const NativeBatchPlanningRDD &root) {
+    auto access = e::CurrentAccess::get();
+    auto current = root.self();
+    std::vector<e::PlanningBorrow<const NativeNarrowPlanningRDD>> prefix;
+    e::PlanningBorrow<const NativeNarrowPlanningRDD> expand;
+    while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current)) {
+        if (access.cast<const e::ExpandExec>(narrow->region())) { expand = narrow; break; }
+        if (!::lemo::is_native_projection(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region())) return {};
+        prefix.push_back(narrow);
+        current = narrow->parent();
+    }
+    if (!expand) return {};
+    const auto parts = expand->partitions();
+    require(parts->size() == size_t(expand->get_num_partitions()), "Expand actual partition domain differs");
+    for (const auto &narrow : prefix) {
+        const auto node = narrow->region();
+        const auto parent = narrow->parent();
+        require((::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node)) &&
+            !narrow->sort_binding() && !narrow->limit_binding(),
+            "Expand prefix requires actual Project/Filter consumers");
+        for (const auto &expression : node->expressions())
+            require(expression && expression->deterministic(), "Expand requires deterministic Project/Filter consumers");
+        require(narrow->context() == expand->context() && narrow->services() == expand->services() &&
+            parent->context() == expand->context() && parent->services() == expand->services() &&
+            node->children().size() == 1 && node->children()[0]->fast_equals(*parent->region()) &&
+            same_attributes(node->children()[0]->output(), parent->region()->output()),
+            "Expand consumer lost its actual same-query physical input");
+        if (const auto filter = e::CurrentAccess::get().cast<const e::FilterExec>(node))
+            qualify_native_filter_nullability(*filter, *parent);
+        const auto deps = narrow->dependencies();
+        const auto dependency = deps->size() == 1 ?
+            std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()) : nullptr;
+        require(dependency && dependency->rdd() == parent->native_core() &&
+            *narrow->partitions() == *parts && *parent->partitions() == *parts,
+            "Expand consumer changed its actual one-to-one partition domain");
+        for (size_t i = 0; i < parts->size(); ++i)
+            require(dependency->get_parents(int32_t(i)) == std::vector<int32_t>{int32_t(i)},
+                "Expand consumer changed its actual partition index");
+    }
+    return expand;
+}
+
+} // namespace lemo

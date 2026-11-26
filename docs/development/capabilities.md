@@ -8,7 +8,7 @@
 
 正常链路为 `PG Query → owned NativeQuery / SourceBinding → DuckDB Binder/Planner/Optimizer → PhysicalPlan → PhysicalRDD → Stage/Task → NativeTaskFragment → Worker/DuckDB`。PG PlannedStmt 仅承载外部执行、权限、缓存和 Portal 描述；业务执行不回退 PG Executor。
 
-源码入口：[PG Query 接管](../../src/frontend/pg/plan_adapter.c)、[owned adapter](../../src/frontend/pg_adapter.cpp)、[原生查询构造](../../src/native_planning/query.cpp)、[统一编译组合](../../src/cli/sql_execution.cpp)。Task 和片段版本以[协议](../reference/protocols/task.md)为准。
+源码入口：[PG Query 接管](../../modules/frontend/postgres/src/pg/plan_adapter.c)、[owned adapter](../../modules/frontend/postgres/src/pg_adapter.cpp)、[原生查询构造](../../modules/query/native_planning/src/query.cpp)、[统一编译组合](../../modules/application/src/sql_execution.cpp)。Task 和片段版本以[协议](../reference/protocols/task.md)为准。
 
 ### Spark RDD 组合的源码边界
 
@@ -32,21 +32,21 @@ PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker �
 | 显式 Partial / Merge / Final | 按原生状态类型/合并及序列化回调证明选择 map Partial 和组内合并/Final，FILTER 保留局部调用，DISTINCT 先独立去重；资格不符或关闭时保留合法 Complete；无分组键的完整聚合受 [Stage 生成前的单任务检查](../design/planning/compilation.md#stage-生成前的单任务检查) 约束。普通分组聚合可保留已证明的完整有序组键 Hash 输出，供同元组 Hash Join 或普通分组聚合沿用，受键映射、类型/比较域和桶域证明约束。只有键的 GROUP BY 使用局部分组及完整组归并；分阶段的全局聚合只收集局部状态 | `physical_aggregate.cpp`；[编译 API](../reference/optimizer-framework.md#状态聚合开关)及[部署开关](../guides/deployment/cluster.md#优化开关使用手册) |
 | DISTINCT / DISTINCT ON / 集合 | 普通完整元组 DISTINCT 和 INTERSECT/EXCEPT DISTINCT 已接局部完整元组去重候选，复用 `state_aggregates` 开关与 PartialAggregate；ALL 不去重。最终普通 DISTINCT 的所有键受支持时按完整元组Hash，否则保留合法单键/完整域；INTERSECT/EXCEPT ALL/DISTINCT 的受支持完整对应元组在双侧键数预算内按Hash分桶，超出或不支持时保留合法单键/完整域回退；完整元组比较及重复次数仍由 DuckDB 执行；原有非首键回退保留。DISTINCT ON 的全部物化目标键受支持时按完整有序目标元组聚集完整组，不支持时保留原合法单键/完整域，由原生 ordered FIRST 选行；无法证明的形态保留 Single。UnionAll 按 occurrence 拼接分区域并保留重复分支，不继承文件顺序 | `physical.cpp::extended`、`physical_rdd.cpp`、`physical_stages.cpp` |
 | Sort / TopN / Limit / Offset | 完整排序在 Range 合同证明成立时使用加权采样边界、Range Shuffle、桶内完整排序及桶序交付；终端和中间排序的分布及后备准入见下方 Range Sort；有限 TopN 默认使用逐分区 N+offset 候选、Gather、最终 TopN/offset，关闭 distributed-topn 时完整 Global 受 [Stage 前准入检查](../design/planning/compilation.md#stage-生成前的单任务检查) 约束；内部宽值沿独立 codec 门禁。PP Limit 只接受已绑定常量/UNSET，动态、百分比及未消费 scan-pruned offset 拒绝。PG 外部参数可先 Bind 成值；不能把 PP 不支持动态节点解释成不支持参数 | `physical.cpp::relational`、PG adapter |
-| Generator 分布 | 内置三 BIGINT generate_series 沿物化种子分区展开；单种子常量范围按元素序号静态切片，精确恢复 ordinality。规范物化 seed 已有动态元素位置切片及基于 seed/元素位置的连续编号；未证明布局、动态/相关参数及未知来源仍守既有资格，见[生成器边界](../work-items/native-generators.md#动态-seed-的元素位置切片)；不增加一般 table function/SRF 准入 | `physical_generator.inc`、`fragment.cpp`、`GeneratorSpec.partitioned_seed` |
-| Limit/Offset | 常量有限 N 使用各分区 N+offset 候选，完整全局消费后只执行一次 offset；排序候选保留全部原排序键。OFFSET-only 使用同一物化数据的分区计数前缀和局部截断，有序消费须证明完整 Range 顺序；动态/百分比和未证明求值域仍完整消费，非所有原始数据均可提前求值 | `physical.cpp::build_distributed_limit`、`physical_offset.inc`、`physical_closed.cpp` |
+| Generator 分布 | 内置三 BIGINT generate_series 沿物化种子分区展开；单种子常量范围按元素序号静态切片，精确恢复 ordinality。规范物化 seed 已有动态元素位置切片及基于 seed/元素位置的连续编号；未证明布局、动态/相关参数及未知来源仍守既有资格，见[生成器边界](../work-items/native-generators.md#动态-seed-的元素位置切片)；不增加一般 table function/SRF 准入 | `physical_session_generator.cpp`、`fragment.cpp`、`GeneratorSpec.partitioned_seed` |
+| Limit/Offset | 常量有限 N 使用各分区 N+offset 候选，完整全局消费后只执行一次 offset；排序候选保留全部原排序键。OFFSET-only 使用同一物化数据的分区计数前缀和局部截断，有序消费须证明完整 Range 顺序；动态/百分比和未证明求值域仍完整消费，非所有原始数据均可提前求值 | `physical.cpp::build_distributed_limit`、`physical_session_offset.cpp`、`physical_closed.cpp` |
 | Range Sort | 终端及中间排序共用分布式路径；有序 Project/Filter 保留实际布局和键。采样 Range 的静态补核基线为 2026-11-05 的 `4bada02f`。`range_sort` 编译 API 默认 true；全部合格直接排序键形成原生比较键，Partial/Final Task 采样并选取加权边界，随后 Range 分发和桶内完整排序，支持隐藏键。Range 关闭或不适用时，真实单生产分区仍可完整排序。已证明的多分区原始行 Gather 按 [Stage 生成前的单任务检查](../design/planning/compilation.md#stage-生成前的单任务检查) 拒绝；采样不承诺字节均衡或消除相同完整键热点，详见[范围合同](../design/planning/operators.md#364-顺序窗口与范围辅助)。私有宽整数按原生类型排序，codec 范围图须通过独立格式33/Task43证明 | `physical_range.cpp`、`NativePlanningOptions` |
 | GroupingSets / ROLLUP / CUBE | PG 保存展开集合与 GROUPING；优化后仍有多集合内核时走专用完整输入区域，已展开的 CTE/状态/Union 走普通节点。输入闭合、重复集合、合成 NULL 和私有状态须通过证明，非任意来源通用接入 | `plan_adapter.c`、`physical.cpp`、`physical_closed.cpp` |
 | WITH TIES | Query builder 已实现 row_number/rank 的 peer 与 offset 边界，不再列为一概未实现；DISTINCT SELECT 的排序需能对应输出表达式，实际 LP/片段仍须准入 | `query.cpp::ties_rows/composition_query` |
 | Window | builder 接入下列函数及 ROWS/RANGE/GROUPS、offset/exclusion 描述；多规格拆链并恢复列序。普通 PP Window 的分区键全部满足原生 Hash 资格时使用完整有序键元组共置；不合格组合保留合法单键/完整域路径，内部状态窗口保留原路径。桶内排序/帧由 DuckDB 执行；无分区键先尝试已有全局窗口分解，普通 Window 后备的多分区原始行 Gather 受 [Stage 前校验](../design/planning/compilation.md#stage-生成前的单任务检查) 约束；已接入分解及剩余帧见[全局窗口合同](../design/planning/operators.md#全局窗口的可合并聚合与排名)。内部宽值仅作为格式29/Task39的无损载荷，不取得任意私有类型 Hash 能力 | `native_aggregate.hpp`、`query.cpp`、`physical.cpp::extended` |
-| 无界聚合窗口排除与有序状态 | EXCLUDE CURRENT/GROUP/TIES、有序整帧状态扫描及 VARCHAR/BLOB 原生状态列已有实现及静态核对，构建与运行验证仍有缺口，旧制品报告不能覆盖该实现；精确门禁和上游依据见[详细合同](../design/planning/windows.md#无界聚合帧的排除与有序状态) | `physical_global_window.inc`、`state.cpp` |
-| 全局位置窗口 | 常量 ROWS/GROUPS 偏移累计/后缀沿既有状态扫描后定位；FIRST/LAST/NTH 的位置帧与排除规则沿同源查找；动态 NTILE 沿编号/计数及原生参数校验。有界动态 ROWS/GROUPS 与有界数值/日历 RANGE 沿既有 owner 重叠实现，精确门禁及 IGNORE NULLS 准入缺口见[值域重叠](../design/planning/windows.md#动态有界帧与值域重叠)；无界 ROWS/GROUPS 动态偏移及数值/日历 RANGE 已接[坐标定位与执行族拆分](../design/planning/windows.md#无界偏移与混合调用)，既有记录限本机双 Worker 功能核验；未证明参数保持原路径；坐标位置与有界重叠的既有记录限本机双 Worker 功能核验，含有限消费门禁及相关需求/错误路径，详见[机制与证据](../design/planning/windows.md#坐标帧偏移扫描与动态桶数) | `physical_global_window.inc`、既有拆窗与状态/位置合同 |
+| 无界聚合窗口排除与有序状态 | EXCLUDE CURRENT/GROUP/TIES、有序整帧状态扫描及 VARCHAR/BLOB 原生状态列已有实现及静态核对，构建与运行验证仍有缺口，旧制品报告不能覆盖该实现；精确门禁和上游依据见[详细合同](../design/planning/windows.md#无界聚合帧的排除与有序状态) | `physical_session_window_frames.cpp`、`state.cpp` |
+| 全局位置窗口 | 常量 ROWS/GROUPS 偏移累计/后缀沿既有状态扫描后定位；FIRST/LAST/NTH 的位置帧与排除规则沿同源查找；动态 NTILE 沿编号/计数及原生参数校验。有界动态 ROWS/GROUPS 与有界数值/日历 RANGE 沿既有 owner 重叠实现，精确门禁及 IGNORE NULLS 准入缺口见[值域重叠](../design/planning/windows.md#动态有界帧与值域重叠)；无界 ROWS/GROUPS 动态偏移及数值/日历 RANGE 已接[坐标定位与执行族拆分](../design/planning/windows.md#无界偏移与混合调用)，既有记录限本机双 Worker 功能核验；未证明参数保持原路径；坐标位置与有界重叠的既有记录限本机双 Worker 功能核验，含有限消费门禁及相关需求/错误路径，详见[机制与证据](../design/planning/windows.md#坐标帧偏移扫描与动态桶数) | `physical_session_window_frames.cpp`、既有拆窗与状态/位置合同 |
 | 排名上界候选 | 默认启用 `window-group-limit`：受控排名窗口上界前插入逐分区候选，保留最终完整 Window 与原 Filter。只接安全谓词、相同排名规格等明确形态，不能推广为通用局部 TopN | `optimizer/window_group_limit.cpp` 选择；`physical_window.cpp` 证明/构造 |
 | 子查询与共享 CTE | owned 描述保留 Scalar/EXISTS/ANY/ALL、词法外引用与 owner 阶段，由原生 Binder 去关联；Mark/Single/Delim 保留闭合区域与原生 NULL/基数错误，下游普通聚合/窗口/DISTINCT/集合在该区域输出之外独立分布式规划。非递归物化 CTE 使用 SharedBoundary/SharedRead、独立 occurrence 字段身份与一次生产 | `query.cpp::composition_query`、`physical_closed.cpp`、`physical_shared.cpp` |
 | 求值需求 | 显式 Limit/CTE 的有限/完整需求合并及必要 ClosedEvaluation 区域已接入；不据此承诺通用逐列/条件需求、精确 volatile 次数、存储晚错误或任意有限消费者均等价 | `evaluation_demand.hpp`、`physical_closed.cpp` |
 | 内部状态和宽整数 | AggregateState 仅在布局可无损映射时按列传输；顶层 HUGEINT/UHUGEINT 使用 UUID 固定 16 字节载体，受限 STRUCT 递归使用原生嵌套列，真实类型/构建身份在 Parquet footer 核验。不支持布局拒绝逐值 BLOB 回退；可选部分聚合不合格时保留 Complete。内部角色不成为公开宽整数或一般嵌套类型能力，AggregateState 不能作键；列式 I/O 及 UHUGEINT/STRUCT 边界的静态补核基线为 2026-11-04 的 `2a58026a` | `state.cpp::native_boundary_storage_type`、`physical_aggregate.cpp`；布局、复制成本与源码依据由[聚合参考](../reference/aggregation.md#native-io-performance-audit)维护 |
 | 列映射、可空性与顺序 | SlotBinding 支持完整文件到消费者的子集/重排；公共结果只允许有证明的可空性拓宽；排序隐藏键沿行保持链保留、消费者重建顺序、末端裁列。公共 Schema 仍拒绝重复名称，一般非空证明与最小裁列不由本行宣称通用支持 | `physical.cpp`、`physical_plan.cpp`、`common/schema.cpp::validate_schema` |
 
-上述 `physical*.cpp/inc` 未写目录者属于 [native_planning](../../src/native_planning/physical.cpp)；RDD/Stage 展开属于 [master/planning](../../src/master/planning/physical_stages.cpp)。单个门禁接受不等于完整执行图可运行，最终仍须通过原生 codec、实际输入覆盖和 Worker 能力核验。
+上述 `physical*.cpp/inc` 未写目录者属于 [native_planning](../../modules/query/native_planning/src/physical.cpp)；RDD/Stage 展开属于 [master/planning](../../modules/distributed/master/src/planning/physical_stages.cpp)。单个门禁接受不等于完整执行图可运行，最终仍须通过原生 codec、实际输入覆盖和 Worker 能力核验。
 
 ### 优化器、复用与 AQE
 
@@ -61,7 +61,7 @@ PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker �
 | AQE coalesce | Coordinator 在依赖就绪、消费者未开始时调用当前物化证明与 `select_adaptive_plan`；显式读取组支持受控一/二生产者兼容桶区间合并，分支分别校验 | AQE 总开关、coalesce 子开关与编译读取合同各有门禁；关闭仍保留合法初始图 |
 | AQE 物理 Join | 保留冻结物理计划及原生区域，基于当前物化选择动态广播或热点块配对，保留原输出 Exchange 并重绑消费者 | 三规则独立开关；具体前沿、预算及保守跳过范围见[物理修订合同](../design/planning/adaptive.md#物化输入上的物理-join-修订)，不是通用逻辑重优化 |
 
-源码：[内核规则映射](../../src/native_planning/optimizer.cpp)、[独立初始选择](../../src/optimizer/broadcast.cpp)、[必要准备](../../src/master/planning/physical.cpp)、[复用安装](../../src/optimizer/exchange_reuse.cpp)、[统一编译及组合开关](../../src/cli/sql_execution.cpp)、[当前 AQE 选择器](../../src/master/planning/dataset.cpp)、[Coordinator 激活](../../src/master/query/coordinator.cpp)。精确资格、默认值及例外由[优化器参考](../reference/optimizer-framework.md)与[配置手册](../guides/deployment/cluster.md#优化开关使用手册)维护；本页未审计全部 DuckDB 内核规则，不宣称其全部优化均适合任意分布形态。
+源码：[内核规则映射](../../modules/query/native_planning/src/optimizer.cpp)、[独立初始选择](../../modules/query/optimizer/src/broadcast.cpp)、[必要准备](../../modules/distributed/master/src/planning/physical.cpp)、[复用安装](../../modules/query/optimizer/src/exchange_reuse.cpp)、[统一编译及组合开关](../../modules/application/src/sql_execution.cpp)、[当前 AQE 选择器](../../modules/distributed/master/src/planning/dataset.cpp)、[Coordinator 激活](../../modules/distributed/master/src/query/coordinator.cpp)。精确资格、默认值及例外由[优化器参考](../reference/optimizer-framework.md)与[配置手册](../guides/deployment/cluster.md#优化开关使用手册)维护；本页未审计全部 DuckDB 内核规则，不宣称其全部优化均适合任意分布形态。
 
 ## 支持范围与源码坐标
 
@@ -71,7 +71,7 @@ PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker �
 
 ### 公共类型
 
-公共 `TypeKind` 为 19 种，来自 [schema.hpp](../../include/lemo/common/schema.hpp)：
+公共 `TypeKind` 为 19 种，来自 [schema.hpp](../../modules/foundation/common/include/lemo/common/schema.hpp)：
 
 | 类型组 | 当前表示与边界 |
 |---|---|
@@ -96,7 +96,7 @@ PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker �
 | 取值与分桶窗口 | lag/lead、first_value/last_value/nth_value、ntile | 参数元数、返回类型与 FILTER 门禁明确；当前执行由原生 Window 负责 |
 | 聚合窗口 | 已准入聚合与 FILTER、ROWS/RANGE/GROUPS、offset/exclusion 描述 | 仍须通过实际原生 frame/codec/中间类型门禁；窗口 DISTINCT、未证明的复杂需求域不由名称入口开放；不能由历史 PG 日历 RANGE 探针推断当前原生完全等价 |
 
-直接门禁：[scalar_contract](../../src/common/expression.cpp)、[native_scalar_contract](../../include/lemo/plan/native_scalar.hpp)、[aggregate/window contract](../../include/lemo/plan/native_aggregate.hpp)、[PG owned 表达式](../../src/frontend/pg/plan_adapter.c)、[原生表达式及查询 builder](../../src/native_planning/query.cpp)。这些入口未列出的一般函数和扩展明确拒绝；详细语义参考若仍描述历史机制，应以当前调用链核对后解释。
+直接门禁：[scalar_contract](../../modules/foundation/common/src/expression.cpp)、[native_scalar_contract](../../modules/query/plan/include/lemo/plan/native_scalar.hpp)、[aggregate/window contract](../../modules/query/plan/include/lemo/plan/native_aggregate.hpp)、[PG owned 表达式](../../modules/frontend/postgres/src/pg/plan_adapter.c)、[原生表达式及查询 builder](../../modules/query/native_planning/src/query.cpp)。这些入口未列出的一般函数和扩展明确拒绝；详细语义参考若仍描述历史机制，应以当前调用链核对后解释。
 
 <a id="remaining-types"></a>
 ## 剩余类型与组合边界
@@ -107,7 +107,7 @@ HUGEINT/UHUGEINT 仅作为内部值角色，BIGNUM、BIT、INTERVAL、TIME_TZ、
 
 ### 原生 INSERT SELECT 接入
 
-正常业务提交使用包含 NativeQuery 与可选目标的 StatementPlan；目标字段、NOT NULL、固定目标版本及选中 Attempt 集合经内部事务提交确认后返回写入成功。PG 写入保持单语句、单目标表自动提交边界，不提供多语句或跨表事务；INSERT、显式分区覆盖及其他写入入口分别按[内部表指南](../guides/tables/internal.md#实现范围)准入，不相互外推。源码见 [StatementPlan](../../include/lemo/plan/statement.hpp)、[PG 入口](../../src/frontend/pg/plan_adapter.c)和[服务组合](../../src/cli/cluster.cpp)，操作边界见[内部表指南](../guides/tables/internal.md)。
+正常业务提交使用包含 NativeQuery 与可选目标的 StatementPlan；目标字段、NOT NULL、固定目标版本及选中 Attempt 集合经内部事务提交确认后返回写入成功。PG 写入保持单语句、单目标表自动提交边界，不提供多语句或跨表事务；INSERT、显式分区覆盖及其他写入入口分别按[内部表指南](../guides/tables/internal.md#实现范围)准入，不相互外推。源码见 [StatementPlan](../../modules/query/plan/include/lemo/plan/statement.hpp)、[PG 入口](../../modules/frontend/postgres/src/pg/plan_adapter.c)和[服务组合](../../modules/application/src/cluster.cpp)，操作边界见[内部表指南](../guides/tables/internal.md)。
 
 标准 Iceberg 内表提供 API/CLI 的 retain/purge 删除、读取保护、同名重建身份隔离及持久清理恢复。受管内表支持单表自动提交的 SQL CREATE TABLE 与 DROP TABLE RESTRICT。配置受管 namespace 后可按需发现新表，两类操作均有持久 PG 映射恢复。标准 Iceberg 内表通过独立元信息服务接入上述 PG INSERT，复用原生 metadata/manifest/事务、受管文件验收和原子回执。Worker 直接写数据到 HDFS（本地 warehouse 需共享同一路径），Master 仅交接选中描述，TM 只读 footer 并提交快照；当前使用本地或 HDFS warehouse、Iceberg v2 和 Parquet，列类型包括 BIGINT/INTEGER/BOOLEAN/VARCHAR/DATE/DECIMAL，分区范围见[单列 identity 分区设计](../design/managed-tables.md#内表单列-identity-分区)；固定目录 revision 与原生 snapshot ID 分开校验。外部 Iceberg/Hudi 连接器仍只提供已声明的发现/描述，不因内部写入接入获得执行权限。持久交接、显式恢复及未实现边界见[Iceberg 指南](../guides/tables/internal.md)。
 

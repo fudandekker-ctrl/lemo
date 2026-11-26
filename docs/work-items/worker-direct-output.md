@@ -25,7 +25,7 @@
 
 一次最终主仓库完整回归为 **54/55 通过，1013.59 秒**，其中 network_cluster 206.51 秒通过，覆盖真实 Worker 失败、输出丢失、迟到结果及取消。失败为旧 worker_node 测试在外部排序运行期间遍历 spill：文件发现后被 DuckDB 删除，后续 file_size 抛 ENOENT；不是计算输出错误，也不是 bootstrap 故障。此前聚焦 worker_node 已通过，完整回归原始失败保留。
 
-仅修复 `tests/worker/worker_test.cpp` 的监测竞态：允许运行中的文件消失，其他 stat 错误仍抛出，保留真正发生 spill、100 万行结果与关闭后无残留断言。修复后 worker_node **连续 3/3 通过（2.97 秒）**。完整回归前后源码/可执行文件摘要核对，只有此测试源码改变，生产源码和 cspark 主程序均未改变；因此仅重建并复测受影响测试，不重跑完整回归，不将结果改写成一次 55/55。
+仅修复 `modules/distributed/worker/tests/worker_test.cpp` 的监测竞态：允许运行中的文件消失，其他 stat 错误仍抛出，保留真正发生 spill、100 万行结果与关闭后无残留断言。修复后 worker_node **连续 3/3 通过（2.97 秒）**。完整回归前后源码/可执行文件摘要核对，只有此测试源码改变，生产源码和 cspark 主程序均未改变；因此仅重建并复测受影响测试，不重跑完整回归，不将结果改写成一次 55/55。
 
 记录见 [机器可读验证](worker-direct-output-validation.json)，原始日志位于本 worktree 的 `runs/final-ctest.log` / `final-ctest.xml`、`preflight-focused.log`、`worker-node-recheck.log`，制品摘要位于 `runs/final-input-sha256.json`。未修改独立元信息服务制品，不另跑其无关独立回归。代码已本地提交，未合并、未推送；spill 监测测试修复单独保存为 `43a0880`，直接输出功能作为独立提交保存。
 

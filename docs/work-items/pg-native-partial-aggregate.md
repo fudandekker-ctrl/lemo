@@ -78,7 +78,7 @@ Worker 公布最大 Task 能力 9，Registry 接受兼容的 Task 5–9，Remote
     COUNT/SUM/AVG/MIN/MAX 算法或直接传递 state buffer。
   - `aggregate_state_serialization.cpp/.hpp` 的逻辑状态导入/导出，以及 BORROWED/OWNED
     变长数据所有权；导出逻辑值后再序列化，不传递源进程的内存地址。
-  - `src/common/types/value.cpp` 的 Value::Serialize/Deserialize、嵌套类型上下文和类型值
+  - `modules/foundation/common/src/types/value.cpp` 的 Value::Serialize/Deserialize、嵌套类型上下文和类型值
     检查，配合固定 Binder 恢复 AGGREGATE_STATE 别名。使用 BLOB 原始字节 API，避免
     将状态解释为转义文本。
   - 实际阅读 `aggregate_state_export/` 下的 count_export_state、sum_export_state、

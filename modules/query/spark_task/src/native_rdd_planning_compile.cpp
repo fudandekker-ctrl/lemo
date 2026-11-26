@@ -1,0 +1,722 @@
+#include "lemo/execution/collect_metrics_exec.hpp"
+#include "native_rdd_compile_internal.hpp"
+#include "lemo/spark_task/scalar_eval.hpp"
+#include "lemo/spark_task/metrics.hpp"
+#include "lemo/execution/window/window_group_limit_exec.hpp"
+#include <duckdb/planner/operator/logical_filter.hpp>
+#include "lemo/spark_task/tail.hpp"
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/rdd_scan_exec.hpp"
+#include <duckdb/planner/operator/logical_dummy_scan.hpp>
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/expand_exec.hpp"
+#include "lemo/spark_task/empty_relation.hpp"
+#include "lemo/spark_task/range.hpp"
+#include "lemo/spark_task/local_table_scan.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/spark_task/input.hpp"
+#include "lemo/spark_task/scan.hpp"
+#include "lemo/rdd/coalesced_partitioner.hpp"
+#include "lemo/spark_task/region.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/fragment_compilation.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/rdd/dependency.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include <unordered_set>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/common/vector_operations/vector_operations.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include "lemo/native_planning/hash_contract.hpp"
+#include "lemo/duckdb/types.hpp"
+#include "lemo/catalyst/expressions/bound_attribute.hpp"
+#include "lemo/catalyst/expressions/struct_field.hpp"
+#include <limits>
+#include <numeric>
+namespace lemo {
+namespace e = execution;
+namespace c = catalyst;
+namespace d = duckdb;
+using namespace native_rdd_compile_detail;
+namespace native_rdd_compile_detail {
+e::PlanningBorrow<const NativeShuffledPlanningRDD> final_hash_input(const NativeAggregatePlanningRDD &aggregate) {
+    const auto &phase=aggregate.phase_binding();
+    if(!phase || phase->phase()!=c::AggregateMode::Final || phase->group_input_ordinals().empty())return {};
+    auto parent=e::PlanningBorrow<const NativeBatchPlanningRDD>(aggregate.parent());
+    while(const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent)) {
+        require(e::CurrentAccess::get().cast<const e::SortExec>(narrow->region()) &&
+            same_attributes(narrow->region()->output(),narrow->parent()->region()->output()),
+            "native aggregate lineage requires actual ordering-only input wrappers");
+        parent=narrow->parent();
+    }
+    const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent);
+    if(!shuffle || !shuffle->hash_binding())return {};
+    const auto hash=e::CurrentAccess::get().cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
+    require(hash && shuffle->hash_binding()->input_ordinals()==phase->group_input_ordinals(),
+        "native Final lineage grouping differs from its actual Hash Shuffle");
+    shuffle->handle()->validate(shuffle->dependency());
+    shuffle->hash_binding()->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
+    return shuffle;
+}
+} // namespace native_rdd_compile_detail
+
+namespace native_rdd_compile_detail {
+NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage) {
+    if(lineage==NativeRegionLineage::LocalSort) {
+        const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(selection.root);
+        const auto sort=narrow?e::CurrentAccess::get().cast<const e::SortExec>(narrow->region()):e::PlanningBorrow<const e::SortExec>{};
+        require(narrow && sort && narrow->sort_binding() && (!sort->global() ||
+            narrow->parent()->region()->output_partitioning()->satisfies(*sort->required_child_distribution()[0])),
+            "local Sort lineage requires its actual partition-local Sort RDD and binding");
+    } else if(lineage==NativeRegionLineage::HashShuffle) {
+        const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(selection.root);
+        const auto hash=shuffle?e::CurrentAccess::get().cast<const c::HashPartitioning>(shuffle->region()->output_partitioning()):e::PlanningBorrow<const c::HashPartitioning>{};
+        require(shuffle && hash && shuffle->hash_binding(),"Hash reader lineage requires actual Hash Shuffle binding");
+        shuffle->handle()->validate(shuffle->dependency());
+        shuffle->hash_binding()->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
+    } else if(lineage==NativeRegionLineage::FinalAggregate) {
+        const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(selection.root);
+        require(aggregate && final_hash_input(*aggregate),"Final lineage requires its actual complete Hash input domain");
+    }
+
+    const auto coalesced_scope=selection.root?find_native_coalesced_input(*selection.root):nullptr;
+    require(!coalesced_scope || !native_coalesced_source_input(*coalesced_scope),
+        "native Coalesce compilation requires its actual grouped-source scope");
+    require(!e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(selection.root),
+        "native Union compilation requires its actual branch or concatenation scope");
+    if(const auto topk=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(selection.root))
+        return compile_take_ordered_phase(*topk,selection,storage_schema);
+    if(const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(selection.root); shuffle && shuffle->take_ordered_origin())
+        return compile_take_ordered_shuffle(*shuffle,selection,storage_schema);
+    if (const auto tail=e::CurrentAccess::get().cast<const NativeCollectTailPlanningRDD>(selection.root))
+        return compile_native_tail_phase(*tail, selection, storage_schema);
+    if(const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(selection.root))
+        return compile_collect_phase(*collect,selection,storage_schema);
+    if (const auto seed=selection.root?find_native_one_row_input(*selection.root):e::PlanningBorrow<const NativeOneRowPlanningRDD>{}) {
+        require(selection.inputs.empty(), "OneRowRelation cannot read external cutoffs");
+        auto leaf=selection.root->region();
+        while(leaf->children().size()==1) leaf=leaf->children()[0];
+        require(bool(e::CurrentAccess::get().cast<const e::RDDScanExec>(leaf)) &&
+            leaf->fast_equals(*seed->region()), "OneRowRelation lost its actual scan boundary");
+        auto session=selection.root->planning_services()->open_compile_session();
+        require(bool(session), "OneRowRelation compile session unavailable");
+        auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
+        NativeTaskRegionOptions options;options.binder=binder.get();options.allocate_index=[&]{return binder->GenerateTableIndex();};
+        NativeTaskInputBinding input{leaf,[](d::Connection &,const NativeTaskIndexAllocator &allocate) {
+            // A zero-column projection retains the real DummyScan cardinality.
+            // The existing row-domain lift supplies its private transport slot.
+            auto dummy=d::make_uniq<d::LogicalDummyScan>(allocate());
+            auto tuple=d::make_uniq<d::LogicalProjection>(allocate(),d::vector<d::unique_ptr<d::Expression>>{});
+            tuple->children.push_back(std::move(dummy));tuple->ResolveOperatorTypes();return tuple;
+        }};
+        NativeLogicalPlan plan;
+        plan.root=compile_native_task_region(connection,selection.root->region(),{input},options);
+        auto layout=native_rdd_output_layout(selection.root,storage_schema);
+        const auto proof=retain_native_row_domains(plan.root,*binder);
+        layout->validate_native(*selection.root,*plan.root,proof);
+        plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+        for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
+        auto checked=finalize_native_task_fragment(serialize_native_fragment(connection,plan),{},layout->storage_schema());
+        return {std::move(checked),0,{},std::move(layout)};
+    }
+    if (const auto empty=selection.root; empty &&
+            (inputless_empty_chain(*empty) ||
+             (empty->get_num_partitions()==0 && selection.inputs.empty() &&
+              !e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(empty)))) {
+        require(selection.inputs.empty(), "native empty branch cannot read inputs");
+        auto session=empty->planning_services()->open_compile_session();
+        require(bool(session), "native empty compile session unavailable");
+        auto &connection=session->connection();
+        auto binder=d::Binder::CreateBinder(*connection.context);
+        NativeLogicalPlan plan;
+        plan.root=compile_native_empty_output(empty->region()->output(),binder->GenerateTableIndex());
+        auto layout=native_rdd_output_layout(empty,storage_schema);
+        const auto row_domain=retain_native_row_domains(plan.root,*binder);
+        layout->validate_native(*empty,*plan.root,row_domain);
+        plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+        auto output=layout->storage_schema();for(const auto &field:output)plan.names.emplace_back(field.name);
+        auto checked=finalize_native_task_fragment(serialize_native_fragment(connection,plan),{},std::move(output));
+        return {std::move(checked),0,{},std::move(layout)};
+    }
+    const auto partition_input=selection.root?find_native_partition_input(*selection.root):NativeBatchPlanningRDD::Ptr{};
+    const auto local=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(partition_input);
+    const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(partition_input);
+    auto leaf=selection.root->region();
+    if(partition_input) {
+        while(leaf->children().size()==1 && (::lemo::is_native_projection(leaf) || e::CurrentAccess::get().cast<const e::CollectMetricsExec>(leaf) || e::CurrentAccess::get().cast<const e::FilterExec>(leaf) || e::CurrentAccess::get().cast<const e::LocalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::GlobalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::SortExec>(leaf)))leaf=leaf->children()[0];
+        require(leaf->fast_equals(*partition_input->region()),"partition input lost its actual physical leaf");
+    }
+    const bool input_pipeline=partition_input && partition_input!=selection.root;
+    require(selection.root && ((local || range) ? selection.inputs.empty() : !selection.inputs.empty()) && selection.inputs.size()<=128,
+        "native region selection requires its actual root and declared cutoffs");
+    const auto &rdd=*selection.root;
+    const auto window=dynamic_cast<const NativeWindowPlanningRDD *>(&rdd);
+    const auto candidate=dynamic_cast<const NativeWindowGroupLimitPlanningRDD *>(&rdd);
+    if(candidate) {
+        candidate->validate();
+        const auto expected=candidate->task_inputs();
+        require(expected.size()==1 && selection.inputs.size()==1 && selection.inputs[0].owner==expected[0].owner &&
+            selection.inputs[0].boundary==expected[0].boundary && selection.inputs[0].storage_schema &&
+            *selection.inputs[0].storage_schema==native_rdd_task_output_schema(*expected[0].owner),
+            "WindowGroupLimit requires its authenticated complete Task cutoff");
+    }
+    if(window) {
+        window->validate();
+        if(window->window_binding()->hash_binding() && !e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent())) {
+            const auto sorted=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(window->parent());
+            const auto shuffle=sorted?e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(sorted->parent()):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+            require(shuffle && selection.inputs.size()==1 && selection.inputs[0].owner==shuffle &&
+                selection.inputs[0].boundary==rdd.region()->children()[0]->children()[0] &&
+                selection.inputs[0].role==NativeRDDRegionInputRole::Boundary && selection.inputs[0].storage_schema &&
+                *selection.inputs[0].storage_schema==shuffle->input_schema() &&
+                shuffle->input_schema()==window->window_binding()->input_layout()->storage_schema(),
+                "native Window requires its actual complete Hash Shuffle cutoff");
+        } else require(selection.inputs.size()==1 && selection.inputs[0].owner==window->parent() &&
+            selection.inputs[0].boundary==rdd.region()->children()[0] &&
+            selection.inputs[0].role==NativeRDDRegionInputRole::Boundary && selection.inputs[0].storage_schema &&
+            *selection.inputs[0].storage_schema==window->window_binding()->input_layout()->storage_schema(),
+            "native Window requires its actual complete immediate parent computed cutoff");
+    }
+    const auto expand_input = native_expand_input(rdd);
+    const bool upper_expand = expand_input && expand_input != rdd.self();
+    const auto expand_consumer = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(rdd.self());
+    const bool immediate_expand_cut = expand_consumer && has_local_expand(*expand_consumer->parent()) &&
+        selection.inputs.size() == 1 && selection.inputs[0].owner == expand_consumer->parent() &&
+        selection.inputs[0].boundary == rdd.region()->children()[0] &&
+        (selection.inputs[0].role == NativeRDDRegionInputRole::Boundary ||
+         selection.inputs[0].role == NativeRDDRegionInputRole::OrderedLocalInput) && selection.inputs[0].storage_schema &&
+        *selection.inputs[0].storage_schema == native_rdd_task_output_schema(*expand_consumer->parent(), selection.inputs[0].storage_schema);
+    if (upper_expand) {
+        auto cutoff = rdd.region();auto current = rdd.self();
+        while (current != expand_input) {
+            const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(current);
+            require(narrow && cutoff->children().size() == 1, "Expand consumer lost its physical lineage");
+            cutoff = cutoff->children()[0];current = narrow->parent();
+        }
+        require(immediate_expand_cut || (selection.inputs.size() == 1 && selection.inputs[0].owner == expand_input &&
+            selection.inputs[0].boundary == cutoff && selection.inputs[0].role == NativeRDDRegionInputRole::Boundary &&
+            selection.inputs[0].storage_schema &&
+            *selection.inputs[0].storage_schema == native_rdd_task_output_schema(*expand_input)),
+            "Expand consumer requires its exact complete computed cutoff");
+    }
+    const auto window_input=find_native_window_input(rdd);
+    const bool upper_window=window_input && window_input!=&rdd;
+    if(upper_window) {
+        // The cut belongs to the final root clone, not the Window owner's
+        // detached clone. Bind all common Window slots before upper P/F.
+        auto cutoff=rdd.region();const NativeBatchPlanningRDD *current=&rdd;
+        while(current!=window_input) {
+            const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(current);
+            require(narrow && cutoff->children().size()==1,
+                "native Window consumer lost its actual physical lineage");
+            cutoff=cutoff->children()[0];current=(narrow->parent() ? &*narrow->parent() : nullptr);
+        }
+        require(selection.inputs.size()==1 && (selection.inputs[0].owner ? &*selection.inputs[0].owner : nullptr)==window_input &&
+            selection.inputs[0].boundary==cutoff &&
+            selection.inputs[0].role==NativeRDDRegionInputRole::Boundary && selection.inputs[0].storage_schema &&
+            *selection.inputs[0].storage_schema==native_rdd_task_output_schema(*window_input),
+            "native Window consumer requires its actual complete common computed cutoff");
+    }
+    const auto union_rdd=find_native_union_input(rdd);
+    if(union_rdd) {
+        require(selection.inputs.size()==1 && (selection.inputs[0].owner ? &*selection.inputs[0].owner : nullptr)==union_rdd &&
+            selection.inputs[0].role==NativeRDDRegionInputRole::Boundary && selection.inputs[0].storage_schema &&
+            *selection.inputs[0].storage_schema==native_rdd_task_output_schema(*union_rdd),
+            "native Union consumer requires its actual complete common computed cutoff");
+    }
+    const bool ordered_local=std::any_of(selection.inputs.begin(),selection.inputs.end(),[](const auto &input) {
+        return input.role==NativeRDDRegionInputRole::OrderedLocalInput;
+    });
+    if(ordered_local) {
+        const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(&rdd);
+        require(narrow && native_ordered_local_input_mapping(*narrow) && selection.inputs.size()==1 &&
+            selection.inputs[0].owner==narrow->parent() && rdd.region()->children()[0]==selection.inputs[0].boundary,
+            "ordered local selection requires its qualified actual immediate parent");
+    }
+    Correspondence allowed;collect_correspondence(selection.root,rdd.region(),allowed,false);
+    std::unordered_set<const e::SparkPlan *> cutoffs;
+    std::vector<NativeTaskSource> sources;
+    std::vector<std::vector<uint32_t>> mappings;
+    std::vector<NativeInputProjection> projections;
+    for (size_t i=0;i<selection.inputs.size();++i) {
+        const auto &input=selection.inputs[i];
+        require(input.owner && input.boundary && cutoffs.insert((input.boundary ? &*input.boundary : nullptr)).second,
+            "native region selection requires distinct physical cutoff identities");
+        const auto occurrence=std::find_if(allowed.begin(),allowed.end(),[&](const auto &candidate) {
+            return candidate.owner==input.owner && candidate.boundary==input.boundary;
+        });
+        require(occurrence!=allowed.end(), "native region cutoff is not the actual owner/physical child occurrence");
+        require(input.owner->context()==rdd.context() && input.owner->services()==rdd.services(),
+            "native region cutoff belongs to another query context/services");
+        NativeTaskSource native;native.port=uint32_t(i+1);
+        std::vector<uint32_t> mapping;
+        require(input.role==NativeRDDRegionInputRole::Boundary || input.role==NativeRDDRegionInputRole::SourceComputationOutput || input.role==NativeRDDRegionInputRole::OrderedLocalInput,
+            "native region input has an unknown boundary role");
+        if (input.role==NativeRDDRegionInputRole::SourceComputationOutput ||
+            (input.role==NativeRDDRegionInputRole::OrderedLocalInput && e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner))) {
+            const auto aggregate=dynamic_cast<const NativeAggregatePlanningRDD *>(&rdd);
+            const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(&rdd);
+            const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
+            const bool broadcast_input=broadcast && ((broadcast->logical_input(false)==input.owner && rdd.region()->children()[0]==input.boundary) ||
+                (broadcast->logical_input(true)==input.owner && rdd.region()->children()[1]==input.boundary));
+            const bool selected_parent=broadcast_input || (aggregate && aggregate->parent()==input.owner) ||
+                (narrow && (e::CurrentAccess::get().cast<const e::SortExec>(rdd.region()) ||
+                    e::CurrentAccess::get().cast<const e::BaseLimitExec>(rdd.region())) && narrow->parent()==input.owner) ||
+                (ordered_local && input.role==NativeRDDRegionInputRole::OrderedLocalInput && narrow && narrow->parent()==input.owner);
+            require(e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner) && (input.owner ? &*input.owner : nullptr)!=(selection.root ? &*selection.root : nullptr) &&
+                selected_parent && (broadcast_input || (rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary)),
+                "native Source output requires its selected immediate Sort/Aggregate/Limit parent");
+            require(input.storage_schema && *input.storage_schema==native_rdd_task_output_schema(*input.owner),
+                "native Source output cannot replace its complete positional schema");
+            native.identity="__native_rdd_source_output";native.schema=*input.storage_schema;
+            // The producer has already selected its physical columns. The
+            // computation edge is identity-mapped, not its file-scan mapping.
+        } else if (const auto source=e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner)) {
+            native.identity=source->input()->table_name();native.schema=source->input()->definition().schema;
+            mapping=source->output_to_source_column();
+            require(!input.storage_schema || *input.storage_schema==native.schema,
+                "native source cutoff cannot replace its fixed schema");
+        } else if (const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(input.owner)) {
+            shuffle->handle()->validate(shuffle->dependency());
+            native.identity="__native_shuffle_input";native.schema=shuffle->input_schema();
+            require(!input.storage_schema || *input.storage_schema==native.schema,
+                "native Shuffle cutoff cannot replace its sealed schema");
+        } else {
+            require((input.owner ? &*input.owner : nullptr)!=(selection.root ? &*selection.root : nullptr), "native computed region cannot replace itself with an input proxy");
+            const auto aggregate=dynamic_cast<const NativeAggregatePlanningRDD *>(&rdd);
+            const bool immediate_aggregate_parent=aggregate && aggregate->parent()==input.owner &&
+                rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary;
+            bool local_above_aggregate=false;
+            if(e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(input.owner)) {
+                auto local=rdd.region();
+                while(local!=input.boundary && (::lemo::is_native_projection(local) ||
+                        e::CurrentAccess::get().cast<const e::FilterExec>(local)) && local->children().size()==1)
+                    local=local->children()[0];
+                local_above_aggregate=local==input.boundary;
+            }
+            const auto root_limit=e::CurrentAccess::get().cast<const e::BaseLimitExec>(rdd.region());
+            const auto limit_owner=dynamic_cast<const NativeNarrowPlanningRDD *>(&rdd);
+            const bool immediate_limit_parent=root_limit && limit_owner && limit_owner->limit_binding() &&
+                limit_owner->parent()==input.owner && rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary;
+            bool local_above_limit=false;
+            const auto cutoff_limit=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input.owner);
+            if(cutoff_limit && cutoff_limit->limit_binding()) {
+                auto local=rdd.region();
+                while(local!=input.boundary && (::lemo::is_native_projection(local) ||
+                        e::CurrentAccess::get().cast<const e::FilterExec>(local)) && local->children().size()==1)
+                    local=local->children()[0];
+                local_above_limit=local==input.boundary;
+            }
+            const auto root_sort=e::CurrentAccess::get().cast<const e::SortExec>(rdd.region());
+            const auto root_narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(&rdd);
+            const bool immediate_sort_parent=root_sort && root_narrow && root_narrow->parent()==input.owner &&
+                rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary;
+            const bool immediate_local_parent=input.role==NativeRDDRegionInputRole::OrderedLocalInput && ordered_local && root_narrow &&
+                (::lemo::is_native_projection(rdd.region()) || e::CurrentAccess::get().cast<const e::FilterExec>(rdd.region())) &&
+                root_narrow->parent()==input.owner && rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary;
+            bool local_above_sort=false;
+            if (e::CurrentAccess::get().cast<const e::SortExec>(input.owner->region())) {
+                auto local=rdd.region();
+                while(local!=input.boundary && (::lemo::is_native_projection(local) ||
+                        e::CurrentAccess::get().cast<const e::FilterExec>(local)) && local->children().size()==1)
+                    local=local->children()[0];
+                local_above_sort=local==input.boundary;
+            }
+            bool local_above_topk=false;
+            if(const auto topk=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(input.owner)) {
+                qualify_take_ordered_final_output(*topk);
+                auto local=rdd.region();
+                while(local!=input.boundary && (::lemo::is_native_projection(local) ||
+                        e::CurrentAccess::get().cast<const e::FilterExec>(local) ||
+                        e::CurrentAccess::get().cast<const e::BaseLimitExec>(local) ||
+                        e::CurrentAccess::get().cast<const e::SortExec>(local)) && local->children().size()==1)
+                    local=local->children()[0];
+                local_above_topk=local==input.boundary;
+                require(local_above_topk,"native TopK Final cutoff requires an actual P/F, Limit or Sort consumer");
+                require(rdd.region()->output_ordering().empty() || ordered_local ||
+                    (root_narrow && (root_narrow->limit_binding() || root_narrow->sort_binding())),
+                    "native TopK consumer ordering requires its qualified immediate input");
+            }
+            const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
+            const bool broadcast_input=broadcast && ((broadcast->logical_input(false)==input.owner && rdd.region()->children()[0]==input.boundary) ||
+                (broadcast->logical_input(true)==input.owner && rdd.region()->children()[1]==input.boundary));
+            const auto cartesian=dynamic_cast<const NativeCartesianPlanningRDD *>(&rdd);
+            const bool cartesian_input=cartesian && selection.inputs.size()==2 &&
+                ((cartesian->input(0)==input.owner && rdd.region()->children()[0]==input.boundary) ||
+                 (cartesian->input(1)==input.owner && rdd.region()->children()[1]==input.boundary));
+            if(cartesian_input)require(input.storage_schema && *input.storage_schema==
+                e::CurrentAccess::get().cast<const NativeCartesianMapPlanningRDD>(input.owner)->typed_core()->input_schema(),
+                "Cartesian cutoff changed its complete map output schema");
+            const bool candidate_parent=candidate && candidate->parent()==input.owner &&
+                rdd.region()->children()[0]==input.boundary;
+            require(candidate_parent || e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(input.owner) ||
+                cartesian_input || e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(input.owner) ||
+                e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input.owner) ||
+                e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(input.owner) || broadcast_input || immediate_sort_parent || local_above_sort ||
+                immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent || local_above_topk ||
+                immediate_expand_cut || (upper_expand && input.owner == expand_input) ||
+                (union_rdd && (input.owner ? &*input.owner : nullptr)==union_rdd) || (window && window->parent()==input.owner) ||
+                (upper_window && (input.owner ? &*input.owner : nullptr)==window_input),
+                "native computed cutoff is not an actual Join or selected Sort region boundary");
+            native.identity="__native_rdd_region_input";
+            native.schema=native_rdd_task_output_schema(*input.owner,input.storage_schema);
+        }
+        if(input.boundary->output().empty()) {
+            const auto layout=native_rdd_output_layout(input.owner,native.schema);
+            require(layout->row_carrier_ordinal() && layout->business_to_storage().empty(),
+                "zero-column input has no actual row-domain output layout");
+            projections.push_back(NativeInputProjection::columns(layout->business_to_storage()));
+        } else projections.push_back(mapping.empty()?NativeInputProjection::identity():NativeInputProjection::columns(mapping));
+        validate_storage_schema(native.schema);sources.push_back(std::move(native));mappings.push_back(std::move(mapping));
+    }
+    auto compilation=rdd.planning_services()->open_compile_session();
+    require(bool(compilation),"native RDD compile session unavailable");
+    auto &connection=compilation->connection();
+    auto binder=d::Binder::CreateBinder(*connection.context);
+    const auto qualify_sorts=[&](const auto &self,const e::SparkPlan::Ptr &node)->void {
+        if(cutoffs.count((node ? &*node : nullptr)))return;
+        if(const auto actual_window=e::CurrentAccess::get().cast<const e::window::WindowExec>(node)) {
+            const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
+            require(actual!=allowed.end(),"native Window has no actual RDD owner");
+            const auto owner=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(actual->owner);
+            require(owner && owner->window_binding(),"native Window has no immutable typed binding");
+            owner->window_binding()->validate(*actual_window,*owner->parent());
+            owner->window_binding()->revalidate(connection,*actual_window);
+        }
+        if(const auto aggregate=e::CurrentAccess::get().cast<const e::aggregate::HashAggregateExec>(node)) {
+            const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
+            require(actual!=allowed.end(),"native aggregate has no actual RDD owner");
+            const auto owner=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(actual->owner);
+            require(owner && owner->phase_binding(),"native aggregate has no frozen phase binding");
+            owner->phase_binding()->validate(*aggregate,owner->parent()->region()->output(),native_rdd_task_output_schema(*owner->parent()));
+            owner->phase_binding()->revalidate(connection,*aggregate);
+        }
+        if(const auto aggregate=e::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(node)) {
+            const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
+            require(actual!=allowed.end(),"native Sort aggregate has no actual RDD owner");
+            const auto owner=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(actual->owner);
+            require(owner && owner->phase_binding(),"native Sort aggregate has no frozen phase binding");
+            owner->phase_binding()->validate(*aggregate,owner->parent()->region()->output(),native_rdd_task_output_schema(*owner->parent()));
+            owner->phase_binding()->revalidate(connection,*aggregate);
+        }
+        if(const auto limit=e::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) {
+            const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
+            require(actual!=allowed.end(),"native Limit has no actual RDD owner");
+            const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(actual->owner);
+            require(narrow && narrow->limit_binding(),"native Limit has no immutable phase binding");
+            narrow->limit_binding()->validate(*limit,*narrow->parent());
+        }
+        if(const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(node)) {
+            const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
+            require(actual!=allowed.end(),"native Sort has no actual RDD owner");
+            const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(actual->owner);
+            require(narrow && narrow->sort_binding(),"native Sort has no frozen ordering certificate");
+            narrow->sort_binding()->validate(*sort,narrow->parent()->region()->output(),native_rdd_task_output_schema(*narrow->parent()));
+            narrow->sort_binding()->revalidate(connection,*sort);
+        }
+        for(const auto &child:node->children())self(self,child);
+    };
+    qualify_sorts(qualify_sorts,rdd.region());
+    std::vector<NativeTaskInputBinding> bindings;
+    for(size_t i=0;i<selection.inputs.size();++i) {
+        const auto input=selection.inputs[i];const auto source=sources[i];const auto mapping=mappings[i];const auto projection=projections[i];
+        bindings.push_back({input.boundary,[&,input,source,mapping,projection](d::Connection &target,const NativeTaskIndexAllocator &) {
+            if (const auto scan=e::CurrentAccess::get().cast<const e::datasources::v2::BatchScanExec>(input.boundary))
+                return compile_native_scan_input(target,*scan,source,*binder,mapping);
+            auto native=compile_native_boundary_input(target,input.boundary->output(),source,*binder,projection);
+            const auto root_limit = e::CurrentAccess::get().cast<const e::BaseLimitExec>(rdd.region());
+            const bool ordered_limit = root_limit && !root_limit->child()->output_ordering().empty() &&
+                rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary;
+            if(ordered_local || ordered_limit) {
+                // Task proxies do not inherit an input stream's ordering. Like
+                // the original TaskProxy OrderModifier, restore the actual
+                // boundary order before evaluating its one Project/Filter.
+                require(rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary,
+                    "ordered local input must be its actual immediate child");
+                const auto attributes=input.boundary->output();
+                const auto ordering=input.boundary->output_ordering();
+                require(!ordering.empty(),"ordered local computation has no actual input order");
+                CatalystExpressionCompiler compiler(target,c::AttributeSeq(attributes));
+                native->ResolveOperatorTypes();const auto columns=native->GetColumnBindings();
+                d::vector<d::BoundOrderByNode> orders;
+                for(const auto &key:ordering) {
+                    const auto reference=e::CurrentAccess::get().cast<const c::AttributeReference>(key->child());
+                    const int32_t index=reference?c::AttributeSeq(attributes).index_of(reference->expr_id()):-1;
+                    require(reference && index>=0 && size_t(index)<attributes.size() && same_key_reference(*reference,*attributes[size_t(index)]),
+                        "ordered local boundary requires an unchanged actual attribute occurrence");
+                    auto bound=compiler.compile_order(*compiler.bind_order(key));
+                    require(bound.expression->GetExpressionClass()==d::ExpressionClass::BOUND_REF,
+                        "ordered local boundary preparation rewrites its direct input slot");
+                    const auto &slot=bound.expression->Cast<d::BoundReferenceExpression>();
+                    require(slot.Index()==uint32_t(index) && slot.GetReturnType().EqualsIncludingCollation(attributes[size_t(index)]->data_type()) &&
+                        size_t(index)<columns.size(),"ordered local boundary key/type differs from its actual input slot");
+                    bound.expression=d::make_uniq<d::BoundColumnRefExpression>(slot.GetReturnType(),columns[size_t(index)]);
+                    orders.push_back(std::move(bound));
+                }
+                auto restored=d::make_uniq<d::LogicalOrder>(std::move(orders));restored->children.push_back(std::move(native));
+                restored->ResolveOperatorTypes();native=std::move(restored);
+            }
+            return native;
+        }});
+    }
+    if (local) {
+        const auto scan=e::CurrentAccess::get().cast<const e::LocalTableScanExec>(leaf);const auto count=local->slice_count();
+        require(scan && local->region()->fast_equals(*scan) && (!scan->rows() || native_local_relation_data(*scan->rows())==local->native_data()) &&
+            count==scan->row_count() &&
+            (!count || (local->leaf_node_default_parallelism()>0 &&
+                local->get_num_partitions()==int32_t(std::min<uint64_t>(count,uint64_t(local->leaf_node_default_parallelism()))))),
+            "native LocalTableScan internal leaf facts differ from its actual owner");
+        bindings.push_back({scan,[scan,count](d::Connection &target,const NativeTaskIndexAllocator &allocate) {
+            return compile_native_local_table_scan(target,*scan,0,count,allocate());
+        }});
+    }
+    if (range) {
+        const auto node=e::CurrentAccess::get().cast<const e::RangeExec>(leaf);const auto parts=range->partitions();
+        require(node && node->fast_equals(*range->region()) && !node->is_empty_range() && node->num_slices()>0 &&
+            parts->size()==size_t(node->num_slices()), "native Range internal domain differs from its actual owner");
+        const NativeRangeInputContract recipe{node->start(),node->end(),node->step(),uint32_t(node->num_slices())};
+        for(size_t i=0;i<parts->size();++i) {
+            require(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->at(i)) && parts->at(i)->index()==int32_t(i),
+                "native Range lost its actual indexed Partition");
+            const auto expected=node->partition_bounds(int32_t(i));
+            const auto actual=native_range_input_bounds(recipe,uint32_t(i));
+            require(actual[0]==expected.start && actual[1]==expected.end && actual[2]==expected.step,
+                "native Range parameter recipe differs from Spark BigInt boundaries");
+        }
+        const auto slice=parts->front();
+        bindings.push_back({node,[node,slice](d::Connection &target,const NativeTaskIndexAllocator &allocate) {
+            const auto seed=allocate(), parameters=allocate(), output=allocate();
+            return compile_native_range(target,*node,slice->index(),{seed,parameters,output});
+        }});
+    }
+    NativeTaskRegionOptions options;options.binder=binder.get();options.allocate_index=[&]{return binder->GenerateTableIndex();};
+    options.distinct_inputs = [&](const e::SparkPlan &node) {
+        const auto found = std::find_if(allowed.begin(), allowed.end(), [&](const auto &entry) {
+            return entry.boundary && &*entry.boundary == &node;
+        });
+        if (found == allowed.end()) return NativeAggregateDistinctInput::NoDistinct;
+        const auto owner = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(found->owner);
+        if (!owner || !owner->phase_binding()->prepared_distinct_input()) return NativeAggregateDistinctInput::NoDistinct;
+        const auto hash = dynamic_cast<const e::aggregate::HashAggregateExec *>(&node);
+        require(hash, "prepared DISTINCT input requires its actual Hash aggregate");
+        owner->phase_binding()->validate(*hash, owner->parent()->region()->output(), native_rdd_task_output_schema(*owner->parent()));
+        owner->phase_binding()->revalidate(connection, *hash);
+        return NativeAggregateDistinctInput::PreparedByPlanner;
+    };
+    NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,rdd.region(),bindings,options);
+    auto output_layout=(native_rdd_output_layout(rdd.self(),storage_schema));
+    const auto row_domain=retain_native_row_domains(plan.root,*binder);
+    output_layout->validate_native(rdd,*plan.root,row_domain);
+    plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+    auto output=output_layout->storage_schema();
+    for(const auto &field:output)plan.names.emplace_back(field.name);
+    uint32_t ordered_existence_join=0;
+    bool ordered_left_join=false, ordered_join=false, composite_join=false, local_sort=false, global_sort=false, any_join=false;
+    size_t local_limits=0,global_limits=0;
+    const auto inspect=[&](const auto &self,const e::SparkPlan::Ptr &node)->void {
+        if(cutoffs.count((node ? &*node : nullptr)))return;
+        if(const auto join=e::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(node)) {
+            any_join=true;ordered_join=true;ordered_left_join=bool(e::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()));
+            ordered_existence_join=e::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type())?1:e::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())?2:0;
+        }
+        if(const auto join=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node)) {
+            any_join=true;composite_join|=join->left_keys().size()>1;
+        }
+        if(e::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(node))any_join=true;
+        if(const auto join=e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(node)) {
+            any_join=true;composite_join|=join->left_keys().size()>1;
+        }
+        if(e::CurrentAccess::get().cast<const e::GlobalLimitExec>(node))++global_limits;
+        else if(e::CurrentAccess::get().cast<const e::LocalLimitExec>(node))++local_limits;
+        if(const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(node)) {
+            // The global flag is a distribution requirement. Each native
+            // computation still executes Order over one actual RDD partition.
+            local_sort=true;global_sort|=sort->global();
+        }
+        for(const auto &child:node->children())self(self,child);
+    };
+    inspect(inspect,rdd.region());
+    // A local Order has a real partition-local capability, distinct from the
+    // default serializer's conservative single-domain Order classification.
+    const bool root_global_limit=bool(e::CurrentAccess::get().cast<const e::GlobalLimitExec>(rdd.region()));
+    const bool root_local_limit=bool(e::CurrentAccess::get().cast<const e::LocalLimitExec>(rdd.region()));
+    require(!global_limits || (!root_local_limit && (!local_sort || global_sort || root_global_limit)),
+        "selected local Sort/Limit requires its actual GlobalLimit computed cutoff");
+    require(partition_input || global_limits || local_limits<=1,"selected local Limit requires an actual preceding Limit cutoff");
+    require(!local_limits || global_limits || (!any_join && !global_sort),
+        "selected local Limit requires its actual preceding computed cutoff");
+    const bool local_pipeline=!window && !global_limits && !any_join && (local_sort || local_limits || ordered_local);
+    const auto window_hash=window?window->window_binding()->hash_binding():NativeHashShuffleBinding::Ptr{};
+    const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
+    if(broadcast)broadcast->validate();
+    const auto broadcast_roles=broadcast?NativeBroadcastJoin{broadcast->sides().build_index+1,broadcast->sides().stream_index+1}:NativeBroadcastJoin{};
+    const auto cartesian=dynamic_cast<const NativeCartesianPlanningRDD *>(&rdd);
+    if(cartesian)require(selection.inputs.size()==2 && sources.size()==2,"Cartesian requires both authenticated map inputs");
+    const auto semantic_join=e::CurrentAccess::get().cast<const e::joins::BaseJoinExec>(rdd.region());
+    const bool native_subquery=broadcast && semantic_join &&
+        (e::CurrentAccess::get().cast<const c::NullableMarkJoin>(semantic_join->join_type()) ||
+         e::CurrentAccess::get().cast<const c::ExistenceJoin>(semantic_join->join_type()) ||
+         e::CurrentAccess::get().cast<const c::LeftSingle>(semantic_join->join_type()) ||
+         (e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(rdd.region()) &&
+          e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(rdd.region())->is_null_aware_anti_join()));
+    auto fragment=native_subquery ? serialize_native_partitioned_subquery_fragment(connection,plan,
+        broadcast_roles.probe_port,{broadcast_roles.build_port}) : candidate ? serialize_native_ordered_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
+        serialize_native_broadcast_fragment(connection,plan,broadcast_roles)) :
+        lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
+        lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
+        window_hash && window_hash->input_ordinals().size()>1 ? serialize_native_composite_window_fragment(connection,plan) :
+        local_pipeline && !partition_input ? serialize_native_local_pipeline_fragment(connection,plan) :
+        composite_join ? serialize_native_composite_join_fragment(connection,plan) :
+        range && range->get_num_partitions()>1 ? serialize_native_range_input_fragment(connection,plan,
+            {range->range()->start(),range->range()->end(),range->range()->step(),uint32_t(range->get_num_partitions())},input_pipeline,local_limits>0,false,local_sort) :
+        local && local->get_num_partitions()>1 ? serialize_native_collection_fragment(connection,plan,uint32_t(local->get_num_partitions()),input_pipeline,local_limits>0,false,local_sort) :
+        serialize_native_fragment(connection,plan);
+    if(cartesian)fragment.partition_pairs=true;
+    if(lineage==NativeRegionLineage::FinalAggregate) {
+        const auto aggregate = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(rdd.self());
+        require(bool(aggregate), "Final lineage lost its actual aggregate owner");
+        attach_native_aggregate_lineage(fragment,plan,aggregate->phase_binding()->group_input_ordinals().size() > 1);
+    }
+    if(window) {
+        require(fragment.window && !fragment.window_frames && !fragment.composition && fragment.partitioning,
+            "native Window fragment differs from its qualified complete capability");
+        if(window_hash) {
+            require(fragment.partitioning->scope==NativePartitionScope::HashWindow &&
+                fragment.partitioning->keys.size()==window_hash->input_ordinals().size() && sources.size()==1,
+                "native Window fragment lost its complete Hash partition tuple");
+            const auto &contract=window_hash->hash().physical_contract();
+            require(contract.key_types.size()==window_hash->input_ordinals().size(),
+                "native Window Hash family lost its exact tuple types");
+            for(size_t i=0;i<window_hash->input_ordinals().size();++i) {
+                const auto ordinal=window_hash->input_ordinals()[i];const auto &key=fragment.partitioning->keys[i];
+                require(key.port==sources[0].port && key.field==ordinal && ordinal<sources[0].schema.size() &&
+                    decode_duckdb_type(sources[0].schema[ordinal].type).EqualsIncludingCollation(contract.key_types[i]),
+                    "native Window codec partition key differs from its actual Hash occurrence/family");
+            }
+        } else require(fragment.partitioning->scope==NativePartitionScope::Single,
+            "native Window fragment differs from its qualified complete Single capability");
+    }
+    // Ordinary local Partial phases precede the actual Hash writer. Their
+    // grouping fields do not prove an inherited bucket layout-> Keep the
+    // native PartialAggregate capability without claiming retained Hash lineage.
+    auto checked=finalize_native_task_fragment(fragment,sources,std::move(output));
+    std::vector<NativeRDDTaskPortBinding> ports;
+    for(size_t i=0;i<sources.size();++i)ports.push_back({uint32_t(i),sources[i].port});
+    return {std::move(checked),sources.size()==1?sources.front().port:0,std::move(ports),std::move(output_layout)};
+}
+} // namespace native_rdd_compile_detail
+
+NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema) {
+    const auto narrow = selection.root ? e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(selection.root) :
+        e::PlanningBorrow<const NativeNarrowPlanningRDD>{};
+    if (narrow && e::CurrentAccess::get().cast<const e::ExpandExec>(narrow->region()) && !selection.inputs.empty()) {
+        require(selection.inputs.size() == 1 && selection.inputs[0].owner == narrow->parent() &&
+            selection.inputs[0].boundary == narrow->region()->children()[0] && selection.inputs[0].storage_schema &&
+            (selection.inputs[0].role == NativeRDDRegionInputRole::Boundary ||
+             selection.inputs[0].role == NativeRDDRegionInputRole::SourceComputationOutput),
+            "Expand selection requires its exact complete immediate parent cutoff");
+        auto body = compile_native_expand_body(*narrow, *selection.inputs[0].storage_schema, storage_schema);
+        if (narrow->region()->output().empty())
+            return compose_expand_output(std::move(body), compile_native_expand_output(*narrow, storage_schema));
+        return body;
+    }
+    return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::None);
+}
+
+NativeRDDCompiledRegion compile_native_local_sort_lineage(const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema) {
+    return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::LocalSort);
+}
+
+namespace native_rdd_compile_detail {
+NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregatePlanningRDD &rdd,
+        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage) {
+    const auto actual=e::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(rdd.region());
+    const auto &phase=rdd.phase_binding();
+    require(actual && phase && phase->is_sort_aggregate(),"native aggregate core requires actual SortAggregate phase proof");
+    const auto input_schema=native_rdd_task_output_schema(*rdd.parent());
+    phase->validate(*actual,rdd.parent()->region()->output(),input_schema);
+    auto session=rdd.planning_services()->open_compile_session();require(bool(session),"native aggregate core compile session unavailable");
+    auto &connection=session->connection();phase->revalidate(connection,*actual);
+    auto binder=d::Binder::CreateBinder(*connection.context);
+    NativeTaskSource source;source.port=1;source.identity="__native_sort_aggregate_input";source.schema=input_schema;
+    auto input=compile_native_boundary_input(connection,rdd.parent()->region()->output(),source,*binder,
+        NativeInputProjection::columns(phase->input_layout()->business_to_storage()));
+    NativeLogicalPlan plan;
+    plan.root=compile_native_aggregate_phase(connection,phase->request(),std::move(input),
+        {binder->GenerateTableIndex(),binder->GenerateTableIndex(),binder->GenerateTableIndex(),binder->GenerateTableIndex()},
+        NativeAggregateDistinctInput::NoDistinct);
+    auto layout=(native_rdd_output_layout(rdd.self(),storage_schema));
+    const auto proof=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,proof);
+    plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+    for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
+    auto fragment=serialize_native_fragment(connection,plan);
+    if(lineage==NativeRegionLineage::FinalAggregate) {
+        require(bool(final_hash_input(rdd)),"native aggregate core lineage requires its actual complete Hash input");
+        attach_native_aggregate_lineage(fragment,plan);
+    }
+    auto checked=finalize_native_task_fragment(fragment,{source},layout->storage_schema());
+    return {std::move(checked),1,{{0,1}},std::move(layout)};
+}
+} // namespace native_rdd_compile_detail
+
+NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregatePlanningRDD &rdd,
+        const std::optional<Schema> &storage_schema) {
+    return compile_native_aggregate_core_impl(rdd,storage_schema,NativeRegionLineage::None);
+}
+
+NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema) {
+    if(e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(selection.root))
+        return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::HashShuffle);
+    const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(selection.root);
+    require(aggregate && final_hash_input(*aggregate),"keyed chain lineage requires actual Hash reader or grouped Final");
+    if(aggregate->phase_binding()->is_sort_aggregate()) {
+        require(selection.inputs.empty(),"SortAggregate core lineage uses only its own certified parent/layout");
+        return compile_native_aggregate_core_impl(*aggregate,storage_schema,NativeRegionLineage::FinalAggregate);
+    }
+    return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::FinalAggregate);
+}
+
+NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggregatePlanningRDD &rdd,
+        const std::optional<Schema> &storage_schema) {
+    const auto actual=e::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(rdd.region());
+    const auto &phase=rdd.phase_binding();
+    require(actual && phase && phase->is_sort_aggregate() && !phase->output_ordering().empty(),
+        "native aggregate output Sort requires its actual nonempty declared order");
+    phase->validate(*actual,rdd.parent()->region()->output(),native_rdd_task_output_schema(*rdd.parent()));
+    auto session=rdd.planning_services()->open_compile_session();require(bool(session),"native aggregate output Sort compile session unavailable");
+    auto &connection=session->connection();phase->revalidate(connection,*actual);
+    auto binder=d::Binder::CreateBinder(*connection.context);
+    auto layout=(native_rdd_output_layout(rdd.self(),storage_schema));
+    NativeTaskSource source;source.port=1;source.identity="__native_sort_aggregate_core";source.schema=layout->storage_schema();
+    NativeLogicalPlan plan;
+    plan.root=compile_native_boundary_input(connection,layout->business_attributes(),source,*binder,
+        NativeInputProjection::columns(layout->business_to_storage()));
+    auto access=e::CurrentAccess::get();
+    const auto sort=c::NodeFactory<e::SortExec>::make(access,phase->output_ordering(),false,rdd.region());
+    plan.root=compile_native_sort(connection,*sort,std::move(plan.root));
+    const auto proof=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,proof);
+    plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+    for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
+    // A Hash-backed Final already needs the local Sort lineage capability at
+    // its input. Preserve the same ordering-only proof at its output so the
+    // enclosing immutable region can carry a coalesced bucket set internally.
+    auto fragment=phase->phase()==c::AggregateMode::Final && phase->group_input_ordinals().size()==1 && final_hash_input(rdd)?
+        serialize_native_local_sort_lineage_fragment(connection,plan):serialize_native_local_pipeline_fragment(connection,plan);
+    auto checked=finalize_native_task_fragment(fragment,{source},layout->storage_schema());
+    return {std::move(checked),1,{{0,1}},std::move(layout)};
+}
+
+} // namespace lemo

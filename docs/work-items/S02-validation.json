@@ -262,55 +262,55 @@
     "baseline": "1f0df1468f858bbc8eaf464d3150c02c5f0e0500",
     "files": [
       {
-        "path": "include/lemo/master/dag_scheduler.hpp",
+        "path": "modules/distributed/master/include/lemo/master/dag_scheduler.hpp",
         "sha256": "038702bfa27400fb33edb15b34eceab760785a333357271c983f6d42cb19e5f5"
       },
       {
-        "path": "include/lemo/master/scheduling.hpp",
+        "path": "modules/distributed/master/include/lemo/master/scheduling.hpp",
         "sha256": "008341ecf9e1e6fdb18978f9f4fc81709bc522edf9c1ae8607a092ce4225feea"
       },
       {
-        "path": "include/lemo/master/stage_execution.hpp",
+        "path": "modules/distributed/master/include/lemo/master/stage_execution.hpp",
         "sha256": "2f721ece1230b0d69c308f162b9fcc7de35b1514731d7256c903999c91ceae4b"
       },
       {
-        "path": "include/lemo/master/task_scheduler.hpp",
+        "path": "modules/distributed/master/include/lemo/master/task_scheduler.hpp",
         "sha256": "e378d9660a78a9c27b798f5e1f0bbc90b6a178b45cae93871a2b71fa50360ef5"
       },
       {
-        "path": "include/lemo/master/task_set_manager.hpp",
+        "path": "modules/distributed/master/include/lemo/master/task_set_manager.hpp",
         "sha256": "7a2494764d362998e4466777cb8a33cab41ac186fcf163a0b9279a45a1ce42cf"
       },
       {
-        "path": "src/master/query/coordinator.cpp",
+        "path": "modules/distributed/master/src/query/coordinator.cpp",
         "sha256": "1291a53a49519b8d9c4d0749cc930ef31e12ac02d8b8f2fd5949b1a722e35144"
       },
       {
-        "path": "src/master/query/dag_scheduler.cpp",
+        "path": "modules/distributed/master/src/query/dag_scheduler.cpp",
         "sha256": "1eef1c0afd0702ea1fe74acf45bc116b1a3a6c0d5b8cee4026ca5e630c1fd0ba"
       },
       {
-        "path": "src/master/scheduling/fifo_queue.cpp",
+        "path": "modules/distributed/master/src/scheduling/fifo_queue.cpp",
         "sha256": "c560d0d058f96502bb256cff631e9f3561fb1fd82f880f7fa11b10d95e814707"
       },
       {
-        "path": "src/master/scheduling/task_scheduler.cpp",
+        "path": "modules/distributed/master/src/scheduling/task_scheduler.cpp",
         "sha256": "8d7d7527e3328c8c92f148ea3a64d736db7dba8092b2f93f74edd54f747c871a"
       },
       {
-        "path": "src/master/scheduling/task_set_manager.cpp",
+        "path": "modules/distributed/master/src/scheduling/task_set_manager.cpp",
         "sha256": "7d0e1353e925ad954c73b293e6232e4507cefe2399b3e3de72d4a1350fe5b544"
       },
       {
-        "path": "tests/master/control_test.cpp",
+        "path": "modules/distributed/master/tests/control_test.cpp",
         "sha256": "06a66b39878c7280bdd9c11226dbda40f484ff8386807466ef697b99a7d99b35"
       },
       {
-        "path": "tests/master/network_test.cpp",
+        "path": "modules/distributed/master/tests/network_test.cpp",
         "sha256": "f2a1fb1e263eaa77d4047f358e0797fdd756d9c7d7ae4542a00b254a3ea6e885"
       },
       {
-        "path": "tests/master/scheduler_test.cpp",
+        "path": "modules/distributed/master/tests/scheduler_test.cpp",
         "sha256": "fd74960015ecf2142e5c69c0e6383dc7632fe8787933b9fc4535b395f2edfa83"
       }
     ],

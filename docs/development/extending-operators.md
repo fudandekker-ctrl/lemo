@@ -10,13 +10,13 @@ PG Query → `frontend/pg/plan_adapter.c` / `frontend/pg_adapter.cpp` → owned 
 
 | 层 | 修改位置 | 必须核对的合同 |
 |---|---|---|
-| owned 查询 | `plan/native_query.hpp`、`src/plan/native_values.cpp` | 查询作用域、字段身份、表达式、类型与有界编解码 |
-| PG 适配 | `src/frontend/pg/plan_adapter.c`、`src/frontend/pg_adapter.cpp` | 已绑定 PG 语义、权限、参数及缓存描述 |
-| 原生关系 | `src/native_planning/query.cpp` | 固定 DuckDB 查询构造及 Binder/Planner/Optimizer 行为 |
-| 分布式物理计划 | `src/native_planning/physical.cpp`、`physical_{aggregate,range,closed}.cpp`、`include/lemo/plan/physical_nodes.hpp` | 输入要求、输出保证、完整计算域和物理节点校验 |
-| 分区与计算绑定 | `src/master/planning/physical_rdd.cpp`、`physical_stages.cpp` | 固定来源覆盖、依赖、Exchange 与物理端口 |
-| Region、编译与 Task 展开 | `src/master/planning/physical_regions.cpp`、`physical_fragment.cpp` | 编码前确定组合边界、核对原生返回合同、最终任务及追踪映射 |
-| 任务内执行 | `src/worker/fragment_execution.cpp`、`src/native_planning/task.cpp` | 固定输入绑定、原生执行及完整输出合同 |
+| owned 查询 | `plan/native_query.hpp`、`modules/query/plan/src/native_values.cpp` | 查询作用域、字段身份、表达式、类型与有界编解码 |
+| PG 适配 | `modules/frontend/postgres/src/pg/plan_adapter.c`、`modules/frontend/postgres/src/pg_adapter.cpp` | 已绑定 PG 语义、权限、参数及缓存描述 |
+| 原生关系 | `modules/query/native_planning/src/query.cpp` | 固定 DuckDB 查询构造及 Binder/Planner/Optimizer 行为 |
+| 分布式物理计划 | `modules/query/native_planning/src/physical.cpp`、`physical_{aggregate,range,closed}.cpp`、`modules/query/plan/include/lemo/plan/physical_nodes.hpp` | 输入要求、输出保证、完整计算域和物理节点校验 |
+| 分区与计算绑定 | `modules/distributed/master/src/planning/physical_rdd.cpp`、`physical_stages.cpp` | 固定来源覆盖、依赖、Exchange 与物理端口 |
+| Region、编译与 Task 展开 | `modules/distributed/master/src/planning/physical_regions.cpp`、`physical_fragment.cpp` | 编码前确定组合边界、核对原生返回合同、最终任务及追踪映射 |
+| 任务内执行 | `modules/distributed/worker/src/fragment_execution.cpp`、`modules/query/native_planning/src/task.cpp` | 固定输入绑定、原生执行及完整输出合同 |
 
 扩展前检查现有调用链、数据结构、不变量和测试，再读取固定上游源码与测试。必要属性准备和正确性校验独立于可选优化；Worker 不选择全局分布或改变输入域。版本与能力门禁由[Task 协议](../reference/protocols/task.md)维护。
 
@@ -26,7 +26,7 @@ PG Query → `frontend/pg/plan_adapter.c` / `frontend/pg_adapter.cpp` → owned 
 
 ## 登记普通标量函数
 
-公开名称与元数门禁见 `include/lemo/plan/native_scalar.hpp`，PG 适配与原生构造分别归 frontend 和 native_planning。参数类型由固定 Binder 与现有兼容校验确定。新增签名须核对 NULL、错误、权限和缓存语义，并覆盖实际片段执行；函数扩展通常不涉及调度、Shuffle 或恢复状态机。
+公开名称与元数门禁见 `modules/query/plan/include/lemo/plan/native_scalar.hpp`，PG 适配与原生构造分别归 frontend 和 native_planning。参数类型由固定 Binder 与现有兼容校验确定。新增签名须核对 NULL、错误、权限和缓存语义，并覆盖实际片段执行；函数扩展通常不涉及调度、Shuffle 或恢复状态机。
 
 ## 扩展时必须检查的边界
 

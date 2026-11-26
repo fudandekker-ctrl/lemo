@@ -179,15 +179,15 @@ flowchart TD
 
 | 组件与源码 | 持有的状态与交接 |
 |---|---|
-| [TaskRuntime](../../src/worker/task_runtime.cpp) | 保存规范请求回执、准入账本、队列和状态；普通产物通过独立 AttemptArtifacts 句柄交接给 ArtifactLifecycle，不以连接退出代替产物清理 |
-| [ArtifactLifecycle](../../src/worker/artifact_lifecycle.cpp) | 拥有元信息读者、暂存持有、普通产物发布与删除重试状态；通过现有清理 claim 进行锁外 I/O |
-| [WorkerServer](../../src/worker/server.cpp) | 组合接入、执行驱动及各所有者的清理协调；执行线程通过运行时取得工作，RPC handler 不直接运行长查询。按配置槽位创建线程，缩容后多余线程停止取任务 |
-| [WorkerNode](../../src/worker/worker.cpp) | 拥有长期实例及资源配置，open_task 创建新连接，execute 校验连接属于本 Worker；所有 Task 连接使用同一实例。它不重新选择分布式目标 |
-| [execute_task](../../src/worker/task_execution.cpp) | 检查输入及 Task，创建本调用独占的 output.tmp，建立端口绑定，组织 HDFS/S3 适配、完整清单和本地 rename。独立调用者可自建执行器，服务路径传入 WorkerNode 的连接 |
-| [execute_fragment](../../src/worker/fragment_execution.cpp) | 只执行一个指定输出根并创建一个 Writer；不提供多输出执行或逐文件计算回调 |
-| [原生片段执行](../../src/worker/fragment_execution.cpp) | 校验端口/范围及计划，恢复固定 DuckDB 原生逻辑图；严格核对文件 Schema，不执行全量数据质量扫描，不重新确定全局 Join/Exchange 策略 |
-| [DuckDBExecutor 原生入口](../../src/executor/native_plan.cpp) | 将原生逻辑树以 LogicalPlanStatement Submit 给固定 DuckDB，经 QueryResultStream Fetch 批次；回调只借用当前 DataChunk，结束后不得继续持有其裸指针 |
-| [DuckDBShuffleWriter](../../src/worker/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../src/executor/output_writer.cpp) | 前者解释 Task 输出端口，后者使用同实例独立 sink 连接，按 Single、Hash 或 Shuffle 边界批量生成的 Range 桶号写 Parquet。默认直接批次写出，可选受管列集合缓冲；空桶仍生成带 Schema 的文件 |
+| [TaskRuntime](../../modules/distributed/worker/src/task_runtime.cpp) | 保存规范请求回执、准入账本、队列和状态；普通产物通过独立 AttemptArtifacts 句柄交接给 ArtifactLifecycle，不以连接退出代替产物清理 |
+| [ArtifactLifecycle](../../modules/distributed/worker/src/artifact_lifecycle.cpp) | 拥有元信息读者、暂存持有、普通产物发布与删除重试状态；通过现有清理 claim 进行锁外 I/O |
+| [WorkerServer](../../modules/distributed/worker/src/server.cpp) | 组合接入、执行驱动及各所有者的清理协调；执行线程通过运行时取得工作，RPC handler 不直接运行长查询。按配置槽位创建线程，缩容后多余线程停止取任务 |
+| [WorkerNode](../../modules/distributed/worker/src/worker.cpp) | 拥有长期实例及资源配置，open_task 创建新连接，execute 校验连接属于本 Worker；所有 Task 连接使用同一实例。它不重新选择分布式目标 |
+| [execute_task](../../modules/distributed/worker/src/task_execution.cpp) | 检查输入及 Task，创建本调用独占的 output.tmp，建立端口绑定，组织 HDFS/S3 适配、完整清单和本地 rename。独立调用者可自建执行器，服务路径传入 WorkerNode 的连接 |
+| [execute_fragment](../../modules/distributed/worker/src/fragment_execution.cpp) | 只执行一个指定输出根并创建一个 Writer；不提供多输出执行或逐文件计算回调 |
+| [原生片段执行](../../modules/distributed/worker/src/fragment_execution.cpp) | 校验端口/范围及计划，恢复固定 DuckDB 原生逻辑图；严格核对文件 Schema，不执行全量数据质量扫描，不重新确定全局 Join/Exchange 策略 |
+| [DuckDBExecutor 原生入口](../../modules/engine/executor/src/native_plan.cpp) | 将原生逻辑树以 LogicalPlanStatement Submit 给固定 DuckDB，经 QueryResultStream Fetch 批次；回调只借用当前 DataChunk，结束后不得继续持有其裸指针 |
+| [DuckDBShuffleWriter](../../modules/distributed/worker/src/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../modules/engine/executor/src/output_writer.cpp) | 前者解释 Task 输出端口，后者使用同实例独立 sink 连接，按 Single、Hash 或 Shuffle 边界批量生成的 Range 桶号写 Parquet。默认直接批次写出，可选受管列集合缓冲；空桶仍生成带 Schema 的文件 |
 
 原生提交边界保留 Task 声明的完整输出列绑定。独立逻辑树的根尚无最终 Projection 时，`DuckDBExecutor` 在 `Submit` 前用原生列引用建立输出投影，表索引在整棵树的既有索引之外分配；已有根投影继续复用。局部优化可以增加辅助分组键或重写 Window，但结果必须仍是提交时选定的列、顺序和类型。批次宽度、类型及 NULL 合同检查保持严格，不在 Fetch 后截列，不关闭局部优化，也不引入新的物化或编码。
 
@@ -207,7 +207,7 @@ Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文�
 
 | 问题或限制 | 源码事实与影响 | 后续所需证据 |
 |---|---|---|
-| <a id="writer-output-budget"></a>Writer 与外围资源的统一额度仍有剩余范围 | [fragment_execution](../../src/worker/fragment_execution.cpp) 按输出端口创建 Writer，[ParquetOutputWriter](../../src/executor/output_writer.cpp) 持有各桶原生状态和缓冲。已编码的受管输出页使用 Worker 独立存储额度；Writer 的原生编码缓冲仍计入 DuckDB 实例预算，磁盘额度及后台迁移保持，见[Shuffle块存储](execution/shuffle.md#shuffle-block-storage)；旧文件输出、URI I/O及各类外围缓冲仍没有统一额度；这不等于所有原生缓冲都逃离 DuckDB 内存管理，也不证明已发生 OOM | 输出页的独立计费及进程准入见下节；输入/URI I/O、编码临时对象与 allocator 开销仍非完整原生计费，不能据此承诺进程硬隔离 |
+| <a id="writer-output-budget"></a>Writer 与外围资源的统一额度仍有剩余范围 | [fragment_execution](../../modules/distributed/worker/src/fragment_execution.cpp) 按输出端口创建 Writer，[ParquetOutputWriter](../../modules/engine/executor/src/output_writer.cpp) 持有各桶原生状态和缓冲。已编码的受管输出页使用 Worker 独立存储额度；Writer 的原生编码缓冲仍计入 DuckDB 实例预算，磁盘额度及后台迁移保持，见[Shuffle块存储](execution/shuffle.md#shuffle-block-storage)；旧文件输出、URI I/O及各类外围缓冲仍没有统一额度；这不等于所有原生缓冲都逃离 DuckDB 内存管理，也不证明已发生 OOM | 输出页的独立计费及进程准入见下节；输入/URI I/O、编码临时对象与 allocator 开销仍非完整原生计费，不能据此承诺进程硬隔离 |
 | 取消与资源链活性未整体证明 | 输入等待、桥接请求、计算、Writer、传输 reader 和清理各有退出条件；共享实例没有每Task固定资源份额或严格公平性 | 结合下节等待关系验证取消、慢文件系统、spill/OOM 和并发任务进展，不能仅凭局部取消检查承诺固定退出时延 |
 
 <a id="publication-cleanup-evidence"></a>
@@ -223,7 +223,7 @@ Task 内的原生区域沿 DuckDB 图连接，不在局部算子之间增加文�
 
 各预算的获取/等待及退出边界见下节；相关源码见[查询执行源码导航](../reference/modules.md#查询执行源码导航)。
 
-原生执行器保留错误原文和失败阶段，通过 `QueryResult`/`QueryResultStream::GetErrorType` 或 `ErrorData` 取得内核类型；普通 C++ 适配错误及内核未知类型保持未设置，主动取消仍抛 `Cancelled`。类型数值映射对照固定 DuckDB v2.0.0 的 `common/exception.hpp`、`duckdb.h` 和 `main/capi/v1/helper-c.cpp::ErrorTypeToC`；采用其既有映射，不链接私有 C API helper。异常解码、流式错误和连接释放依据 `common/error_data.cpp`、`main/query_result_stream.cpp`，并阅读 `test/api/test_pending_query.cpp` 的绑定/流式执行错误及连接复用断言；未运行上游测试。本项目 [native_plan_test](../../tests/executor/native_plan_test.cpp) 覆盖 Prepare/Pending/Fetch 类型、原文、无类型适配异常、取消优先及出错后连接复用；Worker、TaskStatus RPC 与 master 的 Attempt 历史和终止事件使用下面的同一失败对象；日志不再单独保存 DuckDB 字段。
+原生执行器保留错误原文和失败阶段，通过 `QueryResult`/`QueryResultStream::GetErrorType` 或 `ErrorData` 取得内核类型；普通 C++ 适配错误及内核未知类型保持未设置，主动取消仍抛 `Cancelled`。类型数值映射对照固定 DuckDB v2.0.0 的 `common/exception.hpp`、`duckdb.h` 和 `main/capi/v1/helper-c.cpp::ErrorTypeToC`；采用其既有映射，不链接私有 C API helper。异常解码、流式错误和连接释放依据 `common/error_data.cpp`、`main/query_result_stream.cpp`，并阅读 `test/api/test_pending_query.cpp` 的绑定/流式执行错误及连接复用断言；未运行上游测试。本项目 [native_plan_test](../../modules/engine/executor/tests/native_plan_test.cpp) 覆盖 Prepare/Pending/Fetch 类型、原文、无类型适配异常、取消优先及出错后连接复用；Worker、TaskStatus RPC 与 master 的 Attempt 历史和终止事件使用下面的同一失败对象；日志不再单独保存 DuckDB 字段。
 
 <a id="native-error-type"></a>
 TaskRuntime 在原状态锁内唯一保存 `TaskFailure`：类别为 Execution、Fetch 或 Infrastructure，携带原始消息；Fetch 必须携带原输入索引，Execution 可携带引擎名称/版本、阶段及可选原生错误码。普通执行异常不虚构引擎诊断，错误码不代替任务类别。两条终止日志出口共用该回执和 `error_reported`，TaskStatus 的同步/异步客户端及 master 消费同一对象，不分别拼装错误事实。字段与非法组合拒绝统一见[状态与失败协议](../reference/protocols/cluster.md#task-attempt-failure)。
@@ -387,10 +387,10 @@ Worker 配置分别表达执行槽位数、DuckDB 线程预算、DuckDB 内存�
 
 | 位置 | 已有行为与差距 |
 |---|---|
-| `WorkerNode::environment_configuration`、`instance_resources`、`open_task`（`src/worker/worker.cpp`） | 启动可确定槽位和线程/内存/可选 spill 预算；仅 shared 创建一个实例并共享预算，尚不提供单实例固定份额 |
-| `src/executor/native_plan.cpp`、`src/executor/output_writer.cpp` | 物化与输出辅助连接复用计算实例；已有实例归属不等于同一 Attempt 的独立额度计费 |
+| `WorkerNode::environment_configuration`、`instance_resources`、`open_task`（`modules/distributed/worker/src/worker.cpp`） | 启动可确定槽位和线程/内存/可选 spill 预算；仅 shared 创建一个实例并共享预算，尚不提供单实例固定份额 |
+| `modules/engine/executor/src/native_plan.cpp`、`modules/engine/executor/src/output_writer.cpp` | 物化与输出辅助连接复用计算实例；已有实例归属不等于同一 Attempt 的独立额度计费 |
 | DuckDB `src/parallel/pipeline.cpp::Pipeline::TryGetMaxThreads`、`src/parallel/task_scheduler.cpp` | Pipeline 并行上限取实例调度线程数；已检查路径未提供 lemo Attempt 级固定并发份额 |
-| DuckDB `src/main/client_data.cpp`、`src/storage/temporary_memory_manager.cpp` | 连接可提供 operator_memory_limit，TemporaryMemoryManager 调整算子 reservation；这些不构成所有连接/分配共同受限的 Attempt 总额度 |
+| DuckDB `src/main/client_data.cpp`、`modules/data/storage/src/temporary_memory_manager.cpp` | 连接可提供 operator_memory_limit，TemporaryMemoryManager 调整算子 reservation；这些不构成所有连接/分配共同受限的 Attempt 总额度 |
 | DuckDB `test/sql/settings/operator_memory_limit.test` | 上游测试明确区分受限算子及绕过该设置的 string_agg、list、cross join，不能用该参数冒充完整内存隔离 |
 | DuckDB `src/main/settings/custom_settings.cpp::MaxTempDirectorySizeSetting` | spill 上限交给实例 BufferManager，不是 Attempt 独立上限 |
 
@@ -558,7 +558,7 @@ Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件�
 
 本次三项验证首轮在测试编译阶段停止、零测试执行：`multi_fetch_contracts.cpp` 单次 fetch 仍传旧 `&budget`，现按已有 `ShuffleReadBudget &` 合同传入原 budget，不改重试、配额或断言。首轮报告保留在 collector 的 `runs/test-runner/20261125-worker-resident-lease-shutdown-r1/report.json`；待同组三项重验。
 
-驻留本地租约的退出触发由 `native_global_window_dynamic_tails`、[worker_input_budget](../../tests/worker/input_budget_test.cpp) 和 [worker_publication_cleanup](../../tests/worker/publication_cleanup_test.cpp) 保护。终态诊断夹具只统计 `terminal_diagnostic`，不将 listener 附属事件混入同一 attempt 的唯一终态计数；phase/type、重放、取消及成功统计断言保持。上述范围不等于所有 Worker 或整图迁移验收，也不包含新增独立审查。
+驻留本地租约的退出触发由 `native_global_window_dynamic_tails`、[worker_input_budget](../../modules/distributed/worker/tests/input_budget_test.cpp) 和 [worker_publication_cleanup](../../modules/distributed/worker/tests/publication_cleanup_test.cpp) 保护。终态诊断夹具只统计 `terminal_diagnostic`，不将 listener 附属事件混入同一 attempt 的唯一终态计数；phase/type、重放、取消及成功统计断言保持。上述范围不等于所有 Worker 或整图迁移验收，也不包含新增独立审查。
 
 r5 native_fragment_network 的诊断读取夹具在相同 attempt_key 下返回第一条日志；TaskContext listener 附属诊断先于终态，因此读到了 phase=task_context_listeners，而实际后一条 failed 日志已有 engine_phase=prepare、engine_error_code=9（Serialization）、完整身份和原错误。现 diagnostic_line 明确等待同一 attempt 的 attempt_diagnostic 终态 failed/cancelled/succeeded，保原 phase/type、失败重放、取消无engine错误、成功timing/output totals等全部断言，不改Worker日志、错误或wire。两条实际证据取自原失败留存 `cspark-native-network-18043/second/logs/worker.log`；修正未重验。
 

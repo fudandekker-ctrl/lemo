@@ -23,7 +23,7 @@ PartialAggregate/Single 不能借 Local 合同绕过原全域要求。
 
 ## 网络验证设计
 
-`tests/native_planning/network_test.cpp::local_topn_stages` 沿既有两个独立 Worker 子进程、
+`modules/query/native_planning/tests/network_test.cpp::local_topn_stages` 沿既有两个独立 Worker 子进程、
 编译上下文销毁、计划持久化往返及输出验收执行。新增三个各 240 行以上的 Parquet，
 含跨文件 NULL 键、NULL 值和重复行，使用 unused 作为每个可观察结果的稳定 tie-breaker。
 

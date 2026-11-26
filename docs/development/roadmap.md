@@ -162,7 +162,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 下一完整主干包已取证：source AQE 的候选新计算/新 Hash 图重新降低与原安装合同交接；现有 gate、固定 Stage/父域、Job/reader 初次 lowering 见证需同包演进，见[原 owner 提案](../reference/spark-aqe.md#native-source-replan-graph)。这是既定 AQE 目标内的主干工作，范围已明确；安装内核已有源码（版本/退休证明、原 DAG/输出/Shuffle 切换及 prepare 重入），候选输入身份/位置适配及原 native 临时编译亦已有源码；NativeJob/Coordinator 安装交接和编译期真实前缀合并已有源码；读取域重放、live 接线、registry 与 source 回执仍待同包接线；未编译/测试/review，不能据读域修订声称完整 AQE 已闭合。
+2026-11-26 下一完整主干包已取证：source AQE 的候选新计算/新 Hash 图重新降低与原安装合同交接；现有 gate、固定 Stage/父域、Job/reader 初次 lowering 见证需同包演进，见[原 owner 提案](../reference/spark-aqe.md#native-source-replan-graph)。这是既定 AQE 目标内的主干工作，范围已明确；安装内核已有源码（版本/退休证明、原 DAG/输出/Shuffle 切换及 prepare 重入），候选输入身份/位置适配及原 native 临时编译亦已有源码；NativeJob/Coordinator 安装交接和编译期真实前缀合并已有源码；普通 reducer 规格重放、最终 registry 编译见证及 source 缓存前置预探测已有源码；mapper/split 域、源创建点第二次缓存选择、live 接线、registry 版本安装入口的真实回执消费与 source 采用仍待同包接线；registry 元数据安装已有保原 runtime/registration/历史源的源码；未编译/测试/review，不能据读域修订声称完整 AQE 已闭合。
 
 2026-11-26 `65f6dde65` 已发布 main：零 map Hash source 交接源码已写入：冻结空 Task 域与真实空选中摘要认证、source/standalone 共用 typed-null 完成，以及原 native 数字 DTO 适配；见[唯一 owner](../reference/spark-aqe.md#native-zero-map-shuffle)。保原 Stage/Attempt/输出权威和完整 reducer 区间安装门禁；未编译/测试/review，T29 待验收。
 

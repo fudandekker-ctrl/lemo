@@ -1,0 +1,30 @@
+# Included from the project root; source paths remain root-relative.
+lemo_module(lemo_native_fragment
+  modules/query/native_planning/src/metrics.cpp
+  modules/query/native_planning/src/fragment.cpp
+  modules/query/native_planning/src/fragment_shape.cpp
+  modules/query/native_planning/src/fragment_expand.cpp
+  modules/query/native_planning/src/fragment_window_limit.cpp
+  modules/query/native_planning/src/fragment_offset.cpp
+  modules/query/native_planning/src/fragment_rank.cpp
+  modules/query/native_planning/src/fragment_lineage.cpp
+  modules/query/native_planning/src/fragment_partition.cpp
+  modules/query/native_planning/src/fragment_range.cpp
+  modules/query/native_planning/src/fragment_serialization.cpp
+  modules/query/native_planning/src/fragment_restore.cpp
+  modules/query/native_planning/src/task.cpp
+  modules/query/native_planning/src/task_compilation.cpp
+  modules/query/native_planning/src/task_scan_filters.cpp
+  modules/query/native_planning/src/task_region_restore.cpp
+  modules/query/native_planning/src/distribution.cpp
+  modules/query/native_planning/src/state.cpp
+  modules/query/native_planning/src/optimizer.cpp
+  modules/query/native_planning/src/runtime.cpp
+  modules/query/native_planning/src/range.cpp
+  modules/query/native_planning/src/offset.cpp
+  modules/query/native_planning/src/rank.cpp
+  modules/query/native_planning/src/range_sample.cpp
+  modules/query/native_planning/src/scan_preparation.cpp
+  modules/query/native_planning/src/hash_contract.cpp
+  modules/query/native_planning/src/runtime_functions.cpp)
+target_link_libraries(lemo_native_fragment PUBLIC lemo_plan lemo_duckdb_semantics "${DUCKDB_LIBRARY}" Threads::Threads)

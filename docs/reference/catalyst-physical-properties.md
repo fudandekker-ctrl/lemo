@@ -6,7 +6,7 @@
 
 唯一底稿为 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读 partitioning.scala 的批处理 Distribution/Partitioning、HashLike/Hash/Coalesced/Range/Collection/Broadcast 和 Single/Range/Hash/Coalesced/Collection ShuffleSpec，broadcastMode.scala、DistributionSuite 的满足关系及 ShuffleSpecSuite 的兼容/创建场景。SQLConf 已核读两项独立默认值：requireAllClusterKeysForDistribution=false、requireAllClusterKeysForCoPartition=true。
 
-[partitioning.hpp](../../include/lemo/catalyst/plans/physical/partitioning.hpp)及[实现](../../src/catalyst/plans/physical/partitioning.cpp)归 cspark_catalyst_plans，使用永久 Expression、ExprId、SortOrder 和原生 LogicalType，不依赖旧 planner、executor 或角色。当前实现五种批处理 Distribution，Unknown/RoundRobin/Single、Hash/CoalescedHash/Range/Collection/Broadcast Partitioning，以及 Single/Range/Hash/CoalescedHash/Collection ShuffleSpec。Hash/Range/Collection 是真实 Expression 子类，进入普通复制、遍历、规范化和引用机制。
+[partitioning.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/physical/partitioning.hpp)及[实现](../../modules/query/catalyst/src/plans/physical/partitioning.cpp)归 cspark_catalyst_plans，使用永久 Expression、ExprId、SortOrder 和原生 LogicalType，不依赖旧 planner、executor 或角色。当前实现五种批处理 Distribution，Unknown/RoundRobin/Single、Hash/CoalescedHash/Range/Collection/Broadcast Partitioning，以及 Single/Range/Hash/CoalescedHash/Collection ShuffleSpec。Hash/Range/Collection 是真实 Expression 子类，进入普通复制、遍历、规范化和引用机制。
 
 本范围是属性与证明机制：不创建 Task、Exchange 或实际分区，也不生成行、hash 或广播索引。Hash.partition_id_expression 明确报原生绑定尚未移植，不复制 Spark CollationAwareMurmur3Hash/Pmod 的 C++ 值计算。BroadcastMode 的规划身份/规范化已有 Identity 及[HashedRelation 模式](spark-plan.md#broadcast-hash-join)，后者由真实 BroadcastHashJoinExec.required_child_distribution 消费；原 Array/Iterator[InternalRow] 的 transform 尚未适配，仍需完整 DuckDB Task/backend 承接。KeyGrouped/V2/transform/reducer 与原生分区值适配、流状态分区、原生路由及生产消费者尚未接通，不能将规划mode已有扩大成广播数据执行已接通。普通[EnsureRequirements](spark-plan.md#ensure-requirements)已有真实属性消费者；完整默认执行准备及生产数据路由仍缺，不能将该接线缺口写成整个规则未迁。
 
@@ -36,7 +36,7 @@ ShuffleSpecCollection.isCompatible 使用 exists，canCreate 使用 forall；空
 
 ## Unevaluable 与后端差异
 
-[unevaluable.hpp](../../include/lemo/catalyst/expressions/unevaluable.hpp)按固定 Expression.scala 引入 FoldableUnevaluable/Unevaluable 层次，分别保留 foldable=true 和 final false。SortOrder 及表达式型 Partitioning 使用 Unevaluable。表达式 API 不提供 C++ 行 eval 或 JVM codegen，不能通过该 trait 获得值计算；实际原生编译入口仅接受已接入的具体描述。
+[unevaluable.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/unevaluable.hpp)按固定 Expression.scala 引入 FoldableUnevaluable/Unevaluable 层次，分别保留 foldable=true 和 final false。SortOrder 及表达式型 Partitioning 使用 Unevaluable。表达式 API 不提供 C++ 行 eval 或 JVM codegen，不能通过该 trait 获得值计算；实际原生编译入口仅接受已接入的具体描述。
 
 BroadcastMode 的 C++ 比较按动态类型与字段比较，Identity 规范化为共享不可变对象；没有将“同一个 pointer”当作唯一语义等价条件。Expression 型 Partitioning 的身份仍按永久树结构；非表达式分区采用源 case-class 的类型/字段值语义。ShuffleSpecOptions 是查询配置快照；createShuffleSpec 增加该显式参数只是 SQLConf 的 C++ 交接，不改默认策略。Hash spec 持有 HashPartitioning 的不可变复制，避免 C++ 栈对象创建 spec 时依赖 shared_from_this；ExprId、字段和 tags 按 TreeNode 克隆保留。
 
@@ -44,9 +44,9 @@ BroadcastMode 的 C++ 比较按动态类型与字段比较，Identity 规范化�
 
 ## 验证
 
-[catalyst_partitioning](../../tests/catalyst/partitioning_test.cpp)按固定 DistributionSuite/ShuffleSpecSuite 的批处理场景覆盖：未知/单分区/广播差异，必需分区数先行，默认工厂和非法空键，全键/子集/顺序匹配，Range 双向前缀及 NULL/方向，coalesced 的原/新数量与 key 改写，混合集合遍历/复制/过滤候选，Hash 重复键位置与跨输入不兼容反例，查询选项、工厂位置重建、不同 reducer 边界、单分区/Range/spec 集合/空集合的独立方法合同，以及首次并发读取 keyPositions。
+[catalyst_partitioning](../../modules/query/catalyst/tests/partitioning_test.cpp)按固定 DistributionSuite/ShuffleSpecSuite 的批处理场景覆盖：未知/单分区/广播差异，必需分区数先行，默认工厂和非法空键，全键/子集/顺序匹配，Range 双向前缀及 NULL/方向，coalesced 的原/新数量与 key 改写，混合集合遍历/复制/过滤候选，Hash 重复键位置与跨输入不兼容反例，查询选项、工厂位置重建、不同 reducer 边界、单分区/Range/spec 集合/空集合的独立方法合同，以及首次并发读取 keyPositions。
 
-规划图迁移分支已适配原catalyst_partitioning注册夹具：真实Distribution/Partitioning/ShuffleSpec与自定义Mode经NodeFactory/Member，原45处check、18处rejects及全部字符串预期保持。原4线程各100次keyPositions首次并发读取通过同一Root向owner派发，只有bool离开owner；不声称并行规划。未改属性满足或Shuffle兼容机制。复现入口见[原注册夹具](../../tests/catalyst/partitioning_test.cpp)；未执行新增独立审查，所述局部场景不构成完整生产链、数据布局或跨机恢复的验收。
+规划图迁移分支已适配原catalyst_partitioning注册夹具：真实Distribution/Partitioning/ShuffleSpec与自定义Mode经NodeFactory/Member，原45处check、18处rejects及全部字符串预期保持。原4线程各100次keyPositions首次并发读取通过同一Root向owner派发，只有bool离开owner；不声称并行规划。未改属性满足或Shuffle兼容机制。复现入口见[原注册夹具](../../modules/query/catalyst/tests/partitioning_test.cpp)；未执行新增独立审查，所述局部场景不构成完整生产链、数据布局或跨机恢复的验收。
 
 测试不执行数据路由、Murmur3、原生 hash/Range 采样、广播变换、真实 Shuffle/EnsureRequirements、Task 或 PG SQL。Spark JVM suites 未运行；C++ 源码/单元合同不代替整个物理框架或 AQE 已完成。原生排序的既有独立证据归[表达式模块](catalyst-expressions.md#排序描述与满足关系)。
 

@@ -689,12 +689,44 @@ class Contracts(unittest.TestCase):
                     self.assertNotEqual(denied.returncode, 0)
                     self.assertIn(error, denied.stdout + denied.stderr)
 
+    def test_module_declarations_detect_missing_and_duplicate_ownership(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for name in ('cmake', 'modules'):
+                shutil.copytree(runner.ROOT / name, root / name)
+            shutil.copy2(runner.ROOT / 'CMakeLists.txt', root / 'CMakeLists.txt')
+            for cmake in (runner.ROOT / 'services').rglob('CMakeLists.txt'):
+                target = root / cmake.relative_to(runner.ROOT)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cmake, target)
+
+            def errors():
+                output = io.StringIO()
+                with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(output), contextlib.redirect_stdout(io.StringIO()):
+                    boundaries.main()
+                return set(output.getvalue().splitlines())
+
+            # Isolate ownership regressions even when unrelated include checks
+            # already fail in the production snapshot. Do not waive those checks.
+            baseline = errors()
+            self.assertFalse(any('CMake toolchain owner(s)' in item for item in baseline))
+            declaration = root / 'modules/foundation/common.cmake'
+            original = declaration.read_text()
+            declaration.write_text(original.replace('modules/foundation/common/src/query_trace.cpp', ''))
+            self.assertEqual(errors() - baseline, {
+                'modules/foundation/common/src/query_trace.cpp: expected 2 CMake toolchain owner(s), found 1'})
+            declaration.write_text(original + '\n# duplicate modules/foundation/common/src/query_trace.cpp\n')
+            self.assertEqual(errors() - baseline, {
+                'modules/foundation/common/src/query_trace.cpp: expected 2 CMake toolchain owner(s), found 3'})
+            declaration.write_text(original)
+            self.assertEqual(errors(), baseline)
+
     def test_module_boundaries_check_inc_and_both_project_include_styles(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             # Preserve the real ownership graph and inject violations into an
             # isolated copy, never into another checkout or production source.
-            for name in ('src', 'include', 'cmake'):
+            for name in ('cmake', 'modules'):
                 shutil.copytree(runner.ROOT / name, root / name)
             shutil.copy2(runner.ROOT / 'CMakeLists.txt', root / 'CMakeLists.txt')
             for cmake in (runner.ROOT / 'services').rglob('CMakeLists.txt'):
@@ -704,19 +736,19 @@ class Contracts(unittest.TestCase):
             for suffix, include in [('.inc', '"lemo/worker/server.hpp"'),
                                     ('.hpp', '<lemo/worker/server.hpp>'),
                                     ('.inc', '<lemo/worker/server.hpp>')]:
-                source = root / ('src/common/forbidden' + suffix)
+                source = root / ('modules/foundation/common/src/forbidden' + suffix)
                 source.write_text('#include ' + include + '\n')
                 errors = io.StringIO()
                 with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
                     self.assertEqual(boundaries.main(), 1)
                 self.assertIn('common must not include lemo/worker/server.hpp', errors.getvalue())
                 source.unlink()
-            source = root / 'src/common/allowed.inc'
+            source = root / 'modules/foundation/common/src/allowed.inc'
             source.write_text('#include <vector>\n#include <lemo/common/schema.hpp>\n')
             with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(boundaries.main(), 0)
             # Catalyst may inspect only the std-only native cancellation exception.
-            probe = root / 'src/catalyst/cancelled_identity.inc'
+            probe = root / 'modules/query/catalyst/src/cancelled_identity.inc'
             probe.write_text('#include "lemo/common/cancelled.hpp"\n')
             with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(boundaries.main(), 0)
@@ -726,7 +758,7 @@ class Contracts(unittest.TestCase):
                 self.assertEqual(boundaries.main(), 1)
             self.assertIn('catalyst must not include lemo/common/cancellation.hpp', errors.getvalue())
             probe.unlink()
-            leaf = root / 'include/lemo/common/cancelled.hpp'
+            leaf = root / 'modules/foundation/common/include/lemo/common/cancelled.hpp'
             original_leaf = leaf.read_text()
             leaf.write_text(original_leaf + '#include "lemo/common/cancellation.hpp"\n')
             errors = io.StringIO()
@@ -736,7 +768,7 @@ class Contracts(unittest.TestCase):
             leaf.write_text(original_leaf)
             # Engine-free frontend closure must follow private relative .inc
             # edges too, not only public lemo/... header names.
-            query = root / 'include/lemo/plan/native_query.hpp'
+            query = root / 'modules/query/plan/include/lemo/plan/native_query.hpp'
             query.write_text(query.read_text() + '\n#include "closure.inc"\n')
             query.with_name('closure.inc').write_text('#include <duckdb.hpp>\n')
             errors = io.StringIO()
@@ -1017,9 +1049,44 @@ class Contracts(unittest.TestCase):
         self.assertEqual(selected['main'], ['pg_adapter'])
         self.assertEqual(runner.features_for(selected, commands), {'native', 'cppgc'})
 
+    def test_module_build_changes_invalidate_source_fingerprint(self):
+        import project_build
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'CMakeLists.txt').write_text('include(modules/worker/client.cmake)\n')
+            first = runner.source_fingerprint(root)
+            configuration = project_build.signature(root, ['cmake', '-S', str(root)])
+            declaration = root / 'modules/worker/client.cmake'
+            declaration.parent.mkdir(parents=True)
+            declaration.write_text('add_library(worker_client INTERFACE)\n')
+            second = runner.source_fingerprint(root)
+            self.assertNotEqual(first, second)
+            self.assertNotEqual(configuration, project_build.signature(root, ['cmake', '-S', str(root)]))
+            configuration = project_build.signature(root, ['cmake', '-S', str(root)])
+            declaration.write_text('add_library(worker_client STATIC client.cpp)\n')
+            self.assertNotEqual(second, runner.source_fingerprint(root))
+            self.assertNotEqual(configuration, project_build.signature(root, ['cmake', '-S', str(root)]))
+            declaration.unlink()
+            self.assertEqual(first, runner.source_fingerprint(root))
+
+    def test_foundation_selection_has_only_its_real_dependency(self):
+        commands, tiers = runner.source_tests(runner.ROOT)
+        for names in (['catalyst_trees'], ['planning_heap'], ['planning_collector'],
+                      ['catalyst_trees', 'planning_heap', 'module_boundaries']):
+            selection = runner.select_tests(commands, tiers, 'all', names)
+            self.assertTrue(runner.foundation_only(selection))
+            self.assertEqual(runner.features_for(selection, commands), {'cppgc'})
+            self.assertFalse(runner.foundation_only(selection, ['lemo']))
+            self.assertEqual(runner.features_for(selection, commands, ['lemo']), {'native', 'cppgc'})
+        mixed = runner.select_tests(commands, tiers, 'all', ['catalyst_trees', 'native_read_session'])
+        self.assertFalse(runner.foundation_only(mixed))
+        self.assertEqual(runner.features_for(mixed, commands), {'native', 'cppgc'})
+        for name in runner.FOUNDATION_MAIN:
+            self.assertIn(name + '_test', runner.selected_targets(runner.ROOT, commands, [name]))
+
     def test_production_heap_dependency_tracks_main_configuration_only(self):
         commands, tiers = runner.source_tests(runner.ROOT)
-        for name in ['native_read_planning', 'native_aqe_rdd_execution', 'planning_heap', 'scheduler_offers']:
+        for name in ['native_read_planning', 'native_aqe_rdd_execution', 'scheduler_offers']:
             selection = runner.select_tests(commands, tiers, 'all', [name])
             self.assertTrue({'native', 'cppgc'} <= runner.features_for(selection, commands))
         scripts = runner.select_tests(commands, tiers, 'all', ['module_boundaries'])

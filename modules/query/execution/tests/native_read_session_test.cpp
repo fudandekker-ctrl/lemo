@@ -1,0 +1,607 @@
+#include "lemo/execution/sql_execution_rdd.hpp"
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "lemo/cli/native_read_session.hpp"
+#include "lemo/execution/adaptive/aqe_optimizer.hpp"
+#include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
+#include "native_query_services_fixture.hpp"
+#include "lemo/execution/experimental_methods.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/rdd/thread_context.hpp"
+#include "../../../distributed/rdd/tests/context_fixture.hpp"
+#include "../../catalyst/tests/planner_conf_fixture.hpp"
+#include <unistd.h>
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <iostream>
+#include <mutex>
+#include <thread>
+namespace {
+using namespace lemo;
+namespace c = catalyst;
+namespace e = execution;
+namespace d = duckdb;
+namespace fs = std::filesystem;
+using LP = c::LogicalPlan::Ptr;
+template<class T> using Borrow = e::PlanningBorrow<const T>;
+template<class T, class... Args> Borrow<T> make(Args &&...args) {
+    auto access = e::CurrentAccess::get(); return c::NodeFactory<T>::make(access, std::forward<Args>(args)...);
+}
+
+void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+template<class Error, class F> void rejects(F action) {
+    try { action(); } catch (const Error &) { return; }
+    throw std::runtime_error("NativeReadSession required refusal was not preserved");
+}
+struct Directory {
+    fs::path path; bool success = false;
+    Directory() {
+        auto pattern = (fs::temp_directory_path()/"cspark-native-rdd-XXXXXX").string();
+        if (!mkdtemp(pattern.data())) throw std::runtime_error("native RDD fixture directory"); path = pattern;
+    }
+    ~Directory() {
+        if (success) { std::error_code error; fs::remove_all(path,error); }
+        else std::cerr << "native RDD fixture retained: " << path << '\n';
+    }
+};
+class Context : public TaskContextImpl {
+public:
+    Context(int32_t partition, int32_t count) : TaskContextImpl(1,0,partition,700+partition,0,count,{},
+        std::make_shared<LocalProperties>(),{},{},1) {}
+    std::vector<std::shared_ptr<metrics::source::Source>> get_metrics_sources(const std::string &) const override { throw std::logic_error("no fixture metrics service"); }
+    void register_accumulator(std::shared_ptr<util::AccumulatorV2Node>) override { throw std::logic_error("no fixture accumulator service"); }
+};
+using Trace = test::native_query::Trace;
+using Services = test::native_query::Services;
+class Hints final : public c::HintErrorHandler {
+    friend struct c::NodeFactory<Hints>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    Hints(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : HintErrorHandler(access) {}
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) const override { throw std::logic_error("unexpected hint"); }
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) const override { throw std::logic_error("unexpected hint"); }
+    void join_not_found_for_join_hint(const c::HintInfo &) const override { throw std::logic_error("unexpected hint"); }
+    void join_hint_not_supported(const c::HintInfo &,const std::string &) const override { throw std::logic_error("unexpected hint"); }
+    void hint_overridden(const c::HintInfo &) const override { throw std::logic_error("unexpected hint"); }
+};
+using Rows = std::vector<std::string>;
+Rows drain(const std::shared_ptr<Iterator<d::DataChunk>> &iterator) {
+    Rows rows;
+    while (iterator->has_next()) {
+        check(iterator->has_next(), "native prepared-value protocol lost a batch");
+        auto chunk = iterator->next();
+        for (d::idx_t row=0;row<chunk->size();++row) {
+            std::string result;
+            for (d::idx_t col=0;col<chunk->ColumnCount();++col) {
+                if (col) result += '|'; const auto value=chunk->GetValue(col,row);
+                result += value.IsNull()?"NULL":value.ToString();
+            }
+            rows.push_back(std::move(result));
+        }
+    }
+    std::sort(rows.begin(),rows.end()); return rows;
+}
+// Explicit metadata fixtures: no default database, namespace, View lookup or
+// builtin registry is fabricated. The test fails if bound read requests one.
+class Catalog final : public c::SessionCatalog {
+    friend struct c::NodeFactory<Catalog>;
+    using GCArgs = BaseGCArgs;
+    static GCArgs prepare(e::PlanningOwnerAccess &access) { return prepare_base(access); }
+public:
+    Catalog(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : SessionCatalog(access, std::move(args)) {}
+    mutable int namespace_calls = 0;
+    std::string get_current_database() const override { ++namespace_calls; throw c::UnsupportedAnalysisPath("fixture has no namespace"); }
+    void set_current_database(const std::string &) const override { throw c::UnsupportedAnalysisPath("fixture has no namespace mutation"); }
+    void set_current_database_with_name_check(const std::string &, const std::function<void(const std::string &)> &) const override {
+        throw c::UnsupportedAnalysisPath("fixture has no namespace mutation");
+    }
+};
+class Plugin final : public c::CatalogPlugin {
+    friend struct c::NodeFactory<Plugin>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    Plugin(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : CatalogPlugin(access) {}
+    void initialize(std::string, c::CaseInsensitiveStringMap) const override { throw c::UnsupportedMetadataOperation("fixture plugin is not initialized by read"); }
+    std::string name() const override { return "spark_catalog"; }
+    std::vector<std::string> default_namespace() const override { throw c::UnsupportedMetadataOperation("fixture has no default namespace"); }
+};
+class Diagnostics final : public NativeReadAnalysisDiagnostics {
+    friend struct c::NodeFactory<Diagnostics>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    Diagnostics(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : NativeReadAnalysisDiagnostics(access) {}
+    mutable int calls = 0;
+    mutable int64_t query_id = -1;
+    mutable bool fail = false;
+    c::PlanningFailure::Ptr error() const { return e::CurrentAccess::get().local(error_); }
+    NativeReadSession::Ptr observed_session() const { return e::CurrentAccess::get().local(session_); }
+    std::shared_ptr<sql::internal::SQLConf> observed_conf() const { return conf_ ? conf_->get().get() : nullptr; }
+    void analysis_error(e::QueryExecution::Ptr query, c::PlanningFailure::Ptr value) const override {
+        auto access = e::CurrentAccess::get();
+        ++calls; query_id = query->id(); error_ = access.member(value);
+        session_ = access.member(NativeReadSession::active_session());
+        conf_ = c::qualify_native(c::NativeSQLConfLease::acquire(sql::internal::SQLConf::get()));
+        if (fail) throw std::runtime_error("actual diagnostic owner failure");
+    }
+    void Trace(cppgc::Visitor *visitor) const override {
+        NativeReadAnalysisDiagnostics::Trace(visitor); visitor->Trace(error_); visitor->Trace(session_);
+    }
+private:
+    mutable cppgc::Member<const c::PlanningFailure> error_;
+    mutable cppgc::Member<const NativeReadSession> session_;
+    mutable std::optional<c::QualifiedNative<c::NativeSQLConfLease>> conf_;
+};
+
+void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
+    std::string excluded;
+    for (const auto *name : {"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
+            "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs", "NullPropagation", "PushFoldableIntoBranches"}) {
+        if (!excluded.empty()) excluded += ',';
+        excluded += std::string("org.apache.spark.sql.catalyst.optimizer.") + name;
+    }
+    conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
+}
+struct Owner {
+    d::DuckDB database{nullptr};
+    NativeReadConnectionAttachment connection = NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(database));
+    Borrow<Catalog> catalog = make<Catalog>();
+    Borrow<c::CatalogManager> manager = make<c::CatalogManager>(make<Plugin>(), catalog);
+    Borrow<Hints> hints = make<Hints>();
+    c::NativeSQLConfLease conf_lease = c::NativeSQLConfLease::create();
+    std::shared_ptr<sql::internal::SQLConf> conf = conf_lease.get();
+    Borrow<sql::ExperimentalMethods> extensions = make<sql::ExperimentalMethods>();
+    std::shared_ptr<Services> tasks;
+    std::shared_ptr<Trace> trace;
+    Borrow<Diagnostics> diagnostics = make<Diagnostics>();
+    Borrow<NativeSparkPlanRDDBackend> backend;
+    explicit Owner(const fs::path &root) : tasks(Services::create(root)), trace(tasks->trace()),
+        backend(make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(tasks)))) { configure(conf); }
+    NativeReadSession::Ptr session(NativeReadCachePolicy policy = NativeReadCachePolicy::DisabledRegistration,
+            Borrow<e::adaptive::AdaptiveRulesHolder> adaptive_rules = {}) {
+        auto access = e::CurrentAccess::get();
+        NativeReadSessionOptions options;
+        options.planner.join_selection.join_selection.num_shuffle_partitions = 2;
+        options.adaptive_rules = adaptive_rules;
+        return NativeReadSession::create(access, connection, manager, hints, conf_lease, extensions, backend, diagnostics, policy, options);
+    }
+};
+class SplitCounter final : public e::PlanningHeapObject {
+    friend struct c::NodeFactory<SplitCounter>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    SplitCounter(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
+    mutable int value = 0;
+};
+LP input(const TableDefinition &fixed, Borrow<SplitCounter> splits) {
+    auto access = e::CurrentAccess::get();
+    BoundRelation descriptor{9,"orders","o",fixed};
+    descriptor.definition.files.clear(); descriptor.definition.object_uris.clear();
+    descriptor.definition.file_statistics.clear(); descriptor.definition.file_row_groups.clear();
+    using Capture = std::tuple<Borrow<SplitCounter>>;
+    auto split = NativeFixedSplitProvider::make(access, Capture{splits},
+        [](e::PlanningOwnerAccess &, const Capture &capture, physical::SourcePartitionDomain domain) {
+            ++std::get<0>(capture)->value; auto parts = physical::fixed_source_domain_partitions(domain);
+            for (auto &part : parts) part.id = 70 + part.id*9;
+            return parts;
+        });
+    auto provider = make_native_fixed_read_builder(access, {{"orders",fixed}}, split);
+    auto table = make<NativeQueryTable>(descriptor, provider);
+    auto source = c::DataSourceV2Relation::create(access, table);
+    auto columns = source->output();
+    auto filter = make<c::Filter>(make<c::IsNotNull>(columns[0]), source);
+    return make<c::Project>(c::Project::ProjectList{
+        make<c::Alias>(columns[1],"duplicate"), make<c::Alias>(columns[0],"duplicate"),
+        make<c::Alias>(columns[0],"duplicate")}, filter);
+}
+
+class AdaptiveRuntimeRule final : public c::Rule<c::LogicalPlan> {
+    struct GCArgs {};
+    friend struct c::NodeFactory<AdaptiveRuntimeRule>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    AdaptiveRuntimeRule(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Rule(access, "session.fixture.RuntimeRule") {}
+    Ptr apply(const Ptr &plan) const override { ++calls; return plan; }
+    mutable int calls = 0;
+};
+// SessionStateBuilder's extension slots retain managed rules/check captures;
+// callbacks still execute inside the real Analyzer's mandatory native proof.
+std::atomic<int> live_extension_traces{0};
+class AnalyzerExtensionTrace final : public e::PlanningHeapObject {
+    friend struct c::NodeFactory<AnalyzerExtensionTrace>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    AnalyzerExtensionTrace(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {
+        ++live_extension_traces;
+    }
+    ~AnalyzerExtensionTrace() override { --live_extension_traces; }
+    mutable std::vector<int> events;
+    mutable int fail_at = -1;
+    mutable bool unsupported_output = false;
+    void record(int event) const {
+        const auto session = NativeReadSession::active_session();
+        check(session && session->sql_conf() == sql::internal::SQLConf::get(),
+            "Analyzer extensions require the actual query Session and SQLConf");
+        events.push_back(event);
+        if (event == fail_at)
+            throw c::AnalysisException("SESSION_EXTENSION", "42000", {}, {}, "actual Analyzer extension failure");
+    }
+};
+class AnalyzerExtensionRule final : public c::Rule<c::LogicalPlan> {
+    friend struct c::NodeFactory<AnalyzerExtensionRule>;
+    using GCArgs = std::tuple<cppgc::Member<const AnalyzerExtensionTrace>, int>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<AnalyzerExtensionTrace> trace, int event) {
+        return {access.member(trace), event};
+    }
+public:
+    AnalyzerExtensionRule(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, "session.fixture.AnalyzerExtensionRule"), fields_(std::move(args)) {}
+    Ptr apply(const Ptr &plan) const override {
+        auto access = e::CurrentAccess::get();
+        const auto trace = access.local(fields_.get<0>());
+        trace->record(fields_.get<1>());
+        if (trace->unsupported_output && fields_.get<1>() == 20) {
+            trace->unsupported_output = false;
+            return make<c::Distinct>(plan);
+        }
+        return plan;
+    }
+    Borrow<AnalyzerExtensionTrace> trace() const {
+        auto access = e::CurrentAccess::get(); return access.local(fields_.get<0>());
+    }
+    void Trace(cppgc::Visitor *visitor) const override { Rule::Trace(visitor); fields_.Trace(visitor); }
+private:
+    c::PlanningFields<cppgc::Member<const AnalyzerExtensionTrace>, int> fields_;
+};
+NativeReadSessionOptions analyzer_extension_options(Borrow<AnalyzerExtensionTrace> trace) {
+    auto access = e::CurrentAccess::get();
+    NativeReadSessionOptions options;
+    options.hint_resolution_rules = {make<AnalyzerExtensionRule>(trace, 10), make<AnalyzerExtensionRule>(trace, 11)};
+    options.resolution_rules = {make<AnalyzerExtensionRule>(trace, 20), make<AnalyzerExtensionRule>(trace, 21)};
+    options.post_hoc_resolution_rules = {make<AnalyzerExtensionRule>(trace, 30), make<AnalyzerExtensionRule>(trace, 31)};
+    using Capture = std::tuple<Borrow<AnalyzerExtensionTrace>, int>;
+    for (int event : {40, 41})
+        options.extended_check_rules.push_back(c::CheckAnalysis::ExtendedCheck::make(access, Capture{trace, event},
+            [](e::PlanningOwnerAccess &, const Capture &captured, const LP &) {
+                std::get<0>(captured)->record(std::get<1>(captured));
+            }));
+    return options;
+}
+void check_analyzer_extension_order(const std::vector<int> &events) {
+    size_t offset = 0;
+    // Testing mode may repeat a Once batch to verify idempotence. Preserve
+    // its real behavior while requiring source phase and registration order.
+    for (int first : {10, 20, 30, 40}) {
+        const auto begin = offset;
+        while (offset < events.size() && events[offset] / 10 == first / 10) {
+            check(offset + 1 < events.size() && events[offset] == first && events[offset + 1] == first + 1,
+                "Analyzer extension registration order changed");
+            offset += 2;
+        }
+        check(offset > begin, "real Analyzer skipped a supplied extension phase");
+    }
+    check(offset == events.size(), "Analyzer extensions ran outside their source batch order");
+}
+void analyzer_session_extensions(const Directory &directory) {
+    Owner owner(directory.path/"analyzer-extensions");
+    auto access = e::CurrentAccess::get();
+    const auto create = [&](NativeReadSessionOptions options) {
+        return NativeReadSession::create(access, owner.connection, owner.manager, owner.hints, owner.conf_lease,
+            owner.extensions, owner.backend, owner.diagnostics, NativeReadCachePolicy::DisabledRegistration, std::move(options));
+    };
+    auto plain = owner.session();
+    check(plain->analyzer()->extended_resolution_rules().empty() && plain->analyzer()->hint_resolution_rules().empty() &&
+        plain->analyzer()->post_hoc_resolution_rules().empty() && plain->analyzer()->extended_check_rules().empty(),
+        "default Session must not invent Analyzer extensions");
+    auto trace = make<AnalyzerExtensionTrace>();
+    auto options = analyzer_extension_options(trace);
+    auto restored = NativeReadSessionOptions::read(access, options.store(access));
+    check(restored.resolution_rules == options.resolution_rules && restored.hint_resolution_rules == options.hint_resolution_rules &&
+        restored.post_hoc_resolution_rules == options.post_hoc_resolution_rules && restored.extended_check_rules.size() == 2,
+        "Session options round trip must preserve actual extension identities and checks");
+    auto session = create(std::move(restored));
+    auto query = session->execute_plan(make<c::OneRowRelation>());
+    check(query->analyzed()->analyzed(), "extended Session did not complete real Analyzer analysis");
+    check_analyzer_extension_order(trace->events);
+    check(plain->analyzer()->extended_resolution_rules().empty(), "Analyzer extensions leaked into an independent Session");
+    const auto previous = sql::internal::SQLConf::get();
+    for (int failure : {10, 20, 30, 40}) {
+        trace->events.clear(); trace->fail_at = failure;
+        auto failed = session->execute_plan(make<c::OneRowRelation>());
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            bool observed = false;
+            try { (void)failed->analyzed(); }
+            catch (const c::AnalysisException &error) {
+                check(error.condition == "SESSION_EXTENSION" && error.sql_state == "42000",
+                    "Analyzer extension failure identity changed");
+                observed = true;
+            }
+            check(observed && !NativeReadSession::active_session() && sql::internal::SQLConf::get() == previous,
+                "Analyzer extension failure must restore query scope and remain a failure");
+        }
+        check(trace->events.back() == failure, "Analyzer continued after the failed extension");
+    }
+    trace->fail_at = -1;
+    trace->unsupported_output = true;
+    rejects<c::UnsupportedAnalysisPath>([&] { (void)session->execute_plan(make<c::OneRowRelation>())->analyzed(); });
+    check(!NativeReadSession::active_session(), "extension qualification failure leaked its Session");
+    for (int phase = 0; phase < 4; ++phase) {
+        NativeReadSessionOptions invalid;
+        if (phase == 0) invalid.resolution_rules.push_back({});
+        if (phase == 1) invalid.hint_resolution_rules.push_back({});
+        if (phase == 2) invalid.post_hoc_resolution_rules.push_back({});
+        if (phase == 3) invalid.extended_check_rules.emplace_back();
+        rejects<std::invalid_argument>([&] { (void)create(std::move(invalid)); });
+    }
+    check(owner.trace->compilations == 0, "Analyzer extension composition must not execute Tasks");
+}
+void analyzer_extensions_lifetime(const Directory &directory) {
+    e::PlanningHeapHost host;
+    const auto initial = live_extension_traces.load();
+    auto session = host.export_root([&](e::PlanningOwnerAccess &access) {
+        auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        Owner owner(directory.path/"retained-analyzer-extensions");
+        auto options = analyzer_extension_options(make<AnalyzerExtensionTrace>());
+        return NativeReadSession::create(access, owner.connection, owner.manager, owner.hints, owner.conf_lease,
+            owner.extensions, owner.backend, owner.diagnostics, NativeReadCachePolicy::DisabledRegistration, std::move(options));
+    });
+    host.collect();
+    check(live_extension_traces == initial + 1, "Session must retain Analyzer rules and check captures across collection");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        auto retained = access.borrow(session);
+        auto query = retained->execute_plan(make<c::OneRowRelation>());
+        check(query->analyzed()->analyzed(), "retained Analyzer extensions failed in a new owner frame");
+        auto rule = access.cast<const AnalyzerExtensionRule>(retained->analyzer()->extended_resolution_rules().front());
+        check_analyzer_extension_order(rule->trace()->events);
+    });
+    session.reset(); host.collect();
+    check(live_extension_traces == initial, "Analyzer extension graph must be collectible after the Session root is released");
+    host.close();
+}
+void adaptive_session_dependencies(const Directory &directory) {
+    Owner owner(directory.path/"adaptive-session");
+    auto session = owner.session();
+    check(session->scalar_subquery_runtime() && session->in_subquery_runtime() &&
+        session->scalar_subquery_runtime() == session->scalar_subquery_runtime() &&
+        session->in_subquery_runtime() == session->in_subquery_runtime(),
+        "native Session retains its actual scalar and IN runtime collaborators");
+    auto empty = session->adaptive_rules_holder();
+    check(empty == session->adaptive_rules_holder() && empty->runtime_optimizer_rules().empty(),
+        "native Session retains an actual empty extension holder");
+    auto rule = make<AdaptiveRuntimeRule>();
+    auto holder = make<e::adaptive::AdaptiveRulesHolder>(e::adaptive::AdaptiveRulesHolder::PhysicalRules{},
+        e::adaptive::AdaptiveRulesHolder::LogicalRules{rule});
+    auto extended = owner.session(NativeReadCachePolicy::DisabledRegistration, holder);
+    check(extended->scalar_subquery_runtime() != session->scalar_subquery_runtime() &&
+        extended->in_subquery_runtime() != session->in_subquery_runtime(),
+        "independent Sessions must not share mutable subquery runtime attachments");
+    check(extended->adaptive_rules_holder() == holder && session->adaptive_rules_holder() == empty,
+        "native Session options preserve the supplied extension holder and isolate independent Sessions");
+    auto inputs = extended->adaptive_optimizer_inputs();
+    check(inputs.local_relations && inputs.cast && inputs.limits.evaluate && inputs.limits.bind_least &&
+        inputs.grouping_type_check && inputs.default_literals,
+        "native AQE collaborators use the existing controlled DuckDB planning services");
+    auto optimizer = make<e::adaptive::AQEOptimizer>(owner.conf_lease, inputs,
+        extended->adaptive_rules_holder()->runtime_optimizer_rules());
+    auto row = make<c::OneRowRelation>();
+    check(optimizer->execute(row)->fast_equals(*row) && rule->calls > 0,
+        "native Session runtime extension runs through the actual default AQEOptimizer");
+    bool unsupported_key = false;
+    try { inputs.default_literals(make<c::Literal>(d::Value::INTEGER(1))); }
+    catch (const e::UnsupportedQueryExecutionPath &) { unsupported_key = true; }
+    check(unsupported_key, "AQE does not invent a NULL-safe key default outside the current native planner domain");
+    check(owner.trace->compilations == 0, "constructing AQE dependencies does not compile or execute a Task");
+}
+void actual_query_execution(const Directory &directory) {
+    DuckDBExecutor writer((directory.path/"writer").string());
+    const auto a = directory.path/"a.parquet", b = directory.path/"b.parquet";
+    for (unsigned file = 0; file < 2; ++file)
+        writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+" + std::to_string(file*50) +
+            " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(50)t(i)) TO " +
+            sql_string((file?b:a).string()) + " (FORMAT PARQUET)");
+    auto fixed = discover_parquet_table({a,b,a});
+    fixed.snapshot = SourceSnapshot{"session-fixture",11,"hdfs://metadata-11.json",42};
+    auto splits = make<SplitCounter>();
+    Owner owner(directory.path/"tasks");
+    auto session = owner.session();
+    auto logical = input(fixed, splits);
+    check(!logical->analyzed(), "Session does not pre-mark the input analyzed");
+    auto query = session->execute_plan(logical);
+    check(query->analyzed()->analyzed() && query->with_cached_data() == query->with_cached_data(),
+        "original Analyzer and QueryExecution own analysis and cached lazy phase");
+    auto normalized = query->normalized();
+    check(session->use_cached_data(normalized) == normalized, "explicit no-registration policy preserves real cache-miss identity");
+    auto prepared = query->executed_plan();
+    check(splits->value == 0 && prepared->output().size() == 3, "original preparation does not split/read source");
+    auto planning_rdd = query->to_rdd();
+    check(owner.trace->compilations == 0, "planning view construction does not compile a Task program");
+    auto rdd = e::export_execution_rdd(planning_rdd);
+    check(planning_rdd == query->to_rdd() && rdd->get_num_partitions() == 3 && splits->value == 1,
+        "original QueryExecution and SQLExecutionRDD publish one actual three-part lineage");
+    check(owner.trace->compilations == 1 && owner.trace->compilation_thread == std::this_thread::get_id(),
+        "execution export seals exactly once on the planning owner before Tasks execute");
+    Rows rows;
+    const auto parts = rdd->partitions();
+    for (int32_t i = 0; i < 3; ++i) {
+        auto context = std::make_shared<Context>(i,3);
+        auto iterator = rdd->iterator(*parts->at(i), *context);
+        auto values = drain(iterator); rows.insert(rows.end(), values.begin(), values.end());
+        context->mark_task_completed(); iterator.reset();
+    }
+    Rows expected;
+    for (unsigned file : {0U,1U,0U}) for (unsigned i=0; i<50; ++i) if (i%17) {
+        const auto key = std::to_string(i+file*50);
+        expected.push_back((i%3?std::to_string(i*10):"NULL") + "|" + key + "|" + key);
+    }
+    std::sort(rows.begin(),rows.end()); std::sort(expected.begin(),expected.end());
+    check(rows == expected && owner.trace->compilations == 1 && owner.trace->executors == 3 &&
+        owner.trace->live_leases == 0 && !owner.trace->lease_closed_while_active,
+        "Session composition changed native values, duplicates, NULLs, tasks or input lifetime");
+    check(owner.catalog->namespace_calls == 0, "fully bound read never fabricates or requests namespace metadata");
+    check(!NativeReadSession::active_session(), "all QueryExecution activation scopes restored no active Session");
+}
+void scopes_and_owners(const Directory &directory) {
+    Owner owner(directory.path/"scope-tasks");
+    auto session = owner.session();
+    auto access = e::CurrentAccess::get();
+    auto nested_lease = c::NativeSQLConfLease::create(); auto nested_conf = nested_lease.get(); configure(nested_conf);
+    NativeReadSessionOptions options;
+    auto nested = NativeReadSession::create(access, owner.connection, owner.manager, owner.hints, nested_lease, owner.extensions,
+        owner.backend, owner.diagnostics, NativeReadCachePolicy::DisabledRegistration, options);
+    const auto previous_conf = sql::internal::SQLConf::get();
+    check(!NativeReadSession::active_session(), "root starts without an invented default Session");
+    {
+        auto active = session->activate();
+        check(NativeReadSession::active_session() == session && sql::internal::SQLConf::get() == owner.conf,
+            "activation uses actual Session and ExistingScope SQLConf");
+        try {
+            auto inside = nested->activate();
+            check(NativeReadSession::active_session() == nested && sql::internal::SQLConf::get() == nested_conf,
+                "nested Session activates its actual configuration");
+            throw std::runtime_error("scope probe");
+        } catch (const std::runtime_error &) {}
+        check(NativeReadSession::active_session() == session && sql::internal::SQLConf::get() == owner.conf,
+            "exceptional nested exit restores exact prior Session and SQLConf");
+    }
+    check(!NativeReadSession::active_session() && sql::internal::SQLConf::get() == previous_conf,
+        "outer exit restores original source configuration scope");
+    std::exception_ptr missing_bootstrap;
+    std::thread foreign([&] { try { session->activate(); } catch (...) { missing_bootstrap = std::current_exception(); } });
+    foreign.join(); check(bool(missing_bootstrap), "foreign thread cannot silently bootstrap a Session Context");
+    auto retained_scope = nested->activate(); nested = {};
+    check(NativeReadSession::active_session()->sql_conf() == nested_conf, "active scope keeps its actual Session pinned after caller releases its Borrow");
+    retained_scope.reset(); check(!NativeReadSession::active_session(), "inactive scope restores its predecessor without a Session activation cycle");
+    auto query = session->execute_plan(make<c::OneRowRelation>());
+    auto error = c::PlanningFailure::capture(access, std::make_exception_ptr(c::AnalysisException("SESSION_TEST", "42000", {}, {}, "diagnostic probe")));
+    session->analysis_error(query, error);
+    check(owner.diagnostics->calls == 1 && owner.diagnostics->query_id == query->id() && owner.diagnostics->error() == error &&
+        owner.diagnostics->observed_session() == session && owner.diagnostics->observed_conf() == owner.conf,
+        "diagnostic owner receives actual query identity and exception inside that query Session and SQLConf");
+    check(!NativeReadSession::active_session() && sql::internal::SQLConf::get() == previous_conf,
+        "successful diagnostics restores the caller with no active Session");
+    {
+        auto outer_session = NativeReadSession::create(access, owner.connection, owner.manager, owner.hints, nested_lease,
+            owner.extensions, owner.backend, owner.diagnostics, NativeReadCachePolicy::DisabledRegistration, options);
+        auto outer = outer_session->activate();
+        session->analysis_error(query, error);
+        check(owner.diagnostics->observed_session() == session && owner.diagnostics->observed_conf() == owner.conf &&
+            NativeReadSession::active_session() == outer_session && sql::internal::SQLConf::get() == nested_conf,
+            "diagnostic activation restores a different outer Session and SQLConf after success");
+        owner.diagnostics->fail = true;
+        bool callback_failed = false;
+        try { session->analysis_error(query, error); }
+        catch (const std::runtime_error &failure) {
+            check(std::string(failure.what()) == "actual diagnostic owner failure", "diagnostic failure identity is preserved");
+            callback_failed = true;
+        }
+        owner.diagnostics->fail = false;
+        check(callback_failed && owner.diagnostics->observed_session() == session &&
+            owner.diagnostics->observed_conf() == owner.conf && NativeReadSession::active_session() == outer_session &&
+            sql::internal::SQLConf::get() == nested_conf,
+            "throwing diagnostic owner restores exact outer Session and configuration without swallowing its error");
+        auto invalid_query = session->execute_plan(make<c::Filter>(
+            make<c::Literal>(d::Value::INTEGER(1)), make<c::OneRowRelation>()));
+        const auto before = owner.diagnostics->calls;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            bool analysis_failed = false;
+            try { invalid_query->assert_analyzed(); }
+            catch (const c::AnalysisException &failure) {
+                check(failure.condition == "DATATYPE_MISMATCH.FILTER_NOT_BOOLEAN" && failure.sql_state == "42K09",
+                    "real Analyzer retains the original non-Boolean Filter analysis error");
+                analysis_failed = true;
+            }
+            check(analysis_failed && owner.diagnostics->calls == before + attempt + 1 &&
+                owner.diagnostics->query_id == invalid_query->id() && owner.diagnostics->observed_session() == session &&
+                owner.diagnostics->observed_conf() == owner.conf && NativeReadSession::active_session() == outer_session &&
+                sql::internal::SQLConf::get() == nested_conf,
+                "real QueryExecution analysis failure reports per assert with query scope and restores caller");
+        }
+    }
+    check(!NativeReadSession::active_session() && sql::internal::SQLConf::get() == previous_conf,
+        "analysis error reporting leaves no Session or configuration scope behind");
+    const auto calls_before_null = owner.diagnostics->calls;
+    rejects<std::invalid_argument>([&] { session->analysis_error(query, {}); });
+    check(owner.diagnostics->calls == calls_before_null && !NativeReadSession::active_session() &&
+        sql::internal::SQLConf::get() == previous_conf, "null diagnostic failure is rejected before activation or callback");
+    rejects<e::UnsupportedQueryExecutionPath>([&] { owner.session(static_cast<NativeReadCachePolicy>(99)); });
+    rejects<std::invalid_argument>([&] { NativeReadSession::create(access, owner.connection, owner.manager, owner.hints, owner.conf_lease,
+        owner.extensions, owner.backend, {}, NativeReadCachePolicy::DisabledRegistration, options); });
+    rejects<c::UnsupportedOptimizerPath>([&] { session->use_cached_data(make<c::Distinct>(make<c::OneRowRelation>())); });
+    auto streaming = make<c::LocalRelation>(c::LogicalPlan::Attributes{}, e::PlanningBorrow<const c::LocalRelationData>{}, true);
+    rejects<e::UnsupportedQueryExecutionPath>([&] { session->check_for_batch(streaming); });
+
+}
+void session_and_connection_lifetime(const Directory &directory) {
+    e::PlanningHeapHost host;
+    std::weak_ptr<d::Connection> connection;
+    auto query = host.export_root([&](e::PlanningOwnerAccess &access) {
+        auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        Owner owner(directory.path/"retained-session");
+        connection = owner.connection.get();
+        auto session = owner.session();
+        auto result = session->execute_plan(make<c::OneRowRelation>());
+        auto error = c::PlanningFailure::capture(access, std::make_exception_ptr(
+            c::AnalysisException("SESSION_TEST", "42000", {}, {}, "retained diagnostic cycle")));
+        session->analysis_error(result, error);
+        // Diagnostics now has real Members back to this Session and failure.
+        return result;
+    });
+    host.collect();
+    check(!connection.expired(), "external QueryExecution root retains its actual Session and compilation Connection across collection");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        check(access.borrow(query)->logical()->node_name() == "OneRowRelation", "retained QueryExecution remains usable in a new owner frame");
+    });
+    query.reset(); host.collect();
+    check(connection.expired(), "dropping the query root collects the actual Session/Diagnostics cycle and releases its native Connection");
+    host.close();
+}
+
+} // namespace
+int main() {
+    try {
+        Directory directory; test::native_query::check_services_backing(directory.path/"provider-backing");
+        e::PlanningHeapHost host;
+        host.invoke([&](e::PlanningOwnerAccess &) {
+            auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+            analyzer_session_extensions(directory); adaptive_session_dependencies(directory); actual_query_execution(directory); scopes_and_owners(directory);
+        });
+        analyzer_extensions_lifetime(directory); session_and_connection_lifetime(directory);
+        directory.success = true;
+        std::cout << "Native read Session original QueryExecution composition contracts passed\n";
+    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+}

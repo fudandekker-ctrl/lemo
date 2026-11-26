@@ -15,7 +15,7 @@
 
 正常链路仍为 PG Plan → 两段 adapter → BoundPlan → master → Worker 原生计划，复用 Join/Project/Coalesce。没有改变公共协议、调度、发布或恢复格式。
 
-固定源码依据：PG 17.4 `src/backend/parser/parse_clause.c` 的 `transformFromClauseItem`、`buildMergedJoinVar`，以及 `src/backend/optimizer/util/var.c` 的 `flatten_join_alias_vars`。本地修改入口是 `src/frontend/pg/plan_adapter.c` 的 `normalize_numeric`、`validate_from`，C++ 与 Worker 复用原实现。
+固定源码依据：PG 17.4 `src/backend/parser/parse_clause.c` 的 `transformFromClauseItem`、`buildMergedJoinVar`，以及 `src/backend/optimizer/util/var.c` 的 `flatten_join_alias_vars`。本地修改入口是 `modules/frontend/postgres/src/pg/plan_adapter.c` 的 `normalize_numeric`、`validate_from`，C++ 与 Worker 复用原实现。
 
 ## 验证范围
 

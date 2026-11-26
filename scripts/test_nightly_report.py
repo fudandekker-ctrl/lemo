@@ -175,16 +175,16 @@ class NightlyReport(unittest.TestCase):
             lease.close.side_effect=lambda: events.append('released')
             deployment=Mock()
             deployment.cleanup.side_effect=lambda: events.append('cleanup') or True
-            def preflight(_):
+            def preflight(*_):
                 self.assertEqual(events,['allocated'])
                 events.append('preflight')
                 raise RuntimeError('fixture environment failure')
             write(root/'nightly-config.json', {})
-            with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), patch('nightly_remote.Deployment',return_value=deployment), patch('nightly_remote.ResourceLease',return_value=lease), patch('nightly_remote.preflight',side_effect=preflight):
+            with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), patch('nightly_remote.Deployment',return_value=deployment), patch('nightly_remote.ResourceLease',return_value=lease), patch('nightly_readiness.verify',side_effect=preflight):
                 with self.assertRaisesRegex(RuntimeError,'fixture environment failure'):
                     workflow(root,trace_queries=[72])
             self.assertEqual(events,['allocated','preflight','cleanup','released'])
-            with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), patch('nightly_remote.preflight',return_value={'checked':True}), patch('nightly_remote.ResourceLease') as admission:
+            with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), patch('nightly_readiness.verify',return_value={'checked':True}), patch('nightly_remote.Remote'), patch('nightly_remote.ResourceLease') as admission:
                 self.assertEqual(workflow(root,trace_queries=[72],check_only=True),{'checked':True})
                 admission.assert_not_called()
 
@@ -429,7 +429,7 @@ class NightlyReport(unittest.TestCase):
             lock=MagicMock();lock.stdout=io.BytesIO(b'LOCKED\n')
             site={'host':'fixture','remote_parent':'/owned','_allocation':{'exclusive':False}}
             lease=MagicMock();lease.acquire.return_value=site
-            with patch.object(nightly_remote,'site_config',return_value=site), patch.object(nightly_remote,'preflight',return_value={'time':'fixture'}), patch.object(nightly_remote,'snapshot',return_value='fixture'), patch.object(nightly_remote,'make_config',return_value=config), patch.object(nightly_remote,'Deployment',return_value=deployment), patch.object(nightly_remote,'ResourceLease',return_value=lease):
+            with patch.object(nightly_remote,'site_config',return_value=site), patch.object(nightly_remote,'preflight',return_value={'time':'fixture'}), patch.object(nightly_remote,'snapshot',return_value='fixture'), patch.object(nightly_remote,'make_config',return_value=config), patch.object(nightly_remote,'Deployment',return_value=deployment), patch.object(nightly_remote,'ResourceLease',return_value=lease), patch('nightly_readiness.capture',return_value={}), patch('nightly_readiness.publish'):
                 directory=nightly_remote.workflow(root,prepare_only=True)
             deployment.prepare.assert_called_once()
             deployment.execute.assert_not_called()
@@ -723,6 +723,19 @@ class NightlyReport(unittest.TestCase):
                 prepared_input(root, package)
             write(package/'release-manifest.json', {'files': {'scripts/start_role.py': digest(launcher)}})
             self.assertEqual(prepared_input(root, package)[0], package)
+            module = root/'modules/distributed/worker/client.cmake'
+            module.parent.mkdir(parents=True)
+            module.write_text('add_library(worker_client INTERFACE)\n')
+            manifest = {'CMakeLists.txt': digest(root/'CMakeLists.txt'),
+                        str(module.relative_to(root)): digest(module)}
+            write(package/'source-manifest.json', manifest)
+            self.assertEqual(prepared_input(root, package)[0], package)
+            module.write_text('add_library(worker_client STATIC client.cpp)\n')
+            with self.assertRaisesRegex(ValueError, '制品源码与当前构建输入不一致'):
+                prepared_input(root, package)
+            module.unlink()
+            with self.assertRaisesRegex(ValueError, '制品源码与当前构建输入不一致'):
+                prepared_input(root, package)
 
     def test_container_logs_include_stderr_without_merging_other_commands(self):
         from unittest.mock import Mock
@@ -1258,3 +1271,179 @@ class AllocationReporting(unittest.TestCase):
             write(current/'nightly-config.json',config)
             with self.assertRaisesRegex(ValueError,'baseline differs: resources'):
                 preview_cspark_once(current,baseline)
+
+
+class PreparedExecution(unittest.TestCase):
+    def test_delta_source_reuses_unchanged_files_and_rejects_corruption(self):
+        import hashlib
+        from nightly_remote import sync_build_source
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); snap = root / 'snapshot'; snap.mkdir(); (snap / 'source').mkdir()
+            workspace = root / 'workspace'
+            first = {'kept': 'same', 'changed': 'old', 'deleted': 'gone'}
+            def manifest(values):
+                return {k: hashlib.sha256(v.encode()).hexdigest() for k, v in values.items()}
+            for k, v in first.items(): (snap / 'source' / k).write_text(v)
+            write(snap / 'source-manifest.json', manifest(first))
+            sync_build_source(snap, workspace)
+            kept = (workspace / 'source/kept').stat().st_mtime_ns
+            for path in (snap / 'source').iterdir(): path.unlink()
+            (snap / 'source/changed').write_text('new')
+            write(snap / 'source-manifest.json', manifest({'kept': 'same', 'changed': 'new'}))
+            sync_build_source(snap, workspace, delta=True)
+            self.assertEqual((workspace / 'source/kept').stat().st_mtime_ns, kept)
+            self.assertEqual((workspace / 'source/changed').read_text(), 'new')
+            self.assertFalse((workspace / 'source/deleted').exists())
+            (workspace / 'source/kept').write_text('corrupted')
+            with self.assertRaisesRegex(ValueError, 'differs from delta base'):
+                sync_build_source(snap, workspace, delta=True)
+
+    def test_fast_nightly_check_rejects_changed_files_and_never_rebuilds(self):
+        from unittest.mock import Mock, patch
+        from nightly_readiness import verify
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); facts = {'time': 'prepared-time'}
+            write(root / 'ready-environment.json', {'version': 1, 'environment': {'files': 'old'},
+                                                  'facts': facts, 'release': {'binary': 'identity'}})
+            write(root / 'release-manifest.json', {'files': {'bin/lemo': 'pinned'}})
+            write(root / 'source-manifest.json', {'scripts/runtime.py': 'pinned'})
+            site = {'host': 'host', 'remote_parent': '/runs', 'images': {'build': 'sha256:fixed'}}
+            state = {'host': 'host', 'status': 'prepared', 'remote': '/runs/cspark-nightly-ready'}
+            remote = Mock(); remote.run.return_value = json.dumps([{'Id': 'sha256:fixed', 'Architecture': 'amd64'}])
+            with patch('nightly_readiness.capture', return_value={'files': 'old'}), patch('nightly_readiness.metadata', return_value={'binary': 'identity'}), patch('nightly_remote.preflight') as full:
+                result = verify(remote, root, site, root, state)
+                self.assertEqual(result['prepared_verification_time'], 'prepared-time')
+                full.assert_not_called()
+            for changed in ({'files': 'new'}, {'files': 'missing'}):
+                with patch('nightly_readiness.capture', return_value=changed):
+                    with self.assertRaisesRegex(ValueError, 'environment changed'):
+                        verify(remote, root, site, root, state)
+            with patch('nightly_readiness.capture', return_value={'files': 'old'}), patch('nightly_readiness.metadata', return_value={'binary': 'replaced'}):
+                with self.assertRaisesRegex(ValueError, 'environment changed'):
+                    verify(remote, root, site, root, state)
+            (root / 'ready-environment.json').unlink()
+            with self.assertRaisesRegex(ValueError, 'checkpoint missing'):
+                verify(remote, root, site, root, state)
+
+    def test_metadata_batches_paths_without_hashing_file_contents(self):
+        from unittest.mock import Mock
+        from nightly_readiness import metadata
+        remote = Mock(); remote.run.return_value = 'first\nsecond\n'
+        self.assertEqual(metadata(remote, ['/b', '/a', '/a']), {'/a': 'first', '/b': 'second'})
+        args, kwargs = remote.run.call_args
+        self.assertIn('stat', args[0]); self.assertNotIn('sha256sum', args[0])
+        self.assertEqual(kwargs['input'], '/a\0/b\0')
+        remote.run.return_value = 'partial\n'
+        with self.assertRaisesRegex(ValueError, 'incomplete'): metadata(remote, ['/a', '/b'])
+
+    def native_workflow(self, mode, prepared_status='prepared'):
+        import contextlib
+        from unittest.mock import Mock, patch
+        import nightly_native_tests as native
+        from run_tests import parser
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            root = Path(tmp)
+            args = parser().parse_args(['--nightly', '--nightly-check-tests', 'fixture', mode])
+            site = {'host': 'fixture', 'remote_parent': '/owned', 'images': {'build': 'sha256:fixed'}}
+            deployment = Mock(); deployment.setup.return_value = ('container', ['official-runner'])
+            deployment.phase.side_effect = lambda b, c, m, o: {'status': prepared_status if m == '--prepare-only' else 'passed', 'artifacts_sha256': {}, 'results': []}
+            deployment.cleanup.return_value = True
+            lease = Mock(); lease.request = {}; lease.acquire.return_value = site
+            for target, value in [('site_config', site), ('signature', {'source': 'fixed'}), ('NativeTests', deployment), ('Remote', Mock()), ('ResourceLease', lease), ('prepared_files', {'binary': 'identity'})]:
+                stack.enter_context(patch.object(native, target, return_value=value))
+            verify = stack.enter_context(patch.object(native, 'verify_ready'))
+            full = stack.enter_context(patch('nightly_remote.preflight'))
+            try:
+                result = native.workflow(root, args, {'main': ['fixture'], 'auxiliary': [], 'metadata': []}, set())
+            except ValueError:
+                if prepared_status == 'prepared': raise
+                result = 1
+            full.assert_not_called()
+            if mode == '--check-only':
+                lease.acquire.assert_not_called(); deployment.setup.assert_not_called()
+                verify.assert_called_once(); self.assertEqual(result, 0)
+                return
+            self.assertEqual(lease.request['port_names'], [])
+            deployment.cleanup.assert_called_once(); lease.close.assert_called_once()
+            phases = [call.args[2] for call in deployment.phase.call_args_list]
+            self.assertEqual(phases, [mode])
+            if mode == '--execute-only':
+                verify.assert_called_once()
+                self.assertFalse(deployment.setup.call_args.args[4])
+                deployment.remote.run.assert_not_called()  # no readiness publication or preparation
+            elif prepared_status == 'prepared':
+                self.assertTrue(deployment.setup.call_args.args[4])
+                self.assertIn('native-tests-ready.json', str(deployment.remote.run.call_args))
+            else:
+                deployment.remote.run.assert_not_called()
+            report = next((root / 'runs/remote-tests').glob('*/report.json'))
+            self.assertEqual(json.loads(report.read_text())['status'], 'environment-failure' if result else 'prepared' if mode == '--prepare-only' else 'passed')
+
+    def test_native_prepare_only_does_not_run_tests(self):
+        self.native_workflow('--prepare-only')
+
+    def test_native_execute_only_does_not_prepare(self):
+        self.native_workflow('--execute-only')
+
+    def test_native_check_only_has_no_container_or_admission(self):
+        self.native_workflow('--check-only')
+
+    def test_failed_native_prepare_does_not_publish_readiness(self):
+        self.native_workflow('--prepare-only', prepared_status='environment-failure')
+
+    def test_native_readiness_rejects_missing_or_stale_artifacts(self):
+        from unittest.mock import Mock, patch
+        from nightly_native_tests import verify_ready
+        remote = Mock(); expected = {'source': 'fixed'}
+        saved = {'signature': expected, 'tests': ['test'], 'artifacts': ['/work/source/build/test'], 'files': {'binary': 'old'}}
+        with patch('nightly_native_tests.remote_json', return_value=saved), patch('nightly_native_tests.prepared_files', return_value={'binary': 'new'}):
+            with self.assertRaisesRegex(ValueError, 'environment changed'):
+                verify_ready(remote, '/workspace', expected, ['test'])
+        for record in ({}, {**saved, 'signature': {'source': 'changed'}}, {**saved, 'tests': []}):
+            with patch('nightly_native_tests.remote_json', return_value=record), patch('nightly_native_tests.prepared_files') as files:
+                with self.assertRaisesRegex(ValueError, 'not prepared'):
+                    verify_ready(remote, '/workspace', expected, ['test'])
+                files.assert_not_called()
+
+    def test_execute_setup_never_syncs_or_compiles(self):
+        from unittest.mock import Mock, patch
+        from nightly_native_tests import NativeTests
+        from run_tests import parser
+        with tempfile.TemporaryDirectory() as tmp:
+            args = parser().parse_args([])
+            site = {'remote_parent': '/owned', 'images': {'build': 'sha256:fixed'}, 'downloads_dir': '/downloads',
+                    'pg_archive': '/pg.tar', '_build_cpu_affinity': '0-15', 'build_memory': '48g'}
+            deployment = object.__new__(NativeTests)
+            deployment.site = site; deployment.base = '/owned/run'; deployment.remote = Mock()
+            deployment.remote.run.return_value = ''; deployment.launch = Mock(return_value='container')
+            with patch('nightly_native_tests.snapshot') as sync, patch('nightly_native_tests.compiler_cache_settings', return_value=None):
+                _, command = deployment.setup(Path(tmp), args, site, ['fixture'], False, Path(tmp))
+            sync.assert_not_called(); deployment.remote.upload.assert_not_called()
+            self.assertNotIn('--prepare-only', command)
+            self.assertEqual(command[:2], ['python3', 'scripts/run_tests.py'])
+            self.assertEqual(deployment.launch.call_args.args[3:5], ('0-15', '48g'))
+
+    def test_publish_does_not_bless_environment_changed_during_prepare(self):
+        from unittest.mock import Mock, patch
+        from nightly_readiness import publish
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch('nightly_readiness.capture', return_value={'files': 'changed'}):
+                with self.assertRaisesRegex(ValueError, 'environment changed'):
+                    publish(Mock(), root, {}, root, '/run', {'files': 'original'}, {})
+            self.assertFalse((root / 'ready-environment.json').exists())
+
+    def test_remote_budget_defaults_do_not_depend_on_local_available_memory(self):
+        from unittest.mock import patch
+        from run_tests import Runner, parser
+        from nightly_remote import site_config
+        root = Path(__file__).resolve().parents[1]
+        with patch('run_tests.default_jobs', return_value=(1, 1)):
+            args = parser().parse_args(['--nightly', '--nightly-check-tests', 'console_diagnostics'])
+            Runner(root, args)
+            self.assertEqual(args.build_jobs, 16)
+            self.assertEqual(args.jobs, len(__import__('nightly_remote').cpu_list(site_config()['resources']['control_cpus'])))
+            self.assertEqual(args.build_type, 'Release')
+            args = parser().parse_args(['--nightly', '--nightly-check-tests', 'console_diagnostics', '--jobs', '2', '--build-jobs', '3', '--build-type', 'Debug', '--prepare-timeout', '42'])
+            Runner(root, args)
+            self.assertEqual((args.jobs, args.build_jobs, args.build_type, args.prepare_timeout), (2, 3, 'Debug', 42))

@@ -28,7 +28,7 @@ C++ adapter、LocalPlan、master 和 Worker 均复用现有能力；不增加 C 
 
 frontend-only 独立构建，使用已有固定 Portal ABI 2 安装创建新的 resident PG 部署；backend 复用 `runs/join-using-validation/cspark-baseline` 的既有只读副本。最终按当前 C 层改动选择 frontend core 与完整 resident PG 集成，不重复其覆盖的最终 quick，不运行未受影响的存储、元信息、全仓 CTest 或 TPC-DS 99。
 
-源码入口为 `src/frontend/pg/plan_adapter.c`，测试扩展在 `scripts/test_pg_resident.py`；当前能力见[矩阵](../development/capabilities.md)。本批验证限 macOS ARM64 单机多进程回环，不证明 Linux、物理多机、完整 PG/Spark 兼容或性能收益。
+源码入口为 `modules/frontend/postgres/src/pg/plan_adapter.c`，测试扩展在 `scripts/test_pg_resident.py`；当前能力见[矩阵](../development/capabilities.md)。本批验证限 macOS ARM64 单机多进程回环，不证明 Linux、物理多机、完整 PG/Spark 兼容或性能收益。
 
 最终 frontend-only 构建通过，全部注册 core `pg_adapter` 1/1 通过（0.04 秒）。完整 resident PG 集成最终只运行一次并通过，目录 `runs/pg-resident-jvbun007`：DISTINCT ON 27 条、纯排名帧 14 条、前序 USING/NATURAL 49 条对照，以及原有查询、Simple/Extended/Describe、认证/权限、参数/游标、取消/超时/子事务、Worker 替换、断线、backend SIGKILL 租约、master 丢失及 AQE 崩溃重放场景通过。没有再追加最终专项 quick。
 

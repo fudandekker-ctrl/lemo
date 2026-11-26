@@ -56,14 +56,14 @@ int main() {
             self.assertTrue(cc and cxx, 'C/C++ compilers are required')
             launcher = build_cache.launcher('auto')
             launch = [launcher] if launcher else []
-            subprocess.run([*launch, cc, '-std=c11', '-I', str(ROOT / 'include'), '-c', str(c),
+            subprocess.run([*launch, cc, '-std=c11', '-I', str(ROOT / 'modules/foundation/common/include'), '-c', str(c),
                             '-o', str(root / 'session.o')], check=True, capture_output=True)
             modern = os.environ.get('CXX') or ('/opt/homebrew/opt/llvm/bin/clang++'
                 if Path('/opt/homebrew/opt/llvm/bin/clang++').exists() else shutil.which('clang++') or cxx)
             for standard, compiler in [('c++17', cxx), ('c++23', modern)]:
                 with self.subTest(standard=standard):
                     binary = root / standard
-                    subprocess.run([*launch, compiler, '-std=' + standard, '-pthread', '-I', str(ROOT / 'include'),
-                                    str(ROOT / 'src/common/query_trace.cpp'), str(cpp), str(root / 'session.o'),
+                    subprocess.run([*launch, compiler, '-std=' + standard, '-pthread', '-I', str(ROOT / 'modules/foundation/common/include'),
+                                    str(ROOT / 'modules/foundation/common/src/query_trace.cpp'), str(cpp), str(root / 'session.o'),
                                     '-o', str(binary)], check=True, capture_output=True)
                     subprocess.run([str(binary)], check=True, capture_output=True)

@@ -1,0 +1,332 @@
+#include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/rdd/thread_context.hpp"
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "lemo/cli/native_read_session.hpp"
+#include "native_read_planner_backend.hpp"
+#include "lemo/cli/native_scalar_subquery_runtime.hpp"
+#include "lemo/cli/native_in_subquery_runtime.hpp"
+#include "lemo/cli/native_metadata_only_query_host.hpp"
+#include "lemo/execution/datasources/v2/distribution_and_ordering_utils.hpp"
+#include "lemo/native_planning/catalyst_analyzer_settings.hpp"
+#include "lemo/native_planning/catalyst_optimizer_settings.hpp"
+#include "lemo/native_planning/catalyst_optimizer_read.hpp"
+#include "lemo/native_planning/catalyst_set_operations.hpp"
+#include "lemo/execution/spark_optimizer.hpp"
+#include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
+#include "lemo/execution/adaptive/aqe_optimizer.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/execution/spark_planner_backend.hpp"
+#include <thread>
+namespace lemo {
+namespace {
+namespace c = catalyst;
+namespace e = execution;
+using SessionPtr = NativeReadSession::Ptr;
+// Only synchronous owner scopes borrow this pointer. No managed view is stored
+// in an inheritable ThreadContext/DynamicVariable or carried to a Task thread.
+const NativeReadSession *&active_binding() {
+    static thread_local const NativeReadSession *active = nullptr;
+    return active;
+}
+template<class T> execution::PlanningBorrow<const T> required(execution::PlanningBorrow<const T> owner, const char *name) {
+    if (!owner) throw std::invalid_argument(std::string("NativeReadSession requires ") + name);
+    return owner;
+}
+NativeReadCachePolicy require_policy(NativeReadCachePolicy policy) {
+    if (policy != NativeReadCachePolicy::DisabledRegistration && policy != NativeReadCachePolicy::SharedRegistry)
+        throw e::UnsupportedQueryExecutionPath("native read cache registration/reuse policy is unsupported");
+    return policy;
+}
+NativeReadSessionOptions require_options(NativeReadSessionOptions options) {
+    for (const auto &rule : options.normalization_rules)
+        if (!rule) throw std::invalid_argument("NativeReadSession normalization rule is null");
+    for (const auto *rules : {&options.resolution_rules, &options.hint_resolution_rules, &options.post_hoc_resolution_rules})
+        for (const auto &rule : *rules)
+            if (!rule) throw std::invalid_argument("NativeReadSession Analyzer extension rule is null");
+    for (const auto &check : options.extended_check_rules)
+        if (!bool(check.state())) throw std::invalid_argument("NativeReadSession Analyzer extension check is empty");
+    if (options.warning && !bool(options.warning->state()))
+        throw std::invalid_argument("NativeReadSession graph-warning callback is empty");
+    return options;
+}
+class ReadAnalyzer final : public c::Analyzer {
+private:
+    friend struct c::NodeFactory<ReadAnalyzer>;
+    using StoredRules = NativeReadSessionOptions::StoredRules;
+    using StoredChecks = NativeReadSessionOptions::StoredChecks;
+    struct GCArgs {
+        c::Analyzer::BaseGCArgs base;
+        std::tuple<StoredRules, StoredRules, StoredRules, StoredChecks> extensions;
+    };
+    static GCArgs prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const c::CatalogManager> catalog,
+            c::AnalyzerSettings settings, const NativeReadSessionOptions &options) {
+        return {c::Analyzer::prepare_base(access, catalog, std::move(settings)), {
+            c::FieldCodec<NativeReadSessionOptions::LogicalRules>::store(access, options.resolution_rules),
+            c::FieldCodec<NativeReadSessionOptions::LogicalRules>::store(access, options.hint_resolution_rules),
+            c::FieldCodec<NativeReadSessionOptions::LogicalRules>::store(access, options.post_hoc_resolution_rules),
+            c::FieldCodec<NativeReadSessionOptions::ExtendedChecks>::store(access, options.extended_check_rules)}};
+    }
+public:
+    ReadAnalyzer(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : c::Analyzer(access, std::move(args.base)), extensions_(std::move(args.extensions)) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        c::Analyzer::Trace(visitor); extensions_.Trace(visitor);
+    }
+    NativeReadSessionOptions::LogicalRules extended_resolution_rules() const override {
+        auto access = e::CurrentAccess::get(); return c::FieldRead<StoredRules>::read(access, extensions_.get<0>());
+    }
+    NativeReadSessionOptions::LogicalRules hint_resolution_rules() const override {
+        auto access = e::CurrentAccess::get(); return c::FieldRead<StoredRules>::read(access, extensions_.get<1>());
+    }
+    NativeReadSessionOptions::LogicalRules post_hoc_resolution_rules() const override {
+        auto access = e::CurrentAccess::get(); return c::FieldRead<StoredRules>::read(access, extensions_.get<2>());
+    }
+    NativeReadSessionOptions::ExtendedChecks extended_check_rules() const override {
+        auto access = e::CurrentAccess::get(); return c::FieldRead<StoredChecks>::read(access, extensions_.get<3>());
+    }
+private:
+    c::PlanningFields<StoredRules, StoredRules, StoredRules, StoredChecks> extensions_;
+protected:
+    bool is_view(const std::vector<std::string> &) const override {
+        throw c::UnsupportedAnalysisPath("native bound read does not provide View catalog lookup");
+    }
+};
+c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
+        e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,
+        NativeReadSQLConfAttachment conf) {
+    const auto sensitive = conf.get()->case_sensitive_analysis();
+    auto access = e::CurrentAccess::get();
+    auto names = c::PlanningClosure<bool(const std::string &, const std::string &)>::make(access, std::tuple<bool>{sensitive},
+        [](e::PlanningOwnerAccess &, const std::tuple<bool> &state, const std::string &left, const std::string &right) {
+            return std::get<0>(state) ? left == right : duckdb::Identifier(left) == duckdb::Identifier(right);
+        });
+    return make_native_read_analyzer_settings(access, std::move(connection), catalog, hints, std::move(conf), std::move(names));
+}
+class SessionActivation final : public e::QueryExecutionSession::ActiveScope {
+public:
+    SessionActivation(SessionPtr owner, NativeReadSQLConfAttachment conf, std::optional<NativeReadSessionOptions::Warning> warning)
+        : owner_(std::move(owner)), previous_(NativeReadSession::active_session()), thread_(std::this_thread::get_id()) {
+        active_binding() = &*owner_;
+        try {
+            conf_scope_ = std::make_unique<sql::internal::SQLConf::ExistingScope>(conf.get());
+            if (warning) warning_scope_.emplace(std::move(conf), *warning);
+        } catch (...) {
+            const auto failure = std::current_exception();
+            warning_scope_.reset(); conf_scope_.reset();
+            try { active_binding() = previous_ ? &*previous_ : nullptr; } catch (...) { std::terminate(); }
+            std::rethrow_exception(failure);
+        }
+    }
+    ~SessionActivation() override {
+        if (thread_ != std::this_thread::get_id()) std::terminate();
+        // Graph-warning is owner-stack state and must leave before the actual
+        // existingConf binding and previous active Session are restored.
+        warning_scope_.reset();
+        conf_scope_.reset();
+        try { active_binding() = previous_ ? &*previous_ : nullptr; } catch (...) { std::terminate(); }
+    }
+private:
+    const SessionPtr owner_;
+    SessionPtr previous_;
+    const std::thread::id thread_;
+    std::unique_ptr<sql::internal::SQLConf::ExistingScope> conf_scope_;
+    std::optional<c::PlanningSQLConfWarningScope> warning_scope_;
+};
+} // namespace
+void NativeReadSession::Trace(cppgc::Visitor *visitor) const {
+    fields_.Trace(visitor); QueryExecutionSession::Trace(visitor);
+}
+NativeReadSessionOptions::Stored NativeReadSessionOptions::store(e::PlanningOwnerAccess &access) const {
+    return {e::SparkPlannerSettings::store(access, planner), e::NativeBatchPreparationOptions::store(access, preparations), c::FieldCodec<e::QueryExecutionSession::LogicalRules>::store(access, normalization_rules),
+        c::FieldCodec<std::optional<Warning>>::store(access, warning), access.member(adaptive_rules),
+        c::FieldCodec<LogicalRules>::store(access, resolution_rules),
+        c::FieldCodec<LogicalRules>::store(access, hint_resolution_rules),
+        c::FieldCodec<LogicalRules>::store(access, post_hoc_resolution_rules),
+        c::FieldCodec<ExtendedChecks>::store(access, extended_check_rules),
+        access.member(scalar_subquery_runtime), access.member(in_subquery_runtime),
+        access.member(cache_runtime), access.member(cache_serializer), access.member(cache_host), access.member(cache_command_host),
+        access.member(write_resolution)};
+}
+NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &access, const Stored &stored) {
+    return {e::SparkPlannerSettings::read(access, std::get<0>(stored)),
+        e::NativeBatchPreparationOptions::read(access, std::get<1>(stored)),
+        c::FieldRead<std::decay_t<decltype(std::get<2>(stored))>>::read(access, std::get<2>(stored)),
+        c::FieldRead<std::decay_t<decltype(std::get<3>(stored))>>::read(access, std::get<3>(stored)),
+        access.local(std::get<4>(stored)),
+        c::FieldRead<StoredRules>::read(access, std::get<5>(stored)),
+        c::FieldRead<StoredRules>::read(access, std::get<6>(stored)),
+        c::FieldRead<StoredRules>::read(access, std::get<7>(stored)),
+        c::FieldRead<StoredChecks>::read(access, std::get<8>(stored)),
+        access.local(std::get<9>(stored)), access.local(std::get<10>(stored)),
+        access.local(std::get<11>(stored)), access.local(std::get<12>(stored)),
+        access.local(std::get<13>(stored)), access.local(std::get<14>(stored)),
+        access.local(std::get<15>(stored))};
+}
+e::PlanningBorrow<const e::adaptive::AdaptiveRulesHolder> NativeReadSession::adaptive_rules_holder() const {
+    auto holder = c::CurrentAccess::get().local(std::get<4>(fields_.get<7>()));
+    return holder ? holder : QueryExecutionSession::adaptive_rules_holder();
+}
+e::adaptive::AQEOptimizerInputs NativeReadSession::adaptive_optimizer_inputs() const {
+    auto access = c::CurrentAccess::get();
+    auto settings = make_native_read_optimizer_settings(access, fields_.get<0>().get(),
+        access.local(fields_.get<1>()), access.local(fields_.get<2>()), fields_.get<3>().get());
+    auto native = settings.services->values();
+    e::adaptive::AQEOptimizerInputs result;
+    result.local_relations = native.local_relations;
+    result.cast = native.cast;
+    result.alias_projection = native.alias_projection;
+    result.limits = {native.constant_evaluator, native.bind_least};
+    result.grouping_type_check = settings.grouping_type_check;
+    result.log_sink = settings.log_sink;
+    // Replanning and its statistics use the same typed sentinel as the Planner.
+    result.default_literals = c::DefaultLiteralFactory::make(access, std::tuple<>{},
+        +[](e::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &key) -> e::PlanningBorrow<const c::Literal> {
+            return native_null_safe_join_default_literal(key);
+        });
+    return result;
+}
+NativeReadSession::Ptr NativeReadSession::create(e::PlanningOwnerAccess &access, NativeReadConnectionAttachment connection,
+        e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,
+        NativeReadSQLConfAttachment conf, e::PlanningBorrow<const sql::ExperimentalMethods> experimental,
+        e::PlanningBorrow<const e::SparkPlanRDDBackend> backend, NativeReadAnalysisDiagnostics::Ptr diagnostics,
+        NativeReadCachePolicy policy, NativeReadSessionOptions options) {
+    return c::NodeFactory<NativeReadSession>::make(access, std::move(connection), catalog, hints, std::move(conf),
+        experimental, backend, diagnostics, policy, std::move(options));
+}
+NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &access, NativeReadConnectionAttachment connection,
+        e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,
+        NativeReadSQLConfAttachment conf, e::PlanningBorrow<const sql::ExperimentalMethods> experimental,
+        e::PlanningBorrow<const e::SparkPlanRDDBackend> backend, NativeReadAnalysisDiagnostics::Ptr diagnostics,
+        NativeReadCachePolicy policy, NativeReadSessionOptions options) {
+    required(catalog, "CatalogManager"); required(hints, "HintErrorHandler");
+    required(experimental, "ExperimentalMethods"); required(backend, "NativeRDD backend"); required(diagnostics, "analysis diagnostics");
+    require_policy(policy); require_options(options);
+    if (!options.scalar_subquery_runtime)
+        options.scalar_subquery_runtime = c::NodeFactory<NativeScalarSubqueryRuntime>::make(access);
+    if (!options.in_subquery_runtime)
+        options.in_subquery_runtime = c::NodeFactory<NativeInSubqueryRuntime>::make(access, connection);
+    auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
+        analyzer_settings(connection, catalog, hints, conf), options);
+    auto optimizer = c::NodeFactory<e::SparkOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
+        make_native_read_optimizer_settings(access, connection, catalog, hints, conf));
+    auto planner_backend = make_native_read_planner_backend(access, connection, hints);
+    auto planner = c::NodeFactory<e::SparkPlanner>::make(access, options.planner, planner_backend, experimental);
+    auto stored_options = options.store(access);
+    return {c::qualify_native(std::move(connection)), access.member(catalog), access.member(hints), c::qualify_native(std::move(conf)),
+        access.member(experimental), access.member(diagnostics), policy, std::move(stored_options), access.member(analyzer),
+        access.member(optimizer), access.member(planner), access.member(backend)};
+}
+NativeReadSession::Ptr NativeReadSession::active_session() {
+    if (!util::ThreadContext::is_bound() || !active_binding()) return {};
+    return active_binding()->local_self<NativeReadSession>();
+}
+std::unique_ptr<e::QueryExecutionSession::ActiveScope> NativeReadSession::activate() const {
+    if (!util::ThreadContext::is_bound())
+        throw e::UnsupportedQueryExecutionPath("native read entry must bootstrap its actual ThreadContext");
+    auto access = e::CurrentAccess::get();
+    return std::make_unique<SessionActivation>(local_self<NativeReadSession>(), fields_.get<3>().get(),
+        c::FieldRead<std::decay_t<decltype(std::get<3>(fields_.get<7>()))>>::read(access, std::get<3>(fields_.get<7>())));
+}
+e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, c::QueryPlanningTracker::Ptr tracker) const {
+    auto access = e::CurrentAccess::get();
+    return c::NodeFactory<e::QueryExecution>::make(access, access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
+        lower_native_count_grouping_sets(logical), tracker);
+}
+e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, e::CommandExecutionMode mode) const {
+    auto access = e::CurrentAccess::get();
+    return c::NodeFactory<e::QueryExecution>::make(access,
+        access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
+        lower_native_count_grouping_sets(logical), c::QueryPlanningTracker::Ptr{}, mode);
+}
+e::PlanningBorrow<const c::Analyzer> NativeReadSession::analyzer() const {
+    auto access = e::CurrentAccess::get(); return access.local(fields_.get<8>());
+}
+e::PlanningBorrow<const c::Optimizer> NativeReadSession::optimizer() const {
+    auto access = e::CurrentAccess::get(); return access.local(fields_.get<9>());
+}
+e::PlanningBorrow<const e::SparkPlanner> NativeReadSession::planner() const {
+    auto access = e::CurrentAccess::get(); return access.local(fields_.get<10>());
+}
+std::shared_ptr<const sql::internal::SQLConf> NativeReadSession::sql_conf() const { return fields_.get<3>().get().get(); }
+e::PlanningBorrow<const e::datasources::v2::DistributionAndOrderingResolution> NativeReadSession::write_distribution_resolution() const {
+    return options().write_resolution;
+}
+e::PlanningBorrow<const e::MetadataOnlyQueryHost> NativeReadSession::metadata_only_query_host() const {
+    auto access = c::CurrentAccess::get();
+    return c::NodeFactory<NativeMetadataOnlyQueryHost>::make(access, fields_.get<0>().get());
+}
+e::PlanningBorrow<const e::ScalarSubqueryRuntime> NativeReadSession::scalar_subquery_runtime() const {
+    auto access = e::CurrentAccess::get(); return access.local(std::get<9>(fields_.get<7>()));
+}
+e::PlanningBorrow<const e::InSubqueryRuntime> NativeReadSession::in_subquery_runtime() const {
+    auto access = e::CurrentAccess::get(); return access.local(std::get<10>(fields_.get<7>()));
+}
+NativeReadSessionOptions NativeReadSession::options() const {
+    auto access = e::CurrentAccess::get(); return NativeReadSessionOptions::read(access, fields_.get<7>());
+}
+std::optional<e::NativeBatchPreparationOptions> NativeReadSession::native_batch_preparation_options() const {
+    auto access = e::CurrentAccess::get(); return e::NativeBatchPreparationOptions::read(access, std::get<1>(fields_.get<7>()));
+}
+e::PlanningBorrow<const e::SparkPlanRDDBackend> NativeReadSession::native_rdd_backend() const {
+    auto access = e::CurrentAccess::get(); return access.local(fields_.get<11>());
+}
+NativeReadSession::LogicalRules NativeReadSession::plan_normalization_rules() const {
+    auto access = e::CurrentAccess::get();
+    return c::FieldRead<std::decay_t<decltype(std::get<2>(fields_.get<7>()))>>::read(access, std::get<2>(fields_.get<7>()));
+}
+void NativeReadSession::check_for_batch(LogicalPtr plan) const {
+    if (!plan) throw std::invalid_argument("null native read batch input");
+    plan->foreach_up([](const LogicalPtr &node) {
+        if (node->is_streaming()) throw e::UnsupportedQueryExecutionPath("streaming sources require streaming execution");
+    });
+    validate_native_optimizer_read_plan(*connection(), plan, c::OptimizerReadPhase::Before);
+}
+c::StatisticsOptions NativeReadSession::cache_statistics_options() const {
+    auto access = e::CurrentAccess::get();
+    const auto settings = make_native_read_optimizer_settings(access, fields_.get<0>().get(),
+        access.local(fields_.get<1>()), access.local(fields_.get<2>()), fields_.get<3>().get());
+    return settings.services->values().statistics;
+}
+e::PlanningBorrow<const e::columnar::CacheRuntime> NativeReadSession::cache_runtime() const {
+    return e::CurrentAccess::get().local(std::get<11>(fields_.get<7>()));
+}
+e::PlanningBorrow<const e::columnar::CachedBatchSerializer> NativeReadSession::cached_batch_serializer() const {
+    const auto supplied = e::CurrentAccess::get().local(std::get<12>(fields_.get<7>()));
+    return supplied ? supplied : QueryExecutionSession::cached_batch_serializer();
+}
+e::PlanningBorrow<const e::CacheManagerHost> NativeReadSession::cache_manager_host() const {
+    if (fields_.get<6>() == NativeReadCachePolicy::DisabledRegistration) return {};
+    return e::CurrentAccess::get().local(std::get<13>(fields_.get<7>()));
+}
+e::PlanningBorrow<const e::datasources::v2::CacheTableCommandHost> NativeReadSession::cache_table_command_host() const {
+    if (fields_.get<6>() == NativeReadCachePolicy::DisabledRegistration) return {};
+    return e::CurrentAccess::get().local(std::get<14>(fields_.get<7>()));
+}
+NativeReadSession::LogicalPtr NativeReadSession::use_cached_data(LogicalPtr normalized) const {
+    (void)require_policy(fields_.get<6>());
+    check_for_batch(normalized);
+    return QueryExecutionSession::use_cached_data(normalized);
+}
+void NativeReadSession::analysis_error(e::QueryExecution::Ptr query, c::PlanningFailure::Ptr error) const {
+    if (!query || !error) throw std::invalid_argument("native read diagnostics requires actual query and failure");
+    auto active = activate();
+    auto access = e::CurrentAccess::get();
+    access.local(fields_.get<5>())->analysis_error(query, error);
+}
+} // namespace lemo

@@ -58,7 +58,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('deps',type=Path)
     args=p.parse_args();install=args.deps.resolve()/'install'
     root=Path(tempfile.mkdtemp(prefix='pg-custom-scan-',dir=ROOT/'runs'));build=root/'extension';build.mkdir()
-    shutil.copyfile(ROOT/'tests/frontend/pg_scan_probe.c',build/'lemo_scan_probe.c')
+    shutil.copyfile(ROOT/'modules/frontend/postgres/tests/pg_scan_probe.c',build/'lemo_scan_probe.c')
     (build/'Makefile').write_text('MODULES = lemo_scan_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
     def run(argv):
         result=subprocess.run(list(map(str,argv)),capture_output=True,text=True)

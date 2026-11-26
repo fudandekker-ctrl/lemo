@@ -36,6 +36,12 @@ normalize_environment()
 ROOT = Path(__file__).resolve().parents[1]
 TIERS = {'ut': 'ut', 'it': 'it', 'e2e': 'e2e', 'tooling': 'engineering'}
 SCRIPT_ONLY_MAIN = {'module_boundaries', 'console_diagnostics'}
+FOUNDATION_MAIN = {'catalyst_trees', 'planning_heap', 'planning_collector'}
+
+def foundation_only(selection, prepare_targets=()):
+    main = set(selection['main'])
+    return bool(main & FOUNDATION_MAIN) and not prepare_targets and main <= FOUNDATION_MAIN | SCRIPT_ONLY_MAIN
+
 AREAS = {'master', 'worker', 'frontend', 'table', 'storage', 'plan', 'protocol', 'console', 'tooling'}
 AUXILIARY = {
     'hdfspp_contract': ('it', 'test_hdfspp_contract.py'),
@@ -135,7 +141,8 @@ def features_for(selection, commands, prepare_targets=()):
     # one heap owner, even when the selected test itself uses a smaller target.
     # Auxiliary SDK contracts, script-only and independent metadata builds do
     # not configure this graph and must not acquire cppgc incidentally.
-    features = {'native', 'cppgc'} if set(selection['main']) - SCRIPT_ONLY_MAIN or prepare_targets else set()
+    features = ({'cppgc'} if foundation_only(selection, prepare_targets) else
+                {'native', 'cppgc'} if set(selection['main']) - SCRIPT_ONLY_MAIN or prepare_targets else set())
     for name in selection['main']:
         body = commands[name]
         for marker, feature in [('LEMO_S3_TEST_PYTHON', 'python'),
@@ -204,7 +211,7 @@ def selected_targets(root, commands, names):
 
 
 def source_fingerprint(root):
-    names = ['CMakeLists.txt', 'cmake', 'src', 'include', 'tests', 'scripts', 'services', 'tools', 'patches', 'proto']
+    names = ['CMakeLists.txt', 'cmake', 'modules', 'src', 'include', 'tests', 'scripts', 'services', 'tools', 'patches', 'proto']
     return fingerprint(root, [name for name in names if (root / name).exists()])
 
 
@@ -277,7 +284,7 @@ def positive(value):
 class ExplicitBuildJobs(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         setattr(namespace, self.dest, values)
-        namespace.build_jobs_explicit = True
+        setattr(namespace, self.dest + '_explicit', True)
 
 
 def parser():
@@ -295,14 +302,14 @@ def parser():
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
     result.add_argument('--nightly-exclusive', action='store_true', help='Request exclusive remote resources for performance measurement; default shared')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
-    result.add_argument('--nightly-check-tests', nargs='+', metavar='TEST', help='Explicit registered native checks in the owned nightly preparation workspace')
+    result.add_argument('--nightly-check-tests', nargs='+', metavar='TEST', help='Select remote native tests: prepare-only builds; execute-only runs; check-only validates readiness without compilation')
     result.add_argument('--duckdb-parquet-diagnostics', action='store_true', help='Prepare/use isolated timing-only DuckDB source build')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
     result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
     result.add_argument('--tests', nargs='+', default=[], help='Exact names within the chosen suite')
     result.add_argument('--case', help='Focused pg_resident --case scenario; requires --tests pg_resident')
-    result.add_argument('--jobs', type=positive, default=jobs, help='CTest resource slots (default %(default)s)')
-    result.set_defaults(build_jobs_explicit=False)
+    result.add_argument('--jobs', type=positive, default=jobs, action=ExplicitBuildJobs, help='CTest resource slots (default %(default)s)')
+    result.set_defaults(build_jobs_explicit=False, jobs_explicit=False, build_type_explicit=False, prepare_timeout_explicit=False)
     result.add_argument('--build-jobs', type=positive, default=build_jobs, action=ExplicitBuildJobs,
                         help='Build parallelism (local default %(default)s; built-in nightly uses site build_jobs)')
     result.add_argument('--build-keep-going', action='store_true', help='Continue independent main-project Ninja build edges after errors; failures still fail preparation')
@@ -341,8 +348,8 @@ def parser():
     result.add_argument('--hdfspp-root', type=Path, help='Read-only native HDFS SDK with pinned provenance')
     result.add_argument('--hdfspp-archive-cache', type=Path, help='Read-only pinned source archives for optional HDFS SDK')
     result.add_argument('--grpc-prefix', type=Path, help='Read-only gRPC install with matching build identity and artifact checksums')
-    result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
-    result.add_argument('--prepare-timeout', type=positive, default=900, help='Per preparation command deadline in seconds; never changes CTest timeouts')
+    result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug', action=ExplicitBuildJobs)
+    result.add_argument('--prepare-timeout', type=positive, default=900, action=ExplicitBuildJobs, help='Per preparation command deadline in seconds; never changes CTest timeouts')
     result.add_argument('--report-dir', type=Path, help='New report directory inside this checkout')
     result.add_argument('--rerun-failed', type=Path, help='Rerun failed/not-run names from a prior report.json')
     result.add_argument('--cache-from', type=Path, action='append', help='Read-only archive cache (.deps from another checkout)')
@@ -381,6 +388,14 @@ class Runner:
         if built_in_remote and not getattr(args, 'build_jobs_explicit', False):
             from nightly_remote import site_config, build_parallelism
             args.build_jobs = build_parallelism(site_config())
+        if args.nightly_check_tests:
+            from nightly_remote import site_config, cpu_list
+            if not getattr(args, 'jobs_explicit', False):
+                args.jobs = len(cpu_list(site_config()['resources']['control_cpus']))
+            if not getattr(args, 'build_type_explicit', False):
+                args.build_type = 'Release'
+            if not getattr(args, 'prepare_timeout_explicit', False):
+                args.prepare_timeout = 14400
         self.build = local_path(self.root, self.root / args.build_dir)
         self.output = None
         self.started = time.monotonic()
@@ -487,6 +502,8 @@ class Runner:
         if (not self.args.prepare_target and self.args.build_dir == Path('build/test-runner') and selection['main']
                 and set(selection['main']) <= SCRIPT_ONLY_MAIN):
             self.build = local_path(self.root, self.root / 'build/test-runner-scripts')
+        if (self.args.build_dir == Path('build/test-runner') and foundation_only(selection, self.args.prepare_target)):
+            self.build = local_path(self.root, self.root / 'build/test-runner-foundations')
         self.report['layers'].update({name: TIERS[AUXILIARY[name][0]] for name in selection['auxiliary']})
         self.report['selection'] = selection
         self.report['case'] = self.args.case
@@ -497,6 +514,7 @@ class Runner:
             environment.build_metadata()
         script_tests_only = (not self.args.prepare_target and bool(selection['main'])
                              and set(selection['main']) <= SCRIPT_ONLY_MAIN)
+        foundation_tests_only = foundation_only(selection, self.args.prepare_target)
         cache_launcher = build_cache.launcher(self.args.compiler_cache)
         dependency_prefix = ''
         if 'native' in features and hasattr(environment, 'grpc') and not script_tests_only and self.args.grpc_build == 'cached':
@@ -542,6 +560,7 @@ class Runner:
                               '-DLEMO_MANAGED_BUILD=ON',
                               '-DBUILD_TESTING=ON', '-DLEMO_FRONTEND_ONLY=OFF',
                               '-DLEMO_SCRIPT_TESTS_ONLY=' + ('ON' if script_tests_only else 'OFF'),
+                              '-DLEMO_FOUNDATION_TESTS_ONLY=' + ('ON' if foundation_tests_only else 'OFF'),
                               '-DLEMO_TEST_PARALLEL_JOBS=' + str(self.args.jobs),
                               '-DCMAKE_BUILD_TYPE=' + self.args.build_type, *cache_arguments, *environment.cmake_arguments(features)]
                 import project_build
@@ -587,6 +606,7 @@ class Runner:
             if (saved.get('debug_link_mode', 'standard') != self.args.debug_link_mode
                     or saved.get('compiler_cache', '') != cache_launcher
                     or saved.get('script_tests_only', False) != script_tests_only
+                    or saved.get('foundation_tests_only', False) != foundation_tests_only
                     or saved.get('source_sha256') != source_fingerprint(self.root) or saved.get('jobs') != self.args.jobs
                     or saved.get('build_type') != self.args.build_type
                     or ('metadata' in features and saved.get('metadata_configuration') != environment.metadata_configuration())
@@ -623,6 +643,7 @@ class Runner:
                 'compiler_cache': cache_launcher, 'debug_link_mode': self.args.debug_link_mode,
                 'source_sha256': source_fingerprint(self.root), 'jobs': self.args.jobs,
                 'build_type': self.args.build_type, 'script_tests_only': script_tests_only,
+                'foundation_tests_only': foundation_tests_only,
                 'metadata_configuration': environment.metadata_configuration() if 'metadata' in features else None,
                 'registration': registrations}, indent=2) + '\n')
         if selection['metadata']:
@@ -719,6 +740,9 @@ class Runner:
             return 0
         if (self.args.preflight_only or self.args.prepare_materials_only or self.args.export_cppgc_package_only) and (self.args.nightly or self.args.tpcds_trace or self.args.tpcds_cspark_once):
             raise EnvironmentError('Native preflight/material modes cannot run remote SQL workflows')
+        if self.args.nightly_check_tests:
+            from nightly_native_tests import workflow
+            return workflow(self.root, self.args, selection, features)
         if self.args.tpcds_trace or self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
             from nightly_remote import workflow
             # The built-in path owns its isolated remote build and evidence.
@@ -727,7 +751,7 @@ class Runner:
                      cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline, trace_queries=self.args.tpcds_trace,
                      shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes, runtime_filter=self.args.trace_runtime_filter, exclusive=self.args.nightly_exclusive,
                      parquet_diagnostics=self.args.duckdb_parquet_diagnostics, parquet_experiment=self.args.trace_shuffle_parquet,
-                     trace_skip_oracle=self.args.trace_skip_oracle, native_checks=self.args.nightly_check_tests,
+                     trace_skip_oracle=self.args.trace_skip_oracle,
                      build_keep_going=self.args.build_keep_going)
             return 0
         if 'console_ui' in selection['auxiliary']:
@@ -912,10 +936,16 @@ def _main(args):
     if args.tpcds_cspark_once and (args.nightly or args.prepare_only or args.environment_only or args.build_only or args.execute_only or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
         print('lemo single-round mode consumes prepared artifacts and cannot be combined with nightly, build or an external driver', file=sys.stderr)
         return 2
-    if args.nightly_check_tests and (not args.nightly or not (args.prepare_only or args.list) or args.check_only):
-        print('--nightly-check-tests requires --nightly --prepare-only (or --list)', file=sys.stderr)
-        return 2
-    if args.nightly or args.tpcds_cspark_once or args.tpcds_trace:
+    if args.nightly_check_tests:
+        if (not args.nightly or args.tpcds_trace or args.tpcds_cspark_once or args.spark_baseline
+                or args.tests or args.case or args.rerun_failed or args.prepare_target
+                or args.environment_only or args.build_only or args.preflight_only
+                or args.prepare_materials_only or args.export_cppgc_package_only
+                or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
+            print('--nightly-check-tests selects native remote tests; use --prepare-only or --execute-only, without SQL workflows or extra targets', file=sys.stderr)
+            return 2
+        args.tests = list(args.nightly_check_tests)
+    if (args.nightly and not args.nightly_check_tests) or args.tpcds_cspark_once or args.tpcds_trace:
         if args.tests or args.case or args.rerun_failed or args.suite not in ('all', 'e2e'):
             print('nightly owns the full test selection', file=sys.stderr)
             return 2

@@ -11,9 +11,9 @@ Spark **v4.0.1**：
 
 DuckDB **v2.0.0**，固定源码归档 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`：
 
-- `src/execution/operator/helper/physical_limit.cpp` 的 ComputeOffset、GetDelimiter、HandleOffset：表达式界值由第一行取得，局部原生 Limit 执行实际跳过。
+- `modules/query/execution/src/operator/helper/physical_limit.cpp` 的 ComputeOffset、GetDelimiter、HandleOffset：表达式界值由第一行取得，局部原生 Limit 执行实际跳过。
 - `src/planner/operator/logical_order.cpp::GetColumnBindings/ResolveTypes`、`src/planner/bound_result_modifier.cpp::BoundOrderByNode::Copy/Equals` 及 `test/sql/order/test_order_by.test` 的隐藏键、多键、方向和序号用例：采用实际绑定与投影位置，而不是字段显示名或相同类型猜测排序键。
-- `src/optimizer/limit_pushdown.cpp` 及 `test/optimizer/limit_pushdown.test`：OFFSET-only 不等同有限 N+offset 候选，易变表达式不能随意提前求值。
+- `modules/query/optimizer/src/limit_pushdown.cpp` 及 `test/optimizer/limit_pushdown.test`：OFFSET-only 不等同有限 N+offset 候选，易变表达式不能随意提前求值。
 
 ## 采用和适配
 

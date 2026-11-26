@@ -60,9 +60,9 @@ output 必须是新目录；dataset 不存在时生成，存在时校验并复�
 
 ## 首项补齐：精确 DECIMAL 来源接入及单表投影
 
-- `src/frontend/pg/resident.c`：来源映射生成精确 NUMERIC(p,s)，保留 NULL 声明。
-- `src/frontend/pg/plan_adapter.c`：固定 Schema 校验同时核对 numeric typmod；精度、小数位或无约束 numeric 均不能冒充原 DECIMAL。
-- `src/frontend/pg_adapter.cpp`：来源列的完整类型从固定 Schema 取得；PG NUMERIC OID 不再将任意来源列误当 DECIMAL(38,0)。未修改 ABI、协议、调度或 Worker 执行路径。
+- `modules/frontend/postgres/src/pg/resident.c`：来源映射生成精确 NUMERIC(p,s)，保留 NULL 声明。
+- `modules/frontend/postgres/src/pg/plan_adapter.c`：固定 Schema 校验同时核对 numeric typmod；精度、小数位或无约束 numeric 均不能冒充原 DECIMAL。
+- `modules/frontend/postgres/src/pg_adapter.cpp`：来源列的完整类型从固定 Schema 取得；PG NUMERIC OID 不再将任意来源列误当 DECIMAL(38,0)。未修改 ABI、协议、调度或 Worker 执行路径。
 - 原有 `pg_adapter` 检查补稳定字段及 DECIMAL(18,2)/DECIMAL(38,38) 类型保留、非 numeric 类型拒绝。
 - 原有 `pg_resident` 检查补正常来源 bind、原生执行/PG 行返回、正负 38 位边界、1e-38、NULL、精度/小数位/无约束 typmod 错配拒绝及映射恢复。DECIMAL SUM 和算术仍明确拒绝。
 

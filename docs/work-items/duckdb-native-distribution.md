@@ -42,7 +42,7 @@ DuckDB 固定 2.0.0，源归档 SHA-256
   左右比较表达式、ColumnBinding 和 depth。
 - `src/include/duckdb/planner/operator/logical_{comparison_join,join}.hpp` 及
   `src/planner/operator/logical_join.cpp`：子节点绑定与 Join 输出投影映射。
-- `src/execution/physical_plan/plan_comparison_join.cpp` 的 `PlanComparisonJoin`，
+- `modules/query/execution/src/physical_plan/plan_comparison_join.cpp` 的 `PlanComparisonJoin`，
   读取到局部 Hash Join 选择分支：等值、范围及任意比较分路。
 - `test/sql/join/comparison_operand_extraction.test` 与
   `test/sql/join/mark/distinct_comparison.test`：不可分离操作数及 MARK/NULL 边界。

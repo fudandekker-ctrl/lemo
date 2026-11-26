@@ -24,7 +24,7 @@
     "seconds": 2.97
   },
   "changed_since_full_regression": [
-    "tests/worker/worker_test.cpp"
+    "modules/distributed/worker/tests/worker_test.cpp"
   ],
   "production_source_and_binary_unchanged": true,
   "cspark_sha256": "4e72d19f3604657a34d53e38744cd0ccbed9386c469fdebefe0a3ce7275edff5",

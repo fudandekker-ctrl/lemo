@@ -27,14 +27,14 @@ Worker的NativeTableWriter仍为Hudi已有Parquet完成后回调，不引入第�
 `src/backend/executor/execMain.c::ExecCheckPermissions`，采用原始目标/输入绑定和权限检查职责；
 本项目业务Portal外部分派仍不运行PG ModifyTable/Executor。PG目标约束范围保持既有受限INSERT合同。
 
-固定DuckDB2.0.0：已检查`src/execution/physical_plan/plan_insert.cpp`、
-`src/execution/operator/persistent/physical_insert.cpp`及`test/sql/insert/test_insert_query.test`。
+固定DuckDB2.0.0：已检查`modules/query/execution/src/physical_plan/plan_insert.cpp`、
+`modules/query/execution/src/operator/persistent/physical_insert.cpp`及`test/sql/insert/test_insert_query.test`。
 本批复用原生SELECT数据流、类型计算与已有Parquet写出，保留本项目分布式表提交；
 不迁入DuckDB本地storage INSERT事务。没有名为NativeDuckDBBatchOutput的当前接口。
 
-本项目调用链：`src/frontend/pg/plan_adapter.c` → `src/plan/statement.cpp` →
-`src/cli/cluster.cpp`写入resolver → `src/master/planning/output.cpp` →
-`src/protocol/task.cpp` → `src/worker/fragment_execution.cpp` → 既有选中清单与内部事务。
+本项目调用链：`modules/frontend/postgres/src/pg/plan_adapter.c` → `modules/query/plan/src/statement.cpp` →
+`modules/application/src/cluster.cpp`写入resolver → `modules/distributed/master/src/planning/output.cpp` →
+`modules/distributed/protocol/src/task.cpp` → `modules/distributed/worker/src/fragment_execution.cpp` → 既有选中清单与内部事务。
 
 ## 验证状态
 

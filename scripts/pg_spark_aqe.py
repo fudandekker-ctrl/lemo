@@ -43,10 +43,15 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
         'WHERE amount IS NULL GROUP BY user_id',
         # Repeated execution gets a fresh controller and retains the fixed input bag.
         'SELECT user_id,count(*) AS n FROM business.orders GROUP BY user_id',
+        # Runtime emptiness must travel through the same source graph installer.
+        'SELECT user_id,count(*) AS n FROM business.orders WHERE user_id=987654321::bigint GROUP BY user_id',
+        'SELECT user_id,sum(amount),min(amount),max(amount),count(*) '
+        'FROM business.orders WHERE user_id=987654321::bigint GROUP BY user_id',
     ]
     for index, sql in enumerate(queries):
         reference, expected_oids = expected(sql)
-        assert len(reference) > 1, (sql, reference)
+        empty = not reference
+        assert empty or len(reference) > 1, (sql, reference)
         previous = set(observe_queries(endpoint))
         statement = ('spark_aqe_' + str(index)).encode()
         portal = statement + b'_portal'
@@ -59,7 +64,7 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
         client.socket.sendall(packet(b'P', parse) + packet(b'B', bind) +
                               packet(b'D', b'P' + portal + b'\0') + execute(1) + packet(b'H'))
         first, errors, description, kind = client.read_until(b's')
-        assert not errors and kind == b's' and len(first) == 1, (sql, errors, kind, first)
+        assert not errors and kind == (b'C' if empty else b's') and len(first) == (0 if empty else 1), (sql, errors, kind, first)
         assert description and struct.unpack('!H', description[:2])[0] == len(expected_oids), (sql, description)
         offset = 2
         public_oids = []
@@ -93,7 +98,8 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
             elif line.startswith('selected '):
                 selected[stage].append(tuple(map(int, line.split()[1:])))
         effective = {stage: len(attempts) for stage, attempts in selected.items()}
-        assert effective == {producer: 3, consumer: 1 if enabled else 3}, (sql, original, effective)
+        expected_consumers = (0 if empty else 1) if enabled else 3
+        assert effective == {producer: 3, consumer: expected_consumers}, (sql, original, effective)
         assert all(len({attempt[0] for attempt in attempts}) == len(attempts)
                    for attempts in selected.values()), selected
         # Only the actual source-controller installation branch emits this event.
@@ -114,10 +120,13 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
         assert bool(events) == enabled, (sql, enabled, observation.events)
         if enabled:
             assert len(events) == 1 and events[0]['stage_id'] == consumer, events
-            assert events[0]['tasks_before'] == 3 and events[0]['tasks_after'] == 1, events
-        client.socket.sendall(execute(0) + packet(b'H'))
-        rest, errors, _, kind = client.read_until(b's')
-        assert not errors and kind == b'C', (sql, errors, kind)
+            assert events[0]['tasks_before'] == 3 and events[0]['tasks_after'] == expected_consumers, events
+            assert bool(events[0].get('graph_replacement')) == empty, events
+        rest = []
+        if not empty:
+            client.socket.sendall(execute(0) + packet(b'H'))
+            rest, errors, _, kind = client.read_until(b's')
+            assert not errors and kind == b'C', (sql, errors, kind)
         assert Counter(map(tuple, first + rest)) == Counter(map(tuple, reference)), (sql, first + rest, reference)
         client.socket.sendall(packet(b'C', b'P' + portal + b'\0') +
                               packet(b'C', b'S' + statement + b'\0') + packet(b'S'))
