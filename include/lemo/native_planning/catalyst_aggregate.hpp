@@ -40,6 +40,10 @@ bool native_mixed_multi_count_distinct_filters(duckdb::Connection &,
     const catalyst::LogicalPlan::Attributes &, size_t groups);
 bool native_mixed_multi_count_distinct_inner(const catalyst::Aggregate &);
 bool native_mixed_multi_count_distinct_rewrite(duckdb::Connection &, const catalyst::Aggregate &);
+// Ordinary complete COUNT outputs over a tuple of direct INTEGER/BIGINT
+// grouping attributes. Child algorithms are admitted recursively by their owner.
+// This authenticates native definitions and result identities, not display names.
+bool native_ordinary_count_aggregate_input(const catalyst::Aggregate &);
 // Exact multi-set COUNT DISTINCT closure: distinct integer columns, no SQL FILTER,
 // regular aggregates, integer grouping keys. Uses identities, never names.
 bool native_multi_count_distinct_input(const catalyst::Aggregate &);

@@ -32,7 +32,7 @@ public:
         require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
         require(query.native_blocks.size()==1 && query.native_root==1,"Catalyst ingress query blocks are not yet supported");
         const auto &block=query.native_blocks[0];
-        require(block.kind==NativeQueryKind::Select && !block.having && !block.distinct && block.distinct_on.empty() && block.subqueries.empty() && !block.project_set && !block.with_ties && !block.materialized && block.parent==0,
+        require(block.kind==NativeQueryKind::Select && !block.distinct && block.distinct_on.empty() && block.subqueries.empty() && !block.project_set && !block.with_ties && !block.materialized && block.parent==0,
             "Catalyst ingress relational shape is not yet supported");
         require(block.aggregation || (block.groups.empty() && block.aggregates.empty()),
             "Catalyst ingress aggregate descriptors require an Aggregate scope");
@@ -43,11 +43,12 @@ public:
                  block.joins[0].source==1 && !block.joins[0].condition)),
                 "Catalyst ingress Window requires one fixed nonaggregate input without terminal clauses");
         }
-        if (block.aggregation) {
-            require(block.inputs.size()==1 && block.groups.size()<=1 && !block.aggregates.empty() &&
-                (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 && block.joins[0].source==1 && !block.joins[0].condition)),
-                "Catalyst ingress Aggregate requires one fixed input and global or single grouping key");
-        }
+        require(!block.having || block.aggregation,
+            "Catalyst ingress HAVING requires the PG aggregate scope");
+        if (block.aggregation) require(!block.aggregates.empty(),
+            "Catalyst ingress Aggregate requires a bound native aggregate instruction");
+        if (block.having) require(block.grouping_sets.empty(),
+            "Catalyst ingress HAVING over grouping sets requires prepared nullable grouping outputs");
         if (!block.grouping_sets.empty()) require(block.aggregation && block.groups.size() == 1 &&
             block.grouping_sets == std::vector<std::vector<uint32_t>>{{0},{}},
             "Catalyst ingress supports GROUPING SETS ((key), ()) COUNT only");
@@ -95,14 +96,18 @@ public:
              block.joins[0].source==1 && !block.joins[0].condition));
         if (block.filter) { auto filter=scalar(block.filter,root->output(),fixed_scalar_input);require(filter->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress filter is not BOOLEAN");root=c::NodeFactory<c::Filter>::make(access, filter,root); }
         if (block.aggregation) root=aggregate(block,root);
+        if (block.having) {
+            // PG has already placed aggregate references in bound result slots.
+            // Only aggregate outputs are visible here, never its raw input fields.
+            auto condition=scalar(block.having,root->output());
+            require(condition->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress HAVING condition is not BOOLEAN");
+            root=c::NodeFactory<c::Filter>::make(access,std::move(condition),root);
+        }
         if (!block.windows.empty()) root=window(block,root);
         std::vector<execution::PlanningBorrow<const c::NamedExpression>> projections;
         require(block.projections.size()==block.output_schema.size(),"Catalyst ingress output arity mismatch");
         for (size_t i=0;i<block.projections.size();++i) {
             const auto &projection=block.projections[i];
-            if (block.aggregation) require(projection.expression && (projection.expression->kind==ExpressionKind::Column ||
-                (projection.expression->kind==ExpressionKind::Scalar && (projection.expression->name=="__cspark_native_aggregate" || projection.expression->name=="__cspark_native_grouping"))),
-                "Catalyst ingress Aggregate output requires a group attribute or aggregate slot");
             const bool offset=projection.expression && (projection.expression->kind==ExpressionKind::Add ||
                 projection.expression->kind==ExpressionKind::Subtract);
             if(offset) require(fixed_scalar_input,
@@ -113,7 +118,7 @@ public:
             projections.push_back(c::NodeFactory<c::Alias>::make(access, value,projection.name));
         }
         if (block.aggregation) require(!used_aggregate_slots_.empty(),
-            "Catalyst ingress Aggregate output requires a referenced COUNT slot");
+            "Catalyst ingress Aggregate requires a referenced COUNT slot in output or HAVING");
         auto project=c::NodeFactory<c::Project>::make(access, std::move(projections),root);
         return terminal(block,std::move(project));
     }
@@ -296,7 +301,12 @@ private:
             auto attribute=access.cast<const c::AttributeReference>(scalar(group,input));
             require(attribute && (attribute->data_type()==d::LogicalType::BIGINT || attribute->data_type()==d::LogicalType::INTEGER),
                 "Catalyst ingress Aggregate grouping key requires INTEGER or BIGINT");
-            groups.push_back(attribute);outputs.push_back(attribute);
+            groups.push_back(attribute);
+            // Repeated bound grouping entries retain their order in the grouping
+            // tuple, but expose the same input identity only once to consumers.
+            if (std::none_of(outputs.begin(),outputs.end(),[&](const auto &output) {
+                    return output->expr_id()==attribute->expr_id();
+                })) outputs.push_back(attribute);
         }
         const auto distincts = std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
             return call.distinct && call.function == "count" && !call.filter && call.arguments.size() == 1;

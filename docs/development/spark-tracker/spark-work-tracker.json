@@ -2733,8 +2733,8 @@
       "published": true,
       "accepted": false,
       "delivery": "33a71796a已推送main；仅源码发布，未编译/测试/review。",
-      "next": "继续源 SessionCatalog永久装载依赖、生产registry/analyze provider、UDTF native Task及Analyzer资格。",
-      "note": "persistent table默认明确拒绝未实现loader，不伪装函数不存在；无运行验收。",
+      "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+      "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。persistent table默认明确拒绝未实现loader，不伪装函数不存在；无运行验收。",
       "documents": [
         "docs/reference/catalyst-rules.md#resolve-functions-tvf-routing"
       ],
@@ -2795,8 +2795,8 @@
       "published": true,
       "accepted": false,
       "delivery": "6113df586已推送main；仅源码发布，未编译/测试/review。",
-      "next": "继续普通Analyzer剩余主干；集中验证前更新空Star旧unsupported断言，hash/Regex与UDF目录外围依赖留原owner。",
-      "note": "复用原聚合解析器；STRUCT/IN丢弃旧binding；full single-pass Guard/Project未开放，无运行证据。",
+      "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+      "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。复用原聚合解析器；STRUCT/IN丢弃旧binding；full single-pass Guard/Project未开放，无运行证据。",
       "documents": [
         "docs/reference/catalyst-rules.md#resolve-references-star"
       ],
@@ -2826,8 +2826,8 @@
       "published": true,
       "accepted": false,
       "delivery": "源码提交 a7ed8b81f 已推送远端 main；未编译/测试/review。",
-      "next": "single-pass ViewResolver已接续；生产View构造及per-view native名字/类型服务资格仍留原owner。",
-      "note": "预先输入的未解析View仍保护；没有PG/Worker或捕获配置组合运行证据。",
+      "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+      "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。预先输入的未解析View仍保护；没有PG/Worker或捕获配置组合运行证据。",
       "documents": [
         "docs/reference/catalyst-catalog.md#view-resolution"
       ],
@@ -2855,8 +2855,8 @@
       "published": true,
       "accepted": false,
       "delivery": "源码提交 b1b094633 已推送远端 main；未编译/测试/review。",
-      "next": "继续Analyzer依赖整包；native入口及View captured服务资格保原门禁，旧plan ID拒绝测试留待授权。",
-      "note": "当前column_resolution_helper_test.cpp的UnsupportedAnalysisPath旧断言已不适用；按用户要求未修改或执行测试。",
+      "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+      "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。当前column_resolution_helper_test.cpp的UnsupportedAnalysisPath旧断言已不适用；按用户要求未修改或执行测试。",
       "documents": [
         "docs/reference/catalyst-rules.md#column-resolution-directed"
       ],
@@ -2884,8 +2884,8 @@
       "published": true,
       "accepted": false,
       "delivery": "源码提交 9b64f1f4e 已推送远端 main；未编译/测试/review。",
-      "next": "继续Analyzer完整源码依赖；生产View重建和captured native名字/类型服务资格留原owner。",
-      "note": "captured caseSensitive=true明确拒绝；未改默认Hybrid/native输入门禁，未声明View SQL或Worker执行。",
+      "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+      "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。captured caseSensitive=true明确拒绝；未改默认Hybrid/native输入门禁，未声明View SQL或Worker执行。",
       "documents": [
         "docs/reference/catalyst-catalog.md#single-pass-view-resolver"
       ],
@@ -2913,8 +2913,8 @@
       "published": true,
       "accepted": false,
       "delivery": "源码提交 a2ccc2468 已推送远端 main；未编译/测试/review。",
-      "next": "继续Resolver/Analyzer源码依赖整包；native wider及STRUCT字段名对齐策略留原owner，不提前放行SQL。",
-      "note": "沿现有query Settings传真实ANSI及Cast，缺wider明确拒绝；byName/missing仍不在single-pass域。",
+      "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+      "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。沿现有query Settings传真实ANSI及Cast，缺wider明确拒绝；byName/missing仍不在single-pass域。",
       "documents": [
         "docs/reference/catalyst-rules.md#union-resolver"
       ],
@@ -2942,8 +2942,8 @@
       "published": true,
       "accepted": false,
       "delivery": "源码提交 8861d7183 已推送远端 main；未编译/测试/review。",
-      "next": "继续完整ExpressionResolver专用helper及原模块依赖；native输入和View捕获服务资格留原owner。",
-      "note": "复用原ConstantEvaluator/NativeInlineTableEvaluator；generic表达式仍拒绝，未声明任意Limit/VALUES SQL成功。",
+      "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+      "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。复用原ConstantEvaluator/NativeInlineTableEvaluator；generic表达式仍拒绝，未声明任意Limit/VALUES SQL成功。",
       "documents": [
         "docs/reference/catalyst-rules.md#resolver-operator-dispatch"
       ],
@@ -2971,8 +2971,8 @@
       "published": true,
       "accepted": false,
       "delivery": "93126dbb5 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
-      "next": "UnaryMinus/Conditional源helper已写入，继续完整默认transformation/native provider装配及其余专用resolver。",
-      "note": "默认ApplyDefault尚未安装，明确拒绝；Cast时区字符串精确核对，不改变连接或虚构UTC。",
+      "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+      "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。默认ApplyDefault尚未安装，明确拒绝；Cast时区字符串精确核对，不改变连接或虚构UTC。",
       "documents": [
         "docs/reference/catalyst-rules.md#single-pass-expression-type-flow"
       ],
@@ -3000,8 +3000,8 @@
       "published": true,
       "accepted": false,
       "delivery": "032955593 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
-      "next": "按完整模块继续真实transformation与native binder装配；随后其他专用表达式resolver。",
-      "note": "不消费generic custom列表；缺真实provider/native binder明确拒绝，不伪造成功。",
+      "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+      "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。不消费generic custom列表；缺真实provider/native binder明确拒绝，不伪造成功。",
       "documents": [
         "docs/reference/catalyst-rules.md#single-pass-specialized-type-resolvers"
       ],
@@ -3009,6 +3009,36 @@
       "depends_on": [
         "CORE-SINGLE-PASS-EXPRESSION-TYPE-FLOW"
       ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-BOUND-AGGREGATE-SCOPE",
+      "title": "接续PG已绑定Aggregate输入与输出作用域",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-BOUND-AGGREGATE-SCOPE",
+      "source": "固定Spark4.0.1 AggUtils普通Partial/Final及having/group-by源码；现PG NativeQuery、LP adapter、Analyzer/Optimizer及native phase实际消费者。",
+      "goal": "按PG绑定身份把已有输入树、分组元组和HAVING聚合槽接到原LP→EP链，不扩前端解析。",
+      "acceptance": "完整输入/输出作用域和真实native资格接线；PG/多Worker、NULL/空/外连接、优化关闭和失败组合待运行验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/独立review。",
+      "next": "继续PG绑定入口/必要降低与改写后重绑，并按真实消费者推进Optimizer/Planner/执行准备和AQE主干。",
+      "note": "无名称/星号/View解析扩展；COUNT和整数键沿既有native策略，FILTER/计算键/HAVING+groupingSets仍有明确拒绝域；旧多键拒绝断言未修改。",
+      "documents": [
+        "docs/reference/catalyst-catalog.md#bound-count-input-output-scope",
+        "docs/design/planning/spark-framework.md#bound-pg-migration-scope"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
     }
@@ -29704,6 +29734,36 @@
         ],
         "reports": [],
         "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-BOUND-AGGREGATE-SCOPE",
+        "title": "接续PG已绑定Aggregate输入与输出作用域",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-BOUND-AGGREGATE-SCOPE",
+        "source": "固定Spark4.0.1 AggUtils普通Partial/Final及having/group-by源码；现PG NativeQuery、LP adapter、Analyzer/Optimizer及native phase实际消费者。",
+        "goal": "按PG绑定身份把已有输入树、分组元组和HAVING聚合槽接到原LP→EP链，不扩前端解析。",
+        "acceptance": "完整输入/输出作用域和真实native资格接线；PG/多Worker、NULL/空/外连接、优化关闭和失败组合待运行验收。",
+        "status": "方案成型",
+        "published": false,
+        "accepted": false,
+        "delivery": "本地源码写入；未编译/测试/独立review。",
+        "next": "继续PG绑定入口/必要降低与改写后重绑，并按真实消费者推进Optimizer/Planner/执行准备和AQE主干。",
+        "note": "无名称/星号/View解析扩展；COUNT和整数键沿既有native策略，FILTER/计算键/HAVING+groupingSets仍有明确拒绝域；旧多键拒绝断言未修改。",
+        "documents": [
+          "docs/reference/catalyst-catalog.md#bound-count-input-output-scope",
+          "docs/design/planning/spark-framework.md#bound-pg-migration-scope"
+        ],
+        "related_task_ids": [],
+        "depends_on": [],
+        "reports": [],
+        "updated": "2026-11-26"
       }
     ],
     "legacy_entries": [
@@ -37544,6 +37604,282 @@
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
         "previous_workflow_status": "待讨论"
+      },
+      {
+        "id": "CORE-RESOLVE-FUNCTIONS-TVF",
+        "title": "翻译 ResolveFunctions TVF命令与TABLE整组规则",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-RESOLVE-FUNCTIONS-TVF",
+        "source": "固定 Spark4.0.1 Analyzer.ResolveFunctions整规则、Star/Generator/V1Function/命令结果节点及目录/config依赖。",
+        "goal": "保原分支顺序、目录唯一权威、TABLE Lateral作用域与分区索引传播。",
+        "acceptance": "源码分支/永久描述写入；实际loader/provider与PG/Worker另验收。",
+        "status": "方案成型",
+        "published": true,
+        "accepted": false,
+        "delivery": "33a71796a已推送main；仅源码发布，未编译/测试/review。",
+        "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+        "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。persistent table默认明确拒绝未实现loader，不伪装函数不存在；无运行验收。",
+        "documents": [
+          "docs/reference/catalyst-rules.md#resolve-functions-tvf-routing"
+        ],
+        "related_task_ids": [],
+        "depends_on": [
+          "CORE-UNRESOLVED-TVF-ANALYSIS"
+        ],
+        "reports": [],
+        "updated": "2026-11-26",
+        "scope_status": "PG已绑定入口之外的前端解析包：保留源码、冻结扩展；共享依赖需实际下游证据"
+      },
+      {
+        "id": "CORE-RESOLVE-REFERENCES-STAR",
+        "title": "翻译普通分析器Star消费与聚合入口",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-RESOLVE-REFERENCES-STAR",
+        "source": "固定 Spark4.0.1 ResolveReferences Star组、CheckAnalysis trailing comma、NameScope.expandStar及COUNT配置。",
+        "goal": "保星号展开的列身份、聚合/Unpivot布局及原作用域，不复制解析权威。",
+        "acceptance": "成组源码与真实原helper接入；PG/Worker/新的binding组合另验收。",
+        "status": "方案成型",
+        "published": true,
+        "accepted": false,
+        "delivery": "6113df586已推送main；仅源码发布，未编译/测试/review。",
+        "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+        "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。复用原聚合解析器；STRUCT/IN丢弃旧binding；full single-pass Guard/Project未开放，无运行证据。",
+        "documents": [
+          "docs/reference/catalyst-rules.md#resolve-references-star"
+        ],
+        "related_task_ids": [],
+        "depends_on": [
+          "CORE-RESOLVE-FUNCTIONS-TVF"
+        ],
+        "reports": [],
+        "updated": "2026-11-26",
+        "scope_status": "PG已绑定入口之外的前端解析包：保留源码、冻结扩展；共享依赖需实际下游证据"
+      },
+      {
+        "id": "CORE-VIEW-RESOLUTION",
+        "title": "翻译ViewResolution捕获环境与解析生命周期",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-VIEW-RESOLUTION",
+        "source": "固定 Spark4.0.1 ViewResolution全文、View effectiveSQLConf/Analyzer配置helper、CatalogTable View metadata与SQLConf三个配置。",
+        "goal": "保共享relation cache、环境恢复、深度继承及原Analyzer eager检查，不增状态权威。",
+        "acceptance": "源码生命周期与目录返回View的真实原回调接入；生产构造与native配置资格另验收。",
+        "status": "方案成型",
+        "published": true,
+        "accepted": false,
+        "delivery": "源码提交 a7ed8b81f 已推送远端 main；未编译/测试/review。",
+        "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+        "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。预先输入的未解析View仍保护；没有PG/Worker或捕获配置组合运行证据。",
+        "documents": [
+          "docs/reference/catalyst-catalog.md#view-resolution"
+        ],
+        "related_task_ids": [],
+        "depends_on": [],
+        "reports": [],
+        "updated": "2026-11-26",
+        "scope_status": "PG已绑定入口之外的前端解析包：保留源码、冻结扩展；共享依赖需实际下游证据"
+      },
+      {
+        "id": "CORE-COLUMN-RESOLUTION-DIRECTED",
+        "title": "翻译ColumnResolutionHelper定向解析与视图列映射",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-COLUMN-RESOLUTION-DIRECTED",
+        "source": "固定Spark4.0.1 ColumnResolutionHelper完整DataFrame递归方法组、unresolved三个leaf和四个源错误工厂。",
+        "goal": "保plan ID深度/歧义/逐层引用过滤与view重复列ordinal，不新增候选状态权威。",
+        "acceptance": "原helper真实消费、strict/probe及matched/filtered区别；生产输入资格和captured配置组合另验收。",
+        "status": "方案成型",
+        "published": true,
+        "accepted": false,
+        "delivery": "源码提交 b1b094633 已推送远端 main；未编译/测试/review。",
+        "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+        "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。当前column_resolution_helper_test.cpp的UnsupportedAnalysisPath旧断言已不适用；按用户要求未修改或执行测试。",
+        "documents": [
+          "docs/reference/catalyst-rules.md#column-resolution-directed"
+        ],
+        "related_task_ids": [],
+        "depends_on": [],
+        "reports": [],
+        "updated": "2026-11-26",
+        "scope_status": "PG已绑定入口之外的前端解析包：保留源码、冻结扩展；共享依赖需实际下游证据"
+      },
+      {
+        "id": "CORE-SINGLE-PASS-VIEW-RESOLVER",
+        "title": "翻译single-pass ViewResolver及完整调用边界",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-SINGLE-PASS-VIEW-RESOLVER",
+        "source": "固定Spark4.0.1 ViewResolver全文、Resolver/Guard/ExpressionResolver/Validator原View分支、schema mode和四个SQLConf配置。",
+        "goal": "保同一Resolver/CTE/metadata、来源/深度栈及配置生命周期，补View结果校验不增状态权威。",
+        "acceptance": "源码真实调用链、opaque/root CTE、schema binding校验和原错误；生产/native配置组合另验收。",
+        "status": "方案成型",
+        "published": true,
+        "accepted": false,
+        "delivery": "源码提交 9b64f1f4e 已推送远端 main；未编译/测试/review。",
+        "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+        "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。captured caseSensitive=true明确拒绝；未改默认Hybrid/native输入门禁，未声明View SQL或Worker执行。",
+        "documents": [
+          "docs/reference/catalyst-catalog.md#single-pass-view-resolver"
+        ],
+        "related_task_ids": [],
+        "depends_on": [],
+        "reports": [],
+        "updated": "2026-11-26",
+        "scope_status": "PG已绑定入口之外的前端解析包：保留源码、冻结扩展；共享依赖需实际下游证据"
+      },
+      {
+        "id": "CORE-SINGLE-PASS-UNION-RESOLVER",
+        "title": "翻译UnionResolver分支身份与类型合并",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-SINGLE-PASS-UNION-RESOLVER",
+        "source": "固定Spark4.0.1 UnionResolver全文、Resolver构造/分派、原错误工厂和ordinalNumber。",
+        "goal": "保独立scope/mapping、两层ExprId去重、顺序pairwise widening和外层old/new映射；类型策略仍插件化。",
+        "acceptance": "完整模块源码及原Resolver/Validator接线；native wider/真实SQL和Worker组合另验收。",
+        "status": "方案成型",
+        "published": true,
+        "accepted": false,
+        "delivery": "源码提交 a2ccc2468 已推送远端 main；未编译/测试/review。",
+        "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+        "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。沿现有query Settings传真实ANSI及Cast，缺wider明确拒绝；byName/missing仍不在single-pass域。",
+        "documents": [
+          "docs/reference/catalyst-rules.md#union-resolver"
+        ],
+        "related_task_ids": [],
+        "depends_on": [],
+        "reports": [],
+        "updated": "2026-11-26",
+        "scope_status": "PG已绑定入口之外的前端解析包：保留源码、冻结扩展；共享依赖需实际下游证据"
+      },
+      {
+        "id": "CORE-SINGLE-PASS-OPERATOR-DISPATCH",
+        "title": "翻译Resolver剩余普通算子与完整Limit helper",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-SINGLE-PASS-OPERATOR-DISPATCH",
+        "source": "固定Spark4.0.1 Resolver inline/列别名/Limit/未匹配分派，LimitExpressionResolver全文，ExpressionResolver Project Star及Guard/Validator对应分支。",
+        "goal": "保child/表达式顺序、唯一scope/ID/evaluator及原控制流分类，不增计算或状态权威。",
+        "acceptance": "原Resolver全行为配套调用及完整Limit验证；真实native表达式/目录/PG组合另验收。",
+        "status": "方案成型",
+        "published": true,
+        "accepted": false,
+        "delivery": "源码提交 8861d7183 已推送远端 main；未编译/测试/review。",
+        "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+        "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。复用原ConstantEvaluator/NativeInlineTableEvaluator；generic表达式仍拒绝，未声明任意Limit/VALUES SQL成功。",
+        "documents": [
+          "docs/reference/catalyst-rules.md#resolver-operator-dispatch"
+        ],
+        "related_task_ids": [],
+        "depends_on": [],
+        "reports": [],
+        "updated": "2026-11-26",
+        "scope_status": "PG已绑定入口之外的前端解析包：保留源码、冻结扩展；共享依赖需实际下游证据"
+      },
+      {
+        "id": "CORE-SINGLE-PASS-EXPRESSION-TYPE-FLOW",
+        "title": "翻译ExpressionResolver类型与时区依赖流程",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-SINGLE-PASS-EXPRESSION-TYPE-FLOW",
+        "source": "固定Spark4.0.1 TimezoneAwareExpressionResolver/TypeCoercionResolver全文和ExpressionResolver对应分派及generic方法。",
+        "goal": "保两遍整序列、child身份比较、tags/时区环境和原native计算边界。",
+        "acceptance": "源helper机制及真实父resolver/native Cast-struct接线；默认18/17规则策略和广域native配置资格另验收。",
+        "status": "待验收",
+        "published": true,
+        "accepted": false,
+        "delivery": "93126dbb5 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
+        "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+        "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。默认ApplyDefault尚未安装，明确拒绝；Cast时区字符串精确核对，不改变连接或虚构UTC。",
+        "documents": [
+          "docs/reference/catalyst-rules.md#single-pass-expression-type-flow"
+        ],
+        "related_task_ids": [],
+        "depends_on": [],
+        "reports": [],
+        "updated": "2026-11-26",
+        "scope_status": "PG已绑定入口之外的前端解析包：保留源码、冻结扩展；共享依赖需实际下游证据"
+      },
+      {
+        "id": "CORE-SINGLE-PASS-SPECIALIZED-TYPE-RESOLVERS",
+        "title": "翻译UnaryMinus和Conditional专用表达式解析模块",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-SINGLE-PASS-SPECIALIZED-TYPE-RESOLVERS",
+        "source": "固定Spark4.0.1两个专用Resolver全文；TypeCoercionSuite和AnsiTypeCoercionSuite的If/CaseWhen相关片段只作源码依据。",
+        "goal": "保两个专用列表、ANSI快照、原children解析与独立TypeCoercionResolver调用。",
+        "acceptance": "两个helper和父级接线的源码交付；真实transformation/native binder与运行资格另验收。",
+        "status": "待验收",
+        "published": true,
+        "accepted": false,
+        "delivery": "032955593 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
+        "next": "按2026-11-26范围纠正停止前端解析扩展，已翻译代码保留；仅有真实PG绑定后下游消费者及必要性证据才继续共享依赖。",
+        "note": "范围冻结，不计为LP→EP主干前置；发布不代表本范围必要性或运行验收。不消费generic custom列表；缺真实provider/native binder明确拒绝，不伪造成功。",
+        "documents": [
+          "docs/reference/catalyst-rules.md#single-pass-specialized-type-resolvers"
+        ],
+        "related_task_ids": [],
+        "depends_on": [
+          "CORE-SINGLE-PASS-EXPRESSION-TYPE-FLOW"
+        ],
+        "reports": [],
+        "updated": "2026-11-26",
+        "scope_status": "PG已绑定入口之外的前端解析包：保留源码、冻结扩展；共享依赖需实际下游证据"
       }
     ]
   }

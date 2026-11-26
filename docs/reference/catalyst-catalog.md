@@ -413,9 +413,24 @@ NativeReadSession的原Aggregation现在有实际强Connection的factory与按�
 
 ### PG COUNT 到原两阶段聚合的交接
 
-[永久LP适配器](../../src/native_planning/catalyst_query.cpp)现在消费单个固定输入的普通COUNT描述：全局或一个实际INTEGER/BIGINT分组属性，COUNT的实际属性参数及无参数count_star指令；可有已支持WHERE，公开输出为分组属性/聚合occurrence槽。构造真实Aggregate/AggregateExpression/native函数定义，再交同一NativeReadSession默认阶段。1-based聚合槽按实际作用域与类型取原属性，重复调用或公开别名不按名称合并；未分组源属性不能逃逸到结果。
+[永久LP适配器](../../src/native_planning/catalyst_query.cpp)消费 PG 已绑定的 COUNT 描述，构造真实 Aggregate/AggregateExpression/native 函数定义，再交同一 NativeReadSession 默认阶段。1-based 聚合槽按实际作用域与类型取原属性，重复调用和公开别名不按名称合并；未分组源属性不能逃逸到结果。原有运行证据覆盖单固定输入、全局或一个实际 INTEGER/BIGINT 分组属性及已支持 WHERE；下述输入组合、分组元组及 HAVING 新增源码没有复用为运行验收。
 
-函数来源仍由[原PG Aggref适配](../../src/frontend/pg/plan_adapter.c)核实际aggfnoid、pg_catalog namespace、ordinary kind/split/level及原ACL/cache依赖；NativeQuery只携canonical指令，不携可独立复核OID。永久LP适配器再经原native COUNT binder资格固定kernel，不能把指令字符串当OID证明，未扩展UDF/类型对齐或PG前端。DISTINCT/FILTER/HAVING、Join+Aggregate、复合分组、复杂参数/公开标量和其它函数仍拒绝。全局COUNTSTAR-only现沿[真实零列行域](rdd-core.md#native-zero-column-row-domain)交接；未使用的COUNT(v)描述不会被人为公开引用以阻止默认ColumnPruning。COUNT(literal)仍不在当前实际属性参数入口域；分组COUNTSTAR-only保留真实group引用。
+函数来源仍由[原PG Aggref适配](../../src/frontend/pg/plan_adapter.c)核实际aggfnoid、pg_catalog namespace、ordinary kind/split/level及原ACL/cache依赖；NativeQuery只携canonical指令，不携可独立复核OID。永久LP适配器再经原native COUNT binder资格固定kernel，不能把指令字符串当OID证明，未扩展UDF/类型对齐或PG前端。DISTINCT 沿现有单/多 DISTINCT 的限定准备合同；aggregate FILTER、复杂参数和其它函数仍有拒绝域。普通 Join+Aggregate、复合分组及绑定后 HAVING 的新增源码边界见下文，不把历史拒绝证据扩为当前全域结论。全局COUNTSTAR-only现沿[真实零列行域](rdd-core.md#native-zero-column-row-domain)交接；未使用的COUNT(v)描述不会被人为公开引用以阻止默认ColumnPruning。COUNT(literal)仍不在当前实际属性参数入口域；分组COUNTSTAR-only保留真实group引用。
+
+<a id="bound-count-input-output-scope"></a>
+#### 已绑定 Aggregate 的输入与输出作用域（源码已写入，未运行）
+
+入口不再把 Aggregate 的 child 硬编码为单固定表：前面已经按 PG 绑定的 source occurrence/column ID 构造的 Join/Filter 或 OneRowRelation 原样作为 child。每个 grouping 与 COUNT(column) 从 **child 当前 output** 取实际 AttributeReference，保 ExprId、类型及外连接扩展后的 NULL 性；不从显示名称重新查找。普通 grouping 可为已有 INTEGER/BIGINT 属性的有序元组；重复 grouping 条目保在原元组中，同一输出身份只公开一次。原普通 COUNT/COUNTSTAR 的固定 native 函数绑定、分组属性政策及 DISTINCT 专用限制保留，没有新增 UDF/类型表或改写 PG Aggref。
+
+已绑定 HAVING 在 Aggregate 后生成普通 Filter，条件只可见 Aggregate.output，既有聚合 marker 定位原 occurrence 槽；引用 HAVING 中但未公开投影的 COUNT 仍被真实消费。投影随后沿同一输出作用域构造原 Alias，允许既有 scalar 族中作用域合法的表达式，不再只白名单分组 Column/聚合 marker。未分组列、越界槽、类型不符和非 BOOLEAN HAVING 仍拒绝。没有新名称解析器、星号/别名展开器或 UnresolvedHaving；无函数阶段、计算分组键、aggregate FILTER、窗口组合及 HAVING+grouping sets 未在本包开放，后者仍需可空分组输出与重绑资格。
+
+Analyzer/Optimizer 的真实 native read 准入共同调用 [native_ordinary_count_aggregate_input](../../src/native_planning/catalyst_aggregate.cpp)：多键 grouping 必须为实际无 alias/annotation 的整数属性，输出只能为其身份或真实 Complete、非 DISTINCT/无 FILTER 的固定 native COUNT 定义，且至少一个 COUNT。其余原 Expand/multi-DISTINCT 资格仍保留。child 算法由原递归检查负责；未以名称为 count 或 children resolved 冒充定义认证，未放松缺列/ExprId/type/nullable 检查。
+
+实际下游为 build_catalyst_query→NativeReadPlanningApplication.compile→原 QueryExecution.analyzed/optimized_plan→SparkStrategies.Aggregation/AggUtils→原物理准备→NativeAggregatePlanningRDD/phase binding→compile_native_aggregate_phase。现有 AggUtils 对整个 grouping 序列和普通 child 产生 Partial/Final；native hash 资格逐键处理，Final 仍核完整 tuple 顺序、buffer occurrence、真实 Partial producer 和 Shuffle domain，没有新增协议、Stage 或状态权威。这里说明源码调用关系，不宣称该新组合已执行。
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实读 AggUtils.scala 的 createAggregate/planAggregateWithoutDistinct 段及 having.sql/group-by.sql 的相关源码场景；当前 C++ AggUtils、两个 read checker、Session Aggregate factory、AggregateRDD/phase binding 与原 native compiler 逐接缝取证。Spark 语法解析/ResolveAggregateFunctions 不在本包移植范围，因为 PG 已完成相应前端工作。现有 catalyst_query_test.cpp 的多键拒绝断言（当前约第641行）随新源码失效，按本轮只写代码要求未修改/运行；其余旧 DISTINCT 等断言也未据此重新认证。**本包未编译、测试、新增/修改测试或独立 review；真实 PG/多 Worker、优化关闭、空/NULL/外连接及取消恢复组合均未验收。**
+
+以下仍是原单输入基线的历史证据，不证明新增组合：
 
 每条Explain证实实际2Stage、3map及global1/grouped3reducers；空global为一行两个0，空grouped无行。该基线的跨宽度比较、无hint Join及global COUNTSTAR/COUNT(1)/SUM拒绝后原窄读仍可继续。不据此升级完整Aggregate/SessionState；68d87cf8固定快照独立静态审查未发现可操作问题（未自行运行测试）。
 

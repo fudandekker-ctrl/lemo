@@ -332,6 +332,28 @@ bool distinct_count_results(const c::Aggregate::AggregateList &results) {
     return true;
 }
 }
+bool native_ordinary_count_aggregate_input(const c::Aggregate &node) {
+    auto access = c::CurrentAccess::get();
+    const auto groups = node.grouping_expressions();
+    for (const auto &group : groups)
+        if (!access.cast<const c::AttributeReference>(group) || !distinct_integer(group)) return false;
+    bool has_count = false;
+    for (const auto &result : node.aggregate_expressions()) {
+        c::Expression::Ptr value = result;
+        while (const auto alias = access.cast<const c::Alias>(value)) value = alias->child();
+        if (const auto attribute = access.cast<const c::AttributeReference>(value)) {
+            if (std::none_of(groups.begin(),groups.end(),[&](const auto &group) {
+                    return group->fast_equals(*attribute);
+                })) return false;
+            continue;
+        }
+        const auto call = access.cast<const c::AggregateExpression>(value);
+        if (!call || call->mode()!=c::AggregateMode::Complete || call->is_distinct() || call->filter() ||
+                native_count_role(*call->aggregate_function())==NativeCountRole::None) return false;
+        has_count = true;
+    }
+    return has_count;
+}
 bool native_multi_count_distinct_input(const c::Aggregate &node) {
     const auto groups = node.grouping_expressions().size();
     if (node.aggregate_expressions().size() < groups + 2) return false;

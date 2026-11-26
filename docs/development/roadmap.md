@@ -107,6 +107,8 @@ Result action 同链/远端寿命与 controller ID 的限定验证范围以原 A
 
 ### 下一核心里程碑、关键路径与工作量估计
 
+**2026-11-26 范围纠正：** 输入固定为 PG 已解析、绑定及必要改写后的查询表示，1:1 只指 LP→EP 范围内的 Spark 机制，不补整个 Catalyst。名称/星号/View 等前端解析代码保留但冻结补齐，只有实际绑定后消费者和必要性明确才推进共享依赖；分析阶段保身份/作用域、完整性、必要降低与改写后重绑。完整职责与顺序归[框架边界](../design/planning/spark-framework.md#bound-pg-migration-scope)。当前依赖顺序为绑定入口适配/必要分析→Optimizer统计/CBO→Planner→物理准备→RDD/Stage/Task；QueryExecution贯穿，AQE在真实物化后闭环。不以凑全Analyzer模块作为前置，也不将已有翻译自动记作本范围进度。
+
 **2026-11-25 主干推进口径：** 按固定 Spark 模块及依赖推进完整 LP→EP，代表性查询检验真实交接，不以具体 SQL、类型或函数的数量安排主干顺序。字段身份/作用域、分布与排序、聚合阶段、必要准备、状态权威和生命周期是不可暂缺的架构合同；具体类型/函数/UDF 映射和非阻塞策略的覆盖缺口留在原 owner，接口必须允许继续扩展，尚不支持的路径明确拒绝。独立工作包可以并行实现，公共接口和默认组装集中协调；多个完整包形成集成批次后集中构建、测试和审查，不机械地逐小功能重复验证。提交、发布与运行验收分别记录，推送遵从本轮明确授权。
 
 当前按固定源完整模块组织批次：`execution/subquery.scala` → `DynamicPruning.scala` 的批处理子查询依赖与 `PlanDynamicPruningFilters.scala` → `PlanAdaptiveSubqueries.scala` → `QueryExecution.scala` 的普通准备入口与源顺序组装，再推进其余 `InsertAdaptiveSparkPlan.scala` 依赖。每包覆盖原文件的职责、调用关系和状态转换；PG、DuckDB 与既有运行时只做必要适配，不以逐个新增接口替代模块翻译。已经独立提交的 [Native read 扩展供给](../reference/planning-kernel.md#native-read-analyzer-extensions)保留实际交付边界；当前较大批次完成后集中构建、测试及审查。完整 AQE 的 source services、实际 Shuffle reader、非阻塞 driver 和候选 lowering 仍是剩余主干，不把 Result factory 或独立 controller 的存在记为生产闭环。当前模块实现及未安装边界归 [SparkPlan 子查询](../reference/spark-plan.md#scalar-subquery-execution)和 [AQE](../reference/spark-aqe.md)。
@@ -159,6 +161,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 **时间估计限制：** 当前没有稳定的“完整主干批次/工作日”实测，远期依赖也未展开到可独立验收批次，故不给虚假的远期批次/日期/人日区间。近期已记录原估1–2批、实际1批及未验证边界；到下个五批复核或任一模块里程碑，按实际闭合合同/批次耗时核定或修订区间，再判断能否给时间窗口。远期目前只给关键路径和缺证项，不据此报告总进度百分比；这是待补估计，不能表述成已完成工作量评估。新增必要依赖/批准适配/暂缓细节分类、原估计与实际偏差、余量调整及原因只在本节和原owner同步，不另开台账；历史报告不重跑。
 
 ### 近期独立工作包与滚动推进
+
+2026-11-26 已绑定 Aggregate 输入/输出作用域包已写入：沿原 child output 接 Join/Filter 子树、有序普通分组元组及聚合后 HAVING 槽位，两个 read check 共用真实 COUNT 资格；详见[唯一 owner](../reference/catalyst-catalog.md#bound-count-input-output-scope)。未扩前端解析或类型/函数家族，本包未编译/测试/review。
 
 2026-11-26 `032955593` 已发布 main：UnaryMinusResolver 与 ConditionalExpressionResolver 的完整源流程及父分派已写入，见[原 owner](../reference/catalyst-rules.md#single-pass-specialized-type-resolvers)。保专用有序列表、ANSI 快照和原 TypeCoercionResolver 两遍/时区流程；真实 provider/native binder 仍待装配，本包未编译/测试/review。
 

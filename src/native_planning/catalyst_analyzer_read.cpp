@@ -545,12 +545,13 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                     (group->data_type() == duckdb::LogicalType::INTEGER || group->data_type() == duckdb::LogicalType::BIGINT),
                     "DISTINCT grouping requires one actual INTEGER/BIGINT column");
             if (aggregate->grouping_expressions().size() > 1) {
-                if (!has_expand_input(aggregate->child()) && !native_multi_count_distinct_input(*aggregate) &&
+                if (!native_ordinary_count_aggregate_input(*aggregate) &&
+                        !has_expand_input(aggregate->child()) && !native_multi_count_distinct_input(*aggregate) &&
                         !native_mixed_multi_count_distinct_input(*aggregate) && !native_multi_count_distinct_rewrite(*aggregate) &&
                         !mixed_distinct_outers.count(&*node))
-                    unsupported("native read composite aggregate requires its qualified Expand or multi-DISTINCT rewrite");
-                // The local Expand aggregate check authenticates the ordinary COUNT
-                // functions; scalar key qualification stays with the binding.
+                    unsupported("native read composite aggregate requires qualified ordinary COUNT or Expand/multi-DISTINCT rewrite");
+                // Each admitted family authenticates its native COUNT definitions;
+                // actual tuple routing and state layouts remain backend contracts.
             }
             if (aggregate->aggregate_expressions().empty())
                 unsupported("native read Aggregate requires ordinary function results");
