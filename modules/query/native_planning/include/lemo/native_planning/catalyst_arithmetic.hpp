@@ -17,6 +17,8 @@ std::optional<std::vector<catalyst::AnnotatedType>> native_binary_arithmetic_inp
     duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> probes);
 execution::PlanningBorrow<const catalyst::BinaryArithmetic> bind_native_binary_arithmetic(
     duckdb::Connection &, const execution::PlanningBorrow<const catalyst::BinaryArithmetic> &);
+// Restores the operation over value slots [left,right], including its TRY
+// boundary when selected. Compile actual operands outside that boundary.
 duckdb::unique_ptr<duckdb::Expression> restore_native_binary_arithmetic(
     duckdb::Connection &, const catalyst::BinaryArithmetic &);
 duckdb::unique_ptr<duckdb::Expression> bind_native_date_days(

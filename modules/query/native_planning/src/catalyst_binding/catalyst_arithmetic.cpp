@@ -12,6 +12,7 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
 namespace lemo {
 namespace c = catalyst;
 namespace d = duckdb;
@@ -196,7 +197,7 @@ class BinaryDefinition final : public c::NativeBinaryArithmeticDefinition {
     using Fields = c::PlanningFields<c::BinaryArithmeticKind, c::QualifiedNative<std::vector<c::AnnotatedType>>,
         c::QualifiedNative<std::vector<c::AnnotatedType>>, c::QualifiedNative<std::vector<std::optional<d::Value>>>,
         c::QualifiedNative<std::vector<NativeExpressionSnapshot>>, c::QualifiedNative<c::AnnotatedType>,
-        c::QualifiedNative<NativeExpressionSnapshot>, bool, std::string>;
+        c::QualifiedNative<NativeExpressionSnapshot>, bool, std::string, c::EvalMode>;
     struct GCArgs {
         Fields fields;
         explicit GCArgs(Fields &&f) noexcept : fields(std::move(f)) {}
@@ -207,12 +208,12 @@ class BinaryDefinition final : public c::NativeBinaryArithmeticDefinition {
     friend struct c::NodeFactory<BinaryDefinition>;
     static Prepared prepare(c::PlanningOwnerAccess &, c::BinaryArithmeticKind kind, std::vector<c::AnnotatedType> arguments,
         std::vector<c::AnnotatedType> original_types, std::vector<std::optional<d::Value>> literals,
-        std::vector<NativeExpressionSnapshot> probes, NativeExpressionSnapshot snapshot, bool null_intolerant) {
+        std::vector<NativeExpressionSnapshot> probes, NativeExpressionSnapshot snapshot, bool null_intolerant, c::EvalMode mode) {
         c::AnnotatedType result(snapshot.properties.type);
         auto debug_name = binary_name(kind);
         Fields fields(std::make_tuple(kind, c::qualify_native(std::move(arguments)), c::qualify_native(std::move(original_types)),
             c::qualify_native(std::move(literals)), c::qualify_native(std::move(probes)), c::qualify_native(std::move(result)),
-            c::qualify_native(std::move(snapshot)), null_intolerant, std::move(debug_name)));
+            c::qualify_native(std::move(snapshot)), null_intolerant, std::move(debug_name), mode));
         return {GCArgs(std::move(fields))};
     }
 public:
@@ -220,7 +221,7 @@ public:
         : c::NativeBinaryArithmeticDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeBinaryArithmeticDefinition::Trace(v); fields_.Trace(v); }
     c::BinaryArithmeticKind kind() const override { return stored_kind(); }
-    c::EvalMode eval_mode() const override { return c::EvalMode::Ansi; }
+    c::EvalMode eval_mode() const override { return stored_mode(); }
     bool accepts_inputs(const c::Expression::Children &children) const override {
         if (children.size() != 2) return false;
         for (size_t i = 0; i < 2; ++i) {
@@ -252,12 +253,12 @@ public:
     bool can_reassociate() const override { return false; }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *value = dynamic_cast<const BinaryDefinition *>(&other);
-        if (!value || stored_kind() != value->stored_kind() || stored_arguments() != value->stored_arguments() || stored_original_types() != value->stored_original_types() || !(stored_result() == value->stored_result()) ||
+        if (!value || stored_kind() != value->stored_kind() || stored_mode() != value->stored_mode() || stored_arguments() != value->stored_arguments() || stored_original_types() != value->stored_original_types() || !(stored_result() == value->stored_result()) ||
             stored_null_intolerant() != value->stored_null_intolerant() || !same_snapshot(stored_snapshot(), value->stored_snapshot()) || stored_probes().size() != value->stored_probes().size()) return false;
         for (size_t i = 0; i < stored_probes().size(); ++i) if (!same_snapshot(stored_probes()[i], value->stored_probes()[i])) return false;
         return true;
     }
-    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()); }
+    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()) ^ (static_cast<size_t>(stored_mode()) << 8); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
         d::vector<d::unique_ptr<d::Expression>> probes;
         for (const auto &snapshot : stored_probes()) probes.push_back(restore_native_expression(connection, snapshot));
@@ -286,6 +287,7 @@ private:
     const NativeExpressionSnapshot &stored_snapshot() const { return fields_.get<6>().get(); }
     bool stored_null_intolerant() const { return fields_.get<7>(); }
     const std::string &stored_name() const { return fields_.get<8>(); }
+    c::EvalMode stored_mode() const { return fields_.get<9>(); }
 };
 }
 d::unique_ptr<d::Expression> bind_native_binary_intrinsic(d::Connection &connection,
@@ -307,7 +309,16 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
     const c::PlanningBorrow<const c::BinaryArithmetic> &expression) {
     auto access = execution::CurrentAccess::get();
     if (!expression || !expression->children_resolved()) throw std::invalid_argument("binary arithmetic requires resolved inputs");
-    if (expression->eval_mode() != c::EvalMode::Ansi) throw std::invalid_argument("Spark legacy/TRY binary arithmetic requires native engine support");
+    if (expression->eval_mode() != c::EvalMode::Ansi && expression->eval_mode() != c::EvalMode::Try)
+        throw std::invalid_argument("Spark legacy binary arithmetic requires native engine support");
+    if (expression->eval_mode() == c::EvalMode::Try) {
+        if (expression->kind() != c::BinaryArithmeticKind::Add && expression->kind() != c::BinaryArithmeticKind::Subtract &&
+            expression->kind() != c::BinaryArithmeticKind::Multiply)
+            throw std::invalid_argument("native TRY arithmetic currently requires Add, Subtract or Multiply");
+        for (const auto &child : expression->children())
+            if (!child->data_type().IsNumeric())
+                throw std::invalid_argument("native TRY arithmetic requires prepared numeric inputs");
+    }
     if (expression->kind() == c::BinaryArithmeticKind::Divide) {
         for (const auto &child : expression->children())
             if (child->data_type() != d::LogicalType::DOUBLE || child->type_annotations())
@@ -350,14 +361,22 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
     }
     normalize_binary(*native, arguments);
     auto definition = c::NodeFactory<BinaryDefinition>::make(access, expression->kind(), arguments, std::move(original_types), std::move(literals), std::move(probe_snapshots),
-        snapshot_native_expression(connection, *native), native->PropagatesNullValues());
+        snapshot_native_expression(connection, *native), native->PropagatesNullValues(), expression->eval_mode());
     auto prepared = access.cast<const c::BinaryArithmetic>(expression->with_new_children(children));
     return prepared->with_native_definition(std::move(definition));
 }
 d::unique_ptr<d::Expression> restore_native_binary_arithmetic(d::Connection &connection, const c::BinaryArithmetic &expression) {
     const auto *definition = expression.binding_matches_input() ? dynamic_cast<const BinaryDefinition *>(expression.function().operator->()) : nullptr;
     if (!definition) throw std::invalid_argument("binary arithmetic requires a valid native definition provider");
-    return definition->restore(connection);
+    auto result=definition->restore(connection);
+    if (definition->eval_mode()==c::EvalMode::Try) {
+        // This template operates on already-evaluated value slots. The Task
+        // compiler must keep evaluation of the real operands outside TRY.
+        auto attempt=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_TRY,result->GetReturnType());
+        attempt->GetChildrenMutable().push_back(std::move(result));
+        result=std::move(attempt);
+    }
+    return result;
 }
 d::unique_ptr<d::Expression> bind_native_date_days(d::Connection &connection, bool subtract,
     d::unique_ptr<d::Expression> start_date, d::unique_ptr<d::Expression> days) {
