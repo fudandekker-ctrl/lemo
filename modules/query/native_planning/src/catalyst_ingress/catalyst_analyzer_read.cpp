@@ -154,13 +154,18 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         return;
     }
     if (const auto higher=native_read_detail::native_read_higher_order(expression)) {
-        require(!contains_planning_subquery(higher->function()),
-            "native read lambda body does not admit planning subqueries or OuterReference");
-        check_expression(higher->argument(),visible,compiler,connection,aggregate_scope,
-            false,false,subqueries,lambda_scope);
-        const auto local=native_read_detail::make_lambda_read_scope(higher,lambda_scope);
-        check_expression(higher->function_for_eval(),visible,compiler,connection,false,
-            false,false,subqueries,&local);
+        for (const auto &function : higher->functions())
+            require(!contains_planning_subquery(function),
+                "native read lambda body does not admit planning subqueries or OuterReference");
+        for (const auto &argument : higher->arguments())
+            check_expression(argument,visible,compiler,connection,aggregate_scope,
+                false,false,subqueries,lambda_scope);
+        const auto functions=higher->functions_for_eval();
+        for (size_t i=0;i<functions.size();++i) {
+            const auto local=native_read_detail::make_lambda_read_scope(higher,i,lambda_scope);
+            check_expression(functions[i],visible,compiler,connection,false,
+                false,false,subqueries,&local);
+        }
         if (!contains_planning_subquery(higher) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*higher)))
             compile_in_scope(higher);

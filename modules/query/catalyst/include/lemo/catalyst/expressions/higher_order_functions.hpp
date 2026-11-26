@@ -176,6 +176,72 @@ private:
 };
 
 // Source higherOrderFunctions.scala; planning/binding only. DuckDB owns evaluation.
+class ArrayForAll final : public ArrayBasedSimpleHigherOrderFunction {
+    struct GCArgs { PreparedOrigin origin; BinaryLike<HigherOrderFunction>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayForAll>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr argument, Ptr function) {
+        return {capture_origin(), BinaryLike<HigherOrderFunction>::prepare_children(access, {argument, function})};
+    }
+public:
+    ArrayForAll(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : ArrayBasedSimpleHigherOrderFunction(access, std::move(args.origin), std::move(args.children)) {}
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
+    bool nullable() const override { return argument()->nullable() || function()->nullable(); }
+    NativeInputType function_type() const override { return NativeInputType::exact(duckdb::LogicalType::BOOLEAN); }
+    std::string node_name() const override { return "forall"; }
+    std::string arg_string(size_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code(); }
+    JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}}; }
+protected:
+    PlanningBorrow<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
+    Ptr copy_with_children(Children children) const override {
+        auto access = CurrentAccess::get();
+        return NodeFactory<ArrayForAll>::make(access, children.at(0), children.at(1));
+    }
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+};
+
+// Source ArrayAggregate is a sequential fold with a separate finish scope.
+// These are planning definitions; no accumulator values live in Catalyst.
+class ArrayAggregate final : public QuaternaryLike<HigherOrderFunction> {
+    struct GCArgs { PreparedOrigin origin; QuaternaryLike<HigherOrderFunction>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayAggregate>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr argument, Ptr zero, Ptr merge, Ptr finish) {
+        return {capture_origin(), QuaternaryLike<HigherOrderFunction>::prepare_children(access, {argument, zero, merge, finish})};
+    }
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr argument, Ptr zero, Ptr merge) {
+        return prepare(access, argument, zero, merge, LambdaFunction::identity());
+    }
+public:
+    ArrayAggregate(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : QuaternaryLike<HigherOrderFunction>(access, std::move(args.origin), std::move(args.children)) {}
+    Ptr argument() const { return first(); }
+    Ptr zero() const { return second(); }
+    Ptr merge() const { return third(); }
+    Ptr finish() const { return fourth(); }
+    Children arguments() const override { return {argument(), zero()}; }
+    InputTypes argument_types() const override { return {NativeInputType::array(), NativeInputType::any()}; }
+    Children functions() const override { return {merge(), finish()}; }
+    InputTypes function_types() const override { return {NativeInputType::exact(zero()->data_type()), NativeInputType::any()}; }
+    duckdb::LogicalType data_type() const override { return finish()->data_type(); }
+    TypeAnnotationsPtr type_annotations() const override { return finish()->type_annotations(); }
+    bool nullable() const override { return argument()->nullable() || finish()->nullable(); }
+    TypeCheckResult check_input_data_types() const override;
+    std::string node_name() const override { return "aggregate"; }
+    std::string arg_string(size_t limit) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+protected:
+    PlanningBorrow<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
+    Ptr copy_with_children(Children children) const override {
+        auto access = CurrentAccess::get();
+        return NodeFactory<ArrayAggregate>::make(access, children.at(0), children.at(1), children.at(2), children.at(3));
+    }
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+};
+
 class MapFilter final : public MapBasedSimpleHigherOrderFunction {
     struct GCArgs { PreparedOrigin origin; BinaryLike<HigherOrderFunction>::PreparedChildren children; };
     friend struct NodeFactory<MapFilter>;

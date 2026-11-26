@@ -679,33 +679,91 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto predicate = compile_bound(filter->function_for_eval(), local);
         result = bind_native_list_filter(connection_, std::move(argument), std::move(predicate),
             parameter_count, std::move(local.native_captures));
-    } else if (auto exists = access.cast<const c::ArrayExists>(expression)) {
-        if (!exists->check_argument_data_types().is_success())
-            throw std::invalid_argument("ArrayExists native compilation requires valid LIST/ARRAY input");
-        const auto lambda = access.cast<const c::LambdaFunction>(exists->function());
+    } else if (auto aggregate = access.cast<const c::ArrayAggregate>(expression)) {
+        if (!aggregate->check_input_data_types().is_success())
+            throw std::invalid_argument("ArrayAggregate requires compatible argument and accumulator types");
+        const auto merge = access.cast<const c::LambdaFunction>(aggregate->merge());
+        const auto finish = access.cast<const c::LambdaFunction>(aggregate->finish());
+        if (!merge || !finish || merge->arguments().size() != 2 || finish->arguments().size() != 1)
+            throw std::invalid_argument("ArrayAggregate requires separate binary merge and unary finish lambdas");
+        std::vector<execution::PlanningBorrow<const c::NamedLambdaVariable>> merge_parameters, finish_parameters;
+        (void)aggregate->bind([&](const c::Expression::Ptr &function, const c::HigherOrderFunction::ArgumentTypes &expected) {
+            const auto lambda = access.cast<const c::LambdaFunction>(function);
+            if (!lambda || lambda->arguments().size() != expected.size())
+                throw std::invalid_argument("ArrayAggregate lambda parameter arity differs");
+            auto &parameters = function == aggregate->merge() ? merge_parameters : finish_parameters;
+            for (size_t i = 0; i < expected.size(); ++i) {
+                const auto parameter = access.cast<const c::NamedLambdaVariable>(lambda->arguments()[i]);
+                if (!parameter || !parameter->data_type().EqualsIncludingCollation(expected[i].first.native_type) ||
+                    (expected[i].second && !parameter->nullable()) ||
+                    !c::same_type_annotations(parameter->type_annotations(), expected[i].first.annotations))
+                    throw std::invalid_argument("ArrayAggregate lambda type/NULL facts differ from its input");
+                for (const auto &previous : parameters) if (previous->expr_id() == parameter->expr_id())
+                    throw std::invalid_argument("ArrayAggregate lambda parameters share an identity");
+                parameters.push_back(parameter);
+            }
+            return lambda;
+        });
+        auto argument = compile_child(aggregate->argument());
+        const auto array_type = argument->GetReturnType();
+        const auto element_type = array_type.id() == d::LogicalTypeId::LIST ? d::ListType::GetChildType(array_type) :
+            d::ArrayType::GetChildType(array_type);
+        const auto accumulator_type = aggregate->zero()->data_type();
+        CompilationScope guarded;
+        guarded.parent = &scope; guarded.slots = {array_type};
+        auto initial = compile_bound(aggregate->zero(), guarded);
+        CompilationScope merging;
+        merging.parent = &guarded; merging.slots = {element_type, accumulator_type};
+        merging.parameters.push_back({merge_parameters[0], d::make_uniq<d::BoundReferenceExpression>(accumulator_type, 1)});
+        merging.parameters.push_back({merge_parameters[1], d::make_uniq<d::BoundReferenceExpression>(element_type, 0)});
+        auto body = compile_bound(aggregate->functions_for_eval()[0], merging);
+        auto reduced = bind_native_list_fold(connection_, d::make_uniq<d::BoundReferenceExpression>(array_type, 0),
+            std::move(initial), std::move(body), std::move(merging.native_captures));
+        CompilationScope finishing;
+        finishing.parent = &guarded; finishing.slots = {accumulator_type};
+        finishing.parameters.push_back({finish_parameters[0], d::make_uniq<d::BoundReferenceExpression>(accumulator_type, 0)});
+        auto finished_body = compile_bound(aggregate->functions_for_eval()[1], finishing);
+        auto finished = bind_native_lambda_invoke(connection_, std::move(reduced), std::move(finished_body),
+            std::move(finishing.native_captures));
+        auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+        is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(array_type, 0));
+        auto guarded_body = d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+            d::make_uniq<d::BoundConstantExpression>(d::Value(aggregate->data_type())), std::move(finished));
+        // The actual array is evaluated once. NULL skips zero/merge/finish;
+        // empty arrays evaluate zero then finish, and every reached state is
+        // owned by DuckDB's sequential reduce rather than planner row storage.
+        result = bind_native_lambda_invoke(connection_, std::move(argument), std::move(guarded_body),
+            std::move(guarded.native_captures));
+    } else if (access.cast<const c::ArrayExists>(expression) || access.cast<const c::ArrayForAll>(expression)) {
+        const auto exists = access.cast<const c::ArrayExists>(expression);
+        const auto higher = access.cast<const c::SimpleHigherOrderFunction>(expression);
+        if (!higher->check_argument_data_types().is_success())
+            throw std::invalid_argument("array quantifier native compilation requires valid LIST/ARRAY input");
+        const auto lambda = access.cast<const c::LambdaFunction>(higher->function());
         if (!lambda || lambda->arguments().size() != 1 ||
             !lambda->data_type().EqualsIncludingCollation(d::LogicalType::BOOLEAN))
-            throw std::invalid_argument("ArrayExists requires a BOOLEAN lambda with one element parameter");
+            throw std::invalid_argument("array quantifier requires a BOOLEAN lambda with one element parameter");
         const auto element = access.cast<const c::NamedLambdaVariable>(lambda->arguments()[0]);
-        const auto facts = exists->argument()->type_annotations();
-        c::validate_type_annotations(exists->argument()->data_type(), facts);
-        auto argument = compile_child(exists->argument());
+        const auto facts = higher->argument()->type_annotations();
+        c::validate_type_annotations(higher->argument()->data_type(), facts);
+        auto argument = compile_child(higher->argument());
         const auto type = argument->GetReturnType();
         const auto element_type = type.id() == d::LogicalTypeId::LIST ? d::ListType::GetChildType(type) :
             d::ArrayType::GetChildType(type);
         if (!element || !element->data_type().EqualsIncludingCollation(element_type) ||
-            element->nullable() != (!facts || facts->contains_null().value_or(true)) ||
+            ((!facts || facts->contains_null().value_or(true)) && !element->nullable()) ||
             !c::same_type_annotations(element->type_annotations(), facts ? facts->children().at(0) : c::TypeAnnotationsPtr{}))
-            throw std::invalid_argument("ArrayExists lambda parameter differs from its native input layout");
+            throw std::invalid_argument("array quantifier lambda parameter differs from its native input layout");
         CompilationScope local;
         local.parent = &scope;
         // Reserve the original reducer's state slot before captures. Only the
         // element is a Spark lambda parameter; no planner-owned runtime state.
         local.slots = {element_type, d::LogicalType::BOOLEAN};
         local.parameters.push_back({element, d::make_uniq<d::BoundReferenceExpression>(element_type, 0)});
-        auto predicate = compile_bound(exists->function_for_eval(), local);
-        result = bind_native_list_exists(connection_, std::move(argument), std::move(predicate),
-            exists->follow_three_valued_logic(), std::move(local.native_captures));
+        auto predicate = compile_bound(higher->function_for_eval(), local);
+        result = exists ? bind_native_list_exists(connection_, std::move(argument), std::move(predicate),
+            exists->follow_three_valued_logic(), std::move(local.native_captures)) :
+            bind_native_list_for_all(connection_, std::move(argument), std::move(predicate), std::move(local.native_captures));
     } else if (auto filter = access.cast<const c::MapFilter>(expression)) {
         if (!filter->check_argument_data_types().is_success())
             throw std::invalid_argument("MapFilter native compilation requires valid MAP input");
