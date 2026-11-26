@@ -450,7 +450,9 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::limit(e::Plann
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::window(e::PlanningBorrow<const e::window::WindowExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    require_non_one_row_parent(parent);
+    // The Window binding authenticates its complete Single/Hash parent.
+    // Recipe producers keep their independent actual output cutoff.
+    require_non_expand_parent(parent);
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native Window backend requires its actual same-query child RDD");
     NativeWindowBinding::validate_source(*node, *parent);

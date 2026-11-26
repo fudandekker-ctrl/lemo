@@ -120,6 +120,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                 bool(access.cast<const execution::ExpandExec>(region)) || bool(access.cast<const execution::ReplicateRowsExec>(region)) || bool(access.cast<const execution::joins::FullOuterStageExec>(region)) || bool(access.cast<const execution::CollectMetricsExec>(region)) ||
                 bool(access.cast<const execution::aggregate::HashAggregateExec>(region)) ||
                 bool(access.cast<const execution::aggregate::SortAggregateExec>(region)) ||
+                bool(access.cast<const execution::window::WindowExec>(region)) ||
                 bool(access.cast<const execution::LocalLimitExec>(region)) || bool(access.cast<const execution::GlobalLimitExec>(region)) ||
                 (access.cast<const execution::SortExec>(region) &&
                  (!access.cast<const execution::SortExec>(region)->global() ||
@@ -139,6 +140,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                 bool(access.cast<const execution::ExpandExec>(region)) || bool(access.cast<const execution::ReplicateRowsExec>(region)) || bool(access.cast<const execution::joins::FullOuterStageExec>(region)) || bool(access.cast<const execution::CollectMetricsExec>(region)) ||
                 bool(access.cast<const execution::aggregate::HashAggregateExec>(region)) ||
                 bool(access.cast<const execution::aggregate::SortAggregateExec>(region)) ||
+                bool(access.cast<const execution::window::WindowExec>(region)) ||
                 bool(access.cast<const execution::BaseLimitExec>(region)) || bool(access.cast<const execution::SortExec>(region)) ||
                 bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::CollectTailExec>(region)) ||
                 bool(access.cast<const execution::TakeOrderedAndProjectExec>(region)) || bool(access.cast<const execution::UnionExec>(region)) ||

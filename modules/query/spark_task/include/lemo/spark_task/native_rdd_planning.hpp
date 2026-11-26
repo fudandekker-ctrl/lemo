@@ -483,8 +483,11 @@ execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(con
 // Semantic lineage, distinct from the P/F-only compilation cutoff lookup.
 bool native_expand_in_local_lineage(const NativeBatchPlanningRDD &);
 std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_mapping(const NativeNarrowPlanningRDD &);
+// A zero-business-column input needs an owning index for the public output
+// projection, so row-domain retention cannot expose its private witness.
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_window(duckdb::Connection &, const execution::window::WindowExec &,
-    duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::TableIndex);
+    duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::TableIndex,
+    std::optional<duckdb::TableIndex> zero_input_projection = {});
 } // namespace lemo
 
 namespace lemo::execution::window { class WindowGroupLimitExec; }

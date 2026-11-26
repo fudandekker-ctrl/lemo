@@ -64,8 +64,7 @@ namespace native_rdd_compile_detail {
 void metadata(const e::window::WindowExec &node) {
     require(!node.window_expressions().empty(),"native Window requires actual window expressions");
     validate_native_basic_window_frames(node.window_expressions());
-    require(node.child() && !node.child()->output().empty() &&
-        node.child()->output_partitioning()->num_partitions()>0 &&
+    require(node.child() && node.child()->output_partitioning()->num_partitions()>0 &&
         e::exchange::ValidateRequirements::validate_node(node),
         node.partition_spec().empty()?"native Window requires its actual complete Single input and ordering":
             "native Window requires its actual complete Hash input and ordering");
@@ -126,7 +125,8 @@ void metadata(const e::window::WindowExec &node) {
 } // namespace native_rdd_compile_detail
 
 d::unique_ptr<d::LogicalOperator> compile_native_window(d::Connection &connection,
-        const e::window::WindowExec &node, d::unique_ptr<d::LogicalOperator> child, d::TableIndex index) {
+        const e::window::WindowExec &node, d::unique_ptr<d::LogicalOperator> child, d::TableIndex index,
+        std::optional<d::TableIndex> zero_input_projection) {
     metadata(node);
     require(bool(child),"native Window requires its actual native child");
     child->ResolveOperatorTypes();
@@ -149,6 +149,22 @@ d::unique_ptr<d::LogicalOperator> compile_native_window(d::Connection &connectio
     }
     window->children.push_back(std::move(child));
     window->ResolveOperatorTypes();
+    if (input.empty()) {
+        require(zero_input_projection && *zero_input_projection!=index,
+            "zero-column Window requires its owning public projection index");
+        // Row-domain retention will add a private witness to the zero-field
+        // child. Freeze the original public Window result slots beforehand:
+        // LogicalWindow appends child columns, while this projection exposes
+        // exactly its functions, preserving cardinality on empty input too.
+        const auto result_bindings=window->GetColumnBindings();
+        d::vector<d::unique_ptr<d::Expression>> expressions;
+        for (size_t i=0;i<result_bindings.size();++i)
+            expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(window->types.at(i),result_bindings[i]));
+        auto projected=d::make_uniq<d::LogicalProjection>(*zero_input_projection,std::move(expressions));
+        projected->children.push_back(std::move(window));
+        projected->ResolveOperatorTypes();
+        return projected;
+    }
     // DuckDB's partitioned Window has NO_ORDER; global FIXED_ORDER is not an
     // independent proof of every stronger trailing child-order key Spark
     // WindowExecBase promises. Restore the complete declared order natively.
