@@ -20,6 +20,7 @@
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
+#include "lemo/native_planning/catalyst_concat.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
@@ -1278,6 +1279,110 @@ void case_conversion_default_profile(Fixture &f) {
     check(f.splits->value() == 0, "case optimization never discovers source partitions");
 }
 
+// Fixed Spark CombineConcatsSuite: default batching, ordered flattening,
+// and both direct-Concat and Cast(Concat) consumers with native value checks.
+void combine_concats_default_profile(Fixture &f) {
+    using Kind = c::NativeConcatKind;
+    const auto saved = f.conf->get_all_confs();
+    const auto result_expression = [](const LP &plan) -> c::Expression::Ptr {
+        const auto projection = cast_node<const c::Project>(plan);
+        check(projection && projection->project_list().size() == 1, "Concat preserves its public result Project");
+        const auto alias = cast_node<const c::Alias>(projection->project_list().front());
+        return alias ? alias->child() : projection->project_list().front();
+    };
+    const auto bind = [&](c::Expression::Children children, Kind kind = Kind::Operator) {
+        return bind_native_concat(*f.connection, std::move(children), kind);
+    };
+    const auto optimize = [&](const LP &plan, bool enabled) {
+        configure_exclusions(f.conf);
+        auto excluded = *f.conf->optimizer_excluded_rules() +
+            ",org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation";
+        if (!enabled) excluded += ",org.apache.spark.sql.catalyst.optimizer.CombineConcats";
+        f.conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
+        const auto settings = f.settings();
+        const auto bindings = settings.services->values().combine_concats;
+        check(bindings.can_flatten && bindings.can_distribute_cast && bindings.bind_concat,
+            "default factory owns all Concat qualification and rebind services");
+        return node<e::SparkOptimizer>(f.manager, f.session, f.extensions, settings)->execute(plan);
+    };
+    const auto same_values = [&](const LP &original, const LP &optimized,
+                                 const c::PlanningBorrow<const c::LocalRelation> &local) {
+        const auto evaluator = f.settings().services->values().local_relations;
+        const auto before = evaluator->project(*cast_node<const c::Project>(original), *local);
+        const auto after = evaluator->project(*cast_node<const c::Project>(optimized), *local);
+        check(native_local_relation_data(*before)->equals(*native_local_relation_data(*after)),
+            "default Concat rewrite preserves native types, ordered values, NULL and duplicate rows");
+    };
+    for (bool enabled : {false, true}) for (auto kind : {Kind::Operator, Kind::Function}) {
+        const auto source = f.scan();
+        const auto text = source->output()[1];
+        const auto a = node<c::Literal>(d::Value("a"));
+        const auto b = node<c::Literal>(d::Value("b"));
+        const auto c1 = node<c::Literal>(d::Value("c"));
+        const std::vector<c::Expression::Children> shapes{
+            {bind({text, a}, kind), b, c1}, {text, bind({a, b}, kind), c1},
+            {text, a, bind({b, c1}, kind)}, {bind({text, bind({a, bind({b, c1}, kind)}, kind)}, kind)}};
+        for (const auto &children : shapes) {
+            const auto original = bind(children, kind);
+            const auto result = cast_node<const c::Concat>(result_expression(optimize(project(original, source), enabled)));
+            check(result && result->binding_matches_input() && result->function()->kind() == kind,
+                "flattened Concat retains its native kind and valid binding");
+            check(enabled ? result->children().to_vector() == c::Expression::Children{text, a, b, c1} :
+                result->fast_equals(*original), "default flatten preserves all positions and deep left-to-right order");
+        }
+        const auto mixed = bind({bind({text, a}, kind == Kind::Operator ? Kind::Function : Kind::Operator), b}, kind);
+        const auto mixed_result = cast_node<const c::Concat>(result_expression(optimize(project(mixed, source), enabled)));
+        check(mixed_result && cast_node<const c::Concat>(mixed_result->children()[0]),
+            "different concat NULL policies remain a flatten barrier");
+        rejects<std::invalid_argument>([&] { optimize(project(node<c::Concat>(c::Expression::Children{text, a}), source), enabled); });
+    }
+    for (const auto &type : std::vector<d::LogicalType>{d::LogicalType::VARCHAR, d::LogicalType::VARCHAR_COLLATION("nocase"), d::LogicalType::BLOB,
+            d::LogicalType::LIST(d::LogicalType::INTEGER)}) {
+        const auto attribute = node<c::AttributeReference>("v", type, true);
+        const bool collated = type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty();
+        const auto data = native_data(f.lease, collated ?
+            "SELECT v COLLATE nocase FROM (VALUES ('a'), ('B'), (NULL), (''), ('a')) t(v)" :
+            type.id() == d::LogicalTypeId::VARCHAR ?
+            "SELECT v FROM (VALUES ('a'), ('b'), (NULL), (''), ('a')) t(v)" :
+            type.id() == d::LogicalTypeId::BLOB ?
+            "SELECT v FROM (VALUES ('a'::BLOB), ('b'::BLOB), (NULL), (''::BLOB), ('a'::BLOB)) t(v)" :
+            "SELECT v FROM (VALUES ([1::INTEGER]), ([2::INTEGER]), (NULL), ([]::INTEGER[]), ([1::INTEGER])) t(v)");
+        const auto local = node<c::LocalRelation>(c::LogicalPlan::Attributes{attribute}, data);
+        CatalystExpressionCompiler compiler(*f.connection, c::AttributeSeq(local->output()));
+        const auto cast_text = [&](c::Expression::Ptr child) {
+            return compiler.bind_cast(node<c::Cast>(child, d::LogicalType::VARCHAR));
+        };
+        for (bool enabled : {false, true}) {
+            for (auto kind : {Kind::Operator, Kind::Function}) {
+                const auto original = project(bind({attribute, bind({attribute, attribute}, kind)}, kind), local);
+                const auto optimized = optimize(original, enabled);
+                const auto result = cast_node<const c::Concat>(result_expression(optimized));
+                check(result && result->data_type().EqualsIncludingCollation(original->output()[0]->data_type()),
+                    "native Concat preserves its actual output collation and type");
+                if (!collated) check(enabled ? result->children().size() == 3 : result->children().size() == 2,
+                    "native string/binary/list matrix actually reaches default flattening");
+                else if (!enabled) check(result->children().size() == 2,
+                    "collated original composition remains legal with the rule disabled");
+                same_values(original, optimized, local);
+            }
+            // Collated-to-plain Cast is not an identity. Its distribution is
+            // outside this matrix; the value/type check above admits either
+            // safe flattening or a conservative retained collated composition.
+            if (collated) continue;
+            const auto original = project(bind({cast_text(bind({attribute, attribute})), node<c::Literal>(d::Value("!"))}), local);
+            const auto optimized = optimize(original, enabled);
+            const auto result = cast_node<const c::Concat>(result_expression(optimized));
+            const bool distributed = enabled && type.id() != d::LogicalTypeId::LIST;
+            check(result && result->children().size() == (distributed ? 3 : 2),
+                "identity string and qualified binary Cast paths flatten; LIST text conversion remains whole");
+            same_values(original, optimized, local);
+        }
+    }
+    f.conf->unset_conf("spark.sql.optimizer.excludedRules");
+    f.conf->set_conf(saved);
+    check(f.splits->value() == 0, "Concat optimization never reads source partitions");
+}
+
 void local_materialization_profile(Fixture &f) {
     const auto key = node<c::AttributeReference>("value", d::LogicalType::BIGINT, true);
     const auto input = node<c::LocalRelation>(c::LogicalPlan::Attributes{key}, native_data(f.lease,
@@ -1512,7 +1617,7 @@ int main() {
             heap.invoke([&](PlanningOwnerAccess &){
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); case_conversion_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); case_conversion_default_profile(fixture); combine_concats_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
             });
             factory_lifetime_contract(heap,ansi);

@@ -19,6 +19,7 @@
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
+#include "lemo/native_planning/catalyst_concat.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -178,6 +179,28 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
             (void)restore_native_case_conversion(*connection, outer);
             (void)restore_native_case_conversion(*connection, inner);
             return true;
+        });
+    native.combine_concats.can_flatten = decltype(native.combine_concats.can_flatten)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::Concat &outer, const c::Concat &inner) {
+            if (!can_flatten_native_concat(outer, inner)) return false;
+            const auto connection = std::get<0>(stored).get().get();
+            (void)restore_native_concat(*connection, outer);
+            (void)restore_native_concat(*connection, inner);
+            return true;
+        });
+    native.combine_concats.can_distribute_cast = decltype(native.combine_concats.can_distribute_cast)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::Concat &outer, const c::Cast &cast,
+                const c::Concat &inner) {
+            const auto connection = std::get<0>(stored).get().get();
+            if (!can_distribute_native_concat_cast(*connection, outer, cast, inner)) return false;
+            (void)restore_native_concat(*connection, outer);
+            (void)restore_native_concat(*connection, inner);
+            return true;
+        });
+    native.combine_concats.bind_concat = decltype(native.combine_concats.bind_concat)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::Concat &original,
+                c::Expression::Children children) {
+            return bind_native_concat(*std::get<0>(stored).get().get(), std::move(children), original.function()->kind());
         });
     native.in_set_conversion_threshold = in_set_threshold;
     native.optimize_in.equality = native.collapse_project.equality;

@@ -1263,7 +1263,9 @@ Timestamp→Date 的日期加1用既有 DateAdd→native date-days binder→常�
 
 [catalyst_combine_concats](../../tests/duckdb/combine_concats_test.cpp)覆盖左/中/右/深层嵌套、空/单参数、混合种类屏障、陈旧签名及服务错误；VARCHAR/BLOB/LIST 的两种 native 模式经 SparkPlanner/EnsureRequirements/NativeTaskRegion 对照类型和值，包含 NULL、重复和空输入，并断言真正展平。另验证 BLOB Cast 分发、LIST Cast 保留、ARRAY→LIST 显式转换和混合输入、实际注册的 BLOB 转换反例，以及未使用的 LIST 中间转换 bind callback 零调用。公开事实 lookalike 无法获得资格且编译拒绝，同环境实例销毁后新实例恢复保持结构身份，方言变化拒绝旧快照。
 
-这些是独立规则与本地完整 Task 夹具证据；未验证任意扩展的类型组合律或全部会话环境冻结、跨 Worker 恢复，未完成默认 Optimizer/Analyzer、PG adapter、Shuffle/AQE 和生产切换。所有拼接、转换和输出数据仍由 DuckDB 计算。
+默认原生工厂已装配 can_flatten/can_distribute_cast/bind_concat 三个查询级服务；只在已有资格允许时恢复校验将被展平的原生定义，并按原 Concat kind 绑定最终参数序列。read-profile 前后对永久 Concat 检查签名、编译恢复私有 provider/内核快照并递归核对实际参数，规则关闭的嵌套原计划同样准入。规则主体、栈式左右顺序及双 Operator Optimization 批次位置不变。
+
+`tests/native_planning/optimizer_read_test.cpp::combine_concats_default_profile` 补写默认服务与完整默认批次的左/中/右/深层嵌套、种类屏障、未绑定拒绝与规则开关；VARCHAR/nocase/BLOB/LIST 两种 native kind 及 Cast 分支使用真实 LocalRelation/evaluator 比较输出类型和值、collation、NULL、重复和空值；nocase 不强求未满足同类型资格的组合必须展平，不扩大 collated→plain Cast 分发资格。检查关闭独立 ConstantFolding/ConvertToLocalRelation，避免提前折叠或物化掩盖机制；identity 字符串 Cast 可先由相邻 SimplifyCasts 删除后再展平，BLOB 分支直接核对最终参数数目，LIST 转字符串必须完整保留。本次代码与新增断言未编译、未运行，旧独立 Task 夹具结果不能认证当前默认链。任意扩展的类型组合律、全部会话环境冻结、跨 Worker 恢复、完整 Analyzer、PG adapter、Shuffle/AQE 和生产切换仍未由本增量证明。所有拼接、转换和输出数据仍由 DuckDB 计算。
 
 
 <a id="optimize-update-fields"></a>
