@@ -12,7 +12,9 @@ struct NativeBroadcastJoinSides {
 
     bool supports(const catalyst::JoinType::Ptr &type) const {
         auto access = catalyst::CurrentAccess::get();
-        if (access.cast<const catalyst::Inner>(type)) return true;
+        // Cross keeps its explicit-cartesian logical marker while sharing
+        // InnerLike's native kernel, output and either-build-side contract.
+        if (access.cast<const catalyst::InnerLike>(type)) return true;
         if (build_index == 0) return bool(access.cast<const catalyst::RightOuter>(type));
         return access.cast<const catalyst::LeftOuter>(type) || catalyst::LeftSemiOrAnti::unapply(type) ||
             access.cast<const catalyst::ExistenceJoin>(type) || access.cast<const catalyst::NullableMarkJoin>(type) ||

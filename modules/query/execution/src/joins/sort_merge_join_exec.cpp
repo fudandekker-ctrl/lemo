@@ -102,10 +102,10 @@ SparkPlan::JsonFields SortMergeJoinExec::json_fields() const {
     return fields;
 }
 PlanningRDD::Ptr SortMergeJoinExec::do_execute() const {
-    if (!(c::CurrentAccess::get().cast<const c::Inner>(join_type()) || c::CurrentAccess::get().cast<const c::LeftOuter>(join_type()) ||
+    if (!(c::CurrentAccess::get().cast<const c::InnerLike>(join_type()) || c::CurrentAccess::get().cast<const c::LeftOuter>(join_type()) ||
             c::CurrentAccess::get().cast<const c::RightOuter>(join_type()) || c::CurrentAccess::get().cast<const c::FullOuter>(join_type()) ||
             c::LeftSemiOrAnti::unapply(join_type())) || is_skew_join())
-        throw std::logic_error("native SortMergeJoin requires ordinary Inner/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti");
+        throw std::logic_error("native SortMergeJoin requires ordinary Inner/Cross/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti");
     auto left_rdd = left()->execute();
     auto right_rdd = right()->execute();
     auto result = rdd_backend()->sort_merge_join(c::CurrentAccess::get().cast<const SortMergeJoinExec>(self()),

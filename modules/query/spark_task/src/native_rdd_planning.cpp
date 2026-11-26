@@ -69,12 +69,12 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         }
         if (const auto join=execution::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(node)) {
             require(e::joins::NativeBroadcastJoinSides(join->build_side()).supports(join->join_type()),
-                "native BNLJ region requires Inner either build side, LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
+                "native BNLJ region requires Inner/Cross either build side, LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
             self(self,join->left());self(self,join->right());return;
         }
         if (const auto broadcast = execution::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(node)) {
             require(e::joins::NativeBroadcastJoinSides(broadcast->build_side()).supports(broadcast->join_type()),
-                "native broadcast region requires Inner either build side, LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
+                "native broadcast region requires Inner/Cross either build side, LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
             self(self,broadcast->left());self(self,broadcast->right());return;
         }
         if (const auto cartesian = execution::CurrentAccess::get().cast<const e::joins::CartesianProductExec>(node)) {
@@ -82,17 +82,17 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         }
         const auto merge = execution::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(node);
         if (merge) {
-            require((execution::CurrentAccess::get().cast<const c::Inner>(merge->join_type()) || execution::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()) ||
+            require((execution::CurrentAccess::get().cast<const c::InnerLike>(merge->join_type()) || execution::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()) ||
             execution::CurrentAccess::get().cast<const c::RightOuter>(merge->join_type()) || execution::CurrentAccess::get().cast<const c::FullOuter>(merge->join_type()) ||
             c::LeftSemiOrAnti::unapply(merge->join_type())) && !merge->is_skew_join(),
-                "native SMJ requires ordinary Inner/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti");
+                "native SMJ requires ordinary Inner/Cross/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti");
             self(self,merge->left());self(self,merge->right());return;
         }
         const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
         require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectTailExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ExpandExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ReplicateRowsExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(node)) || bool(::lemo::is_native_projection(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
-            (join && (execution::CurrentAccess::get().cast<const c::Inner>(join->join_type()) ||
+            (join && (execution::CurrentAccess::get().cast<const c::InnerLike>(join->join_type()) ||
                 execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()) || (execution::CurrentAccess::get().cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft) || execution::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && !join->is_skew_join()),
-            "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/LeftOuter/RightOuter-BuildLeft/FullOuter/LeftSemi/LeftAnti ShuffledHashJoin regions");
+            "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/Cross/LeftOuter/RightOuter-BuildLeft/FullOuter/LeftSemi/LeftAnti ShuffledHashJoin regions");
         require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
         for (const auto &child : node->children()) self(self,child);
     };
@@ -946,7 +946,7 @@ NativeJoinPlanningRDD::GCArgs NativeJoinPlanningRDD::prepare(execution::Planning
     const auto merge=access.cast<const e::joins::SortMergeJoinExec>(region);
     require(hash || merge, "native Join requires SHJ or SMJ");
     if(hash) {
-        require(left==l && right==r && (access.cast<const c::Inner>(hash->join_type()) ||
+        require(left==l && right==r && (access.cast<const c::InnerLike>(hash->join_type()) ||
             access.cast<const c::LeftOuter>(hash->join_type()) ||
             (access.cast<const c::RightOuter>(hash->join_type()) && hash->build_side()==c::BuildLeft) ||
             access.cast<const c::FullOuter>(hash->join_type()) ||
@@ -954,10 +954,10 @@ NativeJoinPlanningRDD::GCArgs NativeJoinPlanningRDD::prepare(execution::Planning
             "native SHJ requires ordinary supported Join and direct shuffled parents");
         qualify_join(*hash,l,r,left,right);
     } else {
-        require((access.cast<const c::Inner>(merge->join_type()) || access.cast<const c::LeftOuter>(merge->join_type()) ||
+        require((access.cast<const c::InnerLike>(merge->join_type()) || access.cast<const c::LeftOuter>(merge->join_type()) ||
             access.cast<const c::RightOuter>(merge->join_type()) || access.cast<const c::FullOuter>(merge->join_type()) ||
             c::LeftSemiOrAnti::unapply(merge->join_type())) && !merge->is_skew_join(),
-            "native SMJ requires ordinary Inner/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti");
+            "native SMJ requires ordinary Inner/Cross/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti");
         qualify_join(*merge,l,r,left,right);
 
     }
