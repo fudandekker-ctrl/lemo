@@ -738,7 +738,7 @@
       "acceptance": "不能用旧链统计存在代替新链已接；统计改变策略但不改变正确性。",
       "published": false,
       "delivery": "",
-      "note": "源码包CORE-V2-COLUMN-STATISTICS沿实际Scan→LP属性→原估算器/JoinReorder接线；未编译/测试/review，缺失指标及真实入口验收仍保留。",
+      "note": "源码包CORE-V2-COLUMN-STATISTICS已以c0c37e391发布main，沿实际Scan→LP属性→原估算器/JoinReorder接线；未编译/测试/review，缺失指标及真实入口验收仍保留。",
       "package": "P2",
       "record_type": "具体任务",
       "related_task_ids": [
@@ -3216,10 +3216,10 @@
       "goal": "保来源身份、指标未知和单位，完整可选列报告接当前ExprId，固定来源仅提供已有可信指标，沿原缓存/传播/CBO和AQE失效消费。",
       "acceptance": "统一raw/ScanRelation转换和实际固定producer源码；真实PG/CBO选型、改写/缓存/错误及AQE组合另行运行验收。",
       "status": "待验收",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码已写入，待提交/发布；未编译/测试/独立review。",
-      "next": "发布完整源码包；继续核实际CBO选型与AQE生命周期，不伪造缺失NDV/长度或采样扫描。",
+      "delivery": "c0c37e391 已推送远端main；仅源码交付，未编译/测试/独立review。",
+      "next": "继续核实际CBO选型与AQE生命周期；缺失指标保持未知，不补假NDV/长度或扫描。",
       "note": "可选rows/bytes/NDV/NULL/minmax/长度/histogram保持独立；native已有可信NDV/NULL、整数DATE范围及变量均宽按ID/类型发布。原生collector无maxLen/histogram/更广端点不补假值；无新增cache/策略开关或wire。raw旧拒绝断言未改，历史row-only结果不认证本包。",
       "documents": [
         "docs/reference/optimizer-statistics.md#catalyst-v2-source-statistics"
@@ -4994,7 +4994,7 @@
         "acceptance": "不能用旧链统计存在代替新链已接；统计改变策略但不改变正确性。",
         "published": false,
         "delivery": "",
-        "note": "源码包CORE-V2-COLUMN-STATISTICS沿实际Scan→LP属性→原估算器/JoinReorder接线；未编译/测试/review，缺失指标及真实入口验收仍保留。",
+        "note": "源码包CORE-V2-COLUMN-STATISTICS已以c0c37e391发布main，沿实际Scan→LP属性→原估算器/JoinReorder接线；未编译/测试/review，缺失指标及真实入口验收仍保留。",
         "package": "P2",
         "record_type": "具体任务",
         "related_task_ids": [
@@ -30128,10 +30128,10 @@
         "goal": "保来源身份、指标未知和单位，完整可选列报告接当前ExprId，固定来源仅提供已有可信指标，沿原缓存/传播/CBO和AQE失效消费。",
         "acceptance": "统一raw/ScanRelation转换和实际固定producer源码；真实PG/CBO选型、改写/缓存/错误及AQE组合另行运行验收。",
         "status": "待验收",
-        "published": false,
+        "published": true,
         "accepted": false,
-        "delivery": "源码已写入，待提交/发布；未编译/测试/独立review。",
-        "next": "发布完整源码包；继续核实际CBO选型与AQE生命周期，不伪造缺失NDV/长度或采样扫描。",
+        "delivery": "c0c37e391 已推送远端main；仅源码交付，未编译/测试/独立review。",
+        "next": "继续核实际CBO选型与AQE生命周期；缺失指标保持未知，不补假NDV/长度或扫描。",
         "note": "可选rows/bytes/NDV/NULL/minmax/长度/histogram保持独立；native已有可信NDV/NULL、整数DATE范围及变量均宽按ID/类型发布。原生collector无maxLen/histogram/更广端点不补假值；无新增cache/策略开关或wire。raw旧拒绝断言未改，历史row-only结果不认证本包。",
         "documents": [
           "docs/reference/optimizer-statistics.md#catalyst-v2-source-statistics"
