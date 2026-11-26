@@ -10,6 +10,7 @@
 
 namespace lemo {
 class AdaptiveControllerContext;
+struct NativeJobCompilation;
 struct SourceAdaptiveRevision;
 // Configure the existing result tasks to write table candidates. No new Stage,
 // shuffle, or transaction commit is introduced. Target constraints are checked
@@ -90,6 +91,9 @@ struct SourceAdaptiveRevision {
     // SourceReplan only: exact old Stage IDs absent from the next version.
     // Retirement never authorizes changing an attempted or materialized Stage.
     std::vector<uint32_t> retired_stages = {};
+    // SourceReplan only. Graph-free native Stage witnesses for this exact
+    // candidate; the running action keeps its original callbacks and listener.
+    std::shared_ptr<const NativeJobCompilation> native_job;
 };
 // Live admission exposes no mutable computation graph. Copying a revision only
 // shares the immutable version and copies its small declared-change metadata.
@@ -98,6 +102,7 @@ struct AdaptivePlanRevision {
     std::vector<uint32_t> revised_stages;
     AdaptiveRule rule = AdaptiveRule::Coalesce;
     std::vector<uint32_t> retired_stages = {};
+    std::shared_ptr<const NativeJobCompilation> native_job;
     const ExecutionPlan &plan() const { return snapshot->plan(); }
 };
 // Pure planning from a complete selected materialization. Does not publish a

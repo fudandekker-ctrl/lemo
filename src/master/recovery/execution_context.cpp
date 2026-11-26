@@ -138,6 +138,8 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_so
         decision.rule == AdaptiveRule::SourceReplan,
         "source candidate has no supported revision kind");
     const bool graph_replacement = decision.rule == AdaptiveRule::SourceReplan;
+    require(graph_replacement || !source_candidate.native_job,
+        "source read revision cannot replace native Job compilation");
     std::set<uint32_t> revised;
     for (auto id : decision.revised_stages) require(revised.insert(id).second, "duplicate source revised stage");
     require(!revised.empty() && revised.count(decision.consumer_stage), "source candidate omits its consumer stage");
@@ -206,7 +208,8 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_so
             "source graph replacement changed Result Schema");
     }
     require(found == revised, "source candidate declares an absent revised Stage");
-    AdaptivePlanRevision candidate{decision.snapshot, decision.revised_stages, decision.rule, source_candidate.retired_stages};
+    AdaptivePlanRevision candidate{decision.snapshot, decision.revised_stages, decision.rule,
+        source_candidate.retired_stages, std::move(source_candidate.native_job)};
     if (diagnostic) diagnostic->candidate = decision.rule;
     const bool admitted = !admit || admit(candidate);
     require(current_state_ == base && revisions_ == revision, "source candidate base changed during admission");

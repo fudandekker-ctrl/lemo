@@ -18,6 +18,7 @@ namespace lemo {
 class LocalProperties;
 class StageOutputTracker;
 struct Materialization;
+class ValidatedAdaptivePlan;
 
 // Observes the original native action, not QueryService cursor/archive or table
 // transaction publication. A receipt may coexist with a listener/action error:
@@ -83,6 +84,12 @@ public:
     ~NativeJobExecution();
     NativeJobExecution(const NativeJobExecution &) = delete;
     NativeJobExecution &operator=(const NativeJobExecution &) = delete;
+    // Serialized with the original DAG installation. Only uninstantiated source
+    // Stages can change; existing objects retain their input domain and parents.
+    // Graph replacements carry fresh, validated Stage metadata. Read-only
+    // revisions retain it. Listener/action ownership always stays with this Job.
+    void replace_unstarted_plan(const ValidatedAdaptivePlan &,
+        std::shared_ptr<const NativeJobCompilation> = {});
     void before_begin(std::shared_ptr<const ExecutionPlanSnapshot>, uint32_t stage,
         uint64_t next_round, const std::vector<uint32_t> &missing);
     void stage_completed(uint32_t stage, uint64_t round);
