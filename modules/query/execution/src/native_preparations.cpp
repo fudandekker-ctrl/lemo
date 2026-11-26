@@ -198,7 +198,9 @@ SparkPlan::Ptr materialize_join_keys(const SparkPlan::Ptr &plan) {
             return (coalesce && args.size() == 2 &&
                 access.cast<const c::AttributeReference>(args[0]) && access.cast<const c::Literal>(args[1]) &&
                 !args[1]->nullable()) ||
-                (is_null && access.cast<const c::AttributeReference>(is_null->child()));
+                (is_null && access.cast<const c::AttributeReference>(is_null->child())) ||
+                (!access.cast<const c::AttributeReference>(key) && key->resolved() &&
+                    key->deterministic() && !key->throwable());
         };
         const auto needs_slots = [&](const SparkPlan::Expressions &keys) {
             return std::any_of(keys.begin(), keys.end(), requires_slot);
@@ -214,11 +216,12 @@ SparkPlan::Ptr materialize_join_keys(const SparkPlan::Ptr &plan) {
             ProjectExec::NamedList projects;
             for (const auto &attribute : child->output()) projects.push_back(attribute);
             for (auto &key : keys) {
-                // Other expression families retain their existing provider's
-                // contract; this adapter is not a second general evaluator.
+                // Key evaluation stays in the existing native Project. Only
+                // non-throwing new families can move before the Join's own
+                // NULL/empty-input short circuits; existing profiles stay intact.
                 if (!requires_slot(key)) continue;
                 if (!key->resolved() || !key->deterministic())
-                    throw UnsupportedNativePreparation("native computed Join key requires a resolved NULL-safe component");
+                    throw UnsupportedNativePreparation("native computed Join key requires a resolved deterministic expression");
                 auto slot = c::NodeFactory<c::Alias>::make(access, key, "__native_join_key");
                 projects.push_back(slot);
                 key = slot->to_attribute();

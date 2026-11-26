@@ -47,8 +47,9 @@ public:
         if (!expression || !expression->resolved() || !expression->deterministic()) return false;
         const auto attribute = access.cast<const c::AttributeReference>(expression);
         if (!attribute) {
-            // ExtractEquiJoinKeys' two NULL-safe components are materialized
-            // by the mandatory native key-slot adapter before requirements.
+            // The mandatory key-slot adapter materializes the original NULL-safe
+            // components and qualified non-throwing computed keys before
+            // requirements. Retain the same eligibility at strategy selection.
             const auto coalesce = access.cast<const c::Coalesce>(expression);
             const auto is_null = access.cast<const c::IsNull>(expression);
             const auto args = expression->children();
@@ -56,7 +57,7 @@ public:
                 access.cast<const c::AttributeReference>(args[0]) && access.cast<const c::Literal>(args[1]) &&
                 !args[1]->nullable();
             const bool null_key = is_null && access.cast<const c::AttributeReference>(is_null->child());
-            if (!value_key && !null_key) return false;
+            if (!value_key && !null_key && expression->throwable()) return false;
             (void)CatalystExpressionCompiler(*connection, c::AttributeSeq(expression->references().to_seq())).compile(expression);
         }
         return hash_value_supported(expression);
