@@ -625,6 +625,24 @@ public:
         nd::require(!closed_ && claimed_ && !result_reads_ && base && base == fields_.get<9>().get(),
             "source replan compilation requires its actual installed registry version");
     }
+    std::vector<ReplanBinding> replan_bindings(const std::shared_ptr<const ExecutionPlanSnapshot> &base) const {
+        validate_replan_base(base);
+        auto access = e::CurrentAccess::get();
+        std::vector<ReplanBinding> result;
+        for (auto b : bindings()) {
+            const auto reader = fields_.get<8>().find(b.exchange_id);
+            nd::require(reader != fields_.get<8>().end(),"source registry version lacks actual reader provenance");
+            b.reader = access.cast<const NativeShuffledPlanningRDD>(access.local(reader->second));
+            nd::require(bool(b.reader),"source registry version has foreign native reader lineage");
+            validate_native_aqe_shuffle_reader(b.exchange,b.reader,b.shuffle_id,
+                b.reader->parent()->get_num_partitions(),int32_t(b.buckets));
+            ReplanBinding value{b,{},true};
+            for (const auto &alias : derived_.get<0>()) if (alias.second==b.exchange_id)
+                value.aliases.push_back(access.local(alias.first));
+            result.push_back(std::move(value));
+        }
+        return result;
+    }
     NativeShuffleQueryStageBinding replan_input(e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage) const {
         nd::require(!closed_ && claimed_ && !result_reads_ && stage && !stage->has_failed(),
             "source replan requires a live actual Shuffle Stage");
@@ -1187,6 +1205,10 @@ NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::binding_for(e::
 }
 void NativeSourceShuffleStageRegistry::validate_replan_base(std::shared_ptr<const ExecutionPlanSnapshot> base) const {
     e::CurrentAccess::get().local(state_)->validate_replan_base(base);
+}
+std::vector<NativeSourceShuffleStageRegistry::ReplanBinding> NativeSourceShuffleStageRegistry::replan_bindings(
+        std::shared_ptr<const ExecutionPlanSnapshot> base) const {
+    return e::CurrentAccess::get().local(state_)->replan_bindings(base);
 }
 NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::replan_input(
         e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage) const {

@@ -58,12 +58,13 @@ e::SparkPlan::Ptr project_source_output(e::PlanningOwnerAccess &access,e::SparkP
 NativeSourceReplanCompilation::NativeSourceReplanCompilation(e::PlanningOwnerAccess &access,
         e::QueryExecutionSession::Ptr session, NativeSourceShuffleStageRegistry::Ptr registry,
         std::shared_ptr<const ExecutionPlanSnapshot> base,e::SparkPlan::Ptr candidate,e::SparkPlan::Ptr task_plan,
-        e::PlanningRDD::Ptr rdd,NativeRDDExecution lowered,std::vector<Input> inputs,std::vector<Boundary> boundaries)
+        e::PlanningRDD::Ptr rdd,NativeRDDExecution lowered,std::vector<Input> inputs,std::vector<Boundary> boundaries,
+        std::vector<Exchange> exchanges)
     : owner_(access.dispatcher()),session_(access.export_root(session)),registry_(access.export_root(registry)),
       base_(std::move(base)),definition_(make_plan_snapshot_from_validation(
           static_cast<const ExecutionPlan &>(lowered.query),base_->query(),lowered.query.validation)),
       candidate_(access.export_root(candidate)),task_plan_(access.export_root(task_plan)),rdd_(access.export_root(rdd)),
-      lowered_(std::move(lowered)),inputs_(std::move(inputs)),boundaries_(std::move(boundaries)) {}
+      lowered_(std::move(lowered)),inputs_(std::move(inputs)),boundaries_(std::move(boundaries)),exchanges_(std::move(exchanges)) {}
 
 std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::compile(e::PlanningOwnerAccess &access,
         e::QueryExecutionSession::Ptr session,NativeSourceShuffleStageRegistry::Ptr registry,
@@ -182,8 +183,17 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
             }
         }
     }
+    std::vector<Exchange> exchanges;
+    candidate->foreach([&](const auto &node) {
+        if (!access.cast<const e::exchange::Exchange>(node)) return;
+        const auto normalized=memo.at(&*node);
+        const auto reader=access.cast<const NativeShuffledPlanningRDD>(normalized->execute());
+        require(bool(reader),"source candidate Exchange has no actual normalized native reader");
+        (void)lowered.result_plan.source_shuffle(access,reader,lowered.query);
+        exchanges.push_back({access.export_root(node),access.export_root(e::PlanningRDD::Ptr(reader))});
+    });
     auto result=std::unique_ptr<NativeSourceReplanCompilation>(new NativeSourceReplanCompilation(access,session,registry,
-        std::move(base),candidate,task_plan,rdd,std::move(lowered),std::move(inputs),std::move(boundaries)));
+        std::move(base),candidate,task_plan,rdd,std::move(lowered),std::move(inputs),std::move(boundaries),std::move(exchanges)));
     result->validate_current_inputs(access);
     return result;
 }

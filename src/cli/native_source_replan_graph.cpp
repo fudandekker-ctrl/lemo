@@ -1,6 +1,7 @@
 #include "lemo/cli/native_source_replan.hpp"
 #include "lemo/plan/comparison.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
 #include <algorithm>
 #include <functional>
 #include <limits>
@@ -134,6 +135,7 @@ std::unique_ptr<NativeSourceReplanPrefix> NativeSourceReplanCompilation::merge_p
         }),"source prefix merge introduced an unpinned source snapshot");
     ids.observe(*base_,installed_job);
     auto result = std::unique_ptr<NativeSourceReplanPrefix>(new NativeSourceReplanPrefix());
+    result->owner_ = owner_;
     result->base_ = base_;
     using Output = std::pair<uint32_t,uint32_t>;
     std::map<Output,const Input *> imported;
@@ -261,7 +263,108 @@ std::unique_ptr<NativeSourceReplanPrefix> NativeSourceReplanCompilation::merge_p
         result->definition_->plan().result_port);
     result->native_job_ = std::move(job);
     replay_reads(access,*result);
+    bind_registry(access,*result);
     validate_current_inputs(access);
+    return result;
+}
+void NativeSourceReplanCompilation::bind_registry(execution::PlanningOwnerAccess &access,
+        NativeSourceReplanPrefix &prefix) const {
+    validate_current_inputs(access);
+    require(prefix.base_==base_ && prefix.read_specs_replayed_ && prefix.bindings_.empty() && prefix.native_job_ &&
+        execution_plan_matches_validation(prefix.definition_->plan(),prefix.native_job_->definition),
+        "source registry binding requires its actual fully compiled suffix");
+    std::map<int32_t,const NativeCompiledStage *> jobs;
+    for (const auto &stage : prefix.native_job_->stages) jobs.emplace(stage.id,&stage);
+    std::set<int32_t> visited;
+    std::set<uint32_t> required;
+    std::vector<int32_t> pending{prefix.native_job_->result_stage};
+    while (!pending.empty()) {
+        const auto id = pending.back(); pending.pop_back();
+        if (!visited.insert(id).second) continue;
+        const auto &stage = *jobs.at(id);
+        if (stage.exchange) required.insert(*stage.exchange);
+        pending.insert(pending.end(),stage.parents.begin(),stage.parents.end());
+    }
+    const auto stages = stage_index(prefix.definition_->plan());
+    const std::set<uint32_t> retained(prefix.retained_.begin(),prefix.retained_.end());
+    std::map<uint32_t,size_t> bound;
+    std::map<const execution::exchange::ShuffleExchangeLike *,uint32_t> aliases;
+    const auto add = [&](NativeShuffleQueryStageBinding b) -> size_t {
+        require(b.exchange && b.reader && stages.count(b.producer_stage),"source version has a foreign native reader");
+        const auto &stage = *stages.at(b.producer_stage);
+        const auto &exchange = cut(stage,b.exchange_id,b.output_port);
+        require(exchange.buckets==b.buckets && stage_output_schema(stage,b.output_port)==b.reader->input_schema(),
+            "source version reader differs from the final cut schema/domain");
+        (void)job_cut(jobs,b.producer_stage,b.exchange_id,b.output_port,b.shuffle_id);
+        const auto inserted = bound.emplace(b.exchange_id,prefix.bindings_.size());
+        if (inserted.second) {
+            const auto owner = aliases.emplace(&*b.exchange,b.exchange_id);
+            require(owner.second || owner.first->second==b.exchange_id,"source version assigns an Exchange to different cuts");
+            prefix.bindings_.push_back({access.export_root(b.exchange),access.export_root(execution::PlanningRDD::Ptr(b.reader)),
+                b.shuffle_id,b.exchange_id,b.producer_stage,b.output_port,b.buckets,bool(required.count(b.exchange_id)),{}});
+        } else {
+            const auto &old = prefix.bindings_.at(inserted.first->second);
+            require(access.borrow(old.exchange)==b.exchange && access.borrow(old.reader)==execution::PlanningRDD::Ptr(b.reader) &&
+                old.shuffle==b.shuffle_id && old.producer==b.producer_stage && old.port==b.output_port && old.buckets==b.buckets,
+                "source version has conflicting native cut witnesses");
+        }
+        return inserted.first->second;
+    };
+    const auto alias = [&](size_t index,execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike> node) {
+        auto &binding = prefix.bindings_.at(index);
+        require(bool(node),"source version has a foreign Exchange alias");
+        if (node==access.borrow(binding.exchange)) return;
+        const auto inserted = aliases.emplace(&*node,binding.id);
+        require(inserted.second || inserted.first->second==binding.id,"source Exchange alias belongs to different cuts");
+        if (inserted.second) binding.aliases.push_back(access.export_root(node));
+    };
+    for (auto &old : access.borrow(registry_)->replan_bindings(base_)) if (retained.count(old.binding.producer_stage)) {
+        const auto index = add(old.binding);
+        for (auto node : old.aliases) alias(index,node);
+    }
+    for (const auto &source : exchanges_) {
+        const auto reader = access.cast<const NativeShuffledPlanningRDD>(access.borrow(source.reader));
+        auto b = lowered_.result_plan.source_shuffle(access,reader,lowered_.query);
+        const auto mapped = prefix.stage_ids_.find(b.producer_stage);
+        if (mapped==prefix.stage_ids_.end()) continue; // A clipped provisional ancestor has no installed identity.
+        b.producer_stage = mapped->second; b.exchange_id = prefix.exchange_ids_.at(b.exchange_id);
+        if (retained.count(b.producer_stage)) {
+            const auto old = bound.find(b.exchange_id);
+            require(old!=bound.end(),"source alias has no authenticated retained cut");
+            const auto &binding = prefix.bindings_.at(old->second);
+            require(access.borrow(binding.exchange)==b.exchange &&
+                access.borrow(binding.reader)==execution::PlanningRDD::Ptr(b.reader) && binding.shuffle==b.shuffle_id,
+                "source alias changed the actual retained reader");
+            b.output_port = binding.port;
+        }
+        const auto index = add(b);
+        const auto node = access.cast<const execution::exchange::ShuffleExchangeLike>(access.borrow(source.source));
+        require(bool(node),"source version lost its original source Exchange");
+        const auto output = node->output(), normalized = b.exchange->output();
+        require(output.size()==normalized.size(),"source Exchange normalization changed output width");
+        for (size_t i=0;i<output.size();++i)
+            require(output[i]->fast_equals(*normalized[i]),"source Exchange normalization changed output identity");
+        alias(index,node);
+    }
+    size_t cuts = 0;
+    for (const auto &stage : prefix.definition_->plan().stages) for (const auto &exchange : stage.exchanges) {
+        require(bound.count(exchange.id),"compiled source version omitted an actual final Hash cut"); ++cuts;
+    }
+    require(cuts==prefix.bindings_.size(),"compiled source version has extra native cut witnesses");
+    validate_current_inputs(access);
+}
+std::vector<NativeSourceShuffleStageRegistry::ReplanBinding> NativeSourceReplanPrefix::registry_bindings(
+        execution::PlanningOwnerAccess &access) const {
+    owner_.assert_owner_thread();
+    require(read_specs_replayed_ && definition_ && native_job_ && execution_plan_matches_validation(definition_->plan(),native_job_->definition),
+        "source version bindings require the exact validated compiled graph");
+    std::vector<NativeSourceShuffleStageRegistry::ReplanBinding> result;
+    for (const auto &value : bindings_) {
+        NativeSourceShuffleStageRegistry::ReplanBinding binding{{access.borrow(value.exchange),value.shuffle,value.id,
+            value.producer,value.port,value.buckets,access.cast<const NativeShuffledPlanningRDD>(access.borrow(value.reader))},{},value.required};
+        for (const auto &node : value.aliases) binding.aliases.push_back(access.borrow(node));
+        result.push_back(std::move(binding));
+    }
     return result;
 }
 } // namespace lemo
