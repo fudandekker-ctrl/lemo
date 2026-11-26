@@ -14,7 +14,9 @@ struct NativeBroadcastJoinSides {
         auto access = catalyst::CurrentAccess::get();
         if (access.cast<const catalyst::Inner>(type)) return true;
         if (build_index == 0) return bool(access.cast<const catalyst::RightOuter>(type));
-        return access.cast<const catalyst::LeftOuter>(type) || catalyst::LeftSemiOrAnti::unapply(type);
+        return access.cast<const catalyst::LeftOuter>(type) || catalyst::LeftSemiOrAnti::unapply(type) ||
+            access.cast<const catalyst::ExistenceJoin>(type) || access.cast<const catalyst::NullableMarkJoin>(type) ||
+            access.cast<const catalyst::LeftSingle>(type);
     }
 
     const uint32_t build_index;

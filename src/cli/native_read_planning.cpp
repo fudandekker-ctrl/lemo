@@ -34,6 +34,10 @@
 #include "lemo/common/cancelled.hpp"
 #include "lemo/common/log_record.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
+#include "lemo/cli/native_subquery_result.hpp"
+#include "lemo/execution/subquery_exec.hpp"
+#include "lemo/execution/scalar_subquery.hpp"
+#include "lemo/execution/limit.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/configuration/config_helpers.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
@@ -42,6 +46,8 @@
 #include "lemo/spark_task/native_rdd_compute.hpp"
 #include "lemo/native_planning/state.hpp"
 #include <numeric>
+#include <algorithm>
+#include <duckdb/common/types/data_chunk.hpp>
 #include <set>
 #include <iostream>
 #include <sstream>
@@ -56,6 +62,36 @@ namespace execution {
 template<> struct PlanningOwnerResultTraits<NativeRDDExecution> : std::true_type {};
 }
 
+// The Master accepts this source-owned proof, not an arbitrary "preparation"
+// boolean. The actual RDD/CollectLimit and validated EP remain the authorities.
+class NativeSubqueryPreparationBuilder final {
+public:
+    static std::shared_ptr<const NativeSubqueryPreparation> capture(const CompiledQuery &query,
+            execution::PlanningBorrow<const execution::CollectedSubqueryExec> subquery,
+            NativeBatchPlanningRDD::Ptr root) {
+        auto access=execution::CurrentAccess::get();
+        if(!query.validation || !query.native_job || !subquery || !root ||
+                !access.cast<const execution::SubqueryExec>(subquery))
+            throw std::invalid_argument("subquery preparation requires its actual validated native action");
+        if(const auto maximum=subquery->max_num_rows()) {
+            const auto limit=access.cast<const execution::CollectLimitExec>(root->region());
+            const auto collected=access.cast<const NativeCollectLimitPlanningRDD>(root);
+            const bool empty=bool(access.cast<const NativeEmptyPlanningRDD>(root));
+            if(!limit || limit->limit()!=*maximum || limit->offset()!=0 ||
+                    (!empty && (!collected || collected->phase_binding()->scope()!=NativeCollectLimitScope::Final)))
+                throw std::invalid_argument("bounded subquery preparation lost its original final CollectLimit");
+        } else if(!root->region()->fast_equals(*subquery->child()))
+            throw std::invalid_argument("subquery preparation changed its actual complete child");
+        const auto expected=subquery->output(),actual=root->region()->output();
+        if(expected.size()!=actual.size())throw std::invalid_argument("subquery preparation output width changed");
+        for(size_t i=0;i<actual.size();++i)
+            if(!actual[i]->fast_equals(*expected[i]))throw std::invalid_argument("subquery preparation output identity changed");
+        const auto result=std::find_if(query.stages.begin(),query.stages.end(),[&](const auto &stage){return stage.id==query.result_stage;});
+        if(result==query.stages.end() || !result->native_fragment || !result->exchanges.empty())
+            throw std::invalid_argument("subquery preparation has no actual native result action");
+        return std::shared_ptr<const NativeSubqueryPreparation>(new NativeSubqueryPreparation(query.validation,query.result_stage));
+    }
+};
 namespace {
 namespace c = catalyst;
 namespace e = execution;
@@ -320,6 +356,48 @@ private:
     const NativeJobCaptures captures_;
     const bool general_;
 };
+struct PendingSubqueryInput {
+    CompiledQuery query;
+    duckdb::vector<duckdb::LogicalType> types;
+    std::vector<uint32_t> output_mapping;
+    std::optional<int32_t> maximum;
+};
+std::shared_ptr<const NativeLocalRelationData> read_subquery_preparation(
+        const DeliveredQueryResult &result,const PendingSubqueryInput &pending,
+        const std::shared_ptr<NativePlanningRuntime> &runtime,const PlanningCheck &check) {
+    check();
+    auto connection=NativePlanningConnection::create(std::make_unique<duckdb::Connection>(runtime->database()));
+    std::vector<duckdb::unique_ptr<duckdb::DataChunk>> chunks;
+    std::vector<std::reference_wrapper<duckdb::DataChunk>> views;
+    uint64_t count=0;
+    if(!result.sealed_empty) {
+        if(result.artifact.empty() || !result.remote_files.empty())
+            throw std::invalid_argument("subquery preparation requires its actual local delivered result");
+        auto rows=connection.get()->Query("SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")");
+        if(rows->HasError())rows->ThrowError();
+        while(auto batch=rows->Fetch()) {
+            check();
+            auto selected=duckdb::make_uniq<duckdb::DataChunk>();
+            selected->Initialize(duckdb::Allocator::Get(*connection.get()->context),pending.types);
+            for(size_t i=0;i<pending.output_mapping.size();++i) {
+                const auto ordinal=pending.output_mapping[i];
+                if(ordinal>=batch->ColumnCount() || !batch->data[ordinal].GetType().EqualsIncludingCollation(pending.types[i]))
+                    throw std::invalid_argument("subquery preparation storage layout/type changed");
+                selected->data[i].Reference(batch->data[ordinal]);
+            }
+            selected->SetCardinality(batch->size());count+=batch->size();
+            if(pending.maximum && count>uint64_t(*pending.maximum))
+                throw std::logic_error("subquery preparation exceeded its original bounded action");
+            // Keep native vectors until the immutable native collection takes
+            // ownership. There is no row/value encoding at this boundary.
+            auto owned=duckdb::make_uniq<duckdb::DataChunk>();
+            owned->Initialize(duckdb::Allocator::Get(*connection.get()->context),pending.types);
+            selected->Copy(*owned,0);chunks.push_back(std::move(owned));
+        }
+    }
+    for(auto &chunk:chunks)views.emplace_back(*chunk);
+    return std::make_shared<NativeLocalRelationData>(connection,pending.types,views);
+}
 struct PendingRangeInput {
     CompiledQuery query;
     std::shared_ptr<NativeBatchRDD> source;
@@ -335,12 +413,13 @@ struct PendingRangeInput {
 class NativeReadConstruction final : public e::PlanningHeapObject {
     using Stored=std::tuple<cppgc::Member<const NativeReadSession>,cppgc::Member<const e::QueryExecution>,
         cppgc::Member<const NativeSparkPlanRDDBackend>,cppgc::Member<const e::exchange::ShuffleExchangeExec>,
-        cppgc::Member<const e::SortExec>,cppgc::Member<const NativeBatchPlanningRDD>,bool,bool>;
+        cppgc::Member<const e::SortExec>,cppgc::Member<const NativeBatchPlanningRDD>,bool,bool,
+        cppgc::Member<const e::CollectedSubqueryExec>,cppgc::Member<const NativeBatchPlanningRDD>>;
     struct GCArgs { Stored fields; };
     friend struct c::NodeFactory<NativeReadConstruction>;
     static GCArgs prepare(e::PlanningOwnerAccess &access,NativeReadSession::Ptr session,e::QueryExecution::Ptr query,
             e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend,bool source_aqe,bool single_hash_aqe) {
-        return {{access.member(session),access.member(query),access.member(backend),{},{},{},source_aqe,single_hash_aqe}};
+        return {{access.member(session),access.member(query),access.member(backend),{},{},{},source_aqe,single_hash_aqe,{},{}}};
     }
 public:
     NativeReadConstruction(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
@@ -350,12 +429,44 @@ public:
     e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend() const {return e::CurrentAccess::get().local(std::get<2>(fields_.get<0>()));}
     bool source_coalesced_aqe() const { return std::get<6>(fields_.get<0>()); }
     bool source_single_hash_aqe() const { return std::get<7>(fields_.get<0>()); }
-    void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending) const {
+    void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending,
+            std::optional<PendingSubqueryInput> &subquery_pending) const {
+        auto active=session()->activate_query();
         auto plan=query()->executed_plan();plan->bind_rdd_backend(backend());
         std::function<bool(e::SparkPlan::Ptr,e::PlanningBorrow<const e::SortExec>)> visit;
         visit=[&](e::SparkPlan::Ptr node,e::PlanningBorrow<const e::SortExec> enclosing) {
             const auto sort=access.cast<const e::SortExec>(node);
             for(const auto &child:node->children())if(visit(child,sort))return true;
+            for(const auto &expression:node->expressions()) {
+                const auto subqueries=expression->collect<e::PlanningBorrow<const e::ExecSubqueryExpression>>(
+                    [&](const c::Expression::Ptr &value)->std::optional<e::PlanningBorrow<const e::ExecSubqueryExpression>> {
+                        if(auto sub=access.cast<const e::ExecSubqueryExpression>(value))return sub;
+                        return {};
+                    });
+                for(const auto &sub:subqueries)if(visit(sub->plan(),{}))return true;
+            }
+            if(const auto subquery=access.cast<const e::CollectedSubqueryExec>(node);subquery && !backend()->subquery_ready(subquery)) {
+                backend()->prepare_subquery(subquery);
+                e::SparkPlan::Ptr child=subquery->child();
+                if(const auto maximum=subquery->max_num_rows())
+                    child=c::NodeFactory<e::CollectLimitExec>::make(access,*maximum,child,0);
+                child->bind_rdd_backend(backend());
+                const auto rdd=access.cast<const NativeBatchPlanningRDD>(child->execute());
+                require_range(bool(rdd),"subquery preparation requires its actual native child RDD");
+                auto sql_rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,rdd,conf);
+                auto lowered=lower_native_rdd_execution(sql_rdd,
+                    physical::PlanIdentity{physical::PlanId(native_physical::compilation_identity()),0},
+                    physical::SessionId(native_physical::compilation_identity()),{},access.dispatcher());
+                lowered.query.subquery_preparation=NativeSubqueryPreparationBuilder::capture(lowered.query,subquery,rdd);
+                const auto layout=native_rdd_output_layout(rdd);
+                duckdb::vector<duckdb::LogicalType> types;
+                for(const auto &attribute:subquery->output())types.push_back(attribute->data_type());
+                std::get<8>(fields_.get<0>())=access.member(subquery);
+                std::get<9>(fields_.get<0>())=access.member(rdd);
+                subquery_pending.emplace(PendingSubqueryInput{std::move(lowered.query),std::move(types),
+                    layout->business_to_storage(),subquery->max_num_rows()});
+                return true;
+            }
             const auto exchange=access.cast<const e::exchange::ShuffleExchangeExec>(node);
             const auto range=exchange?access.cast<const c::RangePartitioning>(exchange->output_partitioning()):e::PlanningBorrow<const c::RangePartitioning>{};
             if(!range || backend()->range_shuffle(exchange))return false;
@@ -405,6 +516,12 @@ public:
         };
         (void)visit(plan,{});
     }
+    void complete_subquery(e::PlanningOwnerAccess &access,std::shared_ptr<const NativeLocalRelationData> rows) const {
+        auto subquery=access.local(std::get<8>(fields_.get<0>()));
+        require_range(bool(subquery) && bool(std::get<9>(fields_.get<0>())),"subquery completion has no actual pending action");
+        backend()->install_subquery_result(subquery,collected_native_subquery_result(std::move(rows)));
+        std::get<8>(fields_.get<0>())=nullptr;std::get<9>(fields_.get<0>())=nullptr;
+    }
     void complete(e::PlanningOwnerAccess &access,NativeRangeShuffleFacts facts) const {
         auto exchange=access.local(std::get<3>(fields_.get<0>()));
         auto sort=access.local(std::get<4>(fields_.get<0>()));
@@ -421,6 +538,7 @@ template<class Action> decltype(auto) native_read_errors(Action &&action) {
     try { return std::forward<Action>(action)(); }
     catch (const Cancelled &) { throw; }
     catch (const ClusterQueryError &) { throw; }
+    catch (const e::ScalarSubqueryTooManyRows &error) { throw ClusterQueryError(error.sql_state,error.what()); }
     catch (const c::AnalysisException &error) { throw ClusterQueryError(error.sql_state,error.what()); }
     catch (const c::UnsupportedAnalysisPath &error) { throw ClusterQueryError("0A000",error.what()); }
     catch (const c::UnsupportedOptimizerPath &error) { throw ClusterQueryError("0A000",error.what()); }
@@ -520,12 +638,28 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
         for(;;) {
             check_execution();
             std::optional<PendingRangeInput> pending;
+            std::optional<PendingSubqueryInput> subquery_pending;
             planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
                 native_read_errors([&] {
                     auto scope=request.activate_captured();
-                    access.borrow(construction)->next(access,*query_conf,pending);
+                    access.borrow(construction)->next(access,*query_conf,pending,subquery_pending);
                 });
             });
+            if(subquery_pending) {
+                bool on_owner=false;
+                try { (void)e::CurrentAccess::get();on_owner=true; } catch(const std::logic_error &) {}
+                require_range(!on_owner,"subquery preparation must execute outside the planning owner");
+                auto active=request.activate_captured();
+                if(!jobs)throw ClusterQueryError("0A000","subquery requires the query's preparation Job executor");
+                const auto delivered=jobs->run_job(std::move(subquery_pending->query));
+                check_execution();
+                auto rows=read_subquery_preparation(delivered,*subquery_pending,runtime_,check_execution);
+                planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
+                    auto scope=request.activate_captured();
+                    access.borrow(construction)->complete_subquery(access,std::move(rows));
+                });
+                continue;
+            }
             if(!pending)break;
             if(!jobs)throw ClusterQueryError("0A000","Range Exchange requires the query's preparation Job executor");
             bool on_owner=false;

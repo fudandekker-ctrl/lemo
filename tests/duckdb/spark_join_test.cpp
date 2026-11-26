@@ -19,6 +19,7 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include <duckdb/planner/operator/logical_expression_get.hpp>
+#include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
@@ -112,7 +113,8 @@ void expect(d::QueryResult &result,std::vector<std::string> rows){
         message+=" expected ";for(const auto &row:rows)message+="["+row+"]";throw std::runtime_error(message);}
 }
 d::unique_ptr<d::LogicalOperator> region(d::Connection &con,e::SparkPlan::Ptr plan,e::SparkPlan::Ptr left,e::SparkPlan::Ptr right,Rows lrows,Rows rrows){
-    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
+    auto binder=d::Binder::CreateBinder(*con.context);lemo::NativeTaskRegionOptions options;
+    options.binder=binder.get();options.allocate_index=[&]{return binder->GenerateTableIndex();};
     lemo::NativeTaskInputBinding l{left,[=](d::Connection &,const auto &allocate){return values(left->output(),lrows,allocate);}};
     lemo::NativeTaskInputBinding r{right,[=](d::Connection &,const auto &allocate){return values(right->output(),rrows,allocate);}};
     return lemo::compile_native_task_region(con,plan,{l,r},options);
@@ -338,8 +340,30 @@ void run(){
     }
     for(const auto &type:std::vector<c::JoinType::Ptr>{make<c::LeftSingle>(),existence_type}){
         auto keyless=make<j::BroadcastNestedLoopJoinExec>(stream_left,broadcast_right,c::BuildRight,type,condition);
-        rejects([&]{region(con,keyless,stream_left,broadcast_right,broadcast_lrows,broadcast_rrows);},"Native keyless MARK/SINGLE backend");
+        if(dynamic_cast<const c::LeftSingle *>(&*type)) {
+            rejects([&]{execute(con,region(con,keyless,stream_left,broadcast_right,broadcast_lrows,broadcast_rrows));},"More than one row");
+        } else {
+            auto actual=execute(con,region(con,keyless,stream_left,broadcast_right,broadcast_lrows,broadcast_rrows));
+            expect(*actual,{"1|10|true","2|20|true","NULL|30|false"});
+        }
     }
+    phase="native Boolean quantified mark truth table";
+    auto nullable_mark=make<c::AttributeReference>("membership",d::LogicalType::BOOLEAN,true);
+    auto membership=compiler.bind_comparison(make<c::EqualTo>(a,b));
+    auto value_join=make<j::BroadcastNestedLoopJoinExec>(stream_left,broadcast_right,c::BuildRight,
+        make<c::NullableMarkJoin>(nullable_mark),membership);
+    auto value_result=execute(con,region(con,value_join,stream_left,broadcast_right,
+        {{1,10},{2,20},{null,30}},{{1,15},{null,25}}));
+    expect(*value_result,{"1|10|true","2|20|NULL","NULL|30|NULL"});
+    value_result=execute(con,region(con,value_join,stream_left,broadcast_right,
+        {{1,10},{null,30}},{}));
+    expect(*value_result,{"1|10|false","NULL|30|false"});
+    auto row_comparison=make<c::And>(membership,compiler.bind_comparison(make<c::EqualTo>(lv,rv)));
+    auto row_join=make<j::BroadcastNestedLoopJoinExec>(stream_left,broadcast_right,c::BuildRight,
+        make<c::NullableMarkJoin>(nullable_mark),row_comparison);
+    value_result=execute(con,region(con,row_join,stream_left,broadcast_right,
+        {{1,10},{2,20},{null,30}},{{1,10},{2,null}}));
+    expect(*value_result,{"1|10|true","2|20|NULL","NULL|30|NULL"});
     auto no_broadcast=make<j::BroadcastNestedLoopJoinExec>(stream_left,stream_right,c::BuildRight,make<c::Inner>(),condition);
     rejects([&]{region(con,no_broadcast,stream_left,stream_right,broadcast_lrows,broadcast_rrows);},"unmet physical");
     phase="CartesianProduct without condition";

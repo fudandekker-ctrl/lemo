@@ -1,3 +1,4 @@
+#include "lemo/spark_task/completed_subquery.hpp"
 #include "lemo/spark_task/unary.hpp"
 #include <algorithm>
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -57,7 +58,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_take_ordered(d::Conne
     result->children.push_back(std::move(input));result->ResolveOperatorTypes();
     if(binding.scope()==NativeTakeOrderedScope::Final) {
         d::vector<d::unique_ptr<d::Expression>> expressions;const auto output=result->GetColumnBindings();
-        for(const auto &project:actual.project_list())expressions.push_back(rebase(compiler.compile(project),output));
+        for(const auto &project:actual.project_list())expressions.push_back(rebase(compiler.compile(completed_native_subqueries(project)),output));
         auto projection=d::make_uniq<d::LogicalProjection>(index,std::move(expressions));
         projection->children.push_back(std::move(result));projection->ResolveOperatorTypes();return projection;
     }
@@ -96,7 +97,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_project(d::Connection
     require(bool(input),"Native Project requires its planned child subtree");check_input(*project.child(),*input);
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq(project.child()->output()));
     const auto bindings=input->GetColumnBindings();d::vector<d::unique_ptr<d::Expression>> expressions;
-    for(const auto &expression:project.project_list())expressions.push_back(rebase(compiler.compile(expression),bindings));
+    for(const auto &expression:project.project_list())expressions.push_back(rebase(compiler.compile(completed_native_subqueries(expression)),bindings));
     auto result=d::make_uniq<d::LogicalProjection>(index,std::move(expressions));result->children.push_back(std::move(input));result->ResolveOperatorTypes();return result;
 }
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_filter(d::Connection &connection,const execution::FilterExec &filter,
@@ -104,7 +105,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_filter(d::Connection 
     require(bool(input),"Native Filter requires its planned child subtree");check_input(*filter.child(),*input);
     require(filter.condition()->resolved() && filter.condition()->data_type()==d::LogicalType::BOOLEAN,"Native Filter requires a resolved BOOLEAN predicate");
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq(filter.child()->output()), true);
-    auto condition=rebase(compiler.compile(filter.condition()),input->GetColumnBindings());
+    auto condition=rebase(compiler.compile(completed_native_subqueries(filter.condition())),input->GetColumnBindings());
     auto result=d::make_uniq<d::LogicalFilter>(std::move(condition));result->children.push_back(std::move(input));result->ResolveOperatorTypes();return result;
 }
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_sort(d::Connection &connection,const execution::SortExec &sort,

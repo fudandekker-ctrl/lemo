@@ -16,6 +16,9 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
 #include <limits>
 #include <duckdb/planner/expression/expression_barrier.hpp>
 #include "lemo/duckdb/expression_definition.hpp"
@@ -1039,6 +1042,92 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
     reject([](auto &bad){bad.native_blocks[0].windows[1].order[0].descending=true;},"one common ORDER");
     check(splits->value()==0,"partitioned Window negative contracts called the fixed-input split provider");
 }
+void expression_subquery_ingress(d::Connection &connection) {
+    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    for(auto kind:{NativeQuerySubqueryKind::Scalar,NativeQuerySubqueryKind::Exists,
+            NativeQuerySubqueryKind::Any,NativeQuerySubqueryKind::All}) {
+        auto query=test::scan_query_fixture("subquery_source",TableDefinition({},schema));
+        query.native_query_version=20;
+        const auto key=test::query_column(query,1,"key");
+        auto outer=std::make_shared<BoundExpression>();outer->kind=ExpressionKind::Scalar;
+        outer->type=key->type;outer->nullable=true;outer->name="__cspark_native_outer_ref";
+        outer->integer=1;outer->children={key};
+        auto correlation=std::make_shared<BoundExpression>();correlation->kind=ExpressionKind::Compare;
+        correlation->name="=";correlation->type={TypeKind::Boolean};correlation->nullable=true;
+        correlation->children={key,outer};
+        auto root=query.native_blocks.front();query.native_blocks.front().parent=2;
+        query.native_blocks.front().filter=correlation;
+        query.native_blocks.push_back(std::move(root));query.native_root=2;
+        NativeQuerySubquery descriptor;descriptor.kind=kind;descriptor.query=1;
+        if(kind==NativeQuerySubqueryKind::Any || kind==NativeQuerySubqueryKind::All) {
+            auto output=std::make_shared<BoundExpression>();output->kind=ExpressionKind::Scalar;
+            output->type=key->type;output->nullable=true;output->name="__cspark_native_subquery_column";output->integer=1;
+            auto test=std::make_shared<BoundExpression>();test->kind=ExpressionKind::Compare;
+            test->type={TypeKind::Boolean};test->nullable=true;
+            test->name=kind==NativeQuerySubqueryKind::All?"<>":"=";test->children={key,output};
+            descriptor.test=test;
+        }
+        query.native_blocks.back().subqueries={descriptor};
+        auto marker=std::make_shared<BoundExpression>();marker->kind=ExpressionKind::Scalar;
+        marker->type=kind==NativeQuerySubqueryKind::Scalar?key->type:DataType{TypeKind::Boolean};
+        marker->nullable=kind!=NativeQuerySubqueryKind::Exists;marker->name="__cspark_native_subquery";marker->integer=1;
+        test::query_outputs(query,{{"result",marker}});
+        const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+        auto expression=planning_cast<const c::Alias>(project->project_list()[0])->child();
+        if(kind==NativeQuerySubqueryKind::All)expression=planning_cast<const c::Not>(expression)->child();
+        c::PlanningBorrow<const c::SubqueryExpression<c::LogicalPlan>> sub;
+        if(const auto in=planning_cast<const c::InSubquery>(expression)) {
+            check(in->binding_matches_input() && in->values().size()==1,"quantified input keeps its native analyzed binding");
+            sub=in->query();
+        } else sub=planning_cast<const c::SubqueryExpression<c::LogicalPlan>>(expression);
+        check(sub && !sub->outer_attrs().empty(),"expression subquery records its lexical outer attributes");
+        bool matched=false;
+        sub->plan()->foreach([&](const c::LogicalPlan::Ptr &plan) {
+            for(const auto &value:plan->expressions())value->foreach([&](const c::Expression::Ptr &node) {
+                if(const auto ref=planning_cast<const c::OuterReference>(node))
+                    matched |= ref->expr_id()==project->child()->output()[0]->expr_id();
+            });
+        });
+        check(matched,"outer reference is the actual parent occurrence rather than a same-name inner field");
+        validate_native_optimizer_read_plan(connection,project,c::OptimizerReadPhase::Before);
+        validate_native_analyzer_read_plan(connection,project);
+        rejects([&]{validate_native_optimizer_read_plan(connection,project,c::OptimizerReadPhase::After);},
+            "unlowered correlated");
+    }
+}
+void nested_outer_scope_ingress(d::Connection &connection) {
+    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    auto query=test::scan_query_fixture("outer_source",TableDefinition({},schema));query.native_query_version=20;
+    const auto key=test::query_column(query,1,"key");
+    auto outer=std::make_shared<BoundExpression>();outer->kind=ExpressionKind::Scalar;outer->name="__cspark_native_outer_ref";
+    outer->type=key->type;outer->nullable=true;outer->integer=2;outer->children={key};
+    auto leaf=query.native_blocks.front();leaf.inputs.clear();leaf.joins.clear();leaf.join_root=0;leaf.parent=2;
+    leaf.projections={{"key",outer}};
+    auto derived=query.native_blocks.front();derived.parent=3;derived.inputs[0].source=0;derived.inputs[0].query=1;
+    derived.inputs[0].schema=leaf.output_schema;
+    auto root=query.native_blocks.front();root.subqueries={{NativeQuerySubqueryKind::Scalar,2,{}}};
+    auto marker=std::make_shared<BoundExpression>();marker->kind=ExpressionKind::Scalar;marker->name="__cspark_native_subquery";
+    marker->type=key->type;marker->nullable=true;marker->integer=1;
+    root.projections={{"result",marker}};root.output_schema[0].name="result";
+    query.native_blocks={leaf,derived,root};query.native_root=3;
+    auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+    auto scalar=planning_cast<const c::ScalarSubquery>(planning_cast<const c::Alias>(project->project_list()[0])->child());
+    check(scalar && scalar->outer_attrs().size()==1 && scalar->outer_attrs()[0]->references().contains(*project->child()->output()[0]),
+        "derived block retains the legal grandparent occurrence by lexical parent ID");
+    auto forbidden=std::make_shared<BoundExpression>(*outer);forbidden->integer=1;
+    query.native_blocks[0].projections[0].expression=forbidden;
+    rejects([&]{build_catalyst_query(connection,query);},"Catalyst ingress outer");
+    // Set branches have their own parent IDs; both retain the same legal
+    // grandparent, while allocating independent local plan identities.
+    leaf.parent=3;leaf.projections={{"key",outer}};
+    NativeQueryBlock united;united.kind=NativeQueryKind::UnionAll;united.left=1;united.right=2;
+    united.parent=4;united.output_schema=leaf.output_schema;
+    root.subqueries={{NativeQuerySubqueryKind::Scalar,3,{}}};
+    query.native_blocks={leaf,leaf,united,root};query.native_root=4;
+    project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+    scalar=planning_cast<const c::ScalarSubquery>(planning_cast<const c::Alias>(project->project_list()[0])->child());
+    check(scalar && !scalar->outer_attrs().empty(),"set branches retain legal lexical ancestors");
+}
 void source_free(d::Connection &connection) {
     TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
     test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
@@ -1047,6 +1136,6 @@ void source_free(d::Connection &connection) {
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {prepared_fixed_projection_closure(connection);scan_filter_project(connection);terminal_clauses(connection);arithmetic_terminal_order(connection);arithmetic_project(connection);arithmetic_filter(connection);arithmetic_filter_scope(connection);arithmetic_sort_preparation(connection);hidden_terminal_order(connection);joins(connection);aggregates(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection); }); read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+    try { d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {prepared_fixed_projection_closure(connection);scan_filter_project(connection);terminal_clauses(connection);arithmetic_terminal_order(connection);arithmetic_project(connection);arithmetic_filter(connection);arithmetic_filter_scope(connection);arithmetic_sort_preparation(connection);hidden_terminal_order(connection);joins(connection);aggregates(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);expression_subquery_ingress(connection);nested_outer_scope_ingress(connection);source_free(connection); }); read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

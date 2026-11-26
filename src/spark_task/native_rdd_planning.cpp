@@ -58,7 +58,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             self(self,join->left());self(self,join->right());return;
         }
         if (const auto broadcast = execution::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(node)) {
-            require(e::joins::NativeBroadcastJoinSides(broadcast->build_side()).supports(broadcast->join_type()) && !broadcast->is_null_aware_anti_join(),
+            require(e::joins::NativeBroadcastJoinSides(broadcast->build_side()).supports(broadcast->join_type()),
                 "native broadcast region requires Inner either build side, LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
             self(self,broadcast->left());self(self,broadcast->right());return;
         }
@@ -121,7 +121,8 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                 bool(access.cast<const execution::BaseLimitExec>(region)) || bool(access.cast<const execution::SortExec>(region)) ||
                 bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::CollectTailExec>(region)) ||
                 bool(access.cast<const execution::TakeOrderedAndProjectExec>(region)) || bool(access.cast<const execution::UnionExec>(region)) ||
-                bool(access.cast<const execution::CoalesceExec>(region)) || bool(access.cast<const execution::exchange::ShuffleExchangeExec>(region)),
+                bool(access.cast<const execution::CoalesceExec>(region)) || bool(access.cast<const execution::exchange::ShuffleExchangeExec>(region)) ||
+                bool(access.cast<const execution::joins::BroadcastNestedLoopJoinExec>(region)),
                 "OneRowRelation requires a qualified row-domain consumer");
         auto member = access.member(input);
         if (dependencies->at(i)->rdd_node() != inputs[i]->native_core())
@@ -733,7 +734,7 @@ void qualify_join(const Join &join,
 } // namespace
 
 namespace {
-void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent) {
+void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent,bool complete_build=false) {
     auto leaf=parent;
     while(const auto narrow=execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf)) {
         require(::lemo::is_native_projection(narrow->region()) ||
@@ -745,9 +746,37 @@ void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent) {
             !narrow->native_core()->is_checkpointed_and_materialized(),"native broadcast input does not support cached/checkpointed lineage");
         leaf=narrow->parent();
     }
-    require(bool(execution::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(leaf)) &&
-        parent->get_num_partitions()>0 && leaf->native_core()->get_storage_level()->equals(*storage::StorageLevel::none()) &&
-        !leaf->native_core()->is_checkpointed_and_materialized(),"native broadcast input requires a positive uncached fixed-source domain");
+    auto access=execution::CurrentAccess::get();
+    // Each computed producer already owns its validated layout and actual RDD
+    // dependencies. The entry materializes its complete output in the existing
+    // Broadcast exchange; it must not be mistaken for a fresh fixed scan.
+    const auto coalesced=access.cast<const NativeCoalescedPlanningRDD>(leaf);
+    if(coalesced) {
+        const auto node=access.cast<const e::CoalesceExec>(coalesced->region());
+        require(node && node->num_partitions()==1 && coalesced->parent()->get_num_partitions()==0,
+            "broadcast empty adapter requires the actual zero-partition parent and Coalesce(1)");
+        coalesced->validate();qualify_broadcast_parent(coalesced->parent());
+    }
+    const bool supported=access.cast<const NativeDataSourcePlanningRDD>(leaf) ||
+        access.cast<const NativeAggregatePlanningRDD>(leaf) || access.cast<const NativeJoinPlanningRDD>(leaf) ||
+        access.cast<const NativeBroadcastJoinPlanningRDD>(leaf) || access.cast<const NativeShuffledPlanningRDD>(leaf) ||
+        access.cast<const NativeCollectLimitPlanningRDD>(leaf) || access.cast<const NativeTakeOrderedPlanningRDD>(leaf) ||
+        access.cast<const NativeOneRowPlanningRDD>(leaf) || access.cast<const NativeLocalTablePlanningRDD>(leaf) ||
+        access.cast<const NativeUnionPlanningRDD>(leaf) || access.cast<const NativeEmptyPlanningRDD>(leaf) || coalesced;
+    require(supported &&
+        (!complete_build || parent->get_num_partitions()>0) && leaf->native_core()->get_storage_level()->equals(*storage::StorageLevel::none()) &&
+        !leaf->native_core()->is_checkpointed_and_materialized(),"native broadcast input requires a positive uncached actual native producer domain");
+}
+bool matches_broadcast_build(e::PlanningBorrow<const e::exchange::BroadcastExchangeExec> exchange,
+        NativeBatchPlanningRDD::Ptr build) {
+    if(!exchange || !build)return false;
+    if(exchange->child()->fast_equals(*build->region()))return true;
+    const auto empty=e::CurrentAccess::get().cast<const NativeCoalescedPlanningRDD>(build);
+    if(!empty || empty->parent()->get_num_partitions()!=0)return false;
+    const auto node=e::CurrentAccess::get().cast<const e::CoalesceExec>(empty->region());
+    if(!node || node->num_partitions()!=1 || !exchange->child()->fast_equals(*empty->parent()->region()))return false;
+    empty->validate();
+    return same_attributes(exchange->output(),empty->region()->output());
 }
 }
 NativeBroadcastJoinPlanningRDD::GCArgs NativeBroadcastJoinPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
@@ -756,7 +785,7 @@ NativeBroadcastJoinPlanningRDD::GCArgs NativeBroadcastJoinPlanningRDD::prepare(e
     require(node && stream && build && stream->services()==services.get() && build->services()==services.get() &&
         stream->context()==build->context() && declaration.parent()==build->native_core() &&
         declaration.schema()==native_rdd_task_output_schema(*build),"native broadcast mixes query/build ownership or schema");
-    qualify_broadcast_parent(stream);qualify_broadcast_parent(build);
+    qualify_broadcast_parent(stream);qualify_broadcast_parent(build,true);
     auto region=node->clone();
     require(access.cast<const e::joins::BroadcastHashJoinExec>(region) || access.cast<const e::joins::BroadcastNestedLoopJoinExec>(region),
         "native broadcast requires its selected Hash/NestedLoop physical Join");
@@ -812,16 +841,16 @@ void NativeBroadcastJoinPlanningRDD::validate() const {
     const auto roles=sides();
     const auto exchange=join?access.cast<const e::exchange::BroadcastExchangeExec>(join->children()[roles.build_index]):nullptr;
     const auto mode=exchange?access.cast<const e::joins::HashedRelationBroadcastMode>(exchange->mode()):nullptr;
-    const bool hash_valid=hash && roles.supports(hash->join_type()) && !hash->is_null_aware_anti_join() &&
-        mode && !mode->is_null_aware();
+    const bool hash_valid=hash && roles.supports(hash->join_type()) &&
+        mode && mode->is_null_aware()==hash->is_null_aware_anti_join();
     const bool loop_valid=loop && roles.supports(loop->join_type()) &&
         exchange && access.cast<const c::IdentityBroadcastMode>(exchange->mode());
     require(join && (hash_valid || loop_valid) && exchange &&
-        join->children()[roles.stream_index]->fast_equals(*stream()->region()) && exchange->child()->fast_equals(*build()->region()) &&
+        join->children()[roles.stream_index]->fast_equals(*stream()->region()) && matches_broadcast_build(exchange,build()) &&
         same_attributes(join->children()[roles.stream_index]->output(),stream()->region()->output()) &&
         same_attributes(exchange->output(),build()->region()->output()) &&
         e::exchange::ValidateRequirements::validate_node(*join),"native broadcast differs from its supported Join/mode/children");
-    qualify_broadcast_parent(stream());qualify_broadcast_parent(build());
+    qualify_broadcast_parent(stream());qualify_broadcast_parent(build(),true);
     const auto core=std::dynamic_pointer_cast<NativeBroadcastJoinRDD>(native_core());
     require(core && core->stream()==stream()->native_core() && core->build().parent()==declaration().parent() &&
         declaration().parent()==build()->native_core() && declaration().schema()==native_rdd_task_output_schema(*build()) &&

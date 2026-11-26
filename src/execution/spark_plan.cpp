@@ -67,11 +67,14 @@ void SparkPlan::bind_rdd_backend(PlanningBorrow<const SparkPlanRDDBackend> backe
     std::vector<std::unique_lock<std::mutex>> locks;
     for (auto *node : nodes) locks.emplace_back(node->rdd_backend_mutex_);
     for (auto *node : nodes) {
-        if (node->fields_.get<2>()) throw std::logic_error("SparkPlan RDD binding after execution started");
+        if (node->fields_.get<2>() && (!node->fields_.get<3>() || access.local(node->fields_.get<3>()) != backend))
+            throw std::logic_error("SparkPlan RDD binding after execution started");
         if (node->fields_.get<3>() && access.local(node->fields_.get<3>()) != backend)
             throw std::logic_error("SparkPlan has a conflicting RDD backend");
     }
-    for (auto *node : nodes) node->fields_.get<3>() = stored;
+    // Preparation actions may already have executed a subtree. Reaffirming
+    // its identical immutable backend is legal; never change a started node.
+    for (auto *node : nodes) if (!node->fields_.get<3>()) node->fields_.get<3>() = stored;
 }
 PlanningBorrow<const SparkPlanRDDBackend> SparkPlan::rdd_backend() const {
     std::lock_guard<std::mutex> lock(rdd_backend_mutex_);

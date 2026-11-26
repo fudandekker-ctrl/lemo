@@ -79,13 +79,14 @@ void filters(Fixture&f){
 }
 void value_contexts(Fixture&f){
  auto x=attr("x"),a=attr("a");auto left=relation({x}),right=relation({a});auto in=f.in(x,right);auto outer=make<Project>(Names{make<Alias>(in,"member")},left);
- auto result=as<Project>(f.rewrite(outer));auto j=joins(result);check(j.size()==1&&dynamic_cast<const ExistenceJoin*>(j[0]->join_type().operator->()),"qualified IN projection uses ExistenceJoin");
- auto exists=as<Attribute>(as<Alias>(result->project_list()[0])->child());check(!exists->nullable(),"existence marker is non-null");
+ auto result=as<Project>(f.rewrite(outer));auto j=joins(result);check(j.size()==1&&dynamic_cast<const NullableMarkJoin*>(j[0]->join_type().operator->()),"IN projection uses nullable native mark");
+ auto exists=as<Attribute>(as<Alias>(result->project_list()[0])->child());check(exists->nullable(),"membership marker retains UNKNOWN");
  auto compound=make<Filter>(make<Or>(f.eq(x,lit(1)),make<Not>(in)),left);auto nested=f.rewrite(compound);
- check(dynamic_cast<const ExistenceJoin*>(joins(nested)[0]->join_type().operator->())&&bool(cast<const Or>(*joins(nested)[0]->condition())),"source nested NOT IN branch retained for qualified domain");
- auto nullable=f.in(attr("nullable",true),right);rejects([&]{f.rewrite(make<Project>(Names{make<Alias>(nullable,"unknown")},relation({as<Attribute>(nullable->values()[0])})));},"nullable value IN explicitly rejected instead of UNKNOWN to false");
+ check(dynamic_cast<const NullableMarkJoin*>(joins(nested)[0]->join_type().operator->())&&bool(cast<const EqualTo>(*joins(nested)[0]->condition())),"nested NOT IN retains nullable mark and outer negation");
+ auto nullable=f.in(attr("nullable",true),right);auto nullable_plan=f.rewrite(make<Project>(Names{make<Alias>(nullable,"unknown")},relation({as<Attribute>(nullable->values()[0])})));
+ check(bool(cast<const NullableMarkJoin>(joins(nullable_plan)[0]->join_type())),"nullable value IN keeps a qualified three-valued mark");
  auto shared=f.in(x,left);auto nested_shared=make<Filter>(make<Or>(f.eq(x,lit(1)),make<Not>(shared)),left);
- rejects([&]{f.rewrite(nested_shared);},"source nested NOT IN conflicting attribute path requires analyzed dedup");
+ auto shared_result=f.rewrite(nested_shared);check(joins(shared_result)[0]->duplicate_resolved(),"nested quantified self-reference retains deduplicated inputs");
  auto direct=f.rewrite(make<Filter>(shared,left));check(joins(direct)[0]->right()->output()[0]->expr_id()!=x->expr_id(),"direct IN self-join duplicates aliased before equality");
  check(f.rewrite(result)==result,"rewritten projection identity");
 }

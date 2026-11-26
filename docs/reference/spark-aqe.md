@@ -870,17 +870,17 @@ canonicalization 按源先以实际 child.output 规范每个 key，再 copy(nam
 
 
 <a id="collected-subquery-result-interface"></a>
-### 已完成原生子查询结果接口（已实现，生产收集/状态未安装、未验证）
+### 已完成原生子查询结果接口（普通标量准备已接，生产广播仍未安装、未验证）
 
 本包在保留上一包 marker 未提交工作的基础上保护修改后同步 `origin/develop-spark` / `d1f2260cb873ba3b85fdd4510b715a8c7784643a` 并恢复；用户已明确确认前节结果接口方案，仍不编译/测试。实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 subquery.scala:117–181，以及 basicPhysicalOperators.scala:901–916 的 ReusedSubqueryExec.executeCollect 精确委托。实际核读 SubquerySuite.scala 的 SPARK-27279 和 whole-plan reuse 对实际代表身份的断言，未运行 JVM suite。原方案中的结果接口本次落地，未计完整 InSubqueryExec 状态流完成。
 
-[CollectedSubqueryResult](../../include/lemo/execution/collected_subquery_result.hpp)是仅代表已完成结果的受管角色，保存准确 types、row_count 和既有 LocalRelationData 存储对象；不创建 LocalRelation LP，不增加 Future、ready 位、发布单元或 Attempt 选择状态。非空对象可以表示真实零行结果，未就绪不能用零行对象代替。[BaseSubqueryExec](../../include/lemo/execution/spark_plan.hpp)增加 owner-local execute_collect 角色，缺 provider 默认明确拒绝；[ReusedSubqueryExec](../../src/execution/reused_subquery_exec.cpp)沿源直接调用实际 child.execute_collect，不经过 execute/prepare、不添加缓存或调度。provider 必须只读取实际完成结果，不得在 planning owner 等待外部 Task；目前只有夹具提供完成结果，生产收集器仍缺。
+[CollectedSubqueryResult](../../include/lemo/execution/collected_subquery_result.hpp)是仅代表已完成结果的受管角色，保存准确 types、row_count 和既有 LocalRelationData 存储对象；不创建 LocalRelation LP，不增加 Future、ready 位、发布单元或 Attempt 选择状态。非空对象可以表示真实零行结果，未就绪不能用零行对象代替。[BaseSubqueryExec](../../include/lemo/execution/spark_plan.hpp)增加 owner-local execute_collect 角色，缺 provider 默认明确拒绝；[ReusedSubqueryExec](../../src/execution/reused_subquery_exec.cpp)沿源直接调用实际 child.execute_collect，不经过 execute/prepare、不添加缓存或调度。provider 必须只读取实际完成结果，不得在 planning owner 等待外部 Task；普通 SubqueryExec 已由 [B01 正式入口准备链](catalyst-rules.md#optimizer-basic-sql-closure)供给实际完成结果；通用/DPP生产广播收集不由该链补齐。
 
 [组合适配器](../../include/lemo/cli/native_subquery_result.hpp)用已有 catalyst_local_relation_data / NativeLocalRelationSnapshot 封闭资格交接复用 NativeLocalRelationData 的原生不可变 backing。它只组合执行角色与原生适配角色，留在两者之上的入口层，不使 lemo_catalyst_duckdb 反向依赖 lemo_spark_execution；没有新增生产库依赖边。复用已有受控 Connection、精确类型校验和标准封闭 wrapper，原任意 shared Connection 仍拒绝；不扫描/投影/比较行、不引入 codec。结果与 backing 由 Member/Trace 和既有 native 资格生命周期保留，最后根释放后沿原收集机制回收。
 
 原 spark_reuse_exchange_and_subquery 夹具补真实 DuckDB 两列含 NULL/重复的 collection 身份/行数、完成 typed 空集、not-ready 拒绝、复用/复制精确委托、失败传播、placeholder 缺 provider 拒绝、任意 Connection 拒绝，以及仅复用计划外根跨 frame/GC 保活与最后根释放。测试目标增加既有 lemo_catalyst_duckdb 链接以创建真实 native backing，仅测试链接，不修改生产依赖。没有声称上述数据完成了 InSubqueryExec 成员查询：此处保留原完整行数据，单列提取/多列行值、lazy inSet、resultBroadcast、canonical 清结果和原生 membership 已由[后继状态切片](#in-subquery-exec-state)接入显式 provider；生产广播/安装仍未完成。
 
-本包与仍未提交的 marker 组成同一固定完整 Git tree 做独立静态审查。按要求未编译、不运行测试、--list 或文档/模块检查器；git diff 检查及源码对照不等于编译/运行通过，后续获准验证仍走 prepare_dev.py / run_tests.py。生产 Result action→collection 数据交接、非 DPP 广播与完整 DPP/default controller 均保留；DAG/Attempt/OutputTracker 权威、Worker wire 和恢复语义未改变。
+本包与仍未提交的 marker 组成同一固定完整 Git tree 做独立静态审查。按要求未编译、不运行测试、--list 或文档/模块检查器；git diff 检查及源码对照不等于编译/运行通过，后续获准验证仍走 prepare_dev.py / run_tests.py。普通 SubqueryExec 的 Result action→collection 数据交接已在 [B01](catalyst-rules.md#optimizer-basic-sql-closure)接入，尚未运行；非 DPP 广播与完整 DPP/default controller 仍保留。DAG/Attempt/OutputTracker 权威、Worker wire 和恢复语义未改变。
 
 
 <a id="in-subquery-exec-state"></a>
