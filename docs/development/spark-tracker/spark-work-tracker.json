@@ -2893,6 +2893,35 @@
       "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-SINGLE-PASS-UNION-RESOLVER",
+      "title": "翻译UnionResolver分支身份与类型合并",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-SINGLE-PASS-UNION-RESOLVER",
+      "source": "固定Spark4.0.1 UnionResolver全文、Resolver构造/分派、原错误工厂和ordinalNumber。",
+      "goal": "保独立scope/mapping、两层ExprId去重、顺序pairwise widening和外层old/new映射；类型策略仍插件化。",
+      "acceptance": "完整模块源码及原Resolver/Validator接线；native wider/真实SQL和Worker组合另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/review。",
+      "next": "继续Resolver/Analyzer源码依赖整包；native wider及STRUCT字段名对齐策略留原owner，不提前放行SQL。",
+      "note": "沿现有query Settings传真实ANSI及Cast，缺wider明确拒绝；byName/missing仍不在single-pass域。",
+      "documents": [
+        "docs/reference/catalyst-rules.md#union-resolver"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

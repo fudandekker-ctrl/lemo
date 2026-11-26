@@ -25,6 +25,10 @@ struct TableIdentifier;
 class QueryCompilationErrors {
 public:
     static AnalysisException view_depth_exceeds_max_resolution_depth_error(const TableIdentifier &, int32_t, const LogicalPlan &);
+    static AnalysisException num_columns_mismatch(const std::string &, size_t expected, size_t invalid_ordinal,
+        size_t actual, const Origin &);
+    static AnalysisException incompatible_column_type_error(const std::string &, size_t column_ordinal, size_t table_ordinal,
+        const duckdb::LogicalType &, const duckdb::LogicalType &, const std::string &hint, const Origin &);
     static AnalysisException ordinal_out_of_bounds_error(int32_t, const LogicalPlan::Attributes &);
     static AnalysisException incompatible_view_schema_change_error(const std::string &, const std::string &, int32_t,
         const LogicalPlan::Attributes &, const std::optional<std::string> &);

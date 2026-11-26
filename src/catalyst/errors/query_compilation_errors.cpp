@@ -269,6 +269,31 @@ AnalysisException QueryCompilationErrors::view_depth_exceeds_max_resolution_dept
     return {"VIEW_EXCEED_MAX_NESTED_DEPTH", "", {{"viewName", quote_resolution_name(identifier.name_parts())},
         {"maxNestedDepth", std::to_string(maximum)}}, plan.origin(), "View exceeds maximum nested resolution depth"};
 }
+namespace {
+std::string source_ordinal_number(size_t value) {
+    if (value == 0) return "first";
+    if (value == 1) return "second";
+    if (value == 2) return "third";
+    return std::to_string(value + 1) + "th";
+}
+std::string source_sql_statement(std::string statement) {
+    for (auto &c : statement) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+    return statement;
+}
+}
+AnalysisException QueryCompilationErrors::num_columns_mismatch(const std::string &operation, size_t expected,
+        size_t invalid_ordinal, size_t actual, const Origin &origin) {
+    return {"NUM_COLUMNS_MISMATCH", "42826", {{"operator", source_sql_statement(operation)}, {"firstNumColumns", std::to_string(expected)},
+        {"invalidOrdinalNum", source_ordinal_number(invalid_ordinal)}, {"invalidNumColumns", std::to_string(actual)}}, origin,
+        "Set operation inputs have different numbers of columns"};
+}
+AnalysisException QueryCompilationErrors::incompatible_column_type_error(const std::string &operation, size_t column,
+        size_t table, const duckdb::LogicalType &left, const duckdb::LogicalType &right, const std::string &hint, const Origin &origin) {
+    return {"INCOMPATIBLE_COLUMN_TYPE", "42825", {{"operator", source_sql_statement(operation)},
+        {"columnOrdinalNumber", source_ordinal_number(column)}, {"tableOrdinalNumber", source_ordinal_number(table)},
+        {"dataType1", "\"" + left.ToString() + "\""}, {"dataType2", "\"" + right.ToString() + "\""}, {"hint", hint}}, origin,
+        "Set operation inputs have incompatible column types"};
+}
 AnalysisException QueryCompilationErrors::ordinal_out_of_bounds_error(int32_t ordinal, const LogicalPlan::Attributes &attributes) {
     std::string names;
     for (const auto &attr : attributes) {

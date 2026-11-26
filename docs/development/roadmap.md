@@ -160,6 +160,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 UnionResolver 完整分支 scope/mapping、源两层去重、pairwise widening/Cast 与外层身份合并已写入并接原 Resolver，见[原 owner](../reference/catalyst-rules.md#union-resolver)。native wider 策略与实际 SQL/Worker 组合未验收；本包未编译/测试/review。
+
 2026-11-26 源码提交 `9b64f1f4e` 已推送 main：single-pass ViewResolver 完整模块与 Resolver 来源栈/View 分派、Guard、视图列及 SchemaBinding Validator 配套已按固定源写入，见[原 owner](../reference/catalyst-catalog.md#single-pass-view-resolver)。保同一 Resolver/metadata/CTE 与 context/config 恢复；captured native 服务和生产 View 构造未闭合，本包未编译/测试/review。
 
 2026-11-26 源码提交 `b1b094633` 已推送 main：ColumnResolutionHelper 定向列/star 递归及视图/零基 ordinal 输出映射已按固定源写入，见[原 owner](../reference/catalyst-rules.md#column-resolution-directed)。保 matched/filtered、深度合并与歧义，生产输入/捕获配置资格未开放；本包未编译/测试/review。

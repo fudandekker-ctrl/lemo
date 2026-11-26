@@ -1067,3 +1067,5 @@ ViewResolution 与 Analyzer retained-config/ANSI companion 归 `lemo_catalyst_an
 ColumnResolutionHelper 的 DataFrame plan ID 递归实现与零基/视图 ordinal、DataFrame star 三个永久 leaf 沿原 `lemo_catalyst_analysis`；现有 plans/expressions 的 output/metadata/AttributeSet 供其消费，不新增反向依赖或状态表，见[定向列 owner](catalyst-rules.md#column-resolution-directed)。
 
 ViewResolver、来源/context 栈、Guard 当前 SQLConf 取值及 View/视图列/Validator 消费归 `lemo_catalyst_analysis`，沿原 Resolver/CTE/metadata 唯一实例。ViewSchemaMode 纯 metadata getter 仍归 plans 并显式接收配置开关，SQLConf 四配置归原 configuration；不新增 plans→analysis/configuration 链接，见[ViewResolver owner](catalyst-catalog.md#single-pass-view-resolver)。
+
+UnionResolver 的原分支 scope/mapping、两层 ExprId 去重与 pairwise widening 调度归 `lemo_catalyst_analysis`；ResolverSettings 的 wider/Cast typed closure 沿原 query 适配注入，实际类型/值计算仍归 DuckDB。原 Union.merge_child_outputs/metadata/nullable 合并留 plans，不反向链接 resolver，见[UnionResolver owner](catalyst-rules.md#union-resolver)。

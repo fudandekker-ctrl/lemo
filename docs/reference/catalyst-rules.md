@@ -135,9 +135,9 @@ validate_plan沿源catch-all将失败包装为INTERNAL_ERROR/XX000并附原计�
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | View、ResolvedInlineTable及view schema显式metadata / logical-nodes + resolver validation | View正式描述已有[合同](#eliminate-view)，single-pass 视图配置/validator 已按[ViewResolver](catalyst-catalog.md#single-pass-view-resolver)接续；[ResolvedInlineTable正式描述与原生求值](#eval-inline-tables)已有，single-pass validator的inline rows表达式分支仍待接入，当前继续拒绝该域。源 schema binding 及 AUTO_GENERATED_ALIAS 忽略合同已写入，同包未执行运行验证 |
-| Union不同STRUCT字段名的原生类型对齐 / analysis type coercion + logical Union | 既有Union.output明确拒绝未对齐类型；补原生类型对齐及输出合并合同后再验证该形状，不靠删除输出校验或静默Gather接受 |
+| Union不同STRUCT字段名的原生类型对齐 / analysis type coercion + logical Union | [UnionResolver](#union-resolver) 已将该形状路由原 native wider/Cast 边界，既有 Union.output 仍拒绝未对齐类型；生产 wider 策略与 native 值组合仍未安装/验收，不靠删除输出校验或静默 Gather 接受 |
 | ArraysZip/TimeZoneAwareExpression / expressions + resolver validation | ArraysZip仍缺names描述；[TimeZoneAwareExpression及validator的时区分支](#compute-current-time)已有。当前Cast沿已确定DuckDB语义检查native binding，不臆造JVM逐表达式timezone；完整原生BindingEnvironment仍待闭合 |
-| 完整ExpressionIdAssigner/Resolver组合验证 / analysis resolver | 类机制已移植；仍需真实Resolver叶子/Union选中输出、嵌套分支、名称/metadata及源SQL/DataFrame组合证据。直接类测试不等于数据帧API支持 |
+| 完整ExpressionIdAssigner/Resolver组合验证 / analysis resolver | 类机制及[UnionResolver](#union-resolver) 的真实叶子/分支 mapping 消费已写入；仍需运行核验选中输出、嵌套分支、名称/metadata及源SQL/DataFrame组合。直接类测试不等于数据帧API支持 |
 | 默认Analyzer与QueryExecution / analysis | Runner/Hybrid已按各自合同组合当前节点域；默认Analyzer仍抽象。Runner每次创建validator、执行CleanupAliases及扩展检查。不能把此校验器用作固定点CheckAnalysis替代品或提前发送tracker分析完成事件 |
 
 <a id="cte-scope-registry"></a>
@@ -270,11 +270,32 @@ NameScopeStack初始空scope，overwrite_top创建新scope（不会修改保留�
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | MetadataResolver/BridgedRelationMetadataProvider、RelationResolution与FunctionResolution / analysis与目录适配 | metadata入口/预遍历/bridge身份与持续性已按源接入；native table/temp-view/time-travel和完整FunctionResolution/永久函数目录仍拒绝或未接入，继续接受控PG/DuckDB目录，不以测试fixture的None替代真实查询。全局规划仍只有新框架，不能为接线调用旧整体DuckDB planner |
-| 其余operator resolver与配置 / analysis resolver | UnresolvedWith、UnresolvedRelation的CTE命中及已预取metadata/bridge命中路径已接入；真实native关系lookup、View、Union、inline table、subquery列别名、Local/GlobalLimit等仍未完成；补原职责与scope/mapping/config调用，再验证合法/拒绝路径，不能从节点已定义推导解析已支持 |
+| 其余operator resolver与配置 / analysis resolver | UnresolvedWith、UnresolvedRelation的CTE命中及已预取metadata/bridge命中路径已接入；View 已按[原模块](catalyst-catalog.md#single-pass-view-resolver)接续，Union 已按[原模块](#union-resolver)写入；真实 native 关系 lookup、inline table、subquery 列别名、Local/GlobalLimit 等仍未完成；补原职责与scope/mapping/config调用，再验证合法/拒绝路径，不能从节点已定义推导解析已支持 |
 | 专用表达式resolver与原生类型准备 / analysis及DuckDB适配 | BinaryArithmetic/Predicate/Conditional/Function/Aggregate/UpCast/TimeZone等专用分派及generic binder尚未接，当前明确拒绝；按源相同位置与顺序调用DuckDB并回写永久Cast/绑定事实，未支持重载/类型分支登记而不吞错误 |
 | Star/View-column及诊断 / analysis expressions | Star/ResolvedStar描述已有[节点合同](catalyst-expressions.md#star)，UnresolvedStar/Base 已有永久节点，NameScope.expand_star 已按[Star 消费包](#resolve-references-star)接入；View-column 与 single-pass Guard/ExpressionResolver 已按[ViewResolver](catalyst-catalog.md#single-pass-view-resolver)接续；Star 的 Project 分派仍未完整接通，不能据 helper 存在称已放行 SQL。补节点后保留源Project专用展开与outside-Project明确控制流异常。已有UnresolvedNamedLambdaVariable按源抛ExplicitlyUnsupportedResolverFeature，不把其他未知NamedExpression归入Hybrid可回退类 |
 | ResolverRunner/Hybrid/默认Analyzer / analysis | owned LP、metadata与[ResolverRunner](#resolver-runner)的context/独立validator/CleanupAliases/extended checks已组合；Hybrid已接当前节点域；native元信息/函数类型、默认Analyzer及PG仍未接。不声明已经生产切换 |
 | PlanLogger非ASCII展示宽度 / analysis诊断 | ASCII逐行差异与对齐已实现；源JVM为UTF-16单元宽度，当前按UTF-8字节。后续统一元信息字宽并补非ASCII展示验证，不影响本批名称/身份合同 |
+
+<a id="union-resolver"></a>
+## UnionResolver：分支身份、两层去重与类型合并
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 UnionResolver.scala 全文已翻译到[声明](../../include/lemo/catalyst/analysis/resolver/union_resolver.hpp)和[实现](../../src/catalyst/analysis/resolver/union_resolver.cpp)，并由原 Resolver 创建/持有和 Union typed 分派调用。完整顺序为 old output/old child outputs（仅输入已 resolved）→各分支新 NameScope 和原 ExpressionIdAssigner 新 mapping→projection-based 去重→individual-output 去重→按需类型检查/转换→跨分支 ID 冲突断言→Union.merge_child_outputs/overwrite_top→外层 create_mapping(new,old)→复制原 Union。不是调用 fixed-point ResolveUnion 或 WidenSetOperationTypes 来代替此 single-pass 模块。
+
+每个 child 严格按声明顺序由同一个 Resolver 解析；只有第0个 child 将 leftmost=true 传入原 mapping 栈，该标志仍与外层 leftmost 合取，不能把嵌套右支变成全局左最分支。作用域与 mapping 正常/异常退出都沿既有 RAII 恢复。合并后才创建外层 mapping，保部分 resolved DataFrame 子树的旧输出位置映射和原 ExprId/process identity；不新增另一份 ID 分配器、引用表或候选缓存。
+
+projection-based compatibility 去重只在 old child outputs 存在时运行；对 **解析后的 LeafNode 跳过且不登记其 old IDs**。其余 child 按源 exists 顺序检查老身份冲突，不用已被 assigner 重分配的新身份判断。冲突时为该分支全部输出放 Alias/Project，不将该分支 old IDs 加入共享集合；无冲突才登记该分支 old IDs。源这个看似冗余的投影层用于保持 fixed-point 计划形状，不能因为 native ID 已唯一就删除。
+
+individual-output 去重在每个 child 内单独登记 seen ExprId；首个保原 Attribute，后续相同身份创建新 Alias，并把该属性原 metadata 加 `__is_duplicate = null`。这是名字解析候选抑制标记，不是 SQL NULL 结果或跨支去重。只有本支确实有重复时才创建 Project；保分支/列顺序和新输出身份。这样 `a,a UNION a,b` 的第二列不会在后续 distinct/grouping 中被身份折叠；没有在此实现集合行去重或引入执行算子。
+
+类型 widening 保源“按 child 顺序 fold、每 child 从左到右逐列 pairwise”的调用关系，不将所有输入一次性集合合并或只看第一对。列数不等先抛源 NUM_COLUMNS_MISMATCH/42826；需要 widening 但无 native provider 为 UnsupportedAnalysisPath，不能伪装类型不兼容；provider 返回 nullopt 才是 INCOMPATIBLE_COLUMN_TYPE/42825，真实绑定异常原样传播。目标类型必须 complete。转换只给严格 AnnotatedType 不等的输出创建原 CastSupport.native Cast→Alias→Project，完全相同者保原 Attribute/identity；类型/表达式值由 DuckDB 绑定和执行，helper 不计算或引入 SQL 字符串 planner。
+
+**必要 native 适配：** 源 needToCoerceChildOutputs 使用 equalsStructurally(ignoreNullability=true)。DuckDB LogicalType 不存 nested nullable/metadata，原注解合并继续由已有 Union.merge_child_outputs/union_annotations 承担；native 类型完全相同的输入跳过 widening。DuckDB STRUCT 的字段名属于实际 native 类型，而既有 Union merge 要求类型精确对齐，因此 differing STRUCT field names 也走显式 wider/Cast 边界，不沿源的“仅结构相同”直接送给严格 merge。不删除或放宽 merge 校验，不自行生成一套 C++ type lattice；未安装对应 provider 时该域明确未资格。类型名诊断使用原 DuckDB ToString，完整 Spark 类型名/注解文字仍是外围映射待办。
+
+**配置及 C++ 存储：** 原 ResolverSettings 增加 typed `union_wider_type(left,right,ansi)`、原 CastFactory 和 `union_ansi_enabled`（组件默认沿 Spark4 ANSI=true），由 FieldCodec/PlanningFields 存储/Trace。ANSI 与源 private val typeCoercion 一样在创建 helper 时固定，不在每对类型合并时重选；native Analyzer 工厂从真实 query SQLConf 传入该值，并复用原 services.cast。构造纯 Resolver 不新增 SQLConf 全局 runtime 访问要求。Query-owned wider provider 可以区分 ANSI/普通策略，生产 read profile 本来排除 mixed-type，当前没有虚构完整 native wider 策略。helper 沿 Project/View 的显式 ownerBorrow 调用，真正执行前核对自身、scope、ExpressionResolver、assigner 的原对象身份；不在 prepare 保存未发布父对象回链。长期只有原 Member/Closure/native bool，所有 children/outputs/old outputs 是当前帧借用，consume 构造 noexcept。
+
+错误沿原 QueryCompilationErrors 两工厂，保 source ordinalNumber（0=first、1=second、2=third）的格式和 UnionResolver **实际传参**：numColumnsMismatch 是 childIndex+1；incompatible 的 columnIndex 不增、table 为源两次增量 childIndex+2。这里不根据诊断“应该是第几列/分支”擅自修正固定源下标约定。保 operator/type/hint/原 Union origin 与 SQLSTATE；错误声明和工厂存在不作为运行诊断已验证的证据。
+
+**保留边界与证据：** 原 Guard 已允许 positional Union，并保持 byName/allowMissingCol=false；direct helper 对这两种不合格形状也明确拒绝，不把它们按位置解释。单 child 最终仍由原 resolved/Validator 域约束；不是移植整个 set operation 家族。真实 PG、默认 Hybrid 开关、single-pass 未实现的 inline/limit/函数/类型 resolver、生产 mixed-type/STRUCT 对齐 provider 和 Worker 执行均未由此开放。读取固定 UnionResolver.scala 全文、原 Resolver 构造/分派、QueryCompilationErrors:4298–4338 与 QueryErrorsBase.ordinalNumber 及对应错误资源；固定 DataFrameSetOperationsSuite 的多支 UNION ALL、distinct 嵌套、unionByName 类型与列数错误只作源合同参照，不能当 positional single-pass 已验收。未定位同名 UnionResolverSuite（固定树无该文件），不把404当测试结果；现有 resolution_validator_test.cpp:79–93 的跨支冲突/单支/arity/STRUCT 对齐断言与 ExpressionIdAssigner 原实现已读取。**本包没有编译、测试、新增/修改测试或独立 review**；只记录源码及调用接线，不宣称 native wider 或正式 SQL 已跑通。
 
 <a id="resolver-runner"></a>
 ## ResolverRunner 完成解析的阶段合同

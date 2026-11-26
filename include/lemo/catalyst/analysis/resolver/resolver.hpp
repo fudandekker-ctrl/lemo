@@ -21,6 +21,7 @@
 #include "lemo/catalyst/analysis/resolver/delegates_resolution_to_extensions.hpp"
 #include "lemo/catalyst/analysis/resolver/resolves_operator_children.hpp"
 #include "lemo/catalyst/analysis/resolver/plan_logger.hpp"
+#include "lemo/catalyst/analysis/resolver/union_resolver.hpp"
 #include "lemo/catalyst/catalog/lookup_catalog.hpp"
 namespace lemo::catalyst {
 class CatalogManager;
@@ -39,6 +40,9 @@ struct ResolverSettings {
     NameScopeSettings name_scope;
     PlanLoggerSettings plan_logger;
     LookupCatalogSettings lookup_catalog;
+    UnionResolver::FindWiderTypeForTwo union_wider_type;
+    CastSupport::CastFactory union_cast;
+    bool union_ansi_enabled = true;
 };
 class ResolverSettingsStored {
     friend struct FieldCodec<ResolverSettings>;
@@ -46,8 +50,11 @@ class ResolverSettingsStored {
     using S0 = typename FieldCodec<decltype(ResolverSettings::name_scope)>::Stored;
     using S1 = typename FieldCodec<decltype(ResolverSettings::plan_logger)>::Stored;
     using S2 = typename FieldCodec<decltype(ResolverSettings::lookup_catalog)>::Stored;
-    using Fields = PlanningFields<S0, S1, S2>;
-    explicit ResolverSettingsStored(std::tuple<S0, S1, S2> &&values) noexcept : fields_(std::move(values)) {}
+    using S3 = typename FieldCodec<decltype(ResolverSettings::union_wider_type)>::Stored;
+    using S4 = typename FieldCodec<decltype(ResolverSettings::union_cast)>::Stored;
+    using S5 = typename FieldCodec<decltype(ResolverSettings::union_ansi_enabled)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2, S3, S4, S5>;
+    explicit ResolverSettingsStored(std::tuple<S0, S1, S2, S3, S4, S5> &&values) noexcept : fields_(std::move(values)) {}
 public:
     ResolverSettingsStored(ResolverSettingsStored &&) noexcept = default;
     ResolverSettingsStored(const ResolverSettingsStored &) = default;
@@ -66,7 +73,10 @@ template<> struct FieldCodec<ResolverSettings> {
     static Stored store(PlanningOwnerAccess &access, ResolverSettings value) {
         return Stored({FieldCodec<decltype(ResolverSettings::name_scope)>::store(access, std::move(value.name_scope)),
             FieldCodec<decltype(ResolverSettings::plan_logger)>::store(access, std::move(value.plan_logger)),
-            FieldCodec<decltype(ResolverSettings::lookup_catalog)>::store(access, std::move(value.lookup_catalog))});
+            FieldCodec<decltype(ResolverSettings::lookup_catalog)>::store(access, std::move(value.lookup_catalog)),
+            FieldCodec<decltype(ResolverSettings::union_wider_type)>::store(access, std::move(value.union_wider_type)),
+            FieldCodec<decltype(ResolverSettings::union_cast)>::store(access, std::move(value.union_cast)),
+            FieldCodec<decltype(ResolverSettings::union_ansi_enabled)>::store(access, value.union_ansi_enabled)});
     }
 };
 template<> struct FieldRead<ResolverSettingsStored> {
@@ -75,7 +85,10 @@ template<> struct FieldRead<ResolverSettingsStored> {
         value.pin_into(access);
         return {FieldRead<typename FieldCodec<decltype(ResolverSettings::name_scope)>::Stored>::read(access, value.fields_.get<0>()),
             FieldRead<typename FieldCodec<decltype(ResolverSettings::plan_logger)>::Stored>::read(access, value.fields_.get<1>()),
-            FieldRead<typename FieldCodec<decltype(ResolverSettings::lookup_catalog)>::Stored>::read(access, value.fields_.get<2>())};
+            FieldRead<typename FieldCodec<decltype(ResolverSettings::lookup_catalog)>::Stored>::read(access, value.fields_.get<2>()),
+            FieldRead<typename FieldCodec<decltype(ResolverSettings::union_wider_type)>::Stored>::read(access, value.fields_.get<3>()),
+            FieldRead<typename FieldCodec<decltype(ResolverSettings::union_cast)>::Stored>::read(access, value.fields_.get<4>()),
+            FieldRead<typename FieldCodec<decltype(ResolverSettings::union_ansi_enabled)>::Stored>::read(access, value.fields_.get<5>())};
     }
 };
 
@@ -85,7 +98,7 @@ class Resolver : public execution::PlanningHeapObject,public LogicalPlanResolver
 public:using Extensions=std::vector<PlanningBorrow<const ResolverExtension>>;
 protected:
     using StoredExtensions=std::vector<cppgc::Member<const ResolverExtension>>;
-    struct BaseGCArgs{std::tuple<cppgc::Member<const CatalogManager>,StoredExtensions,StoredExtensions,ResolverSettingsStored,cppgc::Member<const NameScopeStack>,cppgc::Member<const CteRegistry>,cppgc::Member<const PlanLogger>,cppgc::Member<const RelationResolution>,cppgc::Member<const FunctionResolution>,cppgc::Member<const ExpressionResolver>,cppgc::Member<const ProjectResolver>,cppgc::Member<const RelationMetadataProvider>,cppgc::Member<const ViewResolver>> fields;};
+    struct BaseGCArgs{std::tuple<cppgc::Member<const CatalogManager>,StoredExtensions,StoredExtensions,ResolverSettingsStored,cppgc::Member<const NameScopeStack>,cppgc::Member<const CteRegistry>,cppgc::Member<const PlanLogger>,cppgc::Member<const RelationResolution>,cppgc::Member<const FunctionResolution>,cppgc::Member<const ExpressionResolver>,cppgc::Member<const ProjectResolver>,cppgc::Member<const RelationMetadataProvider>,cppgc::Member<const ViewResolver>,cppgc::Member<const UnionResolver>> fields;};
     static BaseGCArgs prepare_base(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,Extensions = {},Extensions = {},ResolverSettings = {});
     Resolver(PlanningOwnerAccess &access,BaseGCArgs &&args) noexcept
         : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
@@ -107,6 +120,7 @@ public:
     PlanningBorrow<const CteRegistry> get_cte_registry()const{auto access=CurrentAccess::get();return access.local(fields_.get<5>());}
     PlanningBorrow<const ExpressionResolver> get_expression_resolver()const;
     PlanningBorrow<const ViewResolver> get_view_resolver()const;
+    PlanningBorrow<const UnionResolver> get_union_resolver()const;
 private:
     LogicalPlan::Ptr resolve_with(const PlanningBorrow<const UnresolvedWith> &)const;
     LogicalPlan::Ptr resolve_relation(const PlanningBorrow<const UnresolvedRelation> &)const;
@@ -119,6 +133,6 @@ private:
     PlanningBorrow<const ProjectResolver> project_resolver()const;
     PlanningBorrow<const RelationMetadataProvider> relation_metadata_provider()const;
     PlanningBorrow<const ExpressionIdAssigner> expression_id_assigner()const;
-    mutable PlanningFields<cppgc::Member<const CatalogManager>,StoredExtensions,StoredExtensions,ResolverSettingsStored,cppgc::Member<const NameScopeStack>,cppgc::Member<const CteRegistry>,cppgc::Member<const PlanLogger>,cppgc::Member<const RelationResolution>,cppgc::Member<const FunctionResolution>,cppgc::Member<const ExpressionResolver>,cppgc::Member<const ProjectResolver>,cppgc::Member<const RelationMetadataProvider>,cppgc::Member<const ViewResolver>> fields_;
+    mutable PlanningFields<cppgc::Member<const CatalogManager>,StoredExtensions,StoredExtensions,ResolverSettingsStored,cppgc::Member<const NameScopeStack>,cppgc::Member<const CteRegistry>,cppgc::Member<const PlanLogger>,cppgc::Member<const RelationResolution>,cppgc::Member<const FunctionResolution>,cppgc::Member<const ExpressionResolver>,cppgc::Member<const ProjectResolver>,cppgc::Member<const RelationMetadataProvider>,cppgc::Member<const ViewResolver>,cppgc::Member<const UnionResolver>> fields_;
 };
 } // namespace lemo::catalyst

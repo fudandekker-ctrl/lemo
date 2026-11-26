@@ -54,6 +54,7 @@ Resolver::BaseGCArgs Resolver::prepare_base(PlanningOwnerAccess &access,Planning
     auto projects=NodeFactory<ProjectResolver>::make(access,scopes,expressions,settings.name_scope.lateral_column_alias_implicit_enabled);
     PlanningBorrow<const RelationMetadataProvider> metadata;
     if(relations)metadata=NodeFactory<MetadataResolver>::make(access,catalog,relations,metadata_extensions,settings.lookup_catalog);
+    auto unions=NodeFactory<UnionResolver>::make(access,scopes,expressions,settings.union_wider_type,settings.union_cast,settings.union_ansi_enabled);
     PlanningBorrow<const ViewResolver> views;
     if(catalog)views=NodeFactory<ViewResolver>::make(access,catalog,ctes);
     for(const auto &extension:extensions)if(!extension)throw std::invalid_argument("null ResolverExtension");
@@ -61,7 +62,7 @@ Resolver::BaseGCArgs Resolver::prepare_base(PlanningOwnerAccess &access,Planning
     StoredExtensions stored_extensions,stored_metadata;
     for(const auto &extension:extensions)stored_extensions.push_back(access.member(extension));
     for(const auto &extension:metadata_extensions)stored_metadata.push_back(access.member(extension));
-    return {{access.member(catalog),std::move(stored_extensions),std::move(stored_metadata),FieldCodec<ResolverSettings>::store(access,std::move(settings)),access.member(scopes),access.member(ctes),access.member(logger),access.member(relations),access.member(functions),access.member(expressions),access.member(projects),access.member(metadata),access.member(views)}};
+    return {{access.member(catalog),std::move(stored_extensions),std::move(stored_metadata),FieldCodec<ResolverSettings>::store(access,std::move(settings)),access.member(scopes),access.member(ctes),access.member(logger),access.member(relations),access.member(functions),access.member(expressions),access.member(projects),access.member(metadata),access.member(views),access.member(unions)}};
 }
 void Resolver::Trace(cppgc::Visitor *v)const{PlanningHeapObject::Trace(v);LogicalPlanResolver::Trace(v);fields_.Trace(v);}
 PlanningBorrow<const CatalogManager> Resolver::catalog_manager()const{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
@@ -71,6 +72,7 @@ PlanningBorrow<const ExpressionResolver> Resolver::get_expression_resolver()cons
 PlanningBorrow<const ProjectResolver> Resolver::project_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<10>());}
 PlanningBorrow<const RelationMetadataProvider> Resolver::relation_metadata_provider()const{auto access=CurrentAccess::get();return access.local(fields_.get<11>());}
 PlanningBorrow<const ViewResolver> Resolver::get_view_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<12>());}
+PlanningBorrow<const UnionResolver> Resolver::get_union_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<13>());}
 PlanningBorrow<const ExpressionIdAssigner> Resolver::expression_id_assigner()const{return get_expression_resolver()->get_expression_id_assigner();}
 LogicalPlan::Ptr Resolver::lookup_metadata_and_resolve(const LogicalPlan::Ptr &plan,
     PlanningBorrow<const AnalyzerBridgeState> bridge) const {
@@ -110,6 +112,8 @@ LogicalPlan::Ptr Resolver::resolve(const LogicalPlan::Ptr &plan) const {
             result = get_view_resolver()->resolve(local_self<Resolver>(), view);
         } else if (auto distinct = CurrentAccess::get().cast<const Distinct>(plan)) {
             result = with_resolved_children(distinct, [&](const LogicalPlan::Ptr &child) { return resolve(child); });
+        } else if (auto union_plan = CurrentAccess::get().cast<const Union>(plan)) {
+            result = get_union_resolver()->resolve(local_self<Resolver>(), union_plan);
         } else if (auto definition = CurrentAccess::get().cast<const CTERelationDef>(plan)) {
             result = handle_leaf_operator([&] { auto planning_access = CurrentAccess::get(); return NodeFactory<CTERelationRef>::make(planning_access,definition->id(), true,
                 definition->output(), definition->is_streaming(), std::nullopt, false); }());

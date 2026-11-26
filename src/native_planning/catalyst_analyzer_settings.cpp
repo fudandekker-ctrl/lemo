@@ -60,6 +60,7 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     result.internal_function_registry = internal_registry;
     result.resolver_guard.case_sensitive_analysis = case_sensitive;
     result.single_pass_resolver.name_scope.name_comparator = names;
+    result.single_pass_resolver.union_ansi_enabled = ansi;
     result.hints.resolver = names;
     result.check_analysis.name_comparator = names;
     result.check_analysis.grouping_type_check = decltype(result.check_analysis.grouping_type_check)::make(access, captures,
@@ -121,6 +122,7 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_cast(
             c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
     });
+    result.single_pass_resolver.union_cast = services.cast;
     auto implicit = native_implicit_type_coercion_bindings(access, connection_lease);
     services.implicit_casts = c::NodeFactory<c::ImplicitTypeCoercion>::make(access, std::move(implicit));
     // The first read domain excludes mixed-type/temporal coercion producers.
