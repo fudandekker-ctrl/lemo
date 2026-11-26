@@ -26,6 +26,9 @@
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include <algorithm>
+#include "lemo/catalyst/expressions/regexp_expressions.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/expressions/foldable_branch_source_roles.hpp"
 
 namespace lemo::catalyst {
 namespace {
@@ -37,10 +40,10 @@ bool supported_unary_expression(const UnaryExpression &expression) {
         dynamic_cast<const Hex *>(&expression) || dynamic_cast<const String2StringExpression<UnaryExpression> *>(&expression) ||
         dynamic_cast<const Ascii *>(&expression) || dynamic_cast<const BitLength *>(&expression) ||
         dynamic_cast<const Chr *>(&expression) || dynamic_cast<const Length *>(&expression) ||
-        dynamic_cast<const Cast *>(&expression) || dynamic_cast<const ExtractValue *>(&expression);
-    // Remaining source families have no permanent nodes yet: Base64, TryEval,
-    // GetDateField/LastDay, ExtractIntervalPart and ArraySetLike. No name-based
-    // or generic callable qualification is substituted for these identities.
+        dynamic_cast<const Cast *>(&expression) || dynamic_cast<const ExtractValue *>(&expression) ||
+        dynamic_cast<const Base64 *>(&expression) || dynamic_cast<const TryEval *>(&expression) ||
+        dynamic_cast<const GetDateField *>(&expression) || dynamic_cast<const LastDay *>(&expression) ||
+        dynamic_cast<const ExtractIntervalPart *>(&expression) || dynamic_cast<const ArraySetLike *>(&expression);
 }
 bool at_most_one_unfoldable(const If &branch) {
     return branch.true_value()->foldable() || branch.false_value()->foldable();
@@ -111,11 +114,27 @@ std::optional<SupportedBinaryExpr::Match> SupportedBinaryExpr::unapply(const Exp
     if (!expression) return {};
     if (dynamic_cast<const BinaryComparison *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const StringPredicate *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
         dynamic_cast<const BinaryArithmetic *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const BinaryMathExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
-        dynamic_cast<const RoundBase *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
-        return Match{expression,expression->children()[0],expression->children()[1]};
+        dynamic_cast<const RoundBase *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        CurrentAccess::get().cast<const StringRegexExpression>(expression) || CurrentAccess::get().cast<const DateAdd>(expression) ||
+        CurrentAccess::get().cast<const DateSub>(expression) ||
+        dynamic_cast<const AddMonths *>(&*expression) || dynamic_cast<const DateAddInterval *>(&*expression) ||
+        dynamic_cast<const DateDiff *>(&*expression) || dynamic_cast<const DateAddYMInterval *>(&*expression) ||
+        dynamic_cast<const TimestampAddYMInterval *>(&*expression) || dynamic_cast<const TimeAdd *>(&*expression) ||
+        dynamic_cast<const FindInSet *>(&*expression)) {
+        const auto children = expression->children();
+        if (children.size() != 2) throw std::logic_error("source binary branch expression requires exactly two children");
+        return Match{expression,children[0],children[1]};
     }
-    // Source StringRegexExpression, date/time, FindInSet and StaticInvoke
-    // BinaryPredicate families await their permanent nodes/native adapters.
+    if (const auto predicate = dynamic_cast<const BinaryPredicate *>(&*expression)) {
+        const auto arguments = predicate->arguments();
+        const auto children = expression->children();
+        if (arguments.size() != 2 || children.size() != 2 ||
+                arguments[0] != children[0] || arguments[1] != children[1])
+            throw std::logic_error("source BinaryPredicate requires the same ordered two arguments and children");
+        return Match{expression, arguments.front(), arguments.back()};
+    }
+    // Source identities are complete above; native producers/kernels for the
+    // abstract roles remain an explicit adaptation gap, not completed algorithms.
     return {};
 }
 LogicalPlan::Ptr PushFoldableIntoBranches::apply(const Ptr &plan) const {

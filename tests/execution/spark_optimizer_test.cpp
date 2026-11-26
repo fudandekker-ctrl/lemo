@@ -116,15 +116,39 @@ void original_pushdown_and_guards() {
         "original post-partition-pruning fixed-point batch executes real predicate pushdown");
     auto full = make<Host>(methods, settings);
     check(full->pre_optimization_batches().empty() && full->post_hoc_optimization_batches().empty(), "only original optional hooks default to empty");
-    rejects([&] { full->default_batches(); }, "Operator Optimization");
-    rejects([&] { full->early_scan_push_down_rules(); }, "SchemaPruning");
-    rejects([&] { full->pre_cbo_rules(); }, "OptimizeMetadataOnlyDeleteFromTable");
-    rejects([&] { full->optimize_metadata_only_query_batch(); }, "OptimizeMetadataOnlyQuery");
-    rejects([&] { full->partition_pruning_batch(); }, "RowLevelOperationRuntimeGroupFiltering");
-    rejects([&] { full->inject_runtime_filter_batch(); }, "FixedPoint(1)");
-    rejects([&] { full->merge_scalar_subqueries_batch(); }, "MergeScalarSubqueries");
-    rejects([&] { full->cleanup_partition_pruning_filters_batch(); }, "CleanupDynamicPruningFilters");
-    rejects([&] { full->extract_python_udfs_batch(); }, "ExtractPythonUDTFs");
+    bool missing_window = false;
+    try { full->default_batches(); }
+    catch (const std::invalid_argument &error) {
+        missing_window = std::string(error.what()).find("requires native window backend") != std::string::npos;
+    }
+    check(missing_window, "full assembly retains the real native window dependency");
+    const auto assert_names = [&](const c::Optimizer::RuleList &rules, const std::vector<std::string> &expected) {
+        check(rules.size() == expected.size(), "source group rule arity");
+        for (size_t i=0; i<expected.size(); ++i) check(rules[i]->rule_name() == expected[i], "source group rule order and identity");
+    };
+    const std::string cp="org.apache.spark.sql.catalyst.optimizer.", ep="org.apache.spark.sql.execution.";
+    // Fixed SparkOptimizer.scala:39-110 specifies assembly independently of
+    // native execution qualification. Old blanket-unavailable assertions are
+    // obsolete: these constructors now preserve the complete source groups.
+    assert_names(full->early_scan_push_down_rules(), {ep+"datasources.SchemaPruning",
+        ep+"datasources.v2.GroupBasedRowLevelOperationScanPlanning", ep+"datasources.V1Writes",
+        ep+"datasources.v2.V2ScanRelationPushDown", ep+"datasources.v2.V2ScanPartitioningAndOrdering",
+        ep+"datasources.v2.V2Writes", ep+"datasources.PruneFileSourcePartitions", ep+"datasources.PushVariantIntoScan"});
+    assert_names(full->pre_cbo_rules(), {ep+"datasources.v2.OptimizeMetadataOnlyDeleteFromTable"});
+    assert_names(full->optimize_metadata_only_query_batch().rules, {ep+"OptimizeMetadataOnlyQuery"});
+    assert_names(full->partition_pruning_batch().rules, {ep+"dynamicpruning.PartitionPruning",
+        ep+"dynamicpruning.RowLevelOperationRuntimeGroupFiltering"});
+    const auto runtime = full->inject_runtime_filter_batch();
+    assert_names(runtime.rules, {cp+"InjectRuntimeFilter"});
+    check(runtime.strategy.kind == Host::Strategy::Kind::FixedPoint && runtime.strategy.max_iterations == 1,
+        "runtime filtering retains FixedPoint(1), not Once");
+    assert_names(full->merge_scalar_subqueries_batch().rules, {cp+"MergeScalarSubqueries",cp+"RewriteDistinctAggregates"});
+    assert_names(full->cleanup_partition_pruning_filters_batch().rules, {ep+"dynamicpruning.CleanupDynamicPruningFilters",
+        cp+"BooleanSimplification",cp+"PruneFilters"});
+    assert_names(full->extract_python_udfs_batch().rules, {cp+"ExtractPythonUDFFromJoinCondition",cp+"CheckCartesianProducts",
+        ep+"python.ExtractPythonUDFFromAggregate",ep+"python.ExtractGroupingPythonUDFFromAggregate",
+        ep+"python.ExtractPythonUDFs",ep+"python.ExtractPythonUDTFs",cp+"ColumnPruning",cp+"LimitPushDown",
+        cp+"PushPredicateThroughNonJoin",cp+"PushProjectionThroughLimit",cp+"RemoveNoopOperators"});
     rejects([&] { full->infer_window_group_limit_batch(); }, "requires native constant evaluation");
     auto cte_batch = full->replace_cte_with_repartition_batch();
     check(cte_batch.name == "Replace CTE with Repartition" && cte_batch.rules.size() == 1 && cte_batch.strategy.kind == Host::Strategy::Kind::Once, "source final CTE batch is fully assembled");

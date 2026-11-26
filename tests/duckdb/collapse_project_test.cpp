@@ -13,6 +13,8 @@
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
+#include "../catalyst/planner_conf_fixture.hpp"
+#include "lemo/catalyst/expressions/python_udf.hpp"
 namespace {
 namespace c = lemo::catalyst; namespace d = duckdb;
 using Expr = c::Expression::Ptr; using Plan = c::LogicalPlan::Ptr; using Names = c::CollapseProject::NamedList;
@@ -21,6 +23,24 @@ template<class T, class U> auto cast(const c::PlanningBorrow<U> &value) { return
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
 Expr number(int n) { return make<c::Literal>(d::Value::INTEGER(n)); }
 Expr cost(Expr e) { return make<c::Coalesce>(c::Expression::Children{e, number(1)}); }
+// Same descriptor as the upstream suite: no executable Python function.
+void python_cost_contracts() {
+    using Conf=lemo::sql::internal::SQLConf;
+    auto conf=std::make_shared<Conf>();
+    Conf::with_existing_conf(conf,[&] {
+        auto a=make<c::AttributeReference>("udf_input",d::LogicalType::INTEGER);
+        const auto udf=[&](Expr input) {
+            return make<c::PythonUDF>("udf",c::PlanningBorrow<const c::NativeScalarFunction>{},
+                c::AnnotatedType(d::LogicalType::INTEGER),c::Expression::Children{input},100,true);
+        };
+        auto cheap=udf(a),expensive=udf(cost(a));
+        check(c::CollapseProject::is_cheap(cheap) && !c::CollapseProject::is_cheap(expensive),
+            "default source UDF cost guard recurses through arguments");
+        conf->set_conf_string("spark.sql.optimizer.avoidCollapseUDFWithExpensiveExpr","false");
+        check(c::CollapseProject::is_cheap(expensive) && !c::CollapseProject::is_cheap(cost(a)),
+            "disabled UDF cost guard preserves the Python-specific exception without making all calls cheap");
+    });
+}
 class Volatile final : public c::UnaryExpression {
 public:
 private:
@@ -212,9 +232,10 @@ auto run(d::DuckDB &database) {
 }
 int main() {
     try {
+        lemo::test::initialize_planner_conf();
         d::DuckDB database(nullptr);
         lemo::execution::PlanningHeapHost host;
-        auto root = host.export_root([&](c::PlanningOwnerAccess &) { auto executor = run(database); return executor; });
+        auto root = host.export_root([&](c::PlanningOwnerAccess &) { python_cost_contracts(); auto executor = run(database); return executor; });
         host.collect();
         host.invoke([&](c::PlanningOwnerAccess &access) {
             auto plan = project({make<c::Alias>(number(1), "retained")}, make<c::OneRowRelation>());

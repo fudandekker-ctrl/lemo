@@ -140,4 +140,46 @@ Expression::Ptr ArrayTransform::copy_with_children(Children children) const {
     if (children.size() != 2) throw std::invalid_argument("ArrayTransform child arity");
     return NodeFactory<ArrayTransform>::make(access, children[0], children[1]);
 }
+PlanningBorrow<const HigherOrderFunction> ArrayFilter::bind_internal(const BindFunction &binder) const {
+    auto access = CurrentAccess::get();
+    const auto type = argument()->data_type();
+    const auto element = type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) :
+        type.id() == duckdb::LogicalTypeId::ARRAY ? duckdb::ArrayType::GetChildType(type) :
+        throw std::invalid_argument("array predicate requires native LIST/ARRAY");
+    const auto facts = argument()->type_annotations();
+    validate_type_annotations(type, facts);
+    ArgumentTypes arguments{{AnnotatedType(element, facts ? facts->children().at(0) : TypeAnnotationsPtr{}),
+        !facts || facts->contains_null().value_or(true)}};
+    if (const auto lambda = access.cast<const LambdaFunction>(function()); lambda && lambda->arguments().size() == 2)
+        arguments.emplace_back(AnnotatedType(duckdb::LogicalType::INTEGER), false);
+    auto bound = binder(function(), arguments);
+    if (!bound) throw std::logic_error("native predicate lambda binder returned null");
+    return NodeFactory<ArrayFilter>::make(access, argument(), bound);
+}
+PlanningBorrow<const HigherOrderFunction> ArrayExists::bind_internal(const BindFunction &binder) const {
+    auto access = CurrentAccess::get();
+    const auto type = argument()->data_type();
+    const auto element = type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) :
+        type.id() == duckdb::LogicalTypeId::ARRAY ? duckdb::ArrayType::GetChildType(type) :
+        throw std::invalid_argument("array predicate requires native LIST/ARRAY");
+    const auto facts = argument()->type_annotations();
+    validate_type_annotations(type, facts);
+    ArgumentTypes arguments{{AnnotatedType(element, facts ? facts->children().at(0) : TypeAnnotationsPtr{}),
+        !facts || facts->contains_null().value_or(true)}};
+    auto bound = binder(function(), arguments);
+    if (!bound) throw std::logic_error("native predicate lambda binder returned null");
+    return NodeFactory<ArrayExists>::make(access, argument(), bound, follow_three_valued_logic());
+}
+PlanningBorrow<const HigherOrderFunction> MapFilter::bind_internal(const BindFunction &binder) const {
+    auto access = CurrentAccess::get();
+    const auto type = argument()->data_type();
+    const auto facts = argument()->type_annotations();
+    validate_type_annotations(type, facts);
+    const auto key = duckdb::MapType::KeyType(type), value = duckdb::MapType::ValueType(type);
+    ArgumentTypes arguments{{AnnotatedType(key, facts ? facts->children().at(0) : TypeAnnotationsPtr{}), false},
+        {AnnotatedType(value, facts ? facts->children().at(1) : TypeAnnotationsPtr{}), !facts || facts->contains_null().value_or(true)}};
+    auto bound = binder(function(), arguments);
+    if (!bound) throw std::logic_error("native predicate lambda binder returned null");
+    return NodeFactory<MapFilter>::make(access, argument(), bound);
+}
 } // namespace lemo::catalyst

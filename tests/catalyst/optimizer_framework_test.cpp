@@ -18,6 +18,13 @@
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/catalyst/optimizer/optimize_rand.hpp"
 #include "lemo/catalyst/optimizer/eliminate_serialization.hpp"
+#include "lemo/catalyst/optimizer/object_rules.hpp"
+#include "lemo/catalyst/expressions/objects/optimizer_objects.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
 #include <limits>
@@ -68,6 +75,104 @@ void native_serialization_identity_contract() {
     const auto alias = cast<const Alias>(optimized->project_list()[0]);
     check(alias && alias->child()->fast_equals(*input), "the identity codec projects the actual original object");
 }
+// Pinned objects.scala and four upstream optimizer suites specify these
+// structural expectations. This batch adds the assertions without running them.
+void object_rule_source_contracts() {
+    auto access = CurrentAccess::get();
+    const auto a = make<AttributeReference>("obj", duckdb::LogicalType::DOUBLE, false);
+    const auto leaf = make<LocalRelation>(LogicalPlan::Attributes{a});
+    duckdb::DuckDB database(nullptr);
+    duckdb::Connection connection(database);
+    const auto inner_function = lemo::bind_native_callable(connection, "main", "isfinite", AnnotatedType(a->data_type(), a->type_annotations()));
+    const auto outer_function = lemo::bind_native_callable(connection, "main", "isnan", AnnotatedType(a->data_type(), a->type_annotations()));
+    const auto inner = make<TypedFilter>(inner_function, a->data_type(), PlanSchema{}, a, leaf);
+    const auto outer = make<TypedFilter>(outer_function, a->data_type(), PlanSchema{}, a, inner);
+    const auto combined = cast<const TypedFilter>(make<CombineTypedFilters>()->apply(outer));
+    const auto recipe = cast<const OrderedFilterCallable>(combined->func());
+    check(recipe && recipe->inner() == inner_function && recipe->outer() == outer_function && combined->child() == leaf &&
+        combined->deserializer() == a && combined->argument_schema().fields == outer->argument_schema().fields,
+        "combine keeps inner-first recipe and outer serializer metadata");
+    check(recipe->deterministic() == (inner_function->deterministic() && outer_function->deterministic()) &&
+        combined->clone()->fast_equals(*combined), "composition metadata and copy preserve function identity");
+    bool refused = false;
+    try { lemo::restore_native_callable(connection, *recipe); }
+    catch (const std::invalid_argument &e) { refused = std::string(e.what()).find("short-circuit") != std::string::npos; }
+    check(refused, "unqualified ordered composition is refused by the actual native consumer");
+
+    const auto project = [&](Expression::Ptr e) { return make<Project>(Project::ProjectList{make<Alias>(e,"result")},leaf); };
+    const auto variable = make<LambdaVariable>("v", AnnotatedType(duckdb::LogicalType::DOUBLE), false, 5);
+    const auto array = make<AttributeReference>("array", duckdb::LogicalType::LIST(duckdb::LogicalType::DOUBLE));
+    const auto map = make<MapObjects>(variable, variable, array);
+    const auto eliminate = make<EliminateMapObjects>();
+    auto eliminated = cast<const Project>(eliminate->apply(project(map)));
+    check(cast<const Alias>(eliminated->project_list()[0])->child() == array,
+        "identity nonnullable lambda without custom collection is removed");
+    const auto nullable = make<LambdaVariable>("nullable", AnnotatedType(duckdb::LogicalType::DOUBLE), true, 7);
+    const auto retained = project(make<MapObjects>(nullable, nullable, array));
+    check(eliminate->apply(retained)->fast_equals(*retained), "nullable lambda is retained");
+    const auto custom = project(make<MapObjects>(variable, variable, array, AnnotatedType(array->data_type())));
+    check(eliminate->apply(custom)->fast_equals(*custom), "custom collection identity is retained");
+
+    const auto reassign = make<ReassignLambdaVariableID>();
+    const auto reassigned = cast<const Project>(reassign->apply(project(map)));
+    const auto rewritten_map = cast<const MapObjects>(cast<const Alias>(reassigned->project_list()[0])->child());
+    check(cast<const LambdaVariable>(rewritten_map->children()[0])->id() == -1 &&
+        cast<const LambdaVariable>(rewritten_map->lambda_function())->id() == -1,
+        "shared positive ID reuses the same first negative ID");
+    check(reassign->apply(reassigned)->fast_equals(*reassigned), "negative-only plans remain stable");
+    const auto reject_id = [&](int64_t left, int64_t right, const std::string &message) {
+        const auto x = make<LambdaVariable>("x", AnnotatedType(duckdb::LogicalType::BOOLEAN), false, left);
+        const auto y = make<LambdaVariable>("y", AnnotatedType(duckdb::LogicalType::BOOLEAN), false, right);
+        bool rejected = false;
+        try { reassign->apply(project(make<And>(x,y))); }
+        catch (const CatalystInternalError &e) { rejected = std::string(e.what()).find(message) != std::string::npos; }
+        check(rejected, "zero and mixed-sign lambda IDs fail by source contract");
+    };
+    reject_id(0,1,"never has 0"); reject_id(-2,4,"all positive or negative"); reject_id(2,-4,"all positive or negative");
+
+    const auto binder = ObjectSerializerPruning::BindNamedStruct::make(access, std::tuple<>{},
+        [](PlanningOwnerAccess &, const std::tuple<> &, const PlanningBorrow<const CreateNamedStruct> &s) {
+            NativeNamedStructBinding binding;
+            duckdb::child_list_t<duckdb::LogicalType> fields;
+            const auto names = s->name_exprs(), values = s->val_exprs();
+            for (size_t i=0; i<names.size(); ++i) {
+                const auto name = CurrentAccess::get().cast<const Literal>(names[i])->value().GetValue<std::string>();
+                binding.name_expressions.push_back(names[i]); binding.names.push_back(name);
+                binding.value_types.push_back(values[i]->data_type()); fields.emplace_back(name, values[i]->data_type());
+            }
+            binding.result_type = duckdb::LogicalType::STRUCT(std::move(fields));
+            return s->with_native_binding(std::move(binding));
+        });
+    const auto pruning = make<ObjectSerializerPruning>(binder);
+    const auto structure = binder(make<CreateNamedStruct>(Expression::Children{
+        make<Literal>(duckdb::Value("a")),a,make<Literal>(duckdb::Value("b")),a}));
+    const auto branch = make<If>(make<IsNull>(a),make<Literal>(duckdb::Value(structure->data_type()), structure->type_annotations()),structure);
+    const auto payload = make<Alias>(branch,"payload"), unused = make<Alias>(a,"unused");
+    const auto serialize = make<SerializeFromObject>(SerializeFromObject::Serializer{payload,unused},leaf);
+    const auto field = make<GetStructField>(payload->to_attribute(),1,std::optional<std::string>("b"));
+    const auto before = make<Project>(Project::ProjectList{make<Alias>(field,"b")},serialize);
+    const auto after = cast<const Project>(pruning->apply(before));
+    const auto pruned = cast<const SerializeFromObject>(after->child());
+    check(pruned && pruned->serializer().size() == 1, "unused root serializer removed");
+    const auto pruned_branch = cast<const If>(cast<const Alias>(pruned->serializer()[0])->child());
+    check(pruned_branch && duckdb::StructType::GetChildCount(pruned_branch->false_value()->data_type()) == 1 &&
+        pruned_branch->true_value()->data_type() == pruned_branch->false_value()->data_type(),
+        "nested named-struct pruning aligns NULL type after children");
+    const auto projected = cast<const GetStructField>(cast<const Alias>(after->project_list()[0])->child());
+    check(projected && projected->ordinal() == 0, "projection ordinal is remapped over pruned schema");
+    const auto conf = lemo::sql::internal::SQLConf::get();
+    conf->set_conf_string("spark.sql.optimizer.serializer.nestedSchemaPruning.enabled","false");
+    const auto disabled = cast<const SerializeFromObject>(cast<const Project>(pruning->apply(before))->child());
+    check(disabled->serializer().size() == 1 && disabled->serializer()[0]->data_type() == payload->data_type(),
+        "disabled nested pruning still prunes individual serializers");
+    conf->unset_conf("spark.sql.optimizer.serializer.nestedSchemaPruning.enabled");
+    std::vector<AnnotatedType> structs;
+    ObjectSerializerPruning::collect_struct_type(AnnotatedType(duckdb::LogicalType::MAP(structure->data_type(),
+        duckdb::LogicalType::LIST(structure->data_type()))),structs);
+    check(structs.size() == 2 && structs[0].native_type == structure->data_type() && structs[1].native_type == structure->data_type(),
+        "struct collection visits map key before array value");
+}
+
 void optimize_rand_source_contracts() {
     auto access = CurrentAccess::get();
     const auto source_range = OptimizeRand::Qualification::make(access, std::tuple<>{},
@@ -254,7 +359,15 @@ void inherited_configuration_scope() {
                   "Optimizer publicly exposes its source SQLConfHelper contract");
     static_assert(std::is_same_v<decltype(std::declval<const Optimizer &>().conf()), sql::SQLConf::Ptr>);
     sql::SQLConf::set_runtime(std::make_shared<ConfigurationRuntime>());
+    auto source_helper=make<SimpleTestOptimizer>(PlanningBorrow<const CatalogManager>{});
+    check(source_helper->non_excludable_rules()==custom({})->non_excludable_rules(),
+        "SimpleTestOptimizer inherits the standard framework, not reduced test batches");
     auto optimizer=custom({});
+    const auto current=sql::SQLConf::get();
+    check(current->avoid_collapse_udf_with_expensive_expr(), "source UDF collapse cost guard defaults true");
+    current->set_conf_string("spark.sql.optimizer.avoidCollapseUDFWithExpensiveExpr", "false");
+    check(!current->avoid_collapse_udf_with_expensive_expr(), "source UDF collapse cost config reads false");
+    current->unset_conf("spark.sql.optimizer.avoidCollapseUDFWithExpensiveExpr");
     const auto fallback = optimizer->conf();
     auto outer = std::make_shared<sql::SQLConf>();
     auto inner = std::make_shared<sql::SQLConf>();
@@ -508,13 +621,13 @@ void explicit_native_assembly_exclusions() {
     refuses([&] { optimizer->decimal_optimizations_batch(); }, "DecimalAggregates");
     const std::vector<std::string> objects{"EliminateMapObjects", "CombineTypedFilters", "ObjectSerializerPruning", "ReassignLambdaVariableID"};
     configure(objects);
-    check(optimizer->object_expressions_optimization_batch().rules.empty(), "four Object exclusions permit empty group");
-    for (const auto &required : objects) {
-        auto excluded = objects;
-        excluded.erase(std::remove(excluded.begin(), excluded.end(), required), excluded.end());
-        configure(excluded);
-        refuses([&] { optimizer->object_expressions_optimization_batch(); }, required);
-    }
+    auto object_rules = optimizer->object_expressions_optimization_batch().rules;
+    check(object_rules.size() == objects.size(), "object batch constructs the complete source rules before central exclusion filtering");
+    for (size_t i = 0; i < objects.size(); ++i)
+        check(object_rules[i]->rule_name() == prefix + objects[i], "object rules retain source batch order");
+    conf->unset_conf(key);
+    check(optimizer->object_expressions_optimization_batch().rules.size() == 4,
+        "object rule algorithms assemble without a placeholder or native executor requirement");
     configure({"ReplaceExceptWithFilter"});
     refuses([&] { optimizer->replace_operators_batch(); }, "native set-operation backend");
     check(!optimizer->excluded_rules_for_assembly().count(prefix + "ReplaceExceptWithFilter"), "required lowering remains protected");
@@ -785,7 +898,7 @@ int main() {
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
         heap.invoke([&](PlanningOwnerAccess &){
-        for (const auto scenario : {native_serialization_identity_contract, optimize_rand_source_contracts, inherited_configuration_scope, native_batch_assembly,
+        for (const auto scenario : {native_serialization_identity_contract, object_rule_source_contracts, optimize_rand_source_contracts, inherited_configuration_scope, native_batch_assembly,
                  explicit_native_assembly_exclusions, assembly_exclusion_snapshot,
                  exclusion_and_flattening, real_rule_and_validation, iterations_and_once, cte_stats}) {
             Conf::with_existing_conf(std::make_shared<Conf>(),scenario);

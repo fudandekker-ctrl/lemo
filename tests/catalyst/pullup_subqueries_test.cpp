@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "lemo/catalyst/optimizer/correlated_subquery_error.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/optimizer/pullup_correlated_predicates.hpp"
 #include "lemo/catalyst/optimizer/rewrite_lateral_subquery.hpp"
 #include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
@@ -110,7 +112,13 @@ void legacy_and_join_options(const DecorrelateInnerQueryServices&s){
  auto result=subquery<Exists>(legacy->apply(h));check(result->join_cond().size()==1&&result->plan()->output().size()==2&&!SubExprUtils::has_outer_references(*result->plan()),"inner disabled selects real legacy pull-up for Exists");
  check(legacy->apply(legacy->apply(h))->fast_equals(*legacy->apply(h)),"legacy repeat idempotency");
  auto limit=Limit::apply(lit(1),p);auto eh=host(make<Exists>(limit,Expression::Children{x}),input);
- rejects([&]{legacy->apply(eh);},"legacy correlated Limit explicitly refused");
+ bool limit_error=false;
+ try { legacy->apply(eh); }
+ catch(const AnalysisException &error) {
+  limit_error=error.condition=="UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.ACCESSING_OUTER_QUERY_COLUMN_IS_NOT_ALLOWED" &&
+   error.sql_state=="0A000" && !error.parameters.at("treeNode").empty();
+ }
+ check(limit_error,"legacy correlated Limit retains source analysis identity and plan parameter");
  options.decorrelate_inner_query_enabled=true;options.legacy_exists_in_incorrect_count_handling=true;
  rejects([&]{make<PullupCorrelatedPredicates>(s,options)->apply(eh);},"Exists-specific legacy flag selects legacy path independently");
  auto right=relation({attr("r")});auto join=make<Join>(input,right,make<Inner>(),exists);
@@ -138,7 +146,13 @@ void aggregate_flags(duckdb::Connection&connection,const DecorrelateInnerQuerySe
  check(split.top_part.size()==2&&split.aggregate==aggregate&&!split.having,"splitSubquery peels only Project and alias");
  auto having=make<Filter>(s.domain.bind_comparison(make<GreaterThan>(count->to_attribute(),make<Literal>(duckdb::Value::BIGINT(0)))),aggregate);
  check(RewriteCorrelatedScalarSubquery::split_subquery(having).having==having,"HAVING bound only immediately above Aggregate");
- rejects([&]{RewriteCorrelatedScalarSubquery::split_subquery(filtered);},"non-aggregate unknown-row filter cannot masquerade as scalar shape");
+ bool source_error=false;
+ try { RewriteCorrelatedScalarSubquery::split_subquery(filtered); }
+ catch(const CorrelatedSubqueryOperatorError &error) {
+  source_error=error.condition=="_LEGACY_ERROR_TEMP_2027" && error.parameters.at("pos")==" below filter" &&
+   error.parameters.at("op")==filtered->child()->tree_string();
+ }
+ check(source_error,"split preserves source runtime category and offending child below Filter");
 }
 void lateral_pipeline(const DecorrelateInnerQueryServices&s){
  auto x=attr("x");auto input=relation({x});auto value=make<Alias>(outer_ref(x),"v");auto right=make<Project>(Names{value},make<OneRowRelation>());auto hint=std::make_shared<HintInfo>(HintInfo{BROADCAST});

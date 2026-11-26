@@ -7,6 +7,92 @@
 #include "lemo/catalyst/plans/logical/udtf.hpp"
 namespace lemo::catalyst {
 // Permanent logical descriptors, not a Python process or a local evaluator.
+// pythonLogicalOperators.scala:31-48. Planning only; no Pandas runner.
+class FlatMapGroupsInPandas final : public UnaryNode {
+    using StoredAttributes = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<StoredAttributes, cppgc::Member<const Expression>, StoredAttributes> fields;
+    };
+    friend struct NodeFactory<FlatMapGroupsInPandas>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Attributes grouping, Expression::Ptr function,
+            Attributes output, Ptr child) {
+        if (!function) throw std::invalid_argument("FlatMapGroupsInPandas requires function expression");
+        StoredAttributes group_fields, output_fields;
+        for (const auto &attribute : grouping) {
+            if (!attribute) throw std::invalid_argument("missing Pandas grouping attribute");
+            group_fields.push_back(access.member(attribute));
+        }
+        for (const auto &attribute : output) {
+            if (!attribute) throw std::invalid_argument("missing Pandas output attribute");
+            output_fields.push_back(access.member(attribute));
+        }
+        return {capture_origin(), UnaryLike<LogicalPlan>::prepare_children(access, {child}),
+            {std::move(group_fields), access.member(function), std::move(output_fields)}};
+    }
+public:
+    FlatMapGroupsInPandas(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    Attributes grouping_attributes() const {
+        auto access = CurrentAccess::get(); return FieldRead<StoredAttributes>::read(access, fields_.get<0>());
+    }
+    Expression::Ptr function_expr() const { return CurrentAccess::get().local(fields_.get<1>()); }
+    Attributes output() const override {
+        auto access = CurrentAccess::get(); return FieldRead<StoredAttributes>::read(access, fields_.get<2>());
+    }
+    AttributeSet produced_attributes() const override {
+        const auto attributes = output(); return AttributeSet::from_expressions({attributes.begin(), attributes.end()});
+    }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
+    std::string node_name() const override { return "FlatMapGroupsInPandas"; }
+    std::string arg_string(size_t limit) const override { return function_expr()->simple_string(limit); }
+    std::string code_arguments() const override { return arg_string(25); }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    Expressions expression_arguments() const override {
+        const auto grouping = grouping_attributes(), result = output();
+        Expressions expressions(grouping.begin(), grouping.end());
+        expressions.push_back(function_expr());
+        expressions.insert(expressions.end(), result.begin(), result.end());
+        return expressions;
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        const auto count = grouping_attributes().size();
+        if (expressions.size() != count + 1 + output().size())
+            throw std::invalid_argument("FlatMapGroupsInPandas expression arity");
+        auto access = CurrentAccess::get();
+        Attributes grouping, result;
+        for (size_t i = 0; i < expressions.size(); ++i) {
+            if (i == count) continue;
+            const auto attribute = access.cast<const Attribute>(expressions[i]);
+            if (!attribute) throw std::invalid_argument("FlatMapGroupsInPandas requires Attribute fields");
+            (i < count ? grouping : result).push_back(attribute);
+        }
+        return NodeFactory<FlatMapGroupsInPandas>::make(access, std::move(grouping), expressions[count], std::move(result), child());
+    }
+    Ptr copy_with_children(Children children) const override {
+        auto access = CurrentAccess::get();
+        return NodeFactory<FlatMapGroupsInPandas>::make(access, grouping_attributes(), function_expr(), output(), children.at(0));
+    }
+    bool same_parameters(const LogicalPlan &other) const override {
+        const auto &pandas = static_cast<const FlatMapGroupsInPandas &>(other);
+        if (grouping_attributes().size() != pandas.grouping_attributes().size() ||
+                output().size() != pandas.output().size()) return false;
+        const auto fields = expression_arguments(), other_fields = pandas.expression_arguments();
+        for (size_t i = 0; i < fields.size(); ++i)
+            if (!fields[i]->fast_equals(*other_fields[i])) return false;
+        return true;
+    }
+    size_t parameter_hash() const override {
+        size_t hash = grouping_attributes().size() ^ (output().size() << 1);
+        for (const auto &field : expression_arguments())
+            hash ^= field->hash_code() + 0x9e3779b9 + (hash << 6) + (hash >> 2);
+        return hash;
+    }
+private:
+    PlanningFields<StoredAttributes, cppgc::Member<const Expression>, StoredAttributes> fields_;
+};
 class BaseEvalPython : public UnaryNode {
 public:
     using UDFs = std::vector<PlanningBorrow<const PythonUDF>>;

@@ -24,6 +24,9 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include <iostream>
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
+#include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
+#include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
 namespace lemo::catalyst {
 namespace {
 bool null_literal(const Expression::Ptr &expression) {
@@ -88,6 +91,30 @@ LogicalPlan::Ptr ReplaceNullWithFalseInPredicate::apply(const Ptr &plan) const {
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, replace_null_with_false(filter->condition()),filter->child(),filter->projection_options()); }();
         if (const auto join = CurrentAccess::get().cast<const Join>(node); join && join->condition())
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, join->left(),join->right(),join->join_type(),replace_null_with_false(*join->condition()),join->hint()); }();
+        if (CurrentAccess::get().cast<const ReplaceData>(node) || CurrentAccess::get().cast<const WriteDelta>(node) ||
+                CurrentAccess::get().cast<const DeleteFromTable>(node))
+            return node->map_expressions([&](const Expression::Ptr &expression) { return replace_null_with_false(expression); });
+        if (const auto update = CurrentAccess::get().cast<const UpdateTable>(node); update && update->condition()) {
+            size_t index = 0;
+            const auto count = update->assignments().size();
+            return node->map_expressions([&](const Expression::Ptr &expression) {
+                return index++ == count ? replace_null_with_false(expression) : expression;
+            });
+        }
+        if (const auto merge = CurrentAccess::get().cast<const MergeIntoTable>(node)) {
+            size_t index = 0;
+            return node->map_expressions([&](const Expression::Ptr &expression) -> Expression::Ptr {
+                if (index++ == 0) return replace_null_with_false(expression);
+                const auto action = CurrentAccess::get().cast<const MergeAction>(expression);
+                if (!action) throw std::logic_error("MergeIntoTable requires MergeAction");
+                auto access = CurrentAccess::get();
+                if (!access.cast<const UpdateAction>(action) && !access.cast<const UpdateStarAction>(action) &&
+                        !access.cast<const DeleteAction>(action) && !access.cast<const InsertAction>(action) &&
+                        !access.cast<const InsertStarAction>(action)) return expression;
+                if (!action->condition()) return expression;
+                return action->with_condition(replace_null_with_false(*action->condition()));
+            });
+        }
         return node->transform_expressions_with_pruning(any_expression_pattern,rule_id(),[&](const Expression::Ptr &expression)->std::optional<Expression::Ptr> {
             if (const auto equality = CurrentAccess::get().cast<const EqualNullSafe>(expression)) {
                 if (true_literal(equality->right())) return expression->with_new_children({replace_null_with_false(equality->left()),equality->right()});
@@ -99,6 +126,17 @@ LogicalPlan::Ptr ReplaceNullWithFalseInPredicate::apply(const Ptr &plan) const {
                 CaseWhen::Branches branches;
                 for (const auto &branch:conditional->branches()) branches.emplace_back(replace_null_with_false(branch.first),branch.second);
                 return [&] { auto access = CurrentAccess::get(); return NodeFactory<CaseWhen>::make(access, std::move(branches),conditional->else_value()); }();
+            }
+            const auto higher = CurrentAccess::get().cast<const SimpleHigherOrderFunction>(expression);
+            const auto exists = CurrentAccess::get().cast<const ArrayExists>(expression);
+            const bool search_lambda = CurrentAccess::get().cast<const ArrayFilter>(expression) ||
+                CurrentAccess::get().cast<const MapFilter>(expression) || (exists && !exists->follow_three_valued_logic());
+            if (higher && search_lambda) {
+                if (const auto lambda = CurrentAccess::get().cast<const LambdaFunction>(higher->function())) {
+                    auto children = lambda->children().to_vector();
+                    children[0] = replace_null_with_false(lambda->function());
+                    return expression->with_new_children({higher->argument(), lambda->with_new_children(std::move(children))});
+                }
             }
             return {};
         });

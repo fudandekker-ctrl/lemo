@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/optimizer/rewrite_predicate_subquery.hpp"
 #include "lemo/catalyst/optimizer/pullup_correlated_predicates.hpp"
 #include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
@@ -95,7 +96,13 @@ void joins_and_aggregates(Fixture&f){
  auto disabled=f.options;disabled.decorrelate_predicate_subqueries_in_join_condition=false;check(make<RewritePredicateSubquery>(disabled)->apply(joined)==joined,"Join option leaves original plan");
  disabled=f.options;disabled.optimize_uncorrelated_in_subqueries_in_join_condition=false;check(make<RewritePredicateSubquery>(disabled)->apply(joined)==joined,"uncorrelated IN option respected");
  auto both=make<Exists>(sub,Expression::Children{x,r},ExprId::new_expr_id(),Expression::Children{f.eq(x,a)});
- rejects([&]{f.rewrite(make<Join>(left,right,make<Inner>(),both));},"predicate referencing both Join inputs rejected");
+ bool source_error=false;
+ try { f.rewrite(make<Join>(left,right,make<Inner>(),both)); }
+ catch(const AnalysisException &error) {
+  source_error=error.condition=="UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.UNSUPPORTED_CORRELATED_EXPRESSION_IN_JOIN_CONDITION" &&
+   error.sql_state=="0A000" && error.parameters.at("subqueryExpression")==both->sql();
+ }
+ check(source_error,"both-input correlation retains source category, SQLSTATE and actual expression parameter");
  auto exists=make<Exists>(sub,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{f.eq(x,a)});
  auto aggregate=make<Aggregate>(Expression::Children{x},Names{make<Alias>(exists,"has")},left);auto wrapped=as<Aggregate>(f.rewrite(aggregate));
  check(bool(cast<const AggregateExpression>(as<Alias>(wrapped->aggregate_expressions()[0])->child())),"exists outside aggregate function wrapped in real native First");

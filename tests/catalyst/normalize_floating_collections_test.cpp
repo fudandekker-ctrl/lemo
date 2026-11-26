@@ -1,10 +1,12 @@
 // Fixed Spark 4.0.1 commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // NormalizeFloatingNumbers.scala and complete NormalizeFloatingPointNumbersSuite.
-// Generic LIST/MAP normalization; STRUCT/fixed ARRAY and unknown attachments stay unsupported.
+// Generic LIST/MAP normalization; generic STRUCT needs separate decomposition
+// qualification. The source-only proof fixture below does not install it in production.
 // Owner-local adaptation of the original WIP. Native Cast probe domain carries
 // explicit conservative native_empty target facts; raw collection UDFs remain rejected.
 #include "lemo/catalyst/optimizer/normalize_floating_numbers.hpp"
 #include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
@@ -248,6 +250,94 @@ void nested(Fixture &f){
     auto normalized_list=collection_list(leaf,{d::Value::DOUBLE(0.0),d::Value::DOUBLE(std::numeric_limits<double>::quiet_NaN()),nil});
     check_both(f,rule->normalize(b),{b},{{map_list}},{collection_map(d::LogicalType::INTEGER,list_type,{1,2,3},{normalized_list,d::Value(list_type),collection_list(leaf,{})})});
 }
+// Independent expected shape: fixed NormalizeFloatingNumbers.scala generic
+// Struct branch and NormalizeFloatingPointNumbersSuite SPARK-49863. This is a
+// planning fixture, not evidence for native repeated-evaluation qualification.
+void generic_struct_source(Fixture &f) {
+    auto options=bindings(f);
+    using Proof=decltype(options.qualify_struct_decomposition);
+    options.qualify_struct_decomposition=closure<Proof>(std::tuple<>{},
+        [](PlanningOwnerAccess &,const std::tuple<> &,const Expr &input) {
+            return input->resolved() && input->deterministic() && !input->throwable() && bool(input->type_annotations());
+        });
+    const auto rule=make<c::NormalizeFloatingNumbers>(options);
+    const auto type=d::LogicalType::STRUCT({{"floating",d::LogicalType::DOUBLE},{"integer",d::LogicalType::INTEGER}});
+    const auto facts=c::TypeAnnotations::struct_type(type,{
+        {"floating",d::LogicalType::DOUBLE,false,{},{}},{"integer",d::LogicalType::INTEGER,false,{},{}}});
+    for (bool nullable:{false,true}) {
+        const auto input=make<c::AttributeReference>("record",type,nullable,c::Metadata{},
+            c::ExprId::new_expr_id(),std::vector<std::string>{},facts);
+        const c::TreeNodeTag<std::string> tag{"generic-struct-source"};input->set_tag_value(tag,std::string("retained"));
+        const auto result=cast<const c::KnownFloatingPointNormalized>(rule->normalize(input));
+        check(result && result->nullable()==nullable && result->data_type().EqualsIncludingCollation(type),
+            "generic Struct normalization preserves native layout and parent NULL contract");
+        Expr body=result->child();
+        if (nullable) {
+            const auto guard=cast<const c::If>(body);
+            const auto predicate=guard?cast<const c::IsNull>(guard->predicate()):PlanningBorrow<const c::IsNull>{};
+            check(predicate && predicate->child()==input,
+                "nullable generic Struct uses the original input NULL guard");
+            const auto null=cast<const c::Literal>(guard->true_value());
+            check(null && null->value().IsNull() && null->data_type().EqualsIncludingCollation(type),
+                "generic Struct NULL branch is typed as the rebuilt Struct");
+            body=guard->false_value();
+        } else check(!cast<const c::If>(body),"non-NULL generic Struct must not acquire an If and weaker NULL facts");
+        const auto structure=cast<const c::CreateNamedStruct>(body);
+        check(structure && structure->binding_matches_input() && structure->resolved(),
+            "generic Struct reconstruction has an actual native named-struct binding");
+        const auto fields=structure->val_exprs();
+        const auto floating=cast<const c::KnownFloatingPointNormalized>(fields[0]);
+        const auto primitive=floating?cast<const c::NormalizeNaNAndZero>(floating->child()):NormalizeNode{};
+        const auto selected=primitive?cast<const c::GetStructField>(primitive->child()):PlanningBorrow<const c::GetStructField>{};
+        const auto integer=cast<const c::GetStructField>(fields[1]);
+        check(selected && selected->child()==input && selected->ordinal()==0 &&
+              integer && integer->child()==input && integer->ordinal()==1,
+            "generic Struct recursively normalizes only floating fields and retains field positions");
+        check(structure->names()==std::vector<std::optional<std::string>>({std::string("floating"),std::string("integer")}),
+            "generic Struct keeps original field names and order");
+        if (!nullable) check(!structure->type_annotations()->fields()[0].nullable &&
+            !structure->type_annotations()->fields()[1].nullable,"non-NULL Struct fields retain their original non-NULL facts");
+        check(result->get_tag_value(tag)==std::optional<std::string>{"retained"} && rule->normalize(result)==result,
+            "generic Struct retains tags and Known-root idempotence");
+    }
+    const auto outer_type=d::LogicalType::STRUCT({{"inner",type}});
+    const auto outer_facts=c::TypeAnnotations::struct_type(outer_type,{{"inner",type,false,{},facts}});
+    const auto outer=make<c::AttributeReference>("nested",outer_type,false,c::Metadata{},
+        c::ExprId::new_expr_id(),std::vector<std::string>{},outer_facts);
+    const auto nested=rule->normalize(outer);
+    check(nested->exists([](const Expr &node){return bool(cast<const c::NormalizeNaNAndZero>(node));}),
+        "generic nested Struct recursively reaches the floating field");
+    check(!nested->exists([](const Expr &node){return bool(cast<const c::If>(node));}),
+        "SPARK-49863 non-NULL nested Struct must not acquire nullable If branches");
+    const auto collection_type=d::LogicalType::LIST(type);
+    const auto nullable_fields=c::TypeAnnotations::struct_type(type,{
+        {"floating",d::LogicalType::DOUBLE,true,{},{}},{"integer",d::LogicalType::INTEGER,true,{},{}}});
+    const auto collection_facts=c::TypeAnnotations::collection(collection_type,true,nullable_fields);
+    const auto records=make<c::AttributeReference>("records",collection_type,true,c::Metadata{},
+        c::ExprId::new_expr_id(),std::vector<std::string>{},collection_facts);
+    const auto collection=rule->normalize(records);
+    const auto transform=cast<const c::ArrayTransform>(cast<const c::KnownFloatingPointNormalized>(collection)->child());
+    check(transform && cast<const c::KnownFloatingPointNormalized>(cast<const c::LambdaFunction>(transform->function())->function()),
+        "generic LIST recursion retains a normalized Struct lambda body");
+    const auto unknown_records=make<c::AttributeReference>("unknown_records",collection_type,true,c::Metadata{},
+        c::ExprId::new_expr_id(),std::vector<std::string>{},
+        std::optional<c::TypeAnnotationsPtr>{c::TypeAnnotationsPtr{}});
+    rejects([&]{rule->normalize(unknown_records);},"complex floating key is not qualified");
+    // Independent adapter boundary: nullable Struct input widens field NULL
+    // facts in the source algorithm. Existing exact collection annotations have
+    // not been qualified to admit that changed domain; keep it explicit.
+    const auto strict_records=make<c::AttributeReference>("strict_records",collection_type,true,c::Metadata{},
+        c::ExprId::new_expr_id(),std::vector<std::string>{},
+        c::TypeAnnotations::collection(collection_type,true,facts));
+    rejects([&]{rule->normalize(strict_records);},"collection result does not preserve");
+    const auto map_type=d::LogicalType::MAP(d::LogicalType::INTEGER,type);
+    const auto strict_map=make<c::AttributeReference>("strict_values",map_type,true,c::Metadata{},
+        c::ExprId::new_expr_id(),std::vector<std::string>{},c::TypeAnnotations::map(map_type,true,{},facts));
+    rejects([&]{rule->normalize(strict_map);},"collection result does not preserve");
+    options.qualify_struct_decomposition=closure<Proof>(std::tuple<>{},
+        [](PlanningOwnerAccess &,const std::tuple<> &,const Expr &){return false;});
+    rejects([&]{make<c::NormalizeFloatingNumbers>(options)->normalize(outer);},"complex floating key is not qualified");
+}
 void rejections_and_constructor_difference(Fixture &f){
     auto rule=make<c::NormalizeFloatingNumbers>(bindings(f));const auto list_type=d::LogicalType::LIST(d::LogicalType::DOUBLE),map_type=d::LogicalType::MAP(d::LogicalType::INTEGER,d::LogicalType::DOUBLE);
     auto unknown=make<c::AttributeReference>("unknown",list_type,true,c::Metadata{},c::ExprId::new_expr_id(),std::vector<std::string>{},std::optional<c::TypeAnnotationsPtr>{c::TypeAnnotationsPtr{}});
@@ -310,4 +400,4 @@ void evaluation_counts(Fixture &f){
     }
 }
 } // namespace
-int main(){try{e::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){Fixture f;structural(f);native_collections(f);nested(f);rejections_and_constructor_difference(f);evaluation_counts(f);std::cout<<"Generic LIST/MAP normalization source/metadata/native/Task contracts passed\n";});recovery();return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{e::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){Fixture f;structural(f);native_collections(f);nested(f);generic_struct_source(f);rejections_and_constructor_difference(f);evaluation_counts(f);std::cout<<"Generic LIST/MAP normalization source/metadata/native/Task contracts passed\n";});recovery();return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

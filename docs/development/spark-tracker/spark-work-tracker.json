@@ -38532,5 +38532,3072 @@
         "scope_status": "PG已绑定入口之外的前端解析包：保留源码、冻结扩展；共享依赖需实际下游证据"
       }
     ]
+  },
+  "optimizer_source_migration": {
+    "version": 1,
+    "objective": "按固定 Spark 源码顺序逐个完整文件核对并补齐优化器；优先源码覆盖，不以 SQL 场景、工厂数量或接线完成度替代。",
+    "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
+    "baseline_commit": "3858f5f85cde2ef4aa5bf8ca4e207b851b7b8522",
+    "order": "Catalyst optimizer 相对路径字典序，文件内保持上游声明顺序；最后 SparkOptimizer.scala。此为迁移顺序，运行批次保持上游原顺序。",
+    "cursor": {
+      "unit": "43",
+      "state": "固定清单逐文件源码核对到末项，41补齐/42异常合同/43断言已独立静态复审；清单内无下一单元，原生适配与运行验证仍单列，不自动启动"
+    },
+    "policy": {
+      "unit": "完整上游文件（所有规则对象、辅助函数和框架合同），已有实现复用；如需对象子队列须先固定范围，不以 SQL 场景拆分。",
+      "progress": "源码核对完整后进入清单下一单元；适配、默认启用和运行验证的剩余项不自动改为下一主任务。",
+      "prerequisites": "记录具体上游依赖和最小补齐范围；不扩展相邻场景。新增执行阶段、公共协议或核心语义取舍须先讨论。",
+      "excluded": [
+        "JSON/CSV"
+      ],
+      "rand": "保留已确认的资格门禁；不推进新的随机执行合同。",
+      "verification": "不编译、不运行测试；静态源码对账与测试源码阅读不作为运行通过。",
+      "publication": "新增提交和推送仅按有效明确授权；上一轮 main 发布已完成。"
+    },
+    "units": [
+      {
+        "id": "01",
+        "file": "ComplexTypes.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/ComplexTypes.scala",
+        "upstream_sha256": "534b4fbe56749d9dbad47e1d02fc05caa2d1a51f80fa5f4f7fee40fe322af09a",
+        "objects": [
+          {
+            "line": 28,
+            "kind": "object",
+            "name": "SimplifyExtractValueOps"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "ComplexTypes.scala:29-33",
+              "local": "src/catalyst/optimizer/simplify_extract_value_ops.cpp::apply",
+              "contract": "plan transformWithPruning + expression transformExpressionsUpWithPruning，EXTRACT_VALUE与同一RuleId，默认不匹配保持原式"
+            },
+            {
+              "upstream": "ComplexTypes.scala:35-36",
+              "local": "SimplifyExtractValueOps::simplify(GetStructField/CreateNamedStruct)",
+              "contract": "按ordinal选择valExprs；被丢弃表达式安全资格另记DuckDB适配"
+            },
+            {
+              "upstream": "ComplexTypes.scala:37-50",
+              "local": "SimplifyExtractValueOps::simplify(GetStructField/UpdateFields)",
+              "contract": "nested UpdateFields屏障、同源GetStructField、nullable typed-NULL guard及非nullable分支"
+            },
+            {
+              "upstream": "ComplexTypes.scala:52-57",
+              "local": "SimplifyExtractValueOps::simplify(GetArrayStructFields/CreateArray)",
+              "contract": "逐成员GetStructField、字段名及useStringTypeWhenEmpty；无类型空数组保留资格另记"
+            },
+            {
+              "upstream": "ComplexTypes.scala:60-69",
+              "local": "SimplifyExtractValueOps::simplify(GetArrayItem/CreateArray)",
+              "contract": "仅IntegerLiteral，合法索引/越界typed NULL；严格原生错误另记适配"
+            },
+            {
+              "upstream": "ComplexTypes.scala:70",
+              "local": "SimplifyExtractValueOps::simplify(GetMapValue/CreateMap) + CaseKeyWhen::apply",
+              "contract": "完整键值顺序和CaseKeyWhen接口；原生Map验证/equality兼容另记"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "上游整个ComplexTypes.scala与库存SHA256一致",
+            "complexTypesSuite.scala:36-66,134-169,181-335,336-424,473-562,605-642,721-755 已按主题核查；未运行",
+            "本地simplify_extract_value_ops.hpp/.cpp全文与相关永久表达式接口；现有simplify_extract_value_ops_test.cpp结构/原生门禁源码",
+            "框架复用Rule<LogicalPlan>与现有pruning API；不新增批次或遍历合同"
+          ],
+          "implementation_change": "无；复用已有完整规则实现，不重翻译"
+        },
+        "duckdb_adaptation": {
+          "status": "已有必要适配，部分域保留门禁",
+          "gaps": [
+            "无类型空数组不能证明提取后的元素类型，保留原式；不计作未翻译规则对象",
+            "原生eager未选值/重复查找键仅deterministic且nonthrowable可消除",
+            "严格数组越界保留原生错误；非严格才改写NULL",
+            "动态Map键、NULL/重复键及alias/collation/UNION/INTERVAL等未证明域保持原Map；factory接口和匹配主体均已保留"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有默认工厂及native服务装配（仅静态核对）",
+          "evidence": [
+            "src/catalyst/optimizer/default_batches.cpp::operator_optimization_rule_set",
+            "src/native_planning/catalyst_optimizer_settings.cpp::make_native_optimizer_settings（collapse_project.equality/map_keys）"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "02",
+        "file": "CostBasedJoinReorder.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/CostBasedJoinReorder.scala",
+        "upstream_sha256": "6a1ae6fcc1b2fe88125ebb6f22c7be000621b725e89506b3b0d98db1ec16f351",
+        "objects": [
+          {
+            "line": 36,
+            "kind": "object",
+            "name": "CostBasedJoinReorder"
+          },
+          {
+            "line": 105,
+            "kind": "class",
+            "name": "OrderedJoin"
+          },
+          {
+            "line": 143,
+            "kind": "object",
+            "name": "JoinReorderDP"
+          },
+          {
+            "line": 338,
+            "kind": "class",
+            "name": "JoinPlan"
+          },
+          {
+            "line": 388,
+            "kind": "class",
+            "name": "Cost"
+          },
+          {
+            "line": 404,
+            "kind": "object",
+            "name": "JoinReorderDPFilters"
+          },
+          {
+            "line": 496,
+            "kind": "class",
+            "name": "JoinGraphInfo"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "CostBasedJoinReorder.scala:36-113",
+              "local": "CostBasedJoinReorder::{apply,reorder,extract_inner_joins,replace_with_ordered_join}",
+              "contract": "CBO/joinReorder双开关、down/pruning/RuleId、InnerLike+condition+无hint、Attribute-only Project、2<items<=threshold且全部rowCount、OrderedJoin区域屏障及最终还原"
+            },
+            {
+              "upstream": "CostBasedJoinReorder.scala:116-128",
+              "local": "OrderedJoin",
+              "contract": "四字段BinaryNode、左右output拼接、children/expression复制、类型/条件身份，无INNER_LIKE_JOIN own pattern"
+            },
+            {
+              "upstream": "CostBasedJoinReorder.scala:145-243",
+              "local": "JoinReorderDP::search + private JoinPlanMap",
+              "contract": "插入保序memo、逐层枚举、同层从当前候选开始、只在严格更好时替换、完整终层断言、最终Project原输出顺序、logDebug接口"
+            },
+            {
+              "upstream": "CostBasedJoinReorder.scala:263-324",
+              "local": "JoinReorderDP::build_join",
+              "contract": "相交拒绝、star过滤、两侧可求值与联合引用三阶段筛条件、笛卡尔候选拒绝、深侧在左、新Inner、剩余引用列裁剪、累计中间根成本"
+            },
+            {
+              "upstream": "CostBasedJoinReorder.scala:339-391",
+              "local": "JoinReorderDP::JoinPlan::{root_cost,better_than} + Cost",
+              "contract": "叶根0成本且不取stats、非叶rowCount/size、BigInt累计、other任一零返回false、Decimal比例转Double再pow权重且严格<1"
+            },
+            {
+              "upstream": "CostBasedJoinReorder.scala:409-496",
+              "local": "JoinReorderDPFilters + JoinGraphInfo",
+              "contract": "DP-star开关、star/nonstar非空、结构plan map后值覆盖、disjoint与三种集合包含分支；源未实现的其它过滤策略不自行新增"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "上游CostBasedJoinReorder.scala全文、完整hpp/cpp已对账，SHA256与固定库存一致",
+            "JoinReorderSuite三/四表、输出排列、hint屏障、SPARK-33935零/权重比较主题和共同helper已读；未运行",
+            "本地cost_based_join_reorder_test.cpp source_shapes/guards_and_marker、cost、memo和star过滤断言已核对",
+            "已有StarSchemaDetection、StatisticsOptions、EstimationUtils::decimal_ratio_to_double接口；无新增前置执行机制"
+          ],
+          "implementation_change": "无；复用已有完整实现，未新增计算或统计采集功能"
+        },
+        "duckdb_adaptation": {
+          "status": "规划语言适配已存在；数据统计与执行资格另记",
+          "gaps": [
+            "BigInt/Decimal用于规划统计，不迁入JVM执行；native pow未证明对所有JDK边界逐位一致",
+            "真实来源rowCount/列统计是否齐备由StatisticsOptions/provider决定；缺统计按上游不搜索，不能据此判规则主体缺失",
+            "查询性能、PG/Worker运行及全部优化组合本轮未核验"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有Join Reorder FixedPoint(1)工厂；CBO与joinReorder默认关闭属上游配置",
+          "evidence": [
+            "src/catalyst/optimizer/default_batches.cpp::join_reorder_batch",
+            "src/native_planning/catalyst_optimizer_settings.cpp读取join_reorder/statistics配置并冻结"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "03",
+        "file": "DecorrelateInnerQuery.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/DecorrelateInnerQuery.scala",
+        "upstream_sha256": "6b38d023b0356e707c682c12b5b5660deadd8ea7f8408bf281c0f8858749c69d",
+        "objects": [
+          {
+            "line": 86,
+            "kind": "object",
+            "name": "DecorrelateInnerQuery"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "DecorrelateInnerQuery.scala:92-211",
+              "local": "decorrelate_inner_query.cpp::can_pull_up_over_agg + decorrelate_inner_query_apply.cpp匿名helpers",
+              "contract": "Attribute/OuterReference区别、Equality两侧与Cast一一映射、collectOuter各重载、等价outer映射、带pruning替换、Named ExprId恢复、missingReferences"
+            },
+            {
+              "upstream": "DecorrelateInnerQuery.scala:214-384",
+              "local": "rewrite_domain_joins.cpp::{deduplicate,build_domain_map,push_domain_conditions_through_set_operation,push_domain_conditions_through_semi_anti_join}",
+              "contract": "重复ExprId共享Alias及条件重写、NULL-safe/IsNull映射、集合按位置仅替换左操作数、semi/anti传递条件与开关"
+            },
+            {
+              "upstream": "DecorrelateInnerQuery.scala:389-462",
+              "local": "rewrite_domain_joins.cpp::rewrite_domain_joins",
+              "contract": "Inner/LeftOuter DomainJoin、条件/嵌套域断言、完整domain映射、聚合去重域、OneRow特例、集合/semi-anti/一般children递归"
+            },
+            {
+              "upstream": "DecorrelateInnerQuery.scala:464-545",
+              "local": "DecorrelateInnerQuery::apply + Recursion::add_domain",
+              "contract": "outer.inputSet、BooleanSimplification前置、无相关/parent为空恒等、fresh域属性、NULL-safe域条件与失败、最终dedup与stripOuterReferences"
+            },
+            {
+              "upstream": "DecorrelateInnerQuery.scala:547-656",
+              "local": "Recursion::run(Filter/Project)",
+              "contract": "correlated/local partition、underSet禁等价、聚合可提升条件、map覆盖、局部Filter保留、缺失输出引用追加"
+            },
+            {
+              "upstream": "DecorrelateInnerQuery.scala:658-775",
+              "local": "Recursion::limit_or_offset + run(Window)",
+              "contract": "独立Offset递归原Sort、Limit剥离Sort/Offset、域分区ROW_NUMBER与原frame/ordering、零/非零offset上下界、Window无outer断言及追加partition引用"
+            },
+            {
+              "upstream": "DecorrelateInnerQuery.scala:776-924",
+              "local": "Recursion::run(Aggregate/Distinct) + count_bug",
+              "contract": "分组/输出outer替换及缺失key、仅原全局聚合且handleCountBug的空输入修复、alwaysTrue标记、fresh结果Alias、原ExprId恢复、LeftOuter域及排除辅助key"
+            },
+            {
+              "upstream": "DecorrelateInnerQuery.scala:925-1036",
+              "local": "Recursion::run(Join)",
+              "contract": "joinPredicate开关、非Inner清空等价/提升、各join类型左右域推送、必要时左域、两侧map合并、NULL-safe域配对、保留ON/type/hint"
+            },
+            {
+              "upstream": "DecorrelateInnerQuery.scala:1038-1114",
+              "local": "Recursion::run(Set/Generate/Unary/fallback)",
+              "contract": "集合每支统一域列及首支map/conditions、underLimit开关、Generate requiredChildOutput空且按源重置underSet、普通Unary outer断言、其它plan明确报错"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定DecorrelateInnerQuery.scala全对象及3个实现文件、公开services接口已按全部分支对账，SHA256核验",
+            "DecorrelateInnerQuerySuite等值/非等值、Project/聚合、Join、集合、Window与Limit主题源码已读；本地decorrelate_apply_test.cpp相同结构及失败断言已核",
+            "已有DomainJoin/OuterReference/Window/Generator/AttributeMap和公共subquery空输入helper；本单元无新增执行阶段/协议"
+          ],
+          "implementation_change": "产品代码无变更；修正文档仍称仅helper/完整重写未迁移的失效结论"
+        },
+        "duckdb_adaptation": {
+          "status": "结构及原生服务接口保留；默认执行能力存在独立缺口",
+          "gaps": [
+            "ROW_NUMBER描述/原生执行、offset+limit原生Add与比较服务缺少时明确拒绝；不退回全局Limit或Gather",
+            "COUNT空输入值依赖eval_aggregate_on_zero_tuples原生服务及函数defaultResult，未开放域不硬编码",
+            "Cast一一映射消费现有native identity/safe_numeric_widening；不能证明的转换保留资格门禁",
+            "完整相关子查询、LEFT_SINGLE、集合/窗口Task与分布式消费者的执行资格不等于本文件源码覆盖"
+          ]
+        },
+        "default_enablement": {
+          "status": "非独立批次Rule；已有Pullup/Lateral等调用，完整native服务装配未逐消费者验收",
+          "evidence": [
+            "src/catalyst/optimizer/pullup_correlated_predicates.cpp::rewrite_subquery",
+            "src/catalyst/optimizer/rewrite_lateral_subquery.cpp",
+            "src/catalyst/optimizer/rewrite_domain_joins.cpp"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "04",
+        "file": "EliminateResolvedHint.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/EliminateResolvedHint.scala",
+        "upstream_sha256": "88c2cfac5cc55119c3066648ebb5b54c953fa446ca790cbfb0a77840be549f59",
+        "objects": [
+          {
+            "line": 30,
+            "kind": "object",
+            "name": "EliminateResolvedHint"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "EliminateResolvedHint.scala:31-57",
+              "local": "EliminateResolvedHint::apply",
+              "contract": "transformUp仅处理无现有hint的Join；两侧独立提取/合并；配置决定是否拉入子查询；最终transformUp告警并删除剩余ResolvedHint"
+            },
+            {
+              "upstream": "EliminateResolvedHint.scala:59-72",
+              "local": "pull_hints_into_subqueries + merge_hints",
+              "contract": "PLAN_EXPRESSION pruning；仅空hint SubqueryExpression；替换子计划及合并hint；按序reduce并保留HintErrorHandler冲突处理"
+            },
+            {
+              "upstream": "EliminateResolvedHint.scala:82-102",
+              "local": "extract_hints_from_plan",
+              "contract": "ResolvedHint前置形成top-down序；穿Unary、Intersect/Except仅左侧；其他节点停止；公共子树复制保留其余字段"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定上游EliminateResolvedHint.scala及本地hpp/cpp全文",
+            "HintInfo::merge与SubqueryExpression::with_new_plan/with_new_hint既有接口；无缺失结构前置",
+            "tests/catalyst/hint_elimination_test.cpp为既有测试源码入口；本轮未执行"
+          ],
+          "implementation_change": "无；复用既有实现"
+        },
+        "duckdb_adaptation": {
+          "status": "无计算语义新增适配",
+          "gaps": [
+            "告警/冲突通过现有query-owned HintErrorHandler；无Spark日志或JVM依赖",
+            "物理Join是否接受某hint不属于本文件源码缺失，不在本单元扩展"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有FinishAnalysis装配；pull_hints_into_subqueries配置与handler显式注入"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "05",
+        "file": "EliminateSQLFunctionNode.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/EliminateSQLFunctionNode.scala",
+        "upstream_sha256": "4eb66f67dd368a906fd1f7f04b9fcebc449f02b4953df7e09bab93aec369c890",
+        "objects": [
+          {
+            "line": 30,
+            "kind": "object",
+            "name": "EliminateSQLFunctionNode"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "EliminateSQLFunctionNode.scala:32-52",
+              "local": "EliminateSQLFunctionNode::apply",
+              "contract": "transformWithSubqueries；SQLFunctionNode去包装；SQLTableFunction残留内部错误；其他plan transformExpressions，SQLScalarFunction去包装，SQLFunctionExpression残留内部错误；匹配与遍历顺序保持"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定上游EliminateSQLFunctionNode.scala及本地hpp/cpp全文",
+            "既有SQLFunctionNode/SQLTableFunction/SQLScalarFunction/SQLFunctionExpression结构与CatalystInternalError(origin)；不借清理规则替代前置ACL/函数分析"
+          ],
+          "implementation_change": "无；复用既有实现"
+        },
+        "duckdb_adaptation": {
+          "status": "无计算语义新增适配",
+          "gaps": [
+            "SQL函数绑定/执行、ACL和未重写函数是否被前置分析接受另行登记；本规则只消除已分析包装并拒绝残留"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有FinishAnalysis入口；不以默认配置替代源码分支覆盖"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "06",
+        "file": "EliminateWindowPartitions.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/EliminateWindowPartitions.scala",
+        "upstream_sha256": "81b9391c8b96c821f097437bd6dc449a954e91cbcd6d5e774543c428df7daf15",
+        "objects": [
+          {
+            "line": 28,
+            "kind": "object",
+            "name": "EliminateWindowPartitions"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "EliminateWindowPartitions.scala:30-45",
+              "local": "EliminateWindowPartitions::apply + has_foldable/without_foldable",
+              "contract": "plan WINDOW pruning/RuleId；仅partitionSpec存在foldable的Window；每个NamedExpression按WINDOW_EXPRESSION向下pruning；只剔除窗口spec的foldable partition，保留order/frame；同步剔除plan partition；保留output、hint、child和原spec origin/tags"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定上游EliminateWindowPartitions.scala与本地hpp/cpp全文",
+            "已有Window/WindowExpression/WindowSpecDefinition及transformWithPruning接口；不以窗口运行能力决定源码覆盖"
+          ],
+          "implementation_change": "无；复用既有实现"
+        },
+        "duckdb_adaptation": {
+          "status": "无新增值计算；原生窗口绑定资格另记",
+          "gaps": [
+            "修改后的native WindowSpec能否通过实际provider重绑/执行，本轮未运行验证；保持原类型/frame/ordering及既有门禁",
+            "不在本单元实现窗口执行器、排序或新Stage"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有operator_optimization_rule_set工厂（静态核对）"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "07",
+        "file": "InferWindowGroupLimit.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/InferWindowGroupLimit.scala",
+        "upstream_sha256": "5f42df2296b58ec66e5e7546de829079edd64b54254134aa9f772f65b26c102f",
+        "objects": [
+          {
+            "line": 37,
+            "kind": "object",
+            "name": "InferWindowGroupLimit"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "InferWindowGroupLimit.scala:40-56",
+              "local": "InferWindowGroupLimit::extract_limits + previous_integer",
+              "contract": "六类左右IntegerLiteral比较、conjunction全部限制取min；严格比较limit-1以uint32位模式保留Scala Int环绕，非C++有符号溢出"
+            },
+            {
+              "upstream": "InferWindowGroupLimit.scala:62-77",
+              "local": "is_expanding_window + supports",
+              "contract": "Alias(WindowExpression)匹配、RowFrame/UnboundedPreceding/CurrentRow、排除SizeBasedWindowFunction；仅Rank/DenseRank/RowNumber"
+            },
+            {
+              "upstream": "InferWindowGroupLimit.scala:79-128",
+              "local": "InferWindowGroupLimit::apply",
+              "contract": "threshold=-1禁用；FILTER+WINDOW pruning与RuleId；无已有WindowGroupLimit且所有窗口expanding且有order；优先RowNumber、同族最小limit、threshold及child.maxRows门禁；正数TopK Limit或WindowGroupLimit分支；非正数typed-empty LocalRelation保streaming；不匹配保持原树"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定上游InferWindowGroupLimit.scala与本地hpp/cpp全文",
+            "已有RankingWindowFunction/WindowGroupLimit/Limit/LocalRelation结构及maxRows/SQLConf接口；无前置结构缺项"
+          ],
+          "implementation_change": "无；复用既有实现"
+        },
+        "duckdb_adaptation": {
+          "status": "排名描述与窗口执行资格另记；源码未改为场景特判",
+          "gaps": [
+            "原生ranking绑定及WindowGroupLimit物理/Task消费由原owner资格决定，本轮不补执行能力",
+            "TopK回退与空域的运行表现未验证，不以规则可构造节点宣称全链路支持"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有SparkOptimizer WindowGroupLimit批次；配置通过原Settings冻结（静态核对）"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "08",
+        "file": "InjectRuntimeFilter.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/InjectRuntimeFilter.scala",
+        "upstream_sha256": "67a9a7dcf711dd5d440b8a4f243c8075bdbb7a85ec8f8c8a9fb534a2c56eb7c5",
+        "objects": [
+          {
+            "line": 37,
+            "kind": "object",
+            "name": "InjectRuntimeFilter"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "InjectRuntimeFilter.scala:37-78",
+              "local": "inject_bloom_filter + RuntimeFilterBackend",
+              "contract": "injectFilter私有单层委托内联；creation统计阈值；BigInt.longValue环绕与正数rowCount/default分支；同一hash家族→Bloom aggregate→ColumnPruning→ConstantFolding→ScalarSubquery→membership Filter完整树"
+            },
+            {
+              "upstream": "InjectRuntimeFilter.scala:88-184",
+              "local": "extract_selective_filter_over_scan",
+              "contract": "Project在已遇Filter前/后分支、predicate refs及simple门禁、selective Filter、Join两侧直系/可裁剪传递键回退、Leaf命中、streaming拒绝"
+            },
+            {
+              "upstream": "InjectRuntimeFilter.scala:187-250",
+              "local": "is_simple_expression/is_probably_shuffle_join/probably_has_shuffle/max_scan_byte_size/extract_beneficial_filter_creation_plan",
+              "contract": "全部原TreePattern排除、broadcast hint/size双侧资格、Aggregate/Window判断shuffle、Leaf最大非默认字节而非sum、lineage与scan阈值后才提取creation"
+            },
+            {
+              "upstream": "InjectRuntimeFilter.scala:253-286",
+              "local": "has_dynamic_pruning_subquery + has_bloom_filter",
+              "contract": "DPP两侧尾递归顺序、fastEquals键；遍历Filter conjunction识别已绑定Bloom/hash原key，避免重复注入"
+            },
+            {
+              "upstream": "InjectRuntimeFilter.scala:288-339",
+              "local": "try_inject_runtime_filter + apply",
+              "contract": "transformUp、每key原左右plan与更新new左右plan区别、全局filterCounter阈值、先左后右且左未改才试右、实际注入才计数、原Join字段保留；correlated Subquery与配置门禁"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定InjectRuntimeFilter.scala全文与本地hpp/cpp、runtime_filter_backend.hpp已对账，库存SHA256一致",
+            "原XxHash64/BloomFilterAggregate/MightContain计算由typed RuntimeFilterBackend绑定，不新增JVM或C++ Bloom状态",
+            "已有PredicateHelper lineage/ExtractEquiJoinKeys/JoinSelectionHelper/ColumnPruning/ConstantFolding接口；无新结构前置"
+          ],
+          "implementation_change": "无；复用既有完整规则主体与native backend接口"
+        },
+        "duckdb_adaptation": {
+          "status": "必要计算接口已保留；native Bloom家族缺口独立登记",
+          "gaps": [
+            "生产native RuntimeFilterBackend未获资格时可选规则保持原计划；不能以假Bloom或自制状态实现代替",
+            "hash/aggregate/membership必须同一实际原生家族并保NULL/空输入；seed/equality适配不照搬JVM XxHash执行",
+            "ScalarSubquery执行、Bloom物理消费及性能/false-positive域本轮不验收，不影响本文件源码覆盖游标"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有SparkOptimizer InjectRuntimeFilter FixedPoint(1)工厂；读取Session backend，缺provider安全不注入"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "09",
+        "file": "InlineCTE.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/InlineCTE.scala",
+        "upstream_sha256": "524c7a6e371ecc1f1f580e328caa1c719c2b1bc123fa10d7dcee22b122b21b4a",
+        "objects": [
+          {
+            "line": 43,
+            "kind": "class",
+            "name": "InlineCTE"
+          },
+          {
+            "line": 245,
+            "kind": "class",
+            "name": "CTEReferenceInfo"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "InlineCTE.scala:43-69",
+              "local": "InlineCTE::apply + should_inline",
+              "contract": "Subquery根/CTE pattern门禁；alwaysInline、单引用、确定性且非UnionLoop自引用、child计划表达式OuterReference四分支"
+            },
+            {
+              "upstream": "InlineCTE.scala:81-140",
+              "local": "build_cte_map",
+              "contract": "按ID建有序map、重复自包含WithCTE清container边、不重复走child、定义先初始化再递归、ref incoming/outgoing计数、plan/子查询CTE遍历与pattern"
+            },
+            {
+              "upstream": "InlineCTE.scala:150-162",
+              "local": "clean_cte_map",
+              "contract": "按CTE ID逆序处理零incoming引用、递减其outgoing目标计数、保留case-class快照等效值"
+            },
+            {
+              "upstream": "InlineCTE.scala:164-232",
+              "local": "inline_cte",
+              "contract": "先内联定义再决策、keepDanglingRelations、保留未内联定义；ref输出集相同直用child，否则真实DeduplicateRelations+selfJoin右侧并按zip恢复ExprId/名称；其它子树与子查询递归"
+            },
+            {
+              "upstream": "InlineCTE.scala:245-269",
+              "local": "CTEReferenceInfo",
+              "contract": "definition/refCount/outgoingRefs/shouldInline/container；增减incoming返回copy、outgoing缺键默认0累加"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定InlineCTE.scala全文、本地hpp/cpp全文",
+            "已有WithCTE/CTERelationDef/Ref/UnionLoopRef、DeduplicateRelations、PLAN_EXPRESSION/CTE pruning接口",
+            "tests/catalyst/inline_cte_test.cpp为现有测试源码入口；未运行"
+          ],
+          "implementation_change": "无；复用已有实现"
+        },
+        "duckdb_adaptation": {
+          "status": "无新增计算语义；保留已有CTE结构/去重接口",
+          "gaps": [
+            "递归CTE执行和物化/复用运行资格不由本文件源码覆盖开放",
+            "计数使用C++64位规划整数、SortedMap用std::map；不迁入JVM对象或执行"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有Inline CTE Once批次，沿上游默认参数false/false"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "10",
+        "file": "InsertMapSortExpression.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/InsertMapSortExpression.scala",
+        "upstream_sha256": "554a1050021232a09fea5b3fbf59c64b7cc0991ec91de2a3fa291d5b0270d818",
+        "objects": [
+          {
+            "line": 38,
+            "kind": "object",
+            "name": "InsertMapSortInGroupingExpressions"
+          },
+          {
+            "line": 90,
+            "kind": "object",
+            "name": "InsertMapSortInRepartitionExpressions"
+          },
+          {
+            "line": 111,
+            "kind": "object",
+            "name": "InsertMapSortExpression"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "InsertMapSortExpression.scala::InsertMapSortInGroupingExpressions",
+              "local": "InsertMapSortInGroupingExpressions::apply",
+              "contract": "AGGREGATE预检查、全树shouldRewrite、transformUpWithNewOutput；canonical表达式去重Alias、新group属性、顶层名称恢复/嵌套transformUp、child Project、Aggregate hint与旧新output映射"
+            },
+            {
+              "upstream": "InsertMapSortExpression.scala::InsertMapSortInRepartitionExpressions",
+              "local": "InsertMapSortInRepartitionExpressions::apply",
+              "contract": "REPARTITION_OPERATION向上pruning；按canonical键复用转换表达式；其余child/numPartitions/advisory/options字段保留"
+            },
+            {
+              "upstream": "InsertMapSortExpression.scala::InsertMapSortExpression",
+              "local": "map_type_exists_recursively + insert_map_sort_recursively",
+              "contract": "Map type递归、嵌套Map值先MapValues递归/MapFromArrays再MapSort；Struct逐字段GetStructField和原名称、未改恒等、nullable If/typedNULL；Array/LIST含NULL的fresh lambda、ArrayTransform；其余恒等"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定InsertMapSortExpression.scala全文及本地hpp/cpp全文",
+            "既有MapSort/MapFromArrays、NativeMapFunctionDefinition、CreateNamedStruct、ArrayTransform/Lambda及transformUpWithNewOutput结构"
+          ],
+          "implementation_change": "无；复用既有三个对象和MapSortBackend接口"
+        },
+        "duckdb_adaptation": {
+          "status": "已有按完整原生类型的语义门禁；额外容器域未开放",
+          "gaps": [
+            "Spark无序MAP与DuckDB有序MAP不同：requires_map_sort按已确认native语义决定，未知域不能按类型名强制排序",
+            "固定ARRAY须保持shape而现有ArrayTransform输出LIST，未证明的固定ARRAY含MAP路径明确拒绝",
+            "Tuple位置字段metadata缺失与未资格native函数仍拒绝；此为适配缺口，不删除源递归结构/接口"
+          ]
+        },
+        "default_enablement": {
+          "status": "FinishAnalysis已有两个规则和NativeMapSortBackend装配；native已判无需排序域恒等"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "11",
+        "file": "LimitPushDownThroughWindow.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/LimitPushDownThroughWindow.scala",
+        "upstream_sha256": "92a47e3dbf4246fd5db04a0adc1be932545926ee751c8d69590a8b2f9e688e70",
+        "objects": [
+          {
+            "line": 32,
+            "kind": "object",
+            "name": "LimitPushDownThroughWindow"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "LimitPushDownThroughWindow.scala:31-40",
+              "local": "supports_pushdown",
+              "contract": "全列表Alias(WindowExpression)；仅Rank/DenseRank/RowNumber；plan与window spec partition均为空；ROWS UnboundedPreceding到CurrentRow"
+            },
+            {
+              "upstream": "LimitPushDownThroughWindow.scala:42-59",
+              "local": "LimitPushDownThroughWindow::apply",
+              "contract": "WINDOW+LIMIT pruning/RuleId；LocalLimit IntegerLiteral直Window及经Project两分支；child.maxRows forall及严格TopK阈值；全局Sort+Limit放到window child；源LocalLimit被替换、原Project/output/hint保持"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定LimitPushDownThroughWindow.scala全文与本地hpp/cpp全文",
+            "既有ranking/frame、Limit/Sort/Window/Project和maxRows接口；未借下推增加执行阶段"
+          ],
+          "implementation_change": "无；复用既有实现"
+        },
+        "duckdb_adaptation": {
+          "status": "原生排名/排序/Limit资格另记",
+          "gaps": [
+            "生成的Window/Sort/Limit消费者是否适用由现有native资格决定；本轮未运行验证，不回退到其他算法或Gather"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有operator optimization默认工厂；topK fallback阈值由查询Settings冻结"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "12",
+        "file": "MergeScalarSubqueries.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/MergeScalarSubqueries.scala",
+        "upstream_sha256": "0a219c8cc1e1b4448d4ae7ef04939d417d93ad76225e4e460b443fc445eba792",
+        "objects": [
+          {
+            "line": 104,
+            "kind": "object",
+            "name": "MergeScalarSubqueries"
+          },
+          {
+            "line": 133,
+            "kind": "class",
+            "name": "Header"
+          },
+          {
+            "line": 412,
+            "kind": "class",
+            "name": "ScalarSubqueryReference"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "MergeScalarSubqueries.scala:104-160",
+              "local": "MergeScalarSubqueries::apply + State::extract/Header",
+              "contract": "reuse/Subquery/WithCTE门禁；query-local缓存；按索引顺序finalize；merged标志独立于字段数；合并CTE underSubquery；有merged才包WithCTE"
+            },
+            {
+              "upstream": "MergeScalarSubqueries.scala:162-228",
+              "local": "insert_references/cache_subquery/check_identical_plans",
+              "contract": "transformUpWithSubqueries+SCALAR_SUBQUERY pruning；仅无相关且deterministic；临时引用带原ExprId；传递references防环；先canonical相同再结构合并；cache/header索引及输出属性映射"
+            },
+            {
+              "upstream": "MergeScalarSubqueries.scala:230-307",
+              "local": "try_merge_plans",
+              "contract": "Project/Project、单侧Project两向、同实现Aggregate且分组顺序相同、Filter canonical条件、Join同类型hint且左右递归/条件映射、其他不合并"
+            },
+            {
+              "upstream": "MergeScalarSubqueries.scala:309-378",
+              "local": "create_project/map_attributes/merge_named_expressions/supported_aggregate_merge",
+              "contract": "mergedValue命名Struct输出；AttributeMap替换；单层Alias剥离后的semanticEquals复用；按native明确Hash/ObjectHash/Sort同类资格，unknown不猜Sort"
+            },
+            {
+              "upstream": "MergeScalarSubqueries.scala:381-422",
+              "local": "remove_references + ScalarSubqueryReference",
+              "contract": "引用恢复merged CTERelationRef+ScalarSubquery+GetStructField或原ScalarSubquery；原ExprId/streaming；临时leaf不可执行、nullable=true、专有pattern/四字段身份与诊断"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定MergeScalarSubqueries.scala全文、本地hpp/cpp和ScalarSubqueryReference.hpp",
+            "已有canonicalization、AttributeMap、CTE/ScalarSubquery/Struct结构和BindStruct接口；无新增计算/生命周期权威"
+          ],
+          "implementation_change": "无；复用已有完整实现"
+        },
+        "duckdb_adaptation": {
+          "status": "native结构绑定已有接口；聚合实现类别与执行资格另记",
+          "gaps": [
+            "缺BindStruct可选规则不生成未解析CTE；缺ScalarSubqueryAggregateSupport不做未知实现聚合合并",
+            "Hash/ObjectHash/Sort是原规划分类的native事实接口，不复制JVM UnsafeRow资格或提供新的对象聚合执行器",
+            "标量子查询/CTE复用运行及完整默认组合本轮未验证"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有Distinct Aggregates Rewrite Once批次中MergeScalarSubqueries→RewriteDistinctAggregates；native struct binder已装，aggregate support按实际provider"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "13",
+        "file": "NestedColumnAliasing.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/NestedColumnAliasing.scala",
+        "upstream_sha256": "6202d4719118b84dfc5c9c2eb2152ab9651f52f0a6b48a5257ad4f475d18ea1c",
+        "objects": [
+          {
+            "line": 85,
+            "kind": "object",
+            "name": "NestedColumnAliasing"
+          },
+          {
+            "line": 321,
+            "kind": "object",
+            "name": "GeneratorNestedColumnAliasing"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "NestedColumnAliasing.scala:85-218",
+              "local": "NestedColumnAliasing::{unapply,rewrite_plan_if_subset_fields_used,rewrite_plan_with_aliases,get_new_project_list,replace_with_aliases,can_prune_on,can_project_push_through}",
+              "contract": "Project→Filter特殊分支避免规则循环、Project及Aggregate/Expand入口、exclusive produced attrs、case-preserving _extract_别名、canonical替换和每child输出投影、原完整允许节点集合"
+            },
+            {
+              "upstream": "NestedColumnAliasing.scala:221-322",
+              "local": "collect_root_reference_and_extract_value/get_attribute_to_extract_values/total_field_num",
+              "contract": "lambda排除和唯一引用、MapKeys/Values上array字段、根完整访问排除、canonical根分组、父字段支配去冗余、结构distinct与aggregate函数排除、canonical字段计数严格小于原总字段才改写"
+            },
+            {
+              "upstream": "NestedColumnAliasing.scala:329-470",
+              "local": "GeneratorNestedColumnAliasing::unapply + collect_nested_get_struct_fields",
+              "contract": "schema或expression两个开关、输入/生成输出两类字段分开、Map/嵌套Array/非Explode保守路径、嵌套GetStructField递归、仅单字段输出推入Explode、schema/ExprId/name更新及输出长度断言、普通Generate排除requiredChildOutput"
+            },
+            {
+              "upstream": "NestedColumnAliasing.scala:476-504",
+              "local": "replace_generator/can_prune_generator",
+              "contract": "先保存字段名再递归替换并调用ExtractValue/resolver；精确Explode/Stack/PosExplode/Inline支持集，源多字段TODO不虚补"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定NestedColumnAliasing.scala全文件、本地hpp/cpp全部helper与两个对象",
+            "既有Generator schema、ExtractValue元数据适配、AttributeMap/ExpressionSet、projection选项；无新前置结构缺项"
+          ],
+          "implementation_change": "无；复用完整算法，不以接口存在替代分支核对"
+        },
+        "duckdb_adaptation": {
+          "status": "已有类型/字段元数据适配；数据生成执行资格单列",
+          "gaps": [
+            "native Struct/Tuple/List/Array字段身份与解析依现有TypeAnnotations；缺必要metadata明确拒绝",
+            "原生成器执行、scan下推与任意复杂类型性能本轮未验证；多生成输出字段原上游TODO保留"
+          ]
+        },
+        "default_enablement": {
+          "status": "作为ColumnPruning相关extractor消费；由nested_schema_pruning/nested_pruning_on_expressions开关控制"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "14",
+        "file": "NormalizeFloatingNumbers.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/NormalizeFloatingNumbers.scala",
+        "upstream_sha256": "8609b0b5343c7b053ac79d54554090b8e04e807d4b96cb92d36945bd49a3ed6d",
+        "objects": [
+          {
+            "line": 59,
+            "kind": "object",
+            "name": "NormalizeFloatingNumbers"
+          },
+          {
+            "line": 189,
+            "kind": "class",
+            "name": "NormalizeNaNAndZero"
+          }
+        ],
+        "source": {
+          "status": "本批补齐源码，独立静态复审无剩余问题（未运行）",
+          "coverage": [
+            {
+              "upstream": "NormalizeFloatingNumbers.scala:61-103",
+              "local": "NormalizeFloatingNumbers::{apply,need_normalize,need_normalize_type}",
+              "contract": "WINDOW/JOIN pruning，unknown RuleId；只改Window partition；ExtractEquiJoinKeys归一两侧且按原序附residual；Known短路；仅Map值类型判断；Aggregate留给策略"
+            },
+            {
+              "upstream": "NormalizeFloatingNumbers.scala:105-130",
+              "local": "NormalizeFloatingNumbers::normalize（constructor/scalar/conditional）",
+              "contract": "Alias身份、CreateNamedStruct/CreateArray/CreateMap先于scalar、FLOAT/DOUBLE Known+Normalize、If仅值分支、CaseWhen保缺失else、Coalesce逐child"
+            },
+            {
+              "upstream": "NormalizeFloatingNumbers.scala:132-149",
+              "local": "NormalizeFloatingNumbers::normalize（generic Struct）",
+              "contract": "本批实际补齐逐字段名称/GetStructField/递归normalize、原生Struct重建、仅nullable父级If(IsNull,typedNULL,struct)、Known标记；嵌套复用同一算法；资格callback仅准入，不替代算法"
+            },
+            {
+              "upstream": "NormalizeFloatingNumbers.scala:151-168",
+              "local": "NormalizeFloatingNumbers::normalize（generic LIST/MAP）",
+              "contract": "NamedLambdaVariable/ArrayTransform/TransformValues完整递归；Map仅value且源containsNull用于两个内部变量；保留fixed ARRAY独立适配拒绝"
+            },
+            {
+              "upstream": "NormalizeFloatingNumbers.scala:170-236",
+              "local": "NormalizeNaNAndZero + NativeNormalizeNaNAndZeroDefinition / native binder",
+              "contract": "单child、FLOAT/DOUBLE输入域、类型/NULL继承与复制；JVM FLOAT/DOUBLE normalizer/eval/codegen由DuckDB原生语义服务承接，不手写C++值计算"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定NormalizeFloatingNumbers.scala全文与NormalizeFloatingPointNumbersSuite（SHA验证），特别132-149与SPARK-49863",
+            "新增tests/catalyst/normalize_floating_collections_test.cpp::generic_struct_source（未运行）",
+            "本地Scalar/Constructor/Generic LIST/MAP既有实现复用；default拒绝断言保留",
+            "隔离source-v3/manifest-v3独立静态复审，7文件哈希一致；最终无剩余可操作问题；撤回v1附件误判；未编译未运行"
+          ],
+          "implementation_change": "补齐generic Struct源算法；新增独立qualify_struct_decomposition资格服务及GC存取；补计划结构断言、修正文档。无native默认资格放开。"
+        },
+        "duckdb_adaptation": {
+          "status": "generic Struct执行安全资格仍缺，独立登记",
+          "gaps": [
+            "新增qualify_struct_decomposition需由native owner证明重复求值、字段布局和NULL/附件合同；本批不提供生产provider，不默认放开",
+            "fixed ARRAY保形、未知/未资格metadata及native误差/位模式域保原门禁；不导入JVM UnsafeRow或normalizer执行",
+            "完整Task/分布hash排序/聚合代表值运行资格不由本文件源码覆盖关闭",
+            "nullable LIST/MAP的Struct元素含非NULL字段时，源GetStructField导致字段NULL事实扩宽；现有collection精确附件守卫仍拒绝。本批新增完整附件拒绝断言，不放松合同。"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有末段Once主规则；新增generic Struct资格默认缺省，仍拒绝该执行域"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "15",
+        "file": "OptimizeCsvJsonExprs.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/OptimizeCsvJsonExprs.scala",
+        "upstream_sha256": "3fd054175baceb37f06d1aff703c44de60cf93c834879e461f349094738494ad",
+        "objects": [
+          {
+            "line": 39,
+            "kind": "object",
+            "name": "OptimizeCsvJsonExprs"
+          }
+        ],
+        "source": {
+          "status": "排除",
+          "coverage": [],
+          "gaps": [],
+          "evidence": []
+        },
+        "duckdb_adaptation": {
+          "status": "本轮排除",
+          "gaps": []
+        },
+        "default_enablement": {
+          "status": "单独登记，未重新核对"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "16",
+        "file": "OptimizeJoinCondition.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/OptimizeJoinCondition.scala",
+        "upstream_sha256": "1f8c3b30d1e0f50c8f9da36a32b319f9fc4842c472a18f29e3606acb4e71f27a",
+        "objects": [
+          {
+            "line": 29,
+            "kind": "object",
+            "name": "OptimizeJoinCondition"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "OptimizeJoinCondition.scala:32-49",
+              "local": "OptimizeJoinCondition::apply + matched_equality",
+              "contract": "JOIN/pruning/RuleId、非空Join condition、OR表达式两种EqualTo/And顺序及IsNull左右交叉匹配、生成EqualNullSafe并保Join其余字段"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定OptimizeJoinCondition.scala全文与本地hpp/cpp全文；原生额外资格由qualify分开判定"
+          ],
+          "implementation_change": "无；复用实际匹配/遍历算法"
+        },
+        "duckdb_adaptation": {
+          "status": "已有native NULL-safe binder及上下文/求值门禁",
+          "gaps": [
+            "只在正AND/OR上下文、resolved/deterministic/nonthrowing条件下资格；其它祖先或错误/volatile域保留拒绝，不以Boolean真值等价替代NULL/错误语义",
+            "factory产物须保原操作数与native绑定；本轮未运行验证"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有operator optimization工厂，native.join_condition_equality已有装配"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "17",
+        "file": "OptimizeOneRowPlan.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/OptimizeOneRowPlan.scala",
+        "upstream_sha256": "24722421460a451412829a87ec694889ec8d6d54fdd86c1d389773ad370b28ea",
+        "objects": [
+          {
+            "line": 44,
+            "kind": "object",
+            "name": "OptimizeOneRowPlan"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "OptimizeOneRowPlan.scala:46-74",
+              "local": "OptimizeOneRowPlan::apply + eligible/at_most_one helpers",
+              "contract": "向上SORT/AGGREGATE pruning/RuleId、streaming配置、全局maxRows与局部maxRowsPerPartition两Sort分支；groupOnly Aggregate转Project；至多一行聚合所有distinct调用去标记且保mode/filter/resultId；不匹配恒等"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定OptimizeOneRowPlan.scala全文、本地hpp/cpp全文及已有max_rows/group_only/streaming合同"
+          ],
+          "implementation_change": "无；复用已有实现"
+        },
+        "duckdb_adaptation": {
+          "status": "无新增值计算；行数事实供给另记",
+          "gaps": [
+            "maxRows与maxRowsPerPartition由现有计划事实供给；未证明的统计/运行输入不凭样例放开",
+            "空/streaming和普通聚合执行本轮未验证"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有Optimize One Row Plan固定点批次；读取原SQLConf streaming开关"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "18",
+        "file": "OptimizeRand.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/OptimizeRand.scala",
+        "upstream_sha256": "4427d37abaf88747cd1ac583a83935fff56ca59d9deef3c7fbdd2954edd230e5",
+        "objects": [
+          {
+            "line": 33,
+            "kind": "object",
+            "name": "OptimizeRand"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "OptimizeRand.scala:35-43",
+              "local": "OptimizeRand::apply",
+              "contract": "全表达式RANDOM_SEED+LITERAL+BINARY_COMPARISON pruning/RuleId；仅DoubleLiteral/Rand双向匹配"
+            },
+            {
+              "upstream": "OptimizeRand.scala:48-54",
+              "local": "swap_comparison",
+              "contract": "<、<=、>、>=反向交换；其他比较保持原对象"
+            },
+            {
+              "upstream": "OptimizeRand.scala:57-68",
+              "local": "eliminate_rand",
+              "contract": "四种比较在0/1边界分别严格/非严格的True/False替换；区间内部和其它比较不变；NaN比较自然不命中"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定OptimizeRand.scala全文件与本地hpp/cpp全部匹配/边界分支",
+            "现有RandomRangeQualification callback独立验证，未证明范围/非NULL事实时保原表达式"
+          ],
+          "implementation_change": "无；没有改变用户已确认的native资格门禁"
+        },
+        "duckdb_adaptation": {
+          "status": "保留已确认资格门禁，随机执行合同不纳入",
+          "gaps": [
+            "Spark seed+partition序列与DuckDB连接/线程随机状态的合同尚未决定，不消除未证明Rand",
+            "本批不更改随机状态所有者、重试/并行序列或安装默认执行"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有operator optimization工厂；native资格不足时不改写，既有显式排除不由本批撤销"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "19",
+        "file": "Optimizer.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala",
+        "upstream_sha256": "ddf6d8796aade81d27972cba01d13a0a6bdf0d3dfdd69039f3c22445f5d5f17c",
+        "objects": [
+          {
+            "line": 49,
+            "kind": "class",
+            "name": "Optimizer"
+          },
+          {
+            "line": 308,
+            "kind": "object",
+            "name": "FinishAnalysis"
+          },
+          {
+            "line": 349,
+            "kind": "object",
+            "name": "OptimizeSubqueries"
+          },
+          {
+            "line": 426,
+            "kind": "object",
+            "name": "UpdateCTERelationStats"
+          },
+          {
+            "line": 526,
+            "kind": "object",
+            "name": "EliminateDistinct"
+          },
+          {
+            "line": 558,
+            "kind": "object",
+            "name": "EliminateAggregateFilter"
+          },
+          {
+            "line": 582,
+            "kind": "object",
+            "name": "SimpleTestOptimizer"
+          },
+          {
+            "line": 584,
+            "kind": "class",
+            "name": "SimpleTestOptimizer"
+          },
+          {
+            "line": 593,
+            "kind": "object",
+            "name": "RemoveRedundantAliases"
+          },
+          {
+            "line": 717,
+            "kind": "object",
+            "name": "RemoveNoopOperators"
+          },
+          {
+            "line": 747,
+            "kind": "object",
+            "name": "RemoveNoopUnion"
+          },
+          {
+            "line": 800,
+            "kind": "object",
+            "name": "LimitPushDown"
+          },
+          {
+            "line": 903,
+            "kind": "object",
+            "name": "PushProjectionThroughUnion"
+          },
+          {
+            "line": 961,
+            "kind": "object",
+            "name": "ColumnPruning"
+          },
+          {
+            "line": 1113,
+            "kind": "object",
+            "name": "CollapseProject"
+          },
+          {
+            "line": 1208,
+            "kind": "object",
+            "name": "ExtractOnlyRef"
+          },
+          {
+            "line": 1224,
+            "kind": "object",
+            "name": "SimplifyExtractValueExecutor"
+          },
+          {
+            "line": 1314,
+            "kind": "object",
+            "name": "CollapseRepartition"
+          },
+          {
+            "line": 1346,
+            "kind": "object",
+            "name": "OptimizeRepartition"
+          },
+          {
+            "line": 1359,
+            "kind": "object",
+            "name": "OptimizeWindowFunctions"
+          },
+          {
+            "line": 1377,
+            "kind": "object",
+            "name": "CollapseWindow"
+          },
+          {
+            "line": 1413,
+            "kind": "object",
+            "name": "TransposeWindow"
+          },
+          {
+            "line": 1445,
+            "kind": "object",
+            "name": "InferFiltersFromGenerate"
+          },
+          {
+            "line": 1492,
+            "kind": "object",
+            "name": "InferFiltersFromConstraints"
+          },
+          {
+            "line": 1566,
+            "kind": "object",
+            "name": "CombineUnions"
+          },
+          {
+            "line": 1637,
+            "kind": "object",
+            "name": "CombineFilters"
+          },
+          {
+            "line": 1673,
+            "kind": "object",
+            "name": "EliminateSorts"
+          },
+          {
+            "line": 1753,
+            "kind": "object",
+            "name": "PruneFilters"
+          },
+          {
+            "line": 1790,
+            "kind": "object",
+            "name": "PushDownPredicates"
+          },
+          {
+            "line": 1806,
+            "kind": "object",
+            "name": "PushPredicateThroughNonJoin"
+          },
+          {
+            "line": 1998,
+            "kind": "object",
+            "name": "PushPredicateThroughJoin"
+          },
+          {
+            "line": 2123,
+            "kind": "object",
+            "name": "EliminateLimits"
+          },
+          {
+            "line": 2157,
+            "kind": "object",
+            "name": "EliminateOffsets"
+          },
+          {
+            "line": 2183,
+            "kind": "object",
+            "name": "CheckCartesianProducts"
+          },
+          {
+            "line": 2214,
+            "kind": "object",
+            "name": "DecimalAggregates"
+          },
+          {
+            "line": 2258,
+            "kind": "object",
+            "name": "ConvertToLocalRelation"
+          },
+          {
+            "line": 2289,
+            "kind": "object",
+            "name": "ReplaceDistinctWithAggregate"
+          },
+          {
+            "line": 2299,
+            "kind": "object",
+            "name": "ReplaceDeduplicateWithAggregate"
+          },
+          {
+            "line": 2338,
+            "kind": "object",
+            "name": "ReplaceIntersectWithSemiJoin"
+          },
+          {
+            "line": 2360,
+            "kind": "object",
+            "name": "ReplaceExceptWithAntiJoin"
+          },
+          {
+            "line": 2401,
+            "kind": "object",
+            "name": "RewriteExceptAll"
+          },
+          {
+            "line": 2459,
+            "kind": "object",
+            "name": "RewriteIntersectAll"
+          },
+          {
+            "line": 2512,
+            "kind": "object",
+            "name": "RemoveLiteralFromGroupExpressions"
+          },
+          {
+            "line": 2532,
+            "kind": "object",
+            "name": "GenerateOptimization"
+          },
+          {
+            "line": 2568,
+            "kind": "object",
+            "name": "RemoveRepetitionFromGroupExpressions"
+          }
+        ],
+        "source": {
+          "status": "本文件主体已核对并补齐，41的依赖算法不计入",
+          "coverage": [
+            {
+              "upstream": "Optimizer.scala:49::Optimizer",
+              "local": "src/catalyst/optimizer/optimizer.cpp + default_batches.cpp",
+              "contract": "完整defaultBatches名称/策略/顺序、operator set及扩展hook、flatten一层、空批删除；fixedPoint/maxIterations；不可排除清单与过滤/日志；Once豁免；full/light plan integrity。Object Expressions的四个主体属41且尚缺，默认装配单列，不计为已翻译算法"
+            },
+            {
+              "upstream": "Optimizer.scala:308::FinishAnalysis",
+              "local": "src/catalyst/optimizer/finish_analysis.cpp",
+              "contract": "固定18规则顺序与foldLeft；PLAN_EXPRESSION子查询递归包裹/解包，ReplaceCurrentLike使用同query CatalogManager"
+            },
+            {
+              "upstream": "Optimizer.scala:349::OptimizeSubqueries",
+              "local": "src/catalyst/optimizer/optimize_subqueries.cpp",
+              "contract": "DPP原样；COUNT-bug PhysicalOperation保留Aggregate并只优化输入，按ExprId补Alias Project/删除平凡Project，重建谓词及顶层投影；普通子查询递归execute并仅穿Project删除顶层Sort"
+            },
+            {
+              "upstream": "Optimizer.scala:426::UpdateCTERelationStats",
+              "local": "src/catalyst/optimizer/optimizer.cpp",
+              "contract": "Subquery根跳过、CTE pattern；顺序defs递归并更新id→stats，引用替换；孩子与含CTE的子查询表达式递归"
+            },
+            {
+              "upstream": "Optimizer.scala:526::EliminateDistinct",
+              "local": "src/catalyst/optimizer/eliminate_distinct.cpp",
+              "contract": "Aggregate双层pruning；duplicate-agnostic聚合或孩子distinctKeys被非foldable参数集合覆盖，保mode/filter/resultId"
+            },
+            {
+              "upstream": "Optimizer.scala:558::EliminateAggregateFilter",
+              "local": "src/catalyst/optimizer/eliminate_aggregate_filter.cpp",
+              "contract": "true删除filter；false分支走原生空聚合init/finalize求值，合并源Declarative/Imperative两种JVM计算路径；原生类型/NULL/错误/参数求值守卫另列适配"
+            },
+            {
+              "upstream": "Optimizer.scala:582::SimpleTestOptimizer",
+              "local": "../../../include/lemo/catalyst/optimizer/optimizer.hpp",
+              "contract": "本批新增继承完整Optimizer的可扩展具体类；NodeFactory对应owner内companion入口；JVM假目录/空registry替换为注入原生catalog/settings，无缩减批次"
+            },
+            {
+              "upstream": "Optimizer.scala:584::SimpleTestOptimizer",
+              "local": "../../../include/lemo/catalyst/optimizer/optimizer.hpp",
+              "contract": "本批新增继承完整Optimizer的可扩展具体类；NodeFactory对应owner内companion入口；JVM假目录/空registry替换为注入原生catalog/settings，无缩减批次"
+            },
+            {
+              "upstream": "Optimizer.scala:593::RemoveRedundantAliases",
+              "local": "src/catalyst/optimizer/remove_redundant_aliases.cpp",
+              "contract": "attribute zip映射、metadata/name/excluded guards；Subquery输出保护；Join左→右排除和条件改写；Union首分支输出保护；可配子查询refs；Project/Aggregate/Window清理和旧名称保持"
+            },
+            {
+              "upstream": "Optimizer.scala:717::RemoveNoopOperators",
+              "local": "src/catalyst/optimizer/remove_noop_operators.cpp",
+              "contract": "Project sameOutput、下层Project/Aggregate恢复名称后复核；空Window移除；bottom-up和PROJECT/WINDOW pruning"
+            },
+            {
+              "upstream": "Optimizer.scala:747::RemoveNoopUnion",
+              "local": "src/catalyst/optimizer/remove_noop_union.cpp",
+              "contract": "alias-only Project按位置剥离且仅用于canonical比较；稳定首代表/hash碰撞完整相等；distinct/dedup/watermark三wrapper；单/多/空代表与变arity重建；unknownRuleId"
+            },
+            {
+              "upstream": "Optimizer.scala:800::LimitPushDown",
+              "local": "src/catalyst/optimizer/limit_push_down.cpp",
+              "contract": "stripGlobal、maxRowsPerPartition；所有Join类型/condition分区；Union/Join/ProjectJoin；Limit1 groupOnly直接或Project；Offset Add；无条件semi/anti右1；四种Batch/Arrow Python直达/Project分支"
+            },
+            {
+              "upstream": "Optimizer.scala:903::PushProjectionThroughUnion",
+              "local": "src/catalyst/optimizer/push_projection_through_union.cpp",
+              "contract": "assert arity→attribute位置映射、顶层Alias fresh identity；首孩子原project，后续按位重写；deterministic/nonempty guards与unknownRuleId"
+            },
+            {
+              "upstream": "Optimizer.scala:961::ColumnPruning",
+              "local": "src/catalyst/optimizer/column_pruning.cpp",
+              "contract": "Project/Project/Aggregate/Expand；AttachDistributedSequence；Deserialize/Aggregate/Pandas/Expand/MergeRows孩子裁剪；Generate未需列和nested alias；LeftExistence右裁剪；Set/Distinct阻断；Union按首输出裁剪；Window、WithCTE；Leaf及UpdateWatermark保护；NestedAlias和通用unary；bottom-up清理Filter前属性Project和子查询冲突检测"
+            },
+            {
+              "upstream": "Optimizer.scala:1113::CollapseProject",
+              "local": "src/catalyst/optimizer/collapse_project.cpp",
+              "contract": "全部六模式；两种canCollapseExpressions map重载；引用计数/确定性与单消费/alwaysInline/cheap；集合producer允许一次非cheap；ExtractOnlyRef/inlineReference；FixedPoint10三规则探测executor；findNonCheapAccesses状态；聚合相关子查询限制；alias保名；isCheap包括PythonUDF可配递归；isRenaming metadata/name条件。原生throwable守卫另列适配"
+            },
+            {
+              "upstream": "Optimizer.scala:1208::ExtractOnlyRef",
+              "local": "src/catalyst/optimizer/collapse_project.cpp",
+              "contract": "尾递归Alias/ExtractValue链到Attribute，其余无匹配"
+            },
+            {
+              "upstream": "Optimizer.scala:1224::SimplifyExtractValueExecutor",
+              "local": "src/catalyst/optimizer/collapse_project.cpp",
+              "contract": "owner内实际RuleExecutor，FixedPoint10按SimplifyExtractValueOps→ConstantFolding→SimplifyConditionals运行；fake Project/Alias/LocalRelation取回表达式"
+            },
+            {
+              "upstream": "Optimizer.scala:1314::CollapseRepartition",
+              "local": "src/catalyst/optimizer/collapse_repartition.cpp",
+              "contract": "四类全部：coalesce/shuffle计数选择、RepartitionByExpression穿全局Sort/重分区、Rebalance穿Sort/重分区/同类"
+            },
+            {
+              "upstream": "Optimizer.scala:1346::OptimizeRepartition",
+              "local": "src/catalyst/optimizer/optimize_repartition.cpp",
+              "contract": "nonempty/all-foldable/未指定分区数才设置1，保advisory和原配置"
+            },
+            {
+              "upstream": "Optimizer.scala:1359::OptimizeWindowFunctions",
+              "local": "src/catalyst/optimizer/optimize_window_functions.cpp",
+              "contract": "有order、指定RowFrame、UnboundedPreceding到UnboundedFollowing/CurrentRow；First→NthValue(1)保ignoreNulls，类型识别/绑定用原生backend"
+            },
+            {
+              "upstream": "Optimizer.scala:1377::CollapseWindow",
+              "local": "src/catalyst/optimizer/collapse_window.cpp",
+              "contract": "spec长度/semanticEquals、引用独立、非空同函数类型；相邻和Project隔离两分支，内先外后并恢复Project输出"
+            },
+            {
+              "upstream": "Optimizer.scala:1413::TransposeWindow",
+              "local": "src/catalyst/optimizer/transpose_window.cpp",
+              "contract": "外partition严格少且被内包含、双边deterministic和引用独立；直接/Project两分支及输出Project"
+            },
+            {
+              "upstream": "Optimizer.scala:1445::InferFiltersFromGenerate",
+              "local": "src/catalyst/optimizer/infer_filters_from_generate.cpp",
+              "contract": "ExplodeBase/Inline、非outer、单输入Attribute；GreaterThan(Size(input),0)再IsNotNull，减孩子constraints保证幂等，余项And插Filter；unknownRuleId"
+            },
+            {
+              "upstream": "Optimizer.scala:1492::InferFiltersFromConstraints",
+              "local": "src/catalyst/optimizer/infer_filters_from_constraints.cpp",
+              "contract": "config guard；Filter减孩子/原condition；inner/semi双侧、rightOuter左、leftOuter/anti右；getAllConstraints基础+推导；inferNewFilter补NotNull/非空refs/所属输出/确定性并减已有constraints"
+            },
+            {
+              "upstream": "Optimizer.scala:1566::CombineUnions",
+              "local": "src/catalyst/optimizer/combine_unions.cpp",
+              "contract": "顶层Union/Distinct/全输出Deduplicate/全输出Watermark；显式栈保顺序与重复；flags一致；ProjectProject安全合并；内部Distinct/Deduplicate与三种Project路径；不穿上游未允许的内部Watermark"
+            },
+            {
+              "upstream": "Optimizer.scala:1637::CombineFilters",
+              "local": "src/catalyst/optimizer/combine_filters.cpp",
+              "contract": "inner确定；outer按确定且不throwable分区，ExpressionSet差集；inner先additional后，rest留上；applyLocally与pruning"
+            },
+            {
+              "upstream": "Optimizer.scala:1673::EliminateSorts",
+              "local": "src/catalyst/optimizer/eliminate_sorts.cpp",
+              "contract": "foldable/空order移除；Sort/确定Join/顺序无关Aggregate递归；local/global可移除标志、Project/Filter/LocalLimit及repartition/rebalance条件；aggregate元数据判断和未知UDF保守适配"
+            },
+            {
+              "upstream": "Optimizer.scala:1753::PruneFilters",
+              "local": "src/catalyst/optimizer/prune_filters.cpp",
+              "contract": "true直接孩子；false/null受stream配置约束生成LocalRelation；确定谓词按孩子constraints剪除并保顺序；空/全/部分三路"
+            },
+            {
+              "upstream": "Optimizer.scala:1790::PushDownPredicates",
+              "local": "src/catalyst/optimizer/push_down_predicates.cpp",
+              "contract": "单次down FILTER/JOIN pruning，CombineFilters.orElse NonJoin.orElse Join；不擅加RuleId"
+            },
+            {
+              "upstream": "Optimizer.scala:1806::PushPredicateThroughNonJoin",
+              "local": "src/catalyst/optimizer/push_predicate_through_non_join.cpp",
+              "contract": "Project alias/子查询冲突；Aggregate分区；Window属性partition/确定项顺序；Union逐分支ExprId位置替换；本批补Watermark独立分区；全部13类unary allowlist及deterministic/refs分区；applyLocally和非pruning transform"
+            },
+            {
+              "upstream": "Optimizer.scala:1998::PushPredicateThroughJoin",
+              "local": "src/catalyst/optimizer/push_predicate_through_join.cpp",
+              "contract": "split先确定且不throwable再左/右/公共；全Join类型guard；WHERE inner/outer/single/existence方向；ON inner/semi/outer/anti/existence，LeftSingle先split后原样；Join条件保原整体和hint；异常分支"
+            },
+            {
+              "upstream": "Optimizer.scala:2123::EliminateLimits",
+              "local": "src/catalyst/optimizer/eliminate_limits.cpp",
+              "contract": "完整Limit优先/Global maxRows；0 Local/Global→空；GlobalGlobal/LocalLocal/LimitLimit各Least合并；down pruning与惰性canEliminate"
+            },
+            {
+              "upstream": "Optimizer.scala:2157::EliminateOffsets",
+              "local": "src/catalyst/optimizer/eliminate_offsets.cpp",
+              "contract": "0、maxRows→空、相邻Add；普通topdown及foldable/eval短路/异常顺序"
+            },
+            {
+              "upstream": "Optimizer.scala:2183::CheckCartesianProducts",
+              "local": "src/catalyst/optimizer/check_cartesian_products.cpp",
+              "contract": "false/NULL Boolean单谓词例外，跨左右refs检测；crossJoinEnabled跳过；仅Inner/三Outer报带左右plan的错误，保unknownRuleId"
+            },
+            {
+              "upstream": "Optimizer.scala:2214::DecimalAggregates",
+              "local": "src/catalyst/optimizer/decimal_aggregates.cpp",
+              "contract": "Sum/Avg普通及Window四分支；precision+10<=18与+4<=15；UnscaledValue聚合后MakeDecimal或按10^scale除并Cast；保mode/distinct/filter/id/window spec；native输出/overflow及Window资格守卫单列"
+            },
+            {
+              "upstream": "Optimizer.scala:2258::ConvertToLocalRelation",
+              "local": "src/catalyst/optimizer/convert_to_local_relation.cpp",
+              "contract": "Project无unevaluable、Limit Integer、Filter无unevaluable三分支；原生evaluator替代JVM行求值，保output/stream和零列物化资格"
+            },
+            {
+              "upstream": "Optimizer.scala:2289::ReplaceDistinctWithAggregate",
+              "local": "src/catalyst/optimizer/replace_distinct_with_aggregate.cpp",
+              "contract": "DISTINCT_LIKE pruning，Distinct所有child输出作group/agg"
+            },
+            {
+              "upstream": "Optimizer.scala:2299::ReplaceDeduplicateWithAggregate",
+              "local": "src/catalyst/optimizer/replace_operators.cpp",
+              "contract": "非stream、key ExprId检测、非key First Alias按原Attribute结构复用；empty keys补1；transformUpWithNewOutput及旧新映射"
+            },
+            {
+              "upstream": "Optimizer.scala:2338::ReplaceIntersectWithSemiJoin",
+              "local": "src/catalyst/optimizer/replace_operators.cpp",
+              "contract": "distinct-only、arity校验、逐位EqualNullSafe合And、LeftSemi和外Distinct"
+            },
+            {
+              "upstream": "Optimizer.scala:2360::ReplaceExceptWithAntiJoin",
+              "local": "src/catalyst/optimizer/replace_operators.cpp",
+              "contract": "distinct-only、arity校验、逐位EqualNullSafe合And、LeftAnti和外Distinct"
+            },
+            {
+              "upstream": "Optimizer.scala:2401::RewriteExceptAll",
+              "local": "src/catalyst/optimizer/replace_operators.cpp",
+              "contract": "all-only、左右+1/-1 marker→Union→Sum分组→>0 Filter→ReplicateRows Generate→原输出Project"
+            },
+            {
+              "upstream": "Optimizer.scala:2459::RewriteIntersectAll",
+              "local": "src/catalyst/optimizer/replace_operators.cpp",
+              "contract": "all-only、左右true/null双marker→Union→双Count分组→双>=1 Filter→If minimum Project→ReplicateRows Generate→原输出Project"
+            },
+            {
+              "upstream": "Optimizer.scala:2512::RemoveLiteralFromGroupExpressions",
+              "local": "src/catalyst/optimizer/remove_literal_from_group_expressions.cpp",
+              "contract": "非空group滤foldable；全foldable保单INTEGER0保持空输入分组语义"
+            },
+            {
+              "upstream": "Optimizer.scala:2532::GenerateOptimization",
+              "local": "src/catalyst/optimizer/generate_optimization.cpp",
+              "contract": "empty Project refs + ExplodeBase + array/list struct多字段；按native defaultSize稳定选最小字段、GetArrayStructFields/containsNull、重写generator；更新elementSchema字段保旧ExprId/name及arity"
+            },
+            {
+              "upstream": "Optimizer.scala:2568::RemoveRepetitionFromGroupExpressions",
+              "local": "src/catalyst/optimizer/remove_repetition_from_group_expressions.cpp",
+              "contract": "group>1、ExpressionSet；同数不变，减少才复制"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定Optimizer.scala全文及本地各规则cpp/hpp；按全部声明逐分支对账",
+            "SHA核验basicLogicalOperators.scala / pythonLogicalOperators.scala / EventTimeWatermark.scala",
+            "固定CollapseProjectSuite的ES-1102888、FilterPushdownSuite四类Watermark case与ColumnPruningSuite/RemoveNoopUnionSuite/SetOperationSuite/OptimizerSuite源码；未运行",
+            "批次外部规则实现按其各自顺序单元登记，未把规则引用当作算法实现",
+            "隔离source-v5独立静态复审：新增范围无剩余可操作问题；Pandas结构身份finding已修正，实际字段进入equals/hash并补反例；非19全部已有算法重审，未运行"
+          ],
+          "implementation_change": "新增两类逻辑依赖及六处源分支/辅助类：水位去重Union、Pandas裁剪、水位投影保护/谓词分区、PythonUDF成本配置、SimpleTestOptimizer；恢复Generate条件顺序；新增结构断言，未运行"
+        },
+        "duckdb_adaptation": {
+          "status": "计算与执行资格单列，保留守卫",
+          "gaps": [
+            "Python/Pandas及流式逻辑描述不提供执行后端或新阶段",
+            "JVM SimpleTestOptimizer假目录初始化适配为注入现有原生CatalogManager/services，不创建JVM目录或全局GC单例",
+            "Decimal、空聚合init/finalize、LocalRelation投影/过滤/limit和表达式比较/常量求值依赖既有原生backend，缺资格时守卫保留",
+            "C++不可变节点/GC、原生输出/NULL/异常校验与源JVM求值方式不同，算法树改写与语义资格分别记录"
+          ]
+        },
+        "default_enablement": {
+          "status": "源批次顺序已对照；Object Expressions仍未装入",
+          "evidence": [
+            "default_batches.cpp实际顺序及策略对照Optimizer.scala98-275",
+            "objects.scala四个规则主体尚未翻译，现有抛错/空批次不算算法；归41，不因装配缺口改变主迁移顺序",
+            "既有read profile拒绝对象执行域；Rand gate保留；JSON/CSV本轮排除"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "20",
+        "file": "PropagateEmptyRelation.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/PropagateEmptyRelation.scala",
+        "upstream_sha256": "4bdff4561608631de24c4241c7fc2320b384be91ed5c866af49f321ec51bb05f",
+        "objects": [
+          {
+            "line": 47,
+            "kind": "class",
+            "name": "PropagateEmptyRelationBase"
+          },
+          {
+            "line": 219,
+            "kind": "object",
+            "name": "PropagateEmptyRelation"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "PropagateEmptyRelation.scala::PropagateEmptyRelationBase",
+              "local": "src/catalyst/optimizer/propagate_empty_relation.cpp::is_empty/non_empty/empty/null_value_project_list/common_apply_func",
+              "contract": "Union空枝/全空及ExprId/metadata恢复；所有Join类型空侧/false/null扩展/无条件semianti非空；非stream stateful保护；非direct query stage；全部unary包括group aggregate/Explode精确类型；root repartition tag添加/一次移除/保留"
+            },
+            {
+              "upstream": "PropagateEmptyRelation.scala::PropagateEmptyRelation",
+              "local": "src/catalyst/optimizer/propagate_empty_relation.cpp::apply_internal",
+              "contract": "底向上LOCAL_RELATION/TRUE_OR_FALSE_LITERAL pruning与源ruleId，CastSupport使用原生绑定"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定上游完整文件与本地cpp/hpp逐分支核对"
+          ],
+          "implementation_change": "无；复用已有算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有原生表达式绑定/执行资格单列",
+          "gaps": [
+            "空关系数据、Cast/Map lookup表达式求值及原生语义资格沿既有backend；不由源码结构覆盖外推执行通过"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有批次引用已核对",
+          "evidence": [
+            "20: default LocalRelation early/LocalRelation；21: FinishAnalysis；22: Pullup Correlated Expressions；保持既有装配和配置"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "21",
+        "file": "PullOutGroupingExpressions.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/PullOutGroupingExpressions.scala",
+        "upstream_sha256": "736d8318b33e8f3ca8b52cc7163d6a611181662201ead7d5eaf981a9301be8be",
+        "objects": [
+          {
+            "line": 48,
+            "kind": "object",
+            "name": "PullOutGroupingExpressions"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "PullOutGroupingExpressions.scala::PullOutGroupingExpressions",
+              "local": "src/catalyst/optimizer/pull_out_grouping_expressions.cpp::apply",
+              "contract": "resolved Aggregate；非foldable有children group按canonical结构LinkedHash顺序复用Alias；输出替换跳过AggregateExpression/foldable；child全输出+新alias；按源重建Aggregate重置hint；无新增unknownRuleId"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定上游完整文件与本地cpp/hpp逐分支核对"
+          ],
+          "implementation_change": "无；复用已有算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有原生表达式绑定/执行资格单列",
+          "gaps": [
+            "空关系数据、Cast/Map lookup表达式求值及原生语义资格沿既有backend；不由源码结构覆盖外推执行通过"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有批次引用已核对",
+          "evidence": [
+            "20: default LocalRelation early/LocalRelation；21: FinishAnalysis；22: Pullup Correlated Expressions；保持既有装配和配置"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "22",
+        "file": "PullOutNestedDataOuterRefExpressions.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/PullOutNestedDataOuterRefExpressions.scala",
+        "upstream_sha256": "3700874dd9b3a80a749ca49e8de5058e1202560ae35a1a1cd06348e3b2d8950b",
+        "objects": [
+          {
+            "line": 73,
+            "kind": "object",
+            "name": "PullOutNestedDataOuterRefExpressions"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "PullOutNestedDataOuterRefExpressions.scala::PullOutNestedDataOuterRefExpressions",
+              "local": "src/catalyst/optimizer/pull_out_nested_data_outer_ref_expressions.cpp::apply/rewrite",
+              "contract": "配置开关；Unary与PLAN_EXPRESSION/OUTER_REFERENCE/EXTRACT_VALUE pruning；DPP跳过；仅GetMapValue(OuterReference,key)且无inner refs；canonical共享Alias/prettySQL；stripOuter/getOuterReferences更新，底Project加入新列/顶Project还原输出；空映射不变"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定上游完整文件与本地cpp/hpp逐分支核对"
+          ],
+          "implementation_change": "无；复用已有算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有原生表达式绑定/执行资格单列",
+          "gaps": [
+            "空关系数据、Cast/Map lookup表达式求值及原生语义资格沿既有backend；不由源码结构覆盖外推执行通过"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有批次引用已核对",
+          "evidence": [
+            "20: default LocalRelation early/LocalRelation；21: FinishAnalysis；22: Pullup Correlated Expressions；保持既有装配和配置"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "23",
+        "file": "PushDownLeftSemiAntiJoin.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/PushDownLeftSemiAntiJoin.scala",
+        "upstream_sha256": "2a209a7c79c72e62f80a489ae30804a4b9c3d7b86934f3d5eab4111a3ae1d566",
+        "objects": [
+          {
+            "line": 35,
+            "kind": "object",
+            "name": "PushDownLeftSemiAntiJoin"
+          },
+          {
+            "line": 190,
+            "kind": "object",
+            "name": "PushLeftSemiLeftAntiThroughJoin"
+          },
+          {
+            "line": 195,
+            "kind": "object",
+            "name": "PushdownDirection"
+          },
+          {
+            "line": 199,
+            "kind": "object",
+            "name": "AllowedJoin"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "PushDownLeftSemiAntiJoin.scala::PushDownLeftSemiAntiJoin",
+              "local": "src/catalyst/optimizer/push_down_left_semi_anti_join.cpp",
+              "contract": "Project/alias复杂度、相关Scalar、selfJoin引用冲突；Aggregate确定/非空group/BHJ可选资格；Window属性partition；Union有无条件逐分支映射；Unary allowlist；pushDownJoin右引用残余限制，Semi可留Filter、Anti必须全条件可下推"
+            },
+            {
+              "upstream": "PushDownLeftSemiAntiJoin.scala::PushLeftSemiLeftAntiThroughJoin / PushdownDirection / AllowedJoin",
+              "local": "src/catalyst/optimizer/push_down_left_semi_anti_join.cpp",
+              "contract": "Inner/Cross/LeftOuter/RightOuter精确允许类型；pushTo两级分区/空条件方向；只向语义合法侧移动并保两层condition/hint；NONE原样"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件与本地cpp/hpp逐分支核对；非仅工厂存在"
+          ],
+          "implementation_change": "无；复用已有完整算法"
+        },
+        "duckdb_adaptation": {
+          "status": "沿用既有原生语义与规划资格",
+          "gaps": [
+            "23聚合下推依赖JoinSelectionHelper现有broadcast/hash-key资格；24谓词提取使用既有原生比较语义；native计算及实际执行另列"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有源批次引用保持",
+          "evidence": [
+            "23/25/26在operator_optimization_rule_set；24在Push extra predicate through join；26清理在Clean Up Temporary CTE Info"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "24",
+        "file": "PushExtraPredicateThroughJoin.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/PushExtraPredicateThroughJoin.scala",
+        "upstream_sha256": "1be337c04f4211bd10203a8220ac42837ac55ec27e36fb35f05521a65d2d182b",
+        "objects": [
+          {
+            "line": 33,
+            "kind": "object",
+            "name": "PushExtraPredicateThroughJoin"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "PushExtraPredicateThroughJoin.scala::PushExtraPredicateThroughJoin",
+              "local": "src/catalyst/optimizer/push_extra_predicate_through_join.cpp",
+              "contract": "processedJoinCondition tag按semanticEquals阻止重复；跨侧确定且非空refs候选，左右extract lazy短路；inner/semi双侧、rightOuter左、leftOuter/anti/existence右；原Join条件不扩展、hint保留；down pruning"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件与本地cpp/hpp逐分支核对；非仅工厂存在"
+          ],
+          "implementation_change": "无；复用已有完整算法"
+        },
+        "duckdb_adaptation": {
+          "status": "沿用既有原生语义与规划资格",
+          "gaps": [
+            "23聚合下推依赖JoinSelectionHelper现有broadcast/hash-key资格；24谓词提取使用既有原生比较语义；native计算及实际执行另列"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有源批次引用保持",
+          "evidence": [
+            "23/25/26在operator_optimization_rule_set；24在Push extra predicate through join；26清理在Clean Up Temporary CTE Info"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "25",
+        "file": "PushProjectionThroughLimit.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/PushProjectionThroughLimit.scala",
+        "upstream_sha256": "60f727bf73db42079509a2d3e67d29ad024fc59b555bec281b5385ff6b49924a",
+        "objects": [
+          {
+            "line": 27,
+            "kind": "object",
+            "name": "PushProjectionThroughLimit"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "PushProjectionThroughLimit.scala::PushProjectionThroughLimit",
+              "local": "src/catalyst/optimizer/push_projection_through_limit.cpp",
+              "contract": "两个模式Project(LocalLimit)、Project(GlobalLimit(LocalLimit))；all deterministic、PROJECT+LIMIT pruning/unknownRuleId；原节点copy保表达式身份"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件与本地cpp/hpp逐分支核对；非仅工厂存在"
+          ],
+          "implementation_change": "无；复用已有完整算法"
+        },
+        "duckdb_adaptation": {
+          "status": "沿用既有原生语义与规划资格",
+          "gaps": [
+            "23聚合下推依赖JoinSelectionHelper现有broadcast/hash-key资格；24谓词提取使用既有原生比较语义；native计算及实际执行另列"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有源批次引用保持",
+          "evidence": [
+            "23/25/26在operator_optimization_rule_set；24在Push extra predicate through join；26清理在Clean Up Temporary CTE Info"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "26",
+        "file": "PushdownPredicatesAndPruneColumnsForCTEDef.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/PushdownPredicatesAndPruneColumnsForCTEDef.scala",
+        "upstream_sha256": "909cc94e3ff6c25bcf49bc70b96146f70d603617ee70b34e4c3c68635fc01326",
+        "objects": [
+          {
+            "line": 33,
+            "kind": "object",
+            "name": "PushdownPredicatesAndPruneColumnsForCTEDef"
+          },
+          {
+            "line": 170,
+            "kind": "object",
+            "name": "CleanUpTempCTEInfo"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "PushdownPredicatesAndPruneColumnsForCTEDef.scala::PushdownPredicatesAndPruneColumnsForCTEDef",
+              "local": "src/catalyst/optimizer/pushdown_predicates_and_prune_columns_for_cte_def.cpp",
+              "contract": "Subquery根和无CTE跳过；gather defs顺序precedence、PhysicalOperation、restore semantic属性映射、forward CTE子查询排除、TRUE抑制pushdown；project/filter全部refs合并、subqueriesAll递归；transformWithSubqueries推OR/Project基于originalPlanWithPredicates防重复；ref按原列位置裁剪且无裁剪不改顺序；isTrue/needsPruning/helpers全部"
+            },
+            {
+              "upstream": "PushdownPredicatesAndPruneColumnsForCTEDef.scala::CleanUpTempCTEInfo",
+              "local": "src/catalyst/optimizer/pushdown_predicates_and_prune_columns_for_cte_def.cpp",
+              "contract": "CTE pruning仅普通plan，清除originalPlanWithPredicates，保underSubquery"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件与本地cpp/hpp逐分支核对；非仅工厂存在"
+          ],
+          "implementation_change": "无；复用已有完整算法"
+        },
+        "duckdb_adaptation": {
+          "status": "沿用既有原生语义与规划资格",
+          "gaps": [
+            "23聚合下推依赖JoinSelectionHelper现有broadcast/hash-key资格；24谓词提取使用既有原生比较语义；native计算及实际执行另列"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有源批次引用保持",
+          "evidence": [
+            "23/25/26在operator_optimization_rule_set；24在Push extra predicate through join；26清理在Clean Up Temporary CTE Info"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "27",
+        "file": "RemoveRedundantAggregates.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/RemoveRedundantAggregates.scala",
+        "upstream_sha256": "6d3cb5ccdc3ec1de133c4058fdd37d20f392020b6149ccaf295ee6ff27e8bf72",
+        "objects": [
+          {
+            "line": 30,
+            "kind": "object",
+            "name": "RemoveRedundantAggregates"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "RemoveRedundantAggregates.scala::RemoveRedundantAggregates",
+              "local": "src/catalyst/optimizer/remove_redundant_aggregates.cpp",
+              "contract": "两层Aggregate冗余：先无duplicate-sensitive再lower确定非aggregate输出refs覆盖，最后禁止global；选所需lower输出Project；groupOnly且孩子distinctKeys被group覆盖→Project；底向上pruning"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件和本地cpp/hpp逐分支对账"
+          ],
+          "implementation_change": "无；复用已有算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有语义适配与执行资格单列",
+          "gaps": [
+            "30: native throwable可能令CombineFilters保留多层时明确不改写，防只读外层条件丢失内层；27/28/29原生distinct/order/Shuffle资格不由源码审计外推"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有源批次引用保持",
+          "evidence": [
+            "27 operator optimization；28 Eliminate Sorts；29 SparkOptimizer末尾Replace CTE with Repartition；30 Replace Operators"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "28",
+        "file": "RemoveRedundantSorts.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/RemoveRedundantSorts.scala",
+        "upstream_sha256": "490b945d6f4718e98908502a2829a5291a3040d0d66e7e3c6a7c1613c3d3d3e0",
+        "objects": [
+          {
+            "line": 29,
+            "kind": "object",
+            "name": "RemoveRedundantSorts"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "RemoveRedundantSorts.scala::RemoveRedundantSorts",
+              "local": "src/catalyst/optimizer/remove_redundant_sorts.cpp",
+              "contract": "递归无SORT短路；local orderingSatisfies删除且flag false，否则child flag true；global先递归false，再按flag替换为range RepartitionByExpression(None count/advisory)，普通节点重置false"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件和本地cpp/hpp逐分支对账"
+          ],
+          "implementation_change": "无；复用已有算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有语义适配与执行资格单列",
+          "gaps": [
+            "30: native throwable可能令CombineFilters保留多层时明确不改写，防只读外层条件丢失内层；27/28/29原生distinct/order/Shuffle资格不由源码审计外推"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有源批次引用保持",
+          "evidence": [
+            "27 operator optimization；28 Eliminate Sorts；29 SparkOptimizer末尾Replace CTE with Repartition；30 Replace Operators"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "29",
+        "file": "ReplaceCTERefWithRepartition.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/ReplaceCTERefWithRepartition.scala",
+        "upstream_sha256": "d19c11bc0eebd38497cd7ee9b467e0b366ad50e6d89374995068fa18c90db852",
+        "objects": [
+          {
+            "line": 36,
+            "kind": "object",
+            "name": "ReplaceCTERefWithRepartition"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "ReplaceCTERefWithRepartition.scala::ReplaceCTERefWithRepartition",
+              "local": "src/catalyst/optimizer/replace_cte_ref_with_repartition.cpp",
+              "contract": "Subquery根不处理；WithCTE defs顺序递归，已有repartition/rebalance或underSubquery跳过；否则空分区键Repartition；ref相同outputSet复用，不同则DeduplicateRelations自Join右侧→按位置Alias目标ExprId；普通孩子及CTE子查询递归"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件和本地cpp/hpp逐分支对账"
+          ],
+          "implementation_change": "无；复用已有算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有语义适配与执行资格单列",
+          "gaps": [
+            "30: native throwable可能令CombineFilters保留多层时明确不改写，防只读外层条件丢失内层；27/28/29原生distinct/order/Shuffle资格不由源码审计外推"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有源批次引用保持",
+          "evidence": [
+            "27 operator optimization；28 Eliminate Sorts；29 SparkOptimizer末尾Replace CTE with Repartition；30 Replace Operators"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "30",
+        "file": "ReplaceExceptWithFilter.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/ReplaceExceptWithFilter.scala",
+        "upstream_sha256": "71dda881dedbaa8368bd74a04d386a2836961ef6d7ca5aaf95931d805cef425a",
+        "objects": [
+          {
+            "line": 44,
+            "kind": "object",
+            "name": "ReplaceExceptWithFilter"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "ReplaceExceptWithFilter.scala::ReplaceExceptWithFilter",
+              "local": "src/catalyst/optimizer/replace_operators.cpp",
+              "contract": "配置；distinct Except且right Filter/ProjectFilter；left唯一名字/无子查询/去Filter后的Project sameResult；CombineFilters迭代到fastEquals；确定condition按名字恢复左属性→Coalesce(false)→Not Filter→Distinct；所有helper分支"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件和本地cpp/hpp逐分支对账"
+          ],
+          "implementation_change": "无；复用已有算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有语义适配与执行资格单列",
+          "gaps": [
+            "30: native throwable可能令CombineFilters保留多层时明确不改写，防只读外层条件丢失内层；27/28/29原生distinct/order/Shuffle资格不由源码审计外推"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有源批次引用保持",
+          "evidence": [
+            "27 operator optimization；28 Eliminate Sorts；29 SparkOptimizer末尾Replace CTE with Repartition；30 Replace Operators"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "31",
+        "file": "ReplaceNullWithFalseInPredicate.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/ReplaceNullWithFalseInPredicate.scala",
+        "upstream_sha256": "9d095e2f1bbab5dbdcb4331ad43e4d42462f20560febdea988f27002f30609e6",
+        "objects": [
+          {
+            "line": 54,
+            "kind": "object",
+            "name": "ReplaceNullWithFalseInPredicate"
+          }
+        ],
+        "source": {
+          "status": "本批补齐规则分支，独立静态复审无发现（未运行）",
+          "coverage": [
+            {
+              "upstream": "ReplaceNullWithFalseInPredicate.scala::apply",
+              "local": "src/catalyst/optimizer/replace_null_with_false_in_predicate.cpp::apply",
+              "contract": "plan NULL/BOOLEAN/INSET pruning；Filter/Join；本批补ReplaceData双条件、WriteDelta、Delete、Update Some条件、Merge根条件及三组action；普通表达式EqualNullSafe TRUE双向、If predicate、CaseWhen条件和三个高阶函数；ArrayExists仅false三值flag且function为Lambda时改body，保args/hidden"
+            },
+            {
+              "upstream": "replaceNullWithFalse(Expression)",
+              "local": "replace_null_with_false",
+              "contract": "BOOLEAN NULL；Not In/InSet带NULL；And/Or；Boolean CaseWhen/If含条件、值和缺省false；其它Boolean停止；非Boolean测试报错或warn保留；native非空/确定/nonthrowing资格不变"
+            },
+            {
+              "upstream": "replaceNullWithFalse(Seq[MergeAction]) / isNullLiteral",
+              "local": "MergeIntoTable map_expressions / null_literal",
+              "contract": "本批补五种action Some条件精确改写，无条件和未知类型原样，赋值原样；NULL literal按任意native类型识别"
+            },
+            {
+              "upstream": "必要规划依赖v2Commands.scala / higherOrderFunctions.scala",
+              "local": "row_level_predicate_commands.hpp + higher_order_functions.hpp/cpp",
+              "contract": "最小谓词结构：Assignment、五种不同action、Update/Merge字段和复制/身份/GC；三函数输入/函数/flag、返回类型和NULL、lambda绑定/复制/GC；2参数Exists读固定配置。不是全v2Commands/高阶文件迁移，不提供JVM求值器"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整规则全文、专属suite高阶function与Delete/Update/Merge条件案例源码",
+            "固定v2Commands.scala735-887及higherOrderFunctions.scala516-718 SHA核验和源码检查；本轮无编译/测试",
+            "source-v6/manifest-v6独立静态复审29文件哈希一致、无可操作finding；新增fixture未调用bind_internal/hidden=true/unknown action/跨frame GC；不声称运行覆盖"
+          ],
+          "implementation_change": "新增DML及三个高阶函数规则分支和必要永久结构/绑定，补typed配置与结构断言；既有受限布尔算法和NOT IN资格复用"
+        },
+        "duckdb_adaptation": {
+          "status": "原生执行缺口单列，保留拒绝",
+          "gaps": [
+            "ArrayFilter/ArrayExists/MapFilter的DuckDB求值尚未接入；不得照搬JVM元素循环；固定ARRAY过滤长度语义未资格",
+            "Update/Merge仅本规则所需规划字段与树合同；不提供解析、AssignmentUtils对齐/权限、行级写改写或执行；不声称完整DML协议已实现",
+            "原有NOT IN/INSET整体消除非空/deterministic/nonthrowing门禁不变"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有operator set引用保持；未开放新执行域",
+          "evidence": [
+            "default_batches.cpp已引用本规则；本轮未改变原生read/write阶段或函数编译资格"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "32",
+        "file": "RewriteAsOfJoin.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/RewriteAsOfJoin.scala",
+        "upstream_sha256": "80e6d6a619e6514db5fe84791152da750a6238e6ba2dd295695199bf7790da24",
+        "objects": [
+          {
+            "line": 50,
+            "kind": "object",
+            "name": "RewriteAsOfJoin"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "RewriteAsOfJoin.scala::RewriteAsOfJoin",
+              "local": "src/catalyst/optimizer/rewrite_as_of_join.cpp",
+              "contract": "condition+asOf/order分别OuterReference化左Attribute；右CreateStruct+MinBy/global Aggregate；ScalarSubquery投影；LeftOuter直留其余IsNotNull；逐位GetStructField/新Alias及transformUpWithNewOutput映射"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件与本地hpp/cpp逐分支核对"
+          ],
+          "implementation_change": "无；复用已有完整主体/辅助算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有计算语义与执行资格单列",
+          "gaps": [
+            "MinBy/CreateStruct后端及已分析native AsOf约束资格；规则不自行执行聚合"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有批次引用保持",
+          "evidence": [
+            "32 FinishAnalysis；33 Distinct Aggregate Rewrite；34 Rewrite With expression；35 ReorderJoin/CBO调用；36/37 operator set与ReplaceUpdateFieldsExpression尾批"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "33",
+        "file": "RewriteDistinctAggregates.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/RewriteDistinctAggregates.scala",
+        "upstream_sha256": "9f5d7fb2f7f794bf30502108632fe84c29724458d61055274fe801af5cde0fcb",
+        "objects": [
+          {
+            "line": 199,
+            "kind": "object",
+            "name": "RewriteDistinctAggregates"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "RewriteDistinctAggregates.scala::RewriteDistinctAggregates",
+              "local": "src/catalyst/optimizer/rewrite_distinct_aggregates.cpp",
+              "contract": "mustRewrite filter/无group全foldable；collect全部聚合；非foldable参数ExpressionSet分组或取首foldable；group/gid/nullable鲜attr；distinct filter Max；按gid条件取消distinct；regular参数和filter attrs分区、First(ignoreNulls)/Coalesce default；Expand regular/distinct投影→首层group→第二层group；非foldable group语义替换、nullify及expressionAttributePair，重建默认hint"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件与本地hpp/cpp逐分支核对"
+          ],
+          "implementation_change": "无；复用已有完整主体/辅助算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有计算语义与执行资格单列",
+          "gaps": [
+            "Max/First/equality及本地聚合执行由原生绑定；源码Expand/双层聚合算法已有，不代表native所有类型已验收"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有批次引用保持",
+          "evidence": [
+            "32 FinishAnalysis；33 Distinct Aggregate Rewrite；34 Rewrite With expression；35 ReorderJoin/CBO调用；36/37 operator set与ReplaceUpdateFieldsExpression尾批"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "34",
+        "file": "RewriteWithExpression.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/RewriteWithExpression.scala",
+        "upstream_sha256": "9c76b176b4f6857d0b9434978e6dd7c6e8a5db96e0224545abd2d15256db8fdd",
+        "objects": [
+          {
+            "line": 41,
+            "kind": "object",
+            "name": "RewriteWithExpression"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "RewriteWithExpression.scala::RewriteWithExpression",
+              "local": "src/catalyst/optimizer/rewrite_with_expression.cpp",
+              "contract": "subqueries bottomup With pruning；PhysicalAggregation分离聚合与结果Project，resultId名称修正；重复CommonId集合/每child alias池；nested With分批；canonical id错误；cheap/单引用内联、孩子refs分配、existing alias复用测试校验、config alias命名、PlanHelper禁止表达式回内联；Conditional always inputs单独递归/条件枝With bottomup内联；通用mapChildren；顶Project恢复输出"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件与本地hpp/cpp逐分支核对"
+          ],
+          "implementation_change": "无；复用已有完整主体/辅助算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有计算语义与执行资格单列",
+          "gaps": [
+            "保留既有重复nondeterministic跨输入/条件枝With拒绝；未证明native branch-local once求值，不照搬上游注释明确的已知重复求值bug"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有批次引用保持",
+          "evidence": [
+            "32 FinishAnalysis；33 Distinct Aggregate Rewrite；34 Rewrite With expression；35 ReorderJoin/CBO调用；36/37 operator set与ReplaceUpdateFieldsExpression尾批"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "35",
+        "file": "StarSchemaDetection.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/StarSchemaDetection.scala",
+        "upstream_sha256": "37c20578d09238abb73940c0e89ad4680aa420f5fdf1dd5caf2a6aba45fe0003",
+        "objects": [
+          {
+            "line": 31,
+            "kind": "object",
+            "name": "StarSchemaDetection"
+          },
+          {
+            "line": 292,
+            "kind": "class",
+            "name": "TableAccessCardinality"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "StarSchemaDetection.scala::StarSchemaDetection",
+              "local": "src/catalyst/optimizer/star_schema_detection.cpp",
+              "contract": "eligible确定Project/Filter/Leaf统计；稳定cardinality降序/FTRatio；fact比较全部条件、各dim统计/equi与unique且至少两维；isUnique null/NDV relative error/IEEE0；findLeafNodeCol/hasStatistics/findJoinConditions四次eager过滤；selective排IsNotNull/已下推filter；CBO有统计优先；仅Inner候选+选择性才维度cardinality升序重排；TableAccessCardinality"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件与本地hpp/cpp逐分支核对"
+          ],
+          "implementation_change": "无；复用已有完整主体/辅助算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有计算语义与执行资格单列",
+          "gaps": [
+            "统计采集/有效性单列；double/BigInt比例承接native元数据，不声称运行统计准确度"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有批次引用保持",
+          "evidence": [
+            "32 FinishAnalysis；33 Distinct Aggregate Rewrite；34 Rewrite With expression；35 ReorderJoin/CBO调用；36/37 operator set与ReplaceUpdateFieldsExpression尾批"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "36",
+        "file": "UnwrapCastInBinaryComparison.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/UnwrapCastInBinaryComparison.scala",
+        "upstream_sha256": "828021b6e2e3e65eeddb42c675313721a6b1521e7a889eaae04e3a111ae69863",
+        "objects": [
+          {
+            "line": 102,
+            "kind": "object",
+            "name": "UnwrapCastInBinaryComparison"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "UnwrapCastInBinaryComparison.scala::UnwrapCastInBinaryComparison",
+              "local": "src/catalyst/optimizer/unwrap_cast_in_binary_comparison.cpp",
+              "contract": "Binary/IN/INSET双层pruning及表达式bottomup；swap/restore6算子；numeric sourcecanUpCast排INT-FLOAT/LONG-FLOATDOUBLE、getRange/端点含float-Inf/NaN；out/at/in range所有比较和nullable equality；inverse/roundtrip cmp上/下取整；date→timestamp区间、timestamp→date午夜/非午夜六比较、timestamp↔ntz roundtrip；simplifyIn三列表NULL/可逆/不可逆与空结果；trueIfNotNull/falseIfNotNull。数值/日期元数据和常量转换实际算法另在catalyst_expression.cpp，不以接口计覆盖"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件与本地hpp/cpp逐分支核对",
+            "额外实际读取native_planning/catalyst_expression.cpp的can_unwrap_numeric_cast、unwrap_numeric_literal/getRange/逆转换及时间语义资格，不仅接口"
+          ],
+          "implementation_change": "无；复用已有完整主体/辅助算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有计算语义与执行资格单列",
+          "gaps": [
+            "数值范围/逆转换/roundtrip用DuckDB；unsafe/try/custom cast、DATE宽域溢出及ICU时区等无资格时保留原式；Decimal-float等native域尚未资格，不当作缺失规则分支"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有批次引用保持",
+          "evidence": [
+            "32 FinishAnalysis；33 Distinct Aggregate Rewrite；34 Rewrite With expression；35 ReorderJoin/CBO调用；36/37 operator set与ReplaceUpdateFieldsExpression尾批"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "37",
+        "file": "UpdateFields.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/UpdateFields.scala",
+        "upstream_sha256": "dbd49b11b0f46b6c1c2b7efaa68a5be1c45a178614cc65c617591ca5ed54bccc",
+        "objects": [
+          {
+            "line": 33,
+            "kind": "object",
+            "name": "OptimizeUpdateFields"
+          },
+          {
+            "line": 82,
+            "kind": "object",
+            "name": "ReplaceUpdateFieldsExpression"
+          }
+        ],
+        "source": {
+          "status": "已有源码覆盖，完整文件已对账",
+          "coverage": [
+            {
+              "upstream": "UpdateFields.scala::OptimizeUpdateFields / ReplaceUpdateFieldsExpression",
+              "local": "src/catalyst/optimizer/update_fields.cpp",
+              "contract": "全部WithField且重复names：case敏感归一、首次位置/最后名称值；嵌套fieldOps串联；resolveExpressions pruning/RuleId；replace所有UpdateFields→evalExpr；原生绑定和冻结名称匹配模式另列适配"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定完整上游文件与本地hpp/cpp逐分支核对"
+          ],
+          "implementation_change": "无；复用已有完整主体/辅助算法"
+        },
+        "duckdb_adaptation": {
+          "status": "既有计算语义与执行资格单列",
+          "gaps": [
+            "原生字段名称解析/冻结case模式、Unicode ROOT lowercase边界、抛错和nondeterministic内层不被消除；CreateNamedStruct执行/binder维持既有资格"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有批次引用保持",
+          "evidence": [
+            "32 FinishAnalysis；33 Distinct Aggregate Rewrite；34 Rewrite With expression；35 ReorderJoin/CBO调用；36/37 operator set与ReplaceUpdateFieldsExpression尾批"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "38",
+        "file": "expressions.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/expressions.scala",
+        "upstream_sha256": "e89d676a36726c08cd27798d313b4b0ac4be07d9bbb8283671ea000363ed5669",
+        "objects": [
+          {
+            "line": 48,
+            "kind": "object",
+            "name": "ConstantFolding"
+          },
+          {
+            "line": 133,
+            "kind": "object",
+            "name": "ConstantPropagation"
+          },
+          {
+            "line": 238,
+            "kind": "object",
+            "name": "ReorderAssociativeOperator"
+          },
+          {
+            "line": 318,
+            "kind": "object",
+            "name": "OptimizeIn"
+          },
+          {
+            "line": 358,
+            "kind": "object",
+            "name": "BooleanSimplification"
+          },
+          {
+            "line": 522,
+            "kind": "object",
+            "name": "SimplifyBinaryComparison"
+          },
+          {
+            "line": 576,
+            "kind": "object",
+            "name": "SimplifyConditionals"
+          },
+          {
+            "line": 661,
+            "kind": "object",
+            "name": "PushFoldableIntoBranches"
+          },
+          {
+            "line": 730,
+            "kind": "object",
+            "name": "SupportedBinaryExpr"
+          },
+          {
+            "line": 751,
+            "kind": "object",
+            "name": "LikeSimplification"
+          },
+          {
+            "line": 845,
+            "kind": "object",
+            "name": "NullPropagation"
+          },
+          {
+            "line": 921,
+            "kind": "object",
+            "name": "NullDownPropagation"
+          },
+          {
+            "line": 963,
+            "kind": "object",
+            "name": "FoldablePropagation"
+          },
+          {
+            "line": 1100,
+            "kind": "object",
+            "name": "SimplifyCasts"
+          },
+          {
+            "line": 1128,
+            "kind": "object",
+            "name": "SimplifyCaseConversionExpressions"
+          },
+          {
+            "line": 1145,
+            "kind": "object",
+            "name": "CombineConcats"
+          }
+        ],
+        "source": {
+          "status": "规则主体与类型选择已对账；缺计算者只保必要接口",
+          "coverage": [
+            {
+              "upstream": "expressions.scala:48::ConstantFolding",
+              "local": "src/catalyst/optimizer/constant_folding.cpp",
+              "contract": "hasNoSideEffect Attribute/Literal/Cast/NoThrow；tryFold fresh state/条件枝FAILED tag与错误；nonfoldable Conditional先标所有child；literal/Size constructors/FAILED/foldable/COUNT bug subquery/0row scalar/children再折叠全部case与顺序；DuckDB求值代替JVM eval"
+            },
+            {
+              "upstream": "expressions.scala:133::ConstantPropagation",
+              "local": "src/catalyst/optimizer/constant_propagation.cpp",
+              "contract": "四种双向EqualTo/EqualNullSafe mapping、nullable/nullIsFalse；And合并右覆盖及仅最外And替换；Or独立/Not nullIsFalse=false；retained witness结构集合不替换；BINARY比较内属性替换；native身份及NOT NULL witness门禁保留"
+            },
+            {
+              "upstream": "expressions.scala:238::ReorderAssociativeOperator",
+              "local": "src/catalyst/optimizer/reorder_associative_operator.cpp",
+              "contract": "group ExpressionSet屏障；Add/Multiply递归展平/拆literal与other；Integral/deterministic；literal reduce、0/1身份及Multiply非nullable零全部case；native can_reassociate/同evalmode/类型守卫单列"
+            },
+            {
+              "upstream": "expressions.scala:318::OptimizeIn",
+              "local": "src/catalyst/optimizer/optimize_in.cpp",
+              "contract": "空list currentFALSE/legacy IfNULL；inSetConvertible→ExpressionSet；单项排CreateNamedStruct→EqualTo；严格>可负threshold→InSet；只去重则重建；绑定保参数/配置/集合；plan和exprdown pruning"
+            },
+            {
+              "upstream": "expressions.scala:358::BooleanSimplification",
+              "local": "src/catalyst/optimizer/boolean_simplification.cpp",
+              "contract": "八种literal身份/吸收；互补nullable If、幂等；八种nonnullable吸收；And/Or双向公共因子与ExpressionSet balanced去重；Not literal/四比较/DeMorgan/双Not/NULL checks；bottomup pruning"
+            },
+            {
+              "upstream": "expressions.scala:522::SimplifyBinaryComparison",
+              "local": "src/catalyst/optimizer/simplify_binary_comparison.cpp",
+              "contract": "lazy Filter IsNotNull集合、semantic同源和nullable；6同值比较/双向Boolean literal equality/nullsafe；native discardable守卫；外ruleId/内unknown"
+            },
+            {
+              "upstream": "expressions.scala:576::SimplifyConditionals",
+              "local": "src/catalyst/optimizer/simplify_conditionals.cpp",
+              "contract": "If10模式；单CaseBoolean等价、false/null条件删枝、首true/中间true截尾、所有值同else仅去确定尾条件并保其余顺序、显式NULL else删除；typedNULL和native nullable equal绑定"
+            },
+            {
+              "upstream": "expressions.scala:661::PushFoldableIntoBranches",
+              "local": "src/catalyst/optimizer/push_foldable_into_branches.cpp",
+              "contract": "atMostOneUnfoldable；完整源unary类型allowlist（缺计算者仅保所需role接口，不算表达式算法）；Unary If/Case、Binary左右If/Case共6实际树改写；缺else构造typedNULL；原生safe move/错误/提前条件求值/结果型附件门禁保留"
+            },
+            {
+              "upstream": "expressions.scala:730::SupportedBinaryExpr",
+              "local": "src/catalyst/optimizer/push_foldable_into_branches.cpp::SupportedBinaryExpr",
+              "contract": "本批补已有StringRegex/DateAdd/DateSub；其余日期/FindInSet/源BinaryPredicate分类保强类型接口及双参数条件；比较/字符串/算术/math/Round全部源分支；无generic名字匹配。所需表达式构造/计算仍缺，非接口算算法"
+            },
+            {
+              "upstream": "expressions.scala:751::LikeSimplification",
+              "local": "src/catalyst/optimizer/like_simplification.cpp",
+              "contract": "escape直接跳过，5种regex metadata模式含starts+ends长度；NULL literal；四种MultiLike cheap child、保NULL/残余顺序、balancedAndOr/Not；真实binder参数身份校验；UTF16/nativecollation资格单列"
+            },
+            {
+              "upstream": "expressions.scala:845::NullPropagation",
+              "local": "src/catalyst/optimizer/null_propagation.cpp",
+              "contract": "窗口Cast0、Count全NULL/非distinct非nullable参数→Count1；非nullable IsNull/IsNotNull、nullsafeNULL、AssertNotNull；Coalesce滤NULL/首nonnull截尾；空In/current/legacy NULL probe；InSubquery legacy或Exists条件；nullintolerant children；源顺序/Window wrapper与原生错误资格保留"
+            },
+            {
+              "upstream": "expressions.scala:921::NullDownPropagation",
+              "local": "src/catalyst/optimizer/null_down_propagation.cpp",
+              "contract": "supportedNullIntolerant Not/确定四种ordering且nonempty children；IsNull→Or和IsNotNull→And；类型native非NULL/throwable门禁；外/内down pruning"
+            },
+            {
+              "upstream": "expressions.scala:963::FoldablePropagation",
+              "local": "src/catalyst/optimizer/foldable_propagation.cpp",
+              "contract": "Project/非streamAggregate收集foldable Alias；Expand只替projections不output；完整16类unaryallowlist（本批补AppendColumnsWithObject/TypedFilter）；Join流式guard OR及双侧映射，Outer各类missDerived排除；其它孩子递归但清map；保名称/cleanupAliases；native消除错误资格"
+            },
+            {
+              "upstream": "expressions.scala:1100::SimplifyCasts",
+              "local": "src/catalyst/optimizer/simplify_casts.cpp",
+              "contract": "same type、双层numeric widening、array/map仅nullable放宽、IsNotNull widening；原生identity/widening/直接Castrebind/附件校验"
+            },
+            {
+              "upstream": "expressions.scala:1128::SimplifyCaseConversionExpressions",
+              "local": "src/catalyst/optimizer/simplify_case_conversion_expressions.cpp",
+              "contract": "UpperUpper/UpperLower/LowerUpper/LowerLower四分支；sourcepruning/RuleId/bottomup；native case/collation证据另列"
+            },
+            {
+              "upstream": "expressions.scala:1145::CombineConcats",
+              "local": "src/catalyst/optimizer/combine_concats.cpp",
+              "contract": "nested Concat检测；显式栈逆序入保原顺序；Concat和Cast(Concat,VARCHAR)分发cast所有孩子；nativeflatten/分发/rebind和结果型附件证明保留"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定expressions.scala全部对象及本地cpp/hpp逐分支对账",
+            "固定PushFoldableIntoBranchesSuite日期If/Case案例、FoldablePropagationSuite结构；未运行",
+            "额外SHA核验并读所需TryEval/Base64、日期/interval/ArraySetLike和ByteArray BinaryPredicate源码形状/条件；不搬JVM行循环",
+            "38类型选择及二元形状合同已独立静态复审v7/v8；未执行"
+          ],
+          "implementation_change": "补FoldablePropagation两已有节点allowlist；补PushFoldable/SupportedBinary已有Regex/DateAdd/DateSub和缺生产者的强类型role选择。不计14个role为表达式算法；不新增对应计算实现"
+        },
+        "duckdb_adaptation": {
+          "status": "必要类型接口与缺失计算实现明确分列",
+          "gaps": [
+            "Base64/TryEval/GetDateField/LastDay/ExtractIntervalPart/ArraySetLike/AddMonths/DateAddInterval/DateDiff/DateAddYMInterval/TimestampAddYMInterval/TimeAdd/FindInSet/BinaryPredicate只有本规则所需源角色接口；对应表达式算法、构造/native replacement/完整binding-copy-GC生产者与求值尚未实现，不计为14个算法完成",
+            "字节数组StaticInvoke身份映射到受限两参数intrinsic接口；没有JVM方法调用协议或generic名字资格",
+            "已有Foldable/Constant/Null等的原生错误、NULL、确定性、精度/可重排、collation/UTF16/原生binding门禁保留；生产者资格未证明域不重写"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有operator set引用不变；未开放缺失表达式生产者",
+          "evidence": [
+            "default_batches.cpp operator_optimization_rule_set包含各规则；缺计算角色没有生产实例"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "39",
+        "file": "finishAnalysis.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/finishAnalysis.scala",
+        "upstream_sha256": "0e2745077302e128f058f95a2d8d2ea067d4b6b43a0059f791042d6244a63b18",
+        "objects": [
+          {
+            "line": 48,
+            "kind": "object",
+            "name": "ReplaceExpressions"
+          },
+          {
+            "line": 66,
+            "kind": "object",
+            "name": "RewriteNonCorrelatedExists"
+          },
+          {
+            "line": 83,
+            "kind": "object",
+            "name": "EvalInlineTables"
+          },
+          {
+            "line": 111,
+            "kind": "object",
+            "name": "ComputeCurrentTime"
+          },
+          {
+            "line": 148,
+            "kind": "class",
+            "name": "ReplaceCurrentLike"
+          },
+          {
+            "line": 170,
+            "kind": "object",
+            "name": "SpecialDatetimeValues"
+          },
+          {
+            "line": 187,
+            "kind": "object",
+            "name": "ReplaceTranspose"
+          }
+        ],
+        "source": {
+          "status": "完整文件逐分支确认已有；本批无代码修改",
+          "coverage": [
+            {
+              "upstream": "finishAnalysis.scala:48–83::ReplaceExpressions/RewriteNonCorrelatedExists/EvalInlineTables",
+              "local": "src/catalyst/optimizer/{replace_expressions,rewrite_non_correlated_exists,eval_inline_tables}.cpp;src/native_planning/catalyst_inline_table.cpp",
+              "contract": "RuntimeReplaceable递归replacement与children；无关联Exists仅children空→Limit1 Project1 ScalarSubquery保id/hint；inline evaluator逐行逐列类型/宽度校验、prepare/eval、带sql/origin/cause错误封装、fatal/OOM/中断不吞，非只有接口"
+            },
+            {
+              "upstream": "finishAnalysis.scala:111–148::ComputeCurrentTime/ReplaceCurrentLike",
+              "local": "src/catalyst/optimizer/{compute_current_time,replace_current_like}.cpp;src/native_planning/catalyst_current_time.cpp",
+              "contract": "单次时间捕获、同zone缓存date/localtimestamp、全表达式及子查询遍历；namespace按Identifier quote、catalog、user；DuckDB事务查询时钟适配Instant.now"
+            },
+            {
+              "upstream": "finishAnalysis.scala:170–187::SpecialDatetimeValues/ReplaceTranspose",
+              "local": "src/catalyst/optimizer/{special_datetime_values,replace_transpose}.cpp;src/native_planning/catalyst_special_datetime.cpp",
+              "contract": "foldable字符串的DATE/TIMESTAMP/TIMESTAMPTZ三分支与timezone参数；真实native token识别及constantCast消费者已读；ResolvedTranspose输出/data转LocalRelation"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定finishAnalysis.scala全部192行与各规则实现及三个native消费者源码核对；未运行"
+          ],
+          "implementation_change": "无；核对既有规则和实际native消费者"
+        },
+        "duckdb_adaptation": {
+          "status": "查询时间/常量求值由DuckDB负责；特殊日期域差异另列",
+          "gaps": [
+            "不照搬JVM Instant/DateTimeUtils；DuckDB特殊日期token、时区及解析域与Spark util未逐域证明等价，不将native接口算作完整Spark日期解析算法"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有finish-analysis装配；资格服务维持原门禁"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "40",
+        "file": "joins.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala",
+        "upstream_sha256": "69d059c6532fd4418b096ea96949da3362f806794275543411c14882a1894647",
+        "objects": [
+          {
+            "line": 45,
+            "kind": "object",
+            "name": "ReorderJoin"
+          },
+          {
+            "line": 158,
+            "kind": "object",
+            "name": "EliminateOuterJoin"
+          },
+          {
+            "line": 245,
+            "kind": "object",
+            "name": "ExtractPythonUDFFromJoinCondition"
+          },
+          {
+            "line": 284,
+            "kind": "class",
+            "name": "BuildSide"
+          },
+          {
+            "line": 286,
+            "kind": "object",
+            "name": "BuildRight"
+          },
+          {
+            "line": 288,
+            "kind": "object",
+            "name": "BuildLeft"
+          },
+          {
+            "line": 290,
+            "kind": "trait",
+            "name": "JoinSelectionHelper"
+          }
+        ],
+        "source": {
+          "status": "完整文件核对；补齐hashJoinSupported失败诊断分支",
+          "coverage": [
+            {
+              "upstream": "joins.scala:45::ReorderJoin",
+              "local": "src/catalyst/optimizer/reorder_join.cpp",
+              "contract": "二输入基例、优先有条件candidate、引用身份移除、剩余条件Filter、star启发式及输出顺序Project全部已有"
+            },
+            {
+              "upstream": "joins.scala:158::EliminateOuterJoin",
+              "local": "src/catalyst/optimizer/eliminate_outer_join.cpp",
+              "contract": "null probe的确定性/相关/不可求值/异常守卫；filter约束与五类join转换；双侧Aggregate/Project和unique equikey模式全部已有"
+            },
+            {
+              "upstream": "joins.scala:245::ExtractPythonUDFFromJoinCondition",
+              "local": "src/catalyst/optimizer/extract_python_udfs_from_join_condition.cpp",
+              "contract": "跨两侧scalar UDF检查、非Inner报错、可在join求值/需要上提分区、条件全UDF警告及Filter上提全部已有"
+            },
+            {
+              "upstream": "joins.scala:284–290::BuildSide/JoinSelectionHelper",
+              "local": "include/lemo/catalyst/optimizer/join_selection_helper.hpp;src/catalyst/optimizer/join_selection_helper.cpp",
+              "contract": "BuildLeft/Right、broadcast/shuffle/nestedLoop选择、hint全分支、相等大小选右、阈值/运行统计/long乘积/force测试项、canPlanBHJ全部已有；补hashJoinSupported短路forall失败后的完整filterNot遍历和全部unsupported keys警告"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定joins.scala全部555行、JoinSelectionHelperSuite与本地实现核对；本批诊断分支已独立静态复审v8；未运行"
+          ],
+          "implementation_change": "hash_join_supported补失败后的完整诊断遍历及日志；不改变native hash资格定义"
+        },
+        "duckdb_adaptation": {
+          "status": "UnsafeRow二进制等价检查适配现有native hash/equality证明",
+          "gaps": [
+            "支持域仍以原生hash/ordering/provider资格为准，源码核对不证明运行结果"
+          ]
+        },
+        "default_enablement": {
+          "status": "既有join优化规则及物理策略helper调用保持；未新增执行路径"
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "41",
+        "file": "objects.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/objects.scala",
+        "upstream_sha256": "713fe1948a48dd4ff90f986838445328ec631bd63cdfbeb9271fd594dc692bb4",
+        "objects": [
+          {
+            "line": 40,
+            "kind": "object",
+            "name": "EliminateSerialization"
+          },
+          {
+            "line": 78,
+            "kind": "object",
+            "name": "CombineTypedFilters"
+          },
+          {
+            "line": 115,
+            "kind": "object",
+            "name": "EliminateMapObjects"
+          },
+          {
+            "line": 126,
+            "kind": "object",
+            "name": "ObjectSerializerPruning"
+          },
+          {
+            "line": 175,
+            "kind": "object",
+            "name": "IsNullCondition"
+          },
+          {
+            "line": 251,
+            "kind": "object",
+            "name": "ReassignLambdaVariableID"
+          }
+        ],
+        "source": {
+          "status": "四个缺失规则及全部helpers已补齐；独立静态复审完成",
+          "coverage": [
+            {
+              "upstream": "objects.scala:40::EliminateSerialization",
+              "local": "src/catalyst/optimizer/eliminate_serialization.cpp",
+              "contract": "四种已有模式复用；源类型条件外的native identity codec资格保留，不重译"
+            },
+            {
+              "upstream": "objects.scala:78::CombineTypedFilters/combineFilterFunction",
+              "local": "src/catalyst/optimizer/object_rules.cpp;include/lemo/catalyst/expressions/native_callable.hpp::OrderedFilterCallable",
+              "contract": "完整相邻TypedFilter同反序列化类型匹配、内层先调用且true才调用外层的不可变组合树、外层class/schema/deserializer与grandchild；Java/Scala四种函数来源统一native函数描述。保存GC/身份/确定性/异常事实；非只有callback工厂；执行consumer未获证明时显式拒绝"
+            },
+            {
+              "upstream": "objects.scala:115::EliminateMapObjects",
+              "local": "src/catalyst/optimizer/object_rules.cpp;include/lemo/catalyst/expressions/objects/optimizer_objects.hpp",
+              "contract": "全表达式MAP_OBJECTS+LAMBDA_VARIABLE pruning与RuleId；lambdaFunction为非nullable对象LambdaVariable且无customCollection时返回inputData；其余保留；不是SQL NamedLambdaVariable"
+            },
+            {
+              "upstream": "objects.scala:126–245::ObjectSerializerPruning/IsNullCondition",
+              "local": "src/catalyst/optimizer/object_rules.cpp",
+              "contract": "collectStructType preorder struct/array/map key/value，JVM UDT不进入native表达域；源字段顺序与resolver筛选named struct；IsNull/Invoke.isNullAt；bottomup NULL类型对齐；ExternalMap转换器共用struct迭代器、键先值后；最终sameType否则回退；Project引用裁根、配置控制nested、SchemaPruning和ProjectionOverSchema重建；native named-struct变更后真实binder重证、未授权拒绝"
+            },
+            {
+              "upstream": "objects.scala:251::ReassignLambdaVariableID",
+              "local": "src/catalyst/optimizer/object_rules.cpp",
+              "contract": "每次apply fresh从-1递减、重复oldID重用、0 internalError、负数原样、两种遍历顺序混用正负均internalError；全表达式遍历/RuleId；额外整数耗尽保护不放行ID重复"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定objects.scala及objects表达式必要类段落；四个固定上游优化器suite均已阅读（inventory SHA核验）",
+            "固定SQLConf.scala serializerNestedSchemaPruningEnabled true/internal/3.0.0核对",
+            "新增tests/catalyst/optimizer_framework_test.cpp结构断言；未编译、未执行",
+            "独立静态复审v1发现output临时范围问题，v2修正后关闭；未编译/运行"
+          ],
+          "implementation_change": "新增四完整规则主体及全部helpers；补对象LambdaVariable/MapObjects/ExternalMapToCatalyst规划结构与Invoke所需类型接口；不可变OrderedFilterCallable；typed SQLConf与默认四规则批次；必要native consumer拒绝及结构断言"
+        },
+        "duckdb_adaptation": {
+          "status": "最小公共组合合同已获确认；缺执行能力继续单列",
+          "gaps": [
+            "OrderedFilterCallable已有实际嵌套组合结构/元数据/GC，native restoration显式拒绝，尚无经过资格证明的有序短路/异常/NULL返回执行provider；不用generic AND或C++行调用替代",
+            "对象LambdaVariable/MapObjects/ExternalMapToCatalyst只有规则所需规划结构与type/copy/GC，JVM accessor/对象容器转换/row loops/codegen未迁移为原生执行；Invoke只保本规则所需身份接口，绝不称完整Invoke算法",
+            "native named struct的foldable names由真实已有binding提供；新增/变更必须调用binder并校验children/类型；固定ARRAY集合和JVM UDT/collection class等价域尚未证明；保留 native类型/附件资格"
+          ]
+        },
+        "default_enablement": {
+          "status": "Object Expressions Optimization已装入四真实规则，固定顺序与FixedPoint保持；中央排除策略沿既有框架",
+          "evidence": [
+            "default_batches.cpp: EliminateMapObjects→CombineTypedFilters→ObjectSerializerPruning→ReassignLambdaVariableID；缺执行资格不伪造执行provider"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "42",
+        "file": "subquery.scala",
+        "upstream_file": "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/subquery.scala",
+        "upstream_sha256": "b17f0c36ca0bee05d44cb290af5983cf6b65a60f96f01a01e2e49e5655fb9999",
+        "objects": [
+          {
+            "line": 56,
+            "kind": "object",
+            "name": "RewritePredicateSubquery"
+          },
+          {
+            "line": 462,
+            "kind": "object",
+            "name": "PullupCorrelatedPredicates"
+          },
+          {
+            "line": 693,
+            "kind": "object",
+            "name": "RewriteCorrelatedScalarSubquery"
+          },
+          {
+            "line": 1085,
+            "kind": "object",
+            "name": "RewriteLateralSubquery"
+          },
+          {
+            "line": 1099,
+            "kind": "object",
+            "name": "OptimizeOneRowRelationSubquery"
+          },
+          {
+            "line": 1101,
+            "kind": "object",
+            "name": "OneRowSubquery"
+          }
+        ],
+        "source": {
+          "status": "五规则主体及全部helpers核对已有；补异常合同与遗漏错误分支",
+          "coverage": [
+            {
+              "upstream": "subquery.scala:56–452::RewritePredicateSubquery",
+              "local": "src/catalyst/optimizer/rewrite_predicate_subquery.cpp",
+              "contract": "buildJoin/dedup/rewriteDomain/aggregate检测全部helpers；Filter EXISTS/NOT EXISTS/IN/NOT IN/一般表达式；Join左右引用分类与禁止双侧；PhysicalAggregation预提取；Unary First包裹；ExistenceJoin两种IN与Exists结构算法已有；补conflictingAttrs结构错误与双侧全部表达式参数"
+            },
+            {
+              "upstream": "subquery.scala:462–689::PullupCorrelatedPredicates",
+              "local": "src/catalyst/optimizer/pullup_correlated_predicates.cpp",
+              "contract": "BooleanSimplification后filter分区/predicateMap结构key/Project/Aggregate缺引用/Limit失败；dedup后stripOuter；maxRows+四种agg形状/真实agg与非等价分组证明；四子查询族、旧cond/optional count/single幂等旗标、嵌套count条件与三个legacy开关；Lateral输出裁剪/Join/Unary/SupportsSubquery全已有；补Limit源错误类/参数/origin"
+            },
+            {
+              "upstream": "subquery.scala:691–1087::RewriteCorrelatedScalarSubquery",
+              "local": "src/catalyst/optimizer/rewrite_correlated_scalar_subquery.cpp;src/catalyst/optimizer/eval_aggregate_on_zero_tuples.cpp;src/catalyst/optimizer/split_correlated_subquery.cpp",
+              "contract": "extract/tryEval/binding/aggregate空输入默认值与literal特殊值、evalPlan全部分支、splitSubquery、LeftSingle/Outer和重复项/三种COUNT修正及HAVING重建、attr mapping、Aggregate/Project/Filter transformUpWithNewOutput均已有；补split Filter错误定位child和pos=below filter/一般operator source runtime-error字段、HAVING异常及Aggregate残留internalError"
+            },
+            {
+              "upstream": "subquery.scala:1093–1104::RewriteLateralSubquery",
+              "local": "src/catalyst/optimizer/rewrite_lateral_subquery.cpp",
+              "contract": "bottomup LATERAL_JOIN pruning、domain lowering、原condition先于joinCond的AND顺序、join type及右hint完整已有"
+            },
+            {
+              "upstream": "subquery.scala:1110–1162::OptimizeOneRowRelationSubquery/OneRowSubquery",
+              "local": "src/catalyst/optimizer/optimize_one_row_relation_subquery.cpp",
+              "contract": "EliminateAlias后CollapseProject(alwaysInline)、Project/Generate/ProjectGenerate三形状；原right plan的correlated检查及empty joinCond；transformUpWithSubqueries、scalar单列与stripOuter、开关完整已有；补unexpected shape的internalError"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定subquery.scala全部1162行、五cpp及独立eval_aggregate_on_zero_tuples/split_correlated_subquery/helpers核对",
+            "固定QueryCompilationErrors两个工厂、QueryExecutionErrors::unexpectedOperatorInCorrelatedSubquery与error-conditions类别/参数/SQLSTATE已实读",
+            "固定RewriteSubquerySuite全文及OptimizeOneRowRelationSubquerySuite相关形状/边界实读；对应suite已核inventory SHA",
+            "新增源错误字段断言，未编译/运行；本批错误修订独立静态复审v2无可操作问题"
+          ],
+          "implementation_change": "补5处源码异常合同：dedup冲突、Join双侧相关、legacy Limit、split/HAVING运行时错误、Aggregate/one-row internalError；规则主体与空输入辅助算法已有，不重译"
+        },
+        "duckdb_adaptation": {
+          "status": "复用已有原生计算/比较/聚合资格；未开放三值mark等缺执行域",
+          "gaps": [
+            "nullable IN在任意值上下文需要三值mark语义；现有非NULL证明门禁保留，不能以BOOLEAN ExistenceJoin代替UNKNOWN",
+            "nested NOT IN属性冲突仍有现有dedup资格拒绝；源展开算法已有，不算所有输入已可执行",
+            "空输入求值/First/比较/DomainJoin依赖真实native绑定；LeftSingle多行校验、复杂aggregate/native类型/附件域由消费者资格约束，未运行证明",
+            "SparkRuntimeException此窄分支适配为CorrelatedSubqueryOperatorError，保condition/SQLSTATE/参数及runtime_error类别；沿现有exact Native错误捕获，不增failure-kind/wire protocol，不复制完整JVM异常家族"
+          ]
+        },
+        "default_enablement": {
+          "status": "已有Pullup Correlated Expressions、Operator Optimization、RewriteSubquery批次及OptimizeSubqueries递归消费者；本批保持原顺序/固定点",
+          "evidence": [
+            "default_batches.cpp、optimizer.cpp的OptimizeSubqueries、native_planning/catalyst_optimizer_settings.cpp原生constant evaluator/aggregate接口；资格未证明域仍拒绝"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      },
+      {
+        "id": "43",
+        "file": "SparkOptimizer.scala",
+        "upstream_file": "sql/core/src/main/scala/org/apache/spark/sql/execution/SparkOptimizer.scala",
+        "upstream_sha256": "3274fe96b3a46524193d18d95da994b5b7d7286afc8daa01f9935f562fd37719",
+        "objects": [
+          {
+            "line": 31,
+            "kind": "class",
+            "name": "SparkOptimizer"
+          }
+        ],
+        "source": {
+          "status": "完整文件装配/扩展框架合同确认已有；仅更新过时断言",
+          "coverage": [
+            {
+              "upstream": "SparkOptimizer.scala:31–127::SparkOptimizer",
+              "local": "src/execution/spark_optimizer.cpp;include/lemo/execution/spark_optimizer.hpp",
+              "contract": "earlyScan八规则完整源顺序、preCBO单规则；pre→super→metadata→partition→runtime FixedPoint1→merge+distinct→pushdown FixedPoint→cleanup3→postHoc→Python11→window5→experimental FixedPoint→CTE Once全部装配顺序、策略、extension hooks及九个nonExcludable追加已有；PartitionPruning只给新子查询OptimizeSubqueries；GC/session/catalog/experimental注入对应C++owner；未把被引用外部规则的工厂算作其算法核查"
+            }
+          ],
+          "gaps": [],
+          "evidence": [
+            "固定SparkOptimizer.scala全部127行及本地hpp/cpp完整实读；有关构造函数/active session host消费者已核对",
+            "tests/execution/spark_optimizer_test.cpp已有扩展/克隆/排除/发布结构用例仅阅读，本批修正原过时装配断言；未运行",
+            "本单元源文件只定义装配框架；imports所引用文件不据名称自动声明算法完成",
+            "独立静态复审v2核对本批断言与现有源装配合同；未重做imports外部规则审计"
+          ],
+          "implementation_change": "无产品代码变化；更新tests/execution/spark_optimizer_test.cpp过时的“整组不可用”断言为源组顺序/策略及真实必要服务拒绝断言"
+        },
+        "duckdb_adaptation": {
+          "status": "native services与QueryExecutionSession按已有合同接入；源码装配不代表所有host可执行",
+          "gaps": [
+            "runtime Bloom/native aggregate merge、metadata/catalog、scan pruning/pushdown/writes/variant、Python/UDTF等被引用外部能力各由其owner与host资格决定；本文件核查不替代对应算法逐分支审计或运行验证",
+            "已有read-profile资格/空批次清理适配保留；缺必要native服务仍拒绝完整装配；不把默认启用/执行验证变成下一轮主任务"
+          ]
+        },
+        "default_enablement": {
+          "status": "真实SparkOptimizer继承Optimizer并被SparkPlanner/QueryExecution使用；缺服务按原门禁拒绝",
+          "evidence": [
+            "SparkOptimizer::default_batches/early_scan_push_down_rules/pre_cbo_rules；QueryExecutionSession active host注入；非空规则与执行资格分开"
+          ]
+        },
+        "runtime_validation": {
+          "status": "本轮未执行",
+          "reason": "用户禁止编译和运行测试；历史证据不自动外推"
+        }
+      }
+    ]
   }
 }

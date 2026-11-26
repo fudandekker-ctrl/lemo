@@ -21,7 +21,7 @@
 namespace lemo::catalyst {
 namespace {
 template<class Nodes> CollapseProject::NamedList named_fields(const Nodes &nodes) { return {nodes.begin(), nodes.end()}; }
-bool all_output_keys(const Deduplicate &dedup, const Union &u) {
+template<class Dedup> bool all_output_keys(const Dedup &dedup, const Union &u) {
     const auto keys = dedup.keys();
     return AttributeSet::from_expressions(Expression::Children(keys.begin(), keys.end())) == u.output_set();
 }
@@ -38,7 +38,9 @@ LogicalPlan::Ptr CombineUnions::apply(const Ptr &plan) const {
             if (const auto u = CurrentAccess::get().cast<const Union>(distinct->child())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Distinct>::make(access, flatten_union(u, true)); }();
         if (const auto dedup = CurrentAccess::get().cast<const Deduplicate>(node))
             if (const auto u = CurrentAccess::get().cast<const Union>(dedup->child())) if (all_output_keys(*dedup, *u)) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Deduplicate>::make(access, dedup->keys(), flatten_union(u, true)); }();
-        // DeduplicateWithinWatermark belongs to the excluded streaming domain.
+        if (const auto dedup = CurrentAccess::get().cast<const DeduplicateWithinWatermark>(node))
+            if (const auto u = CurrentAccess::get().cast<const Union>(dedup->child()))
+                if (all_output_keys(*dedup, *u)) return dedup->with_new_children({flatten_union(u, true)});
         return {};
     });
 }

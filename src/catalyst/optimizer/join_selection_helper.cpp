@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/join_selection_helper.hpp"
 #include <limits>
+#include <iostream>
 namespace lemo::catalyst {
 namespace {
 bool hint_is(const std::optional<HintInfo> &hint, JoinStrategyHint strategy) { return hint && hint->strategy && *hint->strategy == strategy; }
@@ -108,11 +109,26 @@ std::optional<BuildSide> JoinSelectionHelper::get_broadcast_nested_loop_join_bui
     return {};
 }
 bool JoinSelectionHelper::hash_join_supported(const Expression::Children &left, const Expression::Children &right, const HashKeySupport &support) {
+    bool result = true;
     for (const auto &keys : {left,right}) for (const auto &key : keys) {
         if (!support) throw std::logic_error("native hash/equality support provider is required");
-        if (!support(key)) return false;
+        if (result && !support(key)) result = false;
     }
-    return true;
+    if (!result) {
+        // Source forall short-circuits; only its failure forces a second,
+        // complete filterNot traversal to collect diagnostics. Native type
+        // qualification replaces UnsafeRow binary-layout inspection.
+        std::string unsupported;
+        for (const auto &keys : {left,right}) for (const auto &key : keys) {
+            if (!support(key)) {
+                if (!unsupported.empty()) unsupported += ", ";
+                unsupported += key->simple_string() + " due to DataType: " + key->data_type().ToString();
+            }
+        }
+        std::clog << "Hash based joins are not supported due to joining on keys that don't support binary equality. "
+            << "Keys not supporting hash joins: " << unsupported << '\n';
+    }
+    return result;
 }
 bool JoinSelectionHelper::can_plan_as_broadcast_hash_join(const Join &join, const JoinSelectionOptions &options,
     const ExtractEquiJoinKeys::DefaultLiteralFactory &defaults, const HashKeySupport &support) {
