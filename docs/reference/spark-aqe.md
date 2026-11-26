@@ -695,7 +695,7 @@ QueryStage ID归属核正与首包（已实现，限定验证见下）：本次�
 
 **寿命与职责。** factory 为显式外部拥有者，保留原 source RDD/PP、Session 和捕获请求；其 native artifact 副本在安装 factory 前捕获，不形成回指 factory 的环，sealed EP/RDD core 仍不存图 Root。action 保留实际 Result Stage 与必要根至 handler 返回及 observer 排空。QueryService 在结果消费前释放 action/factory 临时所有权，外部 consumer 仍沿原游标和 Worker 租约协议消费原交付结果。原 DAGScheduler、Attempt、OutputTracker、取消、ExecutionLifecycle、结果发布和表提交权威不变，不在规划层新增租约或结果编码。
 
-**当前适配边界。** 本包接入已有的外层 native Result driver：handler 驱动原完整 Coordinator action，Shuffle 的就绪、物化和补算仍由既有 DAG 推进。尚未逐分支接入 Spark `createNonResultQueryStages` 的就绪门禁、Result 在子 Stage 完成后的创建顺序、LogicalQueryStage 回链、共享计划缓存或完整重规划事件循环；不能据本包声称整个 `createQueryStages` 已完成 1:1 移植。默认 AQEOptimizer 安装仍是独立后续项。
+**该首批适配边界（历史）。** 本包最初只接外层 native Result driver，handler 驱动原完整 Coordinator action。后继[阶段创建主体](#adaptive-stage-creation-translation)及串联 Hash native 接线已包含 child 就绪/Result 顺序、事件消费和重规划，不能继续把这些源码整体列为未翻译。当前全图缺口归[Hash DAG 交接包](#native-hash-dag-stage-handoff)；默认全域安装、其余 runtime 资格及运行验收仍不能据首批 Result 证据关闭。
 
 **验证状态。** 按用户要求，未编译、未运行测试或文档检查。配套夹具已增加默认 factory 交接、fresh action、共享 ID 角色、跨 heap 拒绝及重复本地结果行袋；保留原无 factory 的 sealed-artifact Runtime 释放断言以及原显式 Stage 的 local/remote/取消和恢复矩阵。新增 factory 的正式 QueryService/PG、remote 结果及最后持有释放仍需实际运行取证，未将既有 Stage 的历史结果外推为本接线通过。测试源码和静态审查不代表运行验收。
 
@@ -738,7 +738,9 @@ QueryStage ID归属核正与首包（已实现，限定验证见下）：本次�
 
 
 <a id="adaptive-stage-creation-translation"></a>
-### AdaptiveSparkPlanExec 阶段创建递归（抽象主体，未安装、未验证）
+### AdaptiveSparkPlanExec 阶段创建递归（源码主体与历史切片）
+
+当前源码与 native 消费范围以[Stage 主干核对](#native-hash-dag-stage-handoff)为准；下述为当时抽象切片的范围及证据，不作为现状仍缺整个创建主体的依据。
 
 此切片从已推送 `d10da1e32` 开始；保护修改后已同步并恢复至最新核对的 `origin/develop-spark` / `bef76d24beb67cb9d76be08c8011a0b63f1453e5`。继续固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读 AdaptiveSparkPlanExec.scala:223–234、531–728、863–870，以及 QueryStageExec.scala 中 Shuffle/Broadcast 的 reuse/publication、TableCache 分支和 Result handler；对照 AdaptiveQueryExecSuite.scala 的 Exchange reuse、子查询共享复用场景。上游 TableCache 还要求 InMemoryTableScanLike、baseCacheRDD 和独立缓存物化 job；这些角色在本项目尚不存在，本轮不扩展缓存执行，也不将该源分支记为已迁入。
 
@@ -1258,3 +1260,24 @@ registry 按 consumer Stage → input Exchange 记录已安装域，保持最新
 SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实规则，受管 Member/Trace 保 owning optimizer 和 predicate rewrite 服务寿命。这里不调用 scan.filter、不执行物化、不发布 ready 或改动调度/AQE 状态权威；实际 subquery collection、native runtime scan 与行级写提交仍是后续集成依赖，源码 batch 可组装不表示完整默认优化器或 DML 生产链已闭合。固定测试源码核读 GroupBasedDeleteFromTableSuite 的 IN、subquery 及 DPP/AQE 开关场景；本包仅写代码，未编译、测试、新增测试或独立 review。
 
 两级末端 coalescing 本批另补静态断言：元数据夹具覆盖 installed/rejected 回执、待准入 outer 失效后旧候选拒绝与重新准入、未安装候选交接拒绝；网络夹具分别保留保守矩阵并新增末端合并矩阵，核对两个 producer 的完整执行契约未变，按已安装 EP 的实际 consumer 输入删除精确选中块，覆盖直接/级联丢失、预算耗尽、取消及提交前历史上游恢复。沿用 Spark 4.0.1 CoalesceShufflePartitions.apply 与 ShufflePartitionsUtilSuite 的完整连续区间依据；未接上游 Stage 内 coalescing、partial-map 或联合修订。本批未编译、未运行任何测试或检查器，仅做静态差异检查与独立源码审查，无运行报告。
+
+<a id="native-hash-dag-stage-handoff"></a>
+## 原 Stage 主体与 native Hash DAG 交接（方案待讨论，未实现）
+
+2026-11-26 按固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 重新核对 T29。ASPE.createQueryStages:531–573 / createNonResultQueryStages:586–649 的主体已有 C++ 对应：Exchange cache 快查先于孩子遍历；仅在所有 child Stage 发布物化后创建父 Stage；二次 canonical cache 查找/复用；泛型父按原 children 顺序组合 newStages；Result 只在没有新非结果 Stage 且 child 均就绪时创建，重复 action 创建新 Result。materialize_new_stages 记录新计划与 Stage、稳定地先提交 Broadcast，实际 future 经队列事件发布；事件失败走原清理，成功后重规划并再创建 Stage。这里不再把该源码主体列为尚待翻译，也不把源码存在写成全图生产验收。
+
+**实际剩余是 native 接线域。** NativeReadSession.make_source_chained_hash_result_action / source_hash_chain 只接 grouped Final 上的普通串联 Hash，显式拒绝合并有分布式 cuts 的多个输入。NativeAdaptiveSparkPlanExec.defer_shuffle_stage 只有一个 pending_shuffle，不能承接同一遍 source 创建中多个需 native 准入的兄弟 Exchange；prepared/resolve 接口也按唯一项消费。NativeSourceShuffleStageRegistry.preserve_historical_stage / handoff_result_reads 要求一条完整串联 lineage（visible==1 等），不是任意有分支依赖图的恢复见证。源创建算法已泛化，不代表这些实际宿主已泛化；T29 保留实现与验收待办，不能仅改状态为完成。
+
+**拟议完整工作包：普通 Hash DAG 的 Stage 创建、准入与恢复交接。** 首个真实消费者为现有 native grouped Final/Partial 上、含多个已资格 Hash 输入分支的 Join/聚合查询图。以真实 NativeRDDExecution/result_plan 和 EP 的 producer/Exchange/port/Task 域构造依赖图，认证每个实际 Hash cut、共享出现与祖先；不再用链深度或一个可见叶子替代图完整性。保留原非 Hash/表写入/未资格算子域，不借本包顺带开放 Broadcast/Range 的 native AQE runtime。
+
+Source 主体仍保原 DFS 创建顺序、child 就绪、canonical cache、Stage ID 分配点和 Broadcast 优先提交。native 适配须能暂停/恢复同一次创建与准入，明确以实际 Exchange 身份和基准快照关联候选/回执，避免一个 pending 槽覆盖兄弟、重新编号已建 Stage 或提前发布 Future。不能靠只遍历一个分支、在 child 未就绪时构造父 Stage、预分配假 Stage 或串行重写源算法来绕过实际宿主限制；具体本地续体/准入表示在实施时沿现有 owner 落定，不在本方案虚构一套新控制器。
+
+恢复见证从串联提升到同一受证 Hash DAG：一次 native generation/输出失效按实际依赖识别受影响域，保持无关兄弟及其健康物化；旧 outcome 的迟到事件不能补新 Future。Result 前后的读域交接、仍在运行/健康下游、已认证替换代重放必须同时处理，不能只删除 serial guard。native DAG/Coordinator/OutputTracker 仍独占 Attempt、输出选择、FetchFailed 补算、取消及清理；source registry 只认证当前图并交接原 outcome，不增加第二个输出账本或跨 execution 句柄。
+
+优化策略与图生命周期分开：继续运行原 AQE 规则及现有 native 准入。联合 Join 读域等无真实消费者证明的候选可以拒绝，保留已准入版本和完整保守域；拒绝必须成组保持 Join 共置、mapper/bucket 覆盖和实际计算，不能只安装一个输入或关闭规则冒充完成。扩大联合 coalescing/Join 算法覆盖可后续分包，不阻断本包的合法保守执行与图级恢复。
+
+涉及 owner 为 entry 的 native_adaptive_plan_services/native_adaptive_spark_plan/native_adaptive_result_action/native_aqe_observer 及 revision driver，复用 execution 的 ASPE/QueryStage/物化事件与 master 原准入/Job 接口。计划不新增 Worker wire、Stage 类型、调度器或状态权威；若实施发现确需改变这些公共边界，另按架构规则说明。相较当前串联域，本包确实扩展 native 准入与恢复的适用语义，须先讨论确认，未提前放宽生产门禁。
+
+最小替代是继续仅支持当前串联 Hash 并明确拒绝分布式分支，保留 T29 未闭合。拟议方案的验证成本包括多 ready sibling、两侧 Hash Join 后聚合、共享 cut/重复 action、优化关闭/候选拒绝、任一分支失效与无关兄弟保留、迟到代、Result 提交前后 FetchFailed/取消及跨 frame/GC 释放。**本轮只形成源码依据与方案，没有改产品代码；仍未编译、测试或独立 review。**
+
+实际实读上游 ASPE 上述段、DAGScheduler.getMissingParentStages:764–802（遍历真实依赖并收集缺失 Shuffle 父 Stage），AdaptiveQueryExecSuite 的 SPARK-30291 物化异常与 SPARK-47148 取消场景相关片段；未执行 JVM suite。当前 create/materialize/event/replan 主体、native source_hash_chain/入口、唯一 pending admission 和串联历史/Result 见证沿实际调用核对；尚未逐项核清 Hash DAG 版的全部 callback/恢复实现细节，本方案不声称已完成其设计或代码。

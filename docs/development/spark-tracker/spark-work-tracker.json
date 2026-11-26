@@ -832,19 +832,23 @@
       "id": "T29",
       "risk": "R3",
       "title": "Stage 物化就绪门禁与创建顺序",
-      "status": "待讨论",
-      "next": "沿 Spark createNonResultQueryStages/createQueryStages 核阶段物化、Result 创建和事件交接的最小包。",
+      "status": "方案成型",
+      "next": "Stage创建主体已存在；按CORE-AQE-HASH-DAG-STAGE-HANDOFF讨论并实施真实Hash DAG准入与恢复，随后集中验收。",
       "acceptance": "子阶段未就绪不越过门禁；Result/Shuffle 共用约定控制器/ID，失败取消沿原唯一权威。",
       "published": false,
       "delivery": "",
-      "note": "",
+      "note": "本轮核对createQueryStages/createNonResultQueryStages与materialize/event主体已有源码；实际native入口、pending准入及历史/Result恢复只接串联Hash，不能据主体存在关闭整项。",
       "package": "P6",
       "scope_note": "Stage物化就绪及Result创建顺序的独立门禁；不重复记录完整AQE控制器。",
       "record_type": "具体任务",
       "related_task_ids": [],
       "depends_on": [],
       "source_id": "T29",
-      "owner_line": "AQE完善"
+      "owner_line": "AQE完善",
+      "documents": [
+        "docs/reference/spark-aqe.md#native-hash-dag-stage-handoff"
+      ],
+      "updated": "2026-11-26"
     },
     {
       "id": "T30",
@@ -3366,6 +3370,39 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-AQE-HASH-DAG-STAGE-HANDOFF",
+      "title": "接通普通Hash DAG的source Stage准入与恢复交接",
+      "risk": "R1",
+      "package": "P6",
+      "epic": "EPIC-AQE",
+      "component": "AQE Stage生命周期",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-AQE-HASH-DAG-STAGE-HANDOFF",
+      "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e ASPE.createQueryStages/createNonResultQueryStages，DAGScheduler.getMissingParentStages及AQE异常/取消测试片段；当前native入口/单pending/串联恢复见证。",
+      "goal": "真实Hash输入分支共用原source Stage创建与native依赖/准入/恢复，保共享身份、就绪顺序、健康兄弟和唯一输出权威。",
+      "acceptance": "完整Hash DAG创建/准入/Result与失效重放；多ready sibling、保守域、FetchFailed/取消/迟到代及生命周期另行运行验收。",
+      "status": "待讨论",
+      "published": false,
+      "accepted": false,
+      "delivery": "已形成源码依赖与完整包方案；产品代码未改。",
+      "next": "讨论确认native Hash DAG的准入/恢复语义扩展，再按完整包实现；不单独放宽serial guard或补多pending接口。",
+      "note": "ASPE主体已翻译，T29缺口在真实native消费者。首域为grouped Final/Partial上的多个已资格Hash分支；不扩非Hash runtime。沿原Coordinator/OutputTracker，不增wire/Stage类型/第二账本；未编译/测试/review。",
+      "documents": [
+        "docs/reference/spark-aqe.md#native-hash-dag-stage-handoff"
+      ],
+      "depends_on": [],
+      "related_task_ids": [
+        "T29",
+        "T15",
+        "T26"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [
@@ -5221,12 +5258,12 @@
         "id": "T29",
         "risk": "R3",
         "title": "Stage 物化就绪门禁与创建顺序",
-        "status": "待讨论",
-        "next": "沿 Spark createNonResultQueryStages/createQueryStages 核阶段物化、Result 创建和事件交接的最小包。",
+        "status": "方案成型",
+        "next": "Stage创建主体已存在；按CORE-AQE-HASH-DAG-STAGE-HANDOFF讨论并实施真实Hash DAG准入与恢复，随后集中验收。",
         "acceptance": "子阶段未就绪不越过门禁；Result/Shuffle 共用约定控制器/ID，失败取消沿原唯一权威。",
         "published": false,
         "delivery": "",
-        "note": "",
+        "note": "本轮核对createQueryStages/createNonResultQueryStages与materialize/event主体已有源码；实际native入口、pending准入及历史/Result恢复只接串联Hash，不能据主体存在关闭整项。",
         "package": "P6",
         "scope_note": "Stage物化就绪及Result创建顺序的独立门禁；不重复记录完整AQE控制器。",
         "record_type": "具体任务",
@@ -5238,7 +5275,10 @@
         "component": "AQE",
         "epic": "EPIC-AQE",
         "owner": "AQE完善",
-        "documents": []
+        "documents": [
+          "docs/reference/spark-aqe.md#native-hash-dag-stage-handoff"
+        ],
+        "updated": "2026-11-26"
       },
       {
         "id": "T30",
@@ -30411,6 +30451,39 @@
           "T25",
           "T26",
           "CORE-GENERAL-RANGE-INPUT"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-AQE-HASH-DAG-STAGE-HANDOFF",
+        "title": "接通普通Hash DAG的source Stage准入与恢复交接",
+        "risk": "R1",
+        "package": "P6",
+        "epic": "EPIC-AQE",
+        "component": "AQE Stage生命周期",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-AQE-HASH-DAG-STAGE-HANDOFF",
+        "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e ASPE.createQueryStages/createNonResultQueryStages，DAGScheduler.getMissingParentStages及AQE异常/取消测试片段；当前native入口/单pending/串联恢复见证。",
+        "goal": "真实Hash输入分支共用原source Stage创建与native依赖/准入/恢复，保共享身份、就绪顺序、健康兄弟和唯一输出权威。",
+        "acceptance": "完整Hash DAG创建/准入/Result与失效重放；多ready sibling、保守域、FetchFailed/取消/迟到代及生命周期另行运行验收。",
+        "status": "待讨论",
+        "published": false,
+        "accepted": false,
+        "delivery": "已形成源码依赖与完整包方案；产品代码未改。",
+        "next": "讨论确认native Hash DAG的准入/恢复语义扩展，再按完整包实现；不单独放宽serial guard或补多pending接口。",
+        "note": "ASPE主体已翻译，T29缺口在真实native消费者。首域为grouped Final/Partial上的多个已资格Hash分支；不扩非Hash runtime。沿原Coordinator/OutputTracker，不增wire/Stage类型/第二账本；未编译/测试/review。",
+        "documents": [
+          "docs/reference/spark-aqe.md#native-hash-dag-stage-handoff"
+        ],
+        "depends_on": [],
+        "related_task_ids": [
+          "T29",
+          "T15",
+          "T26"
         ],
         "reports": [],
         "updated": "2026-11-26"

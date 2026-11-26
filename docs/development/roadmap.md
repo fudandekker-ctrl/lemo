@@ -162,6 +162,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 T29 已按当前源码核对：Stage 创建/child 就绪/Result 顺序主体已翻译，实际待补在 native 串联 Hash 到 DAG 的准入与恢复交接；完整包方案见[唯一 owner](../reference/spark-aqe.md#native-hash-dag-stage-handoff)。不重写已存在主体，不放宽生产门禁；方案待讨论，未改产品代码/编译/测试/review。
+
 2026-11-26 `8c7c31fb2` 已发布 main：PartitionPruningRDD 依赖生命周期包源码已写入：移除子类重复强 dependency，按原快照完成 split/父 iterator 交接，使原 checkpoint lineage 截断可释放旧父图；见[唯一 owner](../reference/rdd-core.md#partition-pruning-lineage)。不开放 native Job checkpoint/cache；未编译/测试/review。
 
 2026-11-26 `f0973773b` 已发布 main：Range writer 完整 Region 收尾包源码已写入：路由移到窄融合后，同步核完整输出/分区与零 map 一 reducer 声明；见[唯一 owner](../reference/rdd-core.md#native-range-writer-finalization)。保原实际 Stage 数及多输出资格，不增物化；未编译/测试/review。
