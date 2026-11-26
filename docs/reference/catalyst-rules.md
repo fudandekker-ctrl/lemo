@@ -4378,7 +4378,7 @@ ReplaceData 的 condition 与可选 groupFilterCondition、WriteDelta/Delete 的
 
 41 `objects.scala` 已补齐 CombineTypedFilters、EliminateMapObjects、ObjectSerializerPruning（含全部辅助函数）和 ReassignLambdaVariableID；原有 EliminateSerialization 四个分支复用。新增规则在 [object_rules.cpp](../../src/catalyst/optimizer/object_rules.cpp)，不是只补工厂；批次已按源固定顺序装入四条真实规则。配置 `spark.sql.optimizer.serializer.nestedSchemaPruning.enabled` 保持源 internal/default=true/3.0.0。
 
-用户已确认最小公共组合合同。OrderedFilterCallable 保存内层函数与外层函数的不可变树：要求先调用 inner，仅为 true 才调用 outer，保类型、身份、确定性、异常和GC字段。Java/Scala四种源函数来源统一到本项目NativeScalarCallable；没有C++行调用器。现有native restoration对该组合描述明确拒绝，严格调用顺序、异常及NULL返回尚无合格执行provider；这是DuckDB执行适配缺口，不是“组合规则算法未翻译”，也不宣称运行可用。
+用户已确认最小公共组合合同。OrderedFilterCallable 保存内层函数与外层函数的不可变树：要求先调用 inner，仅为 true 才调用 outer，保类型、身份、确定性、异常和GC字段。Java/Scala四种源函数来源统一到本项目NativeScalarCallable；没有C++行调用器。现有native restoration已按本轮明确授权补齐：递归恢复叶函数，以原生invoke绑定实际输入一次，并以嵌套CASE实现inner为TRUE才调用outer；两叶的NULL返回均规范为FALSE，符合过滤器结果和源primitive Boolean。未知叶provider或snapshot环境不符继续拒绝；仅实现接通，不宣称已运行验收。
 
 ObjectSerializerPruning 实现完整类型preorder收集、字段名resolver筛选、IsNull/Invoke.isNullAt识别、bottomup NULL类型对齐、ExternalMap键/值转换器共享迭代器递归、结果类型不一致回退，以及Project引用裁剪、配置分支、SchemaPruning/ProjectionOverSchema重建。CreateNamedStruct更改后通过现有native binder重证，校验真实children/resolved/binding；已有binding的字段名来自实际foldable name绑定，不以SQL文字代替求值。缺binder时拒绝需要重绑的输入。
 
@@ -4393,3 +4393,12 @@ ObjectSerializerPruning 实现完整类型preorder收集、字段名resolver筛�
 43 `SparkOptimizer.scala` 的earlyScan八规则、preCBO、完整defaultBatches顺序/策略、九个nonExcludable追加和pre/post/experimental扩展点确认已有；本批无产品实现改动，只修正旧测试源码中仍期望整组不可用的断言，改为固定源顺序及现有真实服务拒绝边界。该文件定义装配，不据imports或工厂数量声称所有被引用外部文件算法已审核。清单逐文件源码核对已到末项；运行验证、默认服务资格和DuckDB适配未自动提升为下一主任务。
 
 41独立静态审查发现嵌套裁剪构造AttributeSet时从两次按值output()调用取首尾迭代器，已保存同一output容器后修正；该修订及42/43最后增量已完成独立静态复审，无剩余可操作finding。独立复审未重做42全部既有算法审计或43 imports外部规则审计。本轮所有结构断言均未编译、未运行，不作为验收通过证据。
+
+
+### 单元41的原生有序短路组合适配
+
+本批只补OrderedFilterCallable的DuckDB恢复消费者，沿原ApplyFunctionExpression编译和原native function snapshot恢复，不另设执行阶段或协议。两个叶函数均按既有snapshot校验恢复，返回值须为BOOLEAN，外层可见参数槽须是类型一致的0；嵌套invoke的lambda-local引用与bind data不作为外部参数替换。恢复时构造`invoke(input -> CASE WHEN inner(input) THEN CASE WHEN outer(input) THEN TRUE ELSE FALSE END ELSE FALSE END, actual_input)`。actual_input只在invoke的单一参数位置出现；叶函数不因NULL判断复制求值。输入NULL继续交给叶函数自己的native null-handling，叶返回NULL则拒绝该行；源Scala Boolean拆箱NULL→FALSE见[Scala 2.13.16 BoxesRunTime](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/runtime/BoxesRunTime.java#L76-L78)。组合结果为非NULL BOOLEAN，metadata随之更新；异常不捕获改写，未知provider与原快照版本/构建/方言/属性不一致照旧拒绝。
+
+依据是校验SHA256的DuckDB2.0.0源archive（`7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）：`execute_case.cpp`先选择WHEN，再只执行true selection的THEN；`execute_conjunction.cpp`有AdaptiveFilter重排，不能用于此有序组合；`generic/invoke.cpp`单次求值参数后引用输入批次、保lambda body的volatility/fallibility，并提供native lambda定义序列化/恢复；`expression_iterator.cpp`不穿越BOUND_LAMBDA或function bind-data作用域。固定`test/sql/function/generic/invoke.test`的非确定性、异常和嵌套用例，以及`test/api/serialized_plans/cases/lambda_invoke.sql`仅阅读。JVM逐行求值方式不搬入C++：本适配保证每行的inner→outer选择关系，跨行副作用或首个异常的全局次序仍是DuckDB列批次合同，不声称等同JVM单行迭代时序。
+
+新增断言源码通过实际CombineTypedFilters/ApplyFunctionExpression/native restore/ExpressionExecutor入口设计，覆盖三值组合、NULL输入、跳过会抛错的outer、inner/outer异常透传、volatile输入单次求值、嵌套组合、selection重复行与native定义快照恢复。不将这些未运行断言作为通过证据。本轮独立静态审查已沿实际消费者、invoke绑定/执行、CASE选择、lambda槽位和快照恢复链完成，无可操作finding；不编译、不运行测试。MapObjects等其它执行适配、JSON/CSV和Rand执行合同均不扩展。

@@ -621,6 +621,33 @@ public:
             for (const auto &value : values) if (value.exchange_id == derived.second) return value;
         throw std::invalid_argument("source registry has no exact lowered Exchange identity");
     }
+    void validate_replan_base(const std::shared_ptr<const ExecutionPlanSnapshot> &base) const {
+        nd::require(!closed_ && claimed_ && !result_reads_ && base && base == fields_.get<9>().get(),
+            "source replan compilation requires its actual installed registry version");
+    }
+    NativeShuffleQueryStageBinding replan_input(e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage) const {
+        nd::require(!closed_ && claimed_ && !result_reads_ && stage && !stage->has_failed(),
+            "source replan requires a live actual Shuffle Stage");
+        auto access = e::CurrentAccess::get();
+        auto b = binding(stage->shuffle());
+        const auto runtime = fields_.get<4>().find(b.exchange_id);
+        const auto records = fields_.get<5>().find(b.exchange_id);
+        const auto reader = fields_.get<8>().find(b.exchange_id);
+        nd::require(runtime != fields_.get<4>().end() && records != fields_.get<5>().end() &&
+            reader != fields_.get<8>().end() && !fields_.get<6>().count(b.exchange_id) &&
+            !std::get<0>(runtime->second).get()->revoked() &&
+            stage->runtime() == std::get<0>(runtime->second).get() &&
+            stage->outcome() == access.local(std::get<1>(runtime->second)) &&
+            stage->read_source() == access.local(reader->second) &&
+            std::any_of(records->second.begin(),records->second.end(),[&](const auto &record) {
+                return access.local(record.first) == stage;
+            }),"source replan boundary is foreign, retired or revoked");
+        b.reader = access.cast<const NativeShuffledPlanningRDD>(access.local(reader->second));
+        nd::require(bool(b.reader),"source replan boundary has no actual native reader");
+        validate_native_aqe_shuffle_reader(b.exchange,b.reader,b.shuffle_id,
+            b.reader->parent()->get_num_partitions(),int32_t(b.buckets));
+        return b;
+    }
     e::SparkPlan::Ptr with_source_child(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange,
             e::SparkPlan::Ptr child) const {
         nd::require(!closed_ && !result_reads_ && child,"source Exchange reconstruction requires a live original domain");
@@ -1157,6 +1184,13 @@ void NativeSourceShuffleStageRegistry::handoff_result_reads(aq::StageMaterializa
 }
 NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::binding_for(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
     return e::CurrentAccess::get().local(state_)->binding(exchange);
+}
+void NativeSourceShuffleStageRegistry::validate_replan_base(std::shared_ptr<const ExecutionPlanSnapshot> base) const {
+    e::CurrentAccess::get().local(state_)->validate_replan_base(base);
+}
+NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::replan_input(
+        e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage) const {
+    return e::CurrentAccess::get().local(state_)->replan_input(stage);
 }
 e::SparkPlan::Ptr NativeSourceShuffleStageRegistry::with_source_child(
         e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange,e::SparkPlan::Ptr child) const {

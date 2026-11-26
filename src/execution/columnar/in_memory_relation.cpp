@@ -199,7 +199,7 @@ size_t InMemoryRelation::parameter_hash() const {
 }
 std::string InMemoryRelation::arg_string(size_t max) const {
     std::string result="[";const auto attributes=output();
-    for(size_t i=0;i<attributes.size()&&i<max;++i){if(i)result+=", ";result+=attributes[i]->simple_string();}
+    for(size_t i=0;i<attributes.size()&&i<max;++i){if(i)result+=", ";result+=attributes[i]->simple_string(max);}
     if(attributes.size()>max)result+=", ...";return result+"], "+cache_builder()->storage_level()->to_string();
 }
 }

@@ -17,8 +17,12 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
     evidence = []
 
     def expected(sql):
+        result = db.execute(sql.replace('business.orders', scan))
+        # PG 17.4 pg_proc: SUM(int8) returns numeric; MIN/MAX/count return int8.
+        # DuckDB's independently bound HUGEINT sum therefore maps to NUMERIC OID.
+        oids = [{'BIGINT': 20, 'HUGEINT': 1700}[str(column[1])] for column in result.description]
         return [[None if value is None else str(value) for value in row]
-                for row in db.execute(sql.replace('business.orders', scan)).fetchall()]
+                for row in result.fetchall()], oids
 
     queries = [
         'SELECT user_id,count(*) AS n FROM business.orders GROUP BY user_id',
@@ -27,11 +31,21 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
         'SELECT amount,count(*) AS n FROM business.orders GROUP BY amount',
         'SELECT user_id,count(*) AS n FROM business.orders '
         'WHERE amount IS NULL GROUP BY user_id',
+        # Each aggregate and their mixed state layout must survive the same
+        # source coalescing path, including a NULL grouping key and repeated files.
+        'SELECT user_id,sum(amount) AS total FROM business.orders GROUP BY user_id',
+        'SELECT user_id,min(amount) AS smallest FROM business.orders GROUP BY user_id',
+        'SELECT user_id,max(amount) AS largest FROM business.orders GROUP BY user_id',
+        'SELECT user_id,sum(amount) AS total,min(amount) AS smallest,max(amount) AS largest,'
+        'count(amount) AS nonnull_count,count(*) AS n FROM business.orders GROUP BY user_id',
+        'SELECT user_id,sum(amount) AS total,min(amount) AS smallest,max(amount) AS largest,'
+        'count(amount) AS nonnull_count,count(*) AS n FROM business.orders '
+        'WHERE amount IS NULL GROUP BY user_id',
         # Repeated execution gets a fresh controller and retains the fixed input bag.
         'SELECT user_id,count(*) AS n FROM business.orders GROUP BY user_id',
     ]
     for index, sql in enumerate(queries):
-        reference = expected(sql)
+        reference, expected_oids = expected(sql)
         assert len(reference) > 1, (sql, reference)
         previous = set(observe_queries(endpoint))
         statement = ('spark_aqe_' + str(index)).encode()
@@ -42,9 +56,20 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
         def execute(limit):
             return packet(b'E', portal + b'\0' + struct.pack('!I', limit))
 
-        client.socket.sendall(packet(b'P', parse) + packet(b'B', bind) + execute(1) + packet(b'H'))
-        first, errors, _, kind = client.read_until(b's')
+        client.socket.sendall(packet(b'P', parse) + packet(b'B', bind) +
+                              packet(b'D', b'P' + portal + b'\0') + execute(1) + packet(b'H'))
+        first, errors, description, kind = client.read_until(b's')
         assert not errors and kind == b's' and len(first) == 1, (sql, errors, kind, first)
+        assert description and struct.unpack('!H', description[:2])[0] == len(expected_oids), (sql, description)
+        offset = 2
+        public_oids = []
+        for _ in expected_oids:
+            offset = description.index(b'\0', offset) + 1
+            _, _, oid, _, _, form = struct.unpack('!IhIhiH', description[offset:offset + 18])
+            offset += 18
+            assert form == 0, (sql, form)
+            public_oids.append(oid)
+        assert offset == len(description) and public_oids == expected_oids, (sql, public_oids, expected_oids)
         observed = observe_queries(endpoint)
         added = set(observed) - previous
         assert len(added) == 1, added
@@ -99,7 +124,7 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
         _, errors, _, _ = client.read_until(b'Z')
         assert not errors, errors
         item = {'sql': sql, 'query_id': query_id, 'rows': len(reference),
-                'original_tasks': original, 'effective_tasks': effective,
+                'original_tasks': original, 'effective_tasks': effective, 'public_oids': public_oids,
                 'source_revision_events': events, 'selected': selected}
         evidence.append(item)
         print('SPARK_PG_AQE ' + json.dumps(item, sort_keys=True), flush=True)
@@ -109,9 +134,13 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
         'SELECT user_id,amount FROM business.orders',
         'SELECT count(*) FROM business.orders',
         'SELECT user_id,count(*) FROM business.orders WHERE user_id IS NULL AND amount IS NULL GROUP BY user_id',
+        'SELECT sum(amount),min(amount),max(amount) FROM business.orders WHERE 1=0',
+        'SELECT user_id,sum(amount),min(amount),max(amount) FROM business.orders WHERE 1=0 GROUP BY user_id',
+        'SELECT count(total) FROM (SELECT user_id,sum(amount) AS total FROM business.orders GROUP BY user_id) s',
+        'SELECT count(total) FROM (SELECT user_id,sum(amount) AS total FROM business.orders WHERE amount IS NULL GROUP BY user_id) s',
     ]:
         actual = query(sql)
-        reference = expected(sql)
+        reference, expected_oids = expected(sql)
         assert Counter(map(tuple, actual)) == Counter(map(tuple, reference)), (sql, actual, reference)
     (root / 'spark-aqe-acceptance.json').write_text(json.dumps({
         'case': case, 'planning_engine': 'spark', 'source_aqe_enabled': enabled,

@@ -26,7 +26,7 @@ cppgc 按“已有合格缓存/当前 checkout 安装 → `downloads` 中匹配�
 
 将已经校验的 cppgc 安装导出为预编译材料，运行 `python3 scripts/prepare_dev.py --export-cppgc-package-only`（可配合 `--build-type`、`--cppgc-root` 或 `--cppgc-dependency-cache`）。该模式只读取已有完整安装，重新验证导出归档后更新材料清单，不缺包构建、不执行主工程准备。归档按身份和内容摘要命名，可并存多个平台/配置；共享缓存内容及权限保持不变。
 
-集中收集编译错误时，可显式使用 `python3 scripts/prepare_dev.py --build-keep-going`，或在已有 runner 选择上追加 `--build-keep-going`。该开关仅给主工程 Ninja 构建传入 `-- -k 0`，使错误后仍可推进独立构建边；默认命令不变，`--build-jobs`、准备超时和依赖/制品回执校验保持原合同。构建失败仍以非零状态退出并记录原始命令、日志和失败，不执行后续测试；依赖和独立 metadata 等辅助构建不受影响。`--list`、`--check-only`、`--execute-only` 不因此触发构建，nightly/CI 策略不由此改变。
+集中收集编译错误时，可显式使用 `python3 scripts/prepare_dev.py --build-keep-going`，或在已有 runner 选择上追加 `--build-keep-going`。该开关仅给主工程 Ninja 构建传入 `-- -k 0`，使错误后仍可推进独立构建边；默认命令不变，`--build-jobs`、准备超时和依赖/制品回执校验保持原合同。构建失败仍以非零状态退出并记录原始命令、日志和失败，不执行后续测试；依赖和独立 metadata 等辅助构建不受影响。`--list`、`--check-only`、`--execute-only` 不因此触发构建，内置 nightly 的显式 `--nightly --prepare-only` 也透传该开关，仅收集主工程编译错误，不因此运行 SQL；CI 策略不由此改变。
 
 C++/PG 主工程和独立 C++23 metadata 服务共用环境准备、项目构建和测试执行三个阶段：runner 的 `--environment-only` 只准备所选依赖（含 gRPC 安装），`--build-only` 只读核验依赖后配置和编译项目，`--execute-only` 只读核验依赖及构建回执后执行测试。后两种模式缺少或过期的依赖/制品会失败，不隐式补建；原 `--prepare-only` 和默认测试命令保留组合行为。各阶段通过既有校验和构建回执交接，不放宽来源、工具链或文件校验。
 
@@ -39,6 +39,8 @@ python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --execute-on
 ```
 
 内置 nightly 在专属容器中调用 `prepare_dev.py --phase all` 组合环境与构建阶段，然后打包并执行测试；组合调用只校验依赖一次，独立阶段入口保持可用；PG 离线源码的放置与依赖准备由统一入口负责，打包依赖路径从构建回执获取。`--pg-source-archive` 提供只读离线 PG 源码，归档仍须通过 bootstrap 的固定摘要校验。用户要求跑 nightly 已包含必要环境准备与构建；代理按制品核验结果自动串联现有阶段，无需另行确认。执行命令本身仍只消费现成制品。远端挂载路径属于环境配置，不代表已编译依赖；修改依赖配方仍可能触发必要的重建，职责拆分本身不构成耗时改善的实测证据。
+
+固定 DuckDB 的普通与诊断准备共用补丁及函数生成流程；Decimal 工厂的导出标记由函数元数据传入固定生成器，生成后的头文件仍按独立固定摘要校验，避免生成步骤覆盖补丁声明。 JSON transform/writer 两个既有工厂使用 `DUCKDB_EXTENSION_API` 显式导出：固定源码的 JSON 静态扩展默认隐藏符号，而 Linux 的 `DUCKDB_API` 为空；仅有头文件声明不足以证明共享库具备可链接符号。补丁和导出头摘要共同参与包身份，配方变化通过正式入口构建新包，不原地修补旧包。
 
 固定DuckDB SDK还导出 `source/extension/core_functions/include/core_functions/scalar/generic_functions.hpp`，供native adapter核对真实builtin原型。bootstrap/cancellation/诊断SDK及独立包均沿原入口携带该文件；新增输出参与回执/密封校验，旧只读安装缺失时明确拒绝，不能手补或修改其它checkout。独立包额外核固定归档及该文件SHA256，CMake沿DuckDB类型target传递include根；只增加声明出口，不复制计算内核或更换引擎版本。范围、具名证据与未验证平台见[Least必要接缝](../reference/catalyst-expressions.md#least-native-prerequisite)。 Like/MultiLike接缝另需固定`core_functions/scalar/list_functions.hpp`，由独立包的同一checksum staging表导出，供首次绑定核对list_value/list_transform真实builtin；不修改既有只读SDK、不改变bootstrap/引擎二进制配方。具体资格与恢复范围归[Like owner](../reference/catalyst-expressions.md#like-family)。 FLOAT/DOUBLE normalizer另按同一固定校验和staging表导出`core_functions/scalar/math_functions.hpp`，核对真实isnan原型；不复制ABI声明、不改变引擎二进制配方或旧只读SDK，来源与限定范围归[浮点owner](../reference/catalyst-expressions.md#floating-point-normalization)。
 
@@ -170,7 +172,7 @@ DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../
 
 ## resident 专项的夹具与公共检查
 
-Spark 翻译版 AQE 使用 `--tests pg_resident --case spark-aqe`；`spark-aqe-off` 与 `spark-aqe-coalesce-off` 分别关闭 master AQE 和 coalesce。三者复用 `spark-read` 的固定文件及正式 PG/master/双注册 Worker 夹具，对照独立 oracle 的 NULL/重复值行袋，在 live Portal 中核对原三 reducer 与选中 Task 域；启用场景还要求实际 source 安装事件。场景各自独立选择和报告，不将旧 `resident-aqe` 当作 Spark source 控制器验收。适用边界见 [AQE 参考](../reference/spark-aqe.md#pg-单-hash-source-aqe-入口)。
+Spark 翻译版 AQE 使用 `--tests pg_resident --case spark-aqe`；`spark-aqe-off` 与 `spark-aqe-coalesce-off` 分别关闭 master AQE 和 coalesce。三者复用 `spark-read` 的固定文件及正式 PG/master/双注册 Worker 夹具，对照独立 oracle 的 COUNT 与 BIGINT SUM/MIN/MAX 单独/混合聚合，覆盖全 NULL 分组、空输入及重复值行袋，在 live Portal 中核对原三 reducer 与选中 Task 域；启用场景还要求实际 source 安装事件。场景各自独立选择和报告，不将旧 `resident-aqe` 当作 Spark source 控制器验收。适用边界见 [AQE 参考](../reference/spark-aqe.md#pg-单-hash-source-aqe-入口)。
 
 `pg_aggregate_demand` 对有限消费、可失败参数的分区窗口显式核对 Stage 前能力拒绝，依据[单任务准入](../design/planning/compilation.md#stage-生成前的单任务检查)；同组无分区窗口、过滤、LIMIT/OFFSET、零需求及帧内错误继续对照原生结果，不能把本地 oracle 的执行资格等同于分布式准入。
 
@@ -264,7 +266,7 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 ## 并发与资源
 
-默认测试槽位 `min(8, CPU 数, max(1, 物理内存 GiB / 2))`；默认构建并发使用同样的内存约束、上限 12。内存探测失败时按 4 GiB 保守处理，可通过参数覆盖。此值是防止默认串行或无上限并发的启发式起点，不是已有性能校准结果，也不保证系统此刻的空闲内存。
+本地默认并发在启动时按有效 CPU 容量与当前可用内存计算一次：CPU 取在线数量、进程 affinity 与可读取的容器 quota 中的较小值，预留至少 1 核或约 25%；macOS 用 `vm_stat` 的 free + inactive 页保守估算可用内存，Linux 用 `MemAvailable` 并受可读取的容器剩余内存限制，不把 swap 算作容量。可用内存预留至少 2 GiB 或约 25%，剩余预算按测试槽位每项 2 GiB、编译任务每项 3 GiB 计算；两者最低为 1，并分别保持 8／12 的上限。内存探测失败按 2 GiB 可用内存保守回退为 1 并发；显式 `--jobs` / `--build-jobs` 仍覆盖默认值。这是给系统和其他应用留余量的启动时启发式预算，不是动态限流或整机资源保证。远端 nightly 独立使用站点持久配置的 **16 CPU、48 GiB、16 并发**，不采用本地保守默认。
 
 资源槽位由 `cmake/TestResources.cmake` 的 `resource_1/2/4` 分类维护，与 UT/IT/E2E 分层独立；各入口保留迁移前的槽位需求，实际占用按本次 `--jobs` 上限截断。`external_catalog` 保留 `lemo_hudi_oracle` 资源锁，其他显式 RUN_SERIAL 继续由 CTest 遵守。层级迁移不修改超时、故障等待、数据规模或已有互斥关系。不同 checkout 的默认值互不构成整机统一配额；同机同时跑重任务时应明确调低参数。
 
@@ -345,7 +347,7 @@ runner 显式打印编译缓存启用、主动关闭或 PATH 中缺少 ccache，
 
 默认 `--dependency-reuse auto` 分别取得 DuckDB、PostgreSQL 和 gRPC 的不可变组件包，保存在既有 `--dependency-cache`（默认 `~/.cache/cspark/native-v1`）下的 `components-v1/<component>/<identity>/`。各组件只跟踪自己的源码、补丁、实际配方、工具链和包布局版本；DuckDB 的额外原生头文件导出也进入其身份。gRPC 配方改变不使 DuckDB/PG 失效，PG 补丁改变不使另两项失效。共用缓存协调代码不作为三个组件的统一编译输入；修改组件导出或重定位语义时必须更新该组件的 layout 版本。命中逐文件核对实际 SHA-256、完整文件集合及权限，不解压、重定位或重新复制安装。损坏组件拒绝复用并保留现场，不原地修复；其它组件保留原身份。
 
-首次缺包按组件身份加锁，在当前 checkout 构建并校验来源，再复制到私有暂存目录、重定位、封存只读权限并原子发布；构建目录不共享。只在新副本中临时恢复重定位所需写权限，旧安装和旧包保持只读。每项发布前再次核对构建输入；并发只发布一次，失败不发布半成品。同一个新 worktree 可直接消费各组件的不同缓存路径。cppgc 继续使用原独立缓存，nightly 的显式 DuckDB 缓存及显式依赖路径保持原流程。
+首次缺包按组件身份加锁，在当前 checkout 构建并校验来源，再复制到私有暂存目录、重定位、封存只读权限并原子发布；构建目录不共享。只在新副本中临时恢复重定位所需写权限，旧安装和旧包保持只读。每项发布前再次核对构建输入；并发只发布一次，失败不发布半成品。同一个新 worktree 可直接消费各组件的不同缓存路径。cppgc 继续使用原独立缓存；nightly 注入固定缓存路径并使用相同组件实现，显式依赖覆盖仍保持严格校验。
 
 旧 native 组合包仍支持归档导入/导出：显式 `--dependency-archive` 或 runner 的 `--native-package-only` 沿用原整包合同。普通组件缺包时可从缓存中旧组合包逐项迁入：核对该组件已记录的工具链/源码与实际文件，另一组件改变或损坏不使合格组件失效。旧 gRPC 仍受原配方等价白名单约束；DuckDB 必须有自身工具链回执。旧 PG 若只有版本和 Portal 补丁回执、没有 PG 自身的完整构建身份，不借用组合包内 gRPC 的编译器身份；首次在新身份目录构建并记录，之后独立复用。未知来源不补写成“已验证”。组件包不自动复制为整包或生成压缩归档，也不自动清理历史缓存。
 
@@ -480,7 +482,7 @@ trace 优先使用专项站点的 `object_source`，其次使用站点的 `hdfs_
 
 nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远端资源，默认共享；`--nightly-exclusive` 等待已有登记任务及其他 `lemo-` 容器退出，持有期间不接纳新的共享任务。旧 runner 的整机独占锁仍兼容：新共享任务持同名共享锁，性能任务持排他锁；只有登记和容器创建短暂持有资源登记锁。默认等待 600 秒，受站点 `resource_wait_seconds` 控制；等待期间显示进度，不降低数据规模、轮次或超时换取通过，也不提供 FIFO 公平性保证。
 
-申请量从现有配置计算：准备按构建内存和控制 CPU；完整运行覆盖 lemo 与 Spark 同时驻留的容器上限及随后 oracle 的最大值；单轮/trace 覆盖 lemo 与 oracle 的最大值。CPU 数保持原配置，具体编号动态分配（包含超线程，不保证不同物理核或 NUMA 隔离）。站点 `host_memory_reserve` 默认 16 GiB、`minimum_run_disk` 默认每次 32 GiB；同时检查总量预留、当时可用内存和磁盘。预留不等于给磁盘设置硬配额；其他未登记任务仍可能消耗共享资源。非独占运行不以整机负载拒绝其他合法测试。
+申请量从现有配置计算：准备使用独立的 `build_cpus`、`build_memory` 和 `build_jobs`；默认远端环境固定为 **16 个逻辑 CPU、48 GiB、16 并发**，持久配置位于 `scripts/nightly/site.json`。资源登记和构建容器使用同一独立 CPU 配额与动态分配的 CPU 编号，不借用或改写查询阶段的 control/worker 配置。未显式传 `--build-jobs` 时，内置 nightly 的预览和执行均读取站点 `build_jobs`；显式参数只覆盖编译并发，不扩大 CPU/内存配额。日常本地准备继续使用原自动预算。旧自定义站点未指定 `build_cpus` 时兼容原 control CPU 数，未指定 `build_jobs` 时使用 4 并发；该兼容回退不改变本环境的固定默认值。完整运行覆盖 lemo 与 Spark 同时驻留的容器上限及随后 oracle 的最大值；单轮/trace 覆盖 lemo 与 oracle 的最大值。CPU 数保持原配置，具体编号动态分配（包含超线程，不保证不同物理核或 NUMA 隔离）。站点 `host_memory_reserve` 默认 16 GiB、`minimum_run_disk` 默认每次 32 GiB；同时检查总量预留、当时可用内存和磁盘。预留不等于给磁盘设置硬配额；其他未登记任务仍可能消耗共享资源。非独占运行不以整机负载拒绝其他合法测试。
 
 `--check-only` 只检查依赖、数据和主机事实，不占资源、不保证后续立即获得容量；实际分配后再检查所分端口。`resource-allocation.json` 与报告资源元数据记录模式、CPU、端口、预算及领取时的并发任务。共享环境耗时仅供参考；动态配置使用新报告序列，不直接并入旧固定 CPU 性能基线。性能独占约束参与协议的测试，并检查已有其他 lemo 容器，不能阻止不遵循协议的新任务或宿主服务。
 
@@ -502,9 +504,13 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 HDFS 选定 SQL trace 的 `object_source.environment` 未指定或留空 `LEMO_STORAGE_HDFS_READ_BACKEND` 时默认使用 libhdfspp，需提供 `LEMO_STORAGE_HDFS_RPC_ENDPOINT`；显式 `webhdfs` 保留兼容读取。远端准备对默认/显式原生 HDFS 来源或 HDFS 结果读取沿现有 `prepare_dev.py --with-hdfspp` 构建 SDK，普通本地/S3 来源不隐式增加该依赖。站点可选 `duckdb_root` / `hdfspp_root` 只读挂载，并交给既有来源回执核验；不复用其他 checkout 的 build。选定 trace 还可指定 `LEMO_STORAGE_RESULT_MODE` / `LEMO_STORAGE_RESULT_ROOT_URI` 固定结果介质；常规 nightly 默认不变。
 
-nightly 的显式准备在远端构建容器内先生成 `build-dependencies.json`，随后才启动 Scala 和 C++ 构建。DuckDB 显式 `duckdb_root` 保持严格只读校验；未指定且不是诊断构建时，使用远端 `remote_parent/lemo-duckdb-packages-v1` 共享不可变安装（容器内 `/duckdb-cache`，经 `--duckdb-dependency-cache` 传给准备入口）。身份包含固定补丁/准备脚本、平台、编译器实际内容与版本、SDK、构建环境和 CMake，不含 worktree 路径。命中时逐文件核对内容和权限；损坏包保留并拒绝复用。缺包时按身份加锁，优先从当前工作区或只读 `--cache-from` 的 `duckdb` 安装核验来源及完整工具链回执后制包（旧安装缺少工具链回执时不据当前环境补写身份），否则在当前工作区构建；复制后重新校验，封存只读权限并原子发布，失败不发布，同身份并发只发布一次。更换 worktree 可复用已发布包，不共享可写 build 或对象文件；补丁或工具链变化使用新身份，首次准备仍可能需要编译。诊断构建保持独立路径。准备报告的 `duckdb_package` 记录 key、路径、命中/发布状态及耗时。gRPC 使用显式 `grpc_prefix` / `grpc_install`，否则核验工作区及站点 `dependencies/grpc`。启用 libhdfspp 时需要已验证的 gRPC 安装。匹配该 gRPC 的 SDK 可从 `hdfspp_root` 或当前工作区复用；需要构建 SDK 时，在工作区和只读 `hdfspp_archive_cache` 中核对固定 Hadoop、googletest 和 Boost 归档。没有安装可复用且固定归档缺失或摘要不符时，报告列出缺项并在编译前退出。显式指向的安装校验失败也会提前退出。正式构建仍由 `prepare_dev.py` 执行，`--check-only` 继续只检查执行环境和已登记制品。
+nightly 与日常开发统一调用 `prepare_dev.py → run_tests.py`，复用同一 `native_preflight`、组件缓存和构建实现。nightly 只维护远端 workspace、挂载、参数注入与制品部署，不另行判断依赖是否可复用。准备阶段先调用 `prepare_dev.py --preflight-only`，通过后编译 Scala 驱动，再以相同参数执行 `prepare_dev.py --phase all`；执行阶段仍不隐式构建。`build-dependencies.json` 直接保存统一 runner 的 `dependency_preflight` 结果，失败保留对应 runner 报告和日志。
 
-默认站点启用 `compiler_cache: true`，构建镜像包含固定 ccache 4.10.2；自定义站点未指定或设为 `false` 时保留原行为。镜像配方为 `scripts/nightly/Dockerfile.ccache`：基于原固定工具链镜像，仅添加[官方二进制归档](https://github.com/ccache/ccache/releases/tag/v4.10.2)，安装脚本逐项核对归档及可执行文件 SHA-256，不升级编译器或系统包。制作镜像属于显式工具链准备：将官方 `ccache-4.10.2-linux-x86_64.tar.xz`、配方及同目录 `install_ccache.py` 放入独立 Docker build context，以 `docker build --network none -f <context>/Dockerfile.ccache <context>` 制作，核验编译器实际内容不变后在站点登记不可变 image ID；普通 nightly 不制作镜像或安装软件。
+站点的 `dependency_cache` 与 `cppgc_dependency_cache` 注入固定远端缓存根目录（默认分别为 `remote_parent/cspark-native-packages-v1` 和 `remote_parent/cspark-cppgc-packages-v1`，容器内 `/native-cache`、`/cppgc-cache`），传入 `--dependency-reuse auto --dependency-cache /native-cache --cppgc-dependency-cache /cppgc-cache`。各依赖是否复用、缺包构建、来源/工具链/摘要核验均归统一入口；仅修改 `src/`、`include/` 中的 cspark 代码不改变依赖组件身份。主工程继续保留当前 workspace 的 Ninja 状态，按实际输入增量编译；独立安装可跨 worktree 复用，不共享可写对象目录。
+
+已有 `remote_parent/cspark-duckdb-packages-v1` 作为只读 `--cache-from /duckdb-cache` 传入；统一组件生产者可核验并导入其中匹配的 DuckDB 安装，损坏包仍拒绝使用。显式 `duckdb_root`、`grpc_prefix` / `grpc_install`、`hdfspp_root` 以及 `hdfspp_archive_cache` 只转换为统一入口对应参数，保持其严格只读校验语义。HDFS SDK 的匹配 gRPC 与固定归档校验也由统一预检负责；缺料或显式安装不合格时在编译前报错。默认构建镜像及固定来源不因缓存未命中而自动更换。
+
+默认站点启用 `compiler_cache: true`，构建镜像包含固定 ccache 4.10.2；自定义站点未指定或设为 `false` 时保留原行为。ccache 基础层配方为 `scripts/nightly/Dockerfile.ccache`：基于原固定工具链镜像，仅添加[官方二进制归档](https://github.com/ccache/ccache/releases/tag/v4.10.2)，安装脚本逐项核对归档及可执行文件 SHA-256，该基础层不升级编译器或系统包。当前默认使用站点固定的 `sha256:f648b7bcdbac0e64e37f803c5fd29fd0397477172c036b536bffc04b8716c3e2` 预制工具镜像；它在基础层之上增加 clang 18、LLVM/lld、patchelf、pkg-config 与 GLib 开发工具，远端镜像 history 保留安装层记录，不能仅凭 `Dockerfile.ccache` 重建同一完整镜像。制作缓存基础层镜像属于显式工具链准备：将官方 `ccache-4.10.2-linux-x86_64.tar.xz`、配方及同目录 `install_ccache.py` 放入独立 Docker build context，以 `docker build --network none -f <context>/Dockerfile.ccache <context>` 制作，核验编译器实际内容不变后在站点登记不可变 image ID；普通 nightly 不制作镜像或安装软件。
 
 启用时，准备容器挂载 `remote_parent/lemo-ccache-v1/<build-image-id>` 到 `/compiler-cache` 并设置 `CCACHE_DIR`，与 worktree 无关。各 worktree 的源码及构建在容器内仍统一为 `/work/source`，保持默认路径、编译器、参数和头文件校验，不设置 sloppiness、base_dir 或关闭 hash_dir，不改全局容量、不清缓存。`prepare_dev.py --compiler-cache ccache` 要求工具存在，主工程通过既有 launcher 使用；固定 DuckDB 上游 CMake 自动发现 PATH 中的 ccache。不同构建镜像使用独立缓存，首次准备仍可能冷编译；ccache 不缓存链接，也不保证任意改动均能命中。
 

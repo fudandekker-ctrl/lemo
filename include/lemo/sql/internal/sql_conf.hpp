@@ -148,6 +148,7 @@ public:
     int32_t parallel_partition_discovery_parallelism() const;
     bool ignore_data_locality() const;
     std::string use_list_files_filesystem_list() const;
+    bool ignore_missing_files() const;
     bool ignore_invalid_partition_paths() const;
     bool validate_partition_columns() const;
     int64_t default_size_in_bytes() const;

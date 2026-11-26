@@ -57,6 +57,7 @@ public:
     std::shared_ptr<const Materialization> materialization_snapshot(uint32_t stage) const;
     void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
         const ValidatedAdaptivePlan *validated = nullptr);
+    void replace_unstarted_graph(const ValidatedAdaptivePlan &, const std::vector<uint32_t> &revised);
     std::vector<SelectedTaskOutput> stage_outputs(uint32_t stage) const;
     // Requires a complete Stage; use selected() to inspect partial selections.
     std::optional<TrackedOutputBlock> block(const ProducerPartition &ref) const;
@@ -81,5 +82,6 @@ private:
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> latest_;
     std::set<std::tuple<uint32_t,uint32_t,uint32_t>> invalidated_;
     uint64_t epoch_ = 0;
+    std::set<uint32_t> retired_stage_ids_;
 };
 } // namespace lemo

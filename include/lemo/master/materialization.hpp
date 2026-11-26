@@ -92,6 +92,7 @@ class MaterializationState {
     std::shared_ptr<const Materialization> snapshot(uint32_t dataset) const;
     void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
         const ValidatedAdaptivePlan *validated = nullptr);
+    void replace_unstarted_graph(const ValidatedAdaptivePlan &, const std::vector<uint32_t> &revised);
     // Uses only this owner's fixed plan; never revalidates the whole query graph.
     StageStatistics summarize_selected(uint32_t dataset, const MaterializedBlocks &selected) const;
     // Immutable definition shared with the active query revision. Output facts

@@ -1538,11 +1538,11 @@
       "owner_line": "AQE完善",
       "status": "方案成型",
       "goal": "核实阶段就绪、统计、重规划安装及各项自适应能力的当前实现、真实消费者和证据，区分局部组件与生产闭环。",
-      "next": "指标包与必要 Task 交接已写入，待静态复审和编译/运行证据；UI 依赖单独设计，通用宿主与读域继续保留。",
+      "next": "指标包与必要 Task 交接已写入，静态复审已完成，待编译/运行证据；UI 依赖单独设计，通用宿主与读域继续保留。",
       "acceptance": "保留已有阶段/规则切片；分别核实控制链及分区合并/倾斜/动态Join/复用等能力，记录有效物化身份、失败/取消/安装及owner/GC相关证据与剩余项，确认缺口再关联具体任务；不重选生命周期模型或重建执行权威。",
-      "note": "固定 Spark 4.0.1 29434ea 的 adaptive 26 文件/49 声明已核对，原翻译包已发布 main 28c42b33c；本增量补 CollectMetricsExec/AggregatingAccumulator、DuckDB 状态、Task103 本地/远端/legacy 完成交接及断言，未编译/测试/发布。UI、通用宿主和 native 读域整合仍保留，不关闭父任务。 原生提前消费上游指标的等价适配明确保留。",
-      "published": false,
-      "delivery": "",
+      "note": "固定 Spark 4.0.1 29434ea 的 adaptive 26 文件/49 声明已核对，原翻译包已发布 main 28c42b33c；本增量补 CollectMetricsExec/AggregatingAccumulator、DuckDB 状态、Task103 本地/远端/legacy 完成交接及断言，未编译/测试。UI、通用宿主和 native 读域整合仍保留，不关闭父任务。 原生提前消费上游指标的等价适配明确保留。",
+      "published": true,
+      "delivery": "指标翻译代码 5193b3868，随本次 main 整合发布；未编译/测试，未关闭验收。",
       "accepted": false,
       "documents": [
         "docs/design/planning/spark-framework.md#aqe-migration-goal",
@@ -3562,12 +3562,12 @@
       "source": "固定Spark4.0.1 ASPE完成事件/reOptimize/Stage创建；现有native validate_reoptimized_plan、source revision、固定Stage/父域和Job compilation合同。",
       "goal": "真实物化后的source候选图重新降低，按同一版本交给原Coordinator/DAG/输出/Job权威安装并继续执行。",
       "acceptance": "完整候选LP/PP→native计算/新Hash cut→安装→同一Job/Result；身份与物化围栏、分支共享、空域、拒绝/安装异常/恢复取消及寿命集中验收。",
-      "status": "待讨论",
+      "status": "方案成型",
       "published": true,
       "accepted": false,
-      "delivery": "完整方案文档已发布main；产品源码未改。涉及主执行图/公共安装合同，等待范围确认；未编译/测试/review，无运行报告。",
-      "next": "确认完整包后按候选cut认证/重新降低→版本化提案→原DAG/输出/Job安装→source回执/恢复依赖顺序实施；仍不编译/测试。",
-      "note": "不是删除当前gate或仅接EmptyRelation特例。纯读普通Hash完整后缀，保已物化/运行域与现有状态权威；不扩Broadcast/Range runtime、PG前端、表提交或默认切换。现有合同不足已逐项定位；必要公共合同演进待确认。",
+      "delivery": "5d27c295e 安装内核及 5b2062ed6 候选输入边界/临时编译已发布main；前缀/读取域合并、Job/registry/source回执未接通，完整包继续。未编译/测试/review，无报告。",
+      "next": "实现真实物化前缀替换和每个source读取域的Task重放、版本ID/退休域，以及Job/registry与source采用/安装回执；临时图不可直接执行，保旧gate直到完整交接。",
+      "note": "固定Stage/父域是当前读区间安装限制，不是目标架构约束；用户已澄清该方向属于既定设计，不重复索要方向确认。纯读普通Hash完整后缀，保已物化/运行域与原状态权威；不扩Broadcast/Range runtime、PG前端、表提交或默认切换。不仅删除gate或只接EmptyRelation特例；公共安装合同随同完整版本证明和恢复交接实现。 安装内核已写入SourceReplan/退休证明、原DAG/输出/Shuffle切换、退休ID防复用、prepare改图后就绪重检；当前工厂不会提交该修订，完整包继续实现，未新增或执行测试。 候选输入编译模块：exact registry base/Stage/runtime/outcome/reader、位置Alias身份适配、单独保存read节点与PartitionSpecs，实际SQLPlanningRDD/native lowerer签发临时定义和cut对应；不导出dispatchable query，不派发或读取行。normalized布局资格不足明确拒绝，需后续input-domain lowering；未新增/执行测试。",
       "documents": [
         "docs/reference/spark-aqe.md#native-source-replan-graph"
       ],
@@ -6415,11 +6415,11 @@
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
         "status": "方案成型",
-        "next": "对已写入的源节点、原生状态及 Task103 完成交接做静态复审；按用户授权再补编译和实际运行证据。",
+        "next": "补独立保留的原生适配与编译/运行证据；UI 依赖另见 AQE owner，本节点验收保持开放。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "CollectMetricsExec/AggregatingAccumulator、BasicOperators/native-ready/Region、Task103/typed result/legacy 与实际完成 adapter 已写入；原生聚合受真实状态资格约束。ResultTask 与其它成功 Task 的计数分别沿固定 Spark 源；未编译/测试/发布，不关闭验收。DebugExec 的 per-column 类型统计不属于本算子。",
-        "published": false,
-        "delivery": "本增量未提交/发布；原 AQE 包 main 28c42b33c 不包含该指标增量。",
+        "note": "CollectMetricsExec/AggregatingAccumulator、BasicOperators/native-ready/Region、Task103/typed result/legacy 与实际完成 adapter 已写入；原生聚合受真实状态资格约束。ResultTask 与其它成功 Task 的计数分别沿固定 Spark 源；未编译/测试，不关闭验收。DebugExec 的 per-column 类型统计不属于本算子。",
+        "published": true,
+        "delivery": "指标翻译代码 5193b3868，随本次 main 整合发布；未编译/测试，未关闭验收。",
         "accepted": false,
         "documents": [
           "docs/reference/spark-plan.md#operator-migration-register",
@@ -29993,11 +29993,11 @@
         "owner_line": "AQE完善",
         "status": "方案成型",
         "goal": "核实阶段就绪、统计、重规划安装及各项自适应能力的当前实现、真实消费者和证据，区分局部组件与生产闭环。",
-        "next": "指标包与必要 Task 交接已写入，待静态复审和编译/运行证据；UI 依赖单独设计，通用宿主与读域继续保留。",
+        "next": "指标包与必要 Task 交接已写入，静态复审已完成，待编译/运行证据；UI 依赖单独设计，通用宿主与读域继续保留。",
         "acceptance": "保留已有阶段/规则切片；分别核实控制链及分区合并/倾斜/动态Join/复用等能力，记录有效物化身份、失败/取消/安装及owner/GC相关证据与剩余项，确认缺口再关联具体任务；不重选生命周期模型或重建执行权威。",
-        "note": "固定 Spark 4.0.1 29434ea 的 adaptive 26 文件/49 声明已核对，原翻译包已发布 main 28c42b33c；本增量补 CollectMetricsExec/AggregatingAccumulator、DuckDB 状态、Task103 本地/远端/legacy 完成交接及断言，未编译/测试/发布。UI、通用宿主和 native 读域整合仍保留，不关闭父任务。 原生提前消费上游指标的等价适配明确保留。",
-        "published": false,
-        "delivery": "",
+        "note": "固定 Spark 4.0.1 29434ea 的 adaptive 26 文件/49 声明已核对，原翻译包已发布 main 28c42b33c；本增量补 CollectMetricsExec/AggregatingAccumulator、DuckDB 状态、Task103 本地/远端/legacy 完成交接及断言，未编译/测试。UI、通用宿主和 native 读域整合仍保留，不关闭父任务。 原生提前消费上游指标的等价适配明确保留。",
+        "published": true,
+        "delivery": "指标翻译代码 5193b3868，随本次 main 整合发布；未编译/测试，未关闭验收。",
         "accepted": false,
         "documents": [
           "docs/design/planning/spark-framework.md#aqe-migration-goal",
@@ -30783,12 +30783,12 @@
         "source": "固定Spark4.0.1 ASPE完成事件/reOptimize/Stage创建；现有native validate_reoptimized_plan、source revision、固定Stage/父域和Job compilation合同。",
         "goal": "真实物化后的source候选图重新降低，按同一版本交给原Coordinator/DAG/输出/Job权威安装并继续执行。",
         "acceptance": "完整候选LP/PP→native计算/新Hash cut→安装→同一Job/Result；身份与物化围栏、分支共享、空域、拒绝/安装异常/恢复取消及寿命集中验收。",
-        "status": "待讨论",
+        "status": "方案成型",
         "published": true,
         "accepted": false,
-        "delivery": "完整方案文档已发布main；产品源码未改。涉及主执行图/公共安装合同，等待范围确认；未编译/测试/review，无运行报告。",
-        "next": "确认完整包后按候选cut认证/重新降低→版本化提案→原DAG/输出/Job安装→source回执/恢复依赖顺序实施；仍不编译/测试。",
-        "note": "不是删除当前gate或仅接EmptyRelation特例。纯读普通Hash完整后缀，保已物化/运行域与现有状态权威；不扩Broadcast/Range runtime、PG前端、表提交或默认切换。现有合同不足已逐项定位；必要公共合同演进待确认。",
+        "delivery": "5d27c295e 安装内核及 5b2062ed6 候选输入边界/临时编译已发布main；前缀/读取域合并、Job/registry/source回执未接通，完整包继续。未编译/测试/review，无报告。",
+        "next": "实现真实物化前缀替换和每个source读取域的Task重放、版本ID/退休域，以及Job/registry与source采用/安装回执；临时图不可直接执行，保旧gate直到完整交接。",
+        "note": "固定Stage/父域是当前读区间安装限制，不是目标架构约束；用户已澄清该方向属于既定设计，不重复索要方向确认。纯读普通Hash完整后缀，保已物化/运行域与原状态权威；不扩Broadcast/Range runtime、PG前端、表提交或默认切换。不仅删除gate或只接EmptyRelation特例；公共安装合同随同完整版本证明和恢复交接实现。 安装内核已写入SourceReplan/退休证明、原DAG/输出/Shuffle切换、退休ID防复用、prepare改图后就绪重检；当前工厂不会提交该修订，完整包继续实现，未新增或执行测试。 候选输入编译模块：exact registry base/Stage/runtime/outcome/reader、位置Alias身份适配、单独保存read节点与PartitionSpecs，实际SQLPlanningRDD/native lowerer签发临时定义和cut对应；不导出dispatchable query，不派发或读取行。normalized布局资格不足明确拒绝，需后续input-domain lowering；未新增/执行测试。",
         "documents": [
           "docs/reference/spark-aqe.md#native-source-replan-graph"
         ],
@@ -38929,7 +38929,7 @@
     "order": "Catalyst optimizer 相对路径字典序，文件内保持上游声明顺序；最后 SparkOptimizer.scala。此为迁移顺序，运行批次保持上游原顺序。",
     "cursor": {
       "unit": "43",
-      "state": "固定清单逐文件源码核对到末项，41补齐/42异常合同/43断言已独立静态复审；清单内无下一单元，原生适配与运行验证仍单列，不自动启动"
+      "state": "固定43单元源码核对已结束；本轮授权的41原生有序组合适配已实现并独立静态复审，未编译未运行；其它适配不自动启动"
     },
     "policy": {
       "unit": "完整上游文件（所有规则对象、辅助函数和框架合同），已有实现复用；如需对象子队列须先固定范围，不以 SQL 场景拆分。",
@@ -41797,7 +41797,7 @@
             {
               "upstream": "objects.scala:78::CombineTypedFilters/combineFilterFunction",
               "local": "src/catalyst/optimizer/object_rules.cpp;include/lemo/catalyst/expressions/native_callable.hpp::OrderedFilterCallable",
-              "contract": "完整相邻TypedFilter同反序列化类型匹配、内层先调用且true才调用外层的不可变组合树、外层class/schema/deserializer与grandchild；Java/Scala四种函数来源统一native函数描述。保存GC/身份/确定性/异常事实；非只有callback工厂；执行consumer未获证明时显式拒绝"
+              "contract": "完整相邻TypedFilter同反序列化类型匹配、内层先调用且true才调用外层的不可变组合树、外层class/schema/deserializer与grandchild；Java/Scala四种函数来源统一native函数描述。保存GC/身份/确定性/异常事实；非只有callback工厂；本轮执行consumer已适配为DuckDB原生invoke/CASE，未知叶/环境不符仍拒绝，未取得运行证据"
             },
             {
               "upstream": "objects.scala:115::EliminateMapObjects",
@@ -41825,17 +41825,29 @@
           "implementation_change": "新增四完整规则主体及全部helpers；补对象LambdaVariable/MapObjects/ExternalMapToCatalyst规划结构与Invoke所需类型接口；不可变OrderedFilterCallable；typed SQLConf与默认四规则批次；必要native consumer拒绝及结构断言"
         },
         "duckdb_adaptation": {
-          "status": "最小公共组合合同已获确认；缺执行能力继续单列",
+          "status": "有序短路组合已接通DuckDB invoke/CASE；仅静态核查，未运行验证",
           "gaps": [
-            "OrderedFilterCallable已有实际嵌套组合结构/元数据/GC，native restoration显式拒绝，尚无经过资格证明的有序短路/异常/NULL返回执行provider；不用generic AND或C++行调用替代",
             "对象LambdaVariable/MapObjects/ExternalMapToCatalyst只有规则所需规划结构与type/copy/GC，JVM accessor/对象容器转换/row loops/codegen未迁移为原生执行；Invoke只保本规则所需身份接口，绝不称完整Invoke算法",
             "native named struct的foldable names由真实已有binding提供；新增/变更必须调用binder并校验children/类型；固定ARRAY集合和JVM UDT/collection class等价域尚未证明；保留 native类型/附件资格"
+          ],
+          "implementation": "restore_native_scalar_function/restore_native_callable递归恢复OrderedFilterCallable；内层CASE→TRUE时外层CASE，其余FALSE；invoke捕获实际参数一次；两个叶谓词各求值一次且NULL返回FALSE；原native snapshot的version/build/dialect/property校验保留；native invoke保volatile/fallible及lambda-local作用域",
+          "evidence": [
+            "DuckDB v2.0.0 archive SHA256 7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00；execute_case.cpp/execute_conjunction.cpp/generic/invoke.cpp/expression_iterator.cpp及test/sql/function/generic/invoke.test实读",
+            "Spark4.0.1 objects.scala::combineFilterFunction四种来源的Boolean短路；Scala2.13.16 BoxesRunTime.unboxToBoolean NULL→false源码核查",
+            "新增断言源码覆盖9种三值组合+NULL输入、选择向量、输入/叶调用次数、嵌套与lambda快照、native异常透传；未编译未运行",
+            "独立静态审查完成：七文件manifest匹配，无可操作finding；沿ApplyFunctionExpression→引用替换→invoke绑定/执行→CASE选择→快照恢复核查；未编译未运行"
+          ],
+          "limits": [
+            "DuckDB原生按列批次执行；保证每行inner先于其outer且跳过不命中行，不承诺JVM单行迭代的跨行全局副作用或首异常顺序",
+            "组合仅接受原native callable provider能恢复且参数/BOOLEAN类型符合的叶；未知provider、旧快照/不匹配环境继续拒绝",
+            "未新增JVM函数调用器/C++行计算/执行阶段或传输协议；MapObjects等其余原生适配缺口不纳入本批"
           ]
         },
         "default_enablement": {
           "status": "Object Expressions Optimization已装入四真实规则，固定顺序与FixedPoint保持；中央排除策略沿既有框架",
           "evidence": [
-            "default_batches.cpp: EliminateMapObjects→CombineTypedFilters→ObjectSerializerPruning→ReassignLambdaVariableID；缺执行资格不伪造执行provider"
+            "default_batches.cpp: EliminateMapObjects→CombineTypedFilters→ObjectSerializerPruning→ReassignLambdaVariableID；缺执行资格不伪造执行provider",
+            "本轮现有ApplyFunctionExpression→CatalystExpressionCompiler→restore_native_scalar_function消费者已接入组合，无额外服务开关"
           ]
         },
         "runtime_validation": {

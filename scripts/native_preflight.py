@@ -23,6 +23,9 @@ def component_ready(environment, name):
     from dependency_reuse import grpc_install
     args = environment.args
     explicit = getattr(args, {'duckdb': 'duckdb_root', 'pg': 'pg_deps', 'grpc': 'grpc_prefix'}[name], None)
+    if name == 'duckdb' and args.duckdb_parquet_diagnostics:
+        # Here --duckdb-root supplies read-only archives, not the diagnostic SDK.
+        explicit = None
     if explicit:
         if name == 'grpc':
             grpc_install(environment.root, [], args.build_type, explicit)
@@ -37,7 +40,7 @@ def component_ready(environment, name):
     if package_mode:
         if args.dependency_archive or args.native_package_only:
             try:
-                return str(native_package.acquire(environment, False))
+                return str(native_package.acquire(environment, False) / name)
             except native_package.PackageError as error:
                 if 'missing' not in str(error).lower(): raise
             expected = native_package.identity(environment.root, args.build_type)
@@ -69,10 +72,10 @@ def component_ready(environment, name):
         if existing: return str(existing)
     if name == 'duckdb':
         if package_mode:
-            from duckdb_package import source_compatible
             expected = package.identity(environment.root, name, args.build_type)
-            if source_compatible(environment.root, environment.duckdb, expected['inputs']['toolchain']):
-                return str(environment.duckdb)
+            source = package.duckdb_source(environment, expected['inputs']['toolchain'])
+            if source is not None:
+                return str(source)
         elif verify_duckdb(environment.root, environment.duckdb):
             return str(environment.duckdb)
     if name == 'pg':
@@ -106,6 +109,19 @@ def component_sources(environment, name):
         target = pin.native_target()
         if target is None: raise RuntimeError('Unsupported DuckDB native platform')
         cache_paths = [p / 'duckdb' for p in caches]
+        if environment.args.duckdb_root and getattr(environment, 'diagnostic_source', None):
+            sources = []
+            for archive, sha in (('duckdb-shared-libs-' + target + '.tar.gz', pin.ARTIFACTS[target][0]),
+                                 ('v' + pin.VERSION + '-source.tar.gz', pin.SOURCE_SHA256)):
+                path = environment.duckdb / archive
+                if not path.exists():
+                    path = environment.diagnostic_source / archive
+                if path.is_symlink() or not path.is_file() or downloads.sha256(path) != sha:
+                    raise RuntimeError('Diagnostic DuckDB archive missing or checksum mismatch: ' + str(path))
+                sources.append(str(path))
+            sources.append(source_archive(environment, 'httpfs-source.tar.gz', adapter.HTTPFS_SHA256,
+                                          environment.duckdb, cache_paths))
+            return sources
         return [source_archive(environment, archive, sha, environment.duckdb, cache_paths) for archive, sha in (
             ('duckdb-shared-libs-' + target + '.tar.gz', pin.ARTIFACTS[target][0]),
             ('v' + pin.VERSION + '-source.tar.gz', pin.SOURCE_SHA256),
@@ -151,6 +167,7 @@ def collector_ready(environment):
 def inspect(environment, features):
     """Inspect all selected components, accumulating errors before any compiler starts."""
     plan = {'status': 'ready', 'components': [], 'errors': []}
+    ready = {}
     def item(name, check):
         print('Checking native preparation input: ' + name, flush=True)
         try:
@@ -161,7 +178,9 @@ def inspect(environment, features):
             plan['errors'].append(name + ': ' + str(error))
     def native(name):
         existing = component_ready(environment, name)
-        if existing: return 'reuse', existing
+        if existing:
+            ready[name] = existing
+            return 'reuse', existing
         sources = component_sources(environment, name)
         import native_package
         native_package.preflight(pg_build=name == 'pg')
@@ -172,6 +191,34 @@ def inspect(environment, features):
         caches = [p for source in (environment.args.cache_from or []) for p in (Path(source), Path(source) / 'boost-downloads')]
         pin.source_objects(environment.root, environment.deps / 'boost-downloads', caches)
         return 'prepare-headers', 'verified local Boost objects or repository release archive'
+    def hdfs():
+        import bootstrap_hdfspp as pin
+        directory = environment.hdfspp
+        grpc = ready.get('grpc')
+        if grpc and Path(grpc).is_dir() and pin.verified(environment.root, directory, grpc):
+            return 'reuse', str(directory)
+        if environment.args.hdfspp_root:
+            raise RuntimeError('Explicit libhdfspp SDK failed verification with the selected gRPC installation')
+        cache = environment.args.hdfspp_archive_cache
+        aliases = {'hadoop.tar.gz': 'hadoop-release-3.4.2.tar.gz',
+                   'googletest.zip': 'googletest-703bd9ca.zip',
+                   'boost.tar.bz2': 'boost_1_84_0.tar.bz2'}
+        sources, failures = [], []
+        for name, (_, digest) in pin.PINS.items():
+            try:
+                # The SDK's legacy read-only cache uses historical filenames.
+                legacy = Path(cache) / aliases[name] if cache else None
+                if not downloads.configured_directory() and legacy is not None and legacy.exists():
+                    if legacy.is_symlink() or not legacy.is_file() or downloads.sha256(legacy) != digest:
+                        raise RuntimeError('libhdfspp archive checksum mismatch: ' + str(legacy))
+                    sources.append(str(legacy))
+                else:
+                    sources.append(source_archive(environment, name, digest, directory, []))
+            except (OSError, ValueError, RuntimeError) as error:
+                failures.append(str(error))
+        if failures:
+            raise RuntimeError('; '.join(failures))
+        return 'prepare', sources
     def collector():
         existing = collector_ready(environment)
         if existing: return 'reuse', existing
@@ -191,6 +238,7 @@ def inspect(environment, features):
         for name in ('duckdb', 'pg', 'grpc'): item(name, lambda name=name: native(name))
         item('boost', boost)
     if 'cppgc' in features: item('cppgc', collector)
+    if 'hdfspp' in features: item('hdfspp', hdfs)
     if plan['errors']: plan['status'] = 'blocked'
     return plan
 

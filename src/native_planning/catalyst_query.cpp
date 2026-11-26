@@ -38,7 +38,7 @@ public:
     c::LogicalPlan::Ptr build(const NativeQuery &query) {
         validate_native_query(query);
         require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
-        return build_block(query,query.native_root);
+        return align_public_result(query.native_blocks.at(query.native_root-1),build_block(query,query.native_root));
     }
 private:
     void consume_entries(size_t count) {
@@ -107,8 +107,11 @@ private:
             c::LogicalPlan::Ptr plan=c::NodeFactory<c::SubqueryAlias>::make(access, input.alias,child);
             const auto output=plan->output();require(output.size()==input.schema.size(),"Catalyst ingress input output size");
             for (size_t i=0;i<output.size();++i) {
-                require(output[i]->data_type().EqualsIncludingCollation(decode_duckdb_type(input.schema[i].type)),
-                    "Catalyst ingress derived input type disagrees with its bound schema");
+                // Derived fields inherit the child's actual bound type. PG's
+                // schema still supplies positional IDs, names and scope only.
+                if (!input.query)
+                    require(output[i]->data_type().EqualsIncludingCollation(decode_duckdb_type(input.schema[i].type)),
+                        "Catalyst ingress input type disagrees with its bound schema");
                 require(attributes_.emplace(std::make_pair(occurrence,input.schema[i].id),output[i]).second,
                     "Catalyst ingress duplicate source occurrence");
             }
@@ -158,7 +161,6 @@ private:
             if(offset) require(fixed_scalar_input,
                 "Catalyst ingress arithmetic Project requires one nonaggregate fixed input");
             auto value=offset?column_offset(projection.expression,root->output()):scalar(projection.expression,root->output());
-            require(value->data_type().EqualsIncludingCollation(decode_duckdb_type(block.output_schema[i].type)),"Catalyst ingress expression type disagrees with PG output");
             require(projection.name==block.output_schema[i].name,"Catalyst ingress output name mismatch");
             projections.push_back(c::NodeFactory<c::Alias>::make(access, value,projection.name));
         }
@@ -293,10 +295,30 @@ private:
         const auto output=plan->output();
         require(output.size()==block.output_schema.size(),"Catalyst ingress query block output arity");
         for (size_t i=0;i<output.size();++i)
-            require(output[i]->data_type().EqualsIncludingCollation(decode_duckdb_type(block.output_schema[i].type)) &&
-                output[i]->name()==block.output_schema[i].name,
-                "Catalyst ingress query block output disagrees with its PG declaration");
+            require(output[i]->name()==block.output_schema[i].name,
+                "Catalyst ingress query block output name disagrees with its PG declaration");
         return plan;
+    }
+    c::LogicalPlan::Ptr align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan) {
+        auto access=execution::CurrentAccess::get();
+        const auto output=plan->output();
+        c::Project::ProjectList projected;
+        bool changed=false;
+        for(size_t i=0;i<output.size();++i) {
+            c::Expression::Ptr value=output[i];
+            const auto target=decode_duckdb_type(block.output_schema[i].type);
+            if (value->data_type()==d::LogicalType::HUGEINT && target==d::LogicalType::DECIMAL(38,0)) {
+                // Existing PG export bridge, after the complete native query.
+                // Internal blocks and consumers must never acquire this cast.
+                value=CatalystExpressionCompiler(connection_,c::AttributeSeq(output)).bind_cast(
+                    c::NodeFactory<c::Cast>::make(access,value,target));
+                changed=true;
+            }
+            require(value->data_type().EqualsIncludingCollation(target),
+                "Catalyst ingress expression type disagrees with PG output");
+            projected.push_back(c::NodeFactory<c::Alias>::make(access,value,block.output_schema[i].name));
+        }
+        return changed ? c::NodeFactory<c::Project>::make(access,std::move(projected),plan) : plan;
     }
     c::LogicalPlan::Ptr align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child) {
         auto access=execution::CurrentAccess::get();
@@ -308,9 +330,14 @@ private:
             const auto target=decode_duckdb_type(block.output_schema[i].type);
             // PG has selected the common type. This is an explicit native Cast
             // at that bound position, never a new C++ type promotion policy.
-            if (!value->data_type().EqualsIncludingCollation(target))
+            if (!value->data_type().EqualsIncludingCollation(target)) {
+                // A newly inferred opaque native result needs native common-
+                // type binding; PG's public descriptor cannot narrow a branch.
+                require(value->data_type()!=d::LogicalType::HUGEINT,
+                    "Catalyst native HUGEINT set alignment requires common-type binding");
                 value=CatalystExpressionCompiler(connection_,c::AttributeSeq(output)).bind_cast(
                     c::NodeFactory<c::Cast>::make(access,value,target));
+            }
             projected.push_back(c::NodeFactory<c::Alias>::make(access,value,block.output_schema[i].name));
         }
         return c::NodeFactory<c::Project>::make(access,std::move(projected),std::move(child));
@@ -551,8 +578,9 @@ private:
             c::Expression::Children arguments;
             for (const auto &argument : call.arguments) arguments.push_back(scalar(argument,input));
             const auto function = bind_native_catalyst_aggregate(connection_,call.function,std::move(arguments));
-            require(function->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
-                "Catalyst ingress Aggregate result type disagrees with PG descriptor");
+            // PG supplies the admitted call and its arguments. DuckDB owns
+            // the bound result type used by our Aggregate and every slot
+            // consumer; the provisional PG return descriptor is not a cast.
             std::optional<c::Expression::Ptr> filter;
             if (call.filter) {
                 filter = scalar(call.filter,input);
@@ -589,7 +617,13 @@ private:
     }
     c::Expression::Ptr scalar(const Expression &value,const c::LogicalPlan::Attributes &visible,bool predicate_offsets=false) {
         auto result=scalar_value(value,visible,predicate_offsets);
-        require(result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),"Catalyst ingress scalar type disagrees with PG descriptor");
+        // An aggregate slot resolves by its actual bound output identity.
+        // Its PG marker carries a provisional return type, not an instruction
+        // to change the DuckDB calculation or narrow the slot for consumers.
+        const bool bound_slot=value->kind==ExpressionKind::Column ||
+            (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_aggregate");
+        if (!bound_slot)
+            require(result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),"Catalyst ingress scalar type disagrees with PG descriptor");
         return result;
     }
     c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible,bool predicate_offsets) {
@@ -627,7 +661,7 @@ private:
         if (value->kind==ExpressionKind::Column) {
             const auto found=attributes_.find({value->relation_id,value->column_id});require(found!=attributes_.end(),"Catalyst ingress column ID is missing");
             for (const auto &attribute:visible) if (attribute->expr_id()==found->second->expr_id()) {
-                require(attribute->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),"Catalyst ingress column type mismatch");return attribute;
+                return attribute; // The actual bound field owns its type, including derived native results.
             }
             throw std::invalid_argument("Catalyst ingress column escapes its input scope");
         }

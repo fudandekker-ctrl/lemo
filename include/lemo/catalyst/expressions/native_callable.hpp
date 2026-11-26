@@ -62,8 +62,8 @@ protected:
 };
 using NativeCallablePtr = PlanningBorrow<const NativeScalarCallable>;
 // Source CombineTypedFilters composition. This is an immutable planning recipe,
-// never a C++ row evaluator. Native consumers must prove ordered short circuit,
-// exceptions and Boolean return semantics before accepting this provider.
+// never a C++ row evaluator. The native owner restores it as scoped invoke +
+// selected CASE branches, preserving exceptions and non-NULL filter results.
 class OrderedFilterCallable final : public NativeScalarCallable {
     using Fields = PlanningFields<ExprId, cppgc::Member<const NativeScalarCallable>,
         cppgc::Member<const NativeScalarCallable>, std::string>;
@@ -86,7 +86,7 @@ public:
     const AnnotatedType &argument_type() const override { return inner()->argument_type(); }
     const AnnotatedType &result_type() const override { return outer()->result_type(); }
     const std::string &debug_name() const override { return fields_.get<3>(); }
-    bool result_nullable() const override { return inner()->result_nullable() || outer()->result_nullable(); }
+    bool result_nullable() const override { return false; }
     bool deterministic() const override { return inner()->deterministic() && outer()->deterministic(); }
     bool throwable() const override { return inner()->throwable() || outer()->throwable(); }
     bool equals(const NativeScalarCallable &other) const override {
