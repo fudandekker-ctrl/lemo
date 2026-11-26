@@ -3438,6 +3438,42 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-GENERAL-WINDOW-INPUT",
+      "title": "接通ranking Window真实child图的完整输入域证明",
+      "risk": "R1",
+      "package": "P6",
+      "epic": "EPIC-OPERATORS",
+      "component": "窗口输入与Task准入",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-GENERAL-WINDOW-INPUT",
+      "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e WindowExecBase:27–51、WindowExec:87–118、EnsureRequirements:64–82/182–214及DataFrameWindowFunctionsSuite相关片段；当前LP/QE/RDD/Region/EP多层固定源门禁。",
+      "goal": "已有ranking Window沿真实child及完整Single/Hash或已满足分布的Narrow域组合Join/聚合等主干，保持源属性准备、原生局部计算及唯一运行状态权威。",
+      "acceptance": "LP/PP/RDD/Region/Task同包认证真实child、字段/排序/分区/完整父域；已有分布满足时不加Shuffle，可选候选关闭/整体拒绝合法；原恢复/取消/生命周期边界另行集中验证。",
+      "status": "待讨论",
+      "published": false,
+      "accepted": false,
+      "delivery": "已形成真实消费者/固定源码依据和完整包方案；未改产品代码。",
+      "next": "确认native Window输入合同及必要版本化证明的完整实现包，再成套推进入口、物理/RDD与EP，不单独删除fixed-source/format89 guard。",
+      "note": "源Window机制已存在，剩余为真实child图：入口只限单非聚合输入，LP/QE/RDD限fixed-source和实际Shuffle，EP HashWindow Narrow只认format89。需同时承担满足Hash时的合法不增Shuffle路径；首域保已有ranking/frame/common spec资格，不扩名称解析或函数族。未编译/测试/review。",
+      "documents": [
+        "docs/reference/rdd-core.md#native-general-window-input"
+      ],
+      "depends_on": [
+        "CORE-BOUND-VALUES-INPUT"
+      ],
+      "related_task_ids": [
+        "T22",
+        "T23",
+        "T25",
+        "T26"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [
@@ -30552,6 +30588,42 @@
         ],
         "related_task_ids": [
           "T20",
+          "T25",
+          "T26"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-GENERAL-WINDOW-INPUT",
+        "title": "接通ranking Window真实child图的完整输入域证明",
+        "risk": "R1",
+        "package": "P6",
+        "epic": "EPIC-OPERATORS",
+        "component": "窗口输入与Task准入",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-GENERAL-WINDOW-INPUT",
+        "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e WindowExecBase:27–51、WindowExec:87–118、EnsureRequirements:64–82/182–214及DataFrameWindowFunctionsSuite相关片段；当前LP/QE/RDD/Region/EP多层固定源门禁。",
+        "goal": "已有ranking Window沿真实child及完整Single/Hash或已满足分布的Narrow域组合Join/聚合等主干，保持源属性准备、原生局部计算及唯一运行状态权威。",
+        "acceptance": "LP/PP/RDD/Region/Task同包认证真实child、字段/排序/分区/完整父域；已有分布满足时不加Shuffle，可选候选关闭/整体拒绝合法；原恢复/取消/生命周期边界另行集中验证。",
+        "status": "待讨论",
+        "published": false,
+        "accepted": false,
+        "delivery": "已形成真实消费者/固定源码依据和完整包方案；未改产品代码。",
+        "next": "确认native Window输入合同及必要版本化证明的完整实现包，再成套推进入口、物理/RDD与EP，不单独删除fixed-source/format89 guard。",
+        "note": "源Window机制已存在，剩余为真实child图：入口只限单非聚合输入，LP/QE/RDD限fixed-source和实际Shuffle，EP HashWindow Narrow只认format89。需同时承担满足Hash时的合法不增Shuffle路径；首域保已有ranking/frame/common spec资格，不扩名称解析或函数族。未编译/测试/review。",
+        "documents": [
+          "docs/reference/rdd-core.md#native-general-window-input"
+        ],
+        "depends_on": [
+          "CORE-BOUND-VALUES-INPUT"
+        ],
+        "related_task_ids": [
+          "T22",
+          "T23",
           "T25",
           "T26"
         ],
