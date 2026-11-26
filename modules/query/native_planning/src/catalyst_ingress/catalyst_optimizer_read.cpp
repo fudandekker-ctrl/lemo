@@ -513,7 +513,9 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
     // prepared later. Each child/consumer is independently admitted by visit.
     if (node.is_streaming() || node.window_expressions().empty())
         unsupported("native read Window requires its bound-ranking domain");
-    validate_native_basic_window_frames(node.window_expressions());
+    // LP Window may contain several valid frames. The mandatory physical
+    // preparation splits them after requirements, preserving one frame per EP
+    // computation; each actual function/spec is authenticated below.
     const auto candidate=c::CurrentAccess::get().cast<const c::WindowGroupLimit>(node.child());
     if(candidate) {
         check_window_group_limit(*candidate,connection);

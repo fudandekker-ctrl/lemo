@@ -308,8 +308,8 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::prepared_shuffle_stage(e::SparkPl
     // Replay installed intervals or the submitted conservative domain, without a new
     // revision or changing the native Task domain of an attempted Stage.
     if (!registry()->has_admitted_shuffle(exchange)) return {};
-    auto optimized = e::prepare_native_window_consumers(
-        AdaptiveSparkPlanExec::optimize_query_stage(exchange->child(),false));
+    auto optimized = e::prepare_native_window_consumers(e::prepare_native_window_frames(
+        AdaptiveSparkPlanExec::optimize_query_stage(exchange->child(),false)));
     auto restored = registry()->restore_admitted_shuffle(exchange,optimized);
     return apply_post_stage_creation_rules(restored,plan->supports_columnar());
 }
@@ -324,6 +324,7 @@ NativeAdaptiveSparkPlanExec::PhysicalRules NativeAdaptiveSparkPlanExec::preproce
 }
 NativeAdaptiveSparkPlanExec::PhysicalRules NativeAdaptiveSparkPlanExec::query_stage_preparation_rules() const {
     auto rules = AdaptiveSparkPlanExec::query_stage_preparation_rules();
+    rules.push_back(e::native_window_frame_preparation());
     rules.push_back(e::native_window_consumer_preparation());
     return rules;
 }
@@ -341,7 +342,7 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::optimize_query_stage(e::SparkPlan
     if (!is_final_stage && !shuffle_admission_enabled_ && optimized->exists([](const auto &node) {
             return bool(e::CurrentAccess::get().cast<const a::AQEShuffleReadExec>(node));
         })) return plan;
-    return e::prepare_native_window_consumers(optimized);
+    return e::prepare_native_window_consumers(e::prepare_native_window_frames(optimized));
 }
 void NativeAdaptiveSparkPlanExec::validate_reoptimized_plan(e::SparkPlan::Ptr candidate) const {
     auto access = e::CurrentAccess::get();

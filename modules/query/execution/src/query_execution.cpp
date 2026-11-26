@@ -54,6 +54,7 @@
 #include "lemo/execution/window/window_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
+#include "lemo/catalyst/expressions/nth_value.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
@@ -385,6 +386,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 const auto function=expression?plan_cast<const c::RankingWindowFunction>(expression->window_function()):nullptr;
                 const auto spec=expression?expression->window_spec():nullptr;
                 const auto frame=spec?plan_cast<const c::SpecifiedWindowFrame>(spec->frame_specification()):nullptr;
+                const auto nth=expression?plan_cast<const c::NthValue>(expression->window_function()):nullptr;
                 const auto aggregate=expression?plan_cast<const c::AggregateExpression>(expression->window_function()):nullptr;
                 const auto native=aggregate?plan_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):nullptr;
                 const bool prefix=frame && plan_cast<const c::CurrentRow>(frame->upper()) && !window_node->order_spec().empty();
@@ -393,10 +395,12 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                     spec->partition_spec().size()!=window_node->partition_spec().size() ||
                     spec->order_spec().size()!=window_node->order_spec().size() ||
                     !((function && function->binding_matches_input() && frame->frame_type()==c::RowFrame && prefix) ||
+                      (nth && nth->binding_matches_input() && !window_node->order_spec().empty() &&
+                        (whole || (prefix && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame)))) ||
                       (native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                         !aggregate->is_distinct() && !aggregate->filter() &&
                         (whole || (prefix && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame))))))
-                    throw UnsupportedQueryExecutionPath("native Window requires a complete bound ranking/basic aggregate and its actual frame");
+                    throw UnsupportedQueryExecutionPath("native Window requires a complete bound ranking/value/basic aggregate and its actual frame");
                 if(common_frame && !common_frame->fast_equals(*frame))
                     throw UnsupportedQueryExecutionPath("native Window requires one common actual frame");
                 common_frame=frame;

@@ -41,6 +41,7 @@
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/catalyst/optimizer/infer_window_group_limit.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
+#include "lemo/catalyst/expressions/nth_value.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
@@ -438,6 +439,107 @@ NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPre
         catalyst::NodeFactory<RemoveRedundantSorts>::make(access, options.remove_redundant_sorts),
         catalyst::NodeFactory<RemoveRedundantWindowGroupLimits>::make(access, options.remove_redundant_window_group_limits)};
 }
+SparkPlan::Ptr prepare_native_window_frames(const SparkPlan::Ptr &plan) {
+    if(!plan)throw std::invalid_argument("null native Window frame input");
+    auto access=c::CurrentAccess::get();
+    return plan->transform_up([&](const SparkPlan::Ptr &node)->std::optional<SparkPlan::Ptr> {
+        const auto window_node=access.cast<const window::WindowExec>(node);
+        if(!window_node)return {};
+        const auto windows=window_node->window_expressions();
+        struct Group { PlanningBorrow<const c::WindowFrame> frame; std::vector<size_t> indices; };
+        std::vector<Group> groups;
+        for(size_t i=0;i<windows.size();++i) {
+            const auto alias=access.cast<const c::Alias>(windows[i]);
+            const auto expression=alias?access.cast<const c::WindowExpression>(alias->child()):nullptr;
+            if(!expression)throw UnsupportedNativePreparation("Window frame preparation requires named WindowExpressions");
+            const auto frame=expression->window_spec()->frame_specification();
+            auto group=std::find_if(groups.begin(),groups.end(),[&](const Group &value){return value.frame->fast_equals(*frame);});
+            if(group==groups.end())groups.push_back({frame,{i}});
+            else group->indices.push_back(i);
+        }
+        if(groups.size()<2)return {};
+        if(!exchange::ValidateRequirements::validate_node(*window_node))
+            throw UnsupportedNativePreparation("Window frame splitting requires its actual prepared distribution and ordering");
+        auto source=window_node->child();
+        while(access.cast<const ProjectExec>(source) || access.cast<const FilterExec>(source) || access.cast<const SortExec>(source))
+            source=source->children().at(0);
+        if(access.cast<const window::WindowGroupLimitExec>(source))
+            throw UnsupportedNativePreparation("WindowGroupLimit cannot certify different complete Window frames");
+        ProjectExec::NamedList values;
+        for(const auto &attribute:window_node->child()->output())values.push_back(attribute);
+        const auto original_width=values.size();
+        auto rewritten=windows;
+        // Keep every original argument occurrence and its order. Evaluate the
+        // shared input projection AFTER the prepared Sort/Exchange and BEFORE
+        // any frame group; never move observable expressions across them.
+        for(size_t i=0;i<windows.size();++i) {
+            const auto alias=access.cast<const c::Alias>(windows[i]);
+            const auto expression=access.cast<const c::WindowExpression>(alias->child());
+            const auto function=expression->window_function();
+            const auto aggregate=access.cast<const c::AggregateExpression>(function);
+            const auto native=aggregate?access.cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):nullptr;
+            const auto nth=access.cast<const c::NthValue>(function);
+            if(access.cast<const c::RankingWindowFunction>(function))continue;
+            const c::Expression::Ptr value_function=nth?c::Expression::Ptr(nth):c::Expression::Ptr(native);
+            if(!value_function)throw UnsupportedNativePreparation("Window frame splitting requires its bound native function family");
+            const auto original=value_function->children();
+            c::Expression::Children arguments(original.begin(),original.end());
+            const auto count=nth?size_t(1):arguments.size();
+            bool changed=false;
+            for(size_t j=0;j<count;++j) {
+                if(access.cast<const c::AttributeReference>(arguments[j]))continue;
+                auto slot=c::NodeFactory<c::Alias>::make(access,arguments[j],"__native_window_frame_argument");
+                values.push_back(slot);arguments[j]=slot->to_attribute();changed=true;
+            }
+            if(!changed)continue;
+            auto prepared=value_function->with_new_children(std::move(arguments));
+            if(aggregate)prepared=aggregate->with_new_children({prepared});
+            const auto next=expression->with_new_children({prepared,expression->window_spec()});
+            rewritten[i]=access.cast<const c::NamedExpression>(alias->with_new_children({next}));
+        }
+        SparkPlan::Ptr result=window_node->child();
+        if(values.size()!=original_width) {
+            // A Window retains source PP ordering but does not publish EP order.
+            // Restore a real local Sort before evaluating private value slots
+            // over that computed output, just as for ordered Window consumers.
+            auto ordered_source=result;
+            while(access.cast<const ProjectExec>(ordered_source) || access.cast<const FilterExec>(ordered_source))
+                ordered_source=ordered_source->children().at(0);
+            if(access.cast<const window::WindowExec>(ordered_source) && !result->output_ordering().empty()) {
+                auto sorted=c::NodeFactory<SortExec>::make(access,result->output_ordering(),false,result);
+                if(const auto logical=result->logical_link())sorted->set_logical_link(logical);
+                result=sorted;
+            }
+            result=c::NodeFactory<ProjectExec>::make(access,std::move(values),result);
+        }
+        for(const auto &group:groups) {
+            window::WindowExec::NamedList expressions;
+            for(auto index:group.indices)expressions.push_back(rewritten[index]);
+            result=c::NodeFactory<window::WindowExec>::make(access,std::move(expressions),
+                window_node->partition_spec(),window_node->order_spec(),result);
+        }
+        ProjectExec::NamedList output;
+        for(const auto &attribute:window_node->output())output.push_back(attribute);
+        result=c::NodeFactory<ProjectExec>::make(access,std::move(output),result);
+        result->copy_tags_from(*node);
+        if(!exchange::ValidateRequirements::validate(*result))
+            throw UnsupportedNativePreparation("Window frame splitting changed prepared distribution or ordering");
+        return result;
+    });
+}
+namespace {
+class PrepareNativeWindowFrames final : public c::Rule<SparkPlan> {
+    struct GCArgs { std::string name; };
+    friend struct c::NodeFactory<PrepareNativeWindowFrames>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"lemo.execution.PrepareNativeWindowFrames"}; }
+public:
+    PrepareNativeWindowFrames(PlanningOwnerAccess &access,GCArgs &&args) noexcept : Rule(access,std::move(args.name)) {}
+    Ptr apply(const Ptr &plan) const override { return prepare_native_window_frames(plan); }
+};
+}
+PlanningBorrow<const catalyst::Rule<SparkPlan>> native_window_frame_preparation() {
+    auto access=c::CurrentAccess::get();return c::NodeFactory<PrepareNativeWindowFrames>::make(access);
+}
 SparkPlan::Ptr prepare_native_window_consumers(const SparkPlan::Ptr &plan) {
     if (!plan) throw std::invalid_argument("null native Window consumer input");
     auto access = c::CurrentAccess::get();
@@ -491,6 +593,7 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
         auto reused = rule->apply(result);
         if (exchange::ValidateRequirements::validate(*reused)) result = std::move(reused);
     }
+    result = prepare_native_window_frames(result);
     result = prepare_native_window_consumers(result);
     validate_native_batch_preparation_output(result, options);
     return result;
