@@ -4,6 +4,7 @@
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
@@ -212,6 +213,10 @@ LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveS
             auto reader=access.cast<const NativeShuffledPlanningRDD>(native);
             require(reader && replacements.size()==1,"source graph Exchange lacks its actual lowered reader");
             return registry->with_source_child(access.cast<const e::exchange::ShuffleExchangeLike>(reader->region()),replacements[0]);
+        }
+        if (auto collector=access.cast<const e::CollectMetricsExec>(node)) {
+            require(replacements.size()==1,"source metrics lineage requires its unary input");
+            return collector->with_native_input(replacements[0]);
         }
         return node->make_copy(std::move(replacements));
     };

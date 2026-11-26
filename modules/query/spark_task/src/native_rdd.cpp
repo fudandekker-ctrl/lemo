@@ -11,6 +11,7 @@
 #include "lemo/protocol/execution_capacity.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/execution/joins/hashed_relation_broadcast_mode.hpp"
@@ -48,7 +49,12 @@ template<class T> e::PlanningBorrow<const T> actual_input_regions(e::PlanningBor
         }
         regions.push_back(input->region());
     }
-    return changed?access.cast<const T>(node->make_copy(std::move(regions))):node;
+    if (!changed) return node;
+    if (auto collector=access.cast<const e::CollectMetricsExec>(node)) {
+        require(regions.size()==1,"native metrics alignment requires its unary input");
+        return access.cast<const T>(collector->with_native_input(regions[0]));
+    }
+    return access.cast<const T>(node->make_copy(std::move(regions)));
 }
 }
 NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(int32_t requested,

@@ -1455,6 +1455,18 @@ source_graph 版本的 required_source 随后读取上述认证闭包，供旧/�
 
 源码已以 `6323150e6` 发布远端 main。按本 chat 约束未编译、未新增或修改测试、未执行测试或独立 review，无本批报告；身份末端、拒绝后再次提案、连续安装、保留 Result 和独立查询预算需后续集中验证。CollectMetrics 身份和 input-domain 限制仍是直接切换两条编译路径前的真实差异，不能以共用预算宣称完整切换。
 
+### CollectMetrics 原生输入对齐与观测身份
+
+2026-11-26 基于 `8d430a7c2` 的实际调用链核对：NativeSparkPlanRDDBackend::actual_input_regions 在 AQE wrapper 返回原 native reader 时，会用该 reader.region 重连物理 child；原先它对 CollectMetrics 也调用普通 make_copy。初次 bind_source_lineage 及换图 lower_source_replan 的 source 图重连同样可能复制 collector。普通副本有自己的 lazy accumulator，因此 Task 编译记录的观测对象与最终 source PP 读取的观测对象可能分离。静态触发为 collector 的 child 需要替换成实际 reader/lineage，未运行复现。
+
+本批增加显式 CollectMetricsExec::with_native_input，三个上述实际消费者已接入。它逐项核完整 child output 的 ExprId/类型/nullability/metadata 等身份，保原 name/metricExpressions；同一 child 直接返回原节点，否则创建独立编译视图。视图通过 traced Member 引用原 observation 并压平视图链，复制原 tags，在相同 immutable backend 下绑定新输入。创建视图不调用 accumulator 或强制注册；首次取 accumulator 时只在原 backend 上取得同一个原 observation 的 sealed handle/lease，不另调 backend 工厂或 register。外来 backend 沿原 bind_rdd_backend 合同拒绝。数据来源仍由调用方原 actual-RDD/reader 证明负责，此方法的 output 相等不能单独签发输入来源。
+
+普通 copy_with_children/copy_with_expressions 保持固定 Spark 的新节点/独立 lazy accumulator 语义，不将原生编译视图规则扩到通用 optimizer copy。Native RDD 的 clone_native_region 继续保留实际 collector 节点；原 Task recipe、SQLContext 注册与 MetricsCompletion 完成账本仍持原 graph-free accumulator，不加入规划 Root、观测别名表或新的完成权威。观测结果的 append/重复成功 Attempt/Result 输出去重和失败计数语义均沿原 Task 完成合同。
+
+固定依据实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` CollectMetricsExec.scala 的 lazy accumulator、withNewChildInternal=copy、copyAndReset/TaskCompletionListener/setState/merge 与 collect 最终 PP 观测；AggregatingAccumulatorSuite.scala:133–156 的真实 Job 注册/更新和既有 copy/reset/merge 断言。项目实读 AggregatingAccumulatorLease、native actual_input_regions、clone_native_region、metrics Job capture 与 MetricsCompletion 的原 handle/动态登记查找，以及原 native_rdd_execution_test 的原 accumulator/Task 配方断言。采用源观测/完成语义；显式视图是 C++ native 输入对齐适配，不冒称上游通用 copy 会共享 accumulator。
+
+源码已写入，待发布；未新增或修改测试、未编译、未执行测试或独立 review，无本批运行报告。独立 NativeSourceReplanCompilation 的 CollectMetrics 门禁保留：该路径仍需成批使用上述视图并将指标配方/版本交接接通；本批只修正已有生产重连，不宣称两条 lowering 完成合流。后续集中验证须覆盖 AQE wrapper 对齐、collector 位于 Project/Join 下、换图接受/拒绝、普通 copy 独立性、空输入、失败/关闭和 GC 保活。
+
 ### 主干编译组件的独立交付记录
 
 以下为主干各组件在对应提交时的交付记录，其中“尚未接通/未验收”描述当时的组件状态。当前生产 Source 主链和运行证据以本节上面的端到端记录为准；独立 NativeSourceReplanCompilation/prefix 编译 API 的细分能力和限制仍保留，不能把当前普通 Hash 主链验证外推为这些 API 全部验收。

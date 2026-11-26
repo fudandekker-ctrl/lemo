@@ -1,4 +1,5 @@
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include <algorithm>
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/adaptive/invalid_aqe_plan_exception.hpp"
@@ -62,6 +63,10 @@ e::SparkPlan::Ptr bind_source_lineage(e::PlanningOwnerAccess &access, e::Plannin
         const bool contains_shuffle = region->exists([&](const auto &node) {
             return bool(access.cast<const e::exchange::ShuffleExchangeLike>(node));
         });
+        if (registry && contains_shuffle) if (auto collector=access.cast<const e::CollectMetricsExec>(region)) {
+            if (replacements.size()!=1) throw std::invalid_argument("source metrics lineage requires its unary input");
+            return finish(collector->with_native_input(replacements[0]));
+        }
         return finish(!registry || !contains_shuffle || children.empty() ? region : region->make_copy(std::move(replacements)));
     };
     return visit(source);
