@@ -6,6 +6,7 @@
 #include "lemo/master/native_job.hpp"
 #include <map>
 
+namespace lemo::execution::adaptive { class AdaptiveExecutionContext; }
 namespace lemo {
 class MapOutputStatistics;
 // Execution-owner local identity budget, retained across accepted AND rejected
@@ -94,12 +95,14 @@ public:
         execution::PartitionSpecs partition_specs;
         std::vector<NativeRDDPath> paths;
         std::vector<NativeResultPlanBinding::ReadInput> native_reads;
+        bool cache_hit = false;
     };
     static std::unique_ptr<NativeSourceReplanCompilation> compile(
         execution::PlanningOwnerAccess &, execution::QueryExecutionSession::Ptr,
         NativeSourceShuffleStageRegistry::Ptr, std::shared_ptr<const ExecutionPlanSnapshot> base,
         execution::SparkPlan::Ptr candidate, physical::PlanIdentity, physical::SessionId,
-        const std::optional<Schema> &storage_output_schema = {});
+        const std::optional<Schema> &storage_output_schema = {},
+        execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext> source_context = {});
     NativeSourceReplanCompilation(const NativeSourceReplanCompilation &) = delete;
     NativeSourceReplanCompilation &operator=(const NativeSourceReplanCompilation &) = delete;
     const std::shared_ptr<const ExecutionPlanSnapshot> &base() const { return base_; }
@@ -133,10 +136,14 @@ private:
         execution::PlanningRoot<const execution::SparkPlan> source;
         execution::PlanningRoot<const execution::PlanningRDD> reader;
     };
+    struct CacheProbe {
+        execution::PlanningRoot<const execution::SparkPlan> key, stage;
+    };
     NativeSourceReplanCompilation(execution::PlanningOwnerAccess &, execution::QueryExecutionSession::Ptr,
         NativeSourceShuffleStageRegistry::Ptr, std::shared_ptr<const ExecutionPlanSnapshot>,
         execution::SparkPlan::Ptr, execution::SparkPlan::Ptr, execution::PlanningRDD::Ptr,
-        NativeRDDExecution, std::vector<Input>, std::vector<Boundary>, std::vector<Exchange>);
+        NativeRDDExecution, std::vector<Input>, std::vector<Boundary>, std::vector<Exchange>,
+        execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext>, bool, std::vector<CacheProbe>);
     const execution::PlanningDispatcher owner_;
     const execution::PlanningRoot<const execution::QueryExecutionSession> session_;
     const execution::PlanningRoot<const NativeSourceShuffleStageRegistry> registry_;
@@ -147,5 +154,8 @@ private:
     const std::vector<Input> inputs_;
     const std::vector<Boundary> boundaries_;
     const std::vector<Exchange> exchanges_;
+    const execution::PlanningRoot<const execution::adaptive::AdaptiveExecutionContext> source_context_;
+    const bool reuse_enabled_;
+    const std::vector<CacheProbe> cache_probes_;
 };
 } // namespace lemo

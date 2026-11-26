@@ -1433,7 +1433,13 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 
 每个绑定另有 required 标记，按最终 native Job 从 Result 的真实父域闭包派生；正在执行但已离开新结果链的保留域仍有所有权见证，却不冒充必要 Result 输入。零 Task/typed empty 的真实 source Job 父关系也保留，不凭 EP 没有行输入就删去 source 依赖。这是不可变依赖描述，不是第二份就绪、尝试或物化状态。后续 registry 版本安装必须分别保留旧 runtime/registration/历史发布与当前 Result 所需闭包，再由原状态权威处理失效和释放。
 
-固定来源实读 ASPE.scala:585–616 的两次真实 stageCache 检查和源创建点、QueryStageExec.scala:209–220 的 ReusedExchange 输出与共享 result/error，以及已记载 AdaptiveQueryExecSuite.scala:520–536 的重规划后复用断言；本项目初次 Factory、registry 原 derived alias/reader/registration、observer 同步与候选归一化/最终 Job 绑定。保实际对象与源创建/复用职责，不创建新 QueryStage、不占源 ID 或移交运行时权威。**仍未接通源 stageCache 的候选复用探测**：全新 raw Exchange 可能在源创建点被原缓存复用，不能把本批 fresh binding 当成可以直接采用的最终 source 选择；此项与 provisional source 采用、registry prepare/install/回执必须共同接线。未核读全部上游缓存失效用例；未编译、未新增或执行测试、未独立 review，无本批运行报告，原 gate 保留。
+固定来源实读 ASPE.scala:585–616 的两次真实 stageCache 检查和源创建点、QueryStageExec.scala:209–220 的 ReusedExchange 输出与共享 result/error，以及已记载 AdaptiveQueryExecSuite.scala:520–536 的重规划后复用断言；本项目初次 Factory、registry 原 derived alias/reader/registration、observer 同步与候选归一化/最终 Job 绑定。保实际对象与源创建/复用职责，不创建新 QueryStage、不占源 ID 或移交运行时权威。**源 stageCache 的候选预探测已有下述源码**；Stage 创建后的第二次缓存选择仍须与 provisional source 采用、registry prepare/install/回执共同接线，不能把 fresh binding 当成最终 source 选择。未核读全部上游缓存失效用例；未编译、未新增或执行测试、未独立 review，无本批运行报告，原 gate 保留。
+
+**源 Stage 缓存预探测（2026-11-26 源码已写入，未验收）。** NativeSourceReplanCompilation 接受原控制器的实际 AdaptiveExecutionContext，在普通 raw Hash Exchange 遍历 child 前按固定源 quick check 查询其 canonical key。缓存命中仍须由当前 registry 认证实际 Stage/runtime/outcome/reader，再作为输入 cut；其历史 producer 子树不进入候选归一化和新 Exchange 收集，不重编该子树。缓存未命中才继续原 fresh lowering。关闭 exchange reuse 时不要求 context，也不查询缓存；开启时 raw Exchange 缺真实 context 则明确拒绝，不能以空缓存替代真实源选择。
+
+编译对象通过外部 Roots 保留实际 context、canonical key 及命中 Stage，并记录未命中；compile、merge/replay/bind 现有输入复核入口同时核捕获的 reuse 开关与每次缓存观察。观察发生变化时以 UnsupportedQueryExecutionPath 拒绝该临时候选，待 source driver 按实际状态重新准备；该记录不是物化完成、Attempt 选择或安装回执。pending 缓存 Stage 仍只是经认证的依赖；不由本模块把它标记物化。没有写 stageCache、创建 reuse instance、分配源 Stage ID 或发布输出。实读固定 ASPE.scala:585–616、QueryStageExec.scala:209–220、AdaptiveQueryExecSuite.scala:520–536，以及本项目 create_non_result_query_stages、AdaptiveExecutionContext、query_stage_test 中共享 runtime/outcome 与 publication 的断言。采用源的前置缓存查询及位置输出语义；native registry 认证和提案观察复核是本项目执行边界适配，未核读全部上游缓存失效用例。
+
+本步尚无生产 driver 调用。源创建点第二次 cache_stage 可能选择不同 Stage，仍须在完整 source 采用协议中协调，不能靠此预探测跳过源创建/复用职责；缓存复核还须由 live driver 在 Worker 准入后、提交前消费。未新增或执行测试、未编译、未独立 review，无运行报告，完整包保持开放。
 
 **编译产物尚不是可安装图。** merge_prefix 已提供真实 cut 替换、版本 ID/退休域与匹配 Job baseline；普通 reducer 的 Task 域重放已接到合并器；mapper/split 输入域、合并器 live 接线、registry 及 source 采用/回执尚待后续同包接线。原 producer 定义仍存在于未合并临时图中，不能直接运行而重算其输入；合并后的产物仍不能越过实际 registry/source 安装证明。normalized 原始域不能满足源所选布局的物理要求时，当前以 UnsupportedQueryExecutionPath 明确拒绝，仍需完成相应 native input-domain lowering，不能以忽略 source 规格、另插无依据 Exchange 或回退原图冒充完成。未接到生产 gate，不宣称已安装新计算/拓扑。
 

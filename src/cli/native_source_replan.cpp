@@ -2,6 +2,7 @@
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/catalyst/plans/physical/partitioning.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
+#include "lemo/execution/adaptive/adaptive_execution_context.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
@@ -59,17 +60,20 @@ NativeSourceReplanCompilation::NativeSourceReplanCompilation(e::PlanningOwnerAcc
         e::QueryExecutionSession::Ptr session, NativeSourceShuffleStageRegistry::Ptr registry,
         std::shared_ptr<const ExecutionPlanSnapshot> base,e::SparkPlan::Ptr candidate,e::SparkPlan::Ptr task_plan,
         e::PlanningRDD::Ptr rdd,NativeRDDExecution lowered,std::vector<Input> inputs,std::vector<Boundary> boundaries,
-        std::vector<Exchange> exchanges)
+        std::vector<Exchange> exchanges,a::AdaptiveExecutionContext::Ptr source_context,bool reuse_enabled,std::vector<CacheProbe> probes)
     : owner_(access.dispatcher()),session_(access.export_root(session)),registry_(access.export_root(registry)),
       base_(std::move(base)),definition_(make_plan_snapshot_from_validation(
           static_cast<const ExecutionPlan &>(lowered.query),base_->query(),lowered.query.validation)),
       candidate_(access.export_root(candidate)),task_plan_(access.export_root(task_plan)),rdd_(access.export_root(rdd)),
-      lowered_(std::move(lowered)),inputs_(std::move(inputs)),boundaries_(std::move(boundaries)),exchanges_(std::move(exchanges)) {}
+      lowered_(std::move(lowered)),inputs_(std::move(inputs)),boundaries_(std::move(boundaries)),exchanges_(std::move(exchanges)),
+      source_context_(source_context?access.export_root(source_context):e::PlanningRoot<const a::AdaptiveExecutionContext>{}),
+      reuse_enabled_(reuse_enabled),cache_probes_(std::move(probes)) {}
 
 std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::compile(e::PlanningOwnerAccess &access,
         e::QueryExecutionSession::Ptr session,NativeSourceShuffleStageRegistry::Ptr registry,
         std::shared_ptr<const ExecutionPlanSnapshot> base,e::SparkPlan::Ptr candidate,
-        physical::PlanIdentity identity,physical::SessionId session_id,const std::optional<Schema> &storage_schema) {
+        physical::PlanIdentity identity,physical::SessionId session_id,const std::optional<Schema> &storage_schema,
+        a::AdaptiveExecutionContext::Ptr source_context) {
     require(session && registry && base && candidate,"source replan compilation requires actual query owners");
     auto active = session->activate_query();
     require(bool(active),"source replan Session activation unavailable");
@@ -78,20 +82,23 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     const auto options = session->native_batch_preparation_options();
     const auto conf = session->sql_conf();
     require(backend && options && conf,"source replan requires the actual native backend/profile/SQLConf");
+    require(!source_context || source_context->session()==session,"source replan cache belongs to another actual Session");
+    const bool reuse_enabled=conf->exchange_reuse_enabled();
     require(e::exchange::ValidateRequirements::validate(*candidate),"source replan candidate violates physical requirements");
     std::vector<Input> inputs;
     std::vector<Boundary> boundaries;
+    std::vector<CacheProbe> probes;
     std::map<const e::SparkPlan *,e::SparkPlan::Ptr> memo;
     std::map<const e::SparkPlan *,size_t> input_nodes;
     std::set<const e::SparkPlan *> visiting;
     const auto boundary = [&](e::SparkPlan::Ptr node,e::PlanningBorrow<const a::ShuffleQueryStageExec> stage,
-            const e::PartitionSpecs &specs) -> e::SparkPlan::Ptr {
+            const e::PartitionSpecs &specs,bool cache_hit) -> e::SparkPlan::Ptr {
         const auto binding = registry->replan_input(stage);
         require(binding.reader->context() == backend->spark_context(),"source replan input belongs to another Context");
         const auto normalized=project_source_output(access,binding.exchange,node->output());
         inputs.push_back({access.identity_key(node),access.identity_key(normalized),access.identity_key(stage),access.identity_key(binding.reader),{},
             stage->id(),binding.shuffle_id,binding.producer_stage,binding.exchange_id,binding.output_port,binding.buckets,
-            0,0,0,e::NativePartitionSpecs::create(specs).get(),{},{}});
+            0,0,0,e::NativePartitionSpecs::create(specs).get(),{},{},cache_hit});
         input_nodes.emplace(&*node,inputs.size()-1);
         boundaries.push_back({access.export_root(e::SparkPlan::Ptr(stage)),access.export_root(e::PlanningRDD::Ptr(binding.reader)),
             access.export_root(normalized),{}});
@@ -104,10 +111,10 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         if (auto read=access.cast<const a::AQEShuffleReadExec>(node)) {
             const auto stage=access.cast<const a::ShuffleQueryStageExec>(read->child());
             require(bool(stage),"source replan read has no actual Shuffle Stage");
-            result=boundary(node,stage,read->partition_specs());
+            result=boundary(node,stage,read->partition_specs(),false);
         } else if (auto stage=access.cast<const a::ShuffleQueryStageExec>(node)) {
             const auto binding=registry->replan_input(stage);
-            result=boundary(node,stage,binding.reader->partition_specs());
+            result=boundary(node,stage,binding.reader->partition_specs(),false);
         } else {
             // Normalization may replace a Stage child. Ordinary make_copy
             // would allocate a second lazy accumulator while candidate()
@@ -121,13 +128,32 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                 auto hash=access.cast<const e::exchange::ShuffleExchangeExec>(exchange);
                 if (!hash || !access.cast<const c::HashPartitioning>(hash->output_partitioning()) || hash->advisory_partition_size())
                     throw e::UnsupportedQueryExecutionPath("source native replan requires ordinary Hash cuts");
+                if (reuse_enabled) {
+                    if (!source_context)
+                        throw e::UnsupportedQueryExecutionPath("source replan Exchange reuse requires its actual AdaptiveExecutionContext");
+                    // Match the source quick check BEFORE child traversal. The
+                    // source cache alone selects reuse; registry authenticates
+                    // its actual Stage/runtime/reader in this native execution.
+                    const auto key=exchange->canonicalized();
+                    const auto cached=source_context->find_stage(key);
+                    probes.push_back({access.export_root(key),cached?access.export_root(e::SparkPlan::Ptr(cached)):
+                        e::PlanningRoot<const e::SparkPlan>{}});
+                    if (cached) {
+                        const auto stage=access.cast<const a::ShuffleQueryStageExec>(cached);
+                        if (!stage) throw e::UnsupportedQueryExecutionPath("source replan cache hit has no ordinary native Hash Stage");
+                        const auto binding=registry->replan_input(stage);
+                        result=boundary(node,stage,binding.reader->partition_specs(),true);
+                    }
+                }
             }
-            e::SparkPlan::Children children;
-            bool changed=false;
-            for (auto child:node->children()) {
-                auto next=normalize(child);changed|=next!=child;children.push_back(next);
+            if (!result) {
+                e::SparkPlan::Children children;
+                bool changed=false;
+                for (auto child:node->children()) {
+                    auto next=normalize(child);changed|=next!=child;children.push_back(next);
+                }
+                result=changed?node->make_copy(std::move(children)):node;
             }
-            result=changed?node->make_copy(std::move(children)):node;
         }
         visiting.erase(&*node);memo.emplace(&*node,result);return result;
     };
@@ -184,16 +210,21 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         }
     }
     std::vector<Exchange> exchanges;
-    candidate->foreach([&](const auto &node) {
-        if (!access.cast<const e::exchange::Exchange>(node)) return;
-        const auto normalized=memo.at(&*node);
-        const auto reader=access.cast<const NativeShuffledPlanningRDD>(normalized->execute());
-        require(bool(reader),"source candidate Exchange has no actual normalized native reader");
-        (void)lowered.result_plan.source_shuffle(access,reader,lowered.query);
-        exchanges.push_back({access.export_root(node),access.export_root(e::PlanningRDD::Ptr(reader))});
-    });
+    const std::function<void(e::SparkPlan::Ptr)> collect_exchanges = [&](e::SparkPlan::Ptr node) {
+        if (input_nodes.count(&*node)) return; // Includes an entire cached producer subtree.
+        if (access.cast<const e::exchange::Exchange>(node)) {
+            const auto normalized=memo.at(&*node);
+            const auto reader=access.cast<const NativeShuffledPlanningRDD>(normalized->execute());
+            require(bool(reader),"source candidate Exchange has no actual normalized native reader");
+            (void)lowered.result_plan.source_shuffle(access,reader,lowered.query);
+            exchanges.push_back({access.export_root(node),access.export_root(e::PlanningRDD::Ptr(reader))});
+        }
+        for (auto child:node->children()) collect_exchanges(child);
+    };
+    collect_exchanges(candidate);
     auto result=std::unique_ptr<NativeSourceReplanCompilation>(new NativeSourceReplanCompilation(access,session,registry,
-        std::move(base),candidate,task_plan,rdd,std::move(lowered),std::move(inputs),std::move(boundaries),std::move(exchanges)));
+        std::move(base),candidate,task_plan,rdd,std::move(lowered),std::move(inputs),std::move(boundaries),std::move(exchanges),
+        source_context,reuse_enabled,std::move(probes)));
     result->validate_current_inputs(access);
     return result;
 }
@@ -221,6 +252,19 @@ void NativeSourceReplanCompilation::validate_current_inputs(e::PlanningOwnerAcce
     auto active=session->activate_query();
     require(active && access.borrow(task_plan_)->rdd_backend()==session->native_rdd_backend(),
         "source replan compilation lost its actual Session/backend");
+    require(bool(session->sql_conf()),"source replan lost its captured SQLConf");
+    if (session->sql_conf()->exchange_reuse_enabled()!=reuse_enabled_)
+        throw e::UnsupportedQueryExecutionPath("source replan Exchange reuse policy changed during compilation/admission");
+    if (source_context_) {
+        const auto context=access.borrow(source_context_);
+        require(context->session()==session,"source replan cache lost its actual Session");
+        for (const auto &probe:cache_probes_) {
+            const auto current=context->find_stage(access.borrow(probe.key));
+            const auto expected=probe.stage?access.borrow(probe.stage):e::SparkPlan::Ptr{};
+            if (e::SparkPlan::Ptr(current)!=expected)
+                throw e::UnsupportedQueryExecutionPath("source Stage cache changed during compilation/admission");
+        }
+    }
     const auto registry=access.borrow(registry_);
     registry->validate_replan_base(base_);
     for (size_t i=0;i<inputs_.size();++i) {
