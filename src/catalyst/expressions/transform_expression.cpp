@@ -49,7 +49,7 @@ Expression::Ptr TransformExpression::resolved_function() const {
     auto access = CurrentAccess::get();
     if (!resolved_initialized_) {
         if (auto scalar = dynamic_cast<const ScalarFunction *>(&*function())) {
-            auto arguments = children();
+            auto arguments = children().to_vector();
             if (num_buckets_opt()) {
                 arguments.insert(arguments.begin(),
                     NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(*num_buckets_opt())));

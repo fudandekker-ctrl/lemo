@@ -8,6 +8,8 @@
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_inline_table.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/common/integer_series.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
@@ -88,8 +90,8 @@ private:
             c::LogicalPlan::Ptr child;
             if (input.kind==NativeQueryInputKind::Values) {
                 child=values(input);
-            } else if (input.kind!=NativeQueryInputKind::Existing) {
-                throw std::invalid_argument("Catalyst ingress generator input requires its own lowering");
+            } else if (input.kind==NativeQueryInputKind::IntegerSeries) {
+                child=integer_series(input);
             } else if (input.query) {
                 require(!input.source && input.query<id,"Catalyst ingress derived input must precede its owner");
                 // No name lookup or parent-scope reuse: the child allocates its
@@ -199,22 +201,92 @@ private:
             }
             rows.push_back(std::move(expressions));
         }
+        auto local=materialize_constants(std::move(output),std::move(rows));
+        bound_values_.emplace(&input,local);
+        return local;
+    }
+    execution::PlanningBorrow<const c::LocalRelation> materialize_constants(
+            c::LogicalPlan::Attributes output,c::ResolvedInlineTable::Rows rows) {
+        auto access=execution::CurrentAccess::get();
+        require(bool(inline_values_),"Catalyst constant collection requires a controlled native owner");
+        const auto count=rows.size();
         // Reuse the native evaluator and immutable collection used by the
-        // translated inline-table mechanism; do not parse VALUES SQL or send
-        // business source rows through a new evaluator or Task codec.
+        // translated inline-table mechanism; this evaluates finite constants,
+        // never business source rows or a new Task row/value codec.
         auto table=c::NodeFactory<c::ResolvedInlineTable>::make(access,std::move(rows),output);
         auto data=inline_values_->evaluate(*table);
-        require(data && data->row_count()==input.rows.size(),"Catalyst bound VALUES changed its row bag");
+        require(data && data->row_count()==count,"Catalyst constant collection changed its row bag");
         const auto native=native_local_relation_data(*data);
         if (std::any_of(output.begin(),output.end(),[](const auto &field) { return !field->nullable(); }))
             native->for_each_chunk([&](const d::DataChunk &batch) {
                 for (size_t col=0;col<output.size();++col) if (!output[col]->nullable())
                     for (d::idx_t row=0;row<batch.size();++row)
-                        require(!batch.GetValue(col,row).IsNull(),"Catalyst bound VALUES contradicts a nonnullable PG column");
+                        require(!batch.GetValue(col,row).IsNull(),"Catalyst constant collection contradicts a nonnullable PG column");
             });
-        auto local=c::NodeFactory<c::LocalRelation>::make(access,std::move(output),data);
-        bound_values_.emplace(&input,local);
-        return local;
+        return c::NodeFactory<c::LocalRelation>::make(access,std::move(output),data);
+    }
+    c::LogicalPlan::Ptr integer_series(const NativeQueryInput &input) {
+        auto access=execution::CurrentAccess::get();
+        require(inline_values_ && input.generator && !input.source && !input.query,
+            "Catalyst integer series requires its bound generator and controlled native owner");
+        const auto &generator=*input.generator;
+        require(!generator.ordinality,"Catalyst series ordinality requires its native Generator execution owner");
+        const auto type=decode_duckdb_type(generator.type);
+        require(input.schema.size()==1 && input.schema[0].type==generator.type && !input.schema[0].nullable &&
+            (type==d::LogicalType::INTEGER || type==d::LogicalType::BIGINT),"Catalyst integer series output signature differs");
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
+        std::vector<Expression> arguments;
+        for (const auto &argument : {generator.start,generator.end,generator.step}) {
+            auto value=scalar(argument,{});
+            require(value->resolved() && value->foldable() && value->deterministic() &&
+                value->data_type().EqualsIncludingCollation(type) && inline_values_->evaluable(value),
+                "Catalyst integer series requires qualified constant arguments in an empty field scope");
+            auto evaluated=compiler.evaluate_constant(value);
+            require(evaluated.type().EqualsIncludingCollation(type),"Catalyst integer series argument type changed");
+            arguments.push_back(evaluated.IsNull()?null_expression():integer_expression(evaluated.GetValue<int64_t>()));
+        }
+        // Shared native admission applies strict NULL before zero-step and
+        // bounds the complete domain to the existing signed row-index contract.
+        const auto count=integer_series_cardinality(arguments);
+        require(count.has_value(),"Catalyst zero-step series requires a demand-driven native Generator error provider");
+        const auto attributes=[&]() -> c::LogicalPlan::Attributes {
+            return {c::NodeFactory<c::AttributeReference>::make(access,input.schema[0].name,type,false)};
+        };
+        if (!*count) return c::NodeFactory<c::LocalRelation>::make(access,attributes());
+        const auto start=arguments[0]->integer,step=arguments[2]->integer;
+        const c::BigInt last_wide=c::BigInt(start)+c::BigInt(*count-1)*step;
+        const auto minimum=std::numeric_limits<int64_t>::min(),maximum=std::numeric_limits<int64_t>::max();
+        require(last_wide>=minimum && last_wide<=maximum,"Catalyst integer series final value exceeds its actual signed domain");
+        const auto last=last_wide.convert_to<int64_t>();
+        // A half-open Range with the next representable integer as end emits
+        // exactly this inclusive sequence, without adding step in int64_t.
+        const bool boundary=(step>0 && last==maximum) || (step<0 && last==minimum);
+        const int64_t end=boundary?last:last+(step>0?1:-1);
+        consume_entries(4); // Range, its field, the public Alias and Project.
+        auto range=c::NodeFactory<c::Range>::make(access,start,end,step);
+        require(range->num_elements()==c::BigInt(*count)-(boundary?1:0),
+            "Catalyst integer series differs from the half-open Range cardinality");
+        c::LogicalPlan::Ptr prefix;
+        if (range->num_elements()>0) {
+            c::Expression::Ptr field=range->output()[0];
+            if (!field->data_type().EqualsIncludingCollation(type)) {
+                consume_entries(1);
+                field=CatalystExpressionCompiler(connection_,c::AttributeSeq(range->output())).bind_cast(
+                    c::NodeFactory<c::Cast>::make(access,field,type));
+            }
+            auto alias=c::NodeFactory<c::Alias>::make(access,field,input.schema[0].name);
+            prefix=c::NodeFactory<c::Project>::make(access,c::Project::ProjectList{alias},range);
+        }
+        if (!boundary) return prefix;
+        // INT64_MAX/MIN cannot be expressed as an exclusive end in this
+        // direction. Append exactly the real final source value, not a marker
+        // row or a larger intermediate materialization. Do not pass a temporary
+        // descriptor to the VALUES identity cache.
+        consume_entries(3);
+        auto tail=materialize_constants(attributes(),{{c::NodeFactory<c::Literal>::make(access,
+            d::Value::BIGINT(last).DefaultCastAs(type))}});
+        if (!prefix) return tail;
+        return c::NodeFactory<c::Union>::make(access,c::LogicalPlan::Children{prefix,tail});
     }
     c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const {
         require(bool(plan),"Catalyst ingress query block produced no LP");

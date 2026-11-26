@@ -97,7 +97,7 @@ private:
         const auto project = access.cast<const Project>(plan), cached_project = access.cast<const Project>(cached);
         if (project && cached_project) {
             if (const auto child = try_merge_plans(project->child(), cached_project->child())) {
-                auto merged = merge_named_expressions(project->project_list(), child->output, cached_project->project_list());
+                auto merged = merge_named_expressions(project->project_list().to_vector(), child->output, cached_project->project_list().to_vector());
                 return Merged{NodeFactory<Project>::make(access, std::move(merged.first), child->plan), std::move(merged.second)};
             }
             return {};
@@ -105,7 +105,7 @@ private:
         if (cached_project) {
             if (const auto child = try_merge_plans(plan, cached_project->child())) {
                 const auto output = plan->output();
-                auto merged = merge_named_expressions(Named(output.begin(), output.end()), child->output, cached_project->project_list());
+                auto merged = merge_named_expressions(Named(output.begin(), output.end()), child->output, cached_project->project_list().to_vector());
                 return Merged{NodeFactory<Project>::make(access, std::move(merged.first), child->plan), std::move(merged.second)};
             }
             return {};
@@ -113,7 +113,7 @@ private:
         if (project) {
             if (const auto child = try_merge_plans(project->child(), cached)) {
                 const auto output = cached->output();
-                auto merged = merge_named_expressions(project->project_list(), child->output, Named(output.begin(), output.end()));
+                auto merged = merge_named_expressions(project->project_list().to_vector(), child->output, Named(output.begin(), output.end()));
                 return Merged{NodeFactory<Project>::make(access, std::move(merged.first), child->plan), std::move(merged.second)};
             }
             return {};

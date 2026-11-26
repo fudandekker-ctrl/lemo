@@ -20,6 +20,7 @@
 #include "lemo/cli/native_result_stage.hpp"
 #include "lemo/cli/planning_request_context.hpp"
 #include "lemo/master/query_service.hpp"
+#include "lemo/master/planning.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/fixed_input.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
@@ -334,12 +335,12 @@ struct PendingRangeInput {
 class NativeReadConstruction final : public e::PlanningHeapObject {
     using Stored=std::tuple<cppgc::Member<const NativeReadSession>,cppgc::Member<const e::QueryExecution>,
         cppgc::Member<const NativeSparkPlanRDDBackend>,cppgc::Member<const e::exchange::ShuffleExchangeExec>,
-        cppgc::Member<const e::SortExec>,cppgc::Member<const NativeBatchPlanningRDD>,bool>;
+        cppgc::Member<const e::SortExec>,cppgc::Member<const NativeBatchPlanningRDD>,bool,bool>;
     struct GCArgs { Stored fields; };
     friend struct c::NodeFactory<NativeReadConstruction>;
     static GCArgs prepare(e::PlanningOwnerAccess &access,NativeReadSession::Ptr session,e::QueryExecution::Ptr query,
-            e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend,bool source_aqe) {
-        return {{access.member(session),access.member(query),access.member(backend),{},{},{},source_aqe}};
+            e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend,bool source_aqe,bool single_hash_aqe) {
+        return {{access.member(session),access.member(query),access.member(backend),{},{},{},source_aqe,single_hash_aqe}};
     }
 public:
     NativeReadConstruction(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
@@ -348,6 +349,7 @@ public:
     e::QueryExecution::Ptr query() const {return e::CurrentAccess::get().local(std::get<1>(fields_.get<0>()));}
     e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend() const {return e::CurrentAccess::get().local(std::get<2>(fields_.get<0>()));}
     bool source_coalesced_aqe() const { return std::get<6>(fields_.get<0>()); }
+    bool source_single_hash_aqe() const { return std::get<7>(fields_.get<0>()); }
     void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending) const {
         auto plan=query()->executed_plan();plan->bind_rdd_backend(backend());
         std::function<bool(e::SparkPlan::Ptr,e::PlanningBorrow<const e::SortExec>)> visit;
@@ -506,7 +508,8 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                 auto native_session=NativeReadSession::create(access,connection,access.borrow(roots_.catalog),access.borrow(roots_.hints),
                     NativeReadSQLConfAttachment::acquire(query_conf),access.borrow(roots_.experimental),backend,
                     access.borrow(roots_.diagnostics),NativeReadCachePolicy::DisabledRegistration,std::move(configuration.session));
-                return c::NodeFactory<NativeReadConstruction>::make(access,native_session,native_session->execute_plan(logical),backend,configuration.source_coalesced_aqe);
+                return c::NodeFactory<NativeReadConstruction>::make(access,native_session,native_session->execute_plan(logical),backend,
+                    configuration.source_coalesced_aqe,configuration.source_single_hash_aqe);
             });
         });
         const PlanningCheck check_execution=[&] {
@@ -547,8 +550,17 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                 auto state=access.borrow(construction);auto rdd=state->query()->to_rdd();
                 check_cancelled();
                 auto result=lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher());
+                // The lowerer authenticates the actual grouped Final/requirements
+                // Hash reader and its complete read domain. Admit only that
+                // terminal domain here, before constructing any source controller.
+                const auto *policy=result.query.adaptive && result.query.adaptive->shuffle_read_policy ?
+                    &*result.query.adaptive->shuffle_read_policy : nullptr;
+                const bool single_hash=state->source_single_hash_aqe() && result.query.stages.size()==2 &&
+                    policy && policy->enabled && policy->coalesce && policy->groups.size()==1 &&
+                    policy->groups.count(result.query.result_stage)==1;
                 result.query.result_action_factory=state->source_coalesced_aqe() ?
                     state->session()->make_source_hash_result_action(result,state->query(),request) :
+                    single_hash ? state->session()->make_source_coalesced_result_action(result,state->query(),request) :
                     make_native_result_action_factory(access,result,rdd,state->session(),request);
                 check_cancelled();return result;
             });

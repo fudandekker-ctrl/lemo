@@ -6,6 +6,14 @@
 
 本页按迁移快照 `9dcc3a67` 说明接口及生产拥有边。`native_read_planning` 与 `native_aqe_rdd_execution` 是限定读入口和 AQE 网络交接的复现入口；历史局部构建/运行不能认证当前整图、全部 Catalyst/Spark 夹具、heap/失败合同、正式 PG 或完整 AQE。本文没有重新运行这些测试，LogicalQueryStage 回链保护保留。
 
+## PG 单 Hash source AQE 入口
+
+`--planning-engine spark` 将 master 的 AQE 总开关与 coalesce 开关分别冻结到本次 SQLConf，并设置 `NativeReadPlanningConfiguration::source_single_hash_aqe`。application 在实际 RDD lowering 完成后，只对已有 read-policy 认证的终端 grouped Final/ENSURE_REQUIREMENTS Hash、两个 Stage 和唯一末端读域，装配 `make_source_coalesced_result_action`。沿用翻译版 AdaptiveSparkPlan、运行统计、CoalesceShufflePartitions 和既有 Worker 准入/安装，不使用 native coalesce 规则代替 source 控制器决策。不适用的查询在控制器构造前保留普通 Result action；构造或安装期间的合同错误不吞掉重试其他策略。原显式 `source_coalesced_aqe` 的资格拒绝语义不变，串联 Hash 不在此生产准入范围。
+
+native batch preparation 的通用 `adaptive_execution` 仍关闭：该通用 wrapper 尚不具备本项目执行适配；这里在同一 application 的真实 QueryExecution/RDD 和原 EP 上装配已有专用 Result action，不打开抽象 wrapper。默认 SparkPlanner 按固定源顺序先装入已有 LogicalQueryStageStrategy，使物化后 LP 中的 LogicalQueryStage 能保留其真实 PP 再规划。普通扫描、全局聚合及其他未资格形状保留各自现有执行路径。此接线不承诺完整广播、skew、DPP 或计算结构变更的重规划。
+
+`adaptive_source_revision` 仅在原 Coordinator 已安装 source 候选并完成回执后记录，包含 `stage_id/tasks_before/tasks_after`；日志不成为安装或恢复权威。具名 PG 场景 `spark-aqe`、`spark-aqe-off`、`spark-aqe-coalesce-off` 核对真实 Portal、三份固定文件 occurrence、NULL/重复值完整行袋、选中 Task 域和 source 安装事件；运行证据须以实际报告为准。下文较早切片中的默认关闭及未验证结论仅对应各自快照。
+
 ## 来源、结构与当前实现
 
 | 固定源码 / 类 | 当前C++ / 合同 |
@@ -1266,7 +1274,11 @@ SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实�
 
 2026-11-26 `9c11bb909` 已发布 main。用户确认完整包后，沿固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实现。ASPE.createQueryStages:531–573 / createNonResultQueryStages:586–649 的 C++ 主体已存在：Exchange cache 快查先于孩子遍历；child Stage 均发布物化后才创建父 Stage；二次 canonical cache/复用；泛型父按 children 顺序组合 newStages；Result 仅在无新非结果 Stage 且 child 均就绪时创建，重复 action 创建新 Result。原 materialize/event/replan、稳定 Broadcast 优先提交、失败清理继续复用，本包补实际 native 消费者，不重写这些机制。
 
-**入口与依赖身份。** NativeReadSession 保留既有 make_source_chained_hash_result_action 方法名，实际 source_hash_graph 已沿真实 NativeBatchPlanningRDD 的所有输入位置认证普通 Hash cuts，允许多个已有资格的分布式分支汇入 Join/聚合；按实际 RDD 身份去重共享 cut，主动拒绝循环、模糊 producer、未签发/非 Hash Exchange、外来 child 和多余 EP Stage。首域仍为原 grouped Final/Partial 及其已资格 Hash 输入图，不扩大本地算子、Broadcast/Range runtime 或表写入。bind_source_lineage 在同一次 owner frame 内复用实际 RDD 到 source PP 的映射，确保同一真实 cut 只签发一次 binding/derived Exchange；不以名字、canonical equality 或相等 clone 冒充 lowering 身份。这里的共享域是 lowering 实际复用同一 RDD/EP cut，不声称能合并两个分别签发的相等 native producer。source Exchange reuse 开启时，入口额外比较独立 cut 的 canonical key；若同 key 对应不同 lowering producer，在创建任何 source Stage 前明确拒绝，避免原 source cache 复用到另一 native 输出权威。真正共享 RDD 在此前已按实际身份去重，不受该门禁影响；关闭 reuse 仍允许独立相等 cut 的保守执行。
+**入口与依赖身份。** NativeReadSession 保留既有 make_source_chained_hash_result_action 方法名，实际 source_hash_graph 已沿真实 NativeBatchPlanningRDD 的所有输入位置认证普通 Hash cuts，允许多个已有资格的分布式分支汇入 Join/聚合；按实际 RDD 身份去重共享 cut，主动拒绝循环、模糊 producer、未签发/非 Hash Exchange、外来 child 和多余 EP Stage。通用 make_source_hash_result_action 按真实已降低图准入，不再要求末端 grouped Final/Partial；显式 make_source_coalesced_result_action 与 legacy chained 方法仍保留各自专用形态限制。不扩大本地算子、Broadcast/Range runtime 或表写入。bind_source_lineage 在同一次 owner frame 内复用实际 RDD 到 source PP 的映射，确保同一真实 cut 只签发一次 binding/derived Exchange；不以名字、canonical equality 或相等 clone 冒充 lowering 身份。这里的共享域是 lowering 实际复用同一 RDD/EP cut，不声称能合并两个分别签发的相等 native producer。source Exchange reuse 开启时，入口额外比较独立 cut 的 canonical key；若同 key 对应不同 lowering producer，在创建任何 source Stage 前明确拒绝，避免原 source cache 复用到另一 native 输出权威。真正共享 RDD 在此前已按实际身份去重，不受该门禁影响；关闭 reuse 仍允许独立相等 cut 的保守执行。
+
+**根结果入口（2026-11-26 `22bf012cd` 已发布 main，待验收）。** application 既有 source_coalesced_aqe opt-in 现在直接交给原通用 Result action，不再依据 source_final_reader 的 grouped Final 根形态分派。make_source_hash_result_action 先核同一 Session/QueryExecution、实际 to_rdd 和冻结 result_plan.matches，再由共用 qualify_source_hash_graph 证明实际 SQLPlanningRDD、至少一个真实签发 Hash cut、每 cut 一个 EP producer 以及唯一无 Exchange Result；无表写入、多余 Stage、非 Hash/外来 child、独立 canonical 冲突等旧拒绝保持。legacy chained 复用该证明但仍要求 grouped Final/Partial 及至少两个 cut。由已有 native backend/Task 编译器资格限定本地计算，通用入口不另造 Join 白名单或放宽 native 资格；没有 cut 的查询也不进入本入口。
+
+多个 Hash 分支的直接 Join 结果因而可进入同一 source Stage 创建/物化/Result 交接，省去末端聚合的附加条件。原 driver 的 fallback 从原 PP 仅替换 registry 认证且实际已物化的 Exchange；Result 根前沿及所有源域仍由原 registry 与冻结 EP 逐项对账。多读候选仍整体拒绝，单读候选仍须通过原 reducer 区间、真实 Task 输入端口和完整 mapper 覆盖证明才可能安装；不把入口准入解释为联合 coalescing 已支持。AQE 关闭沿明确普通 Result 配置路径，不新增错误后的旧链回退。本包只扩既有 source_coalesced_aqe 显式通用入口；远端 a057eb2fd 的正式 PG source_single_hash_aqe 仍按其原两 Stage/单 read-policy 资格选专用入口，不据此宣称 PG 已默认开放 Hash DAG。取消/失败/FetchFailed 与 Result 后读取恢复沿原 owner，本次未改 wire、调度或状态权威。实读固定 ASPE.scala:531–573、633–650 的通用 child/Result 创建，以及 AdaptiveQueryExecSuite.scala:890–935 的物化异常/取消片段；采纳其与根算子无关的 Result 创建机制，仅在既有 native lowering 边界证明可执行域。该补充未新增或运行测试、未编译或独立 review，直接 Join 结果、相关优化关闭和故障恢复仍需集中运行验收。
 
 **兄弟 Stage 准入。** NativeAdaptiveSparkPlanExec 用受管且逐项 Trace 的 Exchange 候选队列取代唯一 pending 槽；保原 before/provisional/chosen、post-stage 规则及 exact receipt，按原 source 遍历顺序逐项结清，不预分配 Stage ID，也不在 child 未就绪时创建父 Stage。同遍多个候选和无优化后续兄弟均不会覆盖队首；同一已签发 cut 的多个 source 出现共用首个准入项，启用 Exchange reuse 时，后续出现沿原 canonical cache 复用真实 Stage。关闭该优化时仍按源创建各出现的 Stage；registry 只为同一签发 cut 的原 Exchange/自身构造 clone 记录 exact alias，共用原 runtime/outcome，不以 equality 放宽外来 clone。已构造 cell 见证本 cut 已结清准入，后续出现不重新排候选；不靠开启可选 reuse 才能运行共享图。native 若先请求后一个待准入兄弟，Result action 先通过实际 revision driver 的 prepare/false finish/一次性回执结清其 source 前缀；这些前置候选可合法拒绝，EP 不安装，然后才处理当前 consumer。这样保 Stage ID 创建点和注册先于 native completion；不把外来 consumer 的候选交给当前 Coordinator gate，也不改变原 DAG 就绪/提交顺序。未关联当前 pending 队列的独立 Stage 不消费队首回执。关闭 native replanning 时循环结清全部保守回执，不依赖额外完成事件。
 
@@ -1347,3 +1359,15 @@ SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实�
 直接依赖还包括 SparkPlan/QueryExecution 准备和 Session、Exchange/Reuse/Broadcast、四类 Shuffle PartitionSpec/ShuffledRowRDD、子查询/DPP 与缓存 scan backend；本轮沿 AQE 实际调用边界核对，未全面审计包外 Catalyst、调度、Shuffle 或 SQL listener 实现。默认 `source_coalesced_aqe=false` 未改变。
 
 **断言依据与验证状态。** 对照固定源 AdaptiveSparkPlanHelper、InsertAdaptiveSparkPlan、AQEShuffleReadExec、QueryStageExec、AdaptiveSparkPlanExec、costing 的方法和已有 `AdaptiveQueryExecSuite` / `CoalesceShufflePartitionsSuite` 相关测试片段，扩展 `tests/execution/query_stage_test.cpp`：配置门控、子查询去重/不支持回退/真实错误传播、遍历顺序、Result reset、源 equals 以及分区/倾斜/字节指标。期望值取自固定源合同；没有读取或迁移两套上游 suite 的全部测试。本轮不编译、不运行测试、注册或文档检查器；独立源码审查结果另行报告，运行验收仍缺，原 T15/T29 等父任务不关闭。
+<a id="native-zero-map-shuffle"></a>
+## 零 map Hash Shuffle 的 source 交接（源码已写入，待验收）
+
+2026-11-26 `65f6dde65` 已发布 main；后继 Hash DAG 包沿现有 source registry、standalone observer、原 Materialization 与 QueryStage 完成队列接通冻结零 mapper 域。此前 registry 构造要求 producer.tasks 非空；通用 authenticate_source 又要求从 mapper manifest 汇总出所有 Hash 桶。原 OutputTracker 已能完成空 TaskSet，但其真实空选中集合和空 bucket summary 会被上述适配拒绝，不是运行中丢失 mapper 的情形。
+
+现在仍先核同一 query/原计划 SHA/Stage、正 generation、冻结 Task 数、完整选中身份、manifest、summary 与原 Exchange/reader。只有实际 Stage.tasks 为空，完整选中集合与 summary 也都为空时，才无需 mapper 桶见证；非空 Stage 的缺 mapper、缺桶或不符摘要继续拒绝。registry 接受该真实零 Task 布局，保 Exchange、原 reducer 桶数及 reader 父域身份，既有 MapSizes 和 selected reader generation 持零 map 坐标，不构造 mapper、TaskIdentity、Attempt 或文件。
+
+同一个 selected_shuffle_statistics 供 source/standalone 两个宿主消费：零 map 的已完成结果是 NativeMaterializationMapStats::null，运行时 bytes/rows 为已认证的零；非空 maps 全部产出空桶时仍返回有原 reducer 长度的 MapStats，不能混成 None。source CoalesceShufflePartitions、QueryStage 和物化 Future 直接消费原 typed-null 状态。旧 native 数字策略接口若读取这个已完成的零 map 物化，获得原桶域全零的只读 DTO；这不向 source publication 填造 MapStats，也不把未物化/非空域缺统计改成零。该转换沿既有接口，无 wire/Stage 类型、输出选择账本或第二完成权威。
+
+零 map Stage 的真实完成仍由原 TaskSetManager/DAGScheduler/OutputTracker 交接；Result 等到原 source publication，读取恢复和撤销继续使用原 registry/driver。当前 native 候选安装只接受原完整普通 reducer 区间；源 None 可能产生的 `[0,0)` coalesced 候选仍可按原门禁拒绝并执行原计算，不在本包开放新的 read-spec/wire。AQE 的 EmptyRelation 计算改写仍须 fresh lowering，原 replan 身份门禁保留。原 Gather、表写入、缓存/检查点和默认广域 AQE 不因此开放。
+
+固定来源：实际核读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ShuffleExchangeExec.scala:213–227 的零 inputRDD 分区→Future.successful(null)，QueryStageExec.scala:224–234 的完成后 Option(stats)，以及 ShufflePartitionsUtilSuite.scala:268–283 的非空 maps 全零桶规格；并核本项目 query_stage_test 的 typed-null 完成断言、shuffle_partitions_util_test 的 None/全零/零长统计区别。采纳源完成/None 语义，native sparse summary 和数字 DTO 是既有边界适配。未核读上游全部用例，未运行 JVM suite。本包未新增测试、未编译/测试/review，无运行报告；零 map 单 Hash、混合空/非空分支、相关优化关闭、取消及 Result 读取生命周期仍须集中验收，T29 不关闭。

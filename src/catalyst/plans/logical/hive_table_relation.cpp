@@ -20,7 +20,7 @@ std::string columns_text(const LogicalPlan::Attributes &columns, size_t maximum)
     std::string text = "[";
     for (size_t i = 0; i < columns.size() && i < maximum; ++i) {
         if (i) text += ", ";
-        text += columns[i]->to_string();
+        text += columns[i]->simple_string(maximum);
     }
     if (columns.size() > maximum) {
         text += ", ... " + std::to_string(columns.size() - maximum) + " more fields";

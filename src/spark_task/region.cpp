@@ -146,7 +146,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         require(node->children().size()==1,"Native unary region node must have one child");
         auto native=compile(node->children()[0]);
         if (const auto eval = c::CurrentAccess::get().cast<const e::python::EvalPythonExec>(node))
-            native = compile_native_scalar_eval(connection, *eval, std::move(native), allocate);
+            native = compile_native_scalar_eval(connection, eval, std::move(native), allocate);
         else if(project)native=compile_native_project(connection,*project,std::move(native),allocate());
         else if(filter)native=compile_native_filter(connection,*filter,std::move(native));
         else if(expand){const auto unnest=allocate();const auto projection=allocate();native=compile_native_expand(connection,*expand,std::move(native),unnest,projection);}

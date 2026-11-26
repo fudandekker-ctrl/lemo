@@ -19,6 +19,7 @@
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/columnar/in_memory_scans.hpp"
+#include "lemo/execution/adaptive/logical_query_stage_strategy.hpp"
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 namespace lemo::execution {
@@ -40,7 +41,14 @@ SparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, 
         throw std::invalid_argument("SparkPlanner partition counts must be positive");
     auto stored_settings = SparkPlannerSettings::store(access, settings);
     auto stored_experimental = access.member(experimental);
+    const auto defaults = catalyst::ExtractEquiJoinKeys::DefaultLiteralFactory::make(access,
+        std::tuple<SparkPlannerBackend::Ptr>{backend},
+        +[](PlanningOwnerAccess &, const std::tuple<SparkPlannerBackend::Ptr> &captures,
+                const catalyst::Expression::Ptr &key) {
+            return std::get<0>(captures)->default_literal(key);
+        });
     std::vector<StrategyPtr> strategies{
+        catalyst::NodeFactory<adaptive::LogicalQueryStageStrategy>::make(access, defaults, settings.join_selection),
         catalyst::NodeFactory<PythonEvals>::make(access),
         catalyst::NodeFactory<datasources::v2::DataSourceV2Strategy>::make(access, settings.scan_projection),
         catalyst::NodeFactory<SpecialLimits>::make(access, settings.top_k_sort_fallback_threshold),

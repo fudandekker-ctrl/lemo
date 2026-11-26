@@ -22,7 +22,9 @@ std::vector<FileStatusWithMetadata> InMemoryFileIndex::list_leaf_files(QueryExec
     }
     const auto conf = session->sql_conf();
     FileListingOptions options;
-    options.ignore_missing_files = c::CaseInsensitiveStringMap(parameters).get_boolean("ignoreMissingFiles",conf->ignore_missing_files());
+    options.ignore_missing_files = c::CaseInsensitiveStringMap(parameters).get_boolean("ignoreMissingFiles",
+        ::lemo::internal::config::ConfigHelpers::to_boolean(conf->get_conf_string("spark.sql.files.ignoreMissingFiles",std::string("false")).value(),
+            "spark.sql.files.ignoreMissingFiles"));
     options.ignore_locality = conf->ignore_data_locality();
     options.parallelism_threshold = conf->parallel_partition_discovery_threshold(); options.parallelism_max = conf->parallel_partition_discovery_parallelism();
     bool use_list_files = false;

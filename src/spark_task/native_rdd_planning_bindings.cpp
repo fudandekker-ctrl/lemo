@@ -772,7 +772,8 @@ bool rewritten_first_input(d::Connection &connection,
     bool first = false;
     for (const auto &call : request.aggregate_expressions) {
         if (!call || call->is_distinct()) return false;
-        const auto function = call->aggregate_function();
+        const auto function = access.cast<const c::NativeAggregateFunction>(call->aggregate_function());
+        if (!function) return false;
         if (!function->order_dependent()) continue;
         first = true;
         if (native_first_ignore_nulls(connection,*function) != std::optional<bool>(true) ||
@@ -991,7 +992,9 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     bool independent_or_representative=true;
     for (size_t i=0;i<request.aggregate_expressions.size();++i) {
         const auto call=request.aggregate_expressions[i];
-        independent_or_representative &= call && (!call->aggregate_function()->order_dependent() || representatives[i]!=no_representative);
+        const auto function=call ? access.cast<const c::NativeAggregateFunction>(call->aggregate_function()) :
+            e::PlanningBorrow<const c::NativeAggregateFunction>{};
+        independent_or_representative &= function && (!function->order_dependent() || representatives[i]!=no_representative);
     }
     const bool regular_keys = !is_sort && !keys_only && !groups.empty() && !has_distinct && independent_or_representative;
     if (regular_keys && phase == c::AggregateMode::Partial) {
@@ -1125,7 +1128,8 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         multi_distinct_upper = !is_sort && partial->phase_binding()->multi_distinct_count_upper();
         for (size_t i=0;i<request.aggregate_expressions.size();++i) {
             const auto &call=request.aggregate_expressions[i];
-            require(!call->aggregate_function()->order_dependent() || multi_distinct_upper || representatives[i]!=no_representative,
+            const auto function=access.cast<const c::NativeAggregateFunction>(call->aggregate_function());
+            require(function && (!function->order_dependent() || multi_distinct_upper || representatives[i]!=no_representative),
                 "native Final First lost its actual singleton or grouping-representative Partial proof");
         }
         if (!shuffle) {

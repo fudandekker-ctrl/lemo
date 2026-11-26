@@ -6,7 +6,7 @@
  	static ScalarFunctionSet GetStructureFunction();
 -	static ScalarFunctionSet GetTransformFunction();
 +public:
-+	DUCKDB_API static ScalarFunctionSet GetTransformFunction();
++	DUCKDB_EXTENSION_API static ScalarFunctionSet GetTransformFunction();
 +private:
  	static ScalarFunctionSet GetTransformStrictFunction();
  

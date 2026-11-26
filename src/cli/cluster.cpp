@@ -1104,7 +1104,9 @@ bool run_cluster_cli(int argc,char **argv) {
             spark_read_application = std::make_shared<lemo::NativeReadPlanningApplication>(planning_runtime, context);
         }
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
-        const auto lower_with_scope = [read_manager,catalog_tables,managed_target,planning_runtime,spark_read_application,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const lemo::NativeQuery &plan,uint32_t partitions,const std::string &principal,const lemo::PlanningCheck &check_cancelled,
+        const bool source_aqe_enabled = execution_options.aqe_enabled;
+        const bool source_coalesce_enabled = execution_options.aqe_rules.coalesce;
+        const auto lower_with_scope = [read_manager,catalog_tables,managed_target,planning_runtime,spark_read_application,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,source_aqe_enabled,source_coalesce_enabled,reuse_hash_partitioning,exchange_reuse,state_aggregates](const lemo::NativeQuery &plan,uint32_t partitions,const std::string &principal,const lemo::PlanningCheck &check_cancelled,
             std::optional<lemo::MetadataIntegerEquality> delete_equality,
             const std::vector<std::string> &rewrite_files, bool master_scan, PlanningEngine engine, lemo::PlanningJobExecutor *jobs=nullptr) {
                 const auto scope=read_manager?read_manager->create():std::shared_ptr<lemo::MetadataReadScope>{};
@@ -1149,6 +1151,8 @@ bool run_cluster_cli(int argc,char **argv) {
                     require(partitions > 0 && partitions <= 4096,
                         "Spark read partition count must be 1..4096");
                     auto query_conf = lemo::sql::internal::SQLConf::create_native_safe();
+                    query_conf->set_conf_string("spark.sql.adaptive.enabled",source_aqe_enabled ? "true" : "false");
+                    query_conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",source_coalesce_enabled ? "true" : "false");
                     const auto count = static_cast<int32_t>(partitions);
                     const auto row_groups = native_options.source_row_group_splitting;
                     const auto packing = native_options.source_small_file_packing;
@@ -1157,7 +1161,11 @@ bool run_cluster_cli(int argc,char **argv) {
                     lemo::NativeReadPlanningApplication::Configure configure =
                         [count, row_groups, packing, target_bytes, open_cost, partitions](lemo::execution::PlanningOwnerAccess &access) {
                             lemo::NativeReadPlanningConfiguration configuration;
+                            configuration.source_single_hash_aqe = true;
                             auto &options = configuration.session;
+                            // This query's explicit native partition budget also
+                            // supplies the Session-owned Range/LocalTable leaf policy.
+                            options.planner.leaf_node_default_parallelism = count;
                             options.planner.join_selection.join_selection.num_shuffle_partitions = count;
                             options.preparations.requirements.num_shuffle_partitions = count;
                             options.preparations.requirements.default_num_shuffle_partitions = count;

@@ -22,10 +22,7 @@ public:
     PlanningBorrow<const BoundFunction> function() const {
         return CurrentAccess::get().local(fields_.get<0>());
     }
-    Children children() const override {
-        auto access = CurrentAccess::get();
-        return FieldRead<std::vector<cppgc::Member<const Expression>>>::read(access, fields_.get<1>());
-    }
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<1>()); }
     const std::optional<int32_t> &num_buckets_opt() const { return fields_.get<2>(); }
     bool nullable() const override { return true; }
     duckdb::LogicalType data_type() const override { return function()->result_type().native_type; }

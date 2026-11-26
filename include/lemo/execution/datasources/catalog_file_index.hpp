@@ -26,6 +26,7 @@ public:
     size_t hash_code() const override;
     void Trace(cppgc::Visitor *visitor) const override { FileIndex::Trace(visitor); fields_.Trace(visitor); }
 private:
+    Fields fields_;
     QueryExecutionSession::Ptr spark_session() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     FileStatusCache::Ptr file_status_cache() const { return catalyst::CurrentAccess::get().local(fields_.get<3>()); }
     FileIndexProvider::Ptr provider() const { return catalyst::CurrentAccess::get().local(fields_.get<4>()); }
