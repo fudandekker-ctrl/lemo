@@ -365,7 +365,6 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s) { return s.id == stage_id; });
     require(sink != plan.stages.end(), "unknown source coalescing consumer");
     const bool intermediate = stage_id != plan.result_stage;
-    const bool row_local=intermediate && sink->native_fragment && sink->native_fragment->partitioning.scope==NativePartitionScope::RowLocal;
     if (sink->table_output || sink->shuffle_reads.size() != 1) return {};
     if (intermediate) {
         if (sink->exchanges.size() != 1 || sink->exchanges[0].kind != ExchangeKind::Hash || !sink->native_fragment) return {};
@@ -460,7 +459,7 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
             bool changed=false;
             for (auto &task : downstream.tasks) for (auto &input : task.inputs) {
                 if (!input.producer || input.producer->stage_id != stage_id) continue;
-                if ((!row_local && downstream.id!=plan.result_stage) || downstream.table_output ||
+                if (downstream.table_output ||
                         (downstream.id==plan.result_stage ? !downstream.exchanges.empty() :
                             downstream.exchanges.size()!=1 || downstream.exchanges[0].kind!=ExchangeKind::Hash) ||
                         downstream.shuffle_reads.size() != 1 || downstream.shuffle_reads[0].revision || downstream.shuffle_reads[0].inputs.size() != 1 ||

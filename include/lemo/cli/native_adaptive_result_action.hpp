@@ -39,7 +39,7 @@ using NativeAdaptiveRevisionDriverFactory = std::function<std::unique_ptr<Native
     execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
     std::shared_ptr<const ExecutionPlanSnapshot>)>;
 
-// Serial ordinary row-local Hash consumers, a direct-terminal Partial and the
+// Serial ordinary row-local/Partial Hash consumers and the
 // terminal decision are admitted independently, in source order.
 // Source rules choose specs;
 // lowering preserves computations/Exchanges, repairs mapper references and delegates installation
