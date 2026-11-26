@@ -879,6 +879,17 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         d::vector<d::unique_ptr<d::Expression>> map_arguments;
         map_arguments.push_back(std::move(filtered));
         result = bind_native_scalar(connection_, "main", "map_from_entries", std::move(map_arguments));
+    } else if (auto attempt = access.cast<const c::TryEval>(expression)) {
+        if(!attempt->resolved())throw std::invalid_argument("TryEval requires a resolved child");
+        auto child=compile_child(attempt->child());
+        // Mirror the native binder's TRY admission: its vector-to-row retry
+        // cannot repeat volatile work or execute a scalar subquery. Binding
+        // and contract errors stay outside this runtime execution boundary.
+        if(child->HasSubquery() || child->IsVolatile())
+            throw std::invalid_argument("TryEval native execution does not admit subqueries or volatile expressions");
+        auto native=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_TRY,child->GetReturnType());
+        native->GetChildrenMutable().push_back(std::move(child));
+        result=std::move(native);
     } else if (auto base64 = access.cast<const c::Base64>(expression)) {
         result=compile_bound(base64->replacement(),scope);
     } else if (auto base64 = access.cast<const c::Base64Encode>(expression)) {

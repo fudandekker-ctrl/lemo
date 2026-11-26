@@ -23,6 +23,37 @@
 #include "lemo/catalyst/expressions/support_query_context.hpp"
 #include "lemo/catalyst/expressions/commutative_expression.hpp"
 namespace lemo::catalyst {
+// TryEval.scala: catch execution errors from the complete child expression.
+// This is distinct from an arithmetic operator's EvalMode::Try, which does
+// not catch failures while evaluating that operator's children.
+class TryEval final : public UnaryExpression {
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<TryEval>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {std::move(origin), std::move(children)};
+    }
+public:
+    TryEval(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnaryExpression(access, std::move(args.origin), std::move(args.children)) {}
+    duckdb::LogicalType data_type() const override { return child()->data_type(); }
+    TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
+    bool nullable() const override { return true; }
+    bool null_intolerant() const override { return true; }
+    std::string node_name() const override { return "TryEval"; }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string code_arguments() const override { return child()->as_code(); }
+    JsonFields json_fields() const override { return {{"child",child()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        if(children.size()!=1)throw std::invalid_argument("TryEval arity");
+        return NodeFactory<TryEval>::make(access, children[0]);
+    }
+};
 enum class UnaryArithmeticKind { Minus, Abs };
 class NativeUnaryArithmeticDefinition : public NativeScalarFunction {
 protected:
