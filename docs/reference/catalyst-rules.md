@@ -1245,7 +1245,9 @@ Timestamp→Date 的日期加1用既有 DateAdd→native date-days binder→常�
 
 [catalyst_case_conversion](../../tests/duckdb/case_conversion_test.cpp)验证源 Once/向上单遍、多层同向、四种 literal ASCII/NULL 结构、未知 Unicode 交叉保留、节点属性及绑定失效。16个 VARCHAR/nocase×四组合×空/非空 Task 对照和12个 literal Task 场景检查输出类型和值，含 NULL、重复、Unicode 反例；断言预期改写确实发生。另由 DuckDB range/chr 在 native 输入中生成全部有效 Unicode scalar values，surrogate 槽位替为空格，对 Upper/Lower 同向幂等做两次完整 Task 零差集验证，未在 C++ 生成或转换字符串数据。该逐码点证明结合已核内核逐码点实现，不扩称任意 locale/ICU 函数均满足相同等式。
 
-接口验证覆盖公开事实 lookalike 不能获得资格且编译拒绝、生产定义实例销毁后同环境新实例恢复与结构身份、用户 catalog 的同名另一内核不影响 system-qualified intrinsic binder，以及方言变化拒绝旧快照。尚未验证全部设置/扩展/任意 UDF 的环境冻结、跨进程 Worker 恢复；完整默认 Optimizer、PG adapter、Shuffle/AQE 和生产切换仍未完成。
+接口验证覆盖公开事实 lookalike 不能获得资格且编译拒绝、生产定义实例销毁后同环境新实例恢复与结构身份、用户 catalog 的同名另一内核不影响 system-qualified intrinsic binder，以及方言变化拒绝旧快照。默认原生工厂现已装配查询持有的 case_conversion 资格服务：沿已有私有 builtin/类型/ASCII 证明判断可消除性，并在允许消除前恢复校验两层原生定义快照，不让被删除的旧绑定隐藏环境变化。read-profile 前后对永久 Upper/Lower 检查有效签名并通过现有 compiler 校验私有 provider/快照，随后递归检查子表达式；规则关闭时原嵌套转换仍合法。不改变规则主体、向上表达式遍历或双 Operator Optimization 批次位置。
+
+`tests/native_planning/optimizer_read_test.cpp::case_conversion_default_profile` 补写默认工厂及批次的四种组合、同向属性输入与未知 Unicode 交叉保留、ASCII/typed NULL 交叉消除、规则开关、外层 tag/签名与未绑定拒绝。原生 LocalRelation/evaluator 对照 VARCHAR/nocase 的四组合、重复、空串、NULL 和 Unicode 反例；该 profile 关闭独立 ConstantFolding/ConvertToLocalRelation，使待核规则的形状和消费者可达。新增代码未编译、未运行，不复用旧独立夹具结果认证当前默认链。全部设置/扩展/任意 UDF 的环境冻结、跨进程 Worker 恢复、PG adapter、Shuffle/AQE 和生产切换仍未由本增量证明。
 
 
 <a id="combine-concats"></a>

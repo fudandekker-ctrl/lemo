@@ -37,6 +37,7 @@
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/expressions/in.hpp"
 #include "lemo/catalyst/expressions/in_set.hpp"
+#include "lemo/catalyst/expressions/string_expressions.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <typeinfo>
 #include <unordered_set>
@@ -203,6 +204,12 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         require(rebound->native_binding() == in->native_binding(),
             "native read InSet binding differs from the actual backend");
         (void)compiler.compile(in);
+    } else if (exact<c::Upper>(*expression) || exact<c::Lower>(*expression)) {
+        const auto conversion = c::CurrentAccess::get().cast<const c::CaseConversionExpression>(expression);
+        require(conversion->binding_matches_input(), "native read case conversion requires its analyzed native definition");
+        // Compilation verifies the private provider and its current native
+        // snapshot. Names or copied public properties alone cannot qualify it.
+        (void)compiler.compile(conversion);
     } else if (exact<c::Cast>(*expression)) {
         const auto cast = c::CurrentAccess::get().cast<const c::Cast>(expression);
         // Admission validates the actual native conversion, independently of

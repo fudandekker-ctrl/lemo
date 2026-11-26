@@ -19,6 +19,7 @@
 #include "lemo/catalyst/analysis/function_registry.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_case_conversion.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
@@ -1202,6 +1203,81 @@ void simplify_casts_default_profile(Fixture &f) {
     check(f.splits->value() == 0, "default Cast optimization never discovers source partitions");
 }
 
+// Fixed Spark SimplifyStringCaseConversionSuite, adapted to DuckDB's
+// qualified Unicode composition rather than JVM/ICU conversion semantics.
+void case_conversion_default_profile(Fixture &f) {
+    const auto saved = f.conf->get_all_confs();
+    const auto result_expression = [](const LP &plan) -> c::Expression::Ptr {
+        const auto projection = cast_node<const c::Project>(plan);
+        check(projection && projection->project_list().size() == 1, "case conversion preserves the public Project");
+        const auto alias = cast_node<const c::Alias>(projection->project_list().front());
+        return alias ? alias->child() : projection->project_list().front();
+    };
+    const auto bind = [&](c::CaseConversionKind kind, c::Expression::Ptr child) {
+        return bind_native_case_conversion(*f.connection, kind, child);
+    };
+    const auto optimize = [&](const LP &plan, bool enabled) {
+        configure_exclusions(f.conf);
+        auto excluded = *f.conf->optimizer_excluded_rules() +
+            ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.ConstantFolding";
+        if (!enabled) excluded += ",org.apache.spark.sql.catalyst.optimizer.SimplifyCaseConversionExpressions";
+        f.conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
+        const auto settings = f.settings();
+        check(bool(settings.services->values().case_conversion), "default factory supplies case composition qualification");
+        return node<e::SparkOptimizer>(f.manager, f.session, f.extensions, settings)->execute(plan);
+    };
+    for (auto outer_kind : {c::CaseConversionKind::Upper, c::CaseConversionKind::Lower})
+        for (auto inner_kind : {c::CaseConversionKind::Upper, c::CaseConversionKind::Lower})
+            for (bool enabled : {false, true}) {
+        const auto source = f.scan();
+        const auto text = source->output()[1];
+        const auto inner = bind(inner_kind, text);
+        const auto outer = bind(outer_kind, inner);
+        outer->set_tag_value(c::Lower::FUNC_ALIAS, std::string("case_alias"));
+        const auto optimized = optimize(project(outer, source), enabled);
+        const auto result = cast_node<const c::CaseConversionExpression>(result_expression(optimized));
+        check(result && result->kind() == outer_kind && result->binding_matches_input() &&
+            result->get_tag_value(c::Lower::FUNC_ALIAS).value_or("") == "case_alias",
+            "default case rewrite retains the outer kind, signature and tags");
+        check(enabled && outer_kind == inner_kind ? result->child()->fast_equals(*text) :
+            bool(cast_node<const c::CaseConversionExpression>(result->child())),
+            "same-kind builtin composes while unknown Unicode cross-kind retains the inner conversion");
+        // All four source branches remain observable for proven ASCII/NULL.
+        for (const auto &literal : c::Expression::Children{
+                node<c::Literal>(d::Value("aBc")), node<c::Literal>(d::Value(d::LogicalType::VARCHAR))}) {
+            const auto constant = bind(outer_kind, bind(inner_kind, literal));
+            const auto constant_plan = optimize(project(constant, source), enabled);
+            const auto rewritten = cast_node<const c::CaseConversionExpression>(result_expression(constant_plan));
+            check(rewritten && (enabled ? rewritten->child()->fast_equals(*literal) :
+                bool(cast_node<const c::CaseConversionExpression>(rewritten->child()))),
+                "four ASCII/NULL branches compose only with the rule enabled");
+        }
+        rejects<std::invalid_argument>([&] { optimize(project(node<c::Upper>(text), source), enabled); });
+    }
+    for (bool collated : {false, true}) {
+        const auto type = collated ? d::LogicalType::VARCHAR_COLLATION("nocase") : d::LogicalType::VARCHAR;
+        const auto attribute = node<c::AttributeReference>("text", type, true);
+        const auto data = native_data(f.lease, collated ?
+            "SELECT v COLLATE nocase FROM (VALUES ('aBc'), (''), (NULL), ('İ'), ('ı'), ('ς'), ('aBc')) t(v)" :
+            "SELECT v FROM (VALUES ('aBc'), (''), (NULL), ('İ'), ('ı'), ('ς'), ('aBc')) t(v)");
+        const auto local = node<c::LocalRelation>(c::LogicalPlan::Attributes{attribute}, data);
+        for (auto outer_kind : {c::CaseConversionKind::Upper, c::CaseConversionKind::Lower})
+            for (auto inner_kind : {c::CaseConversionKind::Upper, c::CaseConversionKind::Lower})
+                for (bool enabled : {false, true}) {
+            const auto original = project(bind(outer_kind, bind(inner_kind, attribute)), local);
+            const auto optimized = optimize(original, enabled);
+            const auto evaluator = f.settings().services->values().local_relations;
+            const auto before = evaluator->project(*cast_node<const c::Project>(original), *local);
+            const auto after = evaluator->project(*cast_node<const c::Project>(optimized), *local);
+            check(native_local_relation_data(*before)->equals(*native_local_relation_data(*after)),
+                "default case composition preserves native collation, Unicode, duplicate, empty-string and NULL results");
+        }
+    }
+    f.conf->unset_conf("spark.sql.optimizer.excludedRules");
+    f.conf->set_conf(saved);
+    check(f.splits->value() == 0, "case optimization never discovers source partitions");
+}
+
 void local_materialization_profile(Fixture &f) {
     const auto key = node<c::AttributeReference>("value", d::LogicalType::BIGINT, true);
     const auto input = node<c::LocalRelation>(c::LogicalPlan::Attributes{key}, native_data(f.lease,
@@ -1436,7 +1512,7 @@ int main() {
             heap.invoke([&](PlanningOwnerAccess &){
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); case_conversion_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
             });
             factory_lifetime_contract(heap,ansi);

@@ -18,6 +18,7 @@
 #include "lemo/native_planning/catalyst_optimizer_settings.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_case_conversion.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -168,6 +169,16 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
         const auto connection = std::get<0>(stored).get().get();
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).map_lookup_rewrite_keys_safe(map, key);
     });
+    native.case_conversion = decltype(native.case_conversion)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::CaseConversionExpression &outer,
+                const c::CaseConversionExpression &inner) {
+            if (!can_collapse_native_case_conversion(outer, inner)) return false;
+            const auto connection = std::get<0>(stored).get().get();
+            // A removable inner node must not hide an obsolete native definition.
+            (void)restore_native_case_conversion(*connection, outer);
+            (void)restore_native_case_conversion(*connection, inner);
+            return true;
+        });
     native.in_set_conversion_threshold = in_set_threshold;
     native.optimize_in.equality = native.collapse_project.equality;
     native.optimize_in.in = native.unwrap_in;
