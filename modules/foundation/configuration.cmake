@@ -1,3 +1,4 @@
 # Included from the project root; source paths remain root-relative.
 lemo_module(lemo_configuration modules/foundation/configuration/src/time_unit.cpp modules/foundation/configuration/src/internal_config.cpp modules/foundation/configuration/src/java_number_parsing.cpp modules/foundation/configuration/src/byte_unit.cpp modules/foundation/configuration/src/java_utils.cpp modules/foundation/configuration/src/config_builder.cpp modules/foundation/configuration/src/spark_conf.cpp modules/foundation/configuration/src/config_provider.cpp modules/foundation/configuration/src/config_reader.cpp modules/foundation/configuration/src/config_entry.cpp)
 target_link_libraries(lemo_configuration PUBLIC Threads::Threads)
+target_include_directories(lemo_configuration PUBLIC modules/foundation/configuration/include)

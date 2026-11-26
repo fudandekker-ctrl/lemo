@@ -9,6 +9,7 @@
 #include "lemo/worker/registration.hpp"
 #include "lemo/master/planning.hpp"
 #include "cluster.hpp"
+#include "fixed_sources.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/cli/sql_execution.hpp"
@@ -16,7 +17,6 @@
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/catalyst/plans/logical/hints.hpp"
-#include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/plan/native_query.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/optimizer.hpp"
@@ -27,13 +27,7 @@
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/transaction/internal.hpp"
-#include "lemo/cli/metadata_execution.hpp"
-#include "lemo/common/floating_point.hpp"
-#include <duckdb/common/types/date.hpp>
-#include <duckdb/common/types/timestamp.hpp>
-#include <duckdb/common/types/time.hpp>
-#include <duckdb/common/types/uuid.hpp>
-#include <duckdb/common/types/value.hpp>
+#include "metadata_execution.hpp"
 #include <set>
 #include <any>
 #include "lemo/storage/immutable_file.hpp"
@@ -86,407 +80,6 @@ void wait_for_stop() {
     while (!stopped) std::this_thread::sleep_for(std::chrono::milliseconds(100));
 }
 void require(bool ok,const std::string &message) { if (!ok) throw std::invalid_argument(message); }
-std::optional<int64_t> bigint_literal(lemo::Expression value) {
-    using lemo::ExpressionKind;
-    using lemo::TypeKind;
-    if (value->kind == ExpressionKind::Cast && value->type.kind == TypeKind::BigInt &&
-        value->children.size() == 1) value = value->children.front();
-    if (value->kind != ExpressionKind::Integer ||
-        (value->type.kind != TypeKind::BigInt && value->type.kind != TypeKind::Integer &&
-         value->type.kind != TypeKind::SmallInt)) return {};
-    return value->integer;
-}
-
-std::optional<std::pair<lemo::Expression, int64_t>> bigint_equality(const lemo::Expression &filter) {
-    using lemo::ExpressionKind;
-    if (!filter || filter->kind != ExpressionKind::Compare || filter->name != "=" ||
-        filter->children.size() != 2) return {};
-    auto column = filter->children[0];
-    auto value = filter->children[1];
-    if (value->kind == ExpressionKind::Column) std::swap(column, value);
-    if (column->kind != ExpressionKind::Column || column->type.kind != lemo::TypeKind::BigInt) return {};
-    if (const auto key = bigint_literal(value)) return std::make_pair(column, *key);
-    return {};
-}
-
-std::optional<__int128> decimal_unscaled(std::string_view literal, lemo::DataType type) {
-    if (literal.empty() || !type.precision || type.precision > 38 || type.scale > type.precision) return {};
-    __int128 limit = 1;
-    for (uint32_t i = 0; i < type.precision; ++i) limit *= 10;
-    const bool negative = literal.front() == '-';
-    if (negative) literal.remove_prefix(1);
-    bool any_digit = false, fractional = false;
-    uint32_t scale = 0;
-    __int128 value = 0;
-    for (const char ch : literal) {
-        if (ch == '.' && !fractional && any_digit) {
-            fractional = true;
-            continue;
-        }
-        if (ch < '0' || ch > '9') return {};
-        any_digit = true;
-        if (fractional && scale == type.scale) {
-            if (ch != '0') return {};
-            continue;
-        }
-        if (fractional) ++scale;
-        const int digit = ch - '0';
-        if (value > (limit - 1 - digit) / 10) return {};
-        value = value * 10 + digit;
-    }
-    if (!any_digit) return {};
-    for (; scale < type.scale; ++scale) {
-        if (value > (limit - 1) / 10) return {};
-        value *= 10;
-    }
-    return negative ? -value : value;
-}
-
-std::optional<__int128> partition_literal(const lemo::Expression &value, lemo::DataType type) {
-    using lemo::ExpressionKind;
-    using lemo::TypeKind;
-    if (type.kind == TypeKind::BigInt) return bigint_literal(value);
-    if (type.kind == TypeKind::Integer) {
-        const auto key = bigint_literal(value->kind == ExpressionKind::Cast &&
-            value->type.kind == TypeKind::Integer && value->children.size() == 1
-            ? value->children.front() : value);
-        if (key && *key >= INT32_MIN && *key <= INT32_MAX) return key;
-        return {};
-    }
-    if (type.kind == TypeKind::Boolean && value->kind == ExpressionKind::BooleanLiteral)
-        return value->integer != 0;
-    if (type.kind == TypeKind::Decimal) {
-        auto literal = value;
-        std::vector<lemo::DataType> casts;
-        while (literal->kind == ExpressionKind::Cast && literal->type.kind == TypeKind::Decimal &&
-               literal->children.size() == 1) {
-            casts.push_back(literal->type);
-            literal = literal->children.front();
-        }
-        if (literal->kind != ExpressionKind::Integer && literal->kind != ExpressionKind::DecimalLiteral &&
-            !(literal->kind == ExpressionKind::TextLiteral && !casts.empty())) return {};
-        const auto lexeme = literal->kind == ExpressionKind::Integer ? std::to_string(literal->integer) : literal->name;
-        if (std::any_of(casts.begin(), casts.end(), [&](const auto &cast) { return !decimal_unscaled(lexeme, cast); }))
-            return {};
-        return decimal_unscaled(lexeme, type);
-    }
-    if (type.kind == TypeKind::Uuid && value->kind == ExpressionKind::Cast &&
-        value->type.kind == TypeKind::Uuid && value->children.size() == 1 &&
-        value->children.front()->kind == ExpressionKind::TextLiteral) {
-        duckdb::hugeint_t uuid;
-        if (!duckdb::UUID::FromString(value->children.front()->name, uuid, true)) return {};
-        // UUID manifest summaries follow Java UUID.compareTo, signed high then signed low.
-        const int64_t high = uuid.upper ^ INT64_MIN;
-        return static_cast<__int128>(high) * (__int128{1} << 64) + (uuid.lower ^ (uint64_t{1} << 63));
-    }
-    if (type.kind == TypeKind::Time && value->kind == ExpressionKind::Cast &&
-        value->type.kind == TypeKind::Time && value->children.size() == 1 &&
-        value->children.front()->kind == ExpressionKind::TextLiteral) {
-        const auto &text = value->children.front()->name;
-        duckdb::idx_t position = 0;
-        duckdb::dtime_t time;
-        if (!duckdb::Time::TryConvertTime(text.data(), text.size(), position, time, true) ||
-            position != text.size() || time.value < 0 || time.value >= 86400000000LL) return {};
-        return time.value;
-    }
-    if ((type.kind == TypeKind::Float || type.kind == TypeKind::Double) &&
-        value->kind == ExpressionKind::DoubleLiteral && value->type.kind == type.kind) {
-        const bool single = type.kind == TypeKind::Float;
-        const auto key = duckdb::Value(value->name).DefaultTryCastAs(
-            single ? duckdb::LogicalType::FLOAT : duckdb::LogicalType::DOUBLE);
-        if (!key) return {};
-        if (single) return lemo::float_equality_key(key->GetValueUnsafe<float>());
-        return lemo::float_equality_key(key->GetValueUnsafe<double>());
-    }
-    if ((type.kind == TypeKind::Timestamp || type.kind == TypeKind::TimestampTz) &&
-        value->kind == ExpressionKind::Cast && value->type.kind == type.kind &&
-        value->children.size() == 1 && value->children.front()->kind == ExpressionKind::TextLiteral) {
-        const auto &text = value->children.front()->name;
-        const bool zoned = type.kind == TypeKind::TimestampTz;
-        if (zoned && (text.size() < 3 || text.compare(text.size() - 3, 3, "+00") != 0)) return {};
-        duckdb::timestamp_t time;
-        if (duckdb::Timestamp::TryConvertTimestamp(text.data(), text.size(), time, zoned) !=
-                duckdb::TimestampCastResult::SUCCESS || !time.IsFinite())
-            return {};
-        return time.value;
-    }
-    if (type.kind != TypeKind::Date || value->kind != ExpressionKind::Cast ||
-        value->type.kind != TypeKind::Date || value->children.size() != 1 ||
-        value->children.front()->kind != ExpressionKind::TextLiteral) return {};
-    const auto &text = value->children.front()->name;
-    duckdb::idx_t position = 0;
-    duckdb::date_t date;
-    bool special = false;
-    if (duckdb::Date::TryConvertDate(text.data(), text.size(), position, date, special, true) !=
-            duckdb::DateCastResult::SUCCESS || special || position != text.size()) return {};
-    return date.days;
-}
-
-using PartitionDomain = lemo::IcebergPartitionDomain;
-using ScanDomains = std::map<std::string, lemo::IcebergPartitionDomains>;
-
-PartitionDomain intersect_domains(const PartitionDomain &left, const PartitionDomain &right) {
-    PartitionDomain result{{}, left.includes_null && right.includes_null, {}};
-    if (left.text_values && right.text_values) {
-        auto &values = result.text_values.emplace();
-        std::set_intersection(left.text_values->begin(), left.text_values->end(),
-            right.text_values->begin(), right.text_values->end(), std::inserter(values, values.end()));
-        return result;
-    }
-    auto a = left.intervals.begin(), b = right.intervals.begin();
-    while (a != left.intervals.end() && b != right.intervals.end()) {
-        const auto lower = std::max(a->first, b->first);
-        const auto upper = std::min(a->second, b->second);
-        if (lower <= upper) result.intervals.emplace_back(lower, upper);
-        if (a->second < b->second) ++a;
-        else ++b;
-    }
-    return result;
-}
-
-PartitionDomain union_domains(const PartitionDomain &left, const PartitionDomain &right) {
-    PartitionDomain result{{}, left.includes_null || right.includes_null, {}};
-    if (left.text_values && right.text_values) {
-        result.text_values = left.text_values;
-        result.text_values->insert(right.text_values->begin(), right.text_values->end());
-        return result;
-    }
-    auto a = left.intervals.begin(), b = right.intervals.begin();
-    while (a != left.intervals.end() || b != right.intervals.end()) {
-        const auto &interval = b == right.intervals.end() ||
-            (a != left.intervals.end() && *a < *b) ? *a++ : *b++;
-        if (result.intervals.empty() || result.intervals.back().second < interval.first)
-            result.intervals.push_back(interval);
-        else
-            result.intervals.back().second = std::max(result.intervals.back().second, interval.second);
-    }
-    return result;
-}
-
-void intersect_scan_domains(ScanDomains &result, ScanDomains next) {
-    for (auto &[source, fields] : next) {
-        auto &target = result[source];
-        for (auto &[field, domain] : fields) {
-            auto [it, inserted] = target.try_emplace(field, domain);
-            if (!inserted) it->second = intersect_domains(it->second, domain);
-        }
-    }
-}
-
-ScanDomains union_scan_domains(const ScanDomains &left, const ScanDomains &right) {
-    ScanDomains result;
-    for (const auto &[source, fields] : left) {
-        const auto target = right.find(source);
-        if (target == right.end()) continue;
-        for (const auto &[field, domain] : fields) {
-            const auto other = target->second.find(field);
-            if (other != target->second.end()) result[source].emplace(field, union_domains(domain, other->second));
-        }
-    }
-    return result;
-}
-
-bool add_byte_literal(PartitionDomain &domain, lemo::Expression literal, lemo::TypeKind type) {
-    using lemo::ExpressionKind;
-    using lemo::TypeKind;
-    const auto typed_cast = literal->kind == ExpressionKind::Cast && literal->type.kind == type &&
-        literal->children.size() == 1;
-    if (typed_cast) literal = literal->children.front();
-    if (literal->kind != ExpressionKind::TextLiteral || literal->type.kind != TypeKind::Varchar) return false;
-    if (type == TypeKind::Blob) {
-        if (!typed_cast) return false;
-        const auto bytes = duckdb::Value(literal->name).DefaultTryCastAs(duckdb::LogicalType::BLOB);
-        if (!bytes) return false;
-        domain.text_values->insert(bytes->GetValueUnsafe<std::string>());
-    } else {
-        domain.text_values->insert(literal->name);
-    }
-    return true;
-}
-
-lemo::Expression partition_column(lemo::Expression value) {
-    using lemo::ExpressionKind;
-    using lemo::TypeKind;
-    while (value->kind == ExpressionKind::Cast && value->type.kind == TypeKind::Decimal &&
-           value->children.size() == 1) {
-        const auto &child = value->children.front();
-        if (child->type.kind != TypeKind::Decimal || value->type.scale < child->type.scale ||
-            value->type.precision - value->type.scale < child->type.precision - child->type.scale) break;
-        value = child;
-    }
-    return value;
-}
-
-std::optional<std::pair<lemo::Expression, PartitionDomain>> partition_domain(const lemo::Expression &filter) {
-    using lemo::ExpressionKind;
-    using lemo::TypeKind;
-    constexpr __int128 wide_max = ((__int128{1} << 126) - 1) * 2 + 1;
-    PartitionDomain result;
-    if (filter->kind == ExpressionKind::Compare && filter->children.size() == 2) {
-        auto column = filter->children[0], value = filter->children[1];
-        auto operation = filter->name;
-        if (partition_column(value)->kind == ExpressionKind::Column) {
-            std::swap(column, value);
-            if (operation == "<") operation = ">";
-            else if (operation == "<=") operation = ">=";
-            else if (operation == ">") operation = "<";
-            else if (operation == ">=") operation = "<=";
-        }
-        column = partition_column(column);
-        if (column->kind != ExpressionKind::Column) return {};
-        if (column->type.kind == TypeKind::Varchar || column->type.kind == TypeKind::Blob) {
-            result.text_values.emplace();
-            if (operation != "=" || !add_byte_literal(result, value, column->type.kind)) return {};
-            return std::make_pair(column, std::move(result));
-        }
-        if ((column->type.kind == TypeKind::Float || column->type.kind == TypeKind::Double ||
-             column->type.kind == TypeKind::Uuid) && operation != "=")
-            return {};
-        const auto key = partition_literal(value, column->type);
-        if (!key) return {};
-        const auto max = (column->type.kind == TypeKind::Decimal || column->type.kind == TypeKind::Uuid) ? wide_max : INT64_MAX;
-        const auto min = (column->type.kind == TypeKind::Decimal || column->type.kind == TypeKind::Uuid) ? -wide_max - 1 : INT64_MIN;
-        if (operation == "=") result.intervals.emplace_back(*key, *key);
-        else if (operation == "<=") result.intervals.emplace_back(min, *key);
-        else if (operation == ">=") result.intervals.emplace_back(*key, max);
-        else if (operation == "<") {
-            if (*key != min) result.intervals.emplace_back(min, *key - 1);
-        } else if (operation == ">") {
-            if (*key != max) result.intervals.emplace_back(*key + 1, max);
-        } else return {};
-        return std::make_pair(column, std::move(result));
-    }
-    if (filter->children.empty()) return {};
-    const auto column = partition_column(filter->children.front());
-    if (column->kind != ExpressionKind::Column) return {};
-    const bool text = column->type.kind == TypeKind::Varchar || column->type.kind == TypeKind::Blob;
-    if (text) result.text_values.emplace();
-    else if (column->type.kind != TypeKind::BigInt && column->type.kind != TypeKind::Integer &&
-             column->type.kind != TypeKind::Date && column->type.kind != TypeKind::Boolean &&
-             column->type.kind != TypeKind::Decimal && column->type.kind != TypeKind::Timestamp &&
-             column->type.kind != TypeKind::TimestampTz && column->type.kind != TypeKind::Float &&
-             column->type.kind != TypeKind::Double && column->type.kind != TypeKind::Time &&
-             column->type.kind != TypeKind::Uuid) return {};
-    if (filter->kind == ExpressionKind::IsNull && filter->children.size() == 1) {
-        result.includes_null = true;
-    } else if (!text && filter->kind == ExpressionKind::IsNotNull && filter->children.size() == 1) {
-        result.intervals.emplace_back(-wide_max - 1, wide_max);
-    } else if (filter->kind == ExpressionKind::Scalar && filter->name == "in" && filter->children.size() > 1) {
-        for (auto it = std::next(filter->children.begin()); it != filter->children.end(); ++it) {
-            if ((*it)->kind == ExpressionKind::Null) continue;
-            if (text) {
-                if (!add_byte_literal(result, *it, column->type.kind)) return {};
-                continue;
-            }
-            const auto key = partition_literal(*it, column->type);
-            if (!key) return {};
-            result.intervals.emplace_back(*key, *key);
-        }
-        std::sort(result.intervals.begin(), result.intervals.end());
-        result.intervals.erase(std::unique(result.intervals.begin(), result.intervals.end()), result.intervals.end());
-    } else return {};
-    return std::make_pair(column, std::move(result));
-}
-
-using ScanColumn = std::pair<std::string, uint32_t>;
-using EqualScanColumns = std::map<ScanColumn, std::set<ScanColumn>>;
-
-void propagate_scan_domains(ScanDomains &domains, const EqualScanColumns &equalities) {
-    std::set<ScanColumn> visited;
-    // Bound the additional interval copies when a large domain has many peers.
-    size_t remaining_intervals = 100000;
-    for (const auto &entry : equalities) {
-        const auto &start = entry.first;
-        if (!visited.insert(start).second) continue;
-        std::vector<ScanColumn> component{start};
-        std::optional<PartitionDomain> inferred;
-        for (size_t i = 0; i < component.size(); ++i) {
-            const auto &[source, field] = component[i];
-            const auto source_domains = domains.find(source);
-            if (source_domains != domains.end()) {
-                const auto domain = source_domains->second.find(field);
-                if (domain != source_domains->second.end())
-                    inferred = inferred ? intersect_domains(*inferred, domain->second) : domain->second;
-            }
-            for (const auto &peer : equalities.at(component[i])) {
-                if (visited.insert(peer).second) component.push_back(peer);
-            }
-        }
-        if (!inferred || inferred->intervals.size() > remaining_intervals / component.size()) continue;
-        remaining_intervals -= inferred->intervals.size() * component.size();
-        // Every qualifying row must match all ordinary equality predicates.
-        inferred->includes_null = false;
-        for (const auto &[source, field] : component) domains[source].insert_or_assign(field, *inferred);
-    }
-}
-
-ScanDomains scan_partition_domains(const lemo::NativeQuery &plan, bool propagate_join_keys) {
-    using namespace lemo;
-    const auto *relations = bound_relations(plan);
-    if (!relations || plan.native_blocks.size() != 1 || plan.native_root != 1) return {};
-    const auto &block = plan.native_blocks.front();
-    if (block.kind != NativeQueryKind::Select || !block.subqueries.empty() ||
-        std::any_of(block.joins.begin(), block.joins.end(), [](const auto &join) {
-            return join.kind != NativeJoinKind::Inner;
-        })) return {};
-    std::map<std::string, size_t> occurrences;
-    for (const auto &relation : *relations) ++occurrences[relation.table];
-    std::map<uint32_t, size_t> inputs;
-    for (const auto &input : block.inputs) if (input.source) ++inputs[input.source];
-    const auto resolve_column = [&](const Expression &column) -> std::optional<ScanColumn> {
-        if (column->kind != ExpressionKind::Column ||
-            column->relation_id == 0 || column->relation_id > block.inputs.size()) return {};
-        const auto &input = block.inputs[column->relation_id - 1];
-        if (input.kind != NativeQueryInputKind::Existing || input.query || input.source == 0 ||
-            input.source > relations->size() || inputs.at(input.source) != 1) return {};
-        const auto &relation = relations->at(input.source - 1);
-        // Fixed descriptors are shared per registered name. An occurrence-local
-        // predicate must never narrow another occurrence of the same table.
-        if (occurrences.at(relation.table) != 1) return {};
-        for (const auto &field : relation.definition.schema)
-            if (field.id == column->column_id && field.name == column->name && field.type == column->type)
-                return ScanColumn{relation.table, field.id};
-        return {};
-    };
-    EqualScanColumns equalities;
-    const auto collect = [&](const auto &self, const Expression &filter, bool conjunctive) -> ScanDomains {
-        if (!filter) return {};
-        if (filter->kind == ExpressionKind::And) {
-            ScanDomains result;
-            for (const auto &child : filter->children) intersect_scan_domains(result, self(self, child, conjunctive));
-            return result;
-        }
-        if (filter->kind == ExpressionKind::Or && !filter->children.empty()) {
-            auto result = self(self, filter->children.front(), false);
-            for (auto it = std::next(filter->children.begin()); it != filter->children.end() && !result.empty(); ++it)
-                result = union_scan_domains(result, self(self, *it, false));
-            return result;
-        }
-        if (propagate_join_keys && conjunctive && filter->kind == ExpressionKind::Compare && filter->name == "=" &&
-            filter->children.size() == 2 && filter->children[0]->type.kind == TypeKind::BigInt &&
-            filter->children[1]->type.kind == TypeKind::BigInt) {
-            const auto left = resolve_column(filter->children[0]);
-            const auto right = resolve_column(filter->children[1]);
-            if (left && right && left->first != right->first) {
-                equalities[*left].insert(*right);
-                equalities[*right].insert(*left);
-                return {};
-            }
-        }
-        auto match = partition_domain(filter);
-        if (!match) return {};
-        const auto column = resolve_column(match->first);
-        if (!column) return {};
-        ScanDomains result;
-        result[column->first].emplace(column->second, std::move(match->second));
-        return result;
-    };
-    auto result = collect(collect, block.filter, true);
-    for (const auto &join : block.joins) intersect_scan_domains(result, collect(collect, join.condition, true));
-    if (!result.empty()) propagate_scan_domains(result, equalities);
-    return result;
-}
-
 lemo::Endpoint bind_endpoint(const std::string &s) {
     if (s.size()>2 && s.substr(s.size()-2)==":0") {
         auto endpoint=lemo::Endpoint::parse(s.substr(0,s.size()-1)+"1"); endpoint.port=0; return endpoint;
@@ -977,118 +570,21 @@ bool run_cluster_cli(int argc,char **argv) {
             }
             return targets;
         };
-        enum class SourceAccess { Describe, Read };
-        const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables,managed_target](const std::string &name,const std::optional<lemo::SourceSnapshot> &snapshot,SourceAccess access,const std::shared_ptr<lemo::MetadataReadScope> &scope = {},
-            std::optional<lemo::MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
-            const lemo::IcebergPartitionDomains &partitions = {}, lemo::PartitionFileSelectors *selectors = nullptr,
-            const lemo::PlanningCheck &check_cancelled = {}) {
-            const auto revision=snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt;
-            const auto local=tables.find(name);
-            if(local!=tables.end()){require(!revision,"local source cannot have Catalog revision");return local->second;}
-            const auto remote=catalog_tables.find(name);const auto dynamic=managed_target(name);
-            require(remote!=catalog_tables.end() || dynamic,"unregistered source");
-            if(internal_tables.count(name) && !iceberg_metadata){lemo::CatalogClient catalog(*catalog_endpoint);return lemo::InternalTableFormat{}.plan(catalog.load(remote->second,revision),lemo::LocalFileIO{}).table;}
-            if(iceberg_metadata){
-                lemo::MetadataClient client(*catalog_endpoint);
-                const auto id=lemo::resolve_metadata_table(dynamic?*dynamic:remote->second);
-                if(access==SourceAccess::Describe){
-                    const auto description=snapshot?client.describe_table_version(id,snapshot->metadata_uri).table:client.describe_table(id);lemo::TableDefinition result;result.schema=description.schema;
-                    if(dynamic)require(description.ownership=="managed","dynamic source is not managed");
-                    result.snapshot=lemo::SourceSnapshot{description.table_id,description.revision,description.metadata,description.snapshot};return result;
-                }
-                require(bool(scope),"missing execution read scope");
-                auto read=scope->acquire(id,revision.value_or(0),snapshot?snapshot->table_id:client.describe_table(id,check_cancelled).table_id,
-                                              equality,snapshot_only,check_cancelled);
-                const lemo::SourceSnapshot fixed{read.table_id,read.revision,read.metadata,read.snapshot};
-                if (!read.pinned_iceberg_uuid.empty()) {
-                    lemo::StartupTrace timing("master","query.managed_manifest");
-                    require(snapshot_only && read.files.empty(),"unexpected snapshot-only metadata reply");
-                    const lemo::CatalogSnapshot manifest{read.pinned_iceberg_uuid,name,read.revision,read.metadata,read.schema};
-                    const lemo::IcebergTableFormat format(extensions);
-                    std::unique_ptr<lemo::FileIO> io;
-                    if (read.metadata.rfind("hdfs://",0)==0) {
-                        const auto env=[](const char *key){const auto value=lemo::get_environment(key);return std::string(value?value:"");};
-                        io=std::make_unique<lemo::HdfsFileIO>(env("LEMO_STORAGE_HDFS_WEB_ENDPOINT"),env("LEMO_STORAGE_HDFS_AUTHORITY"),env("LEMO_STORAGE_HDFS_USER"));
-                    } else io=std::make_unique<lemo::LocalFileIO>();
-                    try {
-                        auto scan=format.plan_pinned(manifest,read.snapshot,*io,partitions,bool(selectors));
-                        if (selectors && scan.integer_identity_partition && !scan.file_partition_values.empty()) {
-                            using PartitionValues = decltype(scan.file_partition_values);
-                            auto values = std::make_shared<const PartitionValues>(std::move(scan.file_partition_values));
-                            const auto file_count = scan.table.files.size() + scan.table.object_uris.size();
-                            selectors->insert_or_assign(std::make_pair(read.table_id,read.metadata),
-                                lemo::PartitionFileSelector{*scan.integer_identity_partition,
-                                [name,values=std::move(values),file_count](const std::set<int64_t> &keys) {
-                                    std::set<std::string> excluded;
-                                    for (const auto &[file,value] : *values)
-                                        if (!value || !keys.count(*value)) excluded.insert(file);
-                                    lemo::log_planning_decision("planning","iceberg_partition_pruning",[&](auto &record) {
-                                        record.field("source",name).field("phase","dispatch").field("applied",uint64_t(1))
-                                            .field("manifests_read",uint64_t(0)).field("files_selected",file_count-excluded.size());
-                                    });
-                                    return excluded;
-                                }});
-                        }
-                        auto result=std::move(scan.table);
-                        result.snapshot=fixed;
-                        return result;
-                    } catch (const lemo::IcebergManifestScanLimit &limit) {
-                        // Replay the original transaction. A new acquisition
-                        // could be denied after a concurrent drop or expiry.
-                        auto fallback = client.begin_read_transaction(id,read.transaction_id,read.revision,read.table_id,{},false,check_cancelled);
-                        require(fallback.transaction_id == read.transaction_id && fallback.table_id == read.table_id &&
-                            fallback.revision == read.revision && fallback.metadata == read.metadata &&
-                            fallback.snapshot == read.snapshot && fallback.schema_id == read.schema_id &&
-                            fallback.schema == read.schema && fallback.pinned_iceberg_uuid.empty(),
-                            "metadata scan fallback differs from pinned read");
-                        lemo::log_planning_decision("planning","iceberg_manifest_scan_fallback",[&](auto &record) {
-                            record.field("source",name).field("reason",limit.what());
-                        });
-                        read = std::move(fallback);
-                    }
-                }
-                lemo::TableDefinition result;result.schema=read.schema;result.parquet_read_schema=read.schema;result.empty_source=read.files.empty();
-                for(const auto &file:read.files) {
-                    if (file.rfind("hdfs://",0)==0) result.object_uris.push_back(file);
-                    else result.files.emplace_back(file);
-                }
-                result.snapshot=fixed;return result;
-            }
-            lemo::CatalogClient catalog(*catalog_endpoint);lemo::LocalFileIO io;lemo::IcebergTableFormat format(extensions);
-            return lemo::ScanPlanner(catalog,format,io).plan(remote->second,revision).table;
-        };
+        const lemo::FixedSourceResolver resolve(tables, catalog_tables, catalog_endpoint, extensions,
+            iceberg_metadata, internal_tables, managed_target);
         std::vector<lemo::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
-        const auto fixed_sources = [resolve,authorize,iceberg_partition_pruning,iceberg_join_partition_pruning](const lemo::NativeQuery &plan,const std::string &principal,SourceAccess access,const lemo::PlanningCheck &check_cancelled = {},const std::shared_ptr<lemo::MetadataReadScope> &scope = {},
+        const auto fixed_sources = [resolve,authorize,iceberg_partition_pruning,iceberg_join_partition_pruning](const lemo::NativeQuery &plan,const std::string &principal,lemo::SourceAccess access,const lemo::PlanningCheck &check_cancelled = {},const std::shared_ptr<lemo::MetadataReadScope> &scope = {},
             std::optional<lemo::MetadataIntegerEquality> delete_equality = {}, bool master_scan = false, lemo::PartitionFileSelectors *selectors = nullptr) {
                 if(check_cancelled)check_cancelled();
                 authorize(principal);
                 auto equality = delete_equality;
-                const auto per_source = master_scan && iceberg_partition_pruning ? scan_partition_domains(plan,iceberg_join_partition_pruning) :
-                    ScanDomains{};
+                const auto per_source = master_scan && iceberg_partition_pruning ? lemo::scan_partition_domains(plan,iceberg_join_partition_pruning) :
+                    lemo::ScanDomains{};
                 const lemo::IcebergPartitionDomains no_partitions;
-                const auto *relations = lemo::bound_relations(plan);
-                if (!master_scan && !equality && access == SourceAccess::Read && relations && relations->size() == 1 &&
-                    plan.native_blocks.size() == 1 && plan.native_root == 1) {
-                    const auto &block = plan.native_blocks.front();
-                    const auto &filter = block.filter;
-                    if (block.kind == lemo::NativeQueryKind::Select && block.inputs.size() == 1 &&
-                        block.inputs.front().kind == lemo::NativeQueryInputKind::Existing &&
-                        block.inputs.front().source == 1 && !block.inputs.front().query &&
-                        block.joins.size() == 1 && block.join_root == 1 &&
-                        block.joins.front().source == 1 && block.subqueries.empty()) {
-                        if (const auto match = bigint_equality(filter); match && match->first->relation_id == 1) {
-                            const auto &[column, value] = *match;
-                            const auto &schema = relations->front().definition.schema;
-                            for (const auto &field : schema) {
-                                if (field.id == column->column_id && field.name == column->name &&
-                                    field.type == column->type)
-                                    equality = lemo::MetadataIntegerEquality{field.id, value};
-                            }
-                        }
-                    }
-                }
+                if (!master_scan && !equality && access == lemo::SourceAccess::Read)
+                    equality = lemo::fixed_source_integer_equality(plan);
                 return lemo::resolve_native_sources(plan,[&](const auto &name,const auto &snapshot) {
                     const auto pruning = per_source.find(name);
                     return resolve(name,snapshot,access,scope,snapshot ? equality : std::nullopt,master_scan,
@@ -1113,19 +609,10 @@ bool run_cluster_cli(int argc,char **argv) {
                 try {
                 lemo::PartitionFileSelectors selectors;
                 auto fixed=[&] { lemo::StartupTrace timing("master","query.fixed_sources");
-                    return fixed_sources(plan,principal,SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
+                    return fixed_sources(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
                         engine == PlanningEngine::Spark ? nullptr : &selectors); }();
-                if (!rewrite_files.empty()) {
-                    auto &input = fixed.begin()->second;
-                    const std::set<std::string> paths(rewrite_files.begin(), rewrite_files.end());
-                    auto &uris = input.object_uris;
-                    uris.erase(std::remove_if(uris.begin(), uris.end(), [&](const auto &uri) { return !paths.count(uri); }), uris.end());
-                    auto &files = input.files;
-                    files.erase(std::remove_if(files.begin(), files.end(), [&](const auto &file) {
-                        return !paths.count(file.string());
-                    }), files.end());
-                    require(uris.size() + files.size() == paths.size(), "rewrite inputs differ from the pinned snapshot");
-                }
+                if (!rewrite_files.empty())
+                    lemo::restrict_rewrite_sources(fixed, rewrite_files);
                 auto native_options=lemo::native_entry_options(strategy,native_optimizer);
                 if (rewrite_files.empty()) native_options.partition_files = std::move(selectors);
                 native_options.single_source_partition = !rewrite_files.empty();
@@ -1145,64 +632,18 @@ bool run_cluster_cli(int argc,char **argv) {
                         throw lemo::ClusterQueryError("0A000", "Spark read planning application is unavailable");
                     if (delete_equality || !rewrite_files.empty())
                         throw lemo::ClusterQueryError("0A000", "Spark planning engine is limited to read SELECT requests");
-                    if (native_options.source_layout)
-                        throw lemo::ClusterQueryError("0A000", "Spark read planning does not accept a source layout callback");
-                    lemo::validate_native_query(plan);
-                    require(partitions > 0 && partitions <= 4096,
-                        "Spark read partition count must be 1..4096");
-                    auto query_conf = lemo::sql::internal::SQLConf::create_native_safe();
-                    query_conf->set_conf_string("spark.sql.adaptive.enabled",source_aqe_enabled ? "true" : "false");
-                    query_conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",source_coalesce_enabled ? "true" : "false");
-                    const auto count = static_cast<int32_t>(partitions);
-                    const auto row_groups = native_options.source_row_group_splitting;
-                    const auto packing = native_options.source_small_file_packing;
-                    const auto target_bytes = native_options.source_partition_bytes;
-                    const auto open_cost = native_options.source_file_open_cost_bytes;
-                    lemo::NativeReadPlanningApplication::Configure configure =
-                        [count, row_groups, packing, target_bytes, open_cost, partitions](lemo::execution::PlanningOwnerAccess &access) {
-                            lemo::NativeReadPlanningConfiguration configuration;
-                            configuration.source_single_hash_aqe = true;
-                            auto &options = configuration.session;
-                            // This query's explicit native partition budget also
-                            // supplies the Session-owned Range/LocalTable leaf policy.
-                            options.planner.leaf_node_default_parallelism = count;
-                            options.planner.join_selection.join_selection.num_shuffle_partitions = count;
-                            options.preparations.requirements.num_shuffle_partitions = count;
-                            options.preparations.requirements.default_num_shuffle_partitions = count;
-                            options.preparations.adaptive_execution = false;
-                            options.preparations.exchange_reuse = false;
-                            options.preparations.subquery_reuse = false;
-                            using Captures = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t>;
-                            configuration.split = lemo::NativeFixedSplitProvider::make(access,
-                                Captures(row_groups, packing, target_bytes, open_cost, partitions),
-                                +[](lemo::execution::PlanningOwnerAccess &, const Captures &captures,
-                                        lemo::physical::SourcePartitionDomain domain) {
-                                    auto result = std::get<0>(captures) ?
-                                        lemo::physical::parquet_source_domain_partitions(domain, std::get<2>(captures)) :
-                                        lemo::physical::fixed_source_domain_partitions(domain);
-                                    if (std::get<1>(captures)) result = lemo::physical::pack_source_domain_partitions(domain, std::move(result),
-                                        std::get<2>(captures), std::get<3>(captures), std::get<4>(captures));
-                                    return result;
-                                });
-                            return configuration;
-                        };
-                    const lemo::physical::PlanIdentity identity{
-                        lemo::physical::PlanId(lemo::native_physical::compilation_identity()), 0};
-                    const lemo::physical::SessionId session{lemo::native_physical::compilation_identity()};
-                    // Keep each fixed TableDefinition, including parquet_read_schema,
-                    // intact. Input layout validation remains owned by the native adapter.
-                    std::vector<lemo::MetadataReadJobVersion> read_versions;
-                    if(read_manager && jobs)for(const auto &entry:fixed)if(entry.second.snapshot) {
-                        const auto dynamic=managed_target(entry.first);
-                        const auto named=catalog_tables.find(entry.first);
-                        require(dynamic || named!=catalog_tables.end(),"fixed read has no registered metadata table binding");
-                        read_versions.push_back({lemo::resolve_metadata_table(dynamic?*dynamic:named->second),
-                            *entry.second.snapshot,entry.second.schema});
-                    }
-                    std::optional<lemo::MetadataReadPlanningJobs> fixed_jobs;
-                    if(jobs)fixed_jobs.emplace(*jobs,read_manager.get(),std::move(read_versions));
-                    auto lowered = spark_read_application->compile(plan, std::move(fixed), std::move(query_conf),
-                        std::move(configure), identity, session, check_cancelled,
+                    auto preparation = lemo::prepare_native_read_query(
+                        plan, partitions, native_options, source_aqe_enabled, source_coalesce_enabled);
+                    auto fixed_jobs = lemo::bind_metadata_read_jobs(jobs, read_manager.get(), fixed,
+                        [&](const std::string &name) {
+                            const auto dynamic = managed_target(name);
+                            const auto named = catalog_tables.find(name);
+                            require(dynamic || named != catalog_tables.end(),
+                                "fixed read has no registered metadata table binding");
+                            return lemo::resolve_metadata_table(dynamic ? *dynamic : named->second);
+                        });
+                    auto lowered = spark_read_application->compile(plan, std::move(fixed), std::move(preparation.conf),
+                        std::move(preparation.configure), preparation.identity, preparation.session, check_cancelled,
                         plan.native_blocks.at(plan.native_root - 1).output_schema,fixed_jobs?&*fixed_jobs:nullptr);
                     return std::move(lowered.query);
                 }();
@@ -1220,7 +661,7 @@ bool run_cluster_cli(int argc,char **argv) {
         lemo::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
                 authorize(principal);std::vector<lemo::SourceBinding> bindings;
-                for(const auto &name:names)bindings.push_back(lemo::source_binding(name,resolve(name,{},SourceAccess::Describe)));
+                for(const auto &name:names)bindings.push_back(lemo::source_binding(name,resolve(name,{},lemo::SourceAccess::Describe)));
                 return bindings;
             },std::move(source_catalogs),
             [lower_duckdb,lower_with_scope,planning_runtime,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target]
@@ -1242,168 +683,26 @@ bool run_cluster_cli(int argc,char **argv) {
                             throw lemo::ClusterQueryError("23505", "write operation already registered");
                     }
                     const auto table = internal_target(target.source_name);
-                    const auto catalog = client.describe_catalog_v2(table.catalog);
-                    if (catalog.kind != "internal" || !catalog.catalog.managed)
-                        throw lemo::ClusterQueryError("0A000", "INSERT target is not a managed internal catalog");
-                    const auto description = client.describe_table_version(table, target.snapshot->metadata_uri);
-                    const auto &base = description.table;
-                    require(base.table_id == target.snapshot->table_id && base.revision == target.snapshot->catalog_revision &&
-                            base.snapshot == target.snapshot->snapshot_id && base.schema == target.source_schema,
-                            "fixed Iceberg INSERT target changed");
-                    require(base.format == "iceberg" && base.ownership == "managed" &&
-                            description.layout.specs.size() == 1 &&
-                            description.layout.specs.front().spec_id == description.layout.default_spec_id,
-                            "Iceberg INSERT requires a managed table with one partition specification");
-                    uint32_t partition_source=0;
-                    const auto &partition_fields=description.layout.specs.front().fields;
-                    if(!partition_fields.empty()) {
-                        require(partition_fields.size()==1 && partition_fields.front().transform=="identity" &&
-                                partition_fields.front().source_id>0,"unsupported Iceberg INSERT partition layout");
-                        partition_source=static_cast<uint32_t>(partition_fields.front().source_id);
-                    }
-                    if (!statement.overwrite_partitions.empty() &&
-                        (!partition_source || std::none_of(base.schema.begin(), base.schema.end(), [&](const auto &field) {
-                            return field.id == partition_source && field.type.kind == lemo::TypeKind::BigInt;
-                        })))
-                        throw lemo::ClusterQueryError("0A000","partition overwrite requires a BIGINT identity partition");
-                    std::optional<lemo::MetadataPartitionValues> overwrite_values;
-                    if (statement.overwrite_scope) {
-                        const auto field = std::find_if(base.schema.begin(), base.schema.end(),
-                            [&](const auto &column) { return column.id == partition_source; });
-                        if (!partition_source || field == base.schema.end())
-                            throw lemo::ClusterQueryError("0A000", "partition overwrite requires an identity partition");
-                        overwrite_values = lemo::MetadataPartitionValues{partition_source,
-                            lemo::bind_identity_partition_values(*statement.overwrite_scope, field->type, *planning_runtime)};
-                        lemo::normalize_overwrite_values(*overwrite_values);
-                    }
-                    std::optional<lemo::MetadataIntegerEquality> delete_equality;
-                    if (statement.cow_delete) {
-                        if (partition_source) throw lemo::ClusterQueryError("0A000", "COW DELETE requires an unpartitioned table");
-                        const auto *sources = lemo::bound_relations(statement.query);
-                        require(sources && sources->size() == 1 &&
-                            sources->front().definition.snapshot &&
-                            sources->front().definition.snapshot->table_id == target.snapshot->table_id &&
-                            sources->front().definition.snapshot->metadata_uri == target.snapshot->metadata_uri &&
-                            sources->front().definition.snapshot->catalog_revision == target.snapshot->catalog_revision &&
-                            sources->front().table == target.source_name, "DELETE source differs from the fixed target");
-                        delete_equality = lemo::MetadataIntegerEquality{statement.cow_delete->field_id,statement.cow_delete->value};
-                    }
-                    if (statement.rewrite_partition && !partition_source)
-                        throw lemo::ClusterQueryError("0A000", "file rewrite partition value must match the table layout");
-                    const auto make_write = [table, base, operation, keys=statement.overwrite_partitions,overwrite_values,pg_receipt,delete_equality,
-                        update=statement.cow_update,rewrite_files=statement.rewrite_files,rewrite_partition=statement.rewrite_partition](const std::string &query) {
-                        lemo::MetadataWrite write{table,operation,query,base.table_id,base.metadata,!keys.empty() || overwrite_values.has_value(),base.schema_id,base.schema};
-                        write.overwrite_values = overwrite_values;
-                        write.pg_receipt = pg_receipt;
-                        write.cow_delete = delete_equality;
-                        write.cow_update = update;
-                        write.rewrite_files = rewrite_files;
-                        write.rewrite_partition = rewrite_partition;
-                        if (!keys.empty()) write.overwrite_partitions = keys;
-                        return write;
-                    };
+                    const auto target_write = lemo::prepare_managed_iceberg_target(
+                        client, table, statement, *planning_runtime, operation, pg_receipt);
                     check_cancelled();
                     auto plan = lower_with_scope(statement.query, statement.rewrite_files.empty() ? partitions : 1,
-                        principal, check_cancelled, delete_equality, statement.rewrite_files,false,PlanningEngine::DuckDB);
+                        principal, check_cancelled, target_write.delete_equality, statement.rewrite_files,false,PlanningEngine::DuckDB);
                     const auto lifecycle=plan.lifecycle;
                     try {
-                    lemo::plan_table_output(plan, base.schema, statement.cow_update);
+                    lemo::plan_table_output(plan, target_write.schema, statement.cow_update);
                     for(auto &stage:plan.stages)if(stage.table_output) {
-                        stage.table_output->destination=base.location + "/data/" + operation;
-                        stage.table_output->identity_partition_source=partition_source;
+                        stage.table_output->destination=target_write.location + "/data/" + operation;
+                        stage.table_output->identity_partition_source=target_write.partition_source;
                         const auto *table_write_backend = lemo::get_environment("LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND");
                         const bool native_table_write = table_write_backend &&
                             std::string_view(table_write_backend) == "native";
-                        if ((partition_source || native_table_write) && base.location.rfind("hdfs://", 0) == 0)
+                        if ((target_write.partition_source || native_table_write) && target_write.location.rfind("hdfs://", 0) == 0)
                             stage.table_output->upload_registry = catalog_endpoint->str();
                     }
                     check_cancelled();
-                    return lemo::PreparedClusterWrite{std::move(plan),
-                        [make_write,operation,catalog_endpoint,metadata_writes]
-                        (const std::vector<lemo::ResultManifest> &selected,const std::string &query) {
-                            const auto write = make_write(query);
-                            uint64_t rows = 0;
-                            for (const auto &manifest : selected) for(const auto &file:manifest.outputs) {
-                                require(file.rows <= UINT64_MAX - rows, "INSERT row count overflow");
-                                rows += file.rows;
-                            }
-                            try {
-                                const auto committed = lemo::commit_metadata_output(*catalog_endpoint,metadata_writes,write,selected);
-                                require(!write.cow_delete || committed.deleted_rows.has_value(), "missing DELETE row count");
-                                return lemo::WriteResult{operation,committed.table_id,committed.metadata,
-                                    committed.deleted_rows.value_or(rows),committed.revision};
-                            } catch (const lemo::MetadataError &error) {
-                                const auto state = error.code == lemo::MetadataErrorCode::Conflict ? "40001" :
-                                    error.code == lemo::MetadataErrorCode::Unsupported ? "0A000" :
-                                    write.is_partition_overwrite() && error.code == lemo::MetadataErrorCode::Validation ? "22023" : "08007";
-                                throw lemo::ClusterQueryError(state, std::string(error.what()) + "; operation=" + operation +
-                                    "; recovery=" + (metadata_writes / operation).string());
-                            } catch (const std::exception &error) {
-                                throw lemo::ClusterQueryError("08007", std::string(error.what()) + "; operation=" + operation +
-                                    "; recovery=" + (metadata_writes / operation).string());
-                            }
-                        }, [make_write,operation,catalog_endpoint,metadata_writes](const std::string &query) {
-                            const auto write = make_write(query);
-                            try { lemo::prepare_metadata_output(*catalog_endpoint,metadata_writes,write); }
-                            catch (const lemo::MetadataError &e) {
-                                const auto state = !write.rewrite_files.empty() && e.code == lemo::MetadataErrorCode::Conflict
-                                    ? "40001" : "08007";
-                                throw lemo::ClusterQueryError(state,std::string(e.what()) +
-                                    "; operation=" + operation + "; recovery=" + (metadata_writes/operation).string());
-                            }
-                            catch(const std::exception &e) {throw lemo::ClusterQueryError("08007",std::string(e.what()) +
-                                "; operation=" + operation + "; recovery=" + (metadata_writes/operation).string());}
-                        }, [make_write,catalog_endpoint](const lemo::TaskSpec &task,
-                            const lemo::SchedulingWorker &worker, const lemo::ResultManifest *result,
-                            const std::optional<lemo::SchedulingWorker> &previous, int timeout_ms,
-                            const lemo::CancellationContext &cancelled) {
-                            const auto &id = task.identity;
-                            const auto write = make_write(id.query_id);
-                            lemo::MetadataFile file{id.query_id,id.stage_id,id.task_id,id.attempt_id,
-                                lemo::table_candidate_uri(*task.table_output,id),0,0,{}};
-                            const auto identity = [](const lemo::SchedulingWorker &value) {
-                                std::ostringstream encoded;
-                                encoded << std::quoted(value.endpoint.str()) << ' '
-                                        << std::quoted(value.incarnation) << ' ' << std::quoted(value.registration);
-                                return encoded.str();
-                            };
-                            try {
-                                const auto registered=identity(worker);
-                                lemo::MetadataClient client(*catalog_endpoint);
-                                if(task.table_output->identity_partition_source) {
-                                    std::vector<lemo::MetadataFile> files;
-                                    if(result)for(const auto &output:result->outputs)
-                                        files.push_back({id.query_id,id.stage_id,id.task_id,id.attempt_id,
-                                                         output.uri,output.rows,output.bytes,output.sha256});
-                                    client.record_partition_attempt(write,file,registered,
-                                        previous ? identity(*previous) : std::string{},files,timeout_ms,cancelled);
-                                } else {
-                                    if(result) {
-                                        const auto &output=result->outputs.at(0);
-                                        file.rows=output.rows;file.bytes=output.bytes;file.sha256=output.sha256;file.matched_rows=output.matched_rows;
-                                    }
-                                    client.record_write_attempt(write,file,registered,result!=nullptr,
-                                        previous ? identity(*previous) : std::string{},timeout_ms,cancelled);
-                                }
-                            } catch (const lemo::MetadataError &error) {
-                                if (error.code == lemo::MetadataErrorCode::Unknown ||
-                                    error.code == lemo::MetadataErrorCode::IO)
-                                    throw lemo::NetworkError(error.what());
-                                throw;
-                            }
-                        }, [make_write,catalog_endpoint](const std::string &query) {
-                            const auto write = make_write(query);
-                            lemo::MetadataClient client(*catalog_endpoint);
-                            try {
-                                client.abort(write, 1000);
-                                return;
-                            } catch (const lemo::NetworkError &) {
-                                // Retry the original immutable operation after an unknown response.
-                            } catch (const lemo::MetadataError &error) {
-                                if (error.code != lemo::MetadataErrorCode::Unknown) throw;
-                            }
-                            client.abort(write, 1000);
-                        }};
+                    return lemo::make_cluster_metadata_write(
+                        std::move(plan), *catalog_endpoint, metadata_writes, operation, target_write.make_write);
                     } catch(...) {if(lifecycle)try {lifecycle->finish(false);}catch(...) {}throw;}
                 }
                 lemo::CatalogClient catalog(*catalog_endpoint);
@@ -1438,7 +737,7 @@ bool run_cluster_cli(int argc,char **argv) {
                         catch(const std::exception &e){transaction_cleanup->wake();throw lemo::ClusterQueryError("08007",std::string("internal INSERT not confirmed; operation=")+operation+"; "+e.what());}
                     }};
             },[planning_runtime,fixed_sources](const lemo::NativeAnalysisRequest &request,const std::string &principal) {
-                return lemo::analyze_native_query(request,fixed_sources(request.query,principal,SourceAccess::Describe),planning_runtime);
+                return lemo::analyze_native_query(request,fixed_sources(request.query,principal,lemo::SourceAccess::Describe),planning_runtime);
             },[authorize,internal_target,managed_target,catalog_endpoint,iceberg_metadata](const std::string &bytes) {
                 lemo::wire::SchemaControlRequest request;require(request.ParseFromString(bytes),"invalid DDL request");authorize(request.principal());
                 if(!iceberg_metadata || !catalog_endpoint)throw lemo::ClusterQueryError("0A000","DDL requires Iceberg metadata service");

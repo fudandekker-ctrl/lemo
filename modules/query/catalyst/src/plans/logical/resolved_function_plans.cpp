@@ -1,6 +1,6 @@
 // Apache Spark 4.0.1 v2ResolutionPlans.scala:213-228, fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e. Apache 2.0.
 #include "lemo/catalyst/plans/logical/resolved_function_plans.hpp"
-#include "lemo/sql/internal/connector/v1_function.hpp"
+#include "lemo/catalyst/catalog/functions/v1_function.hpp"
 namespace lemo::catalyst {
 namespace {
 bool same_function(PlanningBorrow<const UnboundFunction> left, PlanningBorrow<const UnboundFunction> right) {

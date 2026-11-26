@@ -27,6 +27,7 @@
 #include "lemo/rdd/native_spark_context.hpp"
 namespace lemo {
 class NativeRDDPlanningServices;
+struct NativePlanningOptions;
 // Real host adapters for the bounded native entry, not test providers. Catalog
 // metadata outside the bound read domain fails explicitly, including namespace
 // and builtin/function lookup. No namespace or builtin registry is invented.
@@ -78,4 +79,13 @@ private:
     const NativePlanningServicesAttachment planning_services_;
     NativeReadPlanningRoots roots_;
 };
+struct NativeReadQueryPreparation {
+    std::shared_ptr<sql::internal::SQLConf> conf;
+    NativeReadPlanningApplication::Configure configure;
+    physical::PlanIdentity identity;
+    physical::SessionId session;
+};
+NativeReadQueryPreparation prepare_native_read_query(
+    const NativeQuery &, uint32_t partitions, const NativePlanningOptions &,
+    bool aqe_enabled, bool coalesce_enabled);
 } // namespace lemo

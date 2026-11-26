@@ -3,3 +3,4 @@ lemo_module(lemo_duckdb_types modules/engine/duckdb/src/task_metrics_state.cpp m
 target_include_directories(lemo_duckdb_types SYSTEM PUBLIC "${DUCKDB_ROOT}/source/src/include"
   "${DUCKDB_ROOT}/source/extension/core_functions/include")
 target_link_libraries(lemo_duckdb_types PUBLIC lemo_common "${DUCKDB_LIBRARY}")
+target_include_directories(lemo_duckdb_types PUBLIC modules/engine/duckdb/include)

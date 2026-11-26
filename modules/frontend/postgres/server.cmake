@@ -26,7 +26,7 @@ add_library(lemo_pg MODULE modules/frontend/postgres/src/pg/resident.c modules/f
 target_compile_options(lemo_pg PRIVATE -Wall -Wextra)
 target_include_directories(lemo_pg PRIVATE include)
 target_include_directories(lemo_pg SYSTEM PRIVATE "${LEMO_PG_SERVER_INCLUDE}")
-target_link_libraries(lemo_pg PRIVATE lemo_frontend_runtime)
+target_link_libraries(lemo_pg PRIVATE lemo_frontend_runtime lemo_common_headers)
 set_target_properties(lemo_pg PROPERTIES PREFIX "" SUFFIX ".so")
 if(APPLE)
   target_link_options(lemo_pg PRIVATE "-undefined" "dynamic_lookup")

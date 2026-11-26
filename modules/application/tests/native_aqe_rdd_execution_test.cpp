@@ -1,5 +1,6 @@
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "native_job_running_cancel_fault.hpp"
+#include "lemo/master/task_scheduler.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include <fstream>
 #include <cstdlib>
@@ -3669,7 +3670,7 @@ int main(int argc,char **argv) {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
-        }));
+        }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         auto root=util::ThreadContext::bind_root();Directory directory;
         if(argc==2 && std::string(argv[1])=="--source-shared-graph-loss") {
             run(directory,true,true,true);directory.success=true;return 0;

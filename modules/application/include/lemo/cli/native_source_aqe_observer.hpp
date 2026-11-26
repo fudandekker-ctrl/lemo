@@ -92,6 +92,16 @@ private:
     Ptr prepare_version(std::shared_ptr<const ExecutionPlanSnapshot> base,
         std::shared_ptr<const ExecutionPlanSnapshot> proposed, std::vector<NativeShuffleQueryStageBinding>,
         const NativeJobCompilation &) const;
+    void bind_compiled_aliases(const std::shared_ptr<const ExecutionPlanSnapshot> &base,
+        const std::shared_ptr<const ExecutionPlanSnapshot> &definition,
+        const std::vector<ReplanBinding> &) const;
+    void install_source_bindings(const std::shared_ptr<const ExecutionPlanSnapshot> &base,
+        const std::shared_ptr<const ExecutionPlanSnapshot> &definition,
+        const std::shared_ptr<const NativeJobCompilation> &, bool read_specs_replayed,
+        const std::vector<uint32_t> &retained,
+        const std::function<std::vector<ReplanBinding>(execution::PlanningOwnerAccess &)> &bindings,
+        const std::shared_ptr<const ExecutionPlanSnapshot> &installed) const;
+
     mutable cppgc::Member<const State> state_;
 };
 // Bound to one registry/query. A replay must create a fresh controller/registry.

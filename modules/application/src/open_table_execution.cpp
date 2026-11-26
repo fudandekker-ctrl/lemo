@@ -1,5 +1,5 @@
+#include "admin_commands.hpp"
 #include "lemo/common/environment.hpp"
-#include "lemo/cli/open_table_execution.hpp"
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
