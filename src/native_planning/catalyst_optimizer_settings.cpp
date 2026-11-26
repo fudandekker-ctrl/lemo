@@ -20,6 +20,9 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
 #include "lemo/native_planning/catalyst_concat.hpp"
+#include "lemo/native_planning/catalyst_like.hpp"
+#include "lemo/native_planning/catalyst_string_predicate.hpp"
+#include "lemo/native_planning/catalyst_string_unary.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -201,6 +204,30 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
         [](c::PlanningOwnerAccess &, const Captures &stored, const c::Concat &original,
                 c::Expression::Children children) {
             return bind_native_concat(*std::get<0>(stored).get().get(), std::move(children), original.function()->kind());
+        });
+    native.like_simplification.validate_source = decltype(native.like_simplification.validate_source)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::Expression::Ptr &expression) {
+            const auto connection = std::get<0>(stored).get().get();
+            if (const auto like = access.cast<const c::Like>(expression)) {
+                (void)restore_native_like(*connection, *like);
+                return;
+            }
+            const auto multi = access.cast<const c::MultiLikeBase>(expression);
+            if (!multi) throw std::invalid_argument("LikeSimplification source must be Like or MultiLike");
+            (void)restore_native_multi_like(*connection, *multi);
+        });
+    native.like_simplification.bind_string_predicate = decltype(native.like_simplification.bind_string_predicate)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::StringPredicate> &request) {
+            return bind_native_string_predicate(*std::get<0>(stored).get().get(), request);
+        });
+    native.like_simplification.bind_length = decltype(native.like_simplification.bind_length)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::Length> &request) {
+            return bind_native_string_unary(*std::get<0>(stored).get().get(), request);
+        });
+    native.like_simplification.bind_comparison = native.unwrap_comparison;
+    native.like_simplification.bind_multi = decltype(native.like_simplification.bind_multi)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::MultiLikeBase> &request) {
+            return bind_native_multi_like(*std::get<0>(stored).get().get(), request);
         });
     native.in_set_conversion_threshold = in_set_threshold;
     native.optimize_in.equality = native.collapse_project.equality;

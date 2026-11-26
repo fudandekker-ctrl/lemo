@@ -39,6 +39,7 @@
 #include "lemo/catalyst/expressions/in_set.hpp"
 #include "lemo/catalyst/expressions/string_expressions.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/regexp_expressions.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <typeinfo>
 #include <unordered_set>
@@ -205,6 +206,23 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         require(rebound->native_binding() == in->native_binding(),
             "native read InSet binding differs from the actual backend");
         (void)compiler.compile(in);
+    } else if (exact<c::Like>(*expression)) {
+        const auto like = c::CurrentAccess::get().cast<const c::Like>(expression);
+        require(like->binding_matches_input(), "native read Like requires its analyzed native definition");
+        (void)compiler.compile(like);
+    } else if (exact<c::LikeAll>(*expression) || exact<c::NotLikeAll>(*expression) ||
+            exact<c::LikeAny>(*expression) || exact<c::NotLikeAny>(*expression)) {
+        const auto multi = c::CurrentAccess::get().cast<const c::MultiLikeBase>(expression);
+        require(multi->binding_matches_input(), "native read MultiLike requires its analyzed native definition");
+        (void)compiler.compile(multi);
+    } else if (exact<c::StartsWith>(*expression) || exact<c::EndsWith>(*expression) || exact<c::Contains>(*expression)) {
+        const auto predicate = c::CurrentAccess::get().cast<const c::StringPredicate>(expression);
+        require(predicate->binding_matches_input(), "native read string predicate requires its analyzed native definition");
+        (void)compiler.compile(predicate);
+    } else if (exact<c::Length>(*expression)) {
+        const auto length = c::CurrentAccess::get().cast<const c::Length>(expression);
+        require(length->binding_matches_input(), "native read Length requires its analyzed native definition");
+        (void)compiler.compile(length);
     } else if (exact<c::Concat>(*expression)) {
         const auto concat = c::CurrentAccess::get().cast<const c::Concat>(expression);
         require(concat->binding_matches_input(), "native read Concat requires its analyzed native definition");

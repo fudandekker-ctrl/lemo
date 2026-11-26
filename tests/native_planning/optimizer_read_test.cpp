@@ -21,6 +21,8 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
 #include "lemo/native_planning/catalyst_concat.hpp"
+#include "lemo/native_planning/catalyst_like.hpp"
+#include "lemo/catalyst/optimizer/like_simplification.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
@@ -1383,6 +1385,106 @@ void combine_concats_default_profile(Fixture &f) {
     check(f.splits->value() == 0, "Concat optimization never reads source partitions");
 }
 
+// Fixed Spark LikeSimplificationSuite: five single-Like classifications,
+// four concrete MultiLike families and residual consumers in default batches.
+void like_simplification_default_profile(Fixture &f) {
+    const auto saved = f.conf->get_all_confs();
+    const auto result_expression = [](const LP &plan) -> c::Expression::Ptr {
+        const auto projection = cast_node<const c::Project>(plan);
+        check(projection && projection->project_list().size() == 1, "LIKE preserves its result Project");
+        const auto alias = cast_node<const c::Alias>(projection->project_list().front());
+        return alias ? alias->child() : projection->project_list().front();
+    };
+    const auto optimize = [&](const LP &plan, bool enabled) {
+        configure_exclusions(f.conf);
+        auto excluded = *f.conf->optimizer_excluded_rules() +
+            ",org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation";
+        if (!enabled) excluded += ",org.apache.spark.sql.catalyst.optimizer.LikeSimplification";
+        f.conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
+        const auto settings = f.settings();
+        const auto bindings = settings.services->values().like_simplification;
+        check(bindings.validate_source && bindings.bind_string_predicate && bindings.bind_length &&
+            bindings.bind_comparison && bindings.bind_multi, "default factory owns every LIKE rewrite collaborator");
+        return node<e::SparkOptimizer>(f.manager, f.session, f.extensions, settings)->execute(plan);
+    };
+    const auto attribute = node<c::AttributeReference>("text", d::LogicalType::VARCHAR, true);
+    const auto local = node<c::LocalRelation>(c::LogicalPlan::Attributes{attribute}, native_data(f.lease,
+        "SELECT v FROM (VALUES ('abc'), ('az'), ('abcz'), ('ab'), ('a%'), (''), (NULL), ('😀x'), ('中文尾'), ('abc')) t(v)"));
+    const auto like = [&](c::Expression::Ptr input, const std::optional<std::string> &pattern, char16_t escape = u'\\') {
+        const auto literal = node<c::Literal>(pattern ? d::Value(*pattern) : d::Value(d::LogicalType::VARCHAR));
+        return bind_native_like(*f.connection, node<c::Like>(input, literal, escape));
+    };
+    const auto many = [&](int kind, c::Expression::Ptr input, c::MultiLikeBase::Patterns patterns) {
+        c::PlanningBorrow<const c::MultiLikeBase> request;
+        switch (kind) {
+        case 0: request = node<c::LikeAll>(input, patterns); break;
+        case 1: request = node<c::NotLikeAll>(input, patterns); break;
+        case 2: request = node<c::LikeAny>(input, patterns); break;
+        default: request = node<c::NotLikeAny>(input, patterns); break;
+        }
+        return bind_native_multi_like(*f.connection, request);
+    };
+    const auto compare = [&](const LP &original, const LP &optimized) {
+        const auto evaluator = f.settings().services->values().local_relations;
+        const auto before = evaluator->project(*cast_node<const c::Project>(original), *local);
+        const auto after = evaluator->project(*cast_node<const c::Project>(optimized), *local);
+        check(native_local_relation_data(*before)->equals(*native_local_relation_data(*after)),
+            "default LIKE rewrite preserves Boolean type and native Unicode/NULL/overlap/duplicate results");
+    };
+    for (bool enabled : {false, true}) {
+        for (const auto &pattern : std::vector<std::optional<std::string>>{
+                "a%", "%z", "a%z", "%b%", "abc", "", std::nullopt,
+                "%", "%%", "a_", "a\\%", "😀%", "中%尾"}) {
+            const auto original = project(like(attribute, pattern), local);
+            const auto optimized = optimize(original, enabled);
+            const auto result = result_expression(optimized);
+            const bool matched = !pattern || (*pattern != "%" && *pattern != "%%" && *pattern != "a_" && *pattern != "a\\%");
+            check(bool(cast_node<const c::Like>(result)) == !(enabled && matched),
+                "only source-matching single LIKE patterns are replaced, including NULL before escape checks");
+            compare(original, optimized);
+        }
+        const auto escaped = project(like(attribute, std::string("a#%"), u'#'), local);
+        const auto preserved_escape = optimize(escaped, enabled);
+        check(bool(cast_node<const c::Like>(result_expression(preserved_escape))), "custom escape patterns retain original LIKE");
+        compare(escaped, preserved_escape);
+        for (int kind = 0; kind < 4; ++kind) {
+            const c::MultiLikeBase::Patterns patterns{"a%", "%z", "a%z", "%b%", "abc", "", "a_", "a\\%", std::nullopt, "a%"};
+            const auto raw = many(kind, attribute, patterns);
+            const auto original = project(raw, local);
+            const auto optimized = optimize(original, enabled);
+            const bool residual = result_expression(optimized)->exists([&](const c::Expression::Ptr &expression) {
+                const auto node = cast_node<const c::MultiLikeBase>(expression);
+                if (!node) return false;
+                check(typeid(*node) == typeid(*raw) && node->binding_matches_input() && node->patterns() ==
+                    (enabled ? c::MultiLikeBase::Patterns{"a_", "a\\%", std::nullopt} : patterns),
+                    "residual MultiLike preserves concrete class, pattern order and current native binding");
+                return true;
+            });
+            check(residual, "default rewrite retains and rebinds unsimplified MultiLike patterns");
+            compare(original, optimized);
+            for (const auto &set : std::vector<c::MultiLikeBase::Patterns>{{}, {std::nullopt}, {"a_", "a\\%"}, {"a%"}}) {
+                const auto single = project(many(kind, attribute, set), local);
+                const auto result = optimize(single, enabled);
+                const bool replaced = enabled && set == c::MultiLikeBase::Patterns{"a%"};
+                check(bool(cast_node<const c::MultiLikeBase>(result_expression(result))) == !replaced,
+                    "no-match/empty/all-NULL preserves MultiLike while no-residual pattern consumes it");
+                compare(single, result);
+            }
+        }
+        rejects<std::invalid_argument>([&] {
+            optimize(project(node<c::Like>(attribute, node<c::Literal>(d::Value("a%"))), local), enabled);
+        });
+        // Supplementary prefix/suffix thresholds cannot reuse JVM UTF-16
+        // length with DuckDB character Length. The original LIKE stays legal.
+        const auto supplementary = project(like(attribute, std::string("😀%x")), local);
+        if (enabled) rejects<c::UnsupportedLikeSimplificationPath>([&] { optimize(supplementary, enabled); });
+        else compare(supplementary, optimize(supplementary, enabled));
+    }
+    f.conf->unset_conf("spark.sql.optimizer.excludedRules");
+    f.conf->set_conf(saved);
+    check(f.splits->value() == 0, "LIKE default optimization never reads source partitions");
+}
+
 void local_materialization_profile(Fixture &f) {
     const auto key = node<c::AttributeReference>("value", d::LogicalType::BIGINT, true);
     const auto input = node<c::LocalRelation>(c::LogicalPlan::Attributes{key}, native_data(f.lease,
@@ -1617,7 +1719,7 @@ int main() {
             heap.invoke([&](PlanningOwnerAccess &){
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); case_conversion_default_profile(fixture); combine_concats_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); case_conversion_default_profile(fixture); combine_concats_default_profile(fixture); like_simplification_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
             });
             factory_lifetime_contract(heap,ansi);

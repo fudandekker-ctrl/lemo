@@ -4165,7 +4165,7 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 <a id="like-simplification-qualification"></a>
 ## LikeSimplification：原五分支、四Multi与获批原生资格
 
-固定Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的`optimizer/expressions.scala:751–837`和完整`LikeSimplificationSuite.scala`已实际读取；当前Like/四Multi及native接缝由[表达式owner](catalyst-expressions.md#like-family)拥有。本节拥有该规则的机制、反例、适配决定与剩余合同；**完整Rule已按获批资格实现并有真实内部消费，完整Operator默认组仍拒绝**，不以直接构造source replacement的测试充当规则消费者。
+固定Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的`optimizer/expressions.scala:751–837`和完整`LikeSimplificationSuite.scala`已实际读取；当前Like/四Multi及native接缝由[表达式owner](catalyst-expressions.md#like-family)拥有。本节拥有该规则的机制、反例、适配决定与剩余合同；**完整Rule已按获批资格实现并有真实内部消费；本节下文分别记录默认原生接线和运行证据**，不以直接构造source replacement的测试充当规则消费者。
 
 必要源合同已核：QueryPlan.transformAllExpressionsWithPruning按LIKE_FAMLIY及原RuleId遍历，跳过子查询内部计划；普通Like只匹配字符串Literal，NULL在escape检查前直接BOOLEAN NULL；非NULL先跳过含当前escapeChar的模式，再按prefix%、%suffix、prefix%suffix、%infix%、纯文字/空串五分支整串匹配。单独%、%%、_或多余%不自动变常量。Multi只在CollapseProject.isCheap(child)时分割，replacement/remaining分别保序、保重复，NULL与不可简化模式留原族；replacement为空原对象不变。四具体类按ALL/ANY、逐pattern NOT及PredicateHelper原两两自底向上balanced配对重建，非普通左折叠；残留with_new_patterns会使旧native definition失效，必须重新绑定并保具体类/输入/模式序列。
 
@@ -4187,7 +4187,11 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 
 [真实规则测试](../../tests/catalyst/like_simplification_test.cpp)使用源Like Simplification Once；现有Optimizer通过query-owned Services实际消费该Rule，动态optional排除保留合法原式，完整默认仍抛UnsupportedOptimizerPath。五分支、空Equal/BMP阈值/前缀等安全非BMP、四Multi的残留刷新/NULL/duplicate、六叶原两两树形及逐项NOT、批准资格拒绝、NoCheap/NoMatch不误拒、bad source/factory拒绝、ExprId/Origin/tag和不进入ScalarSubquery内部计划均有实际断言；before/after经完整native Task与binary往返对照。三项最终集中记录通过（新Rule、真实Optimizer框架、module_boundaries），最终源码/制品指纹已核；既有资格r5是改写前取证基线，不拼为当前完整默认链通过。独立代理完整审查生产、测试及边界，未发现剩余可操作问题，文档收尾另核；共享checkout独立上下文，不是机器/源码隔离。
 
-剩余必要合同：当前限定Rule已迁，原默认Operator尚未接入OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、OptimizeCsvJsonExprs四条，其中[OptimizeRand已有完整源码候选](#optimize-rand)，其余三条仍无候选，UnwrapCastInBinaryComparison已有统一数值及日期分支候选，但Date→Timestamp原生资格、正式装配及验证仍未闭合（见[规则状态](#simplify-casts)），另有其它组、正式服务供给/完整默认组合。非法残留模式全部短路/错误域、更多collation/escape及其它类型、原生primitive篡改注入和其它运行配置仍未核证；额外类型/重载可暂缓且明确拒绝，原规则身份/机制/错误与求值次数资格不能当作非阻塞细节跳过。尚无可靠完整Optimizer批次/时间区间，本轮是原OP2必要资格依赖的展开，不扩大原功能范围或改变剩余分母。
+默认 `make_native_read_optimizer_settings` 已装配 source validator、StringPredicate、Length、同型比较和残留 MultiLike 五项原生服务。read-profile 前后准入永久 Like/四具体 MultiLike，以及规则生成的 StartsWith/EndsWith/Contains/Length；检查原生绑定，交给现有 compiler 恢复私有 provider/快照，并递归校验所有实际子表达式。原遍历、分支顺序、balanced 重建及默认双 Operator Optimization 批次位置未改；关闭规则时保留合法原 LIKE/MultiLike。
+
+`tests/native_planning/optimizer_read_test.cpp::like_simplification_default_profile` 补写默认工厂与默认批次五种单 LIKE 改写、NULL、escape、underscore/百分号保留、BMP/安全非 BMP prefix、四 Multi 的残留具体类/模式顺序/绑定刷新、空/全 NULL/无 residual、规则开关和未绑定拒绝。真实 LocalRelation/evaluator 对比原式/优化式 Boolean 类型、NULL、重复、重叠前后缀与 Unicode 值；关闭独立 ConstantFolding/ConvertToLocalRelation 保持规则可达。补充平面 prefix/suffix 继续按现有资格明确拒绝，禁用优化的原式仍可计算。本次代码和新增断言未编译、未运行；旧内部夹具结果不认证当前默认链。
+
+剩余资格仍包括非法残留模式全部短路/错误域、非 plain/default collation、更多 escape/类型、原生 primitive 篡改与其它运行配置；现有 adapter 对不合格输入明确拒绝，不复制 JVM 匹配或改用 C++ 求值。完整优化器的其他缺口归[框架 owner](#optimizer-framework)，不由本节旧规则数量或历史估算推断；JSON/CSV 与 Rand 随本轮既定边界保留。
 
 
 <a id="normalize-floating-numbers"></a>
