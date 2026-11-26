@@ -53,6 +53,50 @@ class PreparationContracts(unittest.TestCase):
                 stream.addfile(entry, io.BytesIO(data))
         self.record(archive)
 
+    def test_aggregate_cache_uses_selected_grpc_install_for_explicit_hdfs_sdk(self):
+        kit = self.root / 'aggregate'
+        (kit / 'grpc').mkdir(parents=True)
+        sdk = self.root / 'hdfspp'
+        self.environment.hdfspp = sdk
+        self.environment.args.hdfspp_root = sdk
+        self.environment.args.native_package_only = True
+        with patch('native_package.acquire', return_value=kit), \
+                patch('bootstrap_boost.verified', return_value=True), \
+                patch('bootstrap_hdfspp.verified', side_effect=lambda root, directory, grpc: grpc == str(kit / 'grpc')) as verify:
+            plan = preflight.inspect(self.environment, {'native', 'hdfspp'})
+        self.assertEqual(plan['status'], 'ready', plan['errors'])
+        verify.assert_called_once_with(self.root, sdk, str(kit / 'grpc'))
+
+    def test_diagnostic_explicit_root_is_archive_source_not_a_reusable_sdk(self):
+        import shutil
+        ordinary = self.root / 'ordinary-sdk'
+        ordinary.mkdir()
+        self.environment.args.duckdb_root = ordinary
+        self.environment.args.duckdb_parquet_diagnostics = True
+        self.environment.diagnostic_source = ordinary
+        ready = preflight.component_ready
+        with self.sources(), patch('test_environment.verify_duckdb', return_value=False) as verify:
+            self.assertIsNone(ready(self.environment, 'duckdb'))
+            verify.assert_called_once_with(self.root, self.environment.duckdb)
+            with self.assertRaisesRegex(RuntimeError, 'Diagnostic DuckDB archive missing'):
+                preflight.component_sources(self.environment, 'duckdb')
+            for name in ('duckdb-shared-libs-linux-amd64.tar.gz', 'v2.0.0-source.tar.gz'):
+                shutil.copyfile(self.materials / name, ordinary / name)
+            inputs = preflight.component_sources(self.environment, 'duckdb')
+            self.assertEqual(inputs[:2], [str(ordinary / name) for name in
+                ('duckdb-shared-libs-linux-amd64.tar.gz', 'v2.0.0-source.tar.gz')])
+        with patch('test_environment.verify_duckdb', return_value=True):
+            self.assertEqual(ready(self.environment, 'duckdb'), str(self.environment.duckdb))
+
+    def test_cold_diagnostics_without_explicit_root_uses_repository_archives(self):
+        self.environment.args.duckdb_parquet_diagnostics = True
+        self.environment.diagnostic_source = self.environment.duckdb
+        self.environment.duckdb = self.root / 'diagnostic-sdk'
+        with self.sources():
+            inputs = preflight.component_sources(self.environment, 'duckdb')
+        self.assertEqual(inputs, [str(self.materials / name) for name in
+            ('duckdb-shared-libs-linux-amd64.tar.gz', 'v2.0.0-source.tar.gz', 'httpfs-source.tar.gz')])
+
     def record(self, path):
         self.records = [r for r in self.records if r['name'] != path.name]
         self.records.append({'name': path.name, 'path': 'downloads/' + path.name,
@@ -117,6 +161,36 @@ class PreparationContracts(unittest.TestCase):
         self.assertEqual(len(result['components']), 5)
         self.assertTrue(all(x['action'].startswith('prepare') for x in result['components']))
         self.assertFalse(self.environment.deps.exists())
+
+    def test_hdfs_materials_are_checked_by_the_shared_preflight(self):
+        import bootstrap_hdfspp as sdk
+        self.environment.hdfspp = self.root / 'sdk'
+        archive = self.bytes('hadoop.tar.gz', b'pinned hdfs source')
+        with self.sources(), patch.object(sdk, 'PINS', {'hadoop.tar.gz': ('fixed-url', archive)}):
+            result = preflight.inspect(self.environment, {'native', 'hdfspp'})
+            self.assertEqual(result['errors'], [])
+            self.assertEqual(result['components'][-1]['name'], 'hdfspp')
+            self.assertEqual(result['components'][-1]['action'], 'prepare')
+            (self.materials / 'hadoop.tar.gz').write_bytes(b'corrupt')
+            result = preflight.inspect(self.environment, {'native', 'hdfspp'})
+            self.assertEqual(result['components'][-1]['action'], 'blocked')
+            self.assertTrue(result['errors'])
+        self.assertFalse(self.environment.deps.exists())
+
+    def test_hdfs_explicit_sdk_requires_the_selected_grpc(self):
+        import bootstrap_hdfspp as sdk
+        self.environment.hdfspp = self.root / 'sdk'
+        self.environment.args.hdfspp_root = self.environment.hdfspp
+        grpc = self.root / 'grpc'; grpc.mkdir()
+        with self.sources(), patch.object(preflight, 'component_ready', return_value=str(grpc)), \
+                patch.object(sdk, 'verified', return_value=True) as verified:
+            result = preflight.inspect(self.environment, {'native', 'hdfspp'})
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(result['components'][-1]['action'], 'reuse')
+        verified.assert_called_once_with(self.root, self.environment.hdfspp, str(grpc))
+        with self.sources(), patch.object(sdk, 'verified', return_value=False):
+            result = preflight.inspect(self.environment, {'native', 'hdfspp'})
+        self.assertIn('Explicit libhdfspp SDK', '\n'.join(result['errors']))
 
     def test_missing_inputs_are_aggregated_before_any_prepare(self):
         with self.sources():

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -42,17 +43,87 @@ def load_module(root, name):
     return module
 
 
-def default_jobs(cpus=None, memory=None):
-    cpus = cpus or os.cpu_count() or 2
-    if memory is None:
+def available_cpu_count():
+    """Effective online/affinity/quota capacity, not a momentary idle sample."""
+    cpus = os.cpu_count() or 2
+    try:
+        cpus = min(cpus, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        pass
+    if platform.system() == 'Darwin':
         try:
-            memory = (int(subprocess.check_output(['sysctl', '-n', 'hw.memsize'], text=True))
-                      if platform.system() == 'Darwin' else
-                      os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES'))
-        except (OSError, ValueError, subprocess.CalledProcessError):
-            memory = 4 * 1024**3
-    slots = max(1, memory // (2 * 1024**3))
-    return min(8, cpus, slots), min(12, cpus, slots)
+            active = int(subprocess.check_output(['sysctl', '-n', 'hw.activecpu'], text=True, timeout=2))
+            if active > 0:
+                cpus = min(cpus, active)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    elif platform.system() == 'Linux':
+        try:
+            quota, period = Path('/sys/fs/cgroup/cpu.max').read_text().split()
+            if quota != 'max':
+                cpus = min(cpus, max(1, int(quota) // int(period)))
+        except (OSError, ValueError, ZeroDivisionError):
+            try:
+                quota = int(Path('/sys/fs/cgroup/cpu/cpu.cfs_quota_us').read_text())
+                period = int(Path('/sys/fs/cgroup/cpu/cpu.cfs_period_us').read_text())
+                if quota > 0:
+                    cpus = min(cpus, max(1, quota // period))
+            except (OSError, ValueError, ZeroDivisionError):
+                pass
+    return max(1, cpus)
+
+
+def available_memory_bytes():
+    """Conservative available RAM estimate; never use swap as build capacity."""
+    try:
+        if platform.system() == 'Darwin':
+            output = subprocess.check_output(['vm_stat'], text=True, timeout=2)
+            page_size = int(re.search(r'page size of (\d+) bytes', output).group(1))
+            pages = dict(re.findall(r'^Pages (free|inactive):\s+(\d+)', output, re.M))
+            # Exclude active, wired and compressed pages, and avoid counting
+            # speculative/purgeable categories on top of free/inactive pages.
+            available = sum(int(pages[name]) for name in ('free', 'inactive')) * page_size
+        elif platform.system() == 'Linux':
+            counters = dict(re.findall(r'^(MemAvailable|MemFree|Buffers|Cached):\s+(\d+)',
+                                      Path('/proc/meminfo').read_text(), re.M))
+            available = (int(counters['MemAvailable']) if 'MemAvailable' in counters else
+                         sum(int(counters[name]) for name in ('MemFree', 'Buffers', 'Cached'))) * 1024
+            for limit_path, used_path in (
+                    ('/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory.current'),
+                    ('/sys/fs/cgroup/memory/memory.limit_in_bytes', '/sys/fs/cgroup/memory/memory.usage_in_bytes')):
+                try:
+                    limit = Path(limit_path).read_text().strip()
+                    if limit == 'max':
+                        continue
+                    limit = int(limit)
+                    if limit < 0:
+                        raise ValueError('negative memory limit')
+                except (OSError, ValueError):
+                    continue
+                available = min(available, limit)
+                try:
+                    used = int(Path(used_path).read_text())
+                    if used < 0:
+                        raise ValueError('negative memory usage')
+                    available = min(available, max(0, limit - used))
+                except (OSError, ValueError):
+                    available = min(available, 2 * 1024**3)
+                break
+        else:
+            return 2 * 1024**3
+        return max(0, available)
+    except (OSError, ValueError, KeyError, AttributeError, subprocess.SubprocessError):
+        return 2 * 1024**3
+
+
+def default_jobs(cpus=None, memory=None):
+    cpus = available_cpu_count() if cpus is None else max(1, cpus)
+    memory = available_memory_bytes() if memory is None else max(0, memory)
+    cpu_budget = max(1, cpus - max(1, (cpus + 3) // 4))
+    memory_budget = max(0, memory - max(2 * 1024**3, memory // 4))
+    test_slots = max(1, memory_budget // (2 * 1024**3))
+    compile_slots = max(1, memory_budget // (3 * 1024**3))
+    return min(8, cpu_budget, test_slots), min(12, cpu_budget, compile_slots)
 
 
 def python_versions(python):
@@ -364,7 +435,18 @@ class Environment:
         if 'hdfspp' in features:
             sdk = load_module(self.root, 'bootstrap_hdfspp')
             if not getattr(self, 'grpc_prefix', ''):
-                raise EnvironmentError('native HDFS SDK requires a verified gRPC dependency prefix')
+                if 'native' not in features or self.args.grpc_build != 'cached':
+                    raise EnvironmentError('native HDFS SDK requires cached native gRPC dependencies')
+                import build_cache
+                self.grpc_prefix = str(build_cache.grpc_package(
+                    self.root, self.grpc, self.args.build_type, self.args.build_jobs,
+                    build_cache.launcher(self.args.compiler_cache), self.command, prepare))
+                if prepare:
+                    staging = local_path(self.root, Path(self.grpc_prefix).parent / 'build')
+                    if staging.is_symlink():
+                        raise EnvironmentError('Refusing symlinked dependency staging directory')
+                    if staging.is_dir():
+                        shutil.rmtree(staging)
             arguments = ['--destination', self.hdfspp, '--grpc-prefix', self.grpc_prefix, '--jobs', str(self.args.build_jobs)]
             cache = getattr(self.args, 'hdfspp_archive_cache', None)
             if cache: arguments += ['--archive-cache', cache]
