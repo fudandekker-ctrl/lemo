@@ -23,6 +23,10 @@
 #include "lemo/catalyst/expressions/virtual_column.hpp"
 #include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include "lemo/catalyst/util/pretty_expression.hpp"
+#include "lemo/catalyst/expressions/bitwise_expressions.hpp"
+#include "lemo/catalyst/expressions/math_expressions.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 namespace lemo::catalyst {
 ResolveGroupingAnalytics::GCArgs ResolveGroupingAnalytics::prepare(PlanningOwnerAccess &access,
     PlanningBorrow<const CatalogManager> catalog, ColumnResolutionSettings settings,
@@ -39,7 +43,7 @@ bool ResolveGroupingAnalytics::has_grouping_function(const Expression::Ptr &expr
     });
 }
 Expression::Ptr ResolveGroupingAnalytics::replace_grouping_func(const Expression::Ptr &expression,
-    const Exprs &groups, const Expression::Ptr &gid) const {
+    const Exprs &groups, const Expression::Ptr &gid) {
     return expression->transform_down([&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
         if (const auto grouping = CurrentAccess::get().cast<const GroupingID>(e)) {
             const auto &args = grouping->group_by_exprs();
@@ -53,12 +57,20 @@ Expression::Ptr ResolveGroupingAnalytics::replace_grouping_func(const Expression
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, gid, to_pretty_sql(e)); }();
         }
         if (const auto grouping = CurrentAccess::get().cast<const Grouping>(e)) {
-            if (std::none_of(groups.begin(), groups.end(), [&](const auto &g) { return g->semantic_equals(*grouping->child()); })) {
+            const auto found = std::find_if(groups.begin(), groups.end(), [&](const auto &g) { return g->semantic_equals(*grouping->child()); });
+            if (found == groups.end()) {
                 throw QueryCompilationErrors::grouping_col_invalid_error(*grouping->child(), groups);
             }
-            // No local evaluator or stand-in expression: migrate Spark's ShiftRight /
-            // BitwiseAnd nodes and native bindings before enabling this path.
-            throw UnsupportedAnalysisPath("ResolveGroupingAnalytics GROUPING native ShiftRight/BitwiseAnd binding");
+            auto access = CurrentAccess::get();
+            const auto index = static_cast<size_t>(found - groups.begin());
+            const auto shifted = NodeFactory<ShiftRight>::make(access, gid,
+                NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(static_cast<int32_t>(groups.size() - 1 - index))));
+            const auto masked = NodeFactory<BitwiseAnd>::make(access, shifted,
+                NodeFactory<Literal>::make(access, duckdb::Value::BIGINT(1)));
+            // Retain the native public Grouping BIGINT contract; Spark's
+            // final ByteType cast is adapted to this node's owned result type.
+            const auto result = NodeFactory<Cast>::make(access, masked, grouping->data_type());
+            return NodeFactory<Alias>::make(access, result, to_pretty_sql(e));
         }
         return {};
     });
@@ -99,7 +111,7 @@ PlanningBorrow<const Expand> ResolveGroupingAnalytics::construct_expand(const Ba
     return Expand::from_grouping_sets(selected_attrs, aliases, expanded, gid, child);
 }
 Aggregate::AggregateList ResolveGroupingAnalytics::construct_aggregate_exprs(const Exprs &groups,
-    const Aggregate::AggregateList &aggregations, const Aliases &aliases, const Exprs &attrs, const AttributePtr &gid) const {
+    const Aggregate::AggregateList &aggregations, const Aliases &aliases, const Exprs &attrs, const AttributePtr &gid) {
     std::function<Expression::Ptr(const Expression::Ptr &)> replace = [&](const Expression::Ptr &e) -> Expression::Ptr {
         // Aggregate arguments must keep reading the original, never NULL-expanded, input.
         if (CurrentAccess::get().cast<const AggregateExpression>(e)) return e;
@@ -116,11 +128,15 @@ Aggregate::AggregateList ResolveGroupingAnalytics::construct_aggregate_exprs(con
 }
 PlanningBorrow<const Aggregate> ResolveGroupingAnalytics::construct_aggregate(const GroupingAnalytics::Result &groups,
     const Aggregate::AggregateList &aggregations, const Ptr &child) const {
-    const size_t limit = integer_grouping_id() ? 32 : 64;
+    return expand_grouping_aggregate(groups, aggregations, child, integer_grouping_id());
+}
+PlanningBorrow<const Aggregate> ResolveGroupingAnalytics::expand_grouping_aggregate(const GroupingAnalytics::Result &groups,
+    const Aggregate::AggregateList &aggregations, const Ptr &child, bool legacy_integer_grouping_id) {
+    const size_t limit = legacy_integer_grouping_id ? 32 : 64;
     if (groups.group_by_exprs.size() > limit) throw QueryCompilationErrors::grouping_size_too_large_error(limit);
     const auto aliases = construct_group_by_alias(groups.group_by_exprs);
     auto gid = [&] { auto access = CurrentAccess::get(); return NodeFactory<AttributeReference>::make(access, VirtualColumn::grouping_id_name,
-        GroupingID::grouping_id_type(integer_grouping_id()), false); }();
+        GroupingID::grouping_id_type(legacy_integer_grouping_id), false); }();
     const auto expand = construct_expand(groups.selected_group_by_exprs, child, aliases, gid);
     const auto output = expand->output();
     Exprs attrs(output.begin() + child->output().size(), output.end());

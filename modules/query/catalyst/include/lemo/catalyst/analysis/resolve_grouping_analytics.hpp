@@ -36,15 +36,20 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); ColumnResolutionHelper::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
     static bool has_grouping_function(const Expression::Ptr &);
+    // Shared source rewrite for native-semantic grouping-set preparation.
+    // Native binding still follows construction; this never evaluates rows.
+    static Expression::Ptr replace_grouping_func(const Expression::Ptr &,
+        const Expression::Children &, const Expression::Ptr &);
+    static PlanningBorrow<const Aggregate> expand_grouping_aggregate(const GroupingAnalytics::Result &,
+        const Aggregate::AggregateList &, const Ptr &, bool legacy_integer_grouping_id = false);
 private:
     using Exprs = Expression::Children;
     using Aliases = std::vector<PlanningBorrow<const Alias>>;
-    Expression::Ptr replace_grouping_func(const Expression::Ptr &, const Exprs &, const Expression::Ptr &) const;
     static Aliases construct_group_by_alias(const Exprs &);
     static PlanningBorrow<const Expand> construct_expand(const BaseGroupingSets::Groups &,
         const Ptr &, const Aliases &, const AttributePtr &);
-    Aggregate::AggregateList construct_aggregate_exprs(const Exprs &, const Aggregate::AggregateList &,
-        const Aliases &, const Exprs &, const AttributePtr &) const;
+    static Aggregate::AggregateList construct_aggregate_exprs(const Exprs &, const Aggregate::AggregateList &,
+        const Aliases &, const Exprs &, const AttributePtr &);
     PlanningBorrow<const Aggregate> construct_aggregate(const GroupingAnalytics::Result &,
         const Aggregate::AggregateList &, const Ptr &) const;
     static Exprs find_grouping_exprs(const Ptr &);
