@@ -1,6 +1,7 @@
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include <algorithm>
 #include "lemo/execution/sql_execution_rdd.hpp"
@@ -204,21 +205,32 @@ NativeAdaptiveSparkPlanExec::StageReuseSelection NativeAdaptiveSparkPlanExec::se
         const auto selected_shuffle=cached->shuffle();
         e::SparkPlan::Ptr producer=selected_shuffle->make_copy({selected_shuffle->child()});
         producer->copy_tags_from(*source);
+        auto logical=source->get_tag_value(TEMP_LOGICAL_PLAN_TAG);
+        if (!logical) if (auto own=source->logical_link()) logical=own;
+        if (!logical) logical=source->collect_first<c::LogicalPlan::Ptr>([](const auto &node) -> std::optional<c::LogicalPlan::Ptr> {
+            if (auto temporary=node->get_tag_value(TEMP_LOGICAL_PLAN_TAG)) return temporary;
+            if (auto own=node->logical_link()) return own;
+            return {};
+        });
+        if (!logical) throw std::logic_error("source reuse occurrence lost its logical link");
+        producer->set_tag_value(e::SparkPlan::LOGICAL_PLAN_TAG,*logical);
         const auto actual=producer->output(), output=source->output();
         if (actual.size()!=output.size()) throw std::logic_error("source reuse changed its output width");
         e::ProjectExec::NamedList aliases;
         bool changed=false;
         for (size_t i=0;i<output.size();++i) {
-            if (actual[i]->fast_equals(*output[i])) { aliases.push_back(actual[i]); continue; }
+            changed|=!actual[i]->fast_equals(*output[i]);
             auto alias=c::NodeFactory<c::Alias>::make(access,actual[i],output[i]->name(),output[i]->expr_id(),
                 output[i]->qualifier(),std::optional<c::Metadata>(output[i]->metadata()));
             if (!alias->to_attribute()->fast_equals(*output[i]))
                 throw std::logic_error("source reuse changed its output identity or type");
-            aliases.push_back(alias);changed=true;
+            aliases.push_back(alias);
         }
         if (changed) {
             producer=c::NodeFactory<e::ProjectExec>::make(access,std::move(aliases),producer);
             producer->copy_tags_from(*source);
+            producer->set_tag_value(e::SparkPlan::LOGICAL_PLAN_TAG,*logical);
+            producer->set_tag_value(e::reuse::ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE,true);
         }
         memo.emplace(&*node,producer);return producer;
     };
