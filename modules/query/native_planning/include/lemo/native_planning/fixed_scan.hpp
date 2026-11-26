@@ -72,6 +72,7 @@ private:
 void validate_native_fixed_scan(const catalyst::Scan &, const BoundRelation &);
 // Complete domain validation precedes publication of any partition; successful
 // lazy partition caching remains owned by BatchScanExec.
-NativeQueryTable::ReadBuilder make_native_fixed_read_builder(catalyst::PlanningOwnerAccess &, TableCatalog, NativeFixedSplitProvider);
+NativeQueryTable::ReadBuilder make_native_fixed_read_builder(catalyst::PlanningOwnerAccess &, TableCatalog,
+    NativeFixedSplitProvider, bool share_fixed_scans = false);
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(catalyst::PlanningOwnerAccess &, TableCatalog);
 } // namespace lemo

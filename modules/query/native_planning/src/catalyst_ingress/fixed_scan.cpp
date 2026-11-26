@@ -5,6 +5,7 @@
 #include <duckdb/common/types/date.hpp>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <stdexcept>
 
 namespace lemo {
@@ -116,23 +117,38 @@ private:
     Fields fields_;
 };
 class NativeFixedScanBuilder final : public c::ScanBuilder {
-    using Fields = c::PlanningFields<cppgc::Member<const NativeFixedInput>, c::QualifiedNative<c::PlanSchema>, SplitStored>;
+    using Fields = c::PlanningFields<cppgc::Member<const NativeFixedInput>, c::QualifiedNative<c::PlanSchema>, SplitStored, bool>;
     struct GCArgs { Fields fields; };
     friend struct c::NodeFactory<NativeFixedScanBuilder>;
-    static GCArgs prepare(Access &access, Input input, c::PlanSchema schema, NativeFixedSplitProvider split) {
+    static GCArgs prepare(Access &access, Input input, c::PlanSchema schema, NativeFixedSplitProvider split, bool shared) {
         return {Fields({access.member(input), c::qualify_native(std::move(schema)),
-            c::FieldCodec<NativeFixedSplitProvider>::store(access, std::move(split))})};
+            c::FieldCodec<NativeFixedSplitProvider>::store(access, std::move(split)), shared})};
     }
 public:
     NativeFixedScanBuilder(Access &access, GCArgs &&args) noexcept : ScanBuilder(access), fields_(std::move(args.fields)) {}
     c::Scan::Ptr build() const override {
         auto access = execution::CurrentAccess::get();
-        return c::NodeFactory<NativeFixedScan>::make(access, access.local(fields_.get<0>()), fields_.get<1>().get(),
-            c::FieldRead<SplitStored>::read(access, fields_.get<2>()));
+        if (scan_) return access.local(scan_);
+        c::Scan::Ptr scan = c::NodeFactory<NativeFixedScan>::make(access, access.local(fields_.get<0>()),
+            fields_.get<1>().get(), c::FieldRead<SplitStored>::read(access, fields_.get<2>()));
+        if (fields_.get<3>()) scan_ = access.member(scan);
+        return scan;
     }
-    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); visitor->Trace(scan_); }
 private:
     Fields fields_;
+    mutable cppgc::Member<const c::Scan> scan_;
+};
+class FixedScanBuilders final : public execution::PlanningHeapObject {
+    using GCArgs = std::tuple<>;
+    friend struct c::NodeFactory<FixedScanBuilders>;
+    static GCArgs prepare(Access &) { return {}; }
+public:
+    FixedScanBuilders(Access &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        for (const auto &entry : builders) visitor->Trace(entry.second);
+    }
+    mutable std::map<std::string, cppgc::Member<const c::ScanBuilder>> builders;
 };
 }
 void validate_native_fixed_scan(const c::Scan &scan, const BoundRelation &relation) {
@@ -141,18 +157,29 @@ void validate_native_fixed_scan(const c::Scan &scan, const BoundRelation &relati
         throw c::UnsupportedScanPath("native optimizer requires its actual fixed-source Scan");
     native_query_detail::require_fixed_native_source(relation, native->input()->catalog());
 }
-NativeQueryTable::ReadBuilder make_native_fixed_read_builder(Access &access, TableCatalog fixed, NativeFixedSplitProvider split) {
+NativeQueryTable::ReadBuilder make_native_fixed_read_builder(Access &access, TableCatalog fixed,
+        NativeFixedSplitProvider split, bool share_fixed_scans) {
     if (!split) throw std::invalid_argument("native fixed source requires a split provider");
-    using Captures = std::tuple<c::QualifiedNative<NativeFixedCatalogValue>, NativeFixedSplitProvider>;
+    using Cache = execution::PlanningBorrow<const FixedScanBuilders>;
+    using Captures = std::tuple<c::QualifiedNative<NativeFixedCatalogValue>, NativeFixedSplitProvider, Cache>;
     return NativeQueryTable::ReadBuilder::make(access,
-        Captures(c::qualify_native(NativeFixedCatalogValue(std::move(fixed))), std::move(split)),
+        Captures(c::qualify_native(NativeFixedCatalogValue(std::move(fixed))), std::move(split),
+            share_fixed_scans ? Cache(c::NodeFactory<FixedScanBuilders>::make(access)) : Cache{}),
         +[](Access &access, const Captures &captures, const BoundRelation &relation,
                 const c::CaseInsensitiveStringMap &) -> execution::PlanningBorrow<const c::ScanBuilder> {
             const auto &catalog = std::get<0>(captures).get();
             native_query_detail::require_fixed_native_source(relation, catalog.get());
+            const auto &cache = std::get<2>(captures);
+            if (cache) {
+                const auto found = cache->builders.find(relation.table);
+                if (found != cache->builders.end()) return access.local(found->second);
+            }
             auto input = c::NodeFactory<NativeFixedInput>::make(access, catalog, relation.table);
             auto table = c::NodeFactory<NativeQueryTable>::make(access, relation);
-            return c::NodeFactory<NativeFixedScanBuilder>::make(access, input, table->schema(), std::get<1>(captures));
+            execution::PlanningBorrow<const c::ScanBuilder> builder =
+                c::NodeFactory<NativeFixedScanBuilder>::make(access, input, table->schema(), std::get<1>(captures), bool(cache));
+            if (cache) cache->builders.emplace(relation.table, access.member(builder));
+            return builder;
         });
 }
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(Access &access, TableCatalog fixed) {

@@ -581,13 +581,13 @@ NativeReadAnalysisDiagnostics::Ptr make_native_read_log_diagnostics(e::PlanningO
 NativeSparkContext::NativeCallSiteCapture native_read_stack_call_site_capture() { return &capture_native_stack; }
 namespace {
 NativeReadPlanningApplication::Configure native_read_partition_configuration(
-    uint32_t partitions, const NativePlanningOptions &native_options) {
+    uint32_t partitions, const NativePlanningOptions &native_options, bool exchange_reuse_enabled) {
     const auto count = static_cast<int32_t>(partitions);
     const auto row_groups = native_options.source_row_group_splitting;
     const auto packing = native_options.source_small_file_packing;
     const auto target_bytes = native_options.source_partition_bytes;
     const auto open_cost = native_options.source_file_open_cost_bytes;
-    return [count, row_groups, packing, target_bytes, open_cost, partitions](execution::PlanningOwnerAccess &access) {
+    return [count, row_groups, packing, target_bytes, open_cost, partitions, exchange_reuse_enabled](execution::PlanningOwnerAccess &access) {
         NativeReadPlanningConfiguration configuration;
         configuration.source_single_hash_aqe = true;
         auto &options = configuration.session;
@@ -598,7 +598,7 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
         options.preparations.requirements.num_shuffle_partitions = count;
         options.preparations.requirements.default_num_shuffle_partitions = count;
         options.preparations.adaptive_execution = false;
-        options.preparations.exchange_reuse = false;
+        options.preparations.exchange_reuse = exchange_reuse_enabled;
         options.preparations.subquery_reuse = false;
         using Captures = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t>;
         configuration.split = NativeFixedSplitProvider::make(access,
@@ -620,7 +620,7 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
 
 NativeReadQueryPreparation prepare_native_read_query(
     const NativeQuery &query, uint32_t partitions, const NativePlanningOptions &options,
-    bool aqe_enabled, bool coalesce_enabled) {
+    bool aqe_enabled, bool coalesce_enabled, bool exchange_reuse_enabled) {
     if (options.source_layout)
         throw ClusterQueryError("0A000", "Spark read planning does not accept a source layout callback");
     validate_native_query(query);
@@ -629,7 +629,7 @@ NativeReadQueryPreparation prepare_native_read_query(
     auto conf = sql::internal::SQLConf::create_native_safe();
     conf->set_conf_string("spark.sql.adaptive.enabled", aqe_enabled ? "true" : "false");
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", coalesce_enabled ? "true" : "false");
-    return {std::move(conf), native_read_partition_configuration(partitions, options),
+    return {std::move(conf), native_read_partition_configuration(partitions, options, exchange_reuse_enabled),
         physical::PlanIdentity{physical::PlanId(native_physical::compilation_identity()), 0},
         physical::SessionId{native_physical::compilation_identity()}};
 }
@@ -674,7 +674,8 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                 check_cancelled();
                 auto configuration=configure(access);
                 auto connection=NativePlanningConnection::create(std::make_unique<duckdb::Connection>(runtime_->database()));
-                auto builder=configuration.split ? make_native_fixed_read_builder(access,std::move(fixed),configuration.split) :
+                auto builder=configuration.split ? make_native_fixed_read_builder(access,std::move(fixed),configuration.split,
+                    configuration.session.preparations.exchange_reuse) :
                     make_native_fixed_read_builder(access,std::move(fixed));
                 auto logical=build_catalyst_query(connection,query,std::move(builder));
                 validate_native_optimizer_read_plan(*connection.get(),logical,c::OptimizerReadPhase::Before);

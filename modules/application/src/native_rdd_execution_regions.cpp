@@ -241,9 +241,8 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
         const auto &binding=*parent->hash_binding();
         require(keys.size()==binding.key_expr_ids().size(),"native Join key width differs from complete Hash keys");
         for(size_t i=0;i<keys.size();++i) {
-            const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(keys[i]);
-            require(key && key->expr_id()==binding.key_expr_ids()[i] &&
-                binding.matches_key(i,*key),"native Join key occurrence/order differs from Hash keys");
+            require(NativeJoinPlanningRDD::matches_hash_input_key(side ? join->right_input() : join->left_input(),
+                parent, i, keys[i]),"native Join key occurrence/order differs from Hash keys");
         }
         for(size_t i=0;i<parts->size();++i)
             require(dep->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},"native Join one-to-one bucket differs");

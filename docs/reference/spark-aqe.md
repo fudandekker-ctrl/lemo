@@ -6,6 +6,10 @@
 
 本页按迁移快照 `9dcc3a67` 说明接口及生产拥有边。`native_read_planning` 与 `native_aqe_rdd_execution` 是限定读入口和 AQE 网络交接的复现入口；历史局部构建/运行不能认证当前整图、全部 Catalyst/Spark 夹具、heap/失败合同、正式 PG 或完整 AQE。本文没有重新运行这些测试，LogicalQueryStage 回链保护保留。
 
+## PG SQL 的普通 Hash Shuffle 共享
+
+Spark 规划路径显式设置 `--query-exchange-reuse-enabled on` 后，普通非 skew 的 SortMerge Inner Join 可以共享两侧局部 Sort 下规范化等价的 requirements Hash Exchange。固定扫描身份来自同一个查询的已校验文件或快照和相同 split 策略，两侧仍保留独立的输出属性和输入端口。Join 键必须沿原位直接列回到实际 Hash 读取位置；来自同一生产者的两侧行在 Join 输出上获得各自的值身份。要求输入属性和类型逐项核对，允许物理 Filter 证明的非空收紧。PG 多 Stage source AQE 准入仍需接通。
+
 ## PG 单 Hash source AQE 入口
 
 `--planning-engine spark` 将 master 的 AQE 总开关与 coalesce 开关分别冻结到本次 SQLConf，并设置 `NativeReadPlanningConfiguration::source_single_hash_aqe`。application 在实际 RDD lowering 完成后，只对已有 read-policy 认证的终端 grouped Final/ENSURE_REQUIREMENTS Hash、两个 Stage 和唯一末端读域，装配 `make_source_coalesced_result_action`。沿用翻译版 AdaptiveSparkPlan、运行统计、CoalesceShufflePartitions 和既有 Worker 准入/安装，不使用 native coalesce 规则代替 source 控制器决策。不适用的查询在控制器构造前保留普通 Result action；构造或安装期间的合同错误不吞掉重试其他策略。原显式 `source_coalesced_aqe` 的资格拒绝语义不变，串联 Hash 不在此生产准入范围。

@@ -26,6 +26,7 @@ class ReuseExchangeAndSubquery final : public catalyst::Rule<SparkPlan> {
         return {"org.apache.spark.sql.execution.reuse.ReuseExchangeAndSubquery", {exchange_enabled, subquery_enabled, native_hash_only}};
     }
 public:
+    inline static const catalyst::TreeNodeTag<bool> NATIVE_SHUFFLE_OCCURRENCE{"native_shuffle_occurrence"};
     ReuseExchangeAndSubquery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { Rule<SparkPlan>::Trace(visitor); fields_.Trace(visitor); }

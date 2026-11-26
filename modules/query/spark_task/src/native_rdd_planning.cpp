@@ -711,14 +711,16 @@ void qualify_union_inputs(const e::UnionExec &node,const std::vector<execution::
 }
 template<class Join>
 void qualify_join(const Join &join,
-        const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &left, const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &right) {
+        const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &left, const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &right,
+        NativeBatchPlanningRDD::Ptr left_input, NativeBatchPlanningRDD::Ptr right_input) {
     require(left && right && left->context()==right->context() && left->services()==right->services(),
         "native Join requires its actual same-query shuffled parents");
     require(e::exchange::ValidateRequirements::validate_node(join), "native Join has unmet physical requirements");
     require(left->hash_binding() && right->hash_binding() &&
         left->hash_binding()->hash().equals(right->hash_binding()->hash()),
         "native Join requires the same qualified native Hash family on both inputs");
-    const auto validate_side = [&](const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle,const e::SparkPlan::Expressions &keys) {
+    const auto validate_side = [&](const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle,
+            NativeBatchPlanningRDD::Ptr input, const e::SparkPlan::Expressions &keys) {
         const auto physical=execution::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->region());
         const auto hash=physical ? execution::CurrentAccess::get().cast<const c::HashPartitioning>(physical->output_partitioning()) : execution::PlanningBorrow<const c::HashPartitioning>{};
         require(hash && shuffle->hash_binding(), "native Join requires its real Hash Exchange");
@@ -728,9 +730,7 @@ void qualify_join(const Join &join,
             shuffle->handle()->num_partitions()==hash->num_partitions(), "native Join Shuffle declaration differs from Hash partitioner");
         require(keys.size()==shuffle->hash_binding()->key_expr_ids().size(), "native Join requires exact complete ordered Hash key pairs");
         for (size_t i=0;i<keys.size();++i) {
-            const auto attribute=execution::CurrentAccess::get().cast<const c::AttributeReference>(keys[i]);
-            require(attribute && attribute->expr_id()==shuffle->hash_binding()->key_expr_ids()[i] &&
-                shuffle->hash_binding()->matches_key(i,*attribute),
+            require(NativeJoinPlanningRDD::matches_hash_input_key(input, shuffle, i, keys[i]),
                 "native Join key differs from its exact Hash input occurrence");
         }
         const auto parts=shuffle->partitions();
@@ -744,7 +744,7 @@ void qualify_join(const Join &join,
                 "native Join requires matching ordinary bucket indices");
         }
     };
-    validate_side(left,join.left_keys());validate_side(right,join.right_keys());
+    validate_side(left,left_input,join.left_keys());validate_side(right,right_input,join.right_keys());
     require(left->get_num_partitions()==right->get_num_partitions(), "native Join cannot zip unequal partition counts");
 }
 } // namespace
@@ -904,6 +904,31 @@ execution::PlanningBorrow<const NativeShuffledPlanningRDD> join_shuffle(NativeBa
     return shuffle;
 }
 }
+bool NativeJoinPlanningRDD::matches_hash_input_key(Ptr input,
+        execution::PlanningBorrow<const NativeShuffledPlanningRDD> shuffle, size_t index, c::Expression::Ptr key) {
+    auto access = e::CurrentAccess::get();
+    auto attribute = access.cast<const c::AttributeReference>(key);
+    if (!attribute || !shuffle || !shuffle->hash_binding() || index >= shuffle->hash_binding()->input_ordinals().size())
+        return false;
+    if (shuffle->hash_binding()->matches_key(index, *attribute)) return true;
+    const auto ordinal = shuffle->hash_binding()->input_ordinals()[index];
+    while (auto narrow = access.cast<const NativeNarrowPlanningRDD>(input)) {
+        if (auto project = ::lemo::native_project_view(narrow->region())) {
+            const auto expressions = project->project_list();
+            const auto child = project->child()->output();
+            if (ordinal >= expressions.size() || ordinal >= child.size() ||
+                    expressions[ordinal]->expr_id() != attribute->expr_id() ||
+                    !expressions[ordinal]->data_type().EqualsIncludingCollation(attribute->data_type()) ||
+                    !c::same_type_annotations(expressions[ordinal]->type_annotations(), attribute->type_annotations())) return false;
+            auto alias = access.cast<const c::Alias>(expressions[ordinal]);
+            auto original = access.cast<const c::AttributeReference>(alias ? alias->child() : c::Expression::Ptr(expressions[ordinal]));
+            if (!original || !original->fast_equals(*child[ordinal])) return false;
+            attribute = original;
+        }
+        input = narrow->parent();
+    }
+    return input == shuffle && shuffle->hash_binding()->matches_key(index, *attribute);
+}
 NativeJoinPlanningRDD::GCArgs NativeJoinPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::SparkPlan::Ptr node, Ptr left, Ptr right, NativePlanningServicesAttachment services) {
     require(node && left && right, "native Join RDD requires actual parents");
@@ -919,11 +944,11 @@ NativeJoinPlanningRDD::GCArgs NativeJoinPlanningRDD::prepare(execution::Planning
             access.cast<const c::FullOuter>(hash->join_type()) ||
             (c::LeftSemiOrAnti::unapply(hash->join_type()) && hash->build_side()==c::BuildRight)) && !hash->is_skew_join(),
             "native SHJ requires ordinary supported Join and direct shuffled parents");
-        qualify_join(*hash,l,r);
+        qualify_join(*hash,l,r,left,right);
     } else {
         require((access.cast<const c::Inner>(merge->join_type()) || access.cast<const c::LeftOuter>(merge->join_type()) || c::LeftSemiOrAnti::unapply(merge->join_type())) && !merge->is_skew_join(),
             "native SMJ requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti");
-        qualify_join(*merge,l,r);
+        qualify_join(*merge,l,r,left,right);
     }
     require(region->children()[0]->fast_equals(*left->region()) && region->children()[1]->fast_equals(*right->region()) &&
         same_attributes(region->children()[0]->output(),left->region()->output()) &&
