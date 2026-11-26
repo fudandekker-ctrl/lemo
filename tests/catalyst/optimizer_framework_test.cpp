@@ -27,6 +27,12 @@
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include <duckdb/execution/expression_executor.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_transaction.hpp>
+#include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 #include <limits>
 #include "lemo/native_planning/catalyst_set_operations.hpp"
 #include "lemo/catalyst/optimizer/optimizer_services.hpp"
@@ -94,10 +100,9 @@ void object_rule_source_contracts() {
         "combine keeps inner-first recipe and outer serializer metadata");
     check(recipe->deterministic() == (inner_function->deterministic() && outer_function->deterministic()) &&
         combined->clone()->fast_equals(*combined), "composition metadata and copy preserve function identity");
-    bool refused = false;
-    try { lemo::restore_native_callable(connection, *recipe); }
-    catch (const std::invalid_argument &e) { refused = std::string(e.what()).find("short-circuit") != std::string::npos; }
-    check(refused, "unqualified ordered composition is refused by the actual native consumer");
+    const auto restored = lemo::restore_native_callable(connection, *recipe);
+    check(restored && restored->GetReturnType() == duckdb::LogicalType::BOOLEAN && !recipe->result_nullable(),
+        "ordered composition restores to native Boolean definition with non-NULL filter result");
 
     const auto project = [&](Expression::Ptr e) { return make<Project>(Project::ProjectList{make<Alias>(e,"result")},leaf); };
     const auto variable = make<LambdaVariable>("v", AnnotatedType(duckdb::LogicalType::DOUBLE), false, 5);
@@ -171,6 +176,126 @@ void object_rule_source_contracts() {
         duckdb::LogicalType::LIST(structure->data_type()))),structs);
     check(structs.size() == 2 && structs[0].native_type == structure->data_type() && structs[1].native_type == structure->data_type(),
         "struct collection visits map key before array value");
+}
+
+// Fixed objects.scala combineFilterFunction: inner first, outer only on true.
+// DuckDB 2.0 invoke owns argument caching and CASE owns selected execution.
+void ordered_filter_native_contracts() {
+    namespace d = duckdb;
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    int64_t inner_calls=0, outer_calls=0, third_calls=0, input_calls=0;
+    bool fail_inner=false, fail_outer=false;
+    const auto register_function = [&](d::ScalarFunction function) {
+        function.SetVolatile(); function.SetFallible();
+        function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
+        connection.context->RunFunctionInTransaction([&] {
+            d::CreateScalarFunctionInfo info(std::move(function)); info.SetSchema(d::Identifier("main")); info.internal=true;
+            auto &db=d::DatabaseInstance::GetDatabase(*connection.context);
+            auto transaction=d::CatalogTransaction::GetSystemTransaction(db);
+            d::Catalog::GetSystemCatalog(db).CreateFunction(transaction,info);
+        });
+    };
+    register_function(d::ScalarFunction("ordered_inner_probe",{d::LogicalType::BIGINT},d::LogicalType::BOOLEAN,
+        [&](d::DataChunk &args,d::ExpressionState &,d::Vector &out) {
+            out.SetVectorType(d::VectorType::FLAT_VECTOR);
+            for(d::idx_t i=0;i<args.size();++i) {
+                ++inner_calls;
+                if(fail_inner) throw std::runtime_error("ordered_inner_error");
+                auto value=args.data[0].GetValue(i);
+                auto tri=value.IsNull()?2:value.GetValue<int64_t>()/3;
+                out.SetValue(i,tri==2?d::Value(d::LogicalType::BOOLEAN):d::Value::BOOLEAN(tri==1));
+            }
+        }));
+    register_function(d::ScalarFunction("ordered_outer_probe",{d::LogicalType::BIGINT},d::LogicalType::BOOLEAN,
+        [&](d::DataChunk &args,d::ExpressionState &,d::Vector &out) {
+            out.SetVectorType(d::VectorType::FLAT_VECTOR);
+            for(d::idx_t i=0;i<args.size();++i) {
+                ++outer_calls;
+                if(fail_outer) throw std::runtime_error("ordered_outer_error");
+                auto value=args.data[0].GetValue(i);
+                if(value.IsNull() || value.GetValue<int64_t>()/3!=1) throw std::runtime_error("outer evaluated on rejected inner row");
+                auto tri=value.GetValue<int64_t>()%3;
+                out.SetValue(i,tri==2?d::Value(d::LogicalType::BOOLEAN):d::Value::BOOLEAN(tri==1));
+            }
+        }));
+    register_function(d::ScalarFunction("ordered_third_probe",{d::LogicalType::BIGINT},d::LogicalType::BOOLEAN,
+        [&](d::DataChunk &args,d::ExpressionState &,d::Vector &out) {
+            out.SetVectorType(d::VectorType::FLAT_VECTOR);
+            for(d::idx_t i=0;i<args.size();++i) {
+                ++third_calls;
+                check(args.data[0].GetValue(i)==d::Value::BIGINT(4),"nested composition receives original cached input only on both true");
+                out.SetValue(i,d::Value::BOOLEAN(true));
+            }
+        }));
+    register_function(d::ScalarFunction("ordered_input_probe",{},d::LogicalType::BIGINT,
+        [&](d::DataChunk &args,d::ExpressionState &,d::Vector &out) {
+            out.SetVectorType(d::VectorType::FLAT_VECTOR);
+            for(d::idx_t i=0;i<args.size();++i) out.SetValue(i,d::Value::BIGINT(input_calls++));
+        }));
+    auto inner=lemo::bind_native_callable(connection,"main","ordered_inner_probe",AnnotatedType(d::LogicalType::BIGINT));
+    auto outer=lemo::bind_native_callable(connection,"main","ordered_outer_probe",AnnotatedType(d::LogicalType::BIGINT));
+    auto third=lemo::bind_native_callable(connection,"main","ordered_third_probe",AnnotatedType(d::LogicalType::BIGINT));
+    const auto recipe=make<OrderedFilterCallable>(inner,outer);
+    const auto nested_recipe=make<OrderedFilterCallable>(recipe,third);
+    auto value=make<AttributeReference>("encoded",d::LogicalType::BIGINT,true,Metadata{},ExprId::new_expr_id(),
+        std::vector<std::string>{},std::optional<TypeAnnotationsPtr>{TypeAnnotationsPtr{}});
+    const auto application=make<ApplyFunctionExpression>(recipe,Expression::Children{value});
+    auto native=lemo::CatalystExpressionCompiler(connection,AttributeSeq({value})).compile(application);
+    check(inner_calls==0 && outer_calls==0,"binding/restoring definitions never evaluates predicates");
+    check(!recipe->result_nullable() && !recipe->deterministic() && recipe->throwable() && !application->foldable() &&
+        lemo::native_expression_properties(*native).volatile_expression && lemo::native_expression_properties(*native).can_throw,
+        "permanent and actual native metadata retain volatility and exceptions");
+    d::DataChunk rows; rows.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BIGINT});rows.SetChildCardinality(10);
+    for(d::idx_t i=0;i<9;++i) rows.data[0].SetValue(i,d::Value::BIGINT(i));
+    rows.data[0].SetValue(9,d::Value(d::LogicalType::BIGINT));
+    const auto execute = [&](const d::Expression &expression,const std::vector<int64_t> &expected) {
+        connection.context->RunFunctionInTransaction([&] {
+            d::ExpressionExecutor executor(*connection.context,expression);d::Vector output(d::LogicalType::BOOLEAN);
+            executor.ExecuteExpression(rows,output);
+            check(expected.size()==rows.size(),"fixture expected result width");
+            for(d::idx_t i=0;i<rows.size();++i) check(output.GetValue(i)==d::Value::BOOLEAN(expected[i]==4),
+                "three-valued leaf returns normalize to primitive filter Boolean");
+        });
+    };
+    execute(*native,{0,1,2,3,4,5,6,7,8,-1});
+    check(inner_calls==10 && outer_calls==3,"outer called once only for TRUE inner rows");
+    auto nested=lemo::CatalystExpressionCompiler(connection,AttributeSeq({value})).compile(
+        make<ApplyFunctionExpression>(nested_recipe,Expression::Children{value}));
+    inner_calls=outer_calls=third_calls=0;
+    execute(*nested,{0,1,2,3,4,5,6,7,8,-1});
+    check(inner_calls==10 && outer_calls==3 && third_calls==1,"nested scopes retain all three ordered gates");
+    auto snapshot=lemo::snapshot_native_expression(connection,*nested);
+    auto restored=lemo::restore_native_expression(connection,snapshot);
+    inner_calls=outer_calls=third_calls=0;
+    execute(*restored,{0,1,2,3,4,5,6,7,8,-1});
+    check(inner_calls==10 && outer_calls==3 && third_calls==1,"native snapshot restores lambda body and volatility");
+    d::SelectionVector selection(3);selection.set_index(0,4);selection.set_index(1,3);selection.set_index(2,4);
+    rows.data[0].Slice(selection,3);rows.SetChildCardinality(3);
+    inner_calls=outer_calls=0;execute(*native,{4,3,4});
+    check(inner_calls==3 && outer_calls==3,"dictionary selection and repeated rows retain counts and order");
+
+    auto input=lemo::bind_native_scalar_function(connection,"main","ordered_input_probe",{});
+    auto producer=make<ApplyFunctionExpression>(input,Expression::Children{});
+    auto once=lemo::CatalystExpressionCompiler(connection,AttributeSeq({})).compile(
+        make<ApplyFunctionExpression>(nested_recipe,Expression::Children{producer}));
+    rows.Reset();rows.SetChildCardinality(9);input_calls=inner_calls=outer_calls=third_calls=0;
+    execute(*once,{0,1,2,3,4,5,6,7,8});
+    check(input_calls==9 && inner_calls==9 && outer_calls==3 && third_calls==1,"volatile actual input evaluated once across all nested functions");
+
+    rows.Reset();rows.SetChildCardinality(1);rows.data[0].SetValue(0,d::Value::BIGINT(0));
+    fail_outer=true;inner_calls=outer_calls=0;execute(*native,{0});
+    rows.data[0].SetValue(0,d::Value(d::LogicalType::BIGINT));execute(*native,{-1});
+    check(outer_calls==0,"FALSE and NULL inner skip a throwing outer");
+    const auto expect_error = [&](const char *message) {
+        bool caught=false;
+        try { execute(*native,{4}); }
+        catch(const std::exception &error) { caught=std::string(error.what()).find(message)!=std::string::npos; }
+        check(caught,"native predicate exception reaches caller without replacement");
+    };
+    rows.data[0].SetValue(0,d::Value::BIGINT(4));fail_inner=true;inner_calls=outer_calls=0;
+    expect_error("ordered_inner_error");check(outer_calls==0,"inner error prevents outer");
+    fail_inner=false;expect_error("ordered_outer_error");
 }
 
 void optimize_rand_source_contracts() {
@@ -898,7 +1023,7 @@ int main() {
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
         heap.invoke([&](PlanningOwnerAccess &){
-        for (const auto scenario : {native_serialization_identity_contract, object_rule_source_contracts, optimize_rand_source_contracts, inherited_configuration_scope, native_batch_assembly,
+        for (const auto scenario : {native_serialization_identity_contract, object_rule_source_contracts, ordered_filter_native_contracts, optimize_rand_source_contracts, inherited_configuration_scope, native_batch_assembly,
                  explicit_native_assembly_exclusions, assembly_exclusion_snapshot,
                  exclusion_and_flattening, real_rule_and_validation, iterations_and_once, cte_stats}) {
             Conf::with_existing_conf(std::make_shared<Conf>(),scenario);
