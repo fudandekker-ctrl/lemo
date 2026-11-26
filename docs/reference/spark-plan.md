@@ -1603,6 +1603,8 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 <a id="native-key-only-distinct"></a>
 ### DISTINCT 的无状态分组降低与原生交接（源码已接，未运行）
 
+PG 绑定后的非空普通 GROUP BY（不含聚合函数）现也经[终端输出作用域包](planning-kernel.md#bound-terminal-output-scope)适配到同一 grouping-only 链；没有新聚合阶段或运行验收。
+
 绑定后 Distinct（包括 PG UnionDistinct→Distinct(Union)）不再在两个 native read checker 中一概拒绝。Analyzer 及 Optimizer Before 只承认实际、非空、无 alias/annotation 的 INTEGER/BIGINT 输出属性元组，递归检查真实 child；Optimizer After 仍明确拒绝残留 Distinct。降低只由原默认 Replace Operators 中 **不可排除的 ReplaceDistinctWithAggregate** 执行：Distinct(child)→Aggregate(child.output,child.output,child)。未把该必要规则改成可选优化，也未提前在 adapter 运行一套不同的替代规则。
 
 [native_distinct_key_attributes/native_key_only_aggregate_input](../../src/native_planning/catalyst_aggregate.cpp)分别认证键元组和 grouping-only 输出域。后者要求完整 grouping 是实际整数属性，结果不含 AggregateExpression、保持确定性且引用只来自这些键；允许重排、重复、别名、常量和已资格的结果表达式，也允许输出裁空，但不把未公开的 grouping 键删掉。原 ExprId/type/nullable 检查及每个实际 scalar 的编译/资格检查仍执行；通过这个形状 helper 不是任意函数或 native 类型的许可。两个 read checker 的“必须非空函数阶段”改为真实函数或真实 key-only 域，原 Expand/多 DISTINCT 资格照旧。

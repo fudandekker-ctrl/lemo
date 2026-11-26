@@ -422,7 +422,7 @@ NativeReadSession的原Aggregation现在有实际强Connection的factory与按�
 
 入口不再把 Aggregate 的 child 硬编码为单固定表：前面已经按 PG 绑定的 source occurrence/column ID 构造的 Join/Filter 或 OneRowRelation 原样作为 child。每个 grouping 与 COUNT(column) 从 **child 当前 output** 取实际 AttributeReference，保 ExprId、类型及外连接扩展后的 NULL 性；不从显示名称重新查找。普通 grouping 可为已有 INTEGER/BIGINT 属性的有序元组；重复 grouping 条目保在原元组中，同一输出身份只公开一次。原普通 COUNT/COUNTSTAR 的固定 native 函数绑定、分组属性政策及 DISTINCT 专用限制保留，没有新增 UDF/类型表或改写 PG Aggref。
 
-已绑定 HAVING 在 Aggregate 后生成普通 Filter，条件只可见 Aggregate.output，既有聚合 marker 定位原 occurrence 槽；引用 HAVING 中但未公开投影的 COUNT 仍被真实消费。投影随后沿同一输出作用域构造原 Alias，允许既有 scalar 族中作用域合法的表达式，不再只白名单分组 Column/聚合 marker。未分组列、越界槽、类型不符和非 BOOLEAN HAVING 仍拒绝。没有新名称解析器、星号/别名展开器或 UnresolvedHaving；无函数阶段、计算分组键、aggregate FILTER、窗口组合及 HAVING+grouping sets 未在本包开放，后者仍需可空分组输出与重绑资格。
+已绑定 HAVING 在 Aggregate 后生成普通 Filter，条件只可见 Aggregate.output，既有聚合 marker 定位原 occurrence 槽；引用 HAVING 中但未公开投影的 COUNT 仍被真实消费。投影随后沿同一输出作用域构造原 Alias，允许既有 scalar 族中作用域合法的表达式，不再只白名单分组 Column/聚合 marker。未分组列、越界槽、类型不符和非 BOOLEAN HAVING 仍拒绝。没有新名称解析器、星号/别名展开器或 UnresolvedHaving；无函数分组的后继入口与仅 ORDER BY 消费 COUNT 的接线见[终端作用域包](planning-kernel.md#bound-terminal-output-scope)；计算分组键、aggregate FILTER、窗口组合及 HAVING+grouping sets 未在本包开放，后者仍需可空分组输出与重绑资格。
 
 Analyzer/Optimizer 的真实 native read 准入共同调用 [native_ordinary_count_aggregate_input](../../src/native_planning/catalyst_aggregate.cpp)：多键 grouping 必须为实际无 alias/annotation 的整数属性，输出只能为其身份或真实 Complete、非 DISTINCT/无 FILTER 的固定 native COUNT 定义，且至少一个 COUNT。其余原 Expand/multi-DISTINCT 资格仍保留。child 算法由原递归检查负责；未以名称为 count 或 children resolved 冒充定义认证，未放松缺列/ExprId/type/nullable 检查。
 

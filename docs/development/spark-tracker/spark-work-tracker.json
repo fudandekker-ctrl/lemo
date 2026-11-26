@@ -3230,6 +3230,40 @@
       "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-BOUND-TERMINAL-OUTPUT-SCOPE",
+      "title": "接通绑定后查询块终端输出作用域与可选切片",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "LP适配与执行准备",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-BOUND-TERMINAL-OUTPUT-SCOPE",
+      "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e AstBuilder.withQueryResultClauses/basicLogicalOperators.Aggregate/limit.scala及TakeOrderedAndProjectSuite相关片段；PG绑定DTO及实际native consumer。",
+      "goal": "按真实查询块输出身份适配排序与可选切片，纯GROUP BY复用既有key-only链；PG名称/星号/View解析冻结。",
+      "acceptance": "源码交接到原LP/Planner/QueryExecution/NativeEmpty或聚合consumer；实际多Worker、优化关闭与Range fallback组合需独立运行验收。",
+      "status": "待验收",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码已写入，待提交发布；未编译/测试/独立review。",
+      "next": "按真实下游依赖推进一般Join/分组Aggregate的Range资格与优化关闭fallback，保原物理属性和运行时权威。",
+      "note": "真实Alias匹配及bound补列；COUNT仅ORDER BY也记录消费；非空整数纯分组无需假COUNT；LIMIT0/offset-only/ALL及INTEGER bounds。隐藏复杂键、Window terminal和无函数空键/grouping sets仍拒绝；旧拒绝断言未改。",
+      "documents": [
+        "docs/reference/planning-kernel.md#bound-terminal-output-scope"
+      ],
+      "related_task_ids": [
+        "T20"
+      ],
+      "depends_on": [
+        "CORE-BOUND-QUERY-BLOCK-INGRESS",
+        "CORE-NATIVE-KEY-ONLY-DISTINCT"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [
@@ -30140,6 +30174,40 @@
           "T24"
         ],
         "depends_on": [],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-BOUND-TERMINAL-OUTPUT-SCOPE",
+        "title": "接通绑定后查询块终端输出作用域与可选切片",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "LP适配与执行准备",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-BOUND-TERMINAL-OUTPUT-SCOPE",
+        "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e AstBuilder.withQueryResultClauses/basicLogicalOperators.Aggregate/limit.scala及TakeOrderedAndProjectSuite相关片段；PG绑定DTO及实际native consumer。",
+        "goal": "按真实查询块输出身份适配排序与可选切片，纯GROUP BY复用既有key-only链；PG名称/星号/View解析冻结。",
+        "acceptance": "源码交接到原LP/Planner/QueryExecution/NativeEmpty或聚合consumer；实际多Worker、优化关闭与Range fallback组合需独立运行验收。",
+        "status": "待验收",
+        "published": false,
+        "accepted": false,
+        "delivery": "源码已写入，待提交发布；未编译/测试/独立review。",
+        "next": "按真实下游依赖推进一般Join/分组Aggregate的Range资格与优化关闭fallback，保原物理属性和运行时权威。",
+        "note": "真实Alias匹配及bound补列；COUNT仅ORDER BY也记录消费；非空整数纯分组无需假COUNT；LIMIT0/offset-only/ALL及INTEGER bounds。隐藏复杂键、Window terminal和无函数空键/grouping sets仍拒绝；旧拒绝断言未改。",
+        "documents": [
+          "docs/reference/planning-kernel.md#bound-terminal-output-scope"
+        ],
+        "related_task_ids": [
+          "T20"
+        ],
+        "depends_on": [
+          "CORE-BOUND-QUERY-BLOCK-INGRESS",
+          "CORE-NATIVE-KEY-ONLY-DISTINCT"
+        ],
         "reports": [],
         "updated": "2026-11-26"
       }

@@ -563,15 +563,18 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         const bool native_sort=sort && (!sort->global() ||
             sort->child()->output_partitioning()->satisfies(*sort->required_child_distribution()[0]));
         if(const auto topk=plan_cast<const TakeOrderedAndProjectExec>(node)) {
-            if(!topk->output().empty() && !topk->child()->output().empty() && topk->children().size()==1 &&
-                !topk->sort_order().empty() && topk->limit()>0 && topk->offset()>=0 && topk->offset()<topk->limit()) {
+            // Empty bounds use the existing authenticated NativeEmpty branch;
+            // only nonempty work proceeds to Candidate/Final phase binding.
+            const bool empty_result=topk->limit()>=0 && topk->offset()>=topk->limit();
+            if((empty_result || (!topk->output().empty() && !topk->child()->output().empty())) && topk->children().size()==1 &&
+                !topk->sort_order().empty() && topk->limit()>=0 && topk->offset()>=0) {
                 visit(topk->child());return;
             }
             throw UnsupportedQueryExecutionPath("native TakeOrdered bounds or business domain are not qualified");
         }
         if(const auto collect=plan_cast<const CollectLimitExec>(node)) {
             if(!collect->output().empty() && collect->children().size()==1 && collect->offset()>=0 &&
-                ((collect->limit()>=0 && collect->offset()<=collect->limit()) ||
+                (collect->limit()>=0 ||
                  (collect->limit()==-1 && collect->offset()>0))) {
                 visit(collect->child());return;
             }

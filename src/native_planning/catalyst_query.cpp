@@ -64,11 +64,11 @@ private:
         }
         require(!block.having || block.aggregation,
             "Catalyst ingress HAVING requires the PG aggregate scope");
-        if (block.aggregation) require(!block.aggregates.empty(),
-            "Catalyst ingress Aggregate requires a bound native aggregate instruction");
+        if (block.aggregation) require(!block.groups.empty() || !block.aggregates.empty(),
+            "Catalyst ingress Aggregate requires grouping keys or a bound native aggregate instruction");
         if (block.having) require(block.grouping_sets.empty(),
             "Catalyst ingress HAVING over grouping sets requires prepared nullable grouping outputs");
-        if (!block.grouping_sets.empty()) require(block.aggregation && block.groups.size() == 1 &&
+        if (!block.grouping_sets.empty()) require(block.aggregation && !block.aggregates.empty() && block.groups.size() == 1 &&
             block.grouping_sets == std::vector<std::vector<uint32_t>>{{0},{}},
             "Catalyst ingress supports GROUPING SETS ((key), ()) COUNT only");
         const auto *relations=bound_relations(query);require(relations,"Catalyst ingress fixed relations are missing");
@@ -151,10 +151,11 @@ private:
             require(projection.name==block.output_schema[i].name,"Catalyst ingress output name mismatch");
             projections.push_back(c::NodeFactory<c::Alias>::make(access, value,projection.name));
         }
-        if (block.aggregation) require(!used_aggregate_slots_.empty(),
-            "Catalyst ingress Aggregate requires a referenced COUNT slot in output or HAVING");
         auto project=c::NodeFactory<c::Project>::make(access, std::move(projections),root);
-        return check_block_output(block,terminal(block,std::move(project)));
+        auto result=terminal(block,std::move(project),fixed_scalar_input);
+        if (block.aggregation && !block.aggregates.empty()) require(!used_aggregate_slots_.empty(),
+            "Catalyst ingress Aggregate requires a referenced COUNT slot in output, HAVING or ORDER BY");
+        return check_block_output(block,result);
     }
     c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const {
         require(bool(plan),"Catalyst ingress query block produced no LP");
@@ -216,7 +217,7 @@ private:
             projected.push_back(c::NodeFactory<c::Alias>::make(access,output[i],block.output_schema[i].name));
         }
         auto project=c::NodeFactory<c::Project>::make(access,std::move(projected),result);
-        return check_block_output(block,terminal(block,std::move(project)));
+        return check_block_output(block,terminal(block,std::move(project),true));
     }
     c::Expression::Ptr column_offset(const Expression &descriptor,const c::LogicalPlan::Attributes &input,
             c::AttributePtr replacement={}) {
@@ -241,20 +242,16 @@ private:
             return bind_native_binary_arithmetic(connection_,c::NodeFactory<c::Add>::make(access,left,right));
         return bind_native_binary_arithmetic(connection_,c::NodeFactory<c::Subtract>::make(access,left,right));
     }
-    c::LogicalPlan::Ptr terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project) {
+    c::LogicalPlan::Ptr terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project,
+            bool allow_column_offsets) {
         auto access = execution::CurrentAccess::get();
         c::LogicalPlan::Ptr result=project;
         if (block.distinct) result=c::NodeFactory<c::Distinct>::make(access,result);
         if(block.order.empty() && !block.has_slice)return result;
-        require(block.kind!=NativeQueryKind::Select || (block.inputs.size()==1 && !block.aggregation &&
-            (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 &&
-             block.joins[0].source==1 && !block.joins[0].condition))),
-            "Catalyst ingress SELECT terminal clauses require one nonaggregate bound input");
         if(block.has_slice) {
-            require(block.limit && *block.limit>0,
-                "Catalyst ingress terminal clauses require a positive LIMIT");
             const auto maximum=uint64_t(std::numeric_limits<int32_t>::max());
-            require(*block.limit<=maximum && block.offset<=maximum-*block.limit,
+            require(block.offset<=maximum,"Catalyst ingress terminal OFFSET exceeds INTEGER bounds");
+            if (block.limit) require(*block.limit<=maximum && block.offset<=maximum-*block.limit,
                 "Catalyst ingress terminal LIMIT plus OFFSET exceeds INTEGER bounds");
         }
         if(!block.order.empty()) {
@@ -265,11 +262,9 @@ private:
                 require(bool(key.expression),"Catalyst ingress ORDER BY requires an expression");
                 const bool arithmetic=key.expression->kind==ExpressionKind::Add || key.expression->kind==ExpressionKind::Subtract;
                 const auto &descriptor=key.expression;
-                require(arithmetic || (descriptor->kind==ExpressionKind::Column && descriptor->children.empty()),
-                    "Catalyst ingress ORDER BY requires an actual direct projected attribute");
+                if (arithmetic) require(allow_column_offsets,
+                    "Catalyst ingress arithmetic ORDER BY requires its qualified bound input");
                 const auto expression=arithmetic?column_offset(descriptor,input):scalar(descriptor,input);
-                require(arithmetic || bool(access.cast<const c::AttributeReference>(expression)),
-                    "Catalyst ingress ORDER BY requires an actual direct projected attribute");
                 c::Expression::Ptr ordering;
                 // PG expands a sort target/alias back to its bound expression.
                 // Match its actual definition, never its label or ordinal. As in
@@ -279,6 +274,11 @@ private:
                     if(alias && alias->child()->semantic_equals(*expression)) { ordering=output[i];break; }
                 }
                 if(!ordering) {
+                    // The already selected expression can be any admitted
+                    // scalar, including an aggregate slot or a literal. Hidden
+                    // keys retain their separate native qualification below.
+                    require(arithmetic || bool(access.cast<const c::AttributeReference>(expression)),
+                        "Catalyst ingress hidden ORDER BY requires an actual bound attribute or qualified arithmetic");
                     if(arithmetic) {
                         const auto value=access.cast<const c::BinaryArithmetic>(expression);
                         c::AttributePtr selected;
@@ -314,7 +314,9 @@ private:
         // strategy owns upper=limit+offset and its fallback threshold.
         if(block.offset)result=c::NodeFactory<c::Offset>::make(access, c::NodeFactory<c::Literal>::make(access,
             d::Value::INTEGER(int32_t(block.offset))),result);
-        return c::Limit::apply(c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(int32_t(*block.limit))),result);
+        if (block.limit)
+            result=c::Limit::apply(c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(int32_t(*block.limit))),result);
+        return result;
     }
     c::LogicalPlan::Ptr window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
         auto access = execution::CurrentAccess::get();
