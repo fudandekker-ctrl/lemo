@@ -87,6 +87,9 @@ struct SourceAdaptiveRevision {
     AdaptiveResultPlan decision;
     std::vector<uint32_t> changed_computations;
     std::vector<std::shared_ptr<const Materialization>> sources;
+    // SourceReplan only: exact old Stage IDs absent from the next version.
+    // Retirement never authorizes changing an attempted or materialized Stage.
+    std::vector<uint32_t> retired_stages = {};
 };
 // Live admission exposes no mutable computation graph. Copying a revision only
 // shares the immutable version and copies its small declared-change metadata.
@@ -94,6 +97,7 @@ struct AdaptivePlanRevision {
     std::shared_ptr<const ExecutionPlanSnapshot> snapshot;
     std::vector<uint32_t> revised_stages;
     AdaptiveRule rule = AdaptiveRule::Coalesce;
+    std::vector<uint32_t> retired_stages = {};
     const ExecutionPlan &plan() const { return snapshot->plan(); }
 };
 // Pure planning from a complete selected materialization. Does not publish a

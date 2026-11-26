@@ -1091,3 +1091,5 @@ DISTINCT/read grouping-only 资格归原 catalyst_aggregate.hpp/.cpp 并由 Anal
 无状态 SortAggregate 阶段/ordering-only 输入证明仍归原 spark_task/native_rdd_planning_bindings.cpp，CLI 只扩经过绑定的 Complete 空状态元组准入。替换与排序仍由原 execution 规则/SortAggregate 和原 native core→output Sort 承担，未新增模块/协议/状态权威，见[排序阶段 owner](spark-plan.md#native-key-only-sort-aggregate)。
 
 `execution/adaptive/insert_adaptive_spark_plan.hpp/.cpp` 与 `adaptive_spark_plan_helper.hpp/.cpp` 归 `lemo_spark_execution`。前者保留 Spark 的配置、命令、子查询准备和不支持回退分支，通过受管构造工厂消费既有 Session/context；后者只扩展显式 AQE 遍历，不改变普通 TreeNode 的叶子语义。两者不反向依赖 entry/master，不安装生产 controller 或改变物化输出权威。`AQEShuffleReadExec` 的驱动指标使用既有 SQLMetrics/实际 Session SparkContext；`SQLConf` 的 internal `adaptive_force_apply` 仍归原配置模块。源码覆盖和保留依赖见 [AQE 全类核对](spark-aqe.md#aqe-class-translation-audit)。
+
+`master/recovery/execution_context.cpp` 的 source-replan 候选证明及 `master/query/dag_scheduler.cpp`、`output_tracker.cpp`、`stage_outputs.cpp`、`materialization.cpp` 的未启动后缀安装内核仍归 `lemo_master`。退休域/graph 标记是 Master 内版本证据，不是新 Worker wire；DAG 持轮次/就绪，原 OutputTracker/Shuffle 持选中输出及注册，无第二状态权威。候选编译、NativeJob/registry 版本及 source 回执尚待同包接线，见[原 owner](spark-aqe.md#native-source-replan-graph)，不据内核接口存在宣称生产启用。

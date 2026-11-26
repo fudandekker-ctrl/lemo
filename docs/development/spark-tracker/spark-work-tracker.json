@@ -3564,9 +3564,9 @@
       "status": "方案成型",
       "published": true,
       "accepted": false,
-      "delivery": "范围已明确，源码取证与完整方案已发布main；产品源码尚未修改。未编译/测试/review，无运行报告。",
-      "next": "按候选cut认证/重新降低→版本化提案→原DAG/输出/Job安装→source回执/恢复依赖顺序成包实施；仍不编译/测试。",
-      "note": "固定Stage/父域是当前读区间安装限制，不是目标架构约束；用户已澄清该方向属于既定设计，不重复索要方向确认。纯读普通Hash完整后缀，保已物化/运行域与原状态权威；不扩Broadcast/Range runtime、PG前端、表提交或默认切换。不仅删除gate或只接EmptyRelation特例；公共安装合同随同完整版本证明和恢复交接实现。",
+      "delivery": "执行版本安装内核源码已写入，待发布；候选lowering/Job/registry/source回执尚未接通。未编译/测试/review，无运行报告。",
+      "next": "继续实际候选cut认证与fresh lowering、NativeJobCompilation/registry同版本见证和source采用/安装回执；完整包未闭合，不先删除旧gate或启用生产。",
+      "note": "固定Stage/父域是当前读区间安装限制，不是目标架构约束；用户已澄清该方向属于既定设计，不重复索要方向确认。纯读普通Hash完整后缀，保已物化/运行域与原状态权威；不扩Broadcast/Range runtime、PG前端、表提交或默认切换。不仅删除gate或只接EmptyRelation特例；公共安装合同随同完整版本证明和恢复交接实现。 安装内核已写入SourceReplan/退休证明、原DAG/输出/Shuffle切换、退休ID防复用、prepare改图后就绪重检；当前工厂不会提交该修订，完整包继续实现，未新增或执行测试。",
       "documents": [
         "docs/reference/spark-aqe.md#native-source-replan-graph"
       ],
@@ -30825,9 +30825,9 @@
         "status": "方案成型",
         "published": true,
         "accepted": false,
-        "delivery": "范围已明确，源码取证与完整方案已发布main；产品源码尚未修改。未编译/测试/review，无运行报告。",
-        "next": "按候选cut认证/重新降低→版本化提案→原DAG/输出/Job安装→source回执/恢复依赖顺序成包实施；仍不编译/测试。",
-        "note": "固定Stage/父域是当前读区间安装限制，不是目标架构约束；用户已澄清该方向属于既定设计，不重复索要方向确认。纯读普通Hash完整后缀，保已物化/运行域与原状态权威；不扩Broadcast/Range runtime、PG前端、表提交或默认切换。不仅删除gate或只接EmptyRelation特例；公共安装合同随同完整版本证明和恢复交接实现。",
+        "delivery": "执行版本安装内核源码已写入，待发布；候选lowering/Job/registry/source回执尚未接通。未编译/测试/review，无运行报告。",
+        "next": "继续实际候选cut认证与fresh lowering、NativeJobCompilation/registry同版本见证和source采用/安装回执；完整包未闭合，不先删除旧gate或启用生产。",
+        "note": "固定Stage/父域是当前读区间安装限制，不是目标架构约束；用户已澄清该方向属于既定设计，不重复索要方向确认。纯读普通Hash完整后缀，保已物化/运行域与原状态权威；不扩Broadcast/Range runtime、PG前端、表提交或默认切换。不仅删除gate或只接EmptyRelation特例；公共安装合同随同完整版本证明和恢复交接实现。 安装内核已写入SourceReplan/退休证明、原DAG/输出/Shuffle切换、退休ID防复用、prepare改图后就绪重检；当前工厂不会提交该修订，完整包继续实现，未新增或执行测试。",
         "documents": [
           "docs/reference/spark-aqe.md#native-source-replan-graph"
         ],
