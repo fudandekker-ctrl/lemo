@@ -327,6 +327,14 @@ wire::NativeTaskFragment native_to_wire(const NativeTaskFragment &value, bool ch
         auto *range=out.mutable_range_input();range->set_start(value.range_input->start);range->set_end(value.range_input->end);
         range->set_step(value.range_input->step);range->set_partitions(value.range_input->partitions);
     }
+    for (const auto &marker : value.metrics) {
+        auto *item = out.add_metrics(); item->set_accumulator(marker.binding.accumulator);
+        const auto &definition = marker.binding.definition;
+        item->mutable_definition()->set_identity(definition.identity); item->mutable_definition()->set_update(definition.update);
+        item->mutable_definition()->set_merge(definition.merge); item->mutable_definition()->set_result(definition.result);
+        item->mutable_definition()->set_input_columns(definition.input_columns);
+        for (auto child : marker.path) item->add_path(child);
+    }
     out.set_collection_partitions(value.collection_partitions);
     out.set_format_version(value.format_version);out.set_engine_version(value.engine_version);out.set_build_id(value.build_id);out.set_payload(value.payload);
     for(const auto &source:value.sources){auto *item=out.add_sources();item->set_port(source.port);item->set_identity(source.identity);for(const auto &field:source.schema)*item->add_schema()=to_wire(field);}
@@ -358,6 +366,13 @@ NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
     if(!value.has_partitioning() || !wire::NativePartitionScopeValue_IsValid(value.partitioning().scope()))throw std::invalid_argument("invalid native partition contract");
     if(value.sources_size()>128 || value.output_schema_size()>10000 || value.partitioning().keys_size()>10000 || value.partitioning().build_ports_size()>127 || value.payload().size()>native_fragment_payload_limit(value.format_version()) || (value.has_topn() && value.topn().keys_size()>10000) || (value.has_range() && (value.range().keys_size()>10000 || value.range().output_keys_size()>10000)))throw std::invalid_argument("native value budget exceeded");
     NativeTaskFragment out;
+    if (value.metrics_size() > 64) throw std::invalid_argument("too many native metric markers");
+    for (const auto &item : value.metrics()) {
+        if (item.path_size() > 256) throw std::invalid_argument("native metric marker path limit");
+        NativeMetricsMarker marker;
+        marker.binding = {item.accumulator(), {item.definition().identity(), item.definition().update(), item.definition().merge(), item.definition().result(), item.definition().input_columns()}};
+        marker.path.assign(item.path().begin(), item.path().end()); out.metrics.push_back(std::move(marker));
+    }
     if(value.has_range_input())out.range_input=NativeRangeInputContract{value.range_input().start(),value.range_input().end(),value.range_input().step(),value.range_input().partitions()};
     out.collection_partitions=value.collection_partitions();out.format_version=value.format_version();out.engine_version=value.engine_version();out.build_id=value.build_id();out.payload=value.payload();
     for(const auto &source:value.sources()){if(source.schema_size()>10000)throw std::invalid_argument("native source schema budget exceeded");NativeTaskSource item;item.port=source.port();item.identity=source.identity();for(const auto &field:source.schema())item.schema.push_back(from_wire(field));out.sources.push_back(std::move(item));}
@@ -483,6 +498,10 @@ wire::ResultManifest to_wire(const ResultManifest &value) {
     *result.mutable_identity() = to_wire(value.identity);
     result.set_operation(wire::TASKOPERATION_LOCALPLAN);
     for (const auto &item : value.outputs) *result.add_outputs() = to_wire(item);
+    for (const auto &metric : value.metrics) {
+        auto *item = result.add_metrics(); item->set_accumulator(metric.accumulator); item->set_definition(metric.definition);
+        item->set_zero(metric.zero); item->set_path(metric.path.string()); item->set_bytes(metric.bytes); item->set_sha256(metric.sha256);
+    }
     result.set_table_output(value.table_output);
     return result;
 }
@@ -491,6 +510,9 @@ ResultManifest from_wire(const wire::ResultManifest &value) {
     decoded.identity = from_wire(value.identity());
     if (value.operation() != wire::TASKOPERATION_LOCALPLAN) throw std::invalid_argument("invalid TaskOperation");
     for (const auto &item : value.outputs()) decoded.outputs.push_back(from_wire(item));
+    if (value.metrics_size() > 64) throw std::invalid_argument("too many Task metric state files");
+    for (const auto &metric : value.metrics())
+        decoded.metrics.push_back({metric.accumulator(), metric.definition(), metric.zero(), metric.path(), metric.bytes(), metric.sha256()});
     decoded.table_output = value.table_output();
     return decoded;
 }

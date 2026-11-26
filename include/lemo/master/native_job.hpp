@@ -60,6 +60,11 @@ struct NativeJobCompilation {
     // after terminal notification. No observer is stored in qualified RDD cores.
     std::function<std::unique_ptr<NativeResultActionObserver>(
         std::shared_ptr<const ExecutionPlanSnapshot>)> make_result_observer;
+    // Prepare local, already-authenticated metric files on the result pool;
+    // returned commit performs no engine work under the completion fence.
+    using MetricsPreparation = std::function<std::function<bool()>(const TaskSpec &, const ResultManifest &, bool)>;
+    std::function<MetricsPreparation()> make_metrics_completion;
+
 };
 
 // Metadata delivered after the existing publication fence has committed.
@@ -98,6 +103,7 @@ public:
     void published(const FileFingerprint &, bool remote) noexcept;
     // Call only after TaskSchedulerQuery::detach has fenced graph access.
     void close(std::exception_ptr error) noexcept;
+    std::function<bool()> prepare_task_metrics(const TaskSpec &, const ResultManifest &) const;
     std::shared_ptr<const scheduler::ActiveJob> job() const;
     std::exception_ptr action_failure() const;
 private:

@@ -18,6 +18,7 @@
 // Source: core/src/main/scala/org/apache/spark/util/AccumulatorV2.scala
 #pragma once
 #include "lemo/rdd/accumulable_info.hpp"
+#include "lemo/common/task_metrics_state.hpp"
 #include <atomic>
 #include <memory>
 #include <stdexcept>
@@ -58,12 +59,19 @@ public:
     virtual void reset() = 0;
     virtual void merge_node(const AccumulatorV2Node &) = 0;
     virtual std::any value_any() const = 0;
+    // A native Task pipeline may complete a typed aggregate without a JVM
+    // executor object. The real original issues the correctly typed update.
+    virtual Ptr native_metric_update(const std::string &, const std::shared_ptr<const NativeMetricsStateData> &) const {
+        throw std::logic_error("accumulator does not accept native metric state");
+    }
+
     // Source writeReplace/readObject lifecycle hooks, called around a native
     // codec by its future owner. Neither function encodes/decodes bytes or
     // constitutes cross-instance transport; read_object follows field restore.
     Ptr write_replace();
     void read_object();
 protected:
+    void mark_native_executor_update() { at_driver_side_ = false; }
     virtual Ptr with_buffer_serialized() { return shared_from_this(); }
 private:
     const AccumulatorMetadata &require_metadata() const;

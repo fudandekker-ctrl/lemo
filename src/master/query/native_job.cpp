@@ -149,6 +149,7 @@ int64_t now_ms() {
 
 struct NativeJobExecution::Impl {
     std::shared_ptr<const NativeJobCompilation> compilation;
+    NativeJobCompilation::MetricsPreparation prepare_metrics;
     std::shared_ptr<const ExecutionPlanSnapshot> initial;
     std::shared_ptr<const ExecutionPlanSnapshot> installed;
     std::set<int32_t> retired_stage_ids;
@@ -267,6 +268,7 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
     require(execution_plan_matches_validation(snapshot->plan(), compilation->definition), "native Job compilation differs from initial plan");
     impl_->compilation = std::move(compilation); impl_->initial = std::move(snapshot);
     impl_->installed = impl_->initial;
+    if (impl_->compilation->make_metrics_completion) impl_->prepare_metrics = impl_->compilation->make_metrics_completion();
     impl_->outputs = std::move(outputs); impl_->log = std::move(log);
     impl_->outputs->require_active();
     for (const auto &definition : impl_->compilation->stages) {
@@ -275,6 +277,18 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
         (void)stage_definition(*impl_->initial, definition.execution_stage);
     }
     require(impl_->definitions.count(impl_->compilation->result_stage), "native Job missing final source Stage");
+    for (const auto &stage : impl_->initial->plan().stages) {
+        bool metrics = stage.native_fragment && !task_metrics_bindings(*stage.native_fragment).empty();
+        for (const auto &fragment : stage.native_variants) metrics |= !task_metrics_bindings(fragment).empty();
+        if (!metrics) continue;
+        bool source_result = false, source_map = false;
+        for (const auto &source : impl_->compilation->stages) if (source.execution_stage == stage.id) {
+            if (source.broadcast || source.id == impl_->compilation->result_stage) source_result = true;
+            else source_map = true;
+        }
+        require(source_result != source_map && bool(impl_->prepare_metrics),
+            "native metrics require an unambiguous source Task role and completion adapter");
+    }
     const auto &result = *impl_->definitions.at(impl_->compilation->result_stage);
     require(!result.broadcast && !result.exchange && !result.shuffle_id && result.execution_stage == impl_->initial->plan().result_stage &&
         result.output_port == impl_->initial->plan().result_port, "native Result Stage mapping differs from execution result");
@@ -349,6 +363,18 @@ void NativeJobExecution::replace_unstarted_plan(const ValidatedAdaptivePlan &pro
     }
     require(definitions.count(compilation->result_stage) && execution_stages.size() == next->plan().stages.size(),
         "native replacement has incomplete execution Stage coverage");
+    for (const auto &stage : next->plan().stages) {
+        bool metrics = stage.native_fragment && !task_metrics_bindings(*stage.native_fragment).empty();
+        for (const auto &fragment : stage.native_variants) metrics |= !task_metrics_bindings(fragment).empty();
+        if (!metrics) continue;
+        bool source_result = false, source_map = false;
+        for (const auto &source : compilation->stages) if (source.execution_stage == stage.id) {
+            if (source.id == compilation->result_stage) source_result = true;
+            else source_map = true;
+        }
+        require(source_result != source_map && bool(impl_->prepare_metrics),
+            "native replacement metrics lack an unambiguous source Task role or original completion adapter");
+    }
     for (const auto &entry : definitions) {
         std::set<int32_t> unique;
         for (auto parent : entry.second->parents) require(parent != entry.first && definitions.count(parent) &&
@@ -377,7 +403,10 @@ void NativeJobExecution::replace_unstarted_plan(const ValidatedAdaptivePlan &pro
     for (const auto &entry : impl_->definitions) if (!definitions.count(entry.first)) retired.insert(entry.first);
     // All allocations and validation precede publication. The enclosing DAG
     // callback owns installation failure; no private rollback/output authority.
-    impl_->compilation = std::move(compilation);
+    // Result I/O workers borrow Stage-role metadata while healthy prefix Tasks
+    // complete. Publish the immutable version without racing those readers;
+    // the original metrics adapter/ledger is never recreated by replanning.
+    std::atomic_store(&impl_->compilation,std::shared_ptr<const NativeJobCompilation>(std::move(compilation)));
     impl_->definitions.swap(definitions);
     impl_->retired_stage_ids.swap(retired);
     impl_->installed = next;
@@ -588,6 +617,18 @@ void NativeJobExecution::close(std::exception_ptr error) noexcept {
     // External Job/Stage references retain their immutable provenance/parents.
     // Availability continues through the original (now retired) Shuffle scope.
     impl_->stages.clear(); impl_->domains.clear();
+}
+std::function<bool()> NativeJobExecution::prepare_task_metrics(const TaskSpec &spec, const ResultManifest &result) const {
+    if (result.metrics.empty()) return {};
+    if (!impl_->prepare_metrics) throw std::logic_error("native Job has no metrics completion adapter");
+    bool source_result = false, source_map = false;
+    const auto compilation = std::atomic_load(&impl_->compilation);
+    for (const auto &stage : compilation->stages) if (stage.execution_stage == spec.identity.stage_id) {
+        if (stage.broadcast || stage.id == compilation->result_stage) source_result = true;
+        else source_map = true;
+    }
+    if (source_result == source_map) throw std::logic_error("native metrics Task has ambiguous source Stage kind");
+    return impl_->prepare_metrics(spec, result, source_result);
 }
 std::shared_ptr<const scheduler::ActiveJob> NativeJobExecution::job() const { return impl_->result_job; }
 std::exception_ptr NativeJobExecution::action_failure() const { return impl_->action_error; }

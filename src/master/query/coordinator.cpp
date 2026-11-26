@@ -233,6 +233,36 @@ struct NetworkCoordinator::Impl {
             auto selected = std::make_shared<Selected>(
                 OutputTracker::prepare_selected(request.spec, std::move(output)));
             PreparedTaskResult prepared;
+            if (!result.metrics.empty()) {
+                if (!native_job) throw std::logic_error("Task metrics require the original native Job adapter");
+                auto local = result;
+                std::vector<fs::path> temporary_metrics;
+                struct CleanupMetrics {
+                    std::vector<fs::path> &paths;
+                    ~CleanupMetrics() {
+                        for (const auto &path : paths) { std::error_code error; fs::remove(path, error); }
+                        for (const auto &path : paths) {
+                            std::error_code error;
+                            fs::remove(path.parent_path(), error); // Only an empty, Task-owned directory.
+                            fs::remove(path.parent_path().parent_path(), error);
+                        }
+                    }
+                } cleanup{temporary_metrics};
+                for (size_t i = 0; i < local.metrics.size(); ++i) {
+                    auto &metric = local.metrics[i]; if (metric.path.empty()) continue;
+                    const auto key = remote_task_key(result.identity) + "-metric-" + std::to_string(i);
+                    if (metric.path != fs::path("/objects") / key) throw std::logic_error("foreign Task metric object key");
+                    auto path = job / "metric-input" / remote_task_key(result.identity) / (std::to_string(i) + ".parquet");
+                    fs::create_directories(path.parent_path()); temporary_metrics.push_back(path);
+                    NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).download(key, metric.bytes, path,
+                        [this] { check_cancelled(); });
+                    const auto actual = fingerprint_local_file(path, [this] { check_cancelled(); });
+                    if (actual.bytes != metric.bytes || actual.sha256 != metric.sha256) throw std::logic_error("Task metric state fingerprint differs");
+                    metric.path = std::move(path);
+                }
+                prepared.before_selected = native_job->prepare_task_metrics(request.spec, local);
+            }
+
             if (selected->has_compact_empty_buckets()) prepared.compact_receipt = selected->local;
             prepared.selected = [this, selected] {
                 outputs->selected(std::move(*selected));

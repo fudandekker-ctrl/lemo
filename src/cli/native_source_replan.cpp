@@ -3,6 +3,7 @@
 #include "lemo/catalyst/plans/physical/partitioning.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/execution/native_preparations.hpp"
@@ -99,6 +100,12 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
             const auto binding=registry->replan_input(stage);
             result=boundary(node,stage,binding.reader->partition_specs());
         } else {
+            // Normalization may replace a Stage child. Ordinary make_copy
+            // would allocate a second lazy accumulator while candidate()
+            // still exposes the source observation. Keep this provisional
+            // compiler closed until that identity handoff is implemented.
+            if (access.cast<const e::CollectMetricsExec>(node))
+                throw e::UnsupportedQueryExecutionPath("source native replan CollectMetrics identity handoff is unavailable");
             if (access.cast<const a::QueryStageExec>(node))
                 throw e::UnsupportedQueryExecutionPath("source native replan currently lowers ordinary Hash Stage inputs");
             if (auto exchange=access.cast<const e::exchange::Exchange>(node)) {

@@ -1538,16 +1538,17 @@
       "owner_line": "AQE完善",
       "status": "方案成型",
       "goal": "核实阶段就绪、统计、重规划安装及各项自适应能力的当前实现、真实消费者和证据，区分局部组件与生产闭环。",
-      "next": "按用户决定单独设计指标与 UI 依赖；后续整合通用宿主与读域，并补编译/运行证据。",
+      "next": "指标包与必要 Task 交接已写入，静态复审已完成，待编译/运行证据；UI 依赖单独设计，通用宿主与读域继续保留。",
       "acceptance": "保留已有阶段/规则切片；分别核实控制链及分区合并/倾斜/动态Join/复用等能力，记录有效物化身份、失败/取消/安装及owner/GC相关证据与剩余项，确认缺口再关联具体任务；不重选生命周期模型或重建执行权威。",
-      "note": "固定 Spark 4.0.1 29434ea 的 adaptive 26 文件/49 声明已逐项核对；补 Insert/helper、ShuffleRead 驱动指标及 reset/equals/hash/成本工厂缺口。AQEUtils 指标和 ASPE UI 依赖按用户决定单独设计；通用收集及 native 安装边界见 owner。新增代码/断言未编译未测试，未发布，不关闭父任务。",
-      "published": false,
-      "delivery": "",
+      "note": "固定 Spark 4.0.1 29434ea 的 adaptive 26 文件/49 声明已核对，原翻译包已发布 main 28c42b33c；本增量补 CollectMetricsExec/AggregatingAccumulator、DuckDB 状态、Task103 本地/远端/legacy 完成交接及断言，未编译/测试。UI、通用宿主和 native 读域整合仍保留，不关闭父任务。 原生提前消费上游指标的等价适配明确保留。",
+      "published": true,
+      "delivery": "指标翻译代码 5193b3868，随本次 main 整合发布；未编译/测试，未关闭验收。",
       "accepted": false,
       "documents": [
         "docs/design/planning/spark-framework.md#aqe-migration-goal",
         "docs/reference/spark-aqe.md",
-        "docs/reference/spark-aqe.md#aqe-class-translation-audit"
+        "docs/reference/spark-aqe.md#aqe-class-translation-audit",
+        "docs/reference/spark-aqe.md#collect-metrics-translation-design"
       ],
       "depends_on": [],
       "related_task_ids": [
@@ -6413,96 +6414,55 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "补独立保留的原生适配与编译/运行证据；UI 依赖另见 AQE owner，本节点验收保持开放。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：确认当前主链缺少承接；固定源职责：CollectMetrics是用户表达式Observation聚合，Task完成后发布有效值；Debug统计tuple count与每列实际类型，均不能由一般trace替代。；实际已有：项目有日志/trace、执行指标和通用accumulator框架，原数据计算可执行。；确认缺口：生产策略/native-ready/region没有这些数据观测算子，未接源用户指标聚合或per-column runtime-type数据收集。通用Observe RPC不是CollectMetricsExec语义。；待核：需核selected Attempt与重试不重复计、取消/失败发布及数据通路成本；不把观测缺口说成计算主干未实现。；依据：src/execution/spark_planner.cpp:34、src/execution/query_execution.cpp:334、src/spark_task/region.cpp:132、src/client/cluster.cpp:119；本轮静态复核，未修改实现或运行测试。",
-        "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "note": "CollectMetricsExec/AggregatingAccumulator、BasicOperators/native-ready/Region、Task103/typed result/legacy 与实际完成 adapter 已写入；原生聚合受真实状态资格约束。ResultTask 与其它成功 Task 的计数分别沿固定 Spark 源；未编译/测试，不关闭验收。DebugExec 的 per-column 类型统计不属于本算子。",
+        "published": true,
+        "delivery": "指标翻译代码 5193b3868，随本次 main 整合发布；未编译/测试，未关闭验收。",
         "accepted": false,
         "documents": [
-          "/Users/dekker/.codex/worktrees/d3da/cspark/docs/reference/spark-plan.md#operator-migration-register",
-          "https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/CollectMetricsExec.scala#L33"
+          "docs/reference/spark-plan.md#operator-migration-register",
+          "docs/reference/spark-aqe.md#collect-metrics-translation-design"
         ],
         "depends_on": [],
         "related_task_ids": [],
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/CollectMetricsExec.scala:33",
         "implementation_files": [
-          "src/execution/spark_planner.cpp",
-          "src/execution/query_execution.cpp",
-          "src/spark_task/region.cpp",
-          "src/client/cluster.cpp"
+          "src/execution/collect_metrics_exec.cpp",
+          "src/execution/aggregating_accumulator.cpp",
+          "src/spark_task/metrics.cpp",
+          "src/native_planning/metrics.cpp",
+          "src/execution/metrics_completion.cpp"
         ],
-        "completed_scope": "项目有日志/trace、执行指标和通用accumulator框架，原数据计算可执行。",
+        "completed_scope": "源生命周期、属性透传、AQEUtils、DuckDB 状态批次更新/合并/结果求值及本地/远端 Task 完成回执代码已写入，未运行验证。",
         "goal": "承接 CollectMetricsExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "生产策略/native-ready/region没有这些数据观测算子，未接源用户指标聚合或per-column runtime-type数据收集。通用Observe RPC不是CollectMetricsExec语义。"
+          "原生有限 Limit/CollectLimit/TakeOrdered 提前消费上游指标的逐行等价尚缺；当前资格明确拒绝，不静默多计。"
         ],
         "pending_verification": [
-          "需核selected Attempt与重试不重复计、取消/失败发布及数据通路成本；不把观测缺口说成计算主干未实现。"
+          "新增断言均未运行：编译、本地/远端、失败/取消、重算计数、缓存/子查询收集；提前消费适配仍独立保留。"
         ],
         "consumers": [
-          "src/execution/spark_planner.cpp:34",
-          "src/execution/query_execution.cpp:334",
-          "src/spark_task/region.cpp:132",
-          "src/client/cluster.cpp:119"
+          "src/execution/spark_strategies.cpp",
+          "src/execution/query_execution.cpp",
+          "src/spark_task/region.cpp",
+          "src/worker/task_execution.cpp",
+          "src/master/query/coordinator.cpp"
         ],
         "existing_validation": [],
-        "test_sources": [],
+        "test_sources": [
+          "tests/duckdb/native_rdd_test.cpp",
+          "tests/cli/native_rdd_execution_test.cpp",
+          "tests/rdd/task_context_test.cpp"
+        ],
         "audit": {
-          "at": "2026-11-25T18:24:39+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "snapshot": "HEAD 产品源码；文档包含已有未提交修改，未改产品实现",
-          "upstream": {
-            "project": "Apache Spark",
-            "version": "4.0.1",
-            "commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-            "path": "sql/core/src/main/scala/org/apache/spark/sql/execution/CollectMetricsExec.scala",
-            "line": 33,
-            "url": "https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/CollectMetricsExec.scala#L33",
-            "file_sha256": "f9016d1fd1e79ee7d31fd78603bdafa249bb7fd9b4d76acee211584022a86e60",
-            "reviewed": "本节点声明、主体方法及相关执行/属性入口；未知域仅核调用摘录，不宣称所有辅助类、失败路径与测试已完整审阅",
-            "methods": [
-              "accumulator",
-              "acc",
-              "accumulatorId",
-              "metricsSchema",
-              "toRowConverter",
-              "collectedMetrics",
-              "output",
-              "outputPartitioning",
-              "outputOrdering",
-              "resetMetrics",
-              "doExecute",
-              "collector",
-              "updater",
-              "withNewChildInternal"
-            ],
-            "entry_points": [
-              {
-                "line": 72,
-                "text": "override protected def doExecute(): RDD[InternalRow] = {"
-              }
-            ]
-          },
-          "previous_status": "待讨论",
-          "method": "静态源码/调用方/既有报告核查；未编译、未运行测试",
-          "status_basis": "确认当前主链缺少承接：项目有日志/trace、执行指标和通用accumulator框架，原数据计算可执行。 尚缺：生产策略/native-ready/region没有这些数据观测算子，未接源用户指标聚合或per-column runtime-type数据收集。通用Observe RPC不是CollectMetricsExec语义。",
-          "name_search": {
-            "src": [],
-            "include": [],
-            "tests": [],
-            "meaning": "仅作定位；阴性不证明无等价实现，阳性不证明合同闭合"
-          },
-          "upstream_test_navigation": []
-        },
-        "basic_implementation": {
-          "classification": "确认当前主链缺少承接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "项目有日志/trace、执行指标和通用accumulator框架，原数据计算可执行。 生产策略/native-ready/region没有这些数据观测算子，未接源用户指标聚合或per-column runtime-type数据收集。通用Observe RPC不是CollectMetricsExec语义。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "method": "当前源码与固定 Spark CollectMetricsExec/AggregatingAccumulator 及完成计数方法静态核对，未编译/测试。",
+          "status_basis": "CollectMetricsExec/AggregatingAccumulator、BasicOperators/native-ready/Region、Task103/typed result/legacy 与实际完成 adapter 已写入；原生聚合受真实状态资格约束。ResultTask 与其它成功 Task 的计数分别沿固定 Spark 源；未编译/测试/发布，不关闭验收。DebugExec 的 per-column 类型统计不属于本算子。",
+          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
+          "owner": "docs/reference/spark-aqe.md#collect-metrics-translation-design"
         },
         "status_revision": {
           "at": "2026-11-25T18:35:47+08:00",
@@ -30033,16 +29993,17 @@
         "owner_line": "AQE完善",
         "status": "方案成型",
         "goal": "核实阶段就绪、统计、重规划安装及各项自适应能力的当前实现、真实消费者和证据，区分局部组件与生产闭环。",
-        "next": "按用户决定单独设计指标与 UI 依赖；后续整合通用宿主与读域，并补编译/运行证据。",
+        "next": "指标包与必要 Task 交接已写入，静态复审已完成，待编译/运行证据；UI 依赖单独设计，通用宿主与读域继续保留。",
         "acceptance": "保留已有阶段/规则切片；分别核实控制链及分区合并/倾斜/动态Join/复用等能力，记录有效物化身份、失败/取消/安装及owner/GC相关证据与剩余项，确认缺口再关联具体任务；不重选生命周期模型或重建执行权威。",
-        "note": "固定 Spark 4.0.1 29434ea 的 adaptive 26 文件/49 声明已逐项核对；补 Insert/helper、ShuffleRead 驱动指标及 reset/equals/hash/成本工厂缺口。AQEUtils 指标和 ASPE UI 依赖按用户决定单独设计；通用收集及 native 安装边界见 owner。新增代码/断言未编译未测试，未发布，不关闭父任务。",
-        "published": false,
-        "delivery": "",
+        "note": "固定 Spark 4.0.1 29434ea 的 adaptive 26 文件/49 声明已核对，原翻译包已发布 main 28c42b33c；本增量补 CollectMetricsExec/AggregatingAccumulator、DuckDB 状态、Task103 本地/远端/legacy 完成交接及断言，未编译/测试。UI、通用宿主和 native 读域整合仍保留，不关闭父任务。 原生提前消费上游指标的等价适配明确保留。",
+        "published": true,
+        "delivery": "指标翻译代码 5193b3868，随本次 main 整合发布；未编译/测试，未关闭验收。",
         "accepted": false,
         "documents": [
           "docs/design/planning/spark-framework.md#aqe-migration-goal",
           "docs/reference/spark-aqe.md",
-          "docs/reference/spark-aqe.md#aqe-class-translation-audit"
+          "docs/reference/spark-aqe.md#aqe-class-translation-audit",
+          "docs/reference/spark-aqe.md#collect-metrics-translation-design"
         ],
         "depends_on": [],
         "related_task_ids": [

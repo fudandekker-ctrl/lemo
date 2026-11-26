@@ -132,6 +132,7 @@ struct NativeFragment {
     bool topn_codec_candidate = false; // Wire format32; independent of the internal payload version.
     std::optional<NativeOffsetContract> offset;
     std::optional<NativeRankContract> rank;
+    std::vector<NativeMetricsMarker> metrics;
 };
 bool native_subquery_graph(duckdb::LogicalOperator &root);
 // Logical child path to the only input whose row domain may be partitioned.

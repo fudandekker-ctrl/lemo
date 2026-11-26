@@ -8,6 +8,8 @@
 #include "../execution/native_query_services_fixture.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/native_source_replan.hpp"
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/cli/native_result_action.hpp"
 #include "lemo/cli/native_result_stage.hpp"
@@ -696,6 +698,18 @@ void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
         [](auto,auto) { return std::make_unique<RecoveryMetadataOwner>(); });
     auto observer=factory(definition,{});
     auto first=selected(1,0);observer->completed(binding.producer_stage,first);driver->completed(binding.producer_stage,first);
+    if (!cancel && !rewrite) {
+        auto observed=make<e::CollectMetricsExec>("replan-observation",e::CollectMetricsExec::Metrics{
+            make<c::Alias>(make<c::Literal>(duckdb::Value::BIGINT(1)),"constant")},original_stage);
+        bool rejected=false;
+        try {
+            (void)NativeSourceReplanCompilation::compile(access,qe->session(),controller->registry(),definition,
+                observed,physical::PlanIdentity{physical::PlanId(991),0},physical::SessionId(992));
+        } catch (const e::UnsupportedQueryExecutionPath &error) {
+            rejected=std::string(error.what()).find("CollectMetrics identity handoff")!=std::string::npos;
+        }
+        check(rejected,"provisional replan compiler must not replace the source metrics accumulator");
+    }
     if(rewrite) {
         const auto count=ids->ids(access,*definition)->current_id();
         if(rewrite==3) {

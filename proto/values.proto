@@ -151,6 +151,12 @@ message NativeRankContract {
   repeated NativeRankFunction functions = 7;
 }
 message NativeRangeInputContract { sint64 start = 1; sint64 end = 2; sint64 step = 3; uint32 partitions = 4; }
+message MetricsAggregationDefinition {
+  string identity = 1; string update = 2; string merge = 3; string result = 4; uint32 input_columns = 5;
+}
+message NativeMetricsMarker {
+  int64 accumulator = 1; MetricsAggregationDefinition definition = 2; repeated uint32 path = 3;
+}
 message NativeTaskFragment {
   uint32 format_version = 1;
   string engine_version = 2;
@@ -179,6 +185,7 @@ message NativeTaskFragment {
   NativeRankContract rank = 25;
   uint32 collection_partitions = 26;
   NativeRangeInputContract range_input = 27;
+  repeated NativeMetricsMarker metrics = 28;
 }
 message TaskSpec {
   TaskIdentity identity = 1;
@@ -211,11 +218,16 @@ message OutputFile {
   uint32 shuffle_format = 9;
   optional uint64 matched_rows = 10;
 }
+message TaskMetricStateFile {
+  int64 accumulator = 1; string definition = 2; bool zero = 3;
+  string path = 4; uint64 bytes = 5; string sha256 = 6;
+}
 message ResultManifest {
   TaskIdentity identity = 1;
   TaskOperationValue operation = 2;
   repeated OutputFile outputs = 3;
   bool table_output = 4;
+  repeated TaskMetricStateFile metrics = 5;
 }
 message Endpoint {
   string host = 1;
