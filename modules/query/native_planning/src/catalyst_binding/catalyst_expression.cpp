@@ -679,6 +679,33 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto predicate = compile_bound(filter->function_for_eval(), local);
         result = bind_native_list_filter(connection_, std::move(argument), std::move(predicate),
             parameter_count, std::move(local.native_captures));
+    } else if (auto exists = access.cast<const c::ArrayExists>(expression)) {
+        if (!exists->check_argument_data_types().is_success())
+            throw std::invalid_argument("ArrayExists native compilation requires valid LIST/ARRAY input");
+        const auto lambda = access.cast<const c::LambdaFunction>(exists->function());
+        if (!lambda || lambda->arguments().size() != 1 ||
+            !lambda->data_type().EqualsIncludingCollation(d::LogicalType::BOOLEAN))
+            throw std::invalid_argument("ArrayExists requires a BOOLEAN lambda with one element parameter");
+        const auto element = access.cast<const c::NamedLambdaVariable>(lambda->arguments()[0]);
+        const auto facts = exists->argument()->type_annotations();
+        c::validate_type_annotations(exists->argument()->data_type(), facts);
+        auto argument = compile_child(exists->argument());
+        const auto type = argument->GetReturnType();
+        const auto element_type = type.id() == d::LogicalTypeId::LIST ? d::ListType::GetChildType(type) :
+            d::ArrayType::GetChildType(type);
+        if (!element || !element->data_type().EqualsIncludingCollation(element_type) ||
+            element->nullable() != (!facts || facts->contains_null().value_or(true)) ||
+            !c::same_type_annotations(element->type_annotations(), facts ? facts->children().at(0) : c::TypeAnnotationsPtr{}))
+            throw std::invalid_argument("ArrayExists lambda parameter differs from its native input layout");
+        CompilationScope local;
+        local.parent = &scope;
+        // Reserve the original reducer's state slot before captures. Only the
+        // element is a Spark lambda parameter; no planner-owned runtime state.
+        local.slots = {element_type, d::LogicalType::BOOLEAN};
+        local.parameters.push_back({element, d::make_uniq<d::BoundReferenceExpression>(element_type, 0)});
+        auto predicate = compile_bound(exists->function_for_eval(), local);
+        result = bind_native_list_exists(connection_, std::move(argument), std::move(predicate),
+            exists->follow_three_valued_logic(), std::move(local.native_captures));
     } else if (auto filter = access.cast<const c::MapFilter>(expression)) {
         if (!filter->check_argument_data_types().is_success())
             throw std::invalid_argument("MapFilter native compilation requires valid MAP input");

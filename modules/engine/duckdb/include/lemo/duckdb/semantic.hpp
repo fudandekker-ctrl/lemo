@@ -113,5 +113,10 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_list_transform(duckdb::Connec
 duckdb::unique_ptr<duckdb::Expression> bind_native_list_filter(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> predicate,
     duckdb::idx_t parameter_count, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
+// Predicate slots: [element,reserved BOOLEAN accumulator,captures...]. Native
+// reduction preserves EXISTS short circuit and the selected NULL-predicate mode.
+duckdb::unique_ptr<duckdb::Expression> bind_native_list_exists(duckdb::Connection &,
+    duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> predicate,
+    bool three_valued, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
 duckdb::unique_ptr<duckdb::Expression> bind_native_zero_based_lambda_index(duckdb::Connection &, duckdb::idx_t ordinal = 0);
 } // namespace lemo
