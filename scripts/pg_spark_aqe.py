@@ -10,7 +10,7 @@ from rpc_fixture import observe_queries
 from test_pg_custom_scan import packet
 
 
-def check_ordered_region(client, db, scan, endpoint, shared):
+def check_ordered_region(client, db, scan, endpoint, root, shared):
     aggregates = 'count(*),count(r.amount)' if shared else 'count(*)'
     sql = (f'SELECT l.amount,{aggregates} FROM business.orders l JOIN business.orders r '
            'ON l.user_id=r.user_id ' + ('' if shared else 'WHERE r.amount IS NOT NULL ') +
@@ -44,6 +44,15 @@ def check_ordered_region(client, db, scan, endpoint, shared):
                             joins[0], re.MULTILINE)
         assert len(inputs) == 2 and len({port for port, _, _ in inputs}) == 2, plan
         assert len({(exchange, producer) for _, exchange, producer in inputs}) == 1, plan
+        deadline = time.monotonic() + 5
+        admissions = []
+        while not admissions and time.monotonic() < deadline:
+            for line in (root / 'coordinator.log').read_text().splitlines():
+                if '"event":"source_shared_hash_aqe_admitted"' in line:
+                    admissions.append(json.loads(line))
+            if not admissions:
+                time.sleep(.02)
+        assert len(admissions) == 1 and admissions[0]['stages'] == len(task_counts(plan)), admissions
         print('PASS PG shared Hash Shuffle: two input ports, one producer ' + str(inputs), flush=True)
     client.socket.sendall(packet(b'S'))
     _, errors, _, _ = client.read_until(b'Z')
@@ -57,7 +66,7 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
     if case in ('spark-ordered-region', 'spark-shared-shuffle'):
-        return check_ordered_region(client, db, scan, endpoint, case == 'spark-shared-shuffle')
+        return check_ordered_region(client, db, scan, endpoint, root, case == 'spark-shared-shuffle')
     evidence = []
 
     def expected(sql):

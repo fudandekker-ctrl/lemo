@@ -1,4 +1,5 @@
 #include "physical_session_internal.hpp"
+#include "evaluation_demand.hpp"
 #include "physical_builder.hpp"
 #include "lemo/native_planning/fragment_compilation.hpp"
 #include <duckdb/planner/expression/bound_window_expression.hpp>

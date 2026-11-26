@@ -1,4 +1,5 @@
 #include "lemo/cli/native_source_replan.hpp"
+#include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/catalyst/plans/physical/partitioning.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
@@ -97,7 +98,15 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
             const e::PartitionSpecs &specs,bool cache_hit) -> e::SparkPlan::Ptr {
         const auto binding = registry->replan_input(stage,cache_hit ? source_context : a::AdaptiveExecutionContext::Ptr{});
         require(binding.reader->context() == backend->spark_context(),"source replan input belongs to another Context");
-        const auto normalized=project_source_output(access,binding.exchange,node->output());
+        const auto actual = binding.exchange->output(), visible = stage->output();
+        e::SparkPlan::Ptr retained = stage;
+        if (actual.size() != visible.size() || !std::equal(actual.begin(), actual.end(), visible.begin(),
+                [](const auto &left, const auto &right) { return left->fast_equals(*right); }))
+            retained = stage->new_reuse_instance(stage->id(), actual);
+        // The Exchange in the lowering witness is a physical description.
+        // Executing it would allocate a second dependency and reader. A Stage
+        // carries the exact issued read source even in an occurrence view.
+        const auto normalized=project_source_output(access,retained,node->output());
         inputs.push_back({access.identity_key(node),access.identity_key(normalized),access.identity_key(stage),access.identity_key(binding.reader),{},
             stage->id(),binding.shuffle_id,binding.producer_stage,binding.exchange_id,binding.output_port,binding.buckets,
             0,0,0,e::NativePartitionSpecs::create(specs).get(),{},{},cache_hit});
@@ -170,7 +179,8 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         }
         visiting.erase(&*node);memo.emplace(&*node,result);return result;
     };
-    auto task_plan=normalize(candidate);
+    const auto execution_plan=normalize(candidate);
+    auto task_plan=native_adaptive_task_plan(access,execution_plan);
     std::vector<NativeRDDPath> read_paths;
     NativeRDDPath path;
     const std::function<void(e::SparkPlan::Ptr)> collect_paths = [&](e::SparkPlan::Ptr node) {
@@ -188,7 +198,8 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     // Recheck normalized native capability; the source PP and exact specs stay
     // rooted separately for subsequent graph assembly and source receipts.
     e::validate_native_batch_preparation_output(task_plan,*options);
-    if (!e::exchange::ValidateRequirements::validate(*task_plan))
+    if (!e::exchange::ValidateRequirements::validate(*task_plan) ||
+            !e::exchange::ValidateRequirements::validate(*execution_plan))
         throw e::UnsupportedQueryExecutionPath("selected source read layout needs native input-domain lowering");
     const auto normalized_output=task_plan->output();
     const auto expected_output=candidate->output();
@@ -196,7 +207,8 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     for (size_t i=0;i<expected_output.size();++i)
         require(normalized_output[i]->fast_equals(*expected_output[i]),"source Task normalization changed output identity");
     task_plan->bind_rdd_backend(backend);
-    auto rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,task_plan->execute(),*conf);
+    execution_plan->bind_rdd_backend(backend);
+    auto rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,execution_plan->execute(),*conf);
     auto lowered=lower_native_rdd_execution(rdd,identity,session_id,storage_schema,access.dispatcher(),nullptr,read_paths);
     require(bool(lowered.query.native_job),"source candidate lost its actual Job compilation");
     const auto output=candidate->output();

@@ -750,10 +750,32 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                 const bool single_hash=state->source_single_hash_aqe() && result.query.stages.size()==2 &&
                     policy && policy->enabled && policy->coalesce && policy->groups.size()==1 &&
                     policy->groups.count(result.query.result_stage)==1;
-                result.query.result_action_factory=state->source_coalesced_aqe() ?
+                const auto preparations = state->session()->native_batch_preparation_options();
+                const bool shared_hash = state->session()->sql_conf()->adaptive_execution_enabled() &&
+                    preparations && preparations->exchange_reuse &&
+                    result.query.stages.size() > 2 &&
+                    std::all_of(result.query.stages.begin(), result.query.stages.end(), [&](const auto &stage) {
+                        return !stage.table_output && (stage.id == result.query.result_stage ? stage.exchanges.empty() :
+                            stage.exchanges.size() == 1 && stage.exchanges.front().kind == ExchangeKind::Hash);
+                    }) && [&] {
+                        std::map<uint32_t, std::set<std::pair<uint32_t, uint32_t>>> consumers;
+                        for (const auto &stage : result.query.stages)
+                            for (const auto &task : stage.tasks)
+                                for (const auto &port : task.input_ports)
+                                    if (port.kind == PartitionReadKind::Shuffle && port.exchange &&
+                                            consumers[port.exchange].insert({stage.id, port.port}).second &&
+                                            consumers[port.exchange].size() > 1) return true;
+                        return false;
+                    }();
+                result.query.result_action_factory=state->source_coalesced_aqe() || shared_hash ?
                     state->session()->make_source_hash_result_action(result,state->query(),request) :
                     single_hash ? state->session()->make_source_coalesced_result_action(result,state->query(),request) :
                     make_native_result_action_factory(access,result,rdd,state->session(),request);
+                if (shared_hash) capture_log([&] {
+                    LogRecord record("master", "native_read", "INFO", "source_shared_hash_aqe_admitted");
+                    record.field("query_execution_id", state->query()->id()).field("stages", result.query.stages.size());
+                    emit_log(std::clog, std::move(record));
+                });
                 check_cancelled();return result;
             });
         });
