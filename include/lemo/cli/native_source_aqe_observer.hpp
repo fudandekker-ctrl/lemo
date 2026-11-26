@@ -44,7 +44,7 @@ public:
     // downstream Stage. Native output selection/recomputation stays in the DAG.
     void preserve_historical_stage(execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>,
         execution::SparkPlan::Ptr current) const;
-    // Freeze one ordinary full-map domain or two serial Hash domains after
+    // Freeze one ordinary full-map domain or a complete serial Hash lineage after
     // unique Result admission; coalesced reads require their installed domain.
     // Replacement native generations never republish the old source Future.
     void handoff_result_reads(execution::adaptive::StageMaterializationSubmission::Ptr) const;

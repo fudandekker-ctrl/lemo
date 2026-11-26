@@ -1232,6 +1232,115 @@ void source_intermediate_hash_boundaries(e::PlanningOwnerAccess &access,const Na
     observer->close({});gate->close({});
 }
 
+// Metadata-only arbitrary-depth source chain. All snapshots are synthetic;
+// actual Stage/Future/registry/reader identities and source events are used.
+void source_deep_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
+        e::QueryExecution::Ptr qe,size_t cuts,int scenario) {
+    namespace aq=e::adaptive;
+    auto definition=lowered.query.bind_execution("source-deep-"+std::to_string(cuts)+"-"+std::to_string(scenario)).plan;
+    auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
+    auto controller=make_native_adaptive_spark_plan(access,lowered,qe->to_rdd()->region(),
+        make<aq::AdaptiveExecutionContext>(qe->session(),qe),definition,*ids,{},
+        make<ChainMetadataServices>(make_native_row_adaptive_plan_services(access,qe)),qe->to_rdd());
+    auto gate=make_native_conservative_revision_driver_factory()(access,controller,definition);controller->enable_result_admission();
+    c::PlanningFailure::Ptr closed;
+    try { throw std::runtime_error("deep source fixture closed"); } catch(...) { closed=c::PlanningFailure::capture_current(access); }
+    auto outcome=aq::MaterializationOutcome::from_signal(access,aq::NativeMaterializationSignal::create(),closed);
+    auto producer=aq::MaterializationProducerGuard::create(access,outcome);
+    using Capture=std::tuple<aq::MaterializationOutcome::Ptr>;
+    auto handler=aq::ResultQueryStageExec::Handler::make(access,Capture{outcome},
+        +[](e::PlanningOwnerAccess &,const Capture &capture,e::SparkPlan::Ptr) { return aq::MaterializationFuture(std::get<0>(capture)); });
+    auto observer=make_native_source_shuffle_query_stage_observer(access,controller->registry(),
+        [](auto,auto) { return std::make_unique<RecoveryMetadataOwner>(); })(definition,{});
+    const auto selected=[&](const NativeShuffleQueryStageBinding &binding,uint64_t generation) {
+        auto value=std::make_shared<Materialization>();value->generation=generation;std::vector<ResultManifest> manifests;
+        for(const auto &stage:definition->plan().stages)if(stage.id==binding.producer_stage)for(const auto &task:stage.tasks) {
+            ResultManifest manifest{{definition->query(),stage.id,task.id,uint32_t(generation-1)},{}};
+            for(uint32_t bucket=0;bucket<binding.buckets;++bucket)
+                manifest.outputs.push_back({bucket,"/tmp/source-deep-metadata-"+std::to_string(task.id)+"-"+std::to_string(bucket),1,10,binding.output_port});
+            value->blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));manifests.push_back(std::move(manifest));
+        }
+        value->statistics=summarize_stage(definition->plan(),definition->query(),definition->sha256(),binding.producer_stage,manifests);
+        return std::shared_ptr<const Materialization>(value);
+    };
+    std::vector<Borrow<aq::ShuffleQueryStageExec>> stages;
+    std::vector<NativeShuffleQueryStageBinding> bindings;
+    std::vector<std::shared_ptr<const Materialization>> sources;
+    auto progress=controller->begin_final_plan_update(handler);
+    for(size_t layer=0;layer<cuts;++layer) {
+        check(progress.submissions.size()==1,"serial source must create only its next actual Shuffle frontier");
+        auto stage=access.cast<const aq::ShuffleQueryStageExec>(progress.submissions[0]->stage());
+        check(bool(stage),"serial frontier must be a source Shuffle Stage");
+        stages.push_back(stage);bindings.push_back(controller->registry()->binding_for(stage->shuffle()));
+        sources.push_back(selected(bindings.back(),1));
+        if(layer+1==cuts && scenario>=1) {
+            const auto count=ids->ids(access,*definition)->current_id();const auto pending=stage->outcome();
+            for(size_t i=0;i+1<cuts;++i) {
+                const auto publication=stages[i]->publication();
+                observer->invalidated(sources[i]->statistics.selected.front(),"deep historical ancestor loss");gate->invalidated(sources[i]->statistics.selected.front());
+                check(controller->recover_invalidated_shuffles().submissions.empty() && stage->outcome()==pending &&
+                    ids->ids(access,*definition)->current_id()==count,"historical loss at any depth must preserve the pending frontier");
+                sources[i]=selected(bindings[i],2);observer->completed(bindings[i].producer_stage,sources[i]);gate->completed(bindings[i].producer_stage,sources[i]);
+                check(controller->advance_final_plan_update().submissions.empty() && stages[i]->publication()==publication,
+                    "deep replacement metadata must not republish a historical source cell");
+                rejects([&] { (void)observer->shuffle_statistics(sources[i],bindings[i].output_port); });
+            }
+        }
+        observer->completed(bindings.back().producer_stage,sources.back());gate->completed(bindings.back().producer_stage,sources.back());
+        if(layer==0 && scenario==0) {
+            observer->invalidated(sources[0]->statistics.selected.front(),"visible first frontier loss");gate->invalidated(sources[0]->statistics.selected.front());
+            auto renewed=controller->recover_invalidated_shuffles();check(renewed.submissions.size()==1,"visible loss must renew its one source frontier");
+            stages[0]=access.cast<const aq::ShuffleQueryStageExec>(renewed.submissions[0]->stage());
+            observer->completed(bindings[0].producer_stage,sources[0]);
+            check(!stages[0]->outcome()->ready(),"old completion must not settle the renewed first frontier");
+            sources[0]=selected(bindings[0],2);observer->completed(bindings[0].producer_stage,sources[0]);gate->completed(bindings[0].producer_stage,sources[0]);
+        }
+        if(layer+1==cuts && (scenario==2 || scenario==3)) {
+            observer->invalidated(sources.back()->statistics.selected.front(),"deep frontier lost after ancestor replacements");gate->invalidated(sources.back()->statistics.selected.front());
+            auto renewed=controller->recover_invalidated_shuffles();
+            check(renewed.submissions.size()==cuts,"each ready ancestor must replay on a new source cell without another native completion");
+            for(size_t i=0;i<cuts;++i) {
+                auto fresh=access.cast<const aq::ShuffleQueryStageExec>(renewed.submissions[i]->stage());
+                check(fresh && fresh!=stages[i] && controller->registry()->binding_for(fresh->shuffle()).exchange_id==bindings[i].exchange_id &&
+                    (i+1==cuts || fresh->is_materialized()),"deep replay must retain exact original domains in source order");
+                stages[i]=fresh;
+            }
+            if(scenario==3) {
+                const size_t again=cuts/2;
+                observer->invalidated(sources[again]->statistics.selected.front(),"ready deep replay lost before observer synchronization");gate->invalidated(sources[again]->statistics.selected.front());
+                check(controller->recover_invalidated_shuffles().submissions.empty(),"second hidden loss must preserve its new pending frontier");
+                sources[again]=selected(bindings[again],3);observer->completed(bindings[again].producer_stage,sources[again]);gate->completed(bindings[again].producer_stage,sources[again]);
+            }
+            sources.back()=selected(bindings.back(),2);observer->completed(bindings.back().producer_stage,sources.back());gate->completed(bindings.back().producer_stage,sources.back());
+        }
+        progress=controller->advance_final_plan_update();
+    }
+    check(progress.submissions.empty() && controller->provisional_result_plan(),"complete source chain must reach one deferred Result");
+    check(!gate->prepare(access,controller,definition,definition->plan().result_stage,1),"deep conservative gate must retain its original EP");
+    auto receipt=gate->take_result_admission();check(receipt && !*receipt && !gate->take_result_admission(),"deep conservative Result needs one receipt");
+    auto result=controller->resolve_result_admission(false,gate->result_fallback(access));
+    check(result.submissions.size()==1 && gate->result_submitted(access,controller,result.submissions[0]),"deep source must submit exactly one authenticated Result");
+    controller->handoff_result_read_recovery(result.submissions[0]);
+    const auto count=ids->ids(access,*definition)->current_id();
+    for(size_t i=0;i<cuts;++i) {
+        observer->invalidated(sources[i]->statistics.selected.front(),"in-flight deep read domain lost");controller->invalidate_result_reads();
+        sources[i]=selected(bindings[i],sources[i]->generation+1);observer->completed(bindings[i].producer_stage,sources[i]);
+        rejects([&] { observer->completed(bindings[i].producer_stage,std::make_shared<const Materialization>(*sources[i])); });
+    }
+    check(controller->advance_final_plan_update().submissions.empty() && !result.submissions[0]->future().ready() &&
+        ids->ids(access,*definition)->current_id()==count,"all deep replacements must preserve the original pending Result and source ID domain");
+    if(scenario==4) {
+        auto failure=std::make_exception_ptr(Cancelled());producer.failure(c::PlanningFailure::export_handle(access,capture_native_materialization_failure(access,failure)));
+        result.submissions[0]->deliver_ready();bool cancelled=false;
+        try { (void)controller->advance_final_plan_update(); } catch(const Cancelled &) { cancelled=true; }
+        check(cancelled,"deep recovery must settle the same Result with native Cancelled type");observer->close(failure);gate->close(failure);return;
+    }
+    auto value=aq::NativeMaterializationResult::from(c::qualify_native(aq::NativeMaterializationMapStats::create(bindings.back().shuffle_id,{0})));
+    producer.success(value);result.submissions[0]->deliver_ready();
+    check(controller->advance_final_plan_update().result && controller->is_final_plan(),"only the actual handler may finish deep source recovery");
+    observer->close({});gate->close({});
+}
+
 struct CoalescedDriverFacts {
     size_t jobs=0, proposals=0, installed=0, results=0, submitted=0, rejected=0, closed=0;
     uint32_t result_stage=0;
@@ -1470,7 +1579,7 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
 
 void source_chained_result_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
         DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap,
-        const std::vector<std::pair<fs::path,std::string>> &loss_workers={},int loss_mode=0,bool coalesce_terminal=false,bool coalesce_intermediate=false) {
+        const std::vector<std::pair<fs::path,std::string>> &loss_workers={},int loss_mode=0,bool coalesce_terminal=false,bool coalesce_intermediate=false,size_t hash_cuts=2) {
     // Independent SQL coalescing/network AQE switches, the real Session API,
     // and Spark's SQL adaptive-disabled branch retain original Tasks when disabled.
     for(int mode=0;mode<(loss_workers.empty()?5:1);++mode) {
@@ -1491,6 +1600,8 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",mode==1?"false":"true");
             conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","false");
             conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
+            if(hash_cuts>2)conf->set_conf_string("spark.sql.optimizer.excludedRules",
+                conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+",org.apache.spark.sql.catalyst.optimizer.CollapseRepartition");
             NativeReadSessionOptions options;
             options.planner.join_selection.join_selection.num_shuffle_partitions=4;
             options.preparations.requirements.num_shuffle_partitions=4;
@@ -1502,22 +1613,27 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             test::query_outputs(query,{{"key",test::query_column(query,1,"key")},{"value",test::query_column(query,1,"value")}});
             auto logical=build_catalyst_query(*connection.get(),query,make_native_fixed_read_builder(access,{{"orders",fixed}}));
             const auto attrs=logical->output();
-            auto repartition=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attrs[1]},logical,coalesce_intermediate?std::optional<int32_t>{}:std::optional<int32_t>(4));
+            check(hash_cuts>=2,"serial fixture needs at least two actual Hash cuts");
+            for(size_t i=0;i<hash_cuts-1;++i) {
+                const auto field=(hash_cuts-2-i)%2?0:1;
+                logical=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attrs[field]},logical,
+                    coalesce_intermediate && i==hash_cuts-2?std::optional<int32_t>{}:std::optional<int32_t>(4));
+            }
             logical=make<c::Aggregate>(c::LogicalPlan::Expressions{attrs[0]},c::Aggregate::AggregateList{
-                attrs[0],make<c::Alias>(bind_native_count_star(*connection.get())->to_aggregate_expression(),"row_count")},repartition);
+                attrs[0],make<c::Alias>(bind_native_count_star(*connection.get())->to_aggregate_expression(),"row_count")},logical);
             auto qe=session->execute_plan(logical);auto view=qe->to_rdd();
             execution=lower_native_rdd_execution(view,{p::PlanId(370+mode),0},p::SessionId(380+mode),{},access.dispatcher());
-            check(execution->query.stages.size()==3,"chained Result must use its actual two Hash/three Stage lowering");
-            if(coalesce_intermediate && mode==0 && loss_workers.empty())
+            check(execution->query.stages.size()==hash_cuts+1,"serial Result must use one actual producer per Hash cut");
+            if(hash_cuts==2 && coalesce_intermediate && mode==0 && loss_workers.empty())
                 for(int scenario=0;scenario<12;++scenario)source_intermediate_hash_boundaries(access,*execution,qe,scenario);
+            if(hash_cuts>2 && mode==0 && loss_workers.empty())
+                for(int scenario=0;scenario<5;++scenario)source_deep_hash_boundaries(access,*execution,qe,hash_cuts,scenario);
             facts->result_stage=execution->query.result_stage;
             for(const auto &stage:execution->query.stages)if(stage.id==facts->result_stage)result_tasks=stage.tasks.size();
-            size_t outer_producers=0;
-            for(const auto &stage:execution->query.stages)if(stage.id!=facts->result_stage && !stage.exchanges.empty() &&
-                std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task) {
-                    return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) { return bool(input.producer); });
-                })) { outer_producer=stage.id;++outer_producers; }
-            check(outer_producers==1,"chained fixture needs its actual downstream Hash producer");
+            std::set<uint32_t> outer_producers;
+            for(const auto &stage:execution->query.stages)if(stage.id==facts->result_stage)
+                for(const auto &task:stage.tasks)for(const auto &input:task.inputs)if(input.producer)outer_producers.insert(input.producer->stage_id);
+            check(outer_producers.size()==1,"serial fixture needs its exact final Hash producer");outer_producer=*outer_producers.begin();
             auto job=std::make_shared<NativeJobCompilation>(*execution->query.native_job);
             job->registered=[facts](const auto &) { ++facts->jobs; };execution->query.native_job=std::move(job);
             auto request=PlanningRequestContext::capture(context,conf);
@@ -1538,7 +1654,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             rejects([&] { (void)session->make_source_hash_result_action(*execution,other,request); });
         });
         NetworkOptions options;options.timeout_ms=60000;options.shuffle_batch_bytes=0;options.aqe_enabled=mode!=2;
-        const bool before_result=!loss_workers.empty() && loss_mode>=4;
+        const bool before_result=!loss_workers.empty() && loss_mode>=4 && loss_mode<=6;
         const bool exhaust=!loss_workers.empty() && (loss_mode==2 || loss_mode==5);
         const bool cancel=!loss_workers.empty() && (loss_mode==3 || loss_mode==6);
         const auto loss_consumer=before_result?outer_producer:facts->result_stage;
@@ -1585,9 +1701,31 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             }
             if((!exhaust && !removed.empty()) || injected.count(consumer.attempt_id) ||
                 (failed_consumer && consumer.task_id!=*failed_consumer))return true;
-            check(facts->submitted==(before_result?0U:1U) && facts->generations.size()>=(before_result?1U:2U),
+            check(facts->submitted==(before_result?0U:1U) && facts->generations.size()>=(before_result?hash_cuts-1:hash_cuts),
                 "chained loss must occur in its intended source Result phase");
             const auto &task=task_for(consumer.stage_id,consumer.task_id);
+            if(loss_mode==7) {
+                using Loss=std::pair<std::shared_ptr<const ResultManifest>,OutputFile>;
+                const std::function<bool(const PlanTask &,std::vector<Loss> &,size_t)> collect=
+                    [&](const PlanTask &reader,std::vector<Loss> &path,size_t level) {
+                        check(level<hash_cuts,"deep loss path must follow the actual acyclic Hash chain");
+                        for(auto source=facts->generations.rbegin();source!=facts->generations.rend();++source)
+                            for(const auto &manifest:(*source)->blocks.producers)for(const auto &file:manifest->outputs) {
+                                if(!file.rows || !file.bytes || !consumes(reader,*manifest,file))continue;
+                                const auto &mapper=task_for(manifest->identity.stage_id,manifest->identity.task_id);
+                                std::vector<Loss> prefix;
+                                if(std::any_of(mapper.inputs.begin(),mapper.inputs.end(),[](const auto &input) { return bool(input.producer); }) &&
+                                    !collect(mapper,prefix,level+1))continue;
+                                prefix.push_back({manifest,file});path=std::move(prefix);return true;
+                            }
+                        return false;
+                    };
+                std::vector<Loss> path;
+                if(!collect(task,path,0))return true;
+                check(path.size()==hash_cuts,"deep cascade must select one consumed block from every actual Hash producer");
+                for(const auto &loss:path)check(erase(*loss.first,loss.second),"cannot remove the selected deep cascade payload");
+                injected.insert(consumer.attempt_id);failed_consumer=consumer.task_id;return true;
+            }
             const auto &outer=facts->generations.back();
             for(const auto &manifest:outer->blocks.producers)for(const auto &file:manifest->outputs) {
                 if(!file.rows || !file.bytes || !consumes(task,*manifest,file))continue;
@@ -1595,11 +1733,12 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                     // Select an inner block actually consumed by this exact
                     // outer mapper, using original Task inputs/map bounds.
                     const auto &mapper=task_for(manifest->identity.stage_id,manifest->identity.task_id);
-                    const auto &inner=facts->generations.front();bool lost=false;
-                    for(const auto &map:inner->blocks.producers) {
-                        for(const auto &block:map->outputs)if(consumes(mapper,*map,block) && erase(*map,block)) { lost=true;break; }
-                        if(lost)break;
-                    }
+                    bool lost=false;
+                    for(auto source=facts->generations.rbegin();source!=facts->generations.rend() && !lost;++source)
+                        for(const auto &map:(*source)->blocks.producers) {
+                            for(const auto &block:map->outputs)if(consumes(mapper,*map,block) && erase(*map,block)) { lost=true;break; }
+                            if(lost)break;
+                        }
                     if(!lost)continue;
                 }
                 if(erase(*manifest,file)) { injected.insert(consumer.attempt_id);failed_consumer=consumer.task_id;return true; }
@@ -1608,7 +1747,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             return true; // An empty reducer has no payload to remove; try the next Task.
         };
         const auto suffix=loss_workers.empty()?std::to_string(mode):"loss-"+std::to_string(loss_mode);
-        test::RegisteredCoordinator coordinator(directory.path/("source-chain-result-"+std::string(coalesce_intermediate?"intermediate-":coalesce_terminal?"coalesced-":"conservative-")+suffix),workers,options,hooks);
+        test::RegisteredCoordinator coordinator(directory.path/("source-chain-result-"+std::to_string(hash_cuts)+"-"+std::string(coalesce_intermediate?"intermediate-":coalesce_terminal?"coalesced-":"conservative-")+suffix),workers,options,hooks);
         std::future<bool> cancellation;
         struct StopCancellation {
             std::mutex &mutex;std::condition_variable &changed;bool &stop;
@@ -1659,13 +1798,13 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                 "one Job must independently install middle then terminal source decisions on successive exact versions");
         }
         if(mode<3)check(facts->proposals==(size_t(merged)+size_t(middle_merged)) && facts->installed==(size_t(merged)+size_t(middle_merged)) && facts->results==1 && facts->submitted==1 &&
-            facts->rejected==(merged?0U:(coalesce_intermediate && mode==2)?2U:1U) && facts->closed==1 && facts->generations.size()==(loss_workers.empty()?2U:loss_mode==1?4U:3U) && facts->final && !facts->error,
+            facts->rejected==(merged?0U:(coalesce_intermediate && mode==2)?2U:1U) && facts->closed==1 && facts->generations.size()==hash_cuts+(loss_workers.empty()?0U:loss_mode==7?hash_cuts:loss_mode==1?2U:1U) && facts->final && !facts->error,
             "chained source action must consume its receipt, submit one Result and publish actual native completion");
         if(!loss_workers.empty()) {
-            check(removed.size()==(loss_mode==1?2U:1U),"chained recovery did not remove the intended selected payloads");
+            check(removed.size()==(loss_mode==7?hash_cuts:loss_mode==1?2U:1U),"chained recovery did not remove the intended selected payloads");
             for(size_t index=0;index<removed.size();++index) {
                 const auto &lost=removed[index];
-                const auto consumer_stage=loss_mode==1 && index==0?removed[1].stage_id:loss_consumer;
+                const auto consumer_stage=(loss_mode==1 || loss_mode==7) && index+1<removed.size()?removed[index+1].stage_id:loss_consumer;
                 bool fetched=false,repaired=false;uint64_t previous=0;size_t generations=0;
                 for(const auto &attempt:coordinator.attempts()) {
                     fetched|=attempt.state=="fetch_failed" && attempt.identity.stage_id==consumer_stage;
@@ -1702,7 +1841,9 @@ void source_shuffle_recovery(const Directory &directory) {
         source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode);
         source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,true);
         source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,false,true);
+        source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,false,true,3);
     }
+    source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,7,false,true,5);
 }
 
 // Exercise the public application configuration, without a fixture service or
@@ -1925,6 +2066,7 @@ void run(const Directory &directory) {
     source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
     source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,true);
     source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true);
+    for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts);
     source_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
     source_chained_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
     // Separate real Stage -> handler -> Future -> publication executions.

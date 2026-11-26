@@ -89,7 +89,7 @@ public:
         catalyst::QueryPlanningTracker::Ptr = {}) const;
     execution::QueryExecution::Ptr execute_plan(LogicalPtr, execution::CommandExecutionMode) const override;
     static Ptr active_session();
-    // Application opt-in dispatches authenticated single/two-Hash shapes.
+    // Application opt-in dispatches authenticated single/serial Hash shapes.
     std::shared_ptr<const ResultActionFactory> make_source_hash_result_action(
         const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext) const;
     // Explicit bounded source-AQE entries; default Result actions are unchanged.

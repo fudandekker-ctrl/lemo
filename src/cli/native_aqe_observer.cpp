@@ -648,9 +648,9 @@ public:
     }
     void preserve_historical_stage(e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage,e::SparkPlan::Ptr current) const {
         auto access = e::CurrentAccess::get();
-        nd::require(!closed_ && !result_reads_ && current && bindings().size() == 2 &&
+        nd::require(!closed_ && !result_reads_ && current && bindings().size() >= 2 &&
             !access.cast<const aq::ResultQueryStageExec>(current) && stage && stage->is_materialized(),
-            "historical recovery requires a published upstream in the active two-Hash chain");
+            "historical recovery requires a published upstream in the active Hash chain");
         const auto b = binding(stage->shuffle());
         const auto entry = fields_.get<4>().find(b.exchange_id);
         const auto records = fields_.get<5>().find(b.exchange_id);
@@ -660,25 +660,31 @@ public:
             stage->read_source() == access.local(fields_.get<8>().at(b.exchange_id)) &&
             std::any_of(records->second.begin(),records->second.end(),[&](const auto &record) { return access.local(record.first) == stage; }),
             "historical upstream is not the registry's exact revoked publication");
-        size_t visible = 0;bool hidden = false;
-        current->foreach([&](const auto &node) {
-            if (const auto outer = access.cast<const aq::ShuffleQueryStageExec>(node)) {
-                ++visible;
-                const auto parent = binding(outer->shuffle());
-                const auto runtime = fields_.get<4>().find(parent.exchange_id);
-                const auto registered = fields_.get<5>().find(parent.exchange_id);
-                nd::require(parent.exchange_id != b.exchange_id && runtime != fields_.get<4>().end() &&
-                    registered != fields_.get<5>().end() && outer->runtime() == std::get<0>(runtime->second).get() &&
-                    outer->outcome() == access.local(std::get<1>(runtime->second)) &&
-                    std::any_of(registered->second.begin(),registered->second.end(),[&](const auto &record) { return access.local(record.first) == outer; }),
-                    "historical recovery lost its actual downstream Stage");
-                const auto child = outer->shuffle()->child();
-                nd::require(!child->exists([&](const auto &input) { auto read = access.cast<const aq::AQEShuffleReadExec>(input); return read && !admits_intermediate_read(read); }),
-                    "historical recovery requires the original downstream read domain");
-                hidden |= child->exists([&](const auto &input) { return input == stage; });
+        size_t visible=0,depth=0;bool hidden=false;std::set<uint32_t> seen;
+        const std::function<void(e::SparkPlan::Ptr,size_t)> visit = [&](e::SparkPlan::Ptr node,size_t level) {
+            if (auto read=access.cast<const aq::AQEShuffleReadExec>(node))
+                nd::require(admits_intermediate_read(read),"historical chain has an unadmitted read rewrite");
+            if (auto parent=access.cast<const aq::ShuffleQueryStageExec>(node)) {
+                const auto domain=binding(parent->shuffle());
+                const auto runtime=fields_.get<4>().find(domain.exchange_id);
+                const auto registered=fields_.get<5>().find(domain.exchange_id);
+                const auto reader=fields_.get<8>().find(domain.exchange_id);
+                nd::require(seen.insert(domain.exchange_id).second && runtime!=fields_.get<4>().end() &&
+                    registered!=fields_.get<5>().end() && reader!=fields_.get<8>().end() &&
+                    parent->runtime()==std::get<0>(runtime->second).get() && parent->outcome()==access.local(std::get<1>(runtime->second)) &&
+                    parent->read_source()==access.local(reader->second) && (level==0 || parent->is_materialized()) &&
+                    std::any_of(registered->second.begin(),registered->second.end(),[&](const auto &record) { return access.local(record.first)==parent; }),
+                    "historical chain lost an actual registered source Stage");
+                hidden|=level>0 && parent==stage;depth=std::max(depth,level+1);
+                visit(parent->shuffle()->child(),level+1);return;
             }
+            nd::require(!access.cast<const e::exchange::ShuffleExchangeLike>(node),"historical source chain has an unmaterialized Shuffle");
+            for(auto child:node->children())visit(child,level);
+        };
+        current->foreach([&](const auto &node) {
+            if (auto outer=access.cast<const aq::ShuffleQueryStageExec>(node)) { ++visible;visit(outer,0); }
         });
-        nd::require(visible == 1 && hidden,"historical upstream is not hidden by the current serial downstream Stage");
+        nd::require(visible==1 && hidden && depth==seen.size(),"historical upstream is not hidden in one serial source chain");
         historical_.get<0>().insert(b.exchange_id);
     }
     void install_shuffle_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
@@ -757,7 +763,7 @@ public:
     void confirm_terminal_coalescing(aq::StageMaterializationSubmission::Ptr record) const {
         if (bindings().size() <= 1) return; // Existing single-domain contract.
         auto access = e::CurrentAccess::get();
-        nd::require(!closed_ && !result_reads_ && bindings().size() == 2 && !admitted_result_ && record &&
+        nd::require(!closed_ && !result_reads_ && bindings().size() >= 2 && !admitted_result_ && record &&
             access.cast<const aq::ResultQueryStageExec>(record->stage()),"terminal coalescing confirmation requires its unique actual Result record");
         admitted_result_ = access.member(record);
     }
@@ -768,12 +774,12 @@ public:
         nd::require(!closed_ && !result_reads_ && result && !result->is_materialized(),
             "native Result handoff requires one pending source Result submission");
         const auto values = bindings();
-        nd::require(values.size() <= 2 && std::all_of(fields_.get<6>().begin(),fields_.get<6>().end(),
+        nd::require(std::all_of(fields_.get<6>().begin(),fields_.get<6>().end(),
                 [&](auto id) { return historical_.get<0>().count(id); }),
             "native Result recovery requires current ordinary Hash read domains");
         std::set<uint32_t> sources;
         size_t visible = 0, depth = 0;
-        const bool chained = values.size() == 2;
+        const bool chained = values.size() > 1;
         const std::function<void(e::SparkPlan::Ptr,size_t)> visit = [&](e::SparkPlan::Ptr node,size_t level) {
             if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
                 nd::require(!chained || (level == 0 && access.local(admitted_result_) == record) ||
@@ -809,7 +815,7 @@ public:
                     // The native DAG may reuse a healthy outer output without
                     // repairing inner data yet. Its old source cell stays
                     // quarantined; no read permission or statistics revive.
-                    nd::require(chained && level == 1 && fields_.get<6>().count(b.exchange_id) &&
+                    nd::require(chained && level > 0 && fields_.get<6>().count(b.exchange_id) &&
                         std::get<0>(entry->second).get()->revoked(),"historical read handoff escaped its serial upstream domain");
                 } else std::get<0>(entry->second).get()->assert_reader_current();
                 const bool fresh = sources.insert(b.exchange_id).second;
@@ -829,8 +835,8 @@ public:
         };
         visit(result->plan(),0);
         nd::require(sources.size() == values.size(),"native Result handoff omitted a registered source domain");
-        nd::require(!chained || (visible == 1 && depth == 2),
-            "chained Result recovery requires two serial Hash domains");
+        nd::require(!chained || (visible == 1 && depth == values.size()),
+            "chained Result recovery requires one complete serial Hash lineage");
         result_reads_ = true;
         admitted_result_ = nullptr;
     }

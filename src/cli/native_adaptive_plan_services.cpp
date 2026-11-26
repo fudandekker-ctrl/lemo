@@ -10,6 +10,7 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include <set>
 
 namespace lemo {
 namespace e = execution;
@@ -41,6 +42,34 @@ e::PlanningBorrow<const NativeShuffledPlanningRDD> source_final_reader(e::Planni
     auto reader = access.cast<const NativeShuffledPlanningRDD>(root);
     require(reader && reader->hash_binding(),"source AQE entry requires its actual Hash reader");
     return reader;
+}
+// Certify actual lowering-issued Hash cuts on one distributed lineage. Local
+// source subtrees without a Shuffle retain their existing backend qualification.
+size_t source_hash_chain(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr source,
+        const NativeRDDExecution &lowered,std::set<uint32_t> &producers,std::set<uint32_t> &exchanges) {
+    if (auto sql = access.cast<const e::SQLPlanningRDD>(source))
+        return source_hash_chain(access,sql->sql_rdd(),lowered,producers,exchanges);
+    auto native = access.cast<const NativeBatchPlanningRDD>(source);
+    require(bool(native),"serial source requires actual native RDD lineage");
+    if (auto reader = access.cast<const NativeShuffledPlanningRDD>(native)) {
+        auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(reader->region());
+        require(reader->hash_binding() && exchange && !exchange->advisory_partition_size() &&
+            exchange->child()->fast_equals(*reader->parent()->region()),"serial source requires its original ordinary Hash child");
+        const auto binding = lowered.result_plan.source_shuffle(access,reader,lowered.query);
+        require(producers.insert(binding.producer_stage).second && exchanges.insert(binding.exchange_id).second,
+            "serial source cannot repeat a lowered Shuffle domain");
+        return 1+source_hash_chain(access,reader->parent(),lowered,producers,exchanges);
+    }
+    require(!access.cast<const e::exchange::Exchange>(native->region()),"serial source has an unsigned or non-Hash Exchange cut");
+    const auto inputs = native->inputs();const auto children = native->region()->children();
+    require(inputs.size()==children.size(),"serial source requires exact physical/RDD child positions");
+    size_t cuts=0;
+    for (size_t i=0;i<inputs.size();++i) {
+        require(children[i]->fast_equals(*inputs[i]->region()),"serial source has a foreign native child");
+        cuts+=source_hash_chain(access,inputs[i],lowered,producers,exchanges);
+    }
+    require(inputs.size()<=1 || cuts==0,"serial source cannot merge distributed input branches");
+    return cuts;
 }
 // The original Task compiler consumes native columnar batches. These are real
 // capability/physical checks replacing JVM-local transitions/codegen, rather
@@ -138,13 +167,9 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_hash_r
         return make_native_result_action_factory(access,lowered,source,local_self<NativeReadSession>(),std::move(request));
     const auto outer = source_final_reader(access,source);
     (void)lowered.result_plan.source_shuffle(access,outer,lowered.query);
-    const auto partial = access.cast<const NativeAggregatePlanningRDD>(outer->parent());
-    const auto inner = partial ? access.cast<const NativeShuffledPlanningRDD>(partial->parent()) :
-        e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
-    if (inner) {
-        (void)lowered.result_plan.source_shuffle(access,inner,lowered.query);
+    if (outer->parent()->region()->exists([&](const auto &node) {
+            return bool(access.cast<const e::exchange::ShuffleExchangeLike>(node)); }))
         return make_source_chained_hash_result_action(lowered,query,std::move(request));
-    }
     return make_source_coalesced_result_action(lowered,query,std::move(request));
 }
 std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_coalesced_result_action(
@@ -187,7 +212,6 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_chaine
         "chained source entry requires its actual native lowering");
     if (!sql_conf()->adaptive_execution_enabled())
         return make_native_result_action_factory(access,lowered,source,local_self<NativeReadSession>(),std::move(request));
-    require(lowered.query.stages.size() == 3,"chained source entry requires two Hash cuts and three EP Stages");
     for (const auto &stage : lowered.query.stages)
         require(!stage.table_output,"chained source entry does not execute table actions");
     const auto outer = source_final_reader(access,source);
@@ -197,16 +221,16 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_chaine
     const auto partial = access.cast<const NativeAggregatePlanningRDD>(outer->parent());
     require(partial && partial->phase_binding()->phase() == c::AggregateMode::Partial,
         "chained source Final requires its actual Partial producer");
-    const auto inner = access.cast<const NativeShuffledPlanningRDD>(partial->parent());
-    const auto inner_exchange = inner ? access.cast<const e::exchange::ShuffleExchangeExec>(inner->region()) :
-        e::PlanningBorrow<const e::exchange::ShuffleExchangeExec>{};
-    require(inner && inner->hash_binding() && inner_exchange && !inner_exchange->advisory_partition_size(),
-        "chained source Partial requires its original upstream Hash reader");
-    size_t cuts = 0;
-    source->region()->foreach([&](const auto &node) { cuts += bool(access.cast<const e::exchange::Exchange>(node)); });
-    require(cuts == 2,"chained source entry requires exactly two Exchange cuts");
-    (void)lowered.result_plan.source_shuffle(access,inner,lowered.query);
-    (void)lowered.result_plan.source_shuffle(access,outer,lowered.query);
+    std::set<uint32_t> producers,exchanges;
+    const auto cuts=source_hash_chain(access,source,lowered,producers,exchanges);
+    require(cuts>=2 && lowered.query.stages.size()==cuts+1,"serial source requires one EP producer per actual Hash cut");
+    for (const auto &stage:lowered.query.stages) {
+        if (stage.id==lowered.query.result_stage)
+            require(stage.exchanges.empty(),"serial source Result cannot produce another Exchange");
+        else require(producers.count(stage.id) && stage.exchanges.size()==1 &&
+            exchanges.count(stage.exchanges[0].id) && stage.exchanges[0].kind==ExchangeKind::Hash,
+            "serial source has an unbound or non-Hash producer Stage");
+    }
     return make_native_adaptive_result_action_factory(access,lowered,source,query,
         make_native_row_adaptive_plan_services(access,query),{},make_native_coalesced_revision_driver_factory(),std::move(request));
 }

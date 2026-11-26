@@ -14,7 +14,7 @@ public:
     CoalescedRevisionDriver(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,bool allow_coalescing=true)
         : original_(access.export_root(controller->input_plan())), initial_(base), admitted_(std::move(base)), allow_coalescing_(allow_coalescing) {
-        if (allow_coalescing_ && initial_->plan().stages.size() == 3) controller->enable_shuffle_admission();
+        if (allow_coalescing_ && initial_->plan().stages.size() >= 3) controller->enable_shuffle_admission();
     }
     bool needs_result_admission() const override { return true; }
     void set_replanning_enabled(bool value) override { enabled_ = value; }
