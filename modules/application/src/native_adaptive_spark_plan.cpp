@@ -198,7 +198,12 @@ NativeAdaptiveSparkPlanExec::StageReuseSelection NativeAdaptiveSparkPlanExec::se
             memo.emplace(&*node,result);return result;
         }
         replaced=true;
-        e::SparkPlan::Ptr producer=cached->shuffle();
+        // A source occurrence owns its logical link/tags. Its exact clone is
+        // authenticated as an imported alias by the same candidate compiler;
+        // never overwrite the cached producer's tags shared by other branches.
+        const auto selected_shuffle=cached->shuffle();
+        e::SparkPlan::Ptr producer=selected_shuffle->make_copy({selected_shuffle->child()});
+        producer->copy_tags_from(*source);
         const auto actual=producer->output(), output=source->output();
         if (actual.size()!=output.size()) throw std::logic_error("source reuse changed its output width");
         e::ProjectExec::NamedList aliases;

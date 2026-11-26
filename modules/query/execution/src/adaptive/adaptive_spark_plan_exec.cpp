@@ -748,7 +748,9 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_reoptimized_
             clean_up_temp_tags(candidate);
             fields_.get<4>() = pending_replan_.get<0>(); fields_.get<5>() = pending_replan_.get<1>();
             installed_replan_logical_ = pending_replan_.get<1>();
-            fields_.get<6>().clear();
+            // Cost-selected LPs already incorporated those source Stages.
+            // Cache-only PP changes keep the LP and its pending replacements.
+            if (!pending_reuse_preserves_stages_) fields_.get<6>().clear();
         }
         discard_reoptimized_plan();
         auto result = continue_final_plan_update(create_query_stages(action_handler(),executed_plan(),false));

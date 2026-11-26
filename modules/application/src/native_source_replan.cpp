@@ -216,7 +216,22 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     std::vector<Exchange> exchanges;
     std::set<const e::SparkPlan *> witnessed;
     const std::function<void(e::SparkPlan::Ptr)> collect_exchanges = [&](e::SparkPlan::Ptr node) {
-        if (input_nodes.count(&*node)) return; // Includes an entire cached producer subtree.
+        if (const auto found=input_nodes.find(&*node);found!=input_nodes.end()) {
+            // The source creation path still visits this actual occurrence
+            // after adoption. Authenticate its alias even though compilation
+            // imported the existing cut without traversing its producer.
+            if (access.cast<const e::exchange::ShuffleExchangeLike>(node) && witnessed.insert(&*node).second) {
+                const auto index=found->second;
+                const auto reader=access.cast<const NativeShuffledPlanningRDD>(access.borrow(boundaries[index].reader));
+                const auto binding=lowered.result_plan.source_shuffle(access,reader,lowered.query);
+                const auto original=node->output(), actual=binding.exchange->output();
+                if (original.size()!=actual.size() || !std::equal(original.begin(),original.end(),actual.begin(),
+                        [](const auto &left,const auto &right) { return left->fast_equals(*right); }))
+                    throw e::UnsupportedQueryExecutionPath("cached source occurrence requires a positional Project outside its Exchange");
+                exchanges.push_back({access.export_root(node),access.export_root(e::PlanningRDD::Ptr(reader))});
+            }
+            return; // The cached producer subtree remains clipped.
+        }
         // Qualified native reuse shares the actual Exchange below occurrence
         // Projects. Cut witnesses belong to producer identities, so traverse
         // each node once. collect_paths above must still visit every consumer

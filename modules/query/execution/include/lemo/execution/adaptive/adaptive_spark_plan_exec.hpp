@@ -115,6 +115,7 @@ protected:
         auto access = catalyst::CurrentAccess::get();
         pending_replan_.get<0>() = access.member(plan);
         pending_replan_.get<1>() = access.member(current_logical_plan());
+        pending_reuse_preserves_stages_ = true;
     }
     // Async native admission splits source createQueryStages into owner turns.
     // Its completion queue must not start another replan during that split.
@@ -137,6 +138,7 @@ protected:
     }
     void discard_reoptimized_plan() const {
         pending_replan_.get<0>() = nullptr; pending_replan_.get<1>() = nullptr;
+        pending_reuse_preserves_stages_ = false;
     }
     virtual SparkPlan::Ptr prepared_shuffle_stage(SparkPlan::Ptr) const { return {}; }
     virtual bool can_restore_admitted_read(PlanningBorrow<const AQEShuffleReadExec>) const { return false; }
@@ -246,6 +248,7 @@ private:
     // Identity witness for physical back-links in the installed EP. Recovery
     // may reset the optimizer logical plan without replacing that EP.
     mutable cppgc::Member<const catalyst::LogicalPlan> installed_replan_logical_;
+    mutable bool pending_reuse_preserves_stages_ = false;
     mutable bool action_turn_active_ = false;
     mutable bool is_final_plan_ = false;
     mutable bool final_plan_update_done_ = false;

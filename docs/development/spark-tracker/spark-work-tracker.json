@@ -3565,7 +3565,7 @@
       "status": "方案成型",
       "published": true,
       "accepted": false,
-      "delivery": "生产SourceReplan以194c2f4d0/c91137895接共用compiler/prefix/read replay/prepared registry，39eb62fa4保共享cut唯一见证与各消费路径。本包源两次缓存选择增加Reuse/Create/Defer；不同cut在Stage提交前提案完整PP，沿原pending_replan/Coordinator安装回执；未提交缓存Stage须实际cache与registry runtime/outcome/reader认证；拒绝保原producer，失效/close清理。未编译/测试/review，无本批报告。",
+      "delivery": "生产SourceReplan以194c2f4d0/c91137895接共用compiler/prefix/read replay/prepared registry，39eb62fa4保共享cut唯一见证与各消费路径。源码2f28e9556/并发合并5c2e81f8c的源两次缓存选择增加Reuse/Create/Defer；不同cut在Stage提交前提案完整PP，沿原pending_replan/Coordinator安装回执；未提交缓存Stage须实际cache与registry runtime/outcome/reader认证；截断缓存producer仍签发source occurrence alias，保每个位置逻辑链接和原LP待替换Stage记录；拒绝保原producer，失效/close清理。未编译/测试/review，无本批报告。",
       "next": "集中验证源首次/二次缓存命中、不同/相同cut、未提交缓存Stage、完整分支输出身份、无首个物化围栏、关闭优化、Worker拒绝、缓存变化、恢复取消/GC；继续mapper/split及特殊属性输入域，集中维护旧CollectMetrics拒绝断言。当前仍不编译/测试。",
       "note": "固定Stage/父域是旧读区间安装限制，不是目标架构；已启动和已物化域冻结，未启动后缀按原Coordinator/DAG/OutputTracker/NativeJob权威安装。当前生产driver消费共用候选编译、prefix合并、普通reducer规格重放及sealed prepared registry；source输入由实际Session/context/Stage/runtime/reader认证，原物化和Attempt权威不变。真实Job依赖与EP Task依赖分别保留，零Task仍纳入source父闭包，EP historical_stages只按Task可达性。外部Roots持source/candidate/alias与指标目标，Task/Job wire不持规划图；指标视图共享原观测，原完成账本不替换。共享Hash producer按实际节点唯一收集cut见证，消费路径仍逐occurrence记录；native qualified reuse使用共享Exchange加Project/Alias，一般ReusedExchange叶子仍拒绝。源缓存前置命中/未命中已复核，两次缓存选择均接不同cut的完整PP准入；原LP保留，实际指针复制及位置Alias保输出/观测身份。没有graph-admission、关闭优化或尚无首个真实物化围栏时拒绝可选跨cut替换，保原producer且不改source cache；mapper/split及特殊输入域仍未支持。生产接线完成与运行验收分开，未宣称完整AQE闭合或默认切换；仍不编译/测试。",
       "documents": [
@@ -30786,7 +30786,7 @@
         "status": "方案成型",
         "published": true,
         "accepted": false,
-        "delivery": "生产SourceReplan以194c2f4d0/c91137895接共用compiler/prefix/read replay/prepared registry，39eb62fa4保共享cut唯一见证与各消费路径。本包源两次缓存选择增加Reuse/Create/Defer；不同cut在Stage提交前提案完整PP，沿原pending_replan/Coordinator安装回执；未提交缓存Stage须实际cache与registry runtime/outcome/reader认证；拒绝保原producer，失效/close清理。未编译/测试/review，无本批报告。",
+        "delivery": "生产SourceReplan以194c2f4d0/c91137895接共用compiler/prefix/read replay/prepared registry，39eb62fa4保共享cut唯一见证与各消费路径。源码2f28e9556/并发合并5c2e81f8c的源两次缓存选择增加Reuse/Create/Defer；不同cut在Stage提交前提案完整PP，沿原pending_replan/Coordinator安装回执；未提交缓存Stage须实际cache与registry runtime/outcome/reader认证；截断缓存producer仍签发source occurrence alias，保每个位置逻辑链接和原LP待替换Stage记录；拒绝保原producer，失效/close清理。未编译/测试/review，无本批报告。",
         "next": "集中验证源首次/二次缓存命中、不同/相同cut、未提交缓存Stage、完整分支输出身份、无首个物化围栏、关闭优化、Worker拒绝、缓存变化、恢复取消/GC；继续mapper/split及特殊属性输入域，集中维护旧CollectMetrics拒绝断言。当前仍不编译/测试。",
         "note": "固定Stage/父域是旧读区间安装限制，不是目标架构；已启动和已物化域冻结，未启动后缀按原Coordinator/DAG/OutputTracker/NativeJob权威安装。当前生产driver消费共用候选编译、prefix合并、普通reducer规格重放及sealed prepared registry；source输入由实际Session/context/Stage/runtime/reader认证，原物化和Attempt权威不变。真实Job依赖与EP Task依赖分别保留，零Task仍纳入source父闭包，EP historical_stages只按Task可达性。外部Roots持source/candidate/alias与指标目标，Task/Job wire不持规划图；指标视图共享原观测，原完成账本不替换。共享Hash producer按实际节点唯一收集cut见证，消费路径仍逐occurrence记录；native qualified reuse使用共享Exchange加Project/Alias，一般ReusedExchange叶子仍拒绝。源缓存前置命中/未命中已复核，两次缓存选择均接不同cut的完整PP准入；原LP保留，实际指针复制及位置Alias保输出/观测身份。没有graph-admission、关闭优化或尚无首个真实物化围栏时拒绝可选跨cut替换，保原producer且不改source cache；mapper/split及特殊输入域仍未支持。生产接线完成与运行验收分开，未宣称完整AQE闭合或默认切换；仍不编译/测试。",
         "documents": [
