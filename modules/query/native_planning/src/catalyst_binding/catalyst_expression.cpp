@@ -1057,6 +1057,54 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                 throw std::invalid_argument("native unary math argument differs from bound input");
             node = child->Copy();
         });
+    } else if (auto last = access.cast<const c::LastDay>(expression)) {
+        const auto type = last->child()->data_type();
+        if (!last->resolved() || type != d::LogicalType::DATE || type.HasAlias() ||
+                type.HasExtensionInfo() || last->child()->type_annotations())
+            throw std::invalid_argument("LastDay native execution requires prepared DATE input");
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0));
+        auto body = bind_native_scalar(connection_, "main", "last_day", std::move(arguments));
+        if (body->GetReturnType() != d::LogicalType::DATE)
+            throw std::logic_error("LastDay native result differs from DATE");
+        result = bind_native_lambda_invoke(connection_, compile_child(last->child()), std::move(body));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+            result = d::ExpressionBarrier::Wrap(std::move(result));
+    } else if (auto difference = access.cast<const c::DateDiff>(expression)) {
+        if (!difference->resolved()) throw std::invalid_argument("DateDiff requires prepared DATE inputs");
+        for (const auto &child : difference->children()) {
+            const auto type = child->data_type();
+            if (type != d::LogicalType::DATE || type.HasAlias() || type.HasExtensionInfo() || child->type_annotations())
+                throw std::invalid_argument("DateDiff native execution requires qualified DATE inputs");
+        }
+        auto end = compile_child(difference->end_date());
+        CompilationScope end_scope;
+        end_scope.parent = &scope;
+        end_scope.slots = {d::LogicalType::DATE};
+        auto start = compile_bound(difference->start_date(), end_scope);
+        // The inner invoke frame is [start, already-computed end]. Native
+        // subtraction owns day arithmetic, including its sentinel behavior.
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 1));
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0));
+        auto body = bind_native_binary_intrinsic(connection_, c::BinaryArithmeticKind::Subtract, std::move(arguments));
+        if (body->GetReturnType() != d::LogicalType::BIGINT)
+            throw std::logic_error("DateDiff native subtraction result differs from BIGINT");
+        body = bind_native_cast(connection_, std::move(body), d::LogicalType::INTEGER);
+        const auto guard = [&](d::unique_ptr<d::Expression> value) {
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::INTEGER)), std::move(value));
+        };
+        d::vector<d::unique_ptr<d::Expression>> captures;
+        captures.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0));
+        auto operation = bind_native_lambda_invoke(connection_, std::move(start), guard(std::move(body)), std::move(captures));
+        // Source BinaryExpression skips start when end is NULL, and skips
+        // arithmetic when start is NULL. Each non-NULL operand executes once.
+        result = bind_native_lambda_invoke(connection_, std::move(end), guard(std::move(operation)), std::move(end_scope.native_captures));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+            result = d::ExpressionBarrier::Wrap(std::move(result));
     } else if (auto field = access.cast<const c::GetDateField>(expression)) {
         const auto input_type=field->child()->data_type();
         if(!field->resolved() || input_type!=d::LogicalType::DATE || input_type.HasAlias() ||

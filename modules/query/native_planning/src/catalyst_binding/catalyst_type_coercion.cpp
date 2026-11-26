@@ -127,7 +127,8 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         return d::make_uniq<d::BoundConstantExpression>(literal->value());
     }
     if (dynamic_cast<const c::Base64Encode *>(&*expression) || dynamic_cast<const c::FindInSet *>(&*expression) ||
-        dynamic_cast<const c::ArrayAggregate *>(&*expression) || dynamic_cast<const c::GetDateField *>(&*expression)) {
+        dynamic_cast<const c::ArrayAggregate *>(&*expression) || dynamic_cast<const c::GetDateField *>(&*expression) ||
+        dynamic_cast<const c::DateDiff *>(&*expression)) {
         if(!expression->resolved())throw c::UnsupportedAnalysisPath("native scalar binding probe requires a resolved intrinsic");
         // Their compiler paths always return native invoke functions over
         // value slots, even for literal/NULL inputs. GetExpressionReturnType

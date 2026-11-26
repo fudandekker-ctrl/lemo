@@ -85,6 +85,75 @@ using WeekDay=DateFieldExpression<DateFieldKind::WeekDay>;
 using WeekOfYear=DateFieldExpression<DateFieldKind::WeekOfYear>;
 using MonthName=DateFieldExpression<DateFieldKind::MonthName>;
 using DayName=DateFieldExpression<DateFieldKind::DayName>;
+class LastDay final : public ImplicitCastInputTypesExpression<UnaryExpression> {
+    using Shape = ImplicitCastInputTypesExpression<UnaryExpression>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
+    friend struct NodeFactory<LastDay>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr start_date) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(start_date)});
+        return {std::move(origin), std::move(children)};
+    }
+public:
+    LastDay(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    Ptr start_date() const { return child(); }
+    InputTypes input_types() const override { return {NativeInputType::exact(duckdb::LogicalType::DATE)}; }
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::DATE; }
+    // Native last_day returns NULL for infinity and can fail at the DATE edge.
+    bool nullable() const override { return true; }
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "LastDay"; }
+    std::string pretty_name() const override { return "last_day"; }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string code_arguments() const override { return child()->as_code(); }
+    JsonFields json_fields() const override { return {{"startDate", child()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        if (children.size() != 1) throw std::invalid_argument("LastDay child arity");
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<LastDay>::make(access, children[0]);
+    }
+};
+class DateDiff final : public ImplicitCastInputTypesExpression<BinaryExpression> {
+    using Shape = ImplicitCastInputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
+    friend struct NodeFactory<DateDiff>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr end_date, Ptr start_date) {
+        auto origin = capture_origin();
+        auto children = BinaryLike<Expression>::prepare_children(access, Children{std::move(end_date), std::move(start_date)});
+        return {std::move(origin), std::move(children)};
+    }
+public:
+    DateDiff(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    Ptr end_date() const { return left(); }
+    Ptr start_date() const { return right(); }
+    InputTypes input_types() const override {
+        return {NativeInputType::exact(duckdb::LogicalType::DATE), NativeInputType::exact(duckdb::LogicalType::DATE)};
+    }
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
+    bool nullable() const override { return true; }
+    bool null_intolerant() const override { return true; }
+    // Native DATE subtraction produces BIGINT; public INTEGER conversion is
+    // checked by DuckDB rather than reproducing JVM Int overflow.
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "DateDiff"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"endDate", left()->to_json()}, {"startDate", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        if (children.size() != 2) throw std::invalid_argument("DateDiff child arity");
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<DateDiff>::make(access, children[0], children[1]);
+    }
+};
 class DateAdd final : public InputTypesExpression<BinaryExpression> {
     using Shape = InputTypesExpression<BinaryExpression>;
     struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
