@@ -42088,7 +42088,7 @@
         {
           "id": "B01",
           "name": "子查询完整降低链",
-          "status": "入口/services/分阶段准入/原生布尔量化与SINGLE/完整及typed空build/普通标量真实准备收集已接；限定域，独立静态复审完成，未编译未运行",
+          "status": "入口/services/降低消费者与普通标量收集已接；B04补正式native profile递归准备及旧NAAJ准入接缝；限定域，未编译未运行",
           "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
         },
         {
@@ -42106,7 +42106,7 @@
         {
           "id": "B04",
           "name": "正式入口与批次组合证据",
-          "status": "已有接线；未运行验收",
+          "status": "默认批次/终止/非可排除规则已静态核对；native PlanSubqueries递归准备及已有NAAJ消费者准入已补；固定完整快照独立静态复审与v2复核完成，未编译未运行",
           "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
         }
       ],
@@ -42123,7 +42123,7 @@
       ],
       "rand": "既有资格门禁不变",
       "validation": "编译与测试限制仍有效；只静态核查，不执行documentation runner；解除须由用户明确授权",
-      "next": "B04正式入口与默认批次组合的静态接线/资格核对；B01–B03运行证据仍待用户解除禁令，默认DOUBLE除法门禁按用户确认保留",
+      "next": "B01–B04限定域源码接续及静态复审已完成；运行验证仍待用户明确解除编译/测试禁令，不自动扩展相邻能力；DOUBLE除法门禁保持",
       "review": {
         "status": "独立静态复审v2完成，无剩余可操作文档finding",
         "scope": "本次Optimizer状态修订/必要接口分类/B01–B04关键接缝；未重新独立审计43全文、Analyzer历史节或全仓",
@@ -42131,7 +42131,7 @@
       },
       "b01_implementation": {
         "mechanism": "现有描述→永久子查询/OuterReference→原Spark规则→完整BuildRight→DuckDB单BOOLEAN量化/LogicalDependentJoin→同Task Binder原生FlattenDependentJoins→既有partitioned_subquery片段",
-        "default_enablement": "显式Spark读入口源码已装配；未切换旧默认链，不使用另一planner兜底",
+        "default_enablement": "显式Spark读入口源码已装配；B04补native profile的PlanSubqueries与递归准备遗漏；未切换旧默认链，不使用另一planner兜底",
         "duckdb_qualification": "真实native定义、状态和来源/域认证；计算型build及Coalesce(1)typed空域复用现有交接；volatile/复杂相关类型仍受原repeatability/type/probe门禁",
         "runtime_validation": "未编译、未运行测试或documentation runner；新增断言与已有COUNT/HAVING断言均不算通过",
         "review": "固定完整源码快照独立静态复审完成；作用域及准备后同backend接续finding已修正并复核，无剩余可操作finding；未重新审计全部Worker/Shuffle/类型域，不代表运行通过",
@@ -42158,6 +42158,16 @@
         "review": "固定完整源码快照独立静态复审完成；Project/IN BOOL子树屏障接缝已修正并增量复核，保留未运行及完整默认组合缺口",
         "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure",
         "error_domain": "Filter preserve flag与BOOL子树栈内语境保护实际可抛错算术；Project/CASE/IN也避免原生MoveConstants移项消错；Join沿原候选谓词Required/Wrap；无新持久状态"
+      },
+      "b04_implementation": {
+        "baseline_commit": "72ce6830c72adda5ddc9bfdc0aeef5eb81745d52",
+        "scope": "正式compile同次LP/Before/Session/Analyzer/Optimizer/After/PP/RDD/Task交接；补native PlanSubqueries、递归同profile及旧NAAJ准入，默认批次及终止不重写",
+        "default_enablement": "显式Spark读入口默认profile接PlanSubqueries后进入六规则；子查询不重跑分析/优化；保持旧默认链与其他profile各自资格",
+        "duckdb_qualification": "仅单列物理ScalarSubquery/SubqueryExec(max2)通过递归preflight；NAAJ继续实际完整build/null-aware mode/原生MARK+NOT Filter，其他门禁保持",
+        "optional_disabled": "必要PlanSubqueries/EnsureRequirements及non-excludable规则不随可选清理/优化关闭；新增未运行默认/关闭组合断言",
+        "runtime_validation": "禁止编译和所有测试/文档runner；批次/入口/准备Job fixture断言均未运行，不证明Coordinator/Worker真实执行",
+        "review": "固定完整源码快照独立静态复审及v2增量复核完成；两处fixture前提缺陷已修正，无剩余可操作finding；未扩为运行或全仓验收",
+        "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
       }
     }
   }

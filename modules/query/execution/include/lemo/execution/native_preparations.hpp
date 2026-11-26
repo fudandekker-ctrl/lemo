@@ -56,7 +56,9 @@ using NativeBatchPreparationRules = std::vector<PlanningBorrow<const catalyst::R
 // Capability validation is a separate, mandatory preflight. It does not mutate
 // tags, prepare/execute nodes or replace missing rules with identity rules.
 // Opaque leaves may describe fixed scan inputs; their actual backend and input
-// properties must still be proved by Stage/Task lowering.
+// properties must still be proved by Stage/Task lowering. Only already-lowered
+// ordinary scalar expressions backed by one-column SubqueryExec(maxNumRows=2)
+// may carry subplans; logical/foreign/DPP/reused subquery descriptors are rejected.
 void validate_native_batch_preparation_input(const SparkPlan::Ptr &,
     const NativeBatchPreparationOptions & = {});
 // Postflight proves distribution/ordering only, not executable Task providers,
@@ -72,7 +74,10 @@ NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPre
 SparkPlan::Ptr prepare_native_expression_keys(const SparkPlan::Ptr &);
 // Safe bounded entry: preflight -> mandatory native expression-key slots ->
 // source fold/logging -> postflight. Slot preparation is independent of optional rules.
-// No arbitrary rule injection; QueryExecution retains phase/tracker ownership.
+// No arbitrary rule injection; QueryExecution retains phase/tracker ownership
+// and installs PlanSubqueries with the actual Session before this entry. Direct
+// callers must supply already-lowered scalar descriptors; this function has no
+// Session and does not construct subquery plans or collect their results.
 SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &,
     const NativeBatchPreparationOptions & = {}, catalyst::PlanChangeLogSettings = {});
 } // namespace lemo::execution

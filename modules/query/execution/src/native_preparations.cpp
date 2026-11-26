@@ -17,6 +17,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/scalar_subquery.hpp"
+#include "lemo/execution/subquery_exec.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/execution/range_exec.hpp"
 #include "lemo/execution/query_execution.hpp"
@@ -181,7 +183,7 @@ void validate_options(const NativeBatchPreparationOptions &options) {
         options.optimize_out_repartition, exchange::EnsureRequirements::DistributionPtr{}, options.requirements);
 }
 bool supported_internal_node(const SparkPlan &node) {
-    return dynamic_cast<const RDDScanExec *>(&node) || dynamic_cast<const EmptyRelationExec *>(&node) || dynamic_cast<const ProjectExec *>(&node) || dynamic_cast<const FilterExec *>(&node) ||
+    return dynamic_cast<const SubqueryExec *>(&node) || dynamic_cast<const RDDScanExec *>(&node) || dynamic_cast<const EmptyRelationExec *>(&node) || dynamic_cast<const ProjectExec *>(&node) || dynamic_cast<const FilterExec *>(&node) ||
         dynamic_cast<const SortExec *>(&node) || dynamic_cast<const BaseLimitExec *>(&node) ||
         dynamic_cast<const CollectLimitExec *>(&node) || dynamic_cast<const CollectTailExec *>(&node) ||
         dynamic_cast<const TakeOrderedAndProjectExec *>(&node) || dynamic_cast<const UnionExec *>(&node) ||
@@ -199,8 +201,13 @@ bool supported_internal_node(const SparkPlan &node) {
         dynamic_cast<const exchange::BroadcastExchangeExec *>(&node);
 }
 void validate_expression(const c::Expression &node) {
-    if (dynamic_cast<const c::PlanExpressionNode *>(&node))
-        throw UnsupportedNativePreparation("logical/physical subquery preparation is not installed");
+    if (dynamic_cast<const c::PlanExpressionNode *>(&node) && !dynamic_cast<const ScalarSubquery *>(&node))
+        throw UnsupportedNativePreparation("logical/physical subquery preparation requires an installed ordinary scalar descriptor");
+    if (const auto *scalar=dynamic_cast<const ScalarSubquery *>(&node)) {
+        const auto subquery=c::CurrentAccess::get().cast<const SubqueryExec>(scalar->plan());
+        if (!subquery || subquery->max_num_rows()!=std::optional<int32_t>(2) || subquery->output().size()!=1)
+            throw UnsupportedNativePreparation("scalar subquery requires its actual bounded ordinary SubqueryExec");
+    }
     if (node.tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_EXPRESSION) ||
         node.tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_SUBQUERY))
         throw UnsupportedNativePreparation("dynamic pruning preparation is not installed");
@@ -235,8 +242,11 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
                 throw UnsupportedNativePreparation("AQE query stages are outside native batch preparation");
             if (access.cast<const exchange::ReusedExchangeExec>(node))
                 throw UnsupportedNativePreparation("Exchange reuse is not installed");
-            if (access.cast<const BaseSubqueryExec>(node))
-                throw UnsupportedNativePreparation("physical subquery execution is not installed");
+            if (access.cast<const BaseSubqueryExec>(node)) {
+                const auto scalar=access.cast<const SubqueryExec>(node);
+                if (!scalar || scalar->max_num_rows()!=std::optional<int32_t>(2) || scalar->output().size()!=1)
+                    throw UnsupportedNativePreparation("physical subquery execution requires a bounded ordinary scalar SubqueryExec");
+            }
             if (const auto *stream = dynamic_cast<const StreamSourceAwareSparkPlan *>(&*node);
                     stream && stream->get_stream())
                 throw UnsupportedNativePreparation("streaming source is outside the batch preparation domain");
@@ -288,7 +298,10 @@ NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPre
     auto access = catalyst::CurrentAccess::get();
     validate_options(options);
     // QueryExecution.scala:531-563, preserving the relative order of these six
-    // mandatory rules. Optional native Hash reuse runs after this list.
+    // real rules. QueryExecution installs ordinary PlanSubqueries with its
+    // actual Session before this bounded installer. Main's optional native Hash
+    // exchange reuse remains after these six rules; Bucket/DPP/AQE/subquery
+    // reuse and JVM codegen are outside this sequence.
     return {
         catalyst::NodeFactory<RemoveRedundantProjects>::make(access, options.remove_redundant_projects),
         catalyst::NodeFactory<exchange::EnsureRequirements>::make(access, options.optimize_out_repartition,
