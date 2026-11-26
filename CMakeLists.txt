@@ -251,6 +251,8 @@ lemo_module(lemo_spark_execution
   src/execution/command/external_command_executor.cpp
   src/execution/datasources/v2/v2_command_exec.cpp
   src/execution/plan_subqueries.cpp
+  src/execution/adaptive/adaptive_spark_plan_helper.cpp
+  src/execution/adaptive/insert_adaptive_spark_plan.cpp
   src/execution/adaptive/plan_adaptive_subqueries.cpp
   src/execution/dynamicpruning/plan_dynamic_pruning_filters.cpp
   src/execution/dynamicpruning/row_level_operation_runtime_group_filtering.cpp

@@ -42,6 +42,10 @@ public:
     bool is_local_read() const;
     bool is_coalesced_read() const;
     std::optional<std::vector<int64_t>> partition_data_sizes() const;
+    metric::SQLMetricMap metrics() const override;
+    // Explicit same-Context overloads support native hosts without a JVM ambient Context.
+    metric::SQLMetricMap metrics(SparkContext &) const;
+    void send_driver_metrics(SparkContext &) const;
     std::string node_name() const override { return "AQEShuffleRead"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override;
@@ -64,6 +68,7 @@ private:
     catalyst::PlanningFields<Specs> fields_;
     mutable cppgc::Member<const catalyst::Partitioning> partitioning_;
     mutable catalyst::PlanningStageState<PlanningRDD> shuffle_rdd_;
+    mutable std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>> metrics_;
     mutable bool sizes_ready_ = false;
     mutable std::optional<std::vector<int64_t>> sizes_;
 };

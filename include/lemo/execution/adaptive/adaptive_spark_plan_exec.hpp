@@ -35,11 +35,21 @@ class AQEShuffleReadExec;
 class AdaptiveSparkPlanExec : public LeafExecNode {
     using StoredHandler = catalyst::FieldCodec<ResultQueryStageExec::Handler>::Stored;
 public:
+    using PhysicalRules = std::vector<PlanningBorrow<const catalyst::Rule<SparkPlan>>>;
+    static SparkPlan::Ptr apply_physical_rules(SparkPlan::Ptr, const PhysicalRules &,
+        catalyst::PlanChangeLogger<SparkPlan> *logger = nullptr, const std::string &batch = {});
     inline static const catalyst::TreeNodeTag<catalyst::LogicalPlan::Ptr> TEMP_LOGICAL_PLAN_TAG{"temp_logical_plan"};
     SparkPlan::Ptr input_plan() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     AdaptiveExecutionContext::Ptr context() const { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
     SparkPlan::Ptr executed_plan() const { return catalyst::CurrentAccess::get().local(fields_.get<4>()); }
+    std::vector<AnyPtr> inner_children() const override {
+        auto access = catalyst::CurrentAccess::get();
+        auto initial = action_fields_.get<1>() ? access.local(action_fields_.get<1>()) : input_plan();
+        auto current = executed_plan();
+        return current->fast_equals(*initial) ? std::vector<AnyPtr>{current} : std::vector<AnyPtr>{current, initial};
+    }
     bool is_final_plan() const { return is_final_plan_; }
+    void reset_metrics() const override;
     bool is_subquery() const { return is_subquery_; }
     PlanningBorrow<const AdaptiveSparkPlanExec> with_input_plan(SparkPlan::Ptr) const;
     PlanningBorrow<const AdaptiveSparkPlanExec> with_supports_columnar(bool) const;
@@ -66,6 +76,7 @@ public:
         for (auto plan : restored_reuse_plans_) visitor->Trace(plan);
     }
 protected:
+    friend class InsertAdaptiveSparkPlan;
     struct BaseGCArgs {
         LeafExecNode::GCBase base;
         std::tuple<cppgc::Member<const SparkPlan>, cppgc::Member<const AdaptiveExecutionContext>,
@@ -154,7 +165,6 @@ protected:
     virtual PlanningBorrow<const AQEOptimizer> replanning_optimizer() const;
     virtual CostEvaluator::Ptr replanning_cost_evaluator() const;
     virtual PlanningBorrow<const SparkPlanner> replanning_planner() const;
-    using PhysicalRules = std::vector<PlanningBorrow<const catalyst::Rule<SparkPlan>>>;
     // Return the retained source val assembled at controller construction:
     // the complete default list + Session extensions, never a reduced default.
     // Default preparation and optimizer lists are retained by this controller.
@@ -180,7 +190,7 @@ protected:
     Ptr do_canonicalize() const override { return input_plan()->canonicalized(); }
     Expressions expression_arguments() const override { return {}; }
     bool same_parameters(const SparkPlan &) const override;
-    size_t parameter_hash() const override { return input_plan()->hash_code() * 31U + size_t(is_subquery_); }
+    size_t parameter_hash() const override { return input_plan()->hash_code(); }
 private:
     AdaptiveRulesHolder::Ptr adaptive_extensions() const;
     SparkPlan::Ptr prepare_initial_plan() const;

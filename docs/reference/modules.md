@@ -1089,3 +1089,5 @@ TimezoneAwareExpressionResolver、TypeCoercionResolver、[UnaryMinusResolver/Con
 DISTINCT/read grouping-only 资格归原 catalyst_aggregate.hpp/.cpp 并由 Analyzer/Optimizer 的 native read check 共享；原不可排除的 ReplaceDistinctWithAggregate/AggUtils 仍拥有降低与阶段请求。entry 的 NativeReadPlannerBackend 只补完整键域后的公开 Project；NativeAggregatePhaseBinding 沿既有 LocalKeys/GlobalKeys 与真实 Shuffle/Single，不新增状态或模块依赖，见[无状态分组 owner](spark-plan.md#native-key-only-distinct)。
 
 无状态 SortAggregate 阶段/ordering-only 输入证明仍归原 spark_task/native_rdd_planning_bindings.cpp，CLI 只扩经过绑定的 Complete 空状态元组准入。替换与排序仍由原 execution 规则/SortAggregate 和原 native core→output Sort 承担，未新增模块/协议/状态权威，见[排序阶段 owner](spark-plan.md#native-key-only-sort-aggregate)。
+
+`execution/adaptive/insert_adaptive_spark_plan.hpp/.cpp` 与 `adaptive_spark_plan_helper.hpp/.cpp` 归 `lemo_spark_execution`。前者保留 Spark 的配置、命令、子查询准备和不支持回退分支，通过受管构造工厂消费既有 Session/context；后者只扩展显式 AQE 遍历，不改变普通 TreeNode 的叶子语义。两者不反向依赖 entry/master，不安装生产 controller 或改变物化输出权威。`AQEShuffleReadExec` 的驱动指标使用既有 SQLMetrics/实际 Session SparkContext；`SQLConf` 的 internal `adaptive_force_apply` 仍归原配置模块。源码覆盖和保留依赖见 [AQE 全类核对](spark-aqe.md#aqe-class-translation-audit)。

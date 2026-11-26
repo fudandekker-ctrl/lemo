@@ -51,6 +51,7 @@ public:
     const Entry<bool> exchange_reuse_enabled;
     const Entry<bool> subquery_reuse_enabled;
     const Entry<bool> adaptive_execution_enabled;
+    const Entry<bool> adaptive_force_apply;
     const Entry<bool> adaptive_apply_final_stage_shuffle_optimizations;
     const Entry<bool> adaptive_force_optimize_skewed_join;
     const Entry<int64_t> auto_broadcast_join_threshold;

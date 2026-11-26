@@ -1538,15 +1538,16 @@
       "owner_line": "AQE完善",
       "status": "方案成型",
       "goal": "核实阶段就绪、统计、重规划安装及各项自适应能力的当前实现、真实消费者和证据，区分局部组件与生产闭环。",
-      "next": "沿固定源清单、当前调用链及可复用报告逐项核实并回填原任务；确认实现或证据缺口后登记关联工作，不自行运行产品测试。",
+      "next": "按用户决定单独设计指标与 UI 依赖；后续整合通用宿主与读域，并补编译/运行证据。",
       "acceptance": "保留已有阶段/规则切片；分别核实控制链及分区合并/倾斜/动态Join/复用等能力，记录有效物化身份、失败/取消/安装及owner/GC相关证据与剩余项，确认缺口再关联具体任务；不重选生命周期模型或重建执行权威。",
-      "note": "新增核实任务；目标与原则已确定，具体做法由执行者形成。本次未新增源码核实、实现或产品验证结论，已有任务状态及证据保留。",
+      "note": "固定 Spark 4.0.1 29434ea 的 adaptive 26 文件/49 声明已逐项核对；补 Insert/helper、ShuffleRead 驱动指标及 reset/equals/hash/成本工厂缺口。AQEUtils 指标和 ASPE UI 依赖按用户决定单独设计；通用收集及 native 安装边界见 owner。新增代码/断言未编译未测试，未发布，不关闭父任务。",
       "published": false,
       "delivery": "",
       "accepted": false,
       "documents": [
         "docs/design/planning/spark-framework.md#aqe-migration-goal",
-        "docs/reference/spark-aqe.md"
+        "docs/reference/spark-aqe.md",
+        "docs/reference/spark-aqe.md#aqe-class-translation-audit"
       ],
       "depends_on": [],
       "related_task_ids": [
@@ -29927,15 +29928,16 @@
         "owner_line": "AQE完善",
         "status": "方案成型",
         "goal": "核实阶段就绪、统计、重规划安装及各项自适应能力的当前实现、真实消费者和证据，区分局部组件与生产闭环。",
-        "next": "沿固定源清单、当前调用链及可复用报告逐项核实并回填原任务；确认实现或证据缺口后登记关联工作，不自行运行产品测试。",
+        "next": "按用户决定单独设计指标与 UI 依赖；后续整合通用宿主与读域，并补编译/运行证据。",
         "acceptance": "保留已有阶段/规则切片；分别核实控制链及分区合并/倾斜/动态Join/复用等能力，记录有效物化身份、失败/取消/安装及owner/GC相关证据与剩余项，确认缺口再关联具体任务；不重选生命周期模型或重建执行权威。",
-        "note": "新增核实任务；目标与原则已确定，具体做法由执行者形成。本次未新增源码核实、实现或产品验证结论，已有任务状态及证据保留。",
+        "note": "固定 Spark 4.0.1 29434ea 的 adaptive 26 文件/49 声明已逐项核对；补 Insert/helper、ShuffleRead 驱动指标及 reset/equals/hash/成本工厂缺口。AQEUtils 指标和 ASPE UI 依赖按用户决定单独设计；通用收集及 native 安装边界见 owner。新增代码/断言未编译未测试，未发布，不关闭父任务。",
         "published": false,
         "delivery": "",
         "accepted": false,
         "documents": [
           "docs/design/planning/spark-framework.md#aqe-migration-goal",
-          "docs/reference/spark-aqe.md"
+          "docs/reference/spark-aqe.md",
+          "docs/reference/spark-aqe.md#aqe-class-translation-audit"
         ],
         "depends_on": [],
         "related_task_ids": [
