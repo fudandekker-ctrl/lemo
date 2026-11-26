@@ -31,13 +31,14 @@ struct LoweredReplan {
     e::PlanningRoot<const NativeSourceShuffleStageRegistry> registry;
     e::PlanningRoot<const e::SparkPlan> physical;
 };
-// Source cost selection precedes this single compiler/prefix path. Numeric
+// Source cost or cache selection precedes this compiler/prefix path. Numeric
 // identity, imported cuts and read specs all come from its signed product.
 LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
         std::shared_ptr<const ExecutionPlanSnapshot> initial,std::shared_ptr<const ExecutionPlanSnapshot> base,
         const std::shared_ptr<const NativeJobCompilation> &job,
         const std::map<uint32_t,std::shared_ptr<const Materialization>> &sources,
         NativeSourceReplanIds &identities) {
+    controller->validate_stage_reuse_selection();
     const auto candidate=controller->provisional_replan_plan();
     require(candidate && job,"source graph replan requires a real provisional PP and compilation");
     const auto expected=controller->input_plan()->output(),actual=candidate->output();
@@ -107,7 +108,10 @@ public:
         if (result_submitted_) return {};
         if (controller->provisional_replan_plan()) {
             require(job_ && identities_ && !pending_ && !receipt_ && !replan_,"source graph replan lacks its native installation owner");
-            if (!enabled_) { receipt_=false;return {}; }
+            // Graph installation is fenced by actual completed native output.
+            // Before the first completion, optional cross-cut cache reuse keeps
+            // the original installed producer through an explicit false receipt.
+            if (!enabled_ || sources_.empty()) { receipt_=false;return {}; }
             try {
                 replan_.emplace(lower_source_replan(access,controller,initial_,base,job_,sources_,*identities_));
             } catch (const e::UnsupportedQueryExecutionPath &) {
@@ -261,8 +265,11 @@ public:
         if (!replan_) return true;
         require(controller->provisional_replan_plan()==access.borrow(replan_->physical) &&
             replan_->prefix->base()==base && replan_->prefix->definition()==proposed,
-            "source validation lost its actual cost-selected PP or compiled prefix");
-        try { replan_->compilation->validate_prefix(access,*replan_->prefix); }
+            "source validation lost its actual source-selected PP or compiled prefix");
+        try {
+            controller->validate_stage_reuse_selection();
+            replan_->compilation->validate_prefix(access,*replan_->prefix);
+        }
         catch (const e::UnsupportedQueryExecutionPath &) { return false; }
         return true;
     }

@@ -66,7 +66,9 @@ public:
     template<class Function> decltype(auto) with_source_plan_scope(Function &&function) const {
         return with_adaptive_logical_link_scope(std::forward<Function>(function));
     }
-    ActionProgress resolve_replan_admission(bool installed) const { return resume_reoptimized_plan(installed); }
+    ActionProgress resolve_replan_admission(bool installed) const;
+    void validate_stage_reuse_selection() const;
+    void close_stage_reuse_selection() const;
     void bind_replan_candidate(execution::SparkPlan::Ptr plan) const { bind_reoptimized_plan(plan); }
     execution::SparkPlan::Ptr provisional_shuffle_plan() const;
     execution::SparkPlan::Ptr conservative_shuffle_plan() const;
@@ -85,6 +87,8 @@ protected:
     bool defer_result_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
     bool defer_shuffle_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
     bool defer_reoptimized_plan(execution::SparkPlan::Ptr) const override;
+    StageReuseSelection select_stage_reuse(execution::PlanningBorrow<const execution::adaptive::ExchangeQueryStageExec>,
+        execution::PlanningBorrow<const execution::exchange::Exchange>) const override;
     bool awaiting_plan_admission() const override {
         return bool(provisional_replan_plan()) || bool(provisional_shuffle_plan()) || bool(provisional_result_plan());
     }
@@ -116,6 +120,16 @@ private:
     // Source traversal order, not EP Stage order. Each receipt resolves only
     // the front Exchange; a sibling cannot overwrite or consume its candidate.
     mutable std::vector<ShuffleAdmission> pending_shuffles_;
+    struct StageReuseProposal {
+        uint32_t exchange = 0;
+        cppgc::Member<const execution::SparkPlan> key;
+        cppgc::Member<const execution::adaptive::ShuffleQueryStageExec> stage;
+        void Trace(cppgc::Visitor *visitor) const { visitor->Trace(key); visitor->Trace(stage); }
+    };
+    mutable StageReuseProposal pending_reuse_;
+    // A rejected native graph proposal vetoes only that actual cache choice,
+    // not the source cache or query-wide optional reuse policy.
+    mutable std::vector<StageReuseProposal> rejected_reuses_;
     mutable bool result_read_recovery_ = false;
     mutable catalyst::PlanningFields<cppgc::Member<const execution::SparkPlan>, cppgc::Member<const execution::SparkPlan>> pending_result_{
         std::tuple<cppgc::Member<const execution::SparkPlan>, cppgc::Member<const execution::SparkPlan>>{}};

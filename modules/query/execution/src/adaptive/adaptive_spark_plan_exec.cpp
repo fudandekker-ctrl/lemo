@@ -293,6 +293,9 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::advance_final_plan_
 }
 AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::continue_final_plan_update(
         const CreateStageResult &result) const {
+    // Cache selection may suspend a creation traversal before any of its new
+    // Stages is submitted. The native receipt must adopt the complete graph.
+    if (pending_reoptimized_plan()) return {};
     if (!result.all_child_stages_materialized) return {materialize_new_stages(result), {}};
     auto stage = c::CurrentAccess::get().cast<const ResultQueryStageExec>(executed_plan());
     if (!stage || result.new_plan != stage || !stage->is_materialized())
@@ -366,15 +369,20 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_query_sta
 }
 AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_result_query_stages(SparkPlan::Ptr plan) const {
     if (!plan) throw std::invalid_argument("AQE stage creation requires a physical plan");
+    if (pending_reoptimized_plan()) return {plan,false,{}};
     auto access = c::CurrentAccess::get();
     if (auto exchange_plan = access.cast<const exchange::Exchange>(plan)) {
         // The quick cache lookup deliberately precedes child traversal.
         const auto existing = context()->find_stage(exchange_plan->canonicalized());
         if (existing && context()->session()->sql_conf()->exchange_reuse_enabled()) {
-            auto stage = reuse_query_stage(existing, exchange_plan);
-            const bool ready = stage->is_materialized();
-            return {stage, ready, ready ? std::vector<PlanningBorrow<const QueryStageExec>>{} :
-                std::vector<PlanningBorrow<const QueryStageExec>>{stage}};
+            const auto selection = select_stage_reuse(existing,exchange_plan);
+            if (selection == StageReuseSelection::Defer) return {plan,false,{}};
+            if (selection == StageReuseSelection::Reuse) {
+                auto stage = reuse_query_stage(existing, exchange_plan);
+                const bool ready = stage->is_materialized();
+                return {stage, ready, ready ? std::vector<PlanningBorrow<const QueryStageExec>>{} :
+                    std::vector<PlanningBorrow<const QueryStageExec>>{stage}};
+            }
         }
         auto result = create_non_result_query_stages(exchange_plan->child());
         const auto new_plan = exchange_with_child(exchange_plan,result.new_plan);
@@ -383,7 +391,11 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_resul
             if (!stage) return {new_plan,false,{}};
             if (context()->session()->sql_conf()->exchange_reuse_enabled()) {
                 const auto cached = context()->cache_stage(stage->plan()->canonicalized(), stage);
-                if (cached != stage) stage = reuse_query_stage(cached, exchange_plan);
+                if (cached != stage) {
+                    const auto selection = select_stage_reuse(cached,exchange_plan);
+                    if (selection == StageReuseSelection::Defer) return {new_plan,false,{}};
+                    if (selection == StageReuseSelection::Reuse) stage = reuse_query_stage(cached,exchange_plan);
+                }
             }
             const bool ready = stage->is_materialized();
             return {stage, ready, ready ? std::vector<PlanningBorrow<const QueryStageExec>>{} :

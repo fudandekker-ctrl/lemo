@@ -1,5 +1,7 @@
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
 #include <algorithm>
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/adaptive/invalid_aqe_plan_exception.hpp"
@@ -93,6 +95,8 @@ NativeAdaptivePlanServices::Ptr NativeAdaptiveSparkPlanExec::services() const {
 void NativeAdaptiveSparkPlanExec::Trace(cppgc::Visitor *v) const {
     AdaptiveSparkPlanExec::Trace(v); native_fields_.Trace(v); pending_result_.Trace(v);
     for (const auto &pending : pending_shuffles_) pending.Trace(v);
+    pending_reuse_.Trace(v);
+    for (const auto &rejected : rejected_reuses_) rejected.Trace(v);
 }
 void NativeAdaptiveSparkPlanExec::enable_result_admission() const {
     if (source_action_suspended() || provisional_result_plan())
@@ -151,6 +155,99 @@ bool NativeAdaptiveSparkPlanExec::has_pending_shuffle_admission(uint32_t produce
         auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(access.local(pending.before));
         return registry()->binding_for(exchange).producer_stage == producer_stage;
     });
+}
+NativeAdaptiveSparkPlanExec::StageReuseSelection NativeAdaptiveSparkPlanExec::select_stage_reuse(
+        e::PlanningBorrow<const a::ExchangeQueryStageExec> existing,
+        e::PlanningBorrow<const e::exchange::Exchange> exchange) const {
+    auto access = e::CurrentAccess::get();
+    const auto shuffle = access.cast<const e::exchange::ShuffleExchangeLike>(exchange);
+    const auto cached = access.cast<const a::ShuffleQueryStageExec>(existing);
+    if (!shuffle || !cached)
+        throw e::UnsupportedQueryExecutionPath("native source reuse requires ordinary Hash Stage ownership");
+    const auto before = registry()->binding_for(shuffle);
+    const auto selected = registry()->binding_for(cached->shuffle());
+    if (before.exchange_id == selected.exchange_id) return StageReuseSelection::Reuse;
+    if (std::any_of(rejected_reuses_.begin(),rejected_reuses_.end(),[&](const auto &rejected) {
+            return rejected.exchange==before.exchange_id && access.local(rejected.stage)==cached;
+        })) return StageReuseSelection::Create;
+    // Native profiles without graph admission keep their actual producer.
+    // Source cache entries remain untouched, including the winning old Stage.
+    if (!replan_admission_enabled_) return StageReuseSelection::Create;
+    if (pending_reoptimized_plan()) return StageReuseSelection::Defer;
+    const auto key=cached->plan()->canonicalized();
+    if (context()->find_stage(key)!=existing)
+        throw std::logic_error("source reuse choice is not the actual cached Stage");
+    (void)registry()->replan_input(cached,context());
+    bool replaced=false;
+    std::map<const e::SparkPlan *,e::SparkPlan::Ptr> memo;
+    const std::function<e::SparkPlan::Ptr(e::SparkPlan::Ptr)> replace = [&](e::SparkPlan::Ptr node) -> e::SparkPlan::Ptr {
+        if (auto previous=memo.find(&*node);previous!=memo.end()) return previous->second;
+        const auto source=access.cast<const e::exchange::ShuffleExchangeLike>(node);
+        if (!source || registry()->binding_for(source).exchange_id!=before.exchange_id) {
+            e::SparkPlan::Children children;
+            bool changed=false;
+            for (auto child:node->children()) {
+                auto next=replace(child);changed|=next!=child;children.push_back(next);
+            }
+            auto result=node;
+            if (changed) {
+                if (auto collector=access.cast<const e::CollectMetricsExec>(node))
+                    result=collector->with_native_input(children.at(0));
+                else result=node->make_copy(std::move(children));
+            }
+            memo.emplace(&*node,result);return result;
+        }
+        replaced=true;
+        e::SparkPlan::Ptr producer=cached->shuffle();
+        const auto actual=producer->output(), output=source->output();
+        if (actual.size()!=output.size()) throw std::logic_error("source reuse changed its output width");
+        e::ProjectExec::NamedList aliases;
+        bool changed=false;
+        for (size_t i=0;i<output.size();++i) {
+            if (actual[i]->fast_equals(*output[i])) { aliases.push_back(actual[i]); continue; }
+            auto alias=c::NodeFactory<c::Alias>::make(access,actual[i],output[i]->name(),output[i]->expr_id(),
+                output[i]->qualifier(),std::optional<c::Metadata>(output[i]->metadata()));
+            if (!alias->to_attribute()->fast_equals(*output[i]))
+                throw std::logic_error("source reuse changed its output identity or type");
+            aliases.push_back(alias);changed=true;
+        }
+        if (changed) {
+            producer=c::NodeFactory<e::ProjectExec>::make(access,std::move(aliases),producer);
+            producer->copy_tags_from(*source);
+        }
+        memo.emplace(&*node,producer);return producer;
+    };
+    // Generic TreeNode transforms may discard structurally equal replacements.
+    // This is an exact producer-edge rewrite, so copies preserve pointer change.
+    const auto candidate=replace(executed_plan());
+    if (!replaced) throw std::logic_error("source reuse lost its actual installed occurrence");
+    defer_stage_reuse_plan(candidate);
+    pending_reuse_={before.exchange_id,access.member(key),access.member(cached)};
+    // The discarded traversal has submitted no Stages. Its pending source
+    // read decisions are regenerated from the installed graph after receipt.
+    pending_shuffles_.clear();
+    return StageReuseSelection::Defer;
+}
+void NativeAdaptiveSparkPlanExec::validate_stage_reuse_selection() const {
+    auto access=e::CurrentAccess::get();
+    if (!pending_reuse_.stage) return;
+    const auto stage=access.local(pending_reuse_.stage);
+    if (!context()->session()->sql_conf()->exchange_reuse_enabled() ||
+            context()->find_stage(access.local(pending_reuse_.key))!=stage)
+        throw e::UnsupportedQueryExecutionPath("source Stage reuse choice changed before graph adoption");
+    (void)registry()->replan_input(stage,context());
+}
+void NativeAdaptiveSparkPlanExec::close_stage_reuse_selection() const {
+    if (pending_reuse_.stage) discard_reoptimized_plan();
+    pending_reuse_={};rejected_reuses_.clear();
+}
+NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::resolve_replan_admission(bool installed) const {
+    if (pending_reuse_.stage) {
+        if (installed) validate_stage_reuse_selection();
+        else rejected_reuses_.push_back(pending_reuse_);
+        pending_reuse_={};
+    }
+    return resume_reoptimized_plan(installed);
 }
 bool NativeAdaptiveSparkPlanExec::defer_shuffle_stage(e::SparkPlan::Ptr before,e::SparkPlan::Ptr optimized) const {
     if (!shuffle_admission_enabled_) return false;
@@ -305,6 +402,7 @@ NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::recover
     stages.erase(std::remove_if(stages.begin(), stages.end(), [&](const auto &stage) { return shuffle_stage_retired(stage); }), stages.end());
     if (stages.empty()) return provisional_replan_plan() ? resolve_replan_admission(false) : ActionProgress{};
     discard_reoptimized_plan();
+    pending_reuse_={};rejected_reuses_.clear();
     if (!source_action_suspended()) throw std::logic_error("native Shuffle recovery requires an active suspended source action");
     for (auto stage : stages) {
         if (!executed_plan()->exists([&](const auto &node) {

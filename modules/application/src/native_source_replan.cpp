@@ -95,7 +95,7 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     std::set<const e::SparkPlan *> visiting;
     const auto boundary = [&](e::SparkPlan::Ptr node,e::PlanningBorrow<const a::ShuffleQueryStageExec> stage,
             const e::PartitionSpecs &specs,bool cache_hit) -> e::SparkPlan::Ptr {
-        const auto binding = registry->replan_input(stage);
+        const auto binding = registry->replan_input(stage,cache_hit ? source_context : a::AdaptiveExecutionContext::Ptr{});
         require(binding.reader->context() == backend->spark_context(),"source replan input belongs to another Context");
         const auto normalized=project_source_output(access,binding.exchange,node->output());
         inputs.push_back({access.identity_key(node),access.identity_key(normalized),access.identity_key(stage),access.identity_key(binding.reader),{},
@@ -137,7 +137,7 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                     if (cached) {
                         const auto stage=access.cast<const a::ShuffleQueryStageExec>(cached);
                         if (!stage) throw e::UnsupportedQueryExecutionPath("source replan cache hit has no ordinary native Hash Stage");
-                        const auto binding=registry->replan_input(stage);
+                        const auto binding=registry->replan_input(stage,source_context);
                         result=boundary(node,stage,binding.reader->partition_specs(),true);
                     }
                 }
@@ -286,8 +286,9 @@ void NativeSourceReplanCompilation::validate_current_inputs(e::PlanningOwnerAcce
     }
     for (size_t i=0;i<inputs_.size();++i) {
         const auto stage=access.cast<const a::ShuffleQueryStageExec>(access.borrow(boundaries_[i].stage));
-        const auto binding=registry->replan_input(stage);
         const auto &input=inputs_[i];
+        const auto binding=registry->replan_input(stage,input.cache_hit && source_context_ ?
+            access.borrow(source_context_) : a::AdaptiveExecutionContext::Ptr{});
         require(access.matches_identity(input.stage,stage) && access.matches_identity(input.reader,binding.reader) &&
             access.matches_identity(input.normalized_node,access.borrow(boundaries_[i].normalized)) &&
             access.matches_identity(input.normalized_rdd,access.borrow(boundaries_[i].normalized_reader)) &&

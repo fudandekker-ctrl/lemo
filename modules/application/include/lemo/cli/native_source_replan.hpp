@@ -31,7 +31,8 @@ private:
 
 // Compiled suffix after authentic prefix import and source-selected ordinary
 // reducer-spec replay. It has a typed definition and matching native Job graph,
-// but NO action/revision interface: live registry/source receipts remain pending.
+// but NO action/revision interface: the existing production driver consumes
+// this product through prepared registry installation and source receipts.
 // This is an external owner object: binding witnesses use explicit Roots and
 // must never enter a managed field, qualified RDD core or native Job artifact.
 class NativeSourceReplanPrefix final {

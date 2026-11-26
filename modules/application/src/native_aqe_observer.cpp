@@ -5,6 +5,7 @@
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
 #include "lemo/cli/native_shuffle_map_sizes.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/adaptive/adaptive_execution_context.hpp"
 #include "lemo/execution/adaptive/result_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
@@ -918,7 +919,8 @@ public:
         source_graph_ = true;
         admitted_result_ = nullptr;
     }
-    NativeShuffleQueryStageBinding replan_input(e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage) const {
+    NativeShuffleQueryStageBinding replan_input(e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage,
+            e::PlanningBorrow<const aq::AdaptiveExecutionContext> source_cache) const {
         nd::require(!closed_ && claimed_ && !result_reads_ && stage && !stage->has_failed(),
             "source replan requires a live actual Shuffle Stage");
         auto access = e::CurrentAccess::get();
@@ -926,15 +928,18 @@ public:
         const auto runtime = fields_.get<4>().find(b.exchange_id);
         const auto records = fields_.get<5>().find(b.exchange_id);
         const auto reader = fields_.get<8>().find(b.exchange_id);
-        nd::require(runtime != fields_.get<4>().end() && records != fields_.get<5>().end() &&
+        const bool submitted=records != fields_.get<5>().end() &&
+            std::any_of(records->second.begin(),records->second.end(),[&](const auto &record) {
+                return access.local(record.first) == stage;
+            });
+        const bool cached=source_cache && source_cache->find_stage(stage->plan()->canonicalized())==stage;
+        nd::require(runtime != fields_.get<4>().end() && (submitted || cached) &&
             reader != fields_.get<8>().end() && !fields_.get<6>().count(b.exchange_id) &&
             !std::get<0>(runtime->second).get()->revoked() &&
             stage->runtime() == std::get<0>(runtime->second).get() &&
             stage->outcome() == access.local(std::get<1>(runtime->second)) &&
-            stage->read_source() == access.local(reader->second) &&
-            std::any_of(records->second.begin(),records->second.end(),[&](const auto &record) {
-                return access.local(record.first) == stage;
-            }),"source replan boundary is foreign, retired or revoked");
+            stage->read_source() == access.local(reader->second),
+            "source replan boundary is foreign, retired or revoked");
         b.reader = access.cast<const NativeShuffledPlanningRDD>(access.local(reader->second));
         nd::require(bool(b.reader),"source replan boundary has no actual native reader");
         validate_native_aqe_shuffle_reader(b.exchange,b.reader,b.shuffle_id,
@@ -1547,8 +1552,9 @@ void NativeSourceShuffleStageRegistry::install_source_revision(const NativeSourc
     e::CurrentAccess::get().local(state_)->install_source_revision(prefix,installed);
 }
 NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::replan_input(
-        e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage) const {
-    return e::CurrentAccess::get().local(state_)->replan_input(stage);
+        e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage,
+        e::PlanningBorrow<const aq::AdaptiveExecutionContext> source_cache) const {
+    return e::CurrentAccess::get().local(state_)->replan_input(stage,source_cache);
 }
 e::SparkPlan::Ptr NativeSourceShuffleStageRegistry::with_source_child(
         e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange,e::SparkPlan::Ptr child) const {
