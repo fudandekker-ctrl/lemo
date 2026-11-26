@@ -1,6 +1,24 @@
-// Included after row_local. This proves only a candidate filter, never a
+#include "fragment_internal.hpp"
+#include <limits>
+#include <iomanip>
+#include <sstream>
+#include "window_limit.hpp"
+#include "lemo/native_planning/distribution.hpp"
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/function/table_function.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/function/aggregate_function.hpp>
+#include <duckdb/function/window_function.hpp>
+#include <map>
+#include <mutex>
+#include <set>
+#include <stdexcept>
+#include <functional>
+namespace lemo::native_fragment_detail {
 // complete window domain. Recomputed when restoring the actual native tree.
-bool window_candidate_graph(d::LogicalOperator &root, bool ordered_candidate = false) {
+bool window_candidate_graph(d::LogicalOperator &root, bool ordered_candidate) {
     auto *node=&root;auto wanted=root.GetColumnBindings();
     const d::LogicalOrder *output_order=nullptr;
     d::vector<d::ColumnBinding> ordered_bindings;
@@ -83,3 +101,5 @@ NativePartitionContract ordered_window_candidate_contract(d::LogicalOperator &ro
     require(bool(key),"ordered window candidate lost its actual source partition key");
     return {NativePartitionScope::PartialWindow,{*key}};
 }
+
+} // namespace lemo::native_fragment_detail

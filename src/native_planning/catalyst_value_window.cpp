@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"

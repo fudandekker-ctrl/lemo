@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/duckdb/semantic.hpp"
 #include <core_functions/scalar/generic_functions.hpp>

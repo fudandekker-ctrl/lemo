@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more

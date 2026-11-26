@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/python_udf.hpp"
 #include "lemo/catalyst/expressions/named_argument_expression.hpp"

@@ -15,6 +15,20 @@ function(lemo_module name)
   target_include_directories(${name} PUBLIC include)
   target_compile_options(${name} PRIVATE -Wall -Wextra -Wpedantic)
 endfunction()
+function(lemo_register_foundation_tests)
+  add_executable(catalyst_trees_test tests/catalyst/trees_test.cpp)
+  target_link_libraries(catalyst_trees_test PRIVATE lemo_catalyst)
+  add_test(NAME catalyst_trees COMMAND catalyst_trees_test)
+  set_tests_properties(catalyst_trees PROPERTIES TIMEOUT 30)
+  add_executable(planning_heap_test tests/execution/planning_heap_test.cpp)
+  target_link_libraries(planning_heap_test PRIVATE lemo_planning_heap)
+  add_test(NAME planning_heap COMMAND planning_heap_test)
+  set_tests_properties(planning_heap PROPERTIES TIMEOUT 30)
+  add_executable(planning_collector_test tests/catalyst/planning_collector_test.cpp)
+  target_link_libraries(planning_collector_test PRIVATE cspark_cppgc Threads::Threads)
+  add_test(NAME planning_collector COMMAND planning_collector_test)
+  set_tests_properties(planning_collector PROPERTIES TIMEOUT 30)
+endfunction()
 # PRIVATE static-library dependencies remain link-only requirements. Check the
 # compile interface separately without weakening the actual link-graph guards.
 function(lemo_forbid_public_dependencies target)
@@ -48,6 +62,28 @@ if(LEMO_SCRIPT_TESTS_ONLY)
   include(cmake/TestLabels.cmake)
   return()
 endif()
+option(LEMO_FOUNDATION_TESTS_ONLY "Configure engine-free planning foundation tests" OFF)
+if(NOT LEMO_FRONTEND_ONLY)
+  if(NOT LEMO_CPPGC_ROOT)
+    message(FATAL_ERROR "The native planning entry requires standalone cppgc; prepare it through scripts/prepare_dev.py or scripts/run_tests.py")
+  endif()
+  include("${LEMO_CPPGC_ROOT}/cmake/cspark-cppgc-config.cmake")
+  include(cmake/Foundations.cmake)
+endif()
+if(LEMO_FOUNDATION_TESTS_ONLY)
+  if(LEMO_FRONTEND_ONLY)
+    message(FATAL_ERROR "Foundation and frontend-only configurations are mutually exclusive")
+  endif()
+  include(CTest)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  if(BUILD_TESTING)
+    lemo_register_foundation_tests()
+    add_test(NAME module_boundaries COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/check_module_boundaries.py")
+    add_test(NAME console_diagnostics COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_console_diagnostics.py")
+  endif()
+  include(cmake/TestLabels.cmake)
+  return()
+endif()
 include(cmake/Frontend.cmake)
 if(LEMO_FRONTEND_ONLY)
   include(CTest)
@@ -59,10 +95,6 @@ if(LEMO_FRONTEND_ONLY)
   endif()
   return()
 endif()
-if(NOT LEMO_CPPGC_ROOT)
-  message(FATAL_ERROR "The native planning entry requires standalone cppgc; prepare it through scripts/prepare_dev.py or scripts/run_tests.py")
-endif()
-include("${LEMO_CPPGC_ROOT}/cmake/cspark-cppgc-config.cmake")
 set(LEMO_DUCKDB_EXTENSIONS "${CMAKE_SOURCE_DIR}/.deps/duckdb_extensions" CACHE PATH "Pinned test/runtime extension directory")
 set(LEMO_HUDI_BRIDGE "${CMAKE_SOURCE_DIR}/.deps/hudi/run" CACHE FILEPATH "Isolated Hudi bridge launcher")
 set(LEMO_METADATA_ORACLE "${CMAKE_SOURCE_DIR}/.deps/metadata-oracle/run" CACHE FILEPATH "Independent metadata test oracle")
@@ -73,10 +105,6 @@ find_package(SQLite3 REQUIRED)
 find_package(CURL 7.75 REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 # Shared foundations and wire/value contracts.
-lemo_module(lemo_catalyst src/catalyst/identifiers.cpp src/catalyst/trees/origin.cpp src/catalyst/rules/rule_id.cpp
-  src/catalyst/rules/query_execution_metering.cpp src/catalyst/rules/rule_executor_settings.cpp src/catalyst/query_planning_tracker.cpp
-  src/catalyst/analysis/planning_failure.cpp)
-target_link_libraries(lemo_catalyst PUBLIC Threads::Threads lemo_planning_heap)
 lemo_module(lemo_storage_base src/storage/uri.cpp src/storage/immutable_file.cpp
   src/storage/s3_write.cpp src/storage/hdfs.cpp)
 target_link_libraries(lemo_storage_base PUBLIC lemo_fingerprint PRIVATE CURL::libcurl)
@@ -114,7 +142,7 @@ foreach(JSON_NATIVE_HEADER
   endif()
 endforeach()
 lemo_module(lemo_executor src/executor/executor.cpp src/executor/native_plan.cpp src/executor/result_stream.cpp src/executor/output_writer.cpp)
-lemo_module(lemo_duckdb_types src/duckdb/types.cpp src/duckdb/builtin_identity.cpp)
+lemo_module(lemo_duckdb_types src/duckdb/planning_connection.cpp src/duckdb/types.cpp src/duckdb/builtin_identity.cpp)
 target_include_directories(lemo_duckdb_types SYSTEM PUBLIC "${DUCKDB_ROOT}/source/src/include"
   "${DUCKDB_ROOT}/source/extension/core_functions/include")
 target_link_libraries(lemo_duckdb_types PUBLIC lemo_common "${DUCKDB_LIBRARY}")
@@ -184,21 +212,10 @@ target_include_directories(lemo_catalyst_plans SYSTEM PRIVATE
 target_link_libraries(lemo_catalyst_duckdb PUBLIC lemo_catalyst_plans)
 target_include_directories(lemo_catalyst_plans SYSTEM PUBLIC "${LEMO_BOOST_ROOT}/include")
 target_compile_definitions(lemo_catalyst_plans PUBLIC BOOST_MP_STANDALONE)
-lemo_module(lemo_configuration src/configuration/time_unit.cpp src/configuration/internal_config.cpp src/configuration/java_number_parsing.cpp src/configuration/byte_unit.cpp src/configuration/java_utils.cpp src/configuration/config_builder.cpp src/configuration/spark_conf.cpp src/configuration/config_provider.cpp src/configuration/config_reader.cpp src/configuration/config_entry.cpp)
-target_link_libraries(lemo_configuration PUBLIC Threads::Threads)
-lemo_module(lemo_sql_configuration src/sql/internal/sql_api_conf.cpp src/sql/internal/sql_conf_module.cpp src/sql/internal/sql_conf.cpp src/sql/internal/sql_conf_scope.cpp src/sql/internal/read_only_sql_conf.cpp)
-target_link_libraries(lemo_sql_configuration PUBLIC lemo_configuration lemo_rdd)
-target_link_libraries(lemo_catalyst PUBLIC lemo_sql_configuration)
-lemo_module(lemo_rdd src/rdd/static_metrics_sources.cpp src/rdd/metrics_config.cpp src/rdd/metrics_system.cpp src/rdd/async_event_queue.cpp src/rdd/thread_context.cpp src/rdd/inheritable_local_properties.cpp src/rdd/native_spark_context.cpp src/rdd/native_shuffle_host.cpp src/rdd/native_daemon_thread.cpp src/rdd/live_listener_bus.cpp src/rdd/live_listener_bus_metrics.cpp src/rdd/metric_registry.cpp src/rdd/timer.cpp src/rdd/histogram.cpp src/rdd/weighted_snapshot.cpp src/rdd/exponentially_decaying_reservoir.cpp src/rdd/metrics.cpp src/rdd/resource_profile_manager.cpp src/rdd/default_resource_profile.cpp src/rdd/utils.cpp src/rdd/resource_utils.cpp src/rdd/resource_requests.cpp src/rdd/resource_profile.cpp src/rdd/spark_env.cpp src/rdd/spark_context.cpp src/rdd/operation_scope.cpp src/rdd/task_metrics.cpp src/rdd/accumulator.cpp src/rdd/rdd_info.cpp src/rdd/storage_level.cpp src/rdd/shuffle_write_processor.cpp src/rdd/partition.cpp src/rdd/partitioner.cpp src/rdd/rdd.cpp src/rdd/task_context.cpp)
-target_link_libraries(lemo_rdd PUBLIC lemo_configuration)
 lemo_module(lemo_task_backend src/task_backend/native_iterator.cpp)
 target_link_libraries(lemo_task_backend PUBLIC lemo_rdd lemo_executor)
 lemo_module(lemo_scheduler_core src/scheduler/task.cpp src/scheduler/task_info.cpp src/scheduler/executor_loss_reason.cpp src/scheduler/stage.cpp src/scheduler/task_location.cpp src/scheduler/stage_info.cpp)
 target_link_libraries(lemo_scheduler_core PUBLIC lemo_rdd)
-lemo_module(lemo_planning_owner src/execution/planning_owner_executor.cpp)
-target_link_libraries(lemo_planning_owner PUBLIC Threads::Threads)
-lemo_module(lemo_planning_heap src/execution/planning_heap.cpp)
-target_link_libraries(lemo_planning_heap PUBLIC lemo_planning_owner cspark_cppgc)
 lemo_module(lemo_spark_execution
   src/execution/python/extract_python_udfs.cpp
   src/execution/python/eval_python_exec.cpp
@@ -266,8 +283,8 @@ lemo_module(lemo_native_source src/native_planning/fixed_source.cpp)
 target_link_libraries(lemo_native_source PUBLIC lemo_plan lemo_query_plan)
 lemo_module(lemo_catalyst_ingress src/native_planning/catalyst_query.cpp src/native_planning/catalyst_analyzer_read.cpp src/native_planning/fixed_scan.cpp src/native_planning/catalyst_analyzer_settings.cpp src/native_planning/catalyst_optimizer_read.cpp src/native_planning/catalyst_optimizer_settings.cpp src/native_planning/fixed_input.cpp)
 target_link_libraries(lemo_catalyst_ingress PUBLIC lemo_catalyst_analysis lemo_catalyst_duckdb lemo_query_plan lemo_native_source lemo_sql_configuration lemo_configuration)
-lemo_module(lemo_spark_task src/spark_task/scalar_eval.cpp src/spark_task/completed_result.cpp src/spark_task/native_rdd.cpp src/spark_task/tail.cpp src/spark_task/native_rdd_compute.cpp src/spark_task/native_rdd_services.cpp src/spark_task/native_rdd_core.cpp src/spark_task/native_rdd_planning.cpp src/spark_task/native_rdd_planning_bindings.cpp src/spark_task/native_rdd_planning_compile.cpp src/spark_task/input.cpp src/spark_task/scan.cpp src/spark_task/range.cpp src/spark_task/empty_relation.cpp src/spark_task/local_table_scan.cpp src/spark_task/aggregate.cpp src/spark_task/unary.cpp src/spark_task/region.cpp src/spark_task/expand.cpp src/spark_task/join.cpp)
-target_link_libraries(lemo_spark_task PUBLIC lemo_protocol lemo_spark_execution lemo_catalyst_duckdb lemo_duckdb_planning lemo_task_backend lemo_catalyst_ingress lemo_executor lemo_rdd)
+lemo_module(lemo_spark_task src/spark_task/scalar_eval.cpp src/spark_task/completed_result.cpp src/spark_task/native_rdd.cpp src/spark_task/tail.cpp src/spark_task/native_rdd_compute.cpp src/spark_task/native_rdd_services.cpp src/spark_task/native_rdd_core.cpp src/spark_task/native_rdd_planning.cpp src/spark_task/native_rdd_planning_bindings.cpp src/spark_task/native_rdd_planning_compile.cpp src/spark_task/native_rdd_compile_support.cpp src/spark_task/native_rdd_compile_inputs.cpp src/spark_task/native_rdd_compile_narrow.cpp src/spark_task/native_rdd_compile_limits.cpp src/spark_task/native_rdd_compile_window.cpp src/spark_task/native_rdd_compile_validation.cpp src/spark_task/input.cpp src/spark_task/scan.cpp src/spark_task/range.cpp src/spark_task/empty_relation.cpp src/spark_task/local_table_scan.cpp src/spark_task/aggregate.cpp src/spark_task/unary.cpp src/spark_task/region.cpp src/spark_task/expand.cpp src/spark_task/join.cpp)
+target_link_libraries(lemo_spark_task PUBLIC lemo_protocol lemo_spark_execution lemo_catalyst_duckdb lemo_native_fragment lemo_native_state_binding lemo_task_backend lemo_catalyst_ingress lemo_executor lemo_rdd)
 lemo_module(lemo_catalyst_analysis
   src/catalyst/analysis/view_resolution.cpp
   src/catalyst/plans/logical/cache_table.cpp
@@ -285,11 +302,64 @@ target_include_directories(lemo_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "
 target_link_libraries(lemo_executor PUBLIC lemo_duckdb_types "${DUCKDB_LIBRARY}" Threads::Threads)
 target_link_libraries(lemo_executor PRIVATE lemo_storage_base)
 # Native planning bridge used by the resident master; frontend remains engine-free.
-lemo_module(lemo_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/aggregate_state_binding.cpp src/native_planning/analysis.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/offset.cpp
-    src/native_planning/rank.cpp src/native_planning/range_sample.cpp src/native_planning/scan_preparation.cpp src/native_planning/filter_proof.cpp src/native_planning/physical.cpp src/native_planning/physical_builder_common.cpp
-  src/native_planning/physical_range.cpp src/native_planning/physical_aggregate.cpp src/native_planning/physical_closed.cpp src/native_planning/physical_shared.cpp src/native_planning/physical_window.cpp src/native_planning/exchange_reuse.cpp src/native_planning/adaptive.cpp)
+lemo_module(lemo_native_fragment
+  src/native_planning/fragment.cpp
+  src/native_planning/fragment_shape.cpp
+  src/native_planning/fragment_expand.cpp
+  src/native_planning/fragment_window_limit.cpp
+  src/native_planning/fragment_offset.cpp
+  src/native_planning/fragment_rank.cpp
+  src/native_planning/fragment_lineage.cpp
+  src/native_planning/fragment_partition.cpp
+  src/native_planning/fragment_range.cpp
+  src/native_planning/fragment_serialization.cpp
+  src/native_planning/fragment_restore.cpp
+  src/native_planning/task.cpp
+  src/native_planning/task_compilation.cpp
+  src/native_planning/task_scan_filters.cpp
+  src/native_planning/task_region_restore.cpp
+  src/native_planning/distribution.cpp
+  src/native_planning/state.cpp
+  src/native_planning/optimizer.cpp
+  src/native_planning/runtime.cpp
+  src/native_planning/range.cpp
+  src/native_planning/offset.cpp
+  src/native_planning/rank.cpp
+  src/native_planning/range_sample.cpp
+  src/native_planning/scan_preparation.cpp
+  src/native_planning/hash_contract.cpp
+  src/native_planning/runtime_functions.cpp)
+target_link_libraries(lemo_native_fragment PUBLIC lemo_plan lemo_duckdb_semantics "${DUCKDB_LIBRARY}" Threads::Threads)
+lemo_module(lemo_native_state_binding src/native_planning/aggregate_state_binding.cpp)
+target_link_libraries(lemo_native_state_binding PUBLIC lemo_catalyst_duckdb lemo_native_fragment)
+lemo_module(lemo_duckdb_planning
+  src/native_planning/query.cpp
+  src/native_planning/analysis.cpp
+  src/native_planning/filter_proof.cpp
+  src/native_planning/physical.cpp
+  src/native_planning/physical_session_regions.cpp
+  src/native_planning/physical_session_normalization.cpp
+  src/native_planning/physical_session_keys.cpp
+  src/native_planning/physical_session_build.cpp
+  src/native_planning/physical_session_rewrite.cpp
+  src/native_planning/physical_session_offset.cpp
+  src/native_planning/physical_session_generator.cpp
+  src/native_planning/physical_session_window_coordinates.cpp
+  src/native_planning/physical_session_window_aggregate.cpp
+  src/native_planning/physical_session_window_frames.cpp
+  src/native_planning/physical_session_encode.cpp
+  src/native_planning/physical_session_validation.cpp
+  src/native_planning/physical_builder_common.cpp
+  src/native_planning/physical_range.cpp
+  src/native_planning/physical_aggregate.cpp
+  src/native_planning/physical_closed.cpp
+  src/native_planning/physical_shared.cpp
+  src/native_planning/physical_window.cpp
+  src/native_planning/exchange_reuse.cpp
+  src/native_planning/adaptive.cpp
+  src/native_planning/query_binding.cpp)
 target_include_directories(lemo_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
-target_link_libraries(lemo_duckdb_planning PUBLIC lemo_native_source lemo_plan lemo_duckdb_semantics lemo_catalyst_duckdb "${DUCKDB_LIBRARY}" Threads::Threads)
+target_link_libraries(lemo_duckdb_planning PUBLIC lemo_native_source lemo_native_fragment lemo_native_state_binding lemo_catalyst_duckdb)
 lemo_module(lemo_storage src/storage/storage.cpp src/storage/s3_result.cpp src/storage/hdfs_writer.cpp src/storage/hdfs_filesystem.cpp src/storage/hdfs_read_backend.cpp src/storage/hdfs_native_backend.cpp)
 target_link_libraries(lemo_storage PUBLIC lemo_executor PRIVATE lemo_storage_base)
 set(LEMO_HDFS_WRITER_ROOT "" CACHE PATH "Pinned HDFS extension writer bridge")
@@ -354,7 +424,8 @@ lemo_module(lemo_transaction src/transaction/internal.cpp src/transaction/file_p
 target_link_libraries(lemo_transaction PUBLIC lemo_table)
 
 # Current cross-role convenience entry points, not role-owned services.
-lemo_module(lemo_entry src/cli/planning_request_context.cpp src/cli/native_job_compilation.cpp src/cli/native_read_planning.cpp src/cli/native_rdd_execution.cpp src/cli/native_aqe_observer.cpp src/cli/native_aqe_shuffle_read.cpp src/cli/native_adaptive_spark_plan.cpp src/cli/native_adaptive_result_action.cpp src/cli/native_coalesced_revision.cpp src/cli/native_adaptive_plan_services.cpp src/cli/native_result_action.cpp src/cli/native_result_stage.cpp src/cli/native_materialization_failure.cpp src/cli/native_read_session.cpp src/cli/native_metadata_only_query_host.cpp src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
+lemo_module(lemo_entry src/cli/planning_request_context.cpp src/cli/native_job_compilation.cpp src/cli/native_read_planning.cpp src/cli/native_rdd_execution.cpp src/cli/native_rdd_execution_regions.cpp
+    src/cli/native_rdd_execution_encode.cpp src/cli/native_aqe_observer.cpp src/cli/native_aqe_shuffle_read.cpp src/cli/native_adaptive_spark_plan.cpp src/cli/native_adaptive_result_action.cpp src/cli/native_coalesced_revision.cpp src/cli/native_adaptive_plan_services.cpp src/cli/native_result_action.cpp src/cli/native_result_stage.cpp src/cli/native_materialization_failure.cpp src/cli/native_read_session.cpp src/cli/native_read_planner_backend.cpp src/cli/native_metadata_only_query_host.cpp src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
   src/cli/metadata_execution.cpp src/cli/metadata_read_scope.cpp src/cli/open_table_execution.cpp)
 target_link_libraries(lemo_entry PRIVATE lemo_runtime_filter ${CMAKE_DL_LIBS})
 target_compile_definitions(lemo_entry PRIVATE LEMO_HUDI_BRIDGE="${LEMO_HUDI_BRIDGE}")
@@ -388,7 +459,7 @@ function(lemo_forbid_dependencies target)
   endwhile()
 endfunction()
 set(lemo_role_targets lemo_pg lemo_frontend_runtime lemo_master lemo_worker lemo_catalog lemo_table lemo_transaction lemo_entry lemo_duckdb_planning lemo_physical_optimizer)
-foreach(foundation lemo_planning_owner lemo_native_source lemo_sql_configuration lemo_configuration lemo_catalyst_ingress lemo_scheduler_core lemo_rdd lemo_spark_execution lemo_catalyst lemo_catalyst_expressions lemo_catalyst_plans lemo_catalyst_optimizer lemo_catalyst_analysis lemo_cluster_client lemo_common lemo_storage_base lemo_transport lemo_query_protocol lemo_query_plan lemo_protocol lemo_plan lemo_duckdb_types lemo_duckdb_semantics lemo_catalyst_duckdb)
+foreach(foundation lemo_native_state_binding lemo_native_fragment lemo_planning_owner lemo_native_source lemo_sql_configuration lemo_configuration lemo_catalyst_ingress lemo_scheduler_core lemo_rdd lemo_spark_execution lemo_catalyst lemo_catalyst_expressions lemo_catalyst_plans lemo_catalyst_optimizer lemo_catalyst_analysis lemo_cluster_client lemo_common lemo_storage_base lemo_transport lemo_query_protocol lemo_query_plan lemo_protocol lemo_plan lemo_duckdb_types lemo_duckdb_semantics lemo_catalyst_duckdb)
   lemo_forbid_dependencies(${foundation} ${lemo_role_targets} lemo_executor)
 endforeach()
 if(TARGET lemo_planning_heap)
@@ -406,6 +477,10 @@ lemo_forbid_dependencies(lemo_configuration lemo_sql_configuration lemo_rdd lemo
 lemo_forbid_dependencies(lemo_sql_configuration lemo_scheduler_core lemo_catalyst lemo_catalyst_expressions lemo_catalyst_plans lemo_spark_execution lemo_duckdb_types lemo_duckdb_semantics)
 lemo_forbid_dependencies(lemo_rdd lemo_catalyst lemo_catalyst_expressions lemo_catalyst_plans
   lemo_spark_execution lemo_duckdb_types lemo_duckdb_semantics)
+lemo_forbid_dependencies(lemo_native_fragment lemo_duckdb_planning lemo_spark_task
+  lemo_catalyst lemo_catalyst_expressions lemo_catalyst_plans lemo_catalyst_analysis lemo_catalyst_optimizer)
+lemo_forbid_dependencies(lemo_native_state_binding lemo_duckdb_planning lemo_spark_task lemo_entry)
+lemo_forbid_dependencies(lemo_spark_task lemo_duckdb_planning)
 lemo_forbid_dependencies(lemo_duckdb_semantics lemo_catalyst lemo_catalyst_expressions lemo_catalyst_plans)
 lemo_forbid_dependencies(lemo_catalyst lemo_catalyst_expressions lemo_catalyst_plans lemo_duckdb_types)
 lemo_forbid_dependencies(lemo_catalyst_expressions lemo_catalyst_plans lemo_spark_execution)
@@ -434,6 +509,7 @@ include(CTest)
 set(LEMO_S3_TEST_PYTHON "" CACHE FILEPATH "Pinned Python with grpcio/Protobuf and integration fixtures")
 set(LEMO_ICEBERG_FIXTURE "" CACHE PATH "Generated Iceberg integration fixture directory")
 if(BUILD_TESTING)
+  lemo_register_foundation_tests()
   add_executable(catalyst_planning_deferred_test tests/catalyst/planning_deferred_test.cpp)
   target_link_libraries(catalyst_planning_deferred_test PRIVATE lemo_catalyst lemo_catalyst_analysis lemo_planning_heap)
   add_test(NAME catalyst_planning_deferred COMMAND catalyst_planning_deferred_test)
@@ -450,10 +526,6 @@ if(BUILD_TESTING)
   target_link_libraries(planning_failure_record_test PRIVATE lemo_catalyst lemo_catalyst_analysis lemo_catalyst_plans lemo_planning_heap)
   add_test(NAME planning_failure_record COMMAND planning_failure_record_test)
   set_tests_properties(planning_failure_record PROPERTIES TIMEOUT 30)
-  add_executable(catalyst_trees_test tests/catalyst/trees_test.cpp)
-  target_link_libraries(catalyst_trees_test PRIVATE lemo_catalyst)
-  add_test(NAME catalyst_trees COMMAND catalyst_trees_test)
-  set_tests_properties(catalyst_trees PROPERTIES TIMEOUT 30)
   add_executable(catalyst_lazy_try_test tests/catalyst/lazy_try_test.cpp)
   target_link_libraries(catalyst_lazy_try_test PRIVATE lemo_catalyst lemo_catalyst_analysis lemo_planning_heap)
   add_test(NAME catalyst_lazy_try COMMAND catalyst_lazy_try_test)
@@ -482,16 +554,6 @@ if(BUILD_TESTING)
   target_link_libraries(catalyst_pull_out_nondeterministic_test PRIVATE lemo_catalyst_analysis lemo_catalyst_duckdb)
   add_test(NAME catalyst_pull_out_nondeterministic COMMAND catalyst_pull_out_nondeterministic_test)
   set_tests_properties(catalyst_pull_out_nondeterministic PROPERTIES TIMEOUT 30)
-  if(LEMO_CPPGC_ROOT)
-    add_executable(planning_heap_test tests/execution/planning_heap_test.cpp)
-    target_link_libraries(planning_heap_test PRIVATE lemo_planning_heap)
-    add_test(NAME planning_heap COMMAND planning_heap_test)
-    set_tests_properties(planning_heap PROPERTIES TIMEOUT 30)
-    add_executable(planning_collector_test tests/catalyst/planning_collector_test.cpp)
-    target_link_libraries(planning_collector_test PRIVATE cspark_cppgc Threads::Threads)
-    add_test(NAME planning_collector COMMAND planning_collector_test)
-    set_tests_properties(planning_collector PROPERTIES TIMEOUT 30)
-  endif()
   add_executable(catalyst_data_source_v2_scan_relation_test tests/catalyst/data_source_v2_scan_relation_test.cpp)
   target_link_libraries(catalyst_data_source_v2_scan_relation_test PRIVATE lemo_catalyst_analysis)
   add_test(NAME catalyst_data_source_v2_scan_relation COMMAND catalyst_data_source_v2_scan_relation_test)
@@ -1415,8 +1477,13 @@ if(BUILD_TESTING)
   target_link_libraries(spark_planner_test PRIVATE lemo_spark_execution)
   add_test(NAME spark_planner COMMAND spark_planner_test)
   set_tests_properties(spark_planner PROPERTIES TIMEOUT 30)
+  add_executable(native_fragment_shared_test tests/native_planning/shared_fragment_test.cpp)
+  target_link_libraries(native_fragment_shared_test PRIVATE lemo_native_fragment)
+  lemo_forbid_dependencies(native_fragment_shared_test lemo_duckdb_planning lemo_catalyst_duckdb lemo_entry)
+  add_test(NAME native_fragment_shared COMMAND native_fragment_shared_test)
+  set_tests_properties(native_fragment_shared PROPERTIES TIMEOUT 30)
   add_executable(native_aggregate_state_binding_test tests/duckdb/native_aggregate_state_binding_test.cpp)
-  target_link_libraries(native_aggregate_state_binding_test PRIVATE lemo_duckdb_planning lemo_spark_execution)
+  target_link_libraries(native_aggregate_state_binding_test PRIVATE lemo_native_state_binding lemo_spark_execution)
   add_test(NAME native_aggregate_state_binding COMMAND native_aggregate_state_binding_test)
   set_tests_properties(native_aggregate_state_binding PROPERTIES TIMEOUT 60)
   add_executable(catalyst_native_aggregate_test tests/duckdb/native_aggregate_function_test.cpp)

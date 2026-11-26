@@ -1,4 +1,27 @@
-// Included in fragment.cpp after the exact source/codec lineage helpers.
+#include "fragment_internal.hpp"
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
+#include <duckdb/main/connection.hpp>
+#include <limits>
+#include <iomanip>
+#include <sstream>
+#include <duckdb/planner/expression_iterator.hpp>
+#include "lemo/native_planning/offset.hpp"
+#include <duckdb/planner/operator/logical_filter.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/operator/logical_limit.hpp>
+#include <duckdb/function/table_function.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/logical_operator_visitor.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/function/aggregate_function.hpp>
+#include <duckdb/function/window_function.hpp>
+#include <map>
+#include <mutex>
+#include <set>
+#include <stdexcept>
+#include <functional>
+namespace lemo::native_fragment_detail {
 size_t offset_partition_functions(d::LogicalOperator &root) {
     size_t count = 0;
     std::function<void(const d::Expression &)> visit=[&](const d::Expression &value) {
@@ -159,3 +182,5 @@ NativePartitionContract offset_partition(d::LogicalOperator &root,const NativeOf
     NativePartitionContract partition{NativePartitionScope::MapPipeline,{}};
     partition.probe_port=contract.data_port;partition.build_ports={contract.metadata_port};return partition;
 }
+
+} // namespace lemo::native_fragment_detail

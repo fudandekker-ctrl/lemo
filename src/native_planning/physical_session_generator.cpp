@@ -1,7 +1,27 @@
-// Included inside Impl. Spark v4.0.1 RangeExec partitions element positions;
-// DuckDB v2.0.0 executes each inclusive BIGINT interval. No new runtime state.
-size_t generator_split_budget=0;
-void split_constant_generators(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder) {
+#include "physical_session_internal.hpp"
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/main/connection.hpp>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
+#include <duckdb/function/function_binder.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/operator/logical_dummy_scan.hpp>
+#include <duckdb/planner/operator/logical_set_operation.hpp>
+#include <duckdb/function/window_function.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/function/cast/cast_function_set.hpp>
+#include <algorithm>
+#include <atomic>
+#include <limits>
+#include <mutex>
+#include <set>
+namespace lemo {
+using namespace native_physical;
+using namespace native_session_detail;
+void NativePlanningSession::Impl::split_constant_generators(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder) {
     for (auto &child : op->children) split_constant_generators(child,binder);
     using K=d::LogicalOperatorType;
     if (buckets<=1 || op->type!=K::LOGICAL_GET || !native_generator_graph(*op)) return;
@@ -94,12 +114,7 @@ void split_constant_generators(d::unique_ptr<d::LogicalOperator> &op, d::Binder 
     op=std::move(restore);
 }
 
-bool building_generator_slices=false;
-struct GeneratorSliceSelection {
-    uint32_t parts;
-    bool global_ordinal;
-};
-std::optional<GeneratorSliceSelection> select_seeded_generator_slices(d::LogicalOperator &op) const {
+std::optional<NativePlanningSession::Impl::GeneratorSliceSelection> NativePlanningSession::Impl::select_seeded_generator_slices(d::LogicalOperator &op) const {
     if(building_generator_slices || !global_windows || buckets<=1 || op.children.size()!=1)return {};
     auto &get=op.Cast<d::LogicalGet>();
     // A descendant Generator must not qualify a different table function at
@@ -133,7 +148,7 @@ std::optional<GeneratorSliceSelection> select_seeded_generator_slices(d::Logical
         get.ordinality_idx.IsValid() && get.projected_input.empty()};
 }
 
-p::OutputRef build_seeded_generator_slices(d::LogicalOperator &op, GeneratorSliceSelection selection,
+p::OutputRef NativePlanningSession::Impl::build_seeded_generator_slices(d::LogicalOperator &op, GeneratorSliceSelection selection,
         p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     const auto [parts, global_ordinal] = selection;
     auto &get=op.Cast<d::LogicalGet>();
@@ -203,3 +218,4 @@ p::OutputRef build_seeded_generator_slices(d::LogicalOperator &op, GeneratorSlic
     }
     semantic_order[result]={};return result;
 }
+} // namespace lemo

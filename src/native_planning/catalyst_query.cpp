@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include <algorithm>

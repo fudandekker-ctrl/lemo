@@ -235,6 +235,7 @@ lemo_label_tests(resource_1
   catalyst_operation_patterns
   catalyst_rewrite_distinct_aggregates
   catalyst_native_aggregate
+  native_fragment_shared
   native_aggregate_state_binding
   catalyst_equivalent_expressions
   catalyst_physical_aggregation

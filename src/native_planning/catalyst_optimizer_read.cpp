@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"

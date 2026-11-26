@@ -1,6 +1,6 @@
 #pragma once
 
-#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/plan/physical_lowering.hpp"
 #include <memory>

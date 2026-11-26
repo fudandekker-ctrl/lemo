@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include <duckdb/function/aggregate/distributive_functions.hpp>
 #include <core_functions/aggregate/distributive_functions.hpp>
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"

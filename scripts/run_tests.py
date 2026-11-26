@@ -36,6 +36,12 @@ normalize_environment()
 ROOT = Path(__file__).resolve().parents[1]
 TIERS = {'ut': 'ut', 'it': 'it', 'e2e': 'e2e', 'tooling': 'engineering'}
 SCRIPT_ONLY_MAIN = {'module_boundaries', 'console_diagnostics'}
+FOUNDATION_MAIN = {'catalyst_trees', 'planning_heap', 'planning_collector'}
+
+def foundation_only(selection, prepare_targets=()):
+    main = set(selection['main'])
+    return bool(main & FOUNDATION_MAIN) and not prepare_targets and main <= FOUNDATION_MAIN | SCRIPT_ONLY_MAIN
+
 AREAS = {'master', 'worker', 'frontend', 'table', 'storage', 'plan', 'protocol', 'console', 'tooling'}
 AUXILIARY = {
     'hdfspp_contract': ('it', 'test_hdfspp_contract.py'),
@@ -135,7 +141,8 @@ def features_for(selection, commands, prepare_targets=()):
     # one heap owner, even when the selected test itself uses a smaller target.
     # Auxiliary SDK contracts, script-only and independent metadata builds do
     # not configure this graph and must not acquire cppgc incidentally.
-    features = {'native', 'cppgc'} if set(selection['main']) - SCRIPT_ONLY_MAIN or prepare_targets else set()
+    features = ({'cppgc'} if foundation_only(selection, prepare_targets) else
+                {'native', 'cppgc'} if set(selection['main']) - SCRIPT_ONLY_MAIN or prepare_targets else set())
     for name in selection['main']:
         body = commands[name]
         for marker, feature in [('LEMO_S3_TEST_PYTHON', 'python'),
@@ -474,6 +481,8 @@ class Runner:
         if (not self.args.prepare_target and self.args.build_dir == Path('build/test-runner') and selection['main']
                 and set(selection['main']) <= SCRIPT_ONLY_MAIN):
             self.build = local_path(self.root, self.root / 'build/test-runner-scripts')
+        if (self.args.build_dir == Path('build/test-runner') and foundation_only(selection, self.args.prepare_target)):
+            self.build = local_path(self.root, self.root / 'build/test-runner-foundations')
         self.report['layers'].update({name: TIERS[AUXILIARY[name][0]] for name in selection['auxiliary']})
         self.report['selection'] = selection
         self.report['case'] = self.args.case
@@ -484,6 +493,7 @@ class Runner:
             environment.build_metadata()
         script_tests_only = (not self.args.prepare_target and bool(selection['main'])
                              and set(selection['main']) <= SCRIPT_ONLY_MAIN)
+        foundation_tests_only = foundation_only(selection, self.args.prepare_target)
         cache_launcher = build_cache.launcher(self.args.compiler_cache)
         dependency_prefix = ''
         if 'native' in features and hasattr(environment, 'grpc') and not script_tests_only and self.args.grpc_build == 'cached':
@@ -529,6 +539,7 @@ class Runner:
                               '-DLEMO_MANAGED_BUILD=ON',
                               '-DBUILD_TESTING=ON', '-DLEMO_FRONTEND_ONLY=OFF',
                               '-DLEMO_SCRIPT_TESTS_ONLY=' + ('ON' if script_tests_only else 'OFF'),
+                              '-DLEMO_FOUNDATION_TESTS_ONLY=' + ('ON' if foundation_tests_only else 'OFF'),
                               '-DLEMO_TEST_PARALLEL_JOBS=' + str(self.args.jobs),
                               '-DCMAKE_BUILD_TYPE=' + self.args.build_type, *cache_arguments, *environment.cmake_arguments(features)]
                 import project_build
@@ -574,6 +585,7 @@ class Runner:
             if (saved.get('debug_link_mode', 'standard') != self.args.debug_link_mode
                     or saved.get('compiler_cache', '') != cache_launcher
                     or saved.get('script_tests_only', False) != script_tests_only
+                    or saved.get('foundation_tests_only', False) != foundation_tests_only
                     or saved.get('source_sha256') != source_fingerprint(self.root) or saved.get('jobs') != self.args.jobs
                     or saved.get('build_type') != self.args.build_type
                     or ('metadata' in features and saved.get('metadata_configuration') != environment.metadata_configuration())
@@ -610,6 +622,7 @@ class Runner:
                 'compiler_cache': cache_launcher, 'debug_link_mode': self.args.debug_link_mode,
                 'source_sha256': source_fingerprint(self.root), 'jobs': self.args.jobs,
                 'build_type': self.args.build_type, 'script_tests_only': script_tests_only,
+                'foundation_tests_only': foundation_tests_only,
                 'metadata_configuration': environment.metadata_configuration() if 'metadata' in features else None,
                 'registration': registrations}, indent=2) + '\n')
         if selection['metadata']:

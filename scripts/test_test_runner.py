@@ -947,9 +947,24 @@ class Contracts(unittest.TestCase):
         self.assertEqual(selected['main'], ['pg_adapter'])
         self.assertEqual(runner.features_for(selected, commands), {'native', 'cppgc'})
 
+    def test_foundation_selection_has_only_its_real_dependency(self):
+        commands, tiers = runner.source_tests(runner.ROOT)
+        for names in (['catalyst_trees'], ['planning_heap'], ['planning_collector'],
+                      ['catalyst_trees', 'planning_heap', 'module_boundaries']):
+            selection = runner.select_tests(commands, tiers, 'all', names)
+            self.assertTrue(runner.foundation_only(selection))
+            self.assertEqual(runner.features_for(selection, commands), {'cppgc'})
+            self.assertFalse(runner.foundation_only(selection, ['lemo']))
+            self.assertEqual(runner.features_for(selection, commands, ['lemo']), {'native', 'cppgc'})
+        mixed = runner.select_tests(commands, tiers, 'all', ['catalyst_trees', 'native_read_session'])
+        self.assertFalse(runner.foundation_only(mixed))
+        self.assertEqual(runner.features_for(mixed, commands), {'native', 'cppgc'})
+        for name in runner.FOUNDATION_MAIN:
+            self.assertIn(name + '_test', runner.selected_targets(runner.ROOT, commands, [name]))
+
     def test_production_heap_dependency_tracks_main_configuration_only(self):
         commands, tiers = runner.source_tests(runner.ROOT)
-        for name in ['native_read_planning', 'native_aqe_rdd_execution', 'planning_heap', 'scheduler_offers']:
+        for name in ['native_read_planning', 'native_aqe_rdd_execution', 'scheduler_offers']:
             selection = runner.select_tests(commands, tiers, 'all', [name])
             self.assertTrue({'native', 'cppgc'} <= runner.features_for(selection, commands))
         scripts = runner.select_tests(commands, tiers, 'all', ['module_boundaries'])

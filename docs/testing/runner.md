@@ -268,6 +268,9 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 仅选择 `module_boundaries` / `console_diagnostics` 这些 CTest 脚本检查且未追加运行制品时，runner 用 `LEMO_SCRIPT_TESTS_ONLY` 注册同一脚本命令，默认构建目录为 `build/test-runner-scripts`，不进入 frontend/引擎依赖准备。该依赖选择与层级独立，Console 诊断归 UT；选入需要引擎的测试或追加 `--prepare-target` 时沿完整构建准备并注册。源码分类、实际注册和资源检查仍执行，构建回执区分这两种配置。
 
+仅选择 `catalyst_trees`、`planning_heap`、`planning_collector`（可组合上述脚本检查）时，runner 自动选择 `build/test-runner-foundations` 与 `LEMO_FOUNDATION_TESTS_ONLY`，只准备已验证的 standalone cppgc；不准备 DuckDB、PG、gRPC 或 Boost。基础目标源码和链接关系由 `cmake/Foundations.cmake` 同时供完整构建和基础配置消费，测试注册、超时和资源标签沿原定义。该配置检查基础库链接闭包，不允许引入引擎或角色实现。混入其它主工程测试或指定任一 `--prepare-target` 时，恢复完整主工程配置；显式 `--build-dir` 保持有效，配置回执记录模式以拒绝跨模式陈旧制品。`--list` 预览实际依赖，基础模式不改变日常 `prepare_dev.py` 的 C++/PG 准备范围。
+
+
 新建安装、构建和报告使用本 checkout 的 `.deps/test-runner/`、`build/test-runner/` 和 `runs/test-runner/`（固定 Iceberg bootstrap 的不可变下载/源码仍在本 checkout `.deps/`）；校验通过的现有原生安装可以只读复用。拒绝将写入路径通过 symlink 指向其他 checkout。同一 checkout 的 runner 用非阻塞锁排他，重复启动立即报错。中断只终止自己创建的子进程组，不使用全局 kill 或清理其他终端的进程。
 
 这里的隔离指安装、源码、构建和报告目录；测试仍使用各自拥有的系统临时目录。Python 安装使用仓库固定 wheels；不修改其他虚拟环境、已安装依赖或构建制品。Maven 专项仍沿其已有配置，本次分区/HDFS 材料不包含额外 JVM 专项依赖。

@@ -2,10 +2,9 @@
 #include "lemo/native_planning/physical.hpp"
 #include "lemo/native_planning/hash_contract.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
-#include <duckdb/planner/expression/bound_window_expression.hpp>
-#include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/column_binding_map.hpp>
 
+namespace duckdb { class BoundWindowExpression; class LogicalAggregate; }
 namespace lemo::native_physical {
 void require(bool, const std::string &);
 void bind_region_inputs(NativeRegionInfo &info, const physical::NodeDescription &description,

@@ -2,7 +2,7 @@
 #include "lemo/native_planning/hash_contract.hpp"
 #include "lemo/plan/physical_nodes.hpp"
 #include <duckdb/main/database.hpp>
-#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/state.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
@@ -220,23 +220,6 @@ d::vector<d::LogicalType> boundary_types(d::LogicalOperator &op) {
 p::ValueRole boundary_role(const d::LogicalType &type) {
     return type.IsAggregateState() ? p::ValueRole::AggregateState :
         native_value_codec_type(type) ? p::ValueRole::NativeValue : p::ValueRole::Business;
-}
-p::ComparisonSemantics comparison(const d::LogicalType &type) {
-    p::ComparisonSemantics result;
-    result.domain = "duckdb-v2.0.0:" + (native_value_codec_type(type) ? native_value_type_identity(type) : type.ToString());
-    if (!type.IsAggregateState() && (type.id() == d::LogicalTypeId::HUGEINT || type.id() == d::LogicalTypeId::UHUGEINT)) result.decoded_type = type;
-    if (type.id() == d::LogicalTypeId::VARCHAR) result.collation = d::StringType::GetCollation(type);
-    result.nans_equal = type.id() == d::LogicalTypeId::FLOAT || type.id() == d::LogicalTypeId::DOUBLE;
-    return result;
-}
-NativeHashContract::NativeHashContract(std::vector<d::LogicalType> key_types)
-    : contract_([&] {
-        p::HashContract result{d::DuckDB::LibraryVersion(),"duckdb_hash","unsigned_hash_modulo",std::move(key_types),{}};
-        for (const auto &type:result.key_types) result.comparisons.push_back(comparison(type));
-        return result;
-    }()) {}
-bool NativeHashContract::equals(const NativeHashContract &other) const {
-    return p::same_hash_contract(contract_,other.contract_);
 }
 const p::PhysicalColumn &bound_column(const d::vector<d::ColumnBinding> &bindings,
         d::ColumnBinding binding, const p::Columns &columns) {

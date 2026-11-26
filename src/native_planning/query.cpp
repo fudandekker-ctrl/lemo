@@ -1,9 +1,11 @@
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/plan/statement.hpp"
 #include "lemo/common/floating_point.hpp"
 #include <duckdb/common/types/uuid.hpp>
 #include "query_internal.hpp"
+#include "runtime_functions.hpp"
 #include "fixed_source.hpp"
 #include "lemo/plan/native_scalar.hpp"
 #include "lemo/plan/native_aggregate.hpp"
@@ -438,20 +440,6 @@ std::string owner_value_key(const Expression &value) {
     std::ostringstream out;out<<unsigned(semantic->kind)<<':'<<unsigned(semantic->type.kind)<<':'<<semantic->type.precision<<':'<<semantic->type.scale<<':'<<semantic->relation_id<<':'<<semantic->column_id<<':'<<semantic->integer<<':'<<std::quoted(semantic->name)<<':'<<std::quoted(semantic->qualifier)<<'[';
     for(const auto &child:semantic->children)out<<owner_value_key(child)<<';';out<<']';return out.str();
 }
-constexpr const char *public_sum_result_name = "__cspark_public_sum_result";
-d::unique_ptr<d::FunctionData> bind_public_sum_result(d::BindScalarFunctionInput &input) {
-    const auto &type = input.GetArguments().front()->GetReturnType();
-    input.GetBoundFunction().SetReturnType(
-        type == d::LogicalType::HUGEINT ? d::LogicalType::DECIMAL(38, 0) : type);
-    return nullptr;
-}
-d::unique_ptr<d::Expression> lower_public_sum_result(d::FunctionBindExpressionInput &input) {
-    auto value = std::move(input.children.front());
-    if (value->GetReturnType() == d::LogicalType::HUGEINT)
-        return d::BoundCastExpression::AddCastToType(input.context, std::move(value), d::LogicalType::DECIMAL(38, 0));
-    return value;
-}
-
 // A bare public integer SUM uses a checked result conversion at the owning
 // SELECT boundary. Preserve the native aggregate in HAVING and in enclosing
 // expressions, where converting it sooner could change arithmetic or errors.
@@ -481,8 +469,8 @@ d::unique_ptr<d::ParsedExpression> bind_public_sum_projection(
     // so a shared observation identity always sees the native SUM type.
     d::vector<d::unique_ptr<d::ParsedExpression>> args;
     args.push_back(bind(value));
-    auto result = d::make_uniq<d::FunctionExpression>(d::Identifier(public_sum_result_name), std::move(args));
-    result->SetQualifiedName(d::QualifiedName("system", "main", d::Identifier(public_sum_result_name)));
+    auto result = d::make_uniq<d::FunctionExpression>(d::Identifier(native_query_detail::public_sum_result_name), std::move(args));
+    result->SetQualifiedName(d::QualifiedName("system", "main", d::Identifier(native_query_detail::public_sum_result_name)));
     return result;
 }
 
@@ -1058,30 +1046,6 @@ NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logi
     register_native_fragment_source(connection,native_source_definition(physical),estimated_rows,ranges);
     sources->projections.emplace(physical.port,std::move(projection));
     return physical;
-}
-static d::unique_ptr<d::Expression> bind_bigint_to_text(d::FunctionBindExpressionInput &input) {
-    auto argument = std::move(input.children.front());
-    if (argument->GetReturnType() != d::LogicalType::BIGINT)
-        throw d::BinderException("native BIGINT to TEXT requires a BIGINT source after binding");
-    return d::BoundCastExpression::AddCastToType(input.context, std::move(argument), d::LogicalType::VARCHAR);
-}
-
-void register_public_sum_result(d::Connection &connection) {
-    connection.context->RunFunctionInTransaction([&] {
-        d::ScalarFunction function(d::Identifier(public_sum_result_name), {d::LogicalType::ANY},
-                                   d::LogicalType::ANY, nullptr, bind_public_sum_result);
-        function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
-        function.SetBindExpressionCallback(lower_public_sum_result);
-        d::CreateScalarFunctionInfo info(std::move(function));
-        auto &catalog = d::Catalog::GetSystemCatalog(*connection.context);
-        catalog.CreateFunction(*connection.context, info);
-        d::ScalarFunction bigint_to_text(d::Identifier("__cspark_bigint_to_text"), {d::LogicalType::ANY},
-                                         d::LogicalType::VARCHAR, nullptr);
-        bigint_to_text.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
-        bigint_to_text.SetBindExpressionCallback(bind_bigint_to_text);
-        d::CreateScalarFunctionInfo bigint_to_text_info(std::move(bigint_to_text));
-        catalog.CreateFunction(*connection.context, bigint_to_text_info);
-    });
 }
 d::unique_ptr<d::QueryNode> build_query(d::Connection &connection,const NativeQuery &query) {return composition_query(connection,query);}
 std::vector<NativeTaskSource> bind_sources(d::Connection &connection,const NativeQuery &query,const TableCatalog &fixed,const NativePlanningOptions &options) {
