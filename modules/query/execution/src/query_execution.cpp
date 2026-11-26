@@ -543,9 +543,10 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             }
         }
         if (const auto aggregation=plan_cast<const aggregate::SortAggregateExec>(node)) {
-            if (!aggregation->is_streaming() && !aggregation->grouping_expressions().empty()) {
+            if (!aggregation->is_streaming()) {
                 const auto calls = aggregation->aggregate_expressions();
-                if (calls.empty() && aggregation->aggregate_attributes().empty() && node->children().size()==1 &&
+                if (calls.empty() && !aggregation->grouping_expressions().empty() &&
+                        aggregation->aggregate_attributes().empty() && node->children().size()==1 &&
                         exchange::ValidateRequirements::validate_node(*aggregation)) {
                     visit(node->children()[0]);return;
                 }

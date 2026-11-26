@@ -944,9 +944,11 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         // Empty recipe inputs retain zero map Tasks. A Partial has no local
         // execution in that domain; Final/Complete still require a real input
         // partition, supplied by the original prepared Shuffle where needed.
-        require(!request.grouping_expressions.empty() && parent->get_num_partitions()>=0 &&
+        // An empty grouping tuple uses the same native global aggregate and
+        // has neither a required input order nor a public output Sort.
+        require(parent->get_num_partitions()>=0 &&
             (phase==c::AggregateMode::Partial || parent->get_num_partitions()>0),
-            "native SortAggregate requires a grouping tuple and a qualified actual partition domain");
+            "native SortAggregate requires a qualified actual partition domain");
         require(c::SortOrder::ordering_satisfies(request.child->output_ordering(),input_ordering),
             "native SortAggregate input ordering is not satisfied");
     }
@@ -1187,7 +1189,14 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             request.required_child_distribution_expressions.has_value(),
             "native Complete requires the actual source Complete request");
         const auto partitioning=parent->region()->output_partitioning();
-        if (access.cast<const c::SinglePartition>(partitioning))
+        if (groups.empty()) {
+            // Single-bucket Hash/Range input also contains the whole relation.
+            // Require the actual global request and one complete partition;
+            // never treat a one-group-per-bucket domain as a global aggregate.
+            require(request.required_child_distribution_expressions->empty() &&
+                parent->get_num_partitions()==1 && partitioning->num_partitions()==1,
+                "native global Complete requires its original AllTuples request and one actual partition");
+        } else if (access.cast<const c::SinglePartition>(partitioning))
             require(parent->get_num_partitions()==1,"native Complete Single metadata differs from actual partition domain");
         else {
             const auto hash=access.cast<const c::HashPartitioning>(partitioning);
