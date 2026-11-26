@@ -13,7 +13,7 @@
 #include "lemo/protocol/query_status.hpp"
 #include "lemo/protocol/result_batch.hpp"
 #include "lemo/client/cluster.hpp"
-#include "../../../distributed/protocol/src/result_wire.hpp"
+#include "../../../query/api/protocol/src/result_wire.hpp"
 #include <algorithm>
 #include <map>
 #include <atomic>

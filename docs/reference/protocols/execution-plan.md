@@ -1,6 +1,6 @@
 # 分布式执行计划与编码格式
 
-本文描述当前执行图与版本兼容；职责见[分布式执行设计](../../design/distributed-execution.md)，查询失败处理见[指南](../../guides/recovery.md)。定义为 [plan.hpp](../../../modules/query/plan/include/lemo/plan/plan.hpp)，校验为 [plan.cpp](../../../modules/query/plan/src/plan.cpp)，构造与 lowering 归 `modules/distributed/master/src/planning/`。
+本文描述当前执行图与版本兼容；职责见[分布式执行设计](../../design/distributed-execution.md)，查询失败处理见[指南](../../guides/recovery.md)。定义为 [plan.hpp](../../../modules/query/plan/include/lemo/plan/plan.hpp)，校验为 [plan.cpp](../../../modules/query/plan/src/plan.cpp)，构造与 lowering 归 `modules/query/runtime/master/src/planning/`。
 
 ## 原生规划与类型化执行图
 

@@ -8,7 +8,7 @@
 #include "lemo/rdd/task_metrics.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
-#include "../../../distributed/rdd/tests/context_fixture.hpp"
+#include "../../../query/rdd/tests/context_fixture.hpp"
 #include <iostream>
 #include <type_traits>
 #include <limits>

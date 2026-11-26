@@ -13,7 +13,7 @@
 
 ## 已检查的项目调用链
 
-`Worker LocalPlan → modules/distributed/worker/src/local_plan.cpp` 构造 DuckDB 原生逻辑算子和表达式，交给 `DuckDBPlan::bind`；`modules/engine/executor/src/native_plan.cpp` 解析类型后通过 `LogicalPlanStatement` 提交，驱动 pending task，并逐批 Fetch。`modules/engine/executor/src/executor.cpp` 另保留 SQL/C API 兼容入口。`modules/engine/executor/src/output_writer.cpp` 使用 DuckDB Vector Hash 和输出回调；结果消费还涉及 `modules/engine/executor/src/result_stream.cpp`。
+`Worker LocalPlan → modules/cluster/worker/src/local_plan.cpp` 构造 DuckDB 原生逻辑算子和表达式，交给 `DuckDBPlan::bind`；`modules/engine/executor/src/native_plan.cpp` 解析类型后通过 `LogicalPlanStatement` 提交，驱动 pending task，并逐批 Fetch。`modules/engine/executor/src/executor.cpp` 另保留 SQL/C API 兼容入口。`modules/engine/executor/src/output_writer.cpp` 使用 DuckDB Vector Hash 和输出回调；结果消费还涉及 `modules/engine/executor/src/result_stream.cpp`。
 
 相关约束来自 [总体设计](../design/README.md)、[模块归属](../reference/modules.md)、[Worker 部署说明](../guides/deployment/worker.md)及[测试选择规则](../testing/README.md)。PG 不链接 DuckDB；master 继续拥有分布式计划和调度，Worker 内部适配不改变公共协议。
 

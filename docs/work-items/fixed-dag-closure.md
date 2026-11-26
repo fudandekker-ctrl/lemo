@@ -8,9 +8,9 @@
 
 沿用 Dataset → RDD → Stage → Task 单一链路，不扩展算子、类型、AQE、缓存或其他服务。
 
-- `modules/distributed/master/src/planning/rdd.cpp`：相同 RDD 输出、Exchange 种类、桶数及 Hash 字段复用一个 Exchange 身份；消费依赖和读取次数各自保留。不同输出或键不合并。已有 StagePlanner 按 Exchange ID 复用生产 Stage，无需再建调度模型。
+- `modules/query/runtime/master/src/planning/rdd.cpp`：相同 RDD 输出、Exchange 种类、桶数及 Hash 字段复用一个 Exchange 身份；消费依赖和读取次数各自保留。不同输出或键不合并。已有 StagePlanner 按 Exchange ID 复用生产 Stage，无需再建调度模型。
 - `modules/engine/executor/src/native_plan.cpp`：原生多文件 UnionAll 的流式读取复现少行，完整物化读取可返回全量。含 Union 的绑定树采用 DuckDB 内部完整物化，其余片段保留流式读取。未修改 DuckDB 依赖、SQL 化计算或增加 Stage；该适配会影响本地资源峰值和首批延迟，大结果容量未验证。
-- `modules/distributed/master/tests/typed_execution_test.cpp`：固定 ExecutionPlan 描述单输出共享生产者、两条过滤分支及 UnionAll 汇合；不实现测试规划器。
+- `modules/query/runtime/master/tests/typed_execution_test.cpp`：固定 ExecutionPlan 描述单输出共享生产者、两条过滤分支及 UnionAll 汇合；不实现测试规划器。
 - `typed_execution`：覆盖相同/不同分布身份、Hash/Gather/Broadcast 共享、窄依赖融合两 Stage 与再分布四 Stage、重复与 NULL 数据、共享输出丢失后只补对应生产分区一次、保存图和发布完整性。
 - `typed_recovery`：新增菱形图 Coordinator SIGKILL、选中结果复用、Worker 重启且输出丢失、原尝试预算耗尽；恢复入口仍是生产 CLI，保存图字节不变。
 - DAGScheduler、TaskScheduler、OutputTracker 和 Attempt 原子发布机制沿用既有实现。独立分支非波次推进、并发失效/迟到报告、Worker 失败及必需桶覆盖验收由既有 control/network/worker 场景一并验收。

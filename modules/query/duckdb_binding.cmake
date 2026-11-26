@@ -6,4 +6,4 @@ target_include_directories(lemo_catalyst_duckdb SYSTEM PRIVATE
   "${DUCKDB_ROOT}/source/third_party/yyjson/include"
   "${DUCKDB_ROOT}/source/third_party/fmt/include")
 target_link_libraries(lemo_catalyst_duckdb PUBLIC lemo_catalyst_plans)
-target_include_directories(lemo_catalyst_duckdb PUBLIC modules/query/native_planning/include)
+target_link_libraries(lemo_catalyst_duckdb PUBLIC lemo_native_planning_headers)

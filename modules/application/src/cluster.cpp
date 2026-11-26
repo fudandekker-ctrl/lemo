@@ -1,4 +1,4 @@
-#include "../../distributed/protocol/src/result_wire.hpp"
+#include "../../query/api/protocol/src/result_wire.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/common/startup_trace.hpp"
@@ -9,7 +9,7 @@
 #include "lemo/worker/registration.hpp"
 #include "lemo/master/planning.hpp"
 #include "cluster.hpp"
-#include "fixed_sources.hpp"
+#include "../../query/integration/src/fixed_sources.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/cli/sql_execution.hpp"
@@ -24,10 +24,11 @@
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/table/table.hpp"
 #include "lemo/table/scan.hpp"
+#include "lemo/table/internal.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/transaction/internal.hpp"
-#include "metadata_execution.hpp"
+#include "../../query/integration/src/metadata_execution.hpp"
 #include <set>
 #include <any>
 #include "lemo/storage/immutable_file.hpp"

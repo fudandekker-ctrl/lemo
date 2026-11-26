@@ -26,7 +26,7 @@ DuckDB **2.0.0** 固定归档及 SHA 沿当前设计，实际读取：
 
 - `src/planner/operator/logical_any_join.cpp::TrySpecialize`：稳定任意条件可尝试分解为
   两侧 comparison；没有可用两侧比较时保留 ANY 及原条件。
-- `modules/data/storage/src/serialization/serialize_logical_operator.cpp` 302–319 的ANY Serialize/Deserialize：
+- `modules/storage/files/src/serialization/serialize_logical_operator.cpp` 302–319 的ANY Serialize/Deserialize：
   保存join_type、mark_index、两侧projection_map和condition，复用固定codec，不自行编码谓词。
 - `modules/query/execution/src/physical_plan/plan_any_join.cpp::CreatePlan`：完整两侧子计划与 condition
   交 PhysicalBlockwiseNLJoin，本批不另写 nested-loop 内核。

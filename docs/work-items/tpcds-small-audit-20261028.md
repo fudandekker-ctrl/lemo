@@ -213,7 +213,7 @@ output 必须换成新目录。首次环境预检：系统 Python 过旧，改�
 
 `decorrelate_domain` 最初收集 RHS 的外层引用（3050），但随后无论 RHS 是否关联，都把比较左值加入 refs（3058）；非关联 `item.i_manufact_id IN (SELECT i_manufact_id FROM item ...)` 因这个左值而获得非空参数集合。3065 复制 `context->domain_input` 的完整外层来源并清除 `jointree->quals`，3066 按参数字段分组，3100 附加 domain 计算结果，3103–3106 再 LEFT JOIN 回原外层，按 TRUE/UNKNOWN 计数恢复三值逻辑。
 
-这不是 SQL 语义上真需要遍历的连接空间。为了取得 item 字段的参数集合，却先计算了 `store_sales × date_dim × customer_address × item`。原始 BoundPlan 中即可看到无谓词 NestedLoopJoin→Aggregate；`modules/distributed/worker/src/local_plan.cpp:1268` 按该计划直接绑定 DuckDB LogicalCrossProduct，没有在这里遗失谓词。
+这不是 SQL 语义上真需要遍历的连接空间。为了取得 item 字段的参数集合，却先计算了 `store_sales × date_dim × customer_address × item`。原始 BoundPlan 中即可看到无谓词 NestedLoopJoin→Aggregate；`modules/cluster/worker/src/local_plan.cpp:1268` 按该计划直接绑定 DuckDB LogicalCrossProduct，没有在这里遗失谓词。
 
 ### 规模和慢任务
 

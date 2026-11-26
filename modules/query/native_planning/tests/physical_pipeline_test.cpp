@@ -62,7 +62,7 @@
 #include <cstdlib>
 #include <iostream>
 #include "lemo/master/planning.hpp"
-#include "../../../distributed/master/src/planning/physical_compilation.hpp"
+#include "../../runtime/master/src/planning/physical_compilation.hpp"
 #include "lemo/master/plan_comparison.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/storage/immutable_file.hpp"

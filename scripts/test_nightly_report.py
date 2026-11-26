@@ -723,7 +723,7 @@ class NightlyReport(unittest.TestCase):
                 prepared_input(root, package)
             write(package/'release-manifest.json', {'files': {'scripts/start_role.py': digest(launcher)}})
             self.assertEqual(prepared_input(root, package)[0], package)
-            module = root/'modules/distributed/worker/client.cmake'
+            module = root/'modules/cluster/worker/client.cmake'
             module.parent.mkdir(parents=True)
             module.write_text('add_library(worker_client INTERFACE)\n')
             manifest = {'CMakeLists.txt': digest(root/'CMakeLists.txt'),

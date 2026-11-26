@@ -12,7 +12,7 @@
 #include "lemo/transport/client.hpp"
 #include "lemo/transport/server.hpp"
 #include "../../../../tests/native_task_plan_fixture.hpp"
-#include "../../../distributed/worker/src/shuffle_inputs.hpp"
+#include "../../../cluster/worker/src/shuffle_inputs.hpp"
 #include <duckdb.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/binder.hpp>

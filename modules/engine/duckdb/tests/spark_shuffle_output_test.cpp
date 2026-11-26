@@ -1,7 +1,7 @@
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
-#include "../../../distributed/rdd/tests/context_fixture.hpp"
+#include "../../../query/rdd/tests/context_fixture.hpp"
 #include "lemo/spark_task/region.hpp"
 #include "lemo/spark_task/local_table_scan.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"

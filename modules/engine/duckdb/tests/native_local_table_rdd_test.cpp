@@ -1,5 +1,5 @@
 #include "native_rdd_fixture.hpp"
-#include "../../../distributed/rdd/tests/context_fixture.hpp"
+#include "../../../query/rdd/tests/context_fixture.hpp"
 #include "lemo/rdd/task_context.hpp"
 #include "lemo/rdd/metrics_source.hpp"
 #include "lemo/spark_task/native_rdd.hpp"

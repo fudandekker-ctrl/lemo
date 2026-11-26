@@ -2,7 +2,7 @@
 
 Spark目标链的迁移目标及任务取舍见[优化器迁移原则](../design/planning/spark-framework.md#optimizer-migration-goal)，规则必须消费已绑定的目标方言事实；[看板](../development/spark-tracker/index.html)中的 `EPIC-OPTIMIZER` 跟踪完整优化器目标，不仅跟踪语义保护修补。下文兼容生产链的入口与证据不自动证明目标链已接入或验收。
 
-正常查询使用 PG-owned NativeQuery → 固定 DuckDB Binder/Planner/Optimizer → lemo 分布式 PhysicalPlan → RDD → Stage/Task。源码入口为 [query.cpp](../../modules/query/native_planning/src/query/query.cpp)、[optimizer.cpp](../../modules/query/native_planning/src/fragment/optimizer.cpp) 和 [编译组合](../../modules/application/src/query_planning.cpp)。职责与配置见[规划复用设计](planning-kernel.md)及[集群配置](../guides/deployment/cluster.md)。
+正常查询使用 PG-owned NativeQuery → 固定 DuckDB Binder/Planner/Optimizer → lemo 分布式 PhysicalPlan → RDD → Stage/Task。源码入口为 [query.cpp](../../modules/query/native_planning/src/query/query.cpp)、[optimizer.cpp](../../modules/query/native_planning/src/fragment/optimizer.cpp) 和 [编译组合](../../modules/query/integration/src/query_planning.cpp)。职责与配置见[规划复用设计](planning-kernel.md)及[集群配置](../guides/deployment/cluster.md)。
 
 旧 BoundPlan 关系优化器、手写语义降低、成本估计/反馈模型以及专属测试库已删除。本页原有实现清单和验收结论属于已退役实现，不能作为 NativeQuery 的能力证明。当时的固定上游阅读范围见[原生接入源码依据](../work-items/native-planning-completion.md)；当前支持范围见[能力矩阵](../development/capabilities.md)，运行验收须读取实际报告。
 
