@@ -14,6 +14,7 @@
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include <duckdb/planner/expression/expression_barrier.hpp>
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
@@ -1057,6 +1058,30 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                 throw std::invalid_argument("native unary math argument differs from bound input");
             node = child->Copy();
         });
+    } else if (access.cast<const c::BitwiseNot>(expression) || access.cast<const c::BitwiseCount>(expression)) {
+        const auto child = expression->children()[0];
+        const auto type = child->data_type();
+        if (!expression->resolved() || type.HasAlias() || type.HasExtensionInfo() || child->type_annotations())
+            throw std::invalid_argument("native unary bitwise execution requires prepared unannotated inputs");
+        auto slot = d::make_uniq<d::BoundReferenceExpression>(type, 0);
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        d::unique_ptr<d::Expression> body;
+        if (access.cast<const c::BitwiseNot>(expression)) {
+            arguments.push_back(std::move(slot));
+            body = bind_native_scalar(connection_, "main", "~", std::move(arguments), true);
+        } else {
+            // Spark Long.bitCount sign-extends all signed input widths. Native
+            // bit_count uses the argument's own width, so prepare BIGINT first.
+            // The same native cast maps Boolean to 0/1 without a row evaluator.
+            arguments.push_back(bind_native_cast(connection_, std::move(slot), d::LogicalType::BIGINT));
+            body = bind_native_scalar(connection_, "main", "bit_count", std::move(arguments));
+            if (body->GetReturnType() != d::LogicalType::TINYINT)
+                throw std::logic_error("native BIGINT bit count result differs from TINYINT");
+            body = bind_native_cast(connection_, std::move(body), d::LogicalType::INTEGER);
+        }
+        if (!body->GetReturnType().EqualsIncludingCollation(expression->data_type()))
+            throw std::logic_error("native unary bitwise public result type changed");
+        result = bind_native_lambda_invoke(connection_, compile_child(child), std::move(body));
     } else if (auto last = access.cast<const c::LastDay>(expression)) {
         const auto type = last->child()->data_type();
         if (!last->resolved() || type != d::LogicalType::DATE || type.HasAlias() ||

@@ -1,5 +1,6 @@
 #include "catalyst_lambda_read.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -276,6 +277,11 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else if (exact<c::FindInSet>(*expression) || exact<c::Base64>(*expression) || exact<c::Base64Encode>(*expression)) {
         require(expression->resolved(),"native read string intrinsic requires prepared inputs");
         if(!contains_planning_subquery(expression) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
+            compile_in_scope(expression);
+    } else if (exact<c::BitwiseNot>(*expression) || exact<c::BitwiseCount>(*expression)) {
+        require(expression->resolved(), "native read unary bitwise expression requires prepared inputs");
+        if (!contains_planning_subquery(expression) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
             compile_in_scope(expression);
     } else if (access.cast<const c::GetDateField>(expression) || exact<c::LastDay>(*expression) || exact<c::DateDiff>(*expression)) {
