@@ -207,11 +207,24 @@ NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::recover
                 const auto visible = e::CurrentAccess::get().cast<const a::ShuffleQueryStageExec>(node);
                 return visible && visible->outcome() == stage->outcome();
             }))
-            throw e::UnsupportedQueryExecutionPath("native source recovery of a historical upstream Shuffle is not lowered");
+            registry()->preserve_historical_stage(stage,executed_plan());
     }
     retire_shuffle_stages(stages);
     pending_result_.get<0>() = nullptr; pending_result_.get<1>() = nullptr;
-    return resume_after_shuffle_invalidation();
+    auto progress = resume_after_shuffle_invalidation();
+    auto all = progress;
+    // A historical replacement may already be selected natively. Its newly
+    // created source cell is settled from that authenticated snapshot and its
+    // actual ready event is queued at registration. Drain those events now;
+    // no second native completion is required and no network polling occurs.
+    while (!progress.result && std::any_of(progress.submissions.begin(),progress.submissions.end(),[&](const auto &record) {
+            return e::CurrentAccess::get().cast<const a::ShuffleQueryStageExec>(record->stage()) && record->future().ready();
+        })) {
+        progress = advance_final_plan_update();
+        all.submissions.insert(all.submissions.end(),progress.submissions.begin(),progress.submissions.end());
+        if (progress.result) all.result = progress.result;
+    }
+    return all;
 }
 e::PlanningBorrow<const a::AdaptiveSparkPlanExec> NativeAdaptiveSparkPlanExec::copy_with_input_plan(e::SparkPlan::Ptr input) const {
     auto access = e::CurrentAccess::get();

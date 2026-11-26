@@ -32,6 +32,10 @@ public:
     execution::SparkPlan::Ptr with_source_child(
         execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>, execution::SparkPlan::Ptr) const;
     void attach(execution::adaptive::StageMaterializationSubmission::Ptr) const;
+    // Qualify a revoked, published upstream cell hidden by the current serial
+    // downstream Stage. Native output selection/recomputation stays in the DAG.
+    void preserve_historical_stage(execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>,
+        execution::SparkPlan::Ptr current) const;
     // Freeze one ordinary full-map domain or two serial original Hash domains
     // after the unique Result was admitted.
     // Replacement native generations never republish the old source Future.

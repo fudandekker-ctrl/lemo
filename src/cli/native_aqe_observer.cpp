@@ -78,6 +78,13 @@ public:
     void select_reader_source(const std::shared_ptr<const Materialization> &source, const std::vector<uint32_t> &maps, uint32_t port) {
         require(revocable_ && !reader_generation_,"source Shuffle read generation already issued");
         reader_generation_ = NativeAQEShuffleReadGeneration::from_authenticated(source,maps,port,reducers_);
+        selected_source_ = source;
+    }
+    bool revoked() const { return revoked_; }
+    std::shared_ptr<const Materialization> selected_source() const { return selected_source_.lock(); }
+    void remember_historical_source(const std::shared_ptr<const Materialization> &source) {
+        require(revoked_,"historical replacement requires a revoked source cell");
+        selected_source_ = source; // Weak authenticated witness; never selects outputs.
     }
     void assert_reader_current() const {
         require(bool(reader_generation_),"native Result handoff requires an authenticated full-map reader generation");
@@ -85,6 +92,7 @@ public:
     }
     void revoke() {
         require(revocable_, "only source-owned runtime may be revoked"); revoked_ = true; map_sizes_.reset();
+        selected_source_.reset();
         if (reader_generation_) reader_generation_->revoke();
     }
     void invalidate_map_sizes() { map_sizes_.reset(); } // Revoke derived statistics only, never outputs.
@@ -108,6 +116,7 @@ private:
     const bool revocable_;
     bool revoked_ = false;
     std::shared_ptr<NativeAQEShuffleReadGeneration> reader_generation_;
+    std::weak_ptr<const Materialization> selected_source_;
     std::optional<NativeShuffleMapSizes> map_sizes_;
     std::weak_ptr<Submission> issued_;
     std::optional<std::pair<c::BigInt, c::BigInt>> statistics_;
@@ -529,7 +538,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
     }
 public:
     State(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
-    void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v); fields_.Trace(v); derived_.Trace(v); }
+    void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v); fields_.Trace(v); derived_.Trace(v); historical_.Trace(v); }
     std::vector<NativeShuffleQueryStageBinding> bindings() const { return e::CurrentAccess::get().local(fields_.get<0>())->bindings(); }
     NativeShuffleQueryStageBinding binding(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
         const auto values = bindings();
@@ -578,6 +587,8 @@ public:
         auto access = e::CurrentAccess::get(); const auto b = binding(exchange);
         auto found = fields_.get<4>().find(b.exchange_id);
         if (found == fields_.get<4>().end() || fields_.get<6>().count(b.exchange_id)) {
+            const auto replay = found != fields_.get<4>().end() && historical_.get<0>().count(b.exchange_id) ?
+                std::get<0>(found->second).get()->selected_source() : std::shared_ptr<const Materialization>{};
             // Renewal is requested by the controller while it creates a new
             // Stage. The observer never constructs a Stage or resets old cells.
             auto submission = nd::Submission::create(access.identity_key(exchange),
@@ -587,9 +598,16 @@ public:
             try { throw std::runtime_error("native source AQE query closed before Shuffle completion"); }
             catch (...) { closed = c::PlanningFailure::capture_current(access); }
             auto outcome = aq::MaterializationOutcome::from_signal(access, submission->signal(), closed);
+            if (replay) {
+                nd::require(replay->statistics.query_id == fields_.get<1>() && replay->statistics.plan_sha256 == fields_.get<2>(),
+                    "historical replay belongs to another execution");
+                auto producer = aq::MaterializationProducerGuard::create(access,outcome);
+                settle_source(b,replay,submission,producer);
+            }
             fields_.get<4>().insert_or_assign(b.exchange_id, RuntimeEntry{c::qualify_native(submission), access.member(outcome)});
             fields_.get<5>().erase(b.exchange_id);
             fields_.get<6>().erase(b.exchange_id);
+            historical_.get<0>().erase(b.exchange_id);
             found = fields_.get<4>().find(b.exchange_id);
         }
         (void)std::get<0>(found->second).get()->shuffle_id(exchange); // Exact active source clone, never another equal clone.
@@ -615,6 +633,41 @@ public:
         // but before publication. Source onComplete must still reach its queue.
         if (stage->outcome()->ready()) record->deliver_ready();
     }
+    void preserve_historical_stage(e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage,e::SparkPlan::Ptr current) const {
+        auto access = e::CurrentAccess::get();
+        nd::require(!closed_ && !result_reads_ && current && bindings().size() == 2 &&
+            !access.cast<const aq::ResultQueryStageExec>(current) && stage && stage->is_materialized(),
+            "historical recovery requires a published upstream in the active two-Hash chain");
+        const auto b = binding(stage->shuffle());
+        const auto entry = fields_.get<4>().find(b.exchange_id);
+        const auto records = fields_.get<5>().find(b.exchange_id);
+        nd::require(fields_.get<6>().count(b.exchange_id) && entry != fields_.get<4>().end() && records != fields_.get<5>().end() &&
+            stage->runtime() == std::get<0>(entry->second).get() && stage->outcome() == access.local(std::get<1>(entry->second)) &&
+            std::get<0>(entry->second).get()->revoked() && fields_.get<8>().count(b.exchange_id) &&
+            stage->read_source() == access.local(fields_.get<8>().at(b.exchange_id)) &&
+            std::any_of(records->second.begin(),records->second.end(),[&](const auto &record) { return access.local(record.first) == stage; }),
+            "historical upstream is not the registry's exact revoked publication");
+        size_t visible = 0;bool hidden = false;
+        current->foreach([&](const auto &node) {
+            if (const auto outer = access.cast<const aq::ShuffleQueryStageExec>(node)) {
+                ++visible;
+                const auto parent = binding(outer->shuffle());
+                const auto runtime = fields_.get<4>().find(parent.exchange_id);
+                const auto registered = fields_.get<5>().find(parent.exchange_id);
+                nd::require(parent.exchange_id != b.exchange_id && runtime != fields_.get<4>().end() &&
+                    registered != fields_.get<5>().end() && outer->runtime() == std::get<0>(runtime->second).get() &&
+                    outer->outcome() == access.local(std::get<1>(runtime->second)) &&
+                    std::any_of(registered->second.begin(),registered->second.end(),[&](const auto &record) { return access.local(record.first) == outer; }),
+                    "historical recovery lost its actual downstream Stage");
+                const auto child = outer->shuffle()->child();
+                nd::require(!child->exists([&](const auto &input) { return bool(access.cast<const aq::AQEShuffleReadExec>(input)); }),
+                    "historical recovery requires the original downstream read domain");
+                hidden |= child->exists([&](const auto &input) { return input == stage; });
+            }
+        });
+        nd::require(visible == 1 && hidden,"historical upstream is not hidden by the current serial downstream Stage");
+        historical_.get<0>().insert(b.exchange_id);
+    }
     void handoff_result_reads(aq::StageMaterializationSubmission::Ptr record) const {
         auto access = e::CurrentAccess::get();
         const auto result = record ? access.cast<const aq::ResultQueryStageExec>(record->stage()) :
@@ -622,7 +675,8 @@ public:
         nd::require(!closed_ && !result_reads_ && result && !result->is_materialized(),
             "native Result handoff requires one pending source Result submission");
         const auto values = bindings();
-        nd::require(values.size() <= 2 && fields_.get<6>().empty(),
+        nd::require(values.size() <= 2 && std::all_of(fields_.get<6>().begin(),fields_.get<6>().end(),
+                [&](auto id) { return historical_.get<0>().count(id); }),
             "native Result recovery requires current ordinary Hash read domains");
         std::set<uint32_t> sources;
         size_t visible = 0, depth = 0;
@@ -656,7 +710,13 @@ public:
                 const auto reader = fields_.get<8>().find(b.exchange_id);
                 nd::require(reader != fields_.get<8>().end() && stage->read_source() == access.local(reader->second),
                     "native Result recovery requires the original lowered reader lineage");
-                std::get<0>(entry->second).get()->assert_reader_current();
+                if (historical_.get<0>().count(b.exchange_id)) {
+                    // The native DAG may reuse a healthy outer output without
+                    // repairing inner data yet. Its old source cell stays
+                    // quarantined; no read permission or statistics revive.
+                    nd::require(chained && level == 1 && fields_.get<6>().count(b.exchange_id) &&
+                        std::get<0>(entry->second).get()->revoked(),"historical read handoff escaped its serial upstream domain");
+                } else std::get<0>(entry->second).get()->assert_reader_current();
                 const bool fresh = sources.insert(b.exchange_id).second;
                 nd::require(!chained || fresh,"chained Result recovery cannot repeat a Shuffle domain");
                 if (level == 0) ++visible;
@@ -699,11 +759,16 @@ public:
         if (old == runtime.entries.end() || old->second.submission != submission) {
             uint64_t previous = 0;
             if (old != runtime.entries.end()) {
-                nd::require(old->second.invalidated && old->second.submission->signal().ready(), "source runtime renewal requires settled invalidated generation");
+                nd::require(old->second.submission->revoked() && old->second.submission->signal().ready(), "source runtime renewal requires settled revoked generation");
                 previous = old->second.generation;
             }
             nd::Generation next;
             next.submission = submission; next.generation = previous;
+            next.source = submission->selected_source();
+            if (next.source) {
+                nd::require(next.source->generation >= previous,"historical replay precedes its current native generation");
+                next.generation = next.source->generation;
+            }
             next.producer = aq::MaterializationProducerGuard::create(access, outcome);
             runtime.entries.insert_or_assign(id, std::move(next));
         }
@@ -730,30 +795,20 @@ public:
             auto &value = synchronize(runtime, b.exchange_id);
             if (source->generation < value.generation || (!value.source && source->generation == value.generation)) continue;
             if (value.source == source) continue; // Duplicate/invalidated old completion never re-delivers.
-            if (result_reads_) {
-                // The Result handler is already running in the existing native
-                // Job. Authenticate its replacement selected generation only;
-                // never reactivate the revoked reader, refill the old Future
-                // or publish a replacement source Stage behind that handler.
+            if (result_reads_ || historical_.get<0>().count(b.exchange_id)) {
+                // A live downstream Stage or Result has made this source
+                // publication historical. Authenticate native replacement
+                // metadata only; never reactivate its reader or refill it.
                 nd::require(value.source && value.invalidated && source->generation > value.generation,
-                    "native Result replacement requires an invalidated older selected generation");
+                    "native replacement requires an invalidated older selected generation");
+                if (!result_reads_) value.submission->remember_historical_source(source);
                 value.source = source; value.generation = source->generation; value.invalidated = false;
                 changed = true;
                 continue;
             }
             nd::require(!value.source && !value.invalidated && source->generation > value.generation,
                 "source controller must renew its runtime and Stage for a new generation");
-            std::vector<uint64_t> bytes; c::BigInt total = 0, rows = 0;
-            for (uint32_t bucket = 0; bucket < b.buckets; ++bucket) {
-                const auto &part = source->statistics.port_partitions.at({b.output_port,bucket});
-                bytes.push_back(part.stored_bytes); total += part.stored_bytes; rows += part.rows;
-            }
-            auto stats = aq::NativeMaterializationMapStats::create(b.shuffle_id, std::move(bytes));
-            value.submission->statistics(std::move(total), std::move(rows),
-                NativeShuffleMapSizes::create(*source, fields_.get<3>().at(b.exchange_id), b.output_port, static_cast<int32_t>(b.buckets)));
-            if (fields_.get<8>().count(b.exchange_id))
-                value.submission->select_reader_source(source,fields_.get<3>().at(b.exchange_id),b.output_port);
-            value.producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats)));
+            settle_source(b,source,value.submission,value.producer);
             value.source = source; value.generation = source->generation;
             changed = true;
             deliver(b.exchange_id); // Enqueue only; controller owns publication.
@@ -764,7 +819,7 @@ public:
         if (closed_) return;
         nd::require(identity.query_id == fields_.get<1>(), "source invalidation belongs to another query");
         for (auto &entry : runtime.entries) {
-            auto &value = entry.second;
+            auto &value = synchronize(runtime,entry.first);
             if (value.source && std::find(value.source->statistics.selected.begin(), value.source->statistics.selected.end(), identity) != value.source->statistics.selected.end()) {
                 if (value.invalidated) continue; // A late old notice cannot revoke the replacement runtime.
                 value.invalidated = true; value.submission->revoke(); fields_.get<6>().insert(entry.first);
@@ -780,6 +835,7 @@ public:
         if (closed_ || !source) return {};
         nd::require(!result_reads_,"source statistics are sealed after native Result read handoff");
         for (const auto &b : bindings()) if (b.producer_stage == source->statistics.stage_id && b.output_port == port) {
+            nd::require(!historical_.get<0>().count(b.exchange_id),"historical source statistics are retired");
             nd::authenticate_source(*runtime.definition, b, *source);
             const auto found = runtime.entries.find(b.exchange_id);
             nd::require(found != runtime.entries.end() && !found->second.invalidated && found->second.source == source,
@@ -821,6 +877,20 @@ public:
         if (first) std::rethrow_exception(first);
     }
 private:
+    void settle_source(const NativeShuffleQueryStageBinding &b,const std::shared_ptr<const Materialization> &source,
+            const std::shared_ptr<nd::Submission> &submission,const aq::MaterializationProducerGuard &producer) const {
+        std::vector<uint64_t> bytes;c::BigInt total = 0,rows = 0;
+        for (uint32_t bucket = 0; bucket < b.buckets; ++bucket) {
+            const auto &part = source->statistics.port_partitions.at({b.output_port,bucket});
+            bytes.push_back(part.stored_bytes);total += part.stored_bytes;rows += part.rows;
+        }
+        auto stats = aq::NativeMaterializationMapStats::create(b.shuffle_id,std::move(bytes));
+        submission->statistics(std::move(total),std::move(rows),
+            NativeShuffleMapSizes::create(*source,fields_.get<3>().at(b.exchange_id),b.output_port,static_cast<int32_t>(b.buckets)));
+        if (fields_.get<8>().count(b.exchange_id)) submission->select_reader_source(source,fields_.get<3>().at(b.exchange_id),b.output_port);
+        producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats)));
+    }
+    mutable c::PlanningFields<std::set<uint32_t>> historical_{std::tuple<std::set<uint32_t>>{}};
     mutable c::PlanningFields<Derived> derived_{std::tuple<Derived>{}};
     mutable c::PlanningFields<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages, Readers> fields_;
     mutable bool claimed_ = false, closed_ = false, result_reads_ = false;
@@ -847,6 +917,10 @@ NativeSourceShuffleStageRegistry::ShuffleRuntime NativeSourceShuffleStageRegistr
     return e::CurrentAccess::get().local(state_)->runtime_for(exchange);
 }
 void NativeSourceShuffleStageRegistry::attach(aq::StageMaterializationSubmission::Ptr submission) const { e::CurrentAccess::get().local(state_)->attach(submission); }
+void NativeSourceShuffleStageRegistry::preserve_historical_stage(e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage,
+        e::SparkPlan::Ptr current) const {
+    e::CurrentAccess::get().local(state_)->preserve_historical_stage(stage,current);
+}
 std::vector<e::PlanningBorrow<const aq::ShuffleQueryStageExec>> NativeSourceShuffleStageRegistry::invalidated_stages() const {
     return e::CurrentAccess::get().local(state_)->invalidated_stages();
 }

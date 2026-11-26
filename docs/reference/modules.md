@@ -1017,7 +1017,7 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 `cli/native_adaptive_plan_services.cpp` 归 `lemo_entry`，提供实际 NativeReadSession 的显式单 Hash coalesced/两级 Hash 保守 source 入口、PlanAdaptiveSubqueries preprocessing 与 row Task post-stage 校验；application 的单 Hash opt-in 配置沿既有 NativeReadConstruction 传递。source 默认并行度 hook 留在 `lemo_spark_execution`，实际容量由原 Coordinator/TaskSchedulerQuery 只读提供，entry 仅传整数快照，不向底层引入 master/entry 依赖。接口、原生/JVM 差异和未验证边界见[row AQE services](spark-aqe.md#native-row-aqe-services)及[两级 Hash Result](spark-aqe.md#native-chained-hash-result)。
 
-普通 coalesced 与两级串联 Hash 保守 Result 的读取恢复沿原 entry driver/registry 与 source controller 接线：`lemo_spark_execution` 只维护 pending Result 的旧 outcome/cache/晚事件退休，不创建 native Attempt；`lemo_entry` 认证唯一 Result record，递归认证两个实际原始 Stage 依赖或一个普通完整读域，再消费替换物化。实际补算、失败限制与选中输出仍归原 master DAG/OutputTracker/TaskScheduler；无新 wire、执行阶段、数据通道或输出账本。状态和未验证范围见[Result 读取恢复](spark-aqe.md#native-result-read-recovery)。
+普通 coalesced 与两级串联 Hash 保守 Result 的读取恢复沿原 entry driver/registry 与 source controller 接线：`lemo_spark_execution` 只维护 pending Result 的旧 outcome/cache/晚事件退休，不创建 native Attempt；`lemo_entry` 认证唯一 Result record，递归认证两个实际原始 Stage 依赖或一个普通完整读域，再消费替换物化；提交前历史上游仅保留经认证的弱替换见证，在下游确需重建时沿原队列填充新 cell，不重写旧统计或 Future。实际补算、失败限制与选中输出仍归原 master DAG/OutputTracker/TaskScheduler；无新 wire、执行阶段、数据通道或输出账本。状态和未验证范围见[Result 读取恢复](spark-aqe.md#native-result-read-recovery)。
 
 ## SQL 共享缓存模块归属
 

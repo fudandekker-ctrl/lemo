@@ -825,13 +825,24 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
         "producer read coalescing without native admission must preserve the original Task domain");
     auto foreign=access.cast<const e::exchange::ShuffleExchangeLike>(outer->shuffle()->make_copy(outer->shuffle()->children()));
     rejects([&] { (void)controller->registry()->runtime_for(foreign); });
-    if(scenario==1) {
+    if(scenario==1 || scenario==7 || scenario==8) {
+        const auto pending=outer->outcome();const auto published=inner->publication();
+        const auto count=ids->ids(access,*definition)->current_id();
         observer->invalidated(first->statistics.selected.front(),"historical inner loss");
-        bool refused=false;
-        try { (void)controller->recover_invalidated_shuffles(); } catch(const e::UnsupportedQueryExecutionPath &) { refused=true; }
-        check(refused && controller->executed_plan()->exists([&](const auto &node) { return node==outer; }),
-            "historical upstream recovery must fail explicitly without replacing its downstream Stage");
-        observer->close(std::make_exception_ptr(std::runtime_error("historical source recovery unsupported")));return;
+        check(controller->recover_invalidated_shuffles().submissions.empty() && outer->outcome()==pending &&
+            controller->executed_plan()->exists([&](const auto &node) { return node==outer; }) &&
+            ids->ids(access,*definition)->current_id()==count,"historical loss must preserve the pending outer Stage/Future");
+        if(scenario==8) {
+            auto failure=std::make_exception_ptr(Cancelled());observer->close(failure);bool cancelled=false;
+            try { (void)controller->advance_final_plan_update(); } catch(const Cancelled &) { cancelled=true; }
+            check(cancelled && !controller->is_final_plan(),"historical pending recovery must preserve actual cancellation");return;
+        }
+        auto replacement=selected(inner_binding,2);observer->completed(inner_binding.producer_stage,replacement);
+        observer->completed(inner_binding.producer_stage,first);
+        rejects([&] { (void)observer->shuffle_statistics(replacement,inner_binding.output_port); });
+        check(controller->advance_final_plan_update().submissions.empty() && inner->publication()==published &&
+            outer->outcome()==pending && !outer->outcome()->ready(),"native inner replacement cannot republish history or fill outer's Future");
+        first=replacement;
     }
     if(scenario==2) {
         auto failure=std::make_exception_ptr(std::runtime_error("chain materialization failed"));observer->close(failure);
@@ -841,13 +852,47 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
         check(failed && !controller->is_final_plan(),"outer failure must settle the same source queue with its original error");return;
     }
     auto second=selected(outer_binding,1);observer->completed(outer_binding.producer_stage,second);
-    observer->invalidated(second->statistics.selected.front(),"visible outer loss");
-    auto renewed=controller->recover_invalidated_shuffles();
-    check(renewed.submissions.size()==1 && inner->is_materialized(),"outer loss must preserve its healthy published inner Stage");
-    outer=access.cast<const aq::ShuffleQueryStageExec>(renewed.submissions[0]->stage());
-    observer->completed(outer_binding.producer_stage,second);
-    check(!outer->outcome()->ready(),"late outer generation must not fill its replacement Future");
-    auto fresh_outer=selected(outer_binding,2);observer->completed(outer_binding.producer_stage,fresh_outer);
+    auto fresh_outer=second;
+    if(scenario==6) {
+        check(controller->advance_final_plan_update().submissions.empty() && controller->provisional_result_plan(),"healthy outer needs its provisional Result");
+        const auto count=ids->ids(access,*definition)->current_id();
+        observer->invalidated(first->statistics.selected.front(),"historical loss after healthy outer completion");
+        check(controller->recover_invalidated_shuffles().submissions.empty() && outer->is_materialized() &&
+            controller->provisional_result_plan() && ids->ids(access,*definition)->current_id()==count,
+            "healthy outer output must permit a new conservative gate without upstream recomputation");
+    } else {
+        observer->invalidated(second->statistics.selected.front(),"visible outer loss");
+        auto renewed=controller->recover_invalidated_shuffles();
+        check(renewed.submissions.size()==((scenario==1 || scenario==7)?2U:1U) && inner->is_materialized(),
+            "outer reconstruction must reuse healthy input or drain its ready historical replay");
+        if(scenario==1 || scenario==7) {
+            const auto old=inner;
+            inner=access.cast<const aq::ShuffleQueryStageExec>(renewed.submissions.front()->stage());
+            check(inner!=old && inner->is_materialized() && inner->map_stats(),
+                "selected historical replacement must publish a new source cell without another native completion");
+            auto replay_read=make<aq::AQEShuffleReadExec>(inner,e::PartitionSpecs{std::make_shared<const e::CoalescedPartitionSpec>(0,int32_t(inner_binding.buckets))});
+            check(access.cast<const NativeAQEShuffleReadPlanningRDD>(replay_read->execute())->read_core()->matches_source(first),
+                "replayed source cell must reference the exact selected replacement snapshot");
+            if(scenario==1) {
+                observer->completed(inner_binding.producer_stage,first); // Replay is already current.
+                rejects([&] { observer->completed(inner_binding.producer_stage,std::make_shared<const Materialization>(*first)); });
+            }
+        }
+        outer=access.cast<const aq::ShuffleQueryStageExec>(renewed.submissions.back()->stage());
+        if(scenario==7) {
+            // No callback synchronized the newly replayed runtime yet. A
+            // further loss must revoke that cell, not its historical predecessor.
+            auto read=make<aq::AQEShuffleReadExec>(inner,e::PartitionSpecs{std::make_shared<const e::CoalescedPartitionSpec>(0,int32_t(inner_binding.buckets))});
+            auto core=access.cast<const NativeAQEShuffleReadPlanningRDD>(read->execute())->read_core();
+            observer->invalidated(first->statistics.selected.front(),"loss of ready replay before callback synchronization");
+            rejects([&] { core->assert_current(); });
+            check(controller->recover_invalidated_shuffles().submissions.empty(),"second historical loss must preserve new pending outer");
+            first=selected(inner_binding,3);observer->completed(inner_binding.producer_stage,first);
+        }
+        observer->completed(outer_binding.producer_stage,second);
+        check(!outer->outcome()->ready(),"late outer generation must not fill its replacement Future");
+        fresh_outer=selected(outer_binding,2);observer->completed(outer_binding.producer_stage,fresh_outer);
+    }
     check(controller->advance_final_plan_update().submissions.empty() && controller->provisional_result_plan() &&
         outer->is_materialized(),"both Hash publications must reach the unique deferred Result boundary");
     size_t reads=0;
@@ -871,6 +916,17 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
     rejects([&] { gate->validate_result_plan(access,controller->provisional_result_plan()); });
     rejects([&] { gate->validate_result_plan(access,fallback->make_copy(fallback->children())); });
     rejects([&] { gate->finish(access,controller,definition,definition,true); });
+    if(scenario==6 || scenario==7) {
+        auto submitted=controller->resolve_result_admission(false,fallback);
+        check(submitted.submissions.size()==1 && gate->result_submitted(access,controller,submitted.submissions[0]),
+            "historical read chain must reach one actual Result handoff");
+        controller->handoff_result_read_recovery(submitted.submissions[0]);
+        auto value=aq::NativeMaterializationResult::from(c::qualify_native(aq::NativeMaterializationMapStats::create(outer_binding.shuffle_id,{0})));
+        producer.success(value);submitted.submissions[0]->deliver_ready();
+        check(controller->advance_final_plan_update().result && controller->is_final_plan(),
+            "healthy downstream Result must complete with quarantined or replaced historical input");
+        observer->close({});gate->close({});return;
+    }
     if(scenario==5) {
         // Deliberately bypass the rejected receipt in this metadata fixture.
         // Neither the driver nor registry may freeze a two-domain coalesced
@@ -1048,7 +1104,7 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
                     input->output()[0],make<c::Alias>(bind_native_count_star(*connection.get())->to_aggregate_expression(),"row_count")},repartition);
                 auto chain_query=session->execute_plan(chained);auto chain_source=chain_query->to_rdd();
                 auto chain_lowered=lower_native_rdd_execution(chain_source,{p::PlanId(270),0},p::SessionId(280),{},access.dispatcher());
-                for(int scenario=0;scenario<6;++scenario)source_chained_hash_boundaries(access,chain_lowered,chain_query,scenario);
+                for(int scenario=0;scenario<9;++scenario)source_chained_hash_boundaries(access,chain_lowered,chain_query,scenario);
                 rejects([&] { (void)session->make_source_coalesced_result_action(chain_lowered,chain_query,PlanningRequestContext::capture(context,conf)); });
             }
             facts->result_stage=execution->query.result_stage;
@@ -1159,7 +1215,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
         std::optional<NativeRDDExecution> execution;
         std::shared_ptr<const ResultActionFactory> factory;
         std::weak_ptr<NativePlanningRuntime> runtime_probe;
-        size_t result_tasks=0;
+        size_t result_tasks=0;uint32_t outer_producer=0;
         heap.invoke([&](e::PlanningOwnerAccess &access) {
             auto thread=util::ThreadContext::bind_root();
             auto runtime=NativePlanningRuntime::create_native_safe();runtime_probe=runtime;
@@ -1191,6 +1247,12 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             check(execution->query.stages.size()==3,"chained Result must use its actual two Hash/three Stage lowering");
             facts->result_stage=execution->query.result_stage;
             for(const auto &stage:execution->query.stages)if(stage.id==facts->result_stage)result_tasks=stage.tasks.size();
+            size_t outer_producers=0;
+            for(const auto &stage:execution->query.stages)if(stage.id!=facts->result_stage && !stage.exchanges.empty() &&
+                std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task) {
+                    return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) { return bool(input.producer); });
+                })) { outer_producer=stage.id;++outer_producers; }
+            check(outer_producers==1,"chained fixture needs its actual downstream Hash producer");
             auto job=std::make_shared<NativeJobCompilation>(*execution->query.native_job);
             job->registered=[facts](const auto &) { ++facts->jobs; };execution->query.native_job=std::move(job);
             auto request=PlanningRequestContext::capture(context,conf);
@@ -1209,7 +1271,10 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             rejects([&] { (void)session->make_source_chained_hash_result_action(*execution,other,request); });
         });
         NetworkOptions options;options.timeout_ms=60000;options.shuffle_batch_bytes=0;options.aqe_enabled=mode!=2;
-        const bool exhaust=!loss_workers.empty() && loss_mode==2,cancel=!loss_workers.empty() && loss_mode==3;
+        const bool before_result=!loss_workers.empty() && loss_mode>=4;
+        const bool exhaust=!loss_workers.empty() && (loss_mode==2 || loss_mode==5);
+        const bool cancel=!loss_workers.empty() && (loss_mode==3 || loss_mode==6);
+        const auto loss_consumer=before_result?outer_producer:facts->result_stage;
         if(exhaust)options.max_attempts=2;
         std::set<uint32_t> injected;
         std::optional<uint32_t> failed_consumer;
@@ -1247,13 +1312,14 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
         };
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
-            if(loss_workers.empty() || consumer.stage_id!=facts->result_stage)return true;
+            if(loss_workers.empty() || consumer.stage_id!=loss_consumer)return true;
             if(cancel && failed_consumer && consumer.task_id==*failed_consumer && consumer.attempt_id>0) {
                 {std::lock_guard<std::mutex> lock(cancel_mutex);cancel_ready=true;}cancel_changed.notify_all();return false;
             }
             if((!exhaust && !removed.empty()) || injected.count(consumer.attempt_id) ||
                 (failed_consumer && consumer.task_id!=*failed_consumer))return true;
-            check(facts->submitted==1 && facts->generations.size()>=2,"chained loss must follow its actual Result submission");
+            check(facts->submitted==(before_result?0U:1U) && facts->generations.size()>=(before_result?1U:2U),
+                "chained loss must occur in its intended source Result phase");
             const auto &task=task_for(consumer.stage_id,consumer.task_id);
             const auto &outer=facts->generations.back();
             for(const auto &manifest:outer->blocks.producers)for(const auto &file:manifest->outputs) {
@@ -1293,11 +1359,12 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             catch(const Cancelled &) { cancelled=true;failure=std::current_exception(); } catch(...) { failure=std::current_exception(); }
             {std::lock_guard<std::mutex> lock(cancel_mutex);cancel_stop=true;}cancel_changed.notify_all();
             if(cancel)check(cancellation.get() && cancelled,"in-flight chained recovery must preserve actual native cancellation");
-            check(failure && removed.size()==(exhaust?2U:1U) && facts->jobs==1 && facts->submitted==1 && facts->results==1 &&
+            check(failure && removed.size()==(exhaust?2U:1U) && facts->jobs==1 && facts->submitted==(before_result?0U:1U) &&
+                facts->results==(before_result?0U:1U) &&
                 facts->closed==1 && facts->error && !facts->final,"chained recovery failure must settle the original Result without resubmission");
             if(exhaust) {
                 size_t fetched=0;
-                for(const auto &attempt:coordinator.attempts())fetched+=attempt.identity.stage_id==facts->result_stage &&
+                for(const auto &attempt:coordinator.attempts())fetched+=attempt.identity.stage_id==loss_consumer &&
                     failed_consumer && attempt.identity.task_id==*failed_consumer && attempt.state=="fetch_failed";
                 check(fetched==2,"chained exhaustion must consume the existing two-attempt FetchFailed budget");
             }
@@ -1319,7 +1386,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             check(removed.size()==(loss_mode==1?2U:1U),"chained recovery did not remove the intended selected payloads");
             for(size_t index=0;index<removed.size();++index) {
                 const auto &lost=removed[index];
-                const auto consumer_stage=loss_mode==1 && index==0?removed[1].stage_id:facts->result_stage;
+                const auto consumer_stage=loss_mode==1 && index==0?removed[1].stage_id:loss_consumer;
                 bool fetched=false,repaired=false;uint64_t previous=0;size_t generations=0;
                 for(const auto &attempt:coordinator.attempts()) {
                     fetched|=attempt.state=="fetch_failed" && attempt.identity.stage_id==consumer_stage;
@@ -1352,7 +1419,7 @@ void source_shuffle_recovery(const Directory &directory) {
     const std::vector<std::pair<fs::path,std::string>> files{{first_root,first.incarnation()},{second_root,second.incarnation()}};
     source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files);
     source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,true);
-    for(int mode=0;mode<4;++mode)source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode);
+    for(int mode=0;mode<7;++mode)source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode);
 }
 
 // Exercise the public application configuration, without a fixture service or
