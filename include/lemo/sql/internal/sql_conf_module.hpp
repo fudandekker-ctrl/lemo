@@ -98,6 +98,7 @@ public:
     const Entry<bool> coalesce_buckets_in_join_enabled;
     const Entry<int32_t> coalesce_buckets_in_join_max_bucket_ratio;
     const Entry<int32_t> default_num_shuffle_partitions;
+    const Entry<bool> tvf_allow_multiple_table_arguments_enabled;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<int32_t>> coalesce_partitions_initial_partition_num;
     const Entry<int64_t> max_single_partition_bytes;
     const Entry<bool> require_all_cluster_keys_for_co_partition;

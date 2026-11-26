@@ -78,6 +78,19 @@ Expression::Ptr SessionCatalog::resolve_builtin_or_temp_function(const std::stri
 Expression::Ptr SessionCatalog::resolve_persistent_function(const FunctionIdentifier &, const Expression::Children &) const {
     throw UnsupportedAnalysisPath("SessionCatalog persistent function qualification/loading/registration");
 }
+Expression::Ptr SessionCatalog::lookup_function(const FunctionIdentifier &name, const Expression::Children &arguments) const {
+    if (!name.database) {
+        if (auto expression = resolve_builtin_or_temp_function(name.func_name, arguments)) return expression;
+    }
+    return resolve_persistent_function(name, arguments);
+}
+PlanningBorrow<const LogicalPlan> SessionCatalog::resolve_persistent_table_function(
+        const FunctionIdentifier &, const Expression::Children &) const {
+    // Source SessionCatalog uses the same persistent loader as scalar functions.
+    // No external-catalog loader is installed here yet; do not fabricate a miss
+    // or fall back to an unqualified temporary function.
+    throw UnsupportedAnalysisPath("SessionCatalog persistent table function qualification/loading/registration");
+}
 PlanningBorrow<const LogicalPlan> SessionCatalog::resolve_builtin_or_temp_table_function(
         const std::string &name, const Expression::Children &arguments) const {
     if (!table_function_registry() || !builtin_table_registry())

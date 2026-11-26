@@ -2701,7 +2701,7 @@
       "published": true,
       "accepted": false,
       "delivery": "f939b8c48已推送main；仅源码发布，未编译/测试/review。",
-      "next": "按依赖继续完整 TVF 查找、命令/Generator 与 TABLE Lateral scope/分区索引传播。",
+      "next": "ResolveFunctions命令/TVF/TABLE/Generator整组源码已接续；实际loader/provider/Task与SQL资格待推进。",
       "note": "TVF SQL仍拒绝，native analyze provider/UDTF Task未接；不提高父模块闭合状态。",
       "documents": [
         "docs/reference/catalyst-rules.md#unresolved-tvf-analysis"
@@ -2710,6 +2710,37 @@
       "depends_on": [
         "CORE-TABLE-FUNCTION-REGISTRY",
         "CORE-FUNCTION-TABLE-ARGUMENT"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-RESOLVE-FUNCTIONS-TVF",
+      "title": "翻译 ResolveFunctions TVF命令与TABLE整组规则",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-RESOLVE-FUNCTIONS-TVF",
+      "source": "固定 Spark4.0.1 Analyzer.ResolveFunctions整规则、Star/Generator/V1Function/命令结果节点及目录/config依赖。",
+      "goal": "保原分支顺序、目录唯一权威、TABLE Lateral作用域与分区索引传播。",
+      "acceptance": "源码分支/永久描述写入；实际loader/provider与PG/Worker另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/review。",
+      "next": "继续源 SessionCatalog永久装载依赖、生产registry/analyze provider、UDTF native Task及Analyzer资格。",
+      "note": "persistent table默认明确拒绝未实现loader，不伪装函数不存在；无运行验收。",
+      "documents": [
+        "docs/reference/catalyst-rules.md#resolve-functions-tvf-routing"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-UNRESOLVED-TVF-ANALYSIS"
       ],
       "reports": [],
       "updated": "2026-11-26"

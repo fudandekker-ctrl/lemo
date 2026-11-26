@@ -18,17 +18,21 @@
 #pragma once
 #include "lemo/catalyst/analysis/function_resolution.hpp"
 #include "lemo/catalyst/rules/rule.hpp"
+#include "lemo/catalyst/expressions/function_table_subquery_argument_expression.hpp"
 namespace lemo::catalyst {
-// Analyzer.ResolveFunctions owns traversal; FunctionResolution owns catalog routing/validation.
+// Source Analyzer.ResolveFunctions traversal and command/TVF routing;
+// FunctionResolution owns scalar function routing and validation.
 class ResolveFunctions final : public Rule<LogicalPlan> {
 public:
 private:
-    struct GCArgs { std::string name; std::tuple<cppgc::Member<const FunctionResolution>> fields; };
+    using BindStruct = FunctionTableSubqueryArgumentExpression::BindStruct;
+    using StoredBindStruct = FieldCodec<BindStruct>::Stored;
+    struct GCArgs { std::string name; std::tuple<cppgc::Member<const FunctionResolution>, StoredBindStruct> fields; };
     friend struct NodeFactory<ResolveFunctions>;
-    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const FunctionResolution> functions) {
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const FunctionResolution> functions, BindStruct bind_struct = {}) {
         auto name = std::string("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveFunctions");
         if (!functions) throw std::invalid_argument("null ResolveFunctions dependency");
-        return {std::move(name), {access.member(functions)}};
+        return {std::move(name), {access.member(functions), FieldCodec<BindStruct>::store(access, bind_struct)}};
     }
 public:
     ResolveFunctions(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -37,6 +41,7 @@ public:
     Ptr apply(const Ptr &) const override;
 private:
     PlanningBorrow<const FunctionResolution> function_resolution() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
-    PlanningFields<cppgc::Member<const FunctionResolution>> fields_;
+    BindStruct bind_struct() const { auto access = CurrentAccess::get(); return FieldRead<StoredBindStruct>::read(access, fields_.get<1>()); }
+    PlanningFields<cppgc::Member<const FunctionResolution>, StoredBindStruct> fields_;
 };
 } // namespace lemo::catalyst

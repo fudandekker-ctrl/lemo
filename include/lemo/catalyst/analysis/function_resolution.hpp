@@ -37,6 +37,7 @@ public:
     virtual FunctionRegistry::Info lookup_builtin_or_temp_function(const std::vector<std::string> &,
         PlanningBorrow<const UnresolvedFunction> unresolved = {}) const;
     virtual FunctionRegistry::Info lookup_builtin_or_temp_table_function(const std::vector<std::string> &) const;
+    PlanningBorrow<const RelationResolution> relation_resolution() const {auto access=CurrentAccess::get();return access.local(fields_.get<1>());}
 protected:
     PlanningBorrow<const CatalogManager> catalog_manager() const override {auto access=CurrentAccess::get();return access.local(fields_.get<0>()); }
 private:
@@ -44,7 +45,6 @@ private:
     Expression::Ptr resolve_v1_function(const Identifier &, const Expression::Children &, const UnresolvedFunction &) const;
     Expression::Ptr resolve_v2_function(const PlanningBorrow<const CatalogPlugin> &, const Identifier &,
         const Expression::Children &, const UnresolvedFunction &) const;
-    PlanningBorrow<const RelationResolution> relation_resolution() const {auto access=CurrentAccess::get();return access.local(fields_.get<1>());}
     PlanningBorrow<const SessionCatalog> v1_session_catalog() const {auto access=CurrentAccess::get();return access.local(fields_.get<2>());}
     PlanningBorrow<const FunctionRegistry> internal_registry() const {auto access=CurrentAccess::get();return access.local(fields_.get<3>());}
     PlanningFields<cppgc::Member<const CatalogManager>,cppgc::Member<const RelationResolution>,cppgc::Member<const SessionCatalog>,cppgc::Member<const FunctionRegistry>> fields_;

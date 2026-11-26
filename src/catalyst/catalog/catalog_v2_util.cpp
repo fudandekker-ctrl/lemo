@@ -17,10 +17,17 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
+#include "lemo/catalyst/catalog/function_catalog.hpp"
 #include <stdexcept>
 #include "lemo/catalyst/plans/query_plan.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 namespace lemo::catalyst {
+PlanningBorrow<const UnboundFunction> CatalogV2Util::load_function(
+        const PlanningBorrow<const CatalogPlugin> &catalog, const Identifier &identifier) {
+    try { return as_function_catalog(catalog)->load_function(identifier); }
+    catch (const NoSuchFunctionException &) { return {}; }
+    catch (const NoSuchDatabaseException &) { return {}; }
+}
 namespace {
 // Java String.split(",") drops trailing empty segments except for a sole empty input.
 std::set<TableWritePrivilege> parse_write_privileges(const std::string &text) {

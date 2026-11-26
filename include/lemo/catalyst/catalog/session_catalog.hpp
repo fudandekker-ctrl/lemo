@@ -49,6 +49,8 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor);fields_.Trace(visitor); }
     virtual Expression::Ptr resolve_builtin_or_temp_function(const std::string &,const Expression::Children &) const;
     virtual Expression::Ptr resolve_persistent_function(const FunctionIdentifier &,const Expression::Children &) const;
+    virtual Expression::Ptr lookup_function(const FunctionIdentifier &,const Expression::Children &) const;
+    virtual PlanningBorrow<const LogicalPlan> resolve_persistent_table_function(const FunctionIdentifier &,const Expression::Children &) const;
     virtual PlanningBorrow<const LogicalPlan> resolve_builtin_or_temp_table_function(const std::string &,const Expression::Children &) const;
     virtual PlanningBorrow<const ExpressionInfo> lookup_builtin_or_temp_function(const std::string &) const;
     virtual PlanningBorrow<const ExpressionInfo> lookup_builtin_or_temp_table_function(const std::string &) const;

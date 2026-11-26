@@ -13,7 +13,11 @@ class UnresolvedTableValuedFunction final : public UnresolvedLeafNode {
         return prepare(access, std::vector<std::string>{std::move(name)}, std::move(arguments));
     }
     static GCArgs prepare(PlanningOwnerAccess &access, FunctionIdentifier name, Expressions arguments) {
-        return prepare(access, name.name_parts(), std::move(arguments));
+        // Source CatalogV2Implicits.FunctionIdentifierHelper.asMultipart.
+        std::vector<std::string> parts;
+        if (name.database) parts.push_back(*name.database);
+        parts.push_back(name.func_name);
+        return prepare(access, std::move(parts), std::move(arguments));
     }
 public:
     UnresolvedTableValuedFunction(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -49,7 +53,10 @@ class UnresolvedTVFAliases final : public UnresolvedUnaryNode {
         return prepare(access, std::vector<std::string>{std::move(name)}, child, std::move(names));
     }
     static GCArgs prepare(PlanningOwnerAccess &access, FunctionIdentifier name, Ptr child, std::vector<std::string> names) {
-        return prepare(access, name.name_parts(), child, std::move(names));
+        std::vector<std::string> parts;
+        if (name.database) parts.push_back(*name.database);
+        parts.push_back(name.func_name);
+        return prepare(access, std::move(parts), child, std::move(names));
     }
 public:
     UnresolvedTVFAliases(PlanningOwnerAccess &access, GCArgs &&args) noexcept

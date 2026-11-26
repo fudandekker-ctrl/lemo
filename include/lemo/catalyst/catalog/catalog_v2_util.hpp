@@ -17,12 +17,14 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/catalyst/catalog/table_catalog.hpp"
+#include "lemo/catalyst/catalog/functions/function.hpp"
 #include "lemo/catalyst/analysis/time_travel_spec.hpp"
 #include <optional>
 namespace lemo::catalyst {
 class CatalogV2Util {
 public:
     static bool is_session_catalog(const PlanningBorrow<const CatalogPlugin> &);
+    static PlanningBorrow<const UnboundFunction> load_function(const PlanningBorrow<const CatalogPlugin> &, const Identifier &);
     static PlanSchema v2_columns_to_struct_type(const std::vector<Column::Ptr> &);
     static TableCatalog::TablePtr get_table(const PlanningBorrow<const CatalogPlugin> &, const Identifier &,
         const std::optional<TimeTravelSpec> & = {}, const std::optional<std::string> &write_privileges = {});
