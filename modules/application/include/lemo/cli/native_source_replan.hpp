@@ -4,6 +4,7 @@
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/shuffle_partition_spec.hpp"
 #include "lemo/master/native_job.hpp"
+#include "lemo/plan/shuffle_read_layout.hpp"
 #include <map>
 
 namespace lemo::execution::adaptive { class AdaptiveExecutionContext; }
@@ -100,6 +101,8 @@ public:
         std::vector<NativeRDDPath> paths;
         std::vector<NativeResultPlanBinding::ReadInput> native_reads;
         bool cache_hit = false;
+        uint32_t mappers = 0;
+        std::vector<ShuffleReadRectangle> read_ranges;
     };
     static std::unique_ptr<NativeSourceReplanCompilation> compile(
         execution::PlanningOwnerAccess &, execution::QueryExecutionSession::Ptr,

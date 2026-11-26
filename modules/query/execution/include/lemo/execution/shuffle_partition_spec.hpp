@@ -42,6 +42,33 @@ public:
         : start_map_index(start), end_map_index(end), num_reducers(reducers) {}
     const int32_t start_map_index, end_map_index, num_reducers;
 };
+// Spark ShuffledRowRDD.compute: all four specs select a half-open rectangle.
+// Map coordinates are indices in the original mapper domain, never Task IDs.
+struct ShuffleReadRange {
+    int32_t first_map, end_map, first_reducer, end_reducer;
+};
+inline ShuffleReadRange shuffle_partition_range(const ShufflePartitionSpec &spec, int32_t maps, int32_t reducers) {
+    if (maps<0 || reducers<0) throw std::invalid_argument("negative original Shuffle domain");
+    ShuffleReadRange range{};
+    if (const auto *s=dynamic_cast<const CoalescedPartitionSpec *>(&spec))
+        range={0,maps,s->start_reducer_index,s->end_reducer_index};
+    else if (const auto *s=dynamic_cast<const PartialReducerPartitionSpec *>(&spec)) {
+        if (s->reducer_index<0 || s->reducer_index>=reducers)
+            throw std::invalid_argument("AQE partial reducer outside original Shuffle");
+        range={s->start_map_index,s->end_map_index,s->reducer_index,s->reducer_index+1};
+    } else if (const auto *s=dynamic_cast<const PartialMapperPartitionSpec *>(&spec)) {
+        if (s->map_index<0 || s->map_index>=maps)
+            throw std::invalid_argument("AQE partial mapper outside original Shuffle");
+        range={s->map_index,s->map_index+1,s->start_reducer_index,s->end_reducer_index};
+    } else if (const auto *s=dynamic_cast<const CoalescedMapperPartitionSpec *>(&spec)) {
+        if (s->num_reducers!=reducers) throw std::invalid_argument("AQE coalesced mapper changed original reducer count");
+        range={s->start_map_index,s->end_map_index,0,s->num_reducers};
+    } else throw std::invalid_argument("unknown AQE Shuffle partition spec");
+    if (range.first_map<0 || range.first_map>range.end_map || range.end_map>maps ||
+            range.first_reducer<0 || range.first_reducer>range.end_reducer || range.end_reducer>reducers)
+        throw std::invalid_argument("AQE Shuffle read outside exact original mapper/reducer domain");
+    return range;
+}
 using ShufflePartitionSpecPtr = std::shared_ptr<const ShufflePartitionSpec>;
 using PartitionSpecs = std::vector<ShufflePartitionSpecPtr>;
 // Rebuild all entries from the four exact immutable source value types. No

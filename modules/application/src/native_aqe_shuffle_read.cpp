@@ -11,24 +11,6 @@ namespace e = execution;
 namespace c = catalyst;
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
-NativeAQEShuffleReadRange read_range(const e::ShufflePartitionSpec &spec, int32_t maps, int32_t reducers) {
-    NativeAQEShuffleReadRange range{};
-    if (const auto *s = dynamic_cast<const e::CoalescedPartitionSpec *>(&spec)) range = {0,maps,s->start_reducer_index,s->end_reducer_index};
-    else if (const auto *s = dynamic_cast<const e::PartialReducerPartitionSpec *>(&spec)) {
-        require(s->reducer_index >= 0 && s->reducer_index < reducers,"AQE partial reducer outside original Shuffle");
-        range = {s->start_map_index,s->end_map_index,s->reducer_index,s->reducer_index+1};
-    } else if (const auto *s = dynamic_cast<const e::PartialMapperPartitionSpec *>(&spec)) {
-        require(s->map_index >= 0 && s->map_index < maps,"AQE partial mapper outside original Shuffle");
-        range = {s->map_index,s->map_index+1,s->start_reducer_index,s->end_reducer_index};
-    } else if (const auto *s = dynamic_cast<const e::CoalescedMapperPartitionSpec *>(&spec)) {
-        require(s->num_reducers == reducers,"AQE coalesced mapper changed original reducer count");
-        range = {s->start_map_index,s->end_map_index,0,s->num_reducers};
-    } else throw std::invalid_argument("unknown AQE Shuffle partition spec");
-    require(range.first_map >= 0 && range.first_map <= range.end_map && range.end_map <= maps &&
-        range.first_reducer >= 0 && range.first_reducer <= range.end_reducer && range.end_reducer <= reducers,
-        "AQE Shuffle read outside exact original mapper/reducer domain");
-    return range;
-}
 }
 NativeAQEShuffleReadGeneration::NativeAQEShuffleReadGeneration(uint64_t generation, uint32_t port,
         int32_t reducers, int32_t lowering_mappers, std::vector<Mapper> maps)
@@ -94,7 +76,7 @@ NativeAQEShuffleReadRDD::NativeAQEShuffleReadRDD(std::shared_ptr<NativeShuffledR
         generation_->num_reducers() == original_->handle()->num_partitions(),"AQE selected layout differs from original Shuffle dependency");
     bool coalesced = true; std::vector<int32_t> starts; std::set<int32_t> unique;
     for (const auto &spec : specs_) {
-        auto range = read_range(*spec,generation_->num_mappers(),generation_->num_reducers());
+        auto range = e::shuffle_partition_range(*spec,generation_->num_mappers(),generation_->num_reducers());
         partitions_.push_back(std::make_shared<NativeAQEShuffleReadPartition>(int32_t(partitions_.size()),spec,range));
         const auto *value = dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get());
         if (value) { starts.push_back(value->start_reducer_index); coalesced = unique.insert(value->start_reducer_index).second && coalesced; }

@@ -101,6 +101,15 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         inputs.push_back({access.identity_key(node),access.identity_key(normalized),access.identity_key(stage),access.identity_key(binding.reader),{},
             stage->id(),binding.shuffle_id,binding.producer_stage,binding.exchange_id,binding.output_port,binding.buckets,
             0,0,0,e::NativePartitionSpecs::create(specs).get(),{},{},cache_hit});
+        auto &input=inputs.back();
+        const auto maps=stage->runtime()->num_mappers(stage->shuffle());
+        require(maps>=0,"source replan input has a negative mapper domain");
+        input.mappers=uint32_t(maps);
+        for (const auto &spec:input.partition_specs) {
+            const auto range=e::shuffle_partition_range(*spec,maps,int32_t(input.buckets));
+            input.read_ranges.push_back({uint32_t(range.first_map),uint32_t(range.end_map),
+                uint32_t(range.first_reducer),uint32_t(range.end_reducer)});
+        }
         input_nodes.emplace(&*node,inputs.size()-1);
         boundaries.push_back({access.export_root(e::SparkPlan::Ptr(stage)),access.export_root(e::PlanningRDD::Ptr(binding.reader)),
             access.export_root(normalized),{}});
@@ -309,7 +318,8 @@ void NativeSourceReplanCompilation::validate_current_inputs(e::PlanningOwnerAcce
             access.matches_identity(input.normalized_rdd,access.borrow(boundaries_[i].normalized_reader)) &&
             e::PlanningRDD::Ptr(binding.reader)==access.borrow(boundaries_[i].reader) && binding.shuffle_id==input.shuffle_id &&
             binding.producer_stage==input.producer_stage && binding.exchange_id==input.exchange_id &&
-            binding.output_port==input.output_port && binding.buckets==input.buckets,
+            binding.output_port==input.output_port && binding.buckets==input.buckets &&
+            stage->runtime()->num_mappers(stage->shuffle())==int32_t(input.mappers),
             "source replan input changed during compilation");
     }
 }

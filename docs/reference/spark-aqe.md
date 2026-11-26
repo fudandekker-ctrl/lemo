@@ -1519,7 +1519,11 @@ Worker 准入后，原 Coordinator 调用 source observer 的 validate_source_re
 
 固定上游已实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ShuffledRowRDD.scala:175–226 四种 reader 坐标、OptimizeShuffleWithLocalRead.scala 的 PartialMapper 生成与 OptimizeSkewedJoin.scala:100–190 的按 join type 分侧拆分和笛卡尔配对；AdaptiveQueryExecSuite.scala:258–282 的 local read 分区计数及 817–845 的 SMJ/SHJ join-type suite 入口。尚未核读完整用例和 MapOutputTracker preferred-location 合同，不能据输入矩形已有源码宣称 locality 或端到端 skew 已迁移。需要集中验非连续 Task ID、共享输入独立布局、不同侧分片数、配对重复/遗漏、零域、关闭规则、Worker 拒绝、输入失效和取消/GC。
 
-已向用户说明这次需要扩展原 Task 输入覆盖合同并请求确认；该完整包尚未实现，不把方案记为能力。当前继续保 mapper/split 资格拒绝。仅完成源码取证及方案记录，未编译、测试或独立 review，无本包运行报告。
+用户已确认按固定 Spark 实现推进；不再将普通源码机制翻译／必要适配列为待确认阻塞。当前已写入共用 `execution::shuffle_partition_range`，严格按 ShuffledRowRDD 四种规格生成半开 mapper×reducer 区间；原 NativeAQE reader 与 candidate compiler 共用这一转换，不再各自解释规格。compiler 为每个真实输入记录原 mapper 基数及数值矩形，在既有输入围栏复核基数不变；坐标仍是排序域序号，不转成或冒充 Task ID。
+
+`plan/shuffle_read_layout.hpp` 提供值类型覆盖证明：独立读取用矩形边界扫描证明覆盖不重不漏，Join 配对按 source 顺序检查两侧 reducer 域一致，再证明 mapper 配对空间覆盖，并显式限制可拆侧；空 partner 不能用空笛卡尔积掩盖 outer 未匹配行重复。存储只随规格数增长，不展开 mapper×reducer 块矩阵。普通 reducer replay 已消费独立覆盖证明，省略桶只能加入原实际 MapStats／零 mapper 证明的 padding。Join 配对函数尚未接到 native Task 签发，不据函数存在宣称 skew Join 可执行。
+
+当前模块完成的是规格转换、输入域捕获/围栏与覆盖证明原语；完整 mapper/split Task 重放、真实 Join 类型到允许拆分侧的签发、后续 mapper 域重绑及 registry 恢复接线仍未完成，旧 mapper/split 执行资格拒绝保留。source LP/PP、Worker 数据协议和原调度／输出权威未改变。用户要求本模块收尾推送 main 后停下，后续接线不在本次停止前启动。未新增或执行测试、未编译或独立 review，无本模块运行报告；未验证任何新的运行支持范围。
 
 ### 共享 producer 的见证与消费位置
 

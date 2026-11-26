@@ -162,6 +162,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 mapper/split 输入域的共用规格转换与覆盖证明模块已写入：原 native reader 与 compiler 共用四种 source specs 的半开区间；compiler 捕获并复核 mapper 基数，普通 reducer replay 消费二维覆盖证明，Join 配对证明原语已有源码。完整 Task 重放／实际 Join 资格签发／registry 恢复仍未接通，不宣称 mapper/split 已支持，见[唯一 owner](../reference/spark-aqe.md#native-source-replan-graph)。用户要求该模块收尾推送后停下；未编译、测试或独立 review。
+
 2026-11-26 source AQE 新计算/普通 Hash 后缀图的生产调用已以 `194c2f4d0` 接到共用 candidate compiler / prefix / read replay / prepared registry；原 Coordinator 在 Worker 准入后复核 source 输入，沿原图/输出/NativeJob 安装及回执采用 source PP/LP，见[唯一 owner](../reference/spark-aqe.md#native-source-replan-graph)。共享实际 Exchange 的 cut 见证按节点身份唯一收集，消费分支的 read 路径保持独立；一般 ReusedExchange 叶子仍不在 native 准备域。这是实现接线，未编译、测试或独立 review；旧 PG/网络报告只对应旧 SHA。源创建点两次缓存选择已写入不同 cut 的完整 PP 准入/安装回执；未提交缓存 Stage 仍须实际 context 和 registry 身份认证，拒绝保原 producer，失效/关闭释放待决对象。剩余 mapper/split 及特殊属性输入域与本次缓存交接运行验收，并待集中维护旧断言、验证接受/拒绝/恢复/取消和生命周期，不能据本次路径替换宣称完整 AQE 已闭合。
 
 2026-11-26 `65f6dde65` 已发布 main：零 map Hash source 交接源码已写入：冻结空 Task 域与真实空选中摘要认证、source/standalone 共用 typed-null 完成，以及原 native 数字 DTO 适配；见[唯一 owner](../reference/spark-aqe.md#native-zero-map-shuffle)。保原 Stage/Attempt/输出权威和完整 reducer 区间安装门禁；未编译/测试/review，T29 待验收。
