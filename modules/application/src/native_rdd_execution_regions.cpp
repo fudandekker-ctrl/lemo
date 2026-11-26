@@ -2,6 +2,7 @@
 #include "native_rdd_execution_internal.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -218,7 +219,8 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
     const auto hash=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region());
     const auto merge=e::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(join->region());
     require(physical && !physical->is_skew_join() &&
-        ((merge && (e::CurrentAccess::get().cast<const c::Inner>(merge->join_type()) || e::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()) || c::LeftSemiOrAnti::unapply(merge->join_type()))) ||
+        ((merge && (e::CurrentAccess::get().cast<const c::Inner>(merge->join_type()) || e::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()) ||
+            e::CurrentAccess::get().cast<const c::RightOuter>(merge->join_type()) || e::CurrentAccess::get().cast<const c::FullOuter>(merge->join_type()) || c::LeftSemiOrAnti::unapply(merge->join_type()))) ||
          (hash && (e::CurrentAccess::get().cast<const c::Inner>(hash->join_type()) ||
             e::CurrentAccess::get().cast<const c::LeftOuter>(hash->join_type()) ||
             (e::CurrentAccess::get().cast<const c::RightOuter>(hash->join_type()) && hash->build_side()==c::BuildLeft) ||
@@ -241,9 +243,8 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
         const auto &binding=*parent->hash_binding();
         require(keys.size()==binding.key_expr_ids().size(),"native Join key width differs from complete Hash keys");
         for(size_t i=0;i<keys.size();++i) {
-            const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(keys[i]);
-            require(key && key->expr_id()==binding.key_expr_ids()[i] &&
-                binding.matches_key(i,*key),"native Join key occurrence/order differs from Hash keys");
+            require(NativeJoinPlanningRDD::matches_hash_input_key(side ? join->right_input() : join->left_input(),
+                parent, i, keys[i]),"native Join key occurrence/order differs from Hash keys");
         }
         for(size_t i=0;i<parts->size();++i)
             require(dep->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},"native Join one-to-one bucket differs");
@@ -357,13 +358,13 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 one_to_one(narrow,narrow->parent());
                 require(physical->children().size()==1 &&
                     (::lemo::is_native_projection(physical) || e::CurrentAccess::get().cast<const e::CollectMetricsExec>(physical) || e::CurrentAccess::get().cast<const e::FilterExec>(physical) ||
-                     e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || e::CurrentAccess::get().cast<const e::ExpandExec>(physical)) &&
+                     e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || (e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical))) &&
                     physical->children()[0]->fast_equals(*narrow->parent()->region()) &&
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
                 // Expand owns a complete immediate-parent computation input.
                 // Keep source-free recipes and preceding Sort/Limit outside
                 // its strict single-proxy native body, even at the root.
-                if (e::CurrentAccess::get().cast<const e::ExpandExec>(physical)) break;
+                if ((e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical))) break;
                 // Only certified ordered P/F needs a one-step property cut.
                 // Ordinary local chains keep their original compilation path.
                 if(e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) &&
@@ -514,7 +515,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 require(region.steps.empty(),"native Union root acquired unrelated local steps");
                 for(const auto &parent:united->parents())region.parents.push_back(visit(parent,next_evaluation_scope++));
             }
-        } else if (e::CurrentAccess::get().cast<const e::ExpandExec>(boundary->region())) {
+        } else if (e::CurrentAccess::get().cast<const e::ExpandExec>(boundary->region()) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(boundary->region())) {
             const auto expand = native_expand_input(*current);
             require(expand == boundary, "Expand lost its actual generated input");
             if (current != boundary) {

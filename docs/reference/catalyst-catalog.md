@@ -413,7 +413,7 @@ NativeReadSession的原Aggregation现在有实际强Connection的factory与按�
 
 ### PG COUNT 到原两阶段聚合的交接
 
-[永久LP适配器](../../modules/query/native_planning/src/catalyst_query.cpp)消费 PG 已绑定的 COUNT 描述，构造真实 Aggregate/AggregateExpression/native 函数定义，再交同一 NativeReadSession 默认阶段。1-based 聚合槽按实际作用域与类型取原属性，重复调用和公开别名不按名称合并；未分组源属性不能逃逸到结果。原有运行证据覆盖单固定输入、全局或一个实际 INTEGER/BIGINT 分组属性及已支持 WHERE；下述输入组合、分组元组及 HAVING 新增源码没有复用为运行验收。
+[永久LP适配器](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)消费 PG 已绑定的 COUNT 描述，构造真实 Aggregate/AggregateExpression/native 函数定义，再交同一 NativeReadSession 默认阶段。1-based 聚合槽按实际作用域与类型取原属性，重复调用和公开别名不按名称合并；未分组源属性不能逃逸到结果。原有运行证据覆盖单固定输入、全局或一个实际 INTEGER/BIGINT 分组属性及已支持 WHERE；下述输入组合、分组元组及 HAVING 新增源码没有复用为运行验收。
 
 函数来源仍由[原PG Aggref适配](../../modules/frontend/postgres/src/pg/plan_adapter.c)核实际 aggfnoid、pg_catalog namespace、ordinary kind/split/level 与 ACL/cache 依赖；NativeQuery 携 canonical 指令，不携可独立复核的 OID。当前参数、DISTINCT/FILTER 及原生聚合资格见下文和 [RewriteDistinctAggregates 消费者](catalyst-rules.md#rewrite-distinct-aggregates)，不再沿用历史的 COUNT(column)-only 拒绝域。全局 COUNTSTAR-only 继续沿[零列行域](rdd-core.md#native-zero-column-row-domain)交接，未使用的聚合描述不被人为公开引用来阻止 ColumnPruning。
 

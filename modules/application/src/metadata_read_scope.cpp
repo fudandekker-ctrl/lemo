@@ -258,4 +258,18 @@ DeliveredQueryResult MetadataReadPlanningJobs::run_job(CompiledQuery job) {
     } catch(...) {scope->finish(false);throw;}
 }
 
+std::optional<MetadataReadPlanningJobs> bind_metadata_read_jobs(
+    PlanningJobExecutor *jobs, MetadataReadManager *manager, const TableCatalog &fixed,
+    const std::function<MetadataTable(const std::string &)> &resolve_table) {
+    if (!jobs) return std::nullopt;
+    std::vector<MetadataReadJobVersion> versions;
+    if (manager) {
+        for (const auto &[name, table] : fixed) {
+            if (table.snapshot)
+                versions.push_back({resolve_table(name), *table.snapshot, table.schema});
+        }
+    }
+    return std::optional<MetadataReadPlanningJobs>(std::in_place, *jobs, manager, std::move(versions));
+}
+
 }

@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/master/task_scheduler.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/master/query_service.hpp"
@@ -365,6 +366,29 @@ void default_pipeline_composition() {
                     jobs.calls==size_t(collected_exists),
                     "default and optional-off IN/NOT IN/EXISTS retain validated artifacts and actual preparation");
             }
+        }
+        conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", "-1");
+        for (auto kind : {NativeJoinKind::Right, NativeJoinKind::Full}) {
+            const TableDefinition join_source({"outer-join-must-not-open.parquet"},
+                {{1,"k",{TypeKind::BigInt},true}});
+            const TableCatalog inputs{{"outer_left",join_source},{"outer_right",join_source}};
+            auto join_query = test::join_query_fixture(inputs,"outer_left","outer_right",kind);
+            auto planned = application.compile(join_query,inputs,conf,configuration,
+                identity(),session_identity(),[]{},join_query.native_blocks[0].output_schema);
+            std::function<bool(const NativeTaskFragment &)> qualified;
+            qualified = [&](const NativeTaskFragment &fragment) {
+                if (fragment.format_version == (kind == NativeJoinKind::Right ? 92u : 93u))
+                    return native_task_protocol(fragment) == 104;
+                if (is_native_region(fragment))
+                    for (const auto &node : decode_native_region(fragment).nodes)
+                        if (qualified(node.fragment)) return true;
+                return false;
+            };
+            bool actual_consumer = false;
+            for (const auto &stage : planned.query.stages)
+                if (stage.native_fragment && qualified(*stage.native_fragment)) actual_consumer = true;
+            check(planned.query.validation && planned.query.result_action_factory && actual_consumer,
+                "default and optional-off Right/Full SMJ must pass formal RDD-to-EP validation");
         }
         for (auto kind : {NativeQueryKind::IntersectAll, NativeQueryKind::ExceptAll}) {
             auto set = test::scan_query_fixture("default_source", fixed);
@@ -734,7 +758,7 @@ int main() {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
-        }));
+        }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         std::cerr << "NATIVE_READ phase=provenance\n"; actual_native_owner_provenance();
         std::cerr << "NATIVE_READ phase=contracts\n"; contracts();
         std::cerr << "NATIVE_READ phase=default_batches\n"; default_batch_assembly();

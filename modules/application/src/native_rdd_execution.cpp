@@ -1,7 +1,9 @@
 #include "lemo/execution/query_execution_errors.hpp"
 #include "native_rdd_execution_internal.hpp"
+#include "native_rdd_graph_compiler.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
@@ -33,6 +35,7 @@
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/plan/source_inputs.hpp"
+#include "lemo/plan/capacity.hpp"
 #include "lemo/rdd/dependency.hpp"
 #include <algorithm>
 #include <set>
@@ -45,11 +48,10 @@ namespace pc = p::compilation;
 namespace e = execution;
 namespace c = catalyst;
 using namespace native_rdd_execution_detail;
-namespace pc = physical::compilation;
-NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
+NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema,
         execution::PlanningDispatcher planning_owner, NativeJobCaptures *action_captures,
-        const std::vector<NativeRDDPath> &source_read_paths) {
+        const std::vector<NativeRDDPath> &source_read_paths, ObserverBuilder &build_observer) {
     auto access = e::CurrentAccess::get();
     if (planning_owner) planning_owner.assert_owner_thread();
     else planning_owner = access.dispatcher();
@@ -573,6 +575,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             std::optional<std::vector<std::optional<uint32_t>>>{};
         const bool local_body=region.root==region.boundary && bool(local_mapping);
         const auto expand=e::CurrentAccess::get().cast<const e::ExpandExec>(region.root->region());
+        const auto replicate=e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(region.root->region());
+        const bool generated_body=bool(expand) || bool(replicate);
         const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary);
         const bool aggregate_body=aggregate && region.root==aggregate;
         const bool expanded_partial = aggregate_body && aggregate->phase_binding()->phase() == c::AggregateMode::Partial &&
@@ -606,7 +610,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             require(inserted.second || same_column(inserted.first->second,column),
                 "native input ExprId is ambiguous across actual producer outputs");
         };
-        if(!grouped && !united_body && !union_after_cutoff && !expand_after_cutoff && !expand)for(const auto parent_index:region.parents) {
+        if(!grouped && !united_body && !union_after_cutoff && !expand_after_cutoff && !generated_body)for(const auto parent_index:region.parents) {
             const auto &parent=outputs.at(parent_index);const auto &attributes=parent.layout->business_attributes();
             for(size_t i=0;i<attributes.size();++i) {
                 // AttributeSeq binds the first occurrence. The complete input
@@ -662,7 +666,29 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         } else if(topk_body && topk_final) {
             const auto &phase=*topk->phase_binding();const auto &input=phase.input_layout()->business_attributes();
             value_references=projected_references(phase.actual()->project_list(),input,passthrough_references(input,input_columns));
-        } else if (expand) {
+        } else if (join_body && region.parents.at(0) == region.parents.at(1)) {
+            const auto &parent = outputs.at(region.parents[0]);
+            for (auto input : {join->left_input(), join->right_input()}) {
+                std::vector<e::SparkPlan::Ptr> steps;
+                for (auto leaf = input; auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf);
+                        leaf = narrow->parent()) steps.push_back(narrow->region());
+                auto current = parent.layout->business_attributes();
+                auto references = passthrough_references(current, input_columns);
+                for (auto step = steps.rbegin(); step != steps.rend(); ++step) {
+                    require((*step)->children().size() == 1 && same_attributes((*step)->children()[0]->output(), current),
+                        "native shared Join input lost its actual child attributes");
+                    if (auto project = ::lemo::native_project_view(*step))
+                        references = projected_references(project->project_list(), current, references);
+                    current = (*step)->output();
+                }
+                require(same_attributes(current, input->region()->output()) &&
+                    std::all_of(references.begin(), references.end(), [](const auto &value) { return bool(value); }),
+                    "native shared Join input requires direct producer columns");
+            }
+            // Two reads of the same dataset can contribute different rows to
+            // one joined tuple. Do not inherit a single ValueId for both sides.
+            value_references.resize(layout->business_attributes().size());
+        } else if (generated_body) {
             // Every generated ordinal is a new value, including equal ExprIds.
             value_references.resize(layout->business_attributes().size());
         } else if(!region.steps.empty()) {
@@ -715,7 +741,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     "native local expression provenance differs from its actual child output");
                 if(const auto project=::lemo::native_project_view(step))
                     value_references=projected_references(project->project_list(),current,value_references);
-                else if (e::CurrentAccess::get().cast<const e::ExpandExec>(step))
+                else if (e::CurrentAccess::get().cast<const e::ExpandExec>(step) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(step))
                     value_references.assign(step->output().size(), {}); // Every expanded value is a fresh occurrence.
                 else require(bool(e::CurrentAccess::get().cast<const e::CollectMetricsExec>(step)) || bool(e::CurrentAccess::get().cast<const e::FilterExec>(step)) ||
                     bool(e::CurrentAccess::get().cast<const e::BaseLimitExec>(step)) || bool(e::CurrentAccess::get().cast<const e::SortExec>(step)) ||
@@ -933,7 +959,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     p::ConsumptionDomain::Complete:p::ConsumptionDomain::CoPartitioned):p::ConsumptionDomain::PerPartition;
                 add_input(0,parent.ref,parent.output,parent.schema,domain);
             }
-            if (expand) {
+            if (generated_body) {
                 const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
                 require(body && region.root == region.boundary && region.steps.empty() && region.parents.size() == 1 &&
                     body->parent() == lineage.at(region.parents[0]).root && description.inputs.size() == 1 &&
@@ -946,7 +972,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 duckdb::child_list_t<duckdb::LogicalType> fields;
                 for (const auto &column : description.outputs[0].columns) fields.emplace_back(column.name, column.type);
                 p::GeneratorSpec spec;
-                spec.function = "spark_expand";
+                spec.function = replicate ? "spark_replicate_rows" : "spark_expand";
                 spec.parameters = expressions;
                 spec.seed = p::SeedMode::PerSeedRow;
                 spec.result_type = duckdb::LogicalType::STRUCT(std::move(fields));
@@ -1400,7 +1426,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 selection->inputs.push_back({physical->children()[side],input,outputs.at(region.parents[side]).schema,
                     e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input)?NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary});
             }
-        } else if (expand) {
+        } else if (generated_body) {
             const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
             selection = NativeRDDRegionSelection{region.root, {{region.root->region()->children()[0], body->parent(),
                 outputs.at(region.parents[0]).schema,
@@ -1450,7 +1476,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             selection=NativeRDDRegionSelection{region.root,{{region.root->region(),region.root,shuffle->input_schema()}}};
         }
         encodings.emplace(node_id,Encoding{region.root,request.kind,output_schema,request.selected_node,std::move(selection),layout,{},{}});
-        if (expand) encodings.at(node_id).expand = expand->output().empty() ? ExpandEncoding::MarkerBody : ExpandEncoding::Body;
+        if (generated_body) encodings.at(node_id).expand = expand && expand->output().empty() ? ExpandEncoding::MarkerBody : ExpandEncoding::Body;
         if(keyed_sort_inputs.count((region.root ? &*region.root : nullptr)))encodings.at(node_id).keyed=KeyedEncoding::LocalSort;
         else if(keyed_readers.count((region.root ? &*region.root : nullptr)) || keyed_finals.count((region.root ? &*region.root : nullptr)))
             encodings.at(node_id).keyed=KeyedEncoding::Chain;
@@ -1660,7 +1686,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             b.shuffle_id,b.exchange_id,b.producer_stage,b.output_port,b.buckets});
     }
     if(!observer_bindings.empty())adaptive->materialization_observer=
-        make_native_shuffle_query_stage_observer(std::move(observer_bindings), planning_owner);
+        build_observer(std::move(observer_bindings), planning_owner);
     validate_adaptive_shuffle_read_policy(query,*adaptive->shuffle_read_policy);
     query.adaptive=std::move(adaptive);
     // Preserve the existing rejection/compilation order before publishing any

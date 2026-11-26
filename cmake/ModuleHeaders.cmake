@@ -1,29 +1,17 @@
 # Public headers retain their lemo/... spelling in both build projects.
-include_directories(
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/application/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/data/metadata/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/data/storage/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/data/table/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/data/transaction/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/distributed/master/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/distributed/master/client/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/distributed/protocol/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/distributed/rdd/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/distributed/runtime_filter/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/distributed/scheduler/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/distributed/task_backend/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/engine/duckdb/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/engine/executor/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/engine/result/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/foundation/common/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/foundation/configuration/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/foundation/transport/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/frontend/postgres/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/query/catalyst/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/query/execution/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/query/native_planning/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/query/optimizer/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/query/plan/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/query/spark_task/include"
-  "${CMAKE_CURRENT_LIST_DIR}/../modules/query/sql_configuration/include"
-)
+# Shared by both toolchains and by targets that only use common header contracts.
+add_library(lemo_common_headers INTERFACE)
+target_include_directories(lemo_common_headers INTERFACE
+  "${CMAKE_CURRENT_LIST_DIR}/../modules/foundation/common/include")
+
+add_library(lemo_application_headers INTERFACE)
+target_include_directories(lemo_application_headers INTERFACE
+  "${CMAKE_CURRENT_LIST_DIR}/../modules/application/include")
+
+add_library(lemo_master_headers INTERFACE)
+target_include_directories(lemo_master_headers INTERFACE
+  "${CMAKE_CURRENT_LIST_DIR}/../modules/distributed/master/include")
+
+add_library(lemo_native_planning_headers INTERFACE)
+target_include_directories(lemo_native_planning_headers INTERFACE
+  "${CMAKE_CURRENT_LIST_DIR}/../modules/query/native_planning/include")

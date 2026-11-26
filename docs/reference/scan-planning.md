@@ -2,7 +2,7 @@
 
 > 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](../design/README.md)为准，不据本文旧实现另定架构。
 
-整图隔离迁移中的 [fixed Scan provider](../../modules/query/native_planning/src/fixed_scan.cpp)使用显式 owner 参数与 `NativeFixedSplitProvider` typed closure；默认分片和显式空策略拒绝仍分开。NativeFixedInput、Scan、Batch 与 InputPartition 是同一真实规划图内的 managed 实例，原固定目录仅从纯值 TableCatalog 创建内部原生 payload，Scan/partition 以 Member 保留同一个 input。范围只派生一次，策略结果仍先完整覆盖验证再发布 partition，失败不缓存；成功缓存仍归 BatchScanExec。此处不更改分片算法、reader 或 Task wire；规划外消费者继续从既有 `native_fixed_uri_input` 导出纯值 artifact，不跨 GC 持有规划 Borrow。源码尚未构建或运行，不能把历史扫描结果当作该存储迁移的验证。
+整图隔离迁移中的 [fixed Scan provider](../../modules/query/native_planning/src/catalyst_ingress/fixed_scan.cpp)使用显式 owner 参数与 `NativeFixedSplitProvider` typed closure；默认分片和显式空策略拒绝仍分开。NativeFixedInput、Scan、Batch 与 InputPartition 是同一真实规划图内的 managed 实例，原固定目录仅从纯值 TableCatalog 创建内部原生 payload，Scan/partition 以 Member 保留同一个 input。范围只派生一次，策略结果仍先完整覆盖验证再发布 partition，失败不缓存；成功缓存仍归 BatchScanExec。此处不更改分片算法、reader 或 Task wire；规划外消费者继续从既有 `native_fixed_uri_input` 导出纯值 artifact，不跨 GC 持有规划 Borrow。源码尚未构建或运行，不能把历史扫描结果当作该存储迁移的验证。
 
 ## 数据流与接口
 
@@ -123,7 +123,7 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 |---|---|
 | PG 绑定 | [plan_adapter.c](../../modules/frontend/postgres/src/pg/plan_adapter.c) 的 `get_bindings` 对无缓存来源去重后调用 `lemo_pg_read_sources`，随后验证映射；有缓存种子则复核描述。[resident.c](../../modules/frontend/postgres/src/pg/resident.c) 的来源读取和映射 DDL 也使用 read_context，本地 Context 最后释放 |
 | 执行刷新 | [pg_gateway.cpp](../../modules/frontend/postgres/src/pg_gateway.cpp) 的 `Session::refresh` 逐来源匹配 Schema、替换 snapshot；`execute` 随后提交。[cluster.cpp](../../modules/application/src/cluster.cpp) 的 read_context 回调逐名称调用 resolve，lower 又按固定 revision 解析；没有跨来源原子获取 |
-| 规划匹配 | [query.cpp](../../modules/query/native_planning/src/query.cpp) 的 `compile_native_query` 来源绑定 核对版本身份；[SourceSnapshot](../../modules/foundation/common/include/lemo/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含事务身份或释放能力 |
+| 规划匹配 | [query.cpp](../../modules/query/native_planning/src/query/query.cpp) 的 `compile_native_query` 来源绑定 核对版本身份；[SourceSnapshot](../../modules/foundation/common/include/lemo/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含事务身份或释放能力 |
 | 普通/内部来源 | [scan.cpp](../../modules/data/table/src/scan.cpp) 的 `ScanPlanner::plan` 仅 load+plan；[internal.cpp](../../modules/data/table/src/internal.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
 | 独立 Iceberg pin | [service.cpp](../../modules/data/transaction/src/iceberg/service.cpp) 先 begin_read_transaction，再取得固定描述。默认调用 PlanFiles，Master 规划按[只读事务协议](metadata-service.md#单表只读事务协议)自行枚举固定 manifest。[sqlite_store.cpp](../../modules/data/metadata/src/iceberg/sqlite_store.cpp) 以 Catalog/transaction ID 持久记录事务与私有 pin 映射，提交/回滚原子更新终态与保护，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
 | 管理入口 | [metadata_execution.cpp](../../modules/application/src/metadata_execution.cpp) 提供 begin-read/commit-read/abort-read 事务管理调用；另提供 cancel-read 获取取消围栏；自动收尾由入口读取作用域承担 |

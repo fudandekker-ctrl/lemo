@@ -763,7 +763,7 @@ children 始终为 values 后接唯一 ListQuery，普通复制重建 value 惰�
 
 类型检查顺序保留长度、位置计算类型、原生排序资格。长度/类型不匹配保留 IN_SUBQUERY_LENGTH_MISMATCH/IN_SUBQUERY_DATA_TYPE_MISMATCH 及源参数键，显示类型为实际 DuckDB 类型。原生类型需由 adapter 先完成统一：比较每列的完整 native LogicalType（含 collation），忽略合成外层行的显示列名；嵌套 native STRUCT 名字仍属计算类型，未完成统一时明确不兼容，不在该节点另造 Spark 类型规则。该差异不应由 Gather 回退消除；输入统一/显式转换继续由原生绑定 adapter 负责。
 
-[bind_in_subquery](../../modules/query/native_planning/src/catalyst_expression.cpp)以真实 native bind_named_struct/bind_order 生成 NativeInSubqueryBinding，保存左右列类型、可选 struct 绑定和排序家族事实，无 user 数据或子查询执行。缺证明时返回未绑定失败；左右类型变化、派生行名字变化使旧证明失效，须重新绑定。改 ExprId 而计算类型/名字不变时，复制后的派生行引用新输入，不能复用旧 value 树。结构身份/hash 包含完整原生签名及显式 legacy 配置，防 C++ 显式配置混用造成 nullable 错误等价；这是 SQLConf 查询快照的语言适配。
+[bind_in_subquery](../../modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp)以真实 native bind_named_struct/bind_order 生成 NativeInSubqueryBinding，保存左右列类型、可选 struct 绑定和排序家族事实，无 user 数据或子查询执行。缺证明时返回未绑定失败；左右类型变化、派生行名字变化使旧证明失效，须重新绑定。改 ExprId 而计算类型/名字不变时，复制后的派生行引用新输入，不能复用旧 value 树。结构身份/hash 包含完整原生签名及显式 legacy 配置，防 C++ 显式配置混用造成 nullable 错误等价；这是 SQLConf 查询快照的语言适配。
 
 [catalyst_in_subquery](../../modules/engine/duckdb/tests/in_subquery_test.cpp)验证左右 nullable×legacy 矩阵、children/references、真实 Unevaluable/模式、scalar/multi value、clone/复制与原生证明失效重绑、长度/类型/缺绑定错误，以及 SimplifyBinaryComparisonSuite 的 SPARK-43413 对应真实 InSubquery Boolean literal 消费。重复逻辑字段名通过已支持的原生位置表示构造，实际 DuckDB 常量计算检查位置值及字段注释；这不是子查询计算测试。未降低 InSubquery 在已给出输入布局后仍由 native compiler 拒绝。
 

@@ -217,7 +217,7 @@ e::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const Nativ
     std::vector<e::PlanningBorrow<const NativeNarrowPlanningRDD>> prefix;
     e::PlanningBorrow<const NativeNarrowPlanningRDD> expand;
     while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current)) {
-        if (access.cast<const e::ExpandExec>(narrow->region())) { expand = narrow; break; }
+        if (access.cast<const e::ExpandExec>(narrow->region()) || access.cast<const e::ReplicateRowsExec>(narrow->region())) { expand = narrow; break; }
         if (!::lemo::is_native_projection(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region())) return {};
         prefix.push_back(narrow);
         current = narrow->parent();

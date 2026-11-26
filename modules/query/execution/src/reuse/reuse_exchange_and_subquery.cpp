@@ -21,8 +21,11 @@
 #include "lemo/execution/subquery.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <unordered_map>
+#include <algorithm>
 namespace lemo::execution::reuse {
 namespace c = catalyst;
 namespace {
@@ -34,6 +37,58 @@ struct PlanEqual {
         return left->fast_equals(*right);
     }
 };
+using Exchange = PlanningBorrow<const exchange::Exchange>;
+using Shuffle = PlanningBorrow<const exchange::ShuffleExchangeExec>;
+
+SparkPlan::Ptr project_occurrence(PlanningOwnerAccess &access, Exchange producer, Exchange occurrence,
+        c::LogicalPlan::Ptr logical) {
+    const auto original = producer->output(), expected = occurrence->output();
+    if (original.size() != expected.size()) return {};
+    ProjectExec::NamedList aliases;
+    for (size_t i = 0; i < original.size(); ++i) {
+        const auto attribute = expected[i];
+        auto alias = c::NodeFactory<c::Alias>::make(access, original[i], attribute->name(),
+            attribute->expr_id(), attribute->qualifier(), std::optional<c::Metadata>(attribute->metadata()));
+        if (!alias->to_attribute()->fast_equals(*attribute)) return {};
+        aliases.push_back(alias);
+    }
+    auto projected = c::NodeFactory<ProjectExec>::make(access, std::move(aliases), producer);
+    projected->copy_tags_from(*occurrence);
+    projected->set_tag_value(SparkPlan::LOGICAL_PLAN_TAG, logical);
+    projected->set_tag_value(ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE, true);
+    return projected;
+}
+
+c::LogicalPlan::Ptr requirements_occurrence(PlanningOwnerAccess &access, Shuffle shuffle) {
+    if (!shuffle || shuffle->shuffle_origin() != exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
+            shuffle->advisory_partition_size() ||
+            !access.cast<const c::HashPartitioning>(shuffle->output_partitioning()) || !shuffle->deterministic()) return {};
+    const auto logical = shuffle->child()->logical_link();
+    if (!logical) return {};
+    const auto physical_output = shuffle->output(), logical_output = logical->output();
+    if (physical_output.size() != logical_output.size() || !std::equal(physical_output.begin(), physical_output.end(),
+            logical_output.begin(), [](const auto &physical, const auto &bound) {
+                // Physical Filter can prove non-nullability that the LP does not expose.
+                return (!physical->nullable() || bound->nullable()) &&
+                    physical->with_nullability(bound->nullable())->fast_equals(*bound);
+            })) return {};
+    return logical;
+}
+
+SparkPlan::Ptr reuse_native_join_shuffle(PlanningOwnerAccess &access, SparkPlan::Ptr node) {
+    const auto join = access.cast<const joins::SortMergeJoinExec>(node);
+    if (!join || join->is_skew_join() || !access.cast<const c::Inner>(join->join_type())) return {};
+    const auto left = access.cast<const SortExec>(join->left()), right = access.cast<const SortExec>(join->right());
+    if (!left || !right || left->global() || right->global()) return {};
+    const auto producer = access.cast<const exchange::ShuffleExchangeExec>(left->child());
+    const auto occurrence = access.cast<const exchange::ShuffleExchangeExec>(right->child());
+    const auto left_logical = requirements_occurrence(access, producer), right_logical = requirements_occurrence(access, occurrence);
+    if (!left_logical || !right_logical || left_logical == right_logical ||
+            !producer->canonicalized()->fast_equals(*occurrence->canonicalized())) return {};
+    auto projected = project_occurrence(access, producer, occurrence, right_logical);
+    return projected ? join->with_new_children({left, right->with_new_children({projected})}) : SparkPlan::Ptr{};
+}
+
 }
 SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
     auto access = c::CurrentAccess::get();
@@ -50,26 +105,16 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
                 bits.contains_pattern(c::TreePattern::PLAN_EXPRESSION);
         }, c::unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
             if (exchange_reuse_enabled()) {
-                if (auto exchange_plan = c::CurrentAccess::get().cast<const exchange::Exchange>(node)) {
-                    const bool native_hash = fields_.get<2>();
+                const bool native_hash = fields_.get<2>();
+                if (native_hash) if (auto joined = reuse_native_join_shuffle(access, node)) return joined;
+                if (auto exchange_plan = access.cast<const exchange::Exchange>(node)) {
                     if (native_hash && (!access.cast<const exchange::ShuffleExchangeExec>(exchange_plan) ||
                             !access.cast<const c::HashPartitioning>(exchange_plan->output_partitioning()) ||
-                            !access.cast<const c::RepartitionByExpression>(exchange_plan->logical_link())))
-                        return {};
+                            !access.cast<const c::RepartitionByExpression>(exchange_plan->logical_link()))) return {};
                     auto cached = exchanges.emplace(exchange_plan->canonicalized(), exchange_plan).first->second;
                     if (native_hash && cached != exchange_plan) {
-                        const auto original = cached->output(), occurrence = exchange_plan->output();
-                        if (original.size() != occurrence.size()) return {};
-                        ProjectExec::NamedList aliases;
-                        for (size_t i = 0; i < original.size(); ++i) {
-                            auto attribute = occurrence[i];
-                            auto alias = c::NodeFactory<c::Alias>::make(access, original[i], attribute->name(),
-                                attribute->expr_id(), attribute->qualifier(), std::optional<c::Metadata>(attribute->metadata()));
-                            if (!alias->to_attribute()->fast_equals(*attribute)) return {};
-                            aliases.push_back(alias);
-                        }
-                        auto projected = c::NodeFactory<ProjectExec>::make(access, aliases, cached);
-                        projected->copy_tags_from(*exchange_plan);
+                        auto projected = project_occurrence(access, cached, exchange_plan, exchange_plan->logical_link());
+                        if (!projected) return {};
                         return projected;
                     }
                     if (cached != exchange_plan)

@@ -1,6 +1,7 @@
 #pragma once
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/master/compiled_query.hpp"
+#include "lemo/plan/logical.hpp"
 namespace lemo {
 class MetadataReadScope : public ExecutionLifecycle {
 public:
@@ -41,5 +42,10 @@ private:
     MetadataReadManager *manager_;
     const std::vector<MetadataReadJobVersion> versions_;
 };
+
+// Bind preparation Jobs to the snapshots selected for the parent query.
+std::optional<MetadataReadPlanningJobs> bind_metadata_read_jobs(
+    PlanningJobExecutor *, MetadataReadManager *, const TableCatalog &,
+    const std::function<MetadataTable(const std::string &)> &resolve_table);
 
 }

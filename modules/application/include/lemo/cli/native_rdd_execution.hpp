@@ -41,9 +41,7 @@ private:
     };
     std::vector<ShuffleBinding> shuffles_;
     std::vector<ReadBinding> reads_;
-    friend NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr,
-        physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &, execution::PlanningDispatcher,
-        NativeJobCaptures *, const std::vector<NativeRDDPath> &);
+    friend struct NativeRDDGraphCompiler;
     NativeResultPlanBinding(execution::PlanningObjectIdentity plan, std::shared_ptr<const ExecutionPlanValidation> validation)
         : plan_(std::move(plan)), validation_(std::move(validation)) {}
     execution::PlanningObjectIdentity plan_;

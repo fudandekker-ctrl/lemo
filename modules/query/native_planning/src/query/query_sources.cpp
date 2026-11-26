@@ -1,0 +1,126 @@
+#include "query_internal.hpp"
+#include "../shared/fixed_source.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/duckdb/types.hpp"
+#include "lemo/native_planning/task.hpp"
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/main/client_context_state.hpp>
+#include <duckdb/main/connection.hpp>
+#include <duckdb/parser/expression/columnref_expression.hpp>
+#include <duckdb/parser/expression/function_expression.hpp>
+#include <duckdb/parser/expression/star_expression.hpp>
+#include <duckdb/parser/query_node/select_node.hpp>
+#include <duckdb/parser/statement/select_statement.hpp>
+#include <duckdb/parser/tableref/subqueryref.hpp>
+#include <duckdb/parser/tableref/table_function_ref.hpp>
+#include <set>
+#include <stdexcept>
+
+namespace lemo::native_query_detail {
+namespace d = duckdb;
+namespace {
+void require(bool ok, const char *message) {
+    if (!ok) throw std::invalid_argument(message);
+}
+}
+namespace {
+// Compile-only projection metadata. Fixed source types/identity/statistics stay
+// in the existing connection-local native source registry, not a catalog view.
+struct QuerySourceState : d::ClientContextState {
+    using Projection = std::vector<std::pair<std::string,std::string>>;
+    std::map<uint32_t,Projection> projections;
+};
+constexpr const char *query_sources_key = "lemo_native_query_sources_v1";
+}
+d::unique_ptr<d::TableRef> logical_source(d::Connection &connection,uint32_t port) {
+    const auto sources=connection.context->registered_state->Get<QuerySourceState>(query_sources_key);
+    require(sources && sources->projections.count(port),"native query source not registered");
+    const auto &projection=sources->projections.at(port);
+    const auto input_alias=d::Identifier("__cspark_source_input_"+std::to_string(port));
+    auto function=d::make_uniq<d::FunctionExpression>(d::Identifier(native_source_function(port)),
+        d::vector<d::unique_ptr<d::ParsedExpression>>{});
+    function->SetQualifiedName(d::QualifiedName("system","main",d::Identifier(native_source_function(port))));
+    auto input=d::make_uniq<d::TableFunctionRef>();input->function=std::move(function);input->alias=input_alias;
+    auto select=d::make_uniq<d::SelectNode>();select->from_table=std::move(input);
+    if(projection.empty())select->select_list.push_back(d::make_uniq<d::StarExpression>());
+    else for(const auto &column:projection) {
+        // Qualify internal columns: a missing physical column must never bind
+        // to an enclosing query's same-named column.
+        auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(column.first),input_alias);
+        value->SetAlias(d::Identifier(column.second));select->select_list.push_back(std::move(value));
+    }
+    auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(select);
+    return d::make_uniq<d::SubqueryRef>(std::move(statement));
+}
+NativeTaskSource register_source(d::Connection &connection,NativeTaskSource logical,const TableDefinition &fixed,const NativePlanningOptions &options) {
+    auto physical=logical;
+    auto layout=options.source_layout?options.source_layout(logical.identity,fixed):std::optional<NativeSourceLayout>{};
+    if(layout) {
+        validate_schema(layout->physical_schema);
+        require(layout->logical_to_physical.size()==logical.schema.size(),"native source layout mapping width");
+        std::set<uint32_t> used;
+        for(size_t index=0;index<logical.schema.size();++index) {
+            const auto position=layout->logical_to_physical[index];
+            require(position<layout->physical_schema.size() && used.insert(position).second,"native source layout mapping position");
+            const auto &field=layout->physical_schema[position];const auto &expected=logical.schema[index];
+            require(field.name==expected.name && field.type==expected.type && (!field.nullable || expected.nullable),
+                "native source layout logical field mismatch");
+        }
+        physical.schema=layout->physical_schema;
+    }
+    std::optional<uint64_t> estimated_rows;
+    if (fixed.statistics && fixed.statistics->rows_known) {
+        require(!fixed.empty_source || fixed.statistics->rows == 0, "empty native source has nonzero row statistics");
+        estimated_rows = fixed.statistics->rows;
+    }
+    NativeSourceRanges ranges;
+    if (fixed.statistics) for (size_t index = 0; index < logical.schema.size(); ++index) {
+        const auto &field = logical.schema[index];
+        const auto found = fixed.statistics->columns.find(field.id);
+        const bool usable = found != fixed.statistics->columns.end() && statistics_has_exact_range(found->second, field.type);
+        log_planning_decision("source_statistics","source_range_decision",[&](LogRecord &record) {
+            record.field("source_port",uint64_t(logical.port)).field("column_id",uint64_t(field.id))
+                .field("column",field.name).field("usable",uint64_t(usable));
+            if(found==fixed.statistics->columns.end()) {
+                record.field("reason","missing-column-statistics")
+                    .field("evidence",statistics_unavailable_name(fixed.statistics->column_evidence.unavailable));
+                return;
+            }
+            const auto &column=found->second;
+            record.field("has_minimum",uint64_t(column.minimum.has_value()))
+                .field("has_maximum",uint64_t(column.maximum.has_value()))
+                .field("range_exact",uint64_t(column.range_exact))
+                .field("evidence",statistics_unavailable_name(column.range_evidence.unavailable))
+                .field("origin",uint64_t(column.range_evidence.origin));
+        });
+        if (found == fixed.statistics->columns.end()) continue;
+        const auto &column = found->second;
+        if (!usable) continue;
+        const auto position = layout ? layout->logical_to_physical[index] : index;
+        const auto type = decode_duckdb_type(field.type);
+        const auto bound = [&](int64_t value) {
+            return field.type.kind == TypeKind::Date ? d::Value::DATE(d::date_t(static_cast<int32_t>(value))) :
+                d::Value::BIGINT(value).DefaultCastAs(type);
+        };
+        ranges.emplace(static_cast<uint32_t>(position), std::make_pair(bound(*column.minimum), bound(*column.maximum)));
+    }
+    QuerySourceState::Projection projection;
+    if(layout)for(size_t index=0;index<logical.schema.size();++index)
+        projection.emplace_back(physical.schema[layout->logical_to_physical[index]].name,logical.schema[index].name);
+    auto sources=connection.context->registered_state->GetOrCreate<QuerySourceState>(query_sources_key);
+    require(!sources->projections.count(physical.port),"native query source already registered");
+    register_native_fragment_source(connection,native_source_definition(physical),estimated_rows,ranges);
+    sources->projections.emplace(physical.port,std::move(projection));
+    return physical;
+}
+std::vector<NativeTaskSource> bind_sources(d::Connection &connection,const NativeQuery &query,const TableCatalog &fixed,const NativePlanningOptions &options) {
+    std::vector<NativeTaskSource> sources;
+    for(size_t i=0;i<query.relational->relations.size();++i) {
+        const auto &relation=query.relational->relations[i];
+        const auto &actual=require_fixed_native_source(relation,fixed,query.native_analysis_only);
+        auto source=register_source(connection,NativeTaskSource{relation.id,relation.table,actual.schema},actual,options);
+        sources.push_back(std::move(source));
+    }
+    return sources;
+}
+} // namespace lemo::native_query_detail

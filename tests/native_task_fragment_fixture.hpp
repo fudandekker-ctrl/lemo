@@ -1,8 +1,11 @@
 #pragma once
 #include "native_query_fixture.hpp"
-#include "../modules/query/native_planning/src/query_internal.hpp"
+#include "../modules/query/native_planning/src/query/query_internal.hpp"
 #include "lemo/native_planning/optimizer.hpp"
+#include "lemo/native_planning/query_binding.hpp"
 #include <duckdb/main/config.hpp>
+#include <duckdb/main/connection.hpp>
+#include <duckdb/main/database.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
 #include "lemo/native_planning/task.hpp"
 #include <duckdb/main/relation.hpp>

@@ -1,7 +1,7 @@
 #pragma once
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/execution/adaptive/stage_materialization_event.hpp"
-namespace lemo::execution::adaptive { class AQEShuffleReadExec; }
+namespace lemo::execution::adaptive { class AQEShuffleReadExec; class AdaptiveExecutionContext; }
 namespace lemo::native_aqe_detail { struct SourceObserverEnvelope; class SourceOwnerObserver; }
 namespace lemo {
 class NativeSourceReplanPrefix;
@@ -32,16 +32,18 @@ public:
     std::vector<NativeShuffleQueryStageBinding> bindings() const;
     // Prepared state shares retained runtime/outcome cells. It creates no
     // QueryStage, Submission or selected-output authority.
-    // The matching Job certifies source parents even for zero-Task EP domains.
-    Ptr prepare_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
-        std::shared_ptr<const ExecutionPlanSnapshot> proposed, std::vector<NativeShuffleQueryStageBinding>,
-        const NativeJobCompilation &) const;
+    // The compiler's sealed prefix carries the exact Job, cuts and aliases,
+    // including source parents for zero-Task EP domains.
+    Ptr prepare_revision(const NativeSourceReplanPrefix &) const;
     void install_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, Ptr prepared) const;
     // Compilation may inspect only this installed version and actual current
     // source records. A pending Stage is a valid boundary, not a completed input.
+    // An unsubmitted Stage additionally needs the actual source-cache witness;
+    // runtime/outcome/reader identity checks remain mandatory.
     void validate_replan_base(std::shared_ptr<const ExecutionPlanSnapshot>) const;
     NativeShuffleQueryStageBinding replan_input(
-        execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>) const;
+        execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>,
+        execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext> source_cache = {}) const;
     struct ReplanBinding {
         NativeShuffleQueryStageBinding binding;
         std::vector<execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>> aliases;
@@ -87,6 +89,19 @@ public:
     void abort_before_observer(std::exception_ptr) const;
     void Trace(cppgc::Visitor *) const override;
 private:
+    Ptr prepare_version(std::shared_ptr<const ExecutionPlanSnapshot> base,
+        std::shared_ptr<const ExecutionPlanSnapshot> proposed, std::vector<NativeShuffleQueryStageBinding>,
+        const NativeJobCompilation &) const;
+    void bind_compiled_aliases(const std::shared_ptr<const ExecutionPlanSnapshot> &base,
+        const std::shared_ptr<const ExecutionPlanSnapshot> &definition,
+        const std::vector<ReplanBinding> &) const;
+    void install_source_bindings(const std::shared_ptr<const ExecutionPlanSnapshot> &base,
+        const std::shared_ptr<const ExecutionPlanSnapshot> &definition,
+        const std::shared_ptr<const NativeJobCompilation> &, bool read_specs_replayed,
+        const std::vector<uint32_t> &retained,
+        const std::function<std::vector<ReplanBinding>(execution::PlanningOwnerAccess &)> &bindings,
+        const std::shared_ptr<const ExecutionPlanSnapshot> &installed) const;
+
     mutable cppgc::Member<const State> state_;
 };
 // Bound to one registry/query. A replay must create a fresh controller/registry.

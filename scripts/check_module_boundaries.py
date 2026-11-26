@@ -24,8 +24,6 @@ ALLOWED = {
     "scheduler": {"scheduler", "rdd"},
     "execution": {"execution", "catalyst", "rdd", "sql", "planning_owner", "planning_heap"},
     "rdd": {"rdd", "configuration"},
-    "execution": {"execution", "catalyst", "rdd", "sql", "planning_owner", "planning_heap"},
-    "rdd": {"rdd", "configuration"},
     "optimizer": {"optimizer", "plan", "common"},
     "runtime_filter": {"runtime_filter", "master", "plan", "protocol", "common"},
     "native_planning": {"planning_heap", "native_planning", "common", "protocol", "plan", "duckdb", "catalyst", "sql", "configuration"},
@@ -148,7 +146,17 @@ def main():
                 cancelled_leaf = ROOT / "modules/foundation/common/include/lemo/common/cancelled.hpp"
                 cancelled_identity = source_owner in {"catalyst", "execution"} and target == cancelled_leaf
                 native_batch_api = source_owner in {"catalyst", "execution"} and target == native_batch_leaf
-                if source_owner != "cli" and target_owner not in ALLOWED[source_owner] and not client_api and not fingerprint_api and not cancelled_identity and not native_batch_api:
+                # Metrics exchange carries an opaque engine-owned batch; RDD only stores the receipt.
+                metrics_receipt = source_owner == "rdd" and name == "lemo/common/task_metrics_state.hpp"
+                # Only the native metrics tap may observe the actual RDD TaskContext.
+                metrics_tap = (source == ROOT / MODULES["native_planning"] / "src/fragment/metrics.cpp"
+                               and name == "lemo/rdd/task_context.hpp")
+                # V2 write preparation uses the existing config exception identity.
+                write_exception = (source == ROOT / MODULES["execution"] / "src/datasources/v2/v2_writes.cpp"
+                                   and name == "lemo/configuration/spark_exception.hpp")
+                allowed = (target_owner in ALLOWED[source_owner] or client_api or fingerprint_api or cancelled_identity
+                           or native_batch_api or metrics_receipt or metrics_tap or write_exception)
+                if source_owner != "cli" and not allowed:
                     errors.append(f"{source.relative_to(ROOT)}: {source_owner} must not include {name}")
     # The production frontend's public plan closure cannot pull Stage/Task or
     # physical storage APIs back in through an indirect include.

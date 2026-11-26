@@ -1,7 +1,7 @@
 // Spark 4.0.1 UDF string-map JSON adapter; fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e. Apache 2.0.
 #include "lemo/catalyst/catalog/function_properties.hpp"
 #include "lemo/catalyst/trees/tree_node.hpp"
-#include "yyjson.hpp"
+#include <yyjson.hpp>
 #include <memory>
 #include <stdexcept>
 namespace lemo::catalyst {

@@ -3,6 +3,7 @@
 #include "native_rdd_compile_internal.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/spark_task/metrics.hpp"
+#include "lemo/spark_task/scan.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include "lemo/spark_task/tail.hpp"

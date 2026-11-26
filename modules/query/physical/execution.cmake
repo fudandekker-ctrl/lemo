@@ -14,7 +14,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/command_result.cpp
   modules/query/execution/src/command_result_exec.cpp
   modules/query/execution/src/sql_execution.cpp
-  modules/query/execution/src/metrics_completion.cpp
   modules/query/execution/src/aggregating_accumulator.cpp
   modules/query/execution/src/collect_metrics_exec.cpp
   modules/query/execution/src/metric/sql_metrics.cpp
@@ -65,4 +64,6 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/aggregate/sort_aggregate_exec.cpp modules/query/execution/src/aggregate/hash_aggregate_exec.cpp modules/query/execution/src/aggregate/agg_utils.cpp
   modules/query/execution/src/joins/base_join_exec.cpp modules/query/execution/src/joins/shuffled_join.cpp modules/query/execution/src/joins/sort_merge_join_exec.cpp modules/query/execution/src/joins/shuffled_hash_join_exec.cpp modules/query/execution/src/joins/cartesian_product_exec.cpp modules/query/execution/src/joins/broadcast_nested_loop_join_exec.cpp modules/query/execution/src/joins/broadcast_hash_join_exec.cpp
   modules/query/execution/src/exchange/validate_requirements.cpp)
-target_link_libraries(lemo_spark_execution PUBLIC lemo_planning_owner lemo_catalyst_plans lemo_catalyst_optimizer lemo_rdd lemo_protocol)
+target_link_libraries(lemo_spark_execution PUBLIC lemo_planning_owner lemo_catalyst_plans lemo_catalyst_optimizer lemo_rdd
+  PRIVATE lemo_configuration)
+target_include_directories(lemo_spark_execution PUBLIC modules/query/execution/include)

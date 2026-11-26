@@ -4,16 +4,13 @@
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
-#include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/native_preparations.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
-#include "lemo/plan/comparison.hpp"
 #include "lemo/master/native_job.hpp"
-#include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
-#include "lemo/spark_task/native_rdd_planning.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -29,207 +26,50 @@ const PlanStage &stage_at(const ExecutionPlan &plan,uint32_t id) {
 }
 struct LoweredReplan {
     SourceAdaptiveRevision revision;
+    std::unique_ptr<NativeSourceReplanCompilation> compilation;
+    std::unique_ptr<NativeSourceReplanPrefix> prefix;
     e::PlanningRoot<const NativeSourceShuffleStageRegistry> registry;
     e::PlanningRoot<const e::SparkPlan> physical;
 };
-// Compiler adaptation only. Source already chose this PP by its real cost;
-// the existing Coordinator remains the sole execution-version installer.
+// Source cost or cache selection precedes this compiler/prefix path. Numeric
+// identity, imported cuts and read specs all come from its signed product.
 LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
         std::shared_ptr<const ExecutionPlanSnapshot> initial,std::shared_ptr<const ExecutionPlanSnapshot> base,
         const std::shared_ptr<const NativeJobCompilation> &job,
-        const std::map<uint32_t,std::shared_ptr<const Materialization>> &sources,uint32_t consumer,
+        const std::map<uint32_t,std::shared_ptr<const Materialization>> &sources,
         NativeSourceReplanIds &identities) {
-    auto candidate=controller->provisional_replan_plan();
+    controller->validate_stage_reuse_selection();
+    const auto candidate=controller->provisional_replan_plan();
     require(candidate && job,"source graph replan requires a real provisional PP and compilation");
-    const auto expected=controller->input_plan()->output(), actual=candidate->output();
+    const auto expected=controller->input_plan()->output(),actual=candidate->output();
     require(expected.size()==actual.size(),"source graph changed public output arity");
-    for(size_t i=0;i<expected.size();++i)
+    for (size_t i=0;i<expected.size();++i)
         require(expected[i]->expr_id()==actual[i]->expr_id() && expected[i]->data_type()==actual[i]->data_type(),
             "source graph changed public ExprId or type");
-    const auto session=controller->context()->session();
-    auto backend=session->native_rdd_backend();require(bool(backend),"source replan has no native RDD backend");
-    candidate->bind_rdd_backend(backend);
-    auto rdd=candidate->execute();
-    auto wrapped=catalyst::NodeFactory<e::SQLPlanningRDD>::make(access,rdd,*session->sql_conf());
-    auto lowered=lower_native_rdd_execution(wrapped,
-        {physical::PlanId(native_physical::compilation_identity()),0},
+    auto compilation=NativeSourceReplanCompilation::compile(access,controller->context()->session(),controller->registry(),base,
+        candidate,{physical::PlanId(native_physical::compilation_identity()),0},
         physical::SessionId(native_physical::compilation_identity()),
-        stage_output_schema(stage_at(base->plan(),base->plan().result_stage),base->plan().result_port),access.dispatcher());
-    using Comparison=plan_comparison_detail::Comparison;
-    for(const auto &snapshot:lowered.query.snapshots)
-        require(std::any_of(base->plan().snapshots.begin(),base->plan().snapshots.end(),
-            [&](const auto &old) { return Comparison::same(snapshot,old); }),
-            "source graph replan introduced another fixed input snapshot");
-    std::map<std::string,std::vector<const PlanInput *>> fixed_inputs;
-    for(const auto &stage:base->plan().stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
-        if(!input.producer && !input.uri.empty())fixed_inputs[input.uri].push_back(&input);
-    for(const auto &stage:lowered.query.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
-        if(!input.producer && !input.uri.empty()) {
-            const auto found=fixed_inputs.find(input.uri);
-            require(found!=fixed_inputs.end() && std::any_of(found->second.begin(),found->second.end(),
-                [&](const auto *old) { return Comparison::same(input,*old); }),
-                "source graph replan changed a fixed external input contract");
-        }
-    const auto old_bindings=controller->registry()->bindings();
-    std::vector<NativeShuffleQueryStageBinding> bindings;
-    std::set<const e::PlanningRDD *> visited;
-    const std::function<void(e::PlanningRDD::Ptr)> collect=[&](auto node) {
-        if(!visited.insert(&*node).second)return;
-        if(auto reader=access.cast<const NativeShuffledPlanningRDD>(node))
-            bindings.push_back(lowered.result_plan.source_shuffle(access,reader,lowered.query));
-        for(auto input:node->inputs())collect(input);
-    };
-    collect(rdd);
-    std::map<int32_t,const NativeCompiledStage *> old_jobs;
-    for (const auto &stage : job->stages)
-        require(old_jobs.emplace(stage.id,&stage).second,"source replan has duplicate original Job Stage identities");
-    std::map<uint32_t,std::set<uint32_t>> source_parents;
-    for (const auto &stage : job->stages) for (auto parent : stage.parents) {
-        const auto found = old_jobs.find(parent);
-        require(found != old_jobs.end(),"source replan original Job has an absent parent");
-        source_parents[stage.execution_stage].insert(found->second->execution_stage);
-    }
-    std::set<uint32_t> retained;
-    const auto retain = [&](uint32_t first) {
-        std::vector<uint32_t> pending{first};
-        while (!pending.empty()) {
-            const auto id = pending.back(); pending.pop_back();
-            if (!retained.insert(id).second) continue;
-            require(id != base->plan().result_stage,"source replan cannot retain a submitted Result");
-            for (auto parent : source_parents[id]) pending.push_back(parent);
-            for (const auto &task : stage_at(base->plan(),id).tasks) for (const auto &input : task.inputs)
-                if (input.producer) pending.push_back(input.producer->stage_id);
-        }
-    };
-    for(const auto &b:old_bindings)if(controller->registry()->has_admitted_shuffle(b.exchange))retain(b.producer_stage);
-    for(const auto &entry:sources)retain(entry.first);
-    std::map<uint32_t,uint32_t> stages{{lowered.query.result_stage,base->plan().result_stage}},exchanges;
-    for(const auto &b:bindings) {
-        const auto found=std::find_if(old_bindings.begin(),old_bindings.end(),[&](const auto &old) {
-            return old.shuffle_id==b.shuffle_id && old.reader==b.reader;
-        });
-        if(found!=old_bindings.end() && retained.count(found->producer_stage)) {
-            require(found->buckets==b.buckets && found->output_port==b.output_port,
-                "source graph changed a retained actual Shuffle layout");
-            require(stages.emplace(b.producer_stage,found->producer_stage).second,
-                "source graph aliases retained producer identities");
-            exchanges.emplace(b.exchange_id,found->exchange_id);
-        }
-    }
-    for(const auto &stage:lowered.query.stages) {
-        if(!stages.count(stage.id))stages.emplace(stage.id,identities.stage());
-        for(const auto &edge:stage.exchanges) {
-            require(edge.kind==ExchangeKind::Hash,"source replan requires ordinary Hash Exchanges");
-            if(!exchanges.count(edge.id))exchanges.emplace(edge.id,identities.exchange());
-        }
-    }
-    auto plan=copy_plan_header(base->plan());
-    for(const auto &stage:base->plan().stages)if(retained.count(stage.id))plan.stages.push_back(stage);
-    SourceAdaptiveRevision revision;revision.base=base;
-    for(auto stage:lowered.query.stages) {
-        stage.id=stages.at(stage.id);
-        if(retained.count(stage.id))continue;
-        for(auto &edge:stage.exchanges)edge.id=exchanges.at(edge.id);
-        for(auto &task:stage.tasks) {
-            for(auto &input:task.inputs)if(input.producer) {
-                const auto old_producer=input.producer->stage_id;
-                const auto old_count=stage_at(lowered.query,old_producer).tasks.size();
-                input.producer->stage_id=stages.at(old_producer);
-                if(retained.count(input.producer->stage_id)) {
-                    const auto &domain=stage_at(base->plan(),input.producer->stage_id).tasks;
-                    require(input.shuffle && input.shuffle->map_begin==0 && input.shuffle->map_end==old_count,
-                        "source graph retained cut requires a full ordinary map read");
-                    input.shuffle->map_end=uint32_t(domain.size());
-                    input.producer->task_id=domain.empty()?0:std::min_element(domain.begin(),domain.end(),
-                        [](const auto &a,const auto &b) { return a.id<b.id; })->id;
-                }
-            }
-            for(auto &port:task.input_ports)if(port.exchange)port.exchange=exchanges.at(port.exchange);
-        }
-        for(auto &group:stage.shuffle_reads)for(auto &input:group.inputs)input.exchange=exchanges.at(input.exchange);
-        revision.decision.revised_stages.push_back(stage.id);revision.changed_computations.push_back(stage.id);
-        plan.stages.push_back(std::move(stage));
-    }
-    for(const auto &old:base->plan().stages)if(!retained.count(old.id) && old.id!=base->plan().result_stage)
-        revision.retired_stages.push_back(old.id);
-    // Bind every new cut to its actual lowerer-issued reader; old issued cuts
-    // retain their exact Exchange and runtime/outcome, even if no longer read.
-    std::vector<NativeShuffleQueryStageBinding> merged;
-    for(const auto &b:old_bindings)if(retained.count(b.producer_stage))merged.push_back(b);
-    for(auto b:bindings) {
-        b.producer_stage=stages.at(b.producer_stage);b.exchange_id=exchanges.at(b.exchange_id);
-        if(!retained.count(b.producer_stage))merged.push_back(b);
-    }
-    auto compiled=std::make_shared<NativeJobCompilation>(*lowered.query.native_job);
-    std::map<int32_t,int32_t> ids{{compiled->result_stage,job->result_stage}};
-    for(const auto &stage:compiled->stages)if(stage.shuffle_id) {
-        const auto old=std::find_if(job->stages.begin(),job->stages.end(),[&](const auto &s) {
-            return s.shuffle_id==stage.shuffle_id && retained.count(s.execution_stage);
-        });
-        ids.emplace(stage.id,old==job->stages.end()?identities.job_stage():old->id);
-    }
-    std::vector<NativeCompiledStage> definitions;
-    for(const auto &stage:job->stages)if(retained.count(stage.execution_stage))definitions.push_back(stage);
-    for(auto stage:compiled->stages) {
-        stage.execution_stage=stages.at(stage.execution_stage);
-        if(retained.count(stage.execution_stage))continue;
-        stage.id=ids.at(stage.id);
-        if(stage.exchange)stage.exchange=exchanges.at(*stage.exchange);
-        for(auto &parent:stage.parents)parent=ids.at(parent);
-        definitions.push_back(std::move(stage));
-    }
-    compiled->stages=std::move(definitions);compiled->result_stage=job->result_stage;
-    // Execution reachability remains the EP contract. Source Job dependency
-    // reachability is separately certified by the registry below; a retained
-    // zero-Task source ancestor need not be an EP Result input.
-    std::set<uint32_t> execution_required;
-    std::vector<uint32_t> pending{plan.result_stage};
-    while (!pending.empty()) {
-        const auto id = pending.back(); pending.pop_back();
-        if (!execution_required.insert(id).second) continue;
-        for (const auto &task : stage_at(plan,id).tasks) for (const auto &input : task.inputs)
-            if (input.producer) pending.push_back(input.producer->stage_id);
-    }
-    plan.historical_stages.clear();
-    for (auto id : retained) if (!execution_required.count(id)) plan.historical_stages.push_back(id);
-    std::shared_ptr<const ExecutionPlanValidation> validation;PlanValidationReuse reuse;
-    validate_plan_reusing(plan,job->definition,validation,reuse);
-    auto snapshot=make_plan_snapshot_from_validation(std::move(plan),base->query(),validation);
-    compiled->definition=validation;
-    revision.native_job=std::move(compiled);
-    auto registry=controller->registry()->prepare_revision(base,snapshot,std::move(merged),*revision.native_job);
-    // Reconnect source children by their actual RDD position. Compiler clones
-    // cannot become registry identities merely by structural equality.
-    const std::function<e::SparkPlan::Ptr(e::SparkPlan::Ptr,e::PlanningRDD::Ptr)> link=
-        [&](auto node,auto native)->e::SparkPlan::Ptr {
-        if(auto stage=access.cast<const a::ShuffleQueryStageExec>(node)) {
-            require(stage->read_source()==native,"source graph lost its exact retained reader");return node;
-        }
-        auto inputs=native->inputs();auto children=node->children();
-        require(inputs.size()==children.size(),"source graph has no exact RDD child mapping");
-        e::SparkPlan::Children replacements;
-        for(size_t i=0;i<children.size();++i)replacements.push_back(link(children[i],inputs[i]));
-        if(access.cast<const e::exchange::ShuffleExchangeLike>(node)) {
-            auto reader=access.cast<const NativeShuffledPlanningRDD>(native);
-            require(reader && replacements.size()==1,"source graph Exchange lacks its actual lowered reader");
-            return registry->with_source_child(access.cast<const e::exchange::ShuffleExchangeLike>(reader->region()),replacements[0]);
-        }
-        if (auto collector=access.cast<const e::CollectMetricsExec>(node)) {
-            require(replacements.size()==1,"source metrics lineage requires its unary input");
-            return collector->with_native_input(replacements[0]);
-        }
-        return node->make_copy(std::move(replacements));
-    };
-    auto physical=link(candidate,rdd);
-    revision.decision.snapshot=snapshot;revision.decision.rule=AdaptiveRule::SourceReplan;
-    revision.decision.consumer_stage=consumer;revision.decision.query_id=base->query();
-    revision.decision.original_plan_sha256=initial->sha256();
-    for(const auto &entry:sources)revision.sources.push_back(entry.second);
+        stage_output_schema(stage_at(base->plan(),base->plan().result_stage),base->plan().result_port),controller->context());
+    std::set<uint32_t> frozen;
+    for (const auto &b : controller->registry()->bindings())
+        if (controller->registry()->has_admitted_shuffle(b.exchange)) frozen.insert(b.producer_stage);
+    for (const auto &entry : sources) frozen.insert(entry.first);
+    auto prefix=compilation->merge_prefix(access,*job,std::vector<uint32_t>(frozen.begin(),frozen.end()),identities);
+    auto registry=controller->registry()->prepare_revision(*prefix);
+    compilation->validate_prefix(access,*prefix);
+    SourceAdaptiveRevision revision;
+    revision.base=base;revision.native_job=prefix->native_job();
+    revision.decision.snapshot=prefix->definition();revision.decision.rule=AdaptiveRule::SourceReplan;
+    revision.decision.consumer_stage=prefix->definition()->plan().result_stage;
+    revision.decision.revised_stages=prefix->revised_stages();
+    revision.changed_computations=prefix->revised_stages();revision.retired_stages=prefix->retired_stages();
+    revision.decision.query_id=base->query();revision.decision.original_plan_sha256=initial->sha256();
+    for (const auto &entry : sources) revision.sources.push_back(entry.second);
     require(!revision.sources.empty(),"source graph replan has no actual materialization fence");
     const auto &primary=revision.sources.front();
     revision.decision.producer_stage=primary->statistics.stage_id;
     revision.decision.producer_generation=primary->generation;revision.decision.selected=primary->statistics.selected;
-    return {std::move(revision),access.export_root(registry),access.export_root(physical)};
+    return {std::move(revision),std::move(compilation),std::move(prefix),access.export_root(registry),access.export_root(candidate)};
 }
 class CoalescedRevisionDriver final : public NativeAdaptiveRevisionDriver {
 public:
@@ -268,9 +108,22 @@ public:
         if (result_submitted_) return {};
         if (controller->provisional_replan_plan()) {
             require(job_ && identities_ && !pending_ && !receipt_ && !replan_,"source graph replan lacks its native installation owner");
-            if (!enabled_) { receipt_=false;return {}; }
-            replan_.emplace(lower_source_replan(access,controller,initial_,base,job_,sources_,stage,
-                *identities_));
+            // Graph installation is fenced by actual completed native output.
+            // Before the first completion, optional cross-cut cache reuse keeps
+            // the original installed producer through an explicit false receipt.
+            if (!enabled_ || sources_.empty()) { receipt_=false;return {}; }
+            try {
+                replan_.emplace(lower_source_replan(access,controller,initial_,base,job_,sources_,*identities_));
+            } catch (const e::UnsupportedQueryExecutionPath &) {
+                // Optional source choice cannot discard the last installed
+                // computation when its selected input domain cannot lower.
+                // Real schema/ownership/contract failures still propagate.
+                receipt_=false;
+                return {};
+            } catch (const e::UnsupportedNativePreparation &) {
+                receipt_=false;
+                return {};
+            }
             pending_=replan_->revision.decision.snapshot;
             return std::make_unique<SourceAdaptiveRevision>(replan_->revision);
         }
@@ -405,12 +258,31 @@ public:
         candidate_ = access.export_root(provisional);
         return std::make_unique<SourceAdaptiveRevision>(SourceAdaptiveRevision{base,std::move(*decision),{},{source->second}});
     }
+    bool validate_prepared(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
+            std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+        require(!closed_ && !result_submitted_ && pending_ && base==admitted_ && proposed==pending_ && !receipt_,
+            "source validation does not identify its exact pending candidate");
+        if (!replan_) return true;
+        require(controller->provisional_replan_plan()==access.borrow(replan_->physical) &&
+            replan_->prefix->base()==base && replan_->prefix->definition()==proposed,
+            "source validation lost its actual source-selected PP or compiled prefix");
+        try {
+            controller->validate_stage_reuse_selection();
+            replan_->compilation->validate_prefix(access,*replan_->prefix);
+        }
+        catch (const e::UnsupportedQueryExecutionPath &) { return false; }
+        return true;
+    }
     void finish(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed, bool installed) override {
         require(!closed_ && !result_submitted_ && pending_ && base == admitted_ && proposed == pending_ && !receipt_,
             "source admission receipt does not identify its exact pending candidate");
         if (replan_) {
             if (installed) {
+                // No new native Task can pass this prepare callback before
+                // source adoption. A changed input after commit is an install
+                // failure, never permission to execute a mismatched old PP.
+                require(validate_prepared(access,controller,base,proposed),"source inputs changed after native commit");
                 controller->registry()->install_revision(base,access.borrow(replan_->registry));
                 controller->bind_replan_candidate(access.borrow(replan_->physical));
                 // Keep issued Exchange aliases for conservative reconstruction.

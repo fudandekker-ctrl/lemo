@@ -782,7 +782,8 @@ struct NetworkCoordinator::Impl {
                     const bool graph_replacement = candidate->decision.rule == AdaptiveRule::SourceReplan;
                     auto prepared = adaptive_state->prepare_source_revision(std::move(*candidate), selected,
                         [&](const AdaptivePlanRevision &revision) {
-                            return admit_adaptive_candidate(revision, candidate_bases, admitted_computations);
+                            return admit_adaptive_candidate(revision, candidate_bases, admitted_computations) &&
+                                materialization_observer->validate_source_revision(base,revision.snapshot);
                         });
                     const bool installed = prepared.has_value();
                     const auto tasks_before = find_stage(id).tasks.size();

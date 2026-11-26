@@ -1,0 +1,42 @@
+#pragma once
+
+#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/master/compiled_query.hpp"
+#include <functional>
+#include <set>
+#include "lemo/native_planning/query.hpp"
+#include "lemo/table/scan.hpp"
+
+namespace lemo {
+class MetadataReadScope;
+enum class SourceAccess { Describe, Read };
+
+class FixedSourceResolver {
+public:
+    using ManagedTarget = std::function<std::optional<std::string>(const std::string &)>;
+    FixedSourceResolver(TableCatalog, std::map<std::string, std::string>, std::optional<Endpoint>,
+        std::filesystem::path extensions, bool iceberg_metadata, std::set<std::string> internal_tables,
+        ManagedTarget);
+
+    TableDefinition operator()(const std::string &name, const std::optional<SourceSnapshot> &snapshot,
+        SourceAccess, const std::shared_ptr<MetadataReadScope> &scope = {},
+        std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
+        const IcebergPartitionDomains &partitions = {}, PartitionFileSelectors *selectors = nullptr,
+        const PlanningCheck &check_cancelled = {}) const;
+
+private:
+    TableCatalog tables_;
+    std::map<std::string, std::string> catalog_tables_;
+    std::optional<Endpoint> catalog_endpoint_;
+    std::filesystem::path extensions_;
+    bool iceberg_metadata_;
+    std::set<std::string> internal_tables_;
+    ManagedTarget managed_target_;
+};
+
+using ScanDomains = std::map<std::string, IcebergPartitionDomains>;
+
+ScanDomains scan_partition_domains(const NativeQuery &, bool propagate_join_keys);
+std::optional<MetadataIntegerEquality> fixed_source_integer_equality(const NativeQuery &);
+void restrict_rewrite_sources(TableCatalog &, const std::vector<std::string> &rewrite_files);
+} // namespace lemo

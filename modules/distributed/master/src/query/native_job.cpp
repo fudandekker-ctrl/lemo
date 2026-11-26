@@ -366,10 +366,12 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
     }
     require(definitions.count(compilation->result_stage) && execution_stages.size() == next->plan().stages.size(),
         "native replacement has incomplete execution Stage coverage");
+    bool has_metric_targets=false;
     for (const auto &stage : next->plan().stages) {
         bool metrics = stage.native_fragment && !task_metrics_bindings(*stage.native_fragment).empty();
         for (const auto &fragment : stage.native_variants) metrics |= !task_metrics_bindings(fragment).empty();
         if (!metrics) continue;
+        has_metric_targets=true;
         bool source_result = false, source_map = false;
         for (const auto &source : compilation->stages) if (source.execution_stage == stage.id) {
             if (source.id == compilation->result_stage) source_result = true;
@@ -377,6 +379,23 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
         }
         require(source_result != source_map && bool(impl_->prepare_metrics),
             "native replacement metrics lack an unambiguous source Task role or original completion adapter");
+    }
+    if (has_metric_targets && compilation->make_metrics_completion && replacement->make_metrics_completion) {
+        using MetricsFactory=std::function<NativeJobCompilation::MetricsPreparation()>;
+        const auto original=std::make_shared<const MetricsFactory>(compilation->make_metrics_completion);
+        const auto additional=std::make_shared<const MetricsFactory>(replacement->make_metrics_completion);
+        // Keep new accumulator targets alive in the immutable compilation.
+        // The running query continues using impl_->prepare_metrics and its
+        // original Attempt/Result ledger; neither factory is called here.
+        compilation->make_metrics_completion=[original,additional] {
+            auto prepare=(*original)();
+            if (!prepare) return NativeJobCompilation::MetricsPreparation{};
+            return NativeJobCompilation::MetricsPreparation{
+                [prepare=std::move(prepare),additional](const TaskSpec &task,const ResultManifest &result,bool result_task) {
+                    (void)additional;
+                    return prepare(task,result,result_task);
+                }};
+        };
     }
     for (const auto &entry : definitions) {
         std::set<int32_t> unique;

@@ -265,6 +265,7 @@ struct State {
         // Result Future must survive until the execution owner supplies value.
     }
     void close_revisions(std::exception_ptr failure) {
+        if (controller) e::CurrentAccess::get().borrow(controller)->close_stage_reuse_selection();
         if (revisions && !revisions_closed) { revisions_closed = true; revisions->close(failure); }
     }
     void abort(std::exception_ptr failure) {
@@ -291,6 +292,14 @@ public:
                 (stage == state->initial_definition->plan().result_stage && bool(plan->provisional_result_plan()));
         });
         return pending;
+    }
+    bool validate_source_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
+            std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+        auto state=get(); bool valid=false;
+        state->owner_turn([&](e::PlanningOwnerAccess &access) {
+            if (!state->detached) valid=state->revisions->validate_prepared(access,access.borrow(state->controller),base,proposed);
+        });
+        return valid;
     }
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
         auto state = get();

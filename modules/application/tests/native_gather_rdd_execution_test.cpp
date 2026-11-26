@@ -1,4 +1,5 @@
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/master/task_scheduler.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
@@ -1323,7 +1324,7 @@ int main(int argc,char **argv) {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
-        }));
+        }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         auto binding=util::ThreadContext::bind_root();
         const bool expand=argc==2 && std::string(argv[1])=="--expand";
         const bool hash=argc==2 && std::string(argv[1])=="--hash";

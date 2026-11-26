@@ -1,4 +1,5 @@
 #include <spawn.h>
+#include "lemo/master/task_scheduler.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/exchange/ensure_requirements.hpp"
 #include "lemo/master/query_service.hpp"
@@ -679,7 +680,7 @@ int main(int argc,char **argv) {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
-        }));
+        }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         auto binding=util::ThreadContext::bind_root();Directory directory;check(argc==2,"actual CLI executable argument missing");run(directory,fs::absolute(argv[1]));directory.success=true;
         std::cout<<"Native LocalTable Spark slices/default Session/Worker collection replay passed\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}

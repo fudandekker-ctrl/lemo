@@ -853,7 +853,7 @@ Task84 文本在 `computation_task_protocol` 后编码 `collection_partition`；
 
 显式 format65 使用既有 native Join flags、两来源和成对 Hash 键（单键或复合键），最低 Task86；format65 不代表 Spark 本地 merge 算法。协议层拒绝非 HashJoin、状态/广播/其它混合能力、缺失或不成对的键及类型/端口不一致。Worker 恢复原生树时重证普通 Inner、隔离来源、完整同序排序与输出排序，具体合同归[SMJ owner](../spark-plan.md#ordered-hash-join-codec-decision)。不放宽旧 Hash Join/Sort 编码。
 
-Region 取子计算最高能力；普通、计算定义、结果端口和 sparse 封套保留86，Worker85 在派发前拒绝。使用原 WorkerInventory.task_protocol 上限，不新增 Protobuf 字段、数据传输或执行阶段。本批拒绝表写和 mapped-read 封套组合，能力计算不能被较旧封套遮蔽。当前源码与配套用例已写入，用户要求不编译、不运行测试；往返与拒绝尚无本次运行证据。
+Region V3/V4 的写出与读取共用子计算格式检查，允许既有有序 Join format65/72/76/77。Region 取子计算和封套的最高能力；普通、计算定义、结果端口和 sparse 封套保留86，Worker85 在派发前拒绝。使用原 WorkerInventory.task_protocol 上限，不新增 Protobuf 字段、数据传输或执行阶段。本批拒绝表写和 mapped-read 封套组合，能力计算不能被较旧封套遮蔽。PG SQL 聚焦场景验证了含 format65 的 Region 按 Task86 派发、两台 Worker 执行及与 DuckDB 一致的完整结果行袋。
 
 <a id="ordered-existence-join"></a>
 ### 有序 Semi/Anti Join：format76/77 / Task90
@@ -981,6 +981,6 @@ Range map 在[完整 Region 收尾](../rdd-core.md#native-range-writer-finalizat
 
 ### Right/Full SMJ 与集合复制：format92–94 / Task104–105
 
-源码接入、未编译/未测试。format92/93分别认证原生RIGHT/FULL Join，均最低Task104；与原65/72/76/77共享实际双Hash域、完整配对键及双侧局部Sort证明，Right输出按右键排序，Full无输出Order。互改类型、键或Sort必须在native恢复拒绝。format94最低Task105，显式generators标志、唯一typed proxy和RowLocal，实际流式range及payload/参数由原生恢复独立重证；不是通用Generator或UNNEST资格。完整机制和范围见[消费者owner](../catalyst-rules.md#optimizer-basic-sql-closure)。
+源码接入、未编译/未测试。format92/93分别认证原生RIGHT/FULL Join，均最低Task104；与原65/72/76/77共享实际双Hash域、完整配对键及双侧局部Sort证明，Right输出按右键排序，Full无输出Order。互改类型、键或Sort必须在native恢复拒绝。format94最低Task105，显式generators标志、唯一typed proxy和RowLocal，实际流式range及payload/参数由原生恢复独立重证；EP仅专用spark_replicate_rows角色编码为94，零业务列marker仅归Expand，不是通用Generator或UNNEST资格。完整机制和范围见[消费者owner](../catalyst-rules.md#optimizer-basic-sql-closure)。
 
 两类资格经Region、缓存定义、派发、文本/Protobuf、结果及sparse传播，旧Worker在准入时拒绝。保持未知格式拒绝；不接受表输出、Parquet字段映射或混合算子标志，不新增Stage类型、行编码或Protobuf字段。带指标时保留Task103外封套，最低Worker取max(103,实际计算协议)，内层104/105保持精确匹配；不能把新计算能力隐藏在103资格下。这里只新增源码及断言，无运行报告。

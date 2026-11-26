@@ -244,8 +244,11 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
             dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().partitioned_seed;
         const bool expand = seeded_generator &&
             dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().function == "spark_expand";
+        const bool replicate = seeded_generator &&
+            dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().function == "spark_replicate_rows";
+        require(replicate == (encoded.fragment.format_version == 94), "native codec changed selected ReplicateRows role");
         require(expand == (encoded.fragment.format_version == 82), "native codec changed selected Expand role");
-        require(seeded_generator == (expand || encoded.fragment.format_version==41 || encoded.fragment.format_version==42),
+        require(seeded_generator == (expand || replicate || encoded.fragment.format_version==41 || encoded.fragment.format_version==42),
             "native codec changed selected Generator seed domain");
         const bool selected_range_sort = request.kind==PhysicalNodeKind::Sort &&
             request.range && request.range->role==NativeRangeRole::Sort;

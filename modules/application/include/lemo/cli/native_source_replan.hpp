@@ -4,6 +4,7 @@
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/shuffle_partition_spec.hpp"
 #include "lemo/master/native_job.hpp"
+#include "lemo/plan/shuffle_read_layout.hpp"
 #include <map>
 
 namespace lemo::execution::adaptive { class AdaptiveExecutionContext; }
@@ -31,7 +32,8 @@ private:
 
 // Compiled suffix after authentic prefix import and source-selected ordinary
 // reducer-spec replay. It has a typed definition and matching native Job graph,
-// but NO action/revision interface: live registry/source receipts remain pending.
+// but NO action/revision interface: the existing production driver consumes
+// this product through prepared registry installation and source receipts.
 // This is an external owner object: binding witnesses use explicit Roots and
 // must never enter a managed field, qualified RDD core or native Job artifact.
 class NativeSourceReplanPrefix final {
@@ -99,6 +101,8 @@ public:
         std::vector<NativeRDDPath> paths;
         std::vector<NativeResultPlanBinding::ReadInput> native_reads;
         bool cache_hit = false;
+        uint32_t mappers = 0;
+        std::vector<ShuffleReadRectangle> read_ranges;
     };
     static std::unique_ptr<NativeSourceReplanCompilation> compile(
         execution::PlanningOwnerAccess &, execution::QueryExecutionSession::Ptr,
@@ -126,6 +130,7 @@ public:
     // Recheck after compilation or before constructing a provisional revision;
     // this does not replace the Coordinator's prepare/commit materialization fences.
     void validate_current_inputs(execution::PlanningOwnerAccess &) const;
+    void validate_prefix(execution::PlanningOwnerAccess &, const NativeSourceReplanPrefix &) const;
 private:
     void replay_reads(execution::PlanningOwnerAccess &, NativeSourceReplanPrefix &) const;
     void bind_registry(execution::PlanningOwnerAccess &, NativeSourceReplanPrefix &) const;
@@ -142,11 +147,15 @@ private:
     struct CacheProbe {
         execution::PlanningRoot<const execution::SparkPlan> key, stage;
     };
+    struct MetricObservation {
+        execution::PlanningRoot<const execution::SparkPlan> source, normalized;
+    };
     NativeSourceReplanCompilation(execution::PlanningOwnerAccess &, execution::QueryExecutionSession::Ptr,
         NativeSourceShuffleStageRegistry::Ptr, std::shared_ptr<const ExecutionPlanSnapshot>,
         execution::SparkPlan::Ptr, execution::SparkPlan::Ptr, execution::PlanningRDD::Ptr,
         NativeRDDExecution, std::vector<Input>, std::vector<Boundary>, std::vector<Exchange>,
-        execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext>, bool, std::vector<CacheProbe>);
+        execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext>, bool, std::vector<CacheProbe>,
+        std::vector<MetricObservation>);
     const execution::PlanningDispatcher owner_;
     const execution::PlanningRoot<const execution::QueryExecutionSession> session_;
     const execution::PlanningRoot<const NativeSourceShuffleStageRegistry> registry_;
@@ -160,5 +169,6 @@ private:
     const execution::PlanningRoot<const execution::adaptive::AdaptiveExecutionContext> source_context_;
     const bool reuse_enabled_;
     const std::vector<CacheProbe> cache_probes_;
+    const std::vector<MetricObservation> metrics_;
 };
 } // namespace lemo
