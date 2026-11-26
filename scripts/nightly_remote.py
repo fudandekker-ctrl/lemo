@@ -257,7 +257,7 @@ def preflight(site):
     return facts
 
 
-def sync_build_source(snapshot, workspace):
+def sync_build_source(snapshot, workspace, delta=False):
     """Synchronize only manifested sources; retain this nightly's deps and Ninja state."""
     import hashlib
     import json
@@ -275,6 +275,8 @@ def sync_build_source(snapshot, workspace):
         workspace.mkdir()
         marker.write_text(json.dumps(owner))
     source = workspace / 'source'
+    if source.is_symlink():
+        raise ValueError('nightly source directory must not be a symlink')
     source.mkdir(exist_ok=True)
     manifest = json.loads((snapshot / 'source-manifest.json').read_text())
     previous = workspace / 'source-manifest.json'
@@ -289,17 +291,22 @@ def sync_build_source(snapshot, workspace):
         (source / name).unlink(missing_ok=True)
     for name, checksum in manifest.items():
         incoming, target = snapshot / 'source' / name, source / name
-        if hashlib.sha256(incoming.read_bytes()).hexdigest() != checksum:
-            raise ValueError('snapshot source checksum mismatch: ' + name)
+        if incoming.is_file():
+            if hashlib.sha256(incoming.read_bytes()).hexdigest() != checksum:
+                raise ValueError('snapshot source checksum mismatch: ' + name)
+        elif not delta:
+            raise ValueError('missing snapshot source: ' + name)
         if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == checksum:
             continue
+        if not incoming.is_file():
+            raise ValueError('cached source differs from delta base: ' + name)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(incoming, target)
         target.chmod(incoming.stat().st_mode)
     previous.write_text(json.dumps(manifest, sort_keys=True))
 
 
-def snapshot(root,directory):
+def snapshot(root,directory,previous=None,include_bundle=True):
     from run_tests import source_fingerprint
     files=subprocess.check_output(['git','ls-files','-co','--exclude-standard','-z'],cwd=root).decode().split('\0')
     before = source_fingerprint(root)
@@ -318,9 +325,11 @@ def snapshot(root,directory):
             if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
                 raise ValueError('source symlink is not supported: '+name)
             manifest[name]=digest(path)
-            archive.add(path,arcname=name,recursive=False)
+            if previous is None or previous.get(name) != manifest[name]:
+                archive.add(path,arcname=name,recursive=False)
     write(directory/'source-manifest.json',manifest)
-    subprocess.run(['git','bundle','create',str(directory/'source.bundle'),'HEAD'],cwd=root,check=True,capture_output=True)
+    if include_bundle:
+        subprocess.run(['git','bundle','create',str(directory/'source.bundle'),'HEAD'],cwd=root,check=True,capture_output=True)
     after = source_fingerprint(root)
     if before != after or any(digest(root/name)!=value for name,value in manifest.items()):
         raise ValueError('checkout changed while snapshotting; retry after edits stop')
@@ -596,26 +605,6 @@ class Deployment:
         self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
         try:
             self.build_step(build, [*command, '--phase'], 'all')
-            if config.get('native_checks'):
-                check_command = [*command]
-                check_command[1] = 'scripts/run_tests.py'
-                check_command[check_command.index('--jobs')+1] = str(len(cpu_list(r['control_cpus'])))
-                relative = 'runs/test-runner/nightly-checks-' + self.run_id
-                check_command += ['--tests', *config['native_checks'], '--report-dir', relative]
-                evidence = self.directory / 'native-checks'
-                evidence.mkdir()
-                try:
-                    preview = self.docker('exec', '-w', '/work/source', build, *check_command, '--list', timeout=60)
-                    (evidence/'selection.json').write_text(preview)
-                    result = self.docker('exec', '-w', '/work/source', build, *check_command, timeout=30000)
-                    (evidence/'runner.log').write_text(result)
-                finally:
-                    for name in self.docker('exec', build, 'ls', '/work/source/'+relative).splitlines():
-                        if name in ('report.json', 'report.html') or re.fullmatch(r'command-[0-9]+\.log', name):
-                            self.remote.download(workspace+'/source/'+relative+'/'+name, evidence/name)
-                # The test runner owns its narrower target receipt. Revalidate
-                # the publishable targets through the same supported entry.
-                self.build_step(build, [*command, '--phase'], 'build')
 
         finally:
             self.collect_compiler_cache(build)
@@ -701,6 +690,9 @@ class Deployment:
         self.trace = config.get('mode') == 'cspark-trace'
         s,r,b=self.site,self.site['resources'],self.base
         mounts=[(b,'/work',False),(s['dataset'],'/work/dataset',True)]
+        if getattr(self, 'prepared_base', None):
+            mounts += [(self.prepared_base+'/release','/work/release',True),
+                       (self.prepared_base+'/source','/work/source',True)]
         env={'LD_LIBRARY_PATH':'/work/release/lib:/work/release/pg/install/lib','USER':'bench','LOGNAME':'bench','HOME':'/home/bench','CSPARK_PG_RPC_TIMEOUT_MS':'360000','TMPDIR':'/work/worker'}
         source = s.get('object_source')
         if source:
@@ -906,6 +898,11 @@ def prepared_input(root, path=None):
     actual_names.add('CMakeLists.txt')
     if set(expected) != actual_names or any(digest(root/k)!=v for k,v in expected.items()):
         raise ValueError('制品源码与当前构建输入不一致；请先运行 --nightly --prepare-only，再预检并运行；执行阶段不隐式重编译')
+    report_only = {'scripts/nightly_report.py', 'scripts/nightly_compare.py'}
+    for name, checksum in manifest.items():
+        if name.startswith('scripts/') and name not in report_only:
+            if not (root/name).is_file() or digest(root/name) != checksum:
+                raise ValueError('Prepared runtime script changed: '+name+'; run --nightly --prepare-only')
     launcher = 'scripts/start_role.py'
     release = read(directory/'release-manifest.json')['files']
     if release.get(launcher) != digest(root/launcher):
@@ -913,7 +910,7 @@ def prepared_input(root, path=None):
     return directory, state
 
 
-def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,build_jobs=None,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None,trace_skip_oracle=False,native_checks=None,build_keep_going=False):
+def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,build_jobs=None,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None,trace_skip_oracle=False,build_keep_going=False):
     root=Path(root).resolve()
     if trace_skip_oracle and not trace_queries:
         raise ValueError('--trace-skip-oracle requires --tpcds-trace')
@@ -951,7 +948,8 @@ def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,
                     raise ValueError('Spark 驱动已变化，请先运行 --nightly --prepare-only')
         # Execution traces queue first: another valid lock owner may still be
         # using the fixed ports. Read-only checks never acquire a host lock.
-        facts=preflight(site) if check_only else None
+        from nightly_readiness import verify
+        facts=verify(Remote(site), root, site, *selected) if check_only else None
     except Exception as error:
         failed = root/'runs/nightly'/('failed-'+uuid.uuid4().hex[:12])
         failed.mkdir(parents=True, exist_ok=False)
@@ -972,14 +970,34 @@ def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,
             site=lease.acquire(progress)
             deployment.site=site
             write(directory/'resource-allocation.json',site['_allocation'])
-            progress.update('资源已分配，执行环境预检；尚未启动 SQL')
-            facts=preflight(site)
+            progress.update('准备环境并校验固定输入' if prepare_only else '快速核对已准备环境；不编译、不重扫数据')
+            from nightly_readiness import capture, require_unchanged, verify, publish
+            environment_stamp = None
+            if prepare_only:
+                # A prior successful byte verification can be reused while all
+                # file identities and configuration remain unchanged.
+                pointer = root/'runs/nightly/prepared.json'
+                try:
+                    previous = Path(read(pointer)['directory'])
+                    previous_state = read(previous/'state.json')
+                    facts = verify(remote, root, site, previous, previous_state, include_release=False)
+                    environment_stamp = read(previous/'ready-environment.json')['environment']
+                except (OSError, ValueError, KeyError, RuntimeError):
+                    environment_stamp = capture(remote, root, site)
+                    facts = preflight(site)
+                    require_unchanged(environment_stamp, capture(remote, root, site))
+                source_sha=snapshot(root,directory)
+            else:
+                # Execution consumes the prepared environment. It never scans
+                # SF10/JAR bytes again, compiles, or synchronizes a new snapshot.
+                facts=verify(remote, root, site, *selected)
+                old, _ = selected
+                shutil.copyfile(old/'source-manifest.json', directory/'source-manifest.json')
+                source_sha=read(old/'nightly-config.json')['source_sha256']
             write(directory/'host-preflight.json',facts)
-            source_sha=snapshot(root,directory)
             config=make_config(root,site,directory,run_id,source_sha,facts)
             config['duckdb_parquet_diagnostics']=parquet_diagnostics
             config['build_keep_going']=bool(prepare_only and build_keep_going)
-            if native_checks: config['native_checks'] = list(native_checks)
             if parquet_experiment is not None:config['parquet_experiment']=parquet_experiment
             config['nightly']['resources']['allocation']=site['_allocation']
             validate_config(config)
@@ -1005,6 +1023,7 @@ def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,
             if prepare_only:
                 progress.update('显式构建与打包；不执行 SQL')
                 deployment.prepare(root,config,build_jobs,facts)
+                publish(remote, root, site, directory, deployment.base, environment_stamp, facts)
                 progress.stop.set()
                 progress.thread.join()
                 progress.update('prepared')
@@ -1014,19 +1033,13 @@ def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,
                 progress.update('核验并部署现成制品；不编译')
                 old, state = selected
                 if state.get('host') != site['host']:raise ValueError('制品属于不同主机')
-                release=read(old/'release-manifest.json')
                 base=state['remote']
-                checks='\n'.join(v+'  '+k for k,v in release['files'].items())+'\n'
-                remote.run(['sh','-c','cd '+shlex.quote(base+'/release')+' && sha256sum -c -'],input=checks,timeout=300)
                 remote.run(['mkdir',deployment.base])
                 remote.run(['mkdir',*[deployment.base+'/'+n for n in ('source','release','logs','results','results/telemetry','spark-results','oracle','classes','events','conf','worker','spark-local','spark-work')]])
-                remote.upload(directory/'source.tar.gz',deployment.base+'/source.tar.gz')
-                remote.run(['tar','-xzf',deployment.base+'/source.tar.gz','-C',deployment.base+'/source'])
-                remote.run(['cp','-a',base+'/release/.',deployment.base+'/release/'],timeout=300)
+                deployment.prepared_base = base
+                # Sources and release are read-only mounts of the ready package.
+                # Only the tiny Spark driver JAR needs the per-run host pathname.
                 remote.run(['cp',base+'/full-runner.jar',deployment.base+'/full-runner.jar'])
-                # Verify the compiled Spark driver itself before using it.
-                jar_hash=remote.run(['sha256sum',base+'/full-runner.jar']).split()[0]
-                if jar_hash != read(old/'prepared-artifacts.json')['spark_jar_sha256']:raise ValueError('Spark driver checksum differs')
                 remote.run(['chmod','777',deployment.base,*[deployment.base+'/'+n for n in ('results','results/telemetry','logs','worker')]])
                 run = {'run_id':run_id,'master_endpoint':site['host']+':'+str(site['ports']['master']),'manifest':read(root/'scripts/nightly/dataset.json'),'oracle_module_sha256':site['oracle_module_sha256'],
                        'rounds':config['rounds'], 'queries':config['queries'], 'trace': bool(trace_queries)}
