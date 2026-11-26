@@ -1,6 +1,8 @@
 #include "state_codec_contracts.hpp"
 #include "fragment_port_contracts.hpp"
 #include "lemo/native_planning/range.hpp"
+#include "lemo/native_planning/full_outer_join.hpp"
+#include <duckdb/planner/operator/logical_window.hpp>
 #include "lemo/native_planning/offset.hpp"
 #include "lemo/native_planning/fragment.hpp"
 #include "lemo/native_planning/query.hpp"
@@ -48,6 +50,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <functional>
+#include <set>
 #include <cmath>
 #include <limits>
 #include <iostream>
@@ -917,6 +920,53 @@ void local_pipeline_contracts() {
         require(rejected,"local pipeline admitted unproved global body or nonzero offset");
     }
 }
+void full_outer_stage_contracts() {
+    using namespace lemo;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    NativeTaskSource source{1,"full-bnlj-row-instances",{{1,"k",{TypeKind::BigInt},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    execute(owner,"PRAGMA disable_optimizer");
+    const auto scan=native_source_function(1)+"()";
+    auto number_plan=[&] {
+        auto plan=plan_native_query(owner,parse(owner,"SELECT k FROM "+scan));
+        // Source SELECT already owns table indexes; choose a disjoint fixture index.
+        auto window=d::make_uniq<d::LogicalWindow>(d::TableIndex(100000));
+        window->expressions.push_back(native_full_join_row_number(owner));
+        window->children.push_back(std::move(plan.root));window->ResolveOperatorTypes();
+        plan.root=std::move(window);plan.types=plan.root->types;plan.names={"k","row_id"};return plan;
+    };
+    auto plan=number_plan();
+    const auto numbered=serialize_native_full_outer_stage_fragment(owner,plan,1);
+    auto schema=native_intermediate_schema(plan.types);schema[0].name="k";schema[1].name="row_id";schema[1].nullable=false;
+    const auto task=native_task_fragment(numbered,{source},schema);
+    require(task.format_version==95 && native_task_protocol(task)==106,"Full numbering lost exact qualification");
+    (void)restore_native_task_plan(receiver,task);
+    for(const auto &input:{std::string("SELECT * FROM (VALUES (7::BIGINT),(7),(NULL)) t(k)"),std::string("SELECT NULL::BIGINT WHERE false")}) {
+        auto rows=run(receiver,numbered,{{native_source_definition(source),query(receiver,input)}});
+        require(rows.size()==(input.find("false")==std::string::npos?3u:0u),"numbering lost empty/duplicate row instances");
+        std::set<std::string> ids;for(const auto &row:rows)require(row.size()==2 && row[1]!="NULL" && ids.insert(row[1]).second,
+            "numbering reused an identity for distinct build occurrences");
+    }
+    auto ordered=number_plan();
+    auto &function=ordered.root->expressions[0]->Cast<d::BoundWindowExpression>();
+    function.WindowEndMutable()=d::WindowBoundary::UNBOUNDED_FOLLOWING;
+    fails([&]{serialize_native_full_outer_stage_fragment(owner,ordered,1);},"Full BNLJ numbering changed");
+    auto matched=plan_native_query(owner,parse(owner,"SELECT k FROM "+scan+" WHERE k IS NOT NULL GROUP BY k"));
+    const auto matchset=serialize_native_full_outer_stage_fragment(owner,matched,2);
+    auto match_schema=native_intermediate_schema(matched.types);match_schema[0].name="k";match_schema[0].nullable=false;
+    const auto match_task=native_task_fragment(matchset,{source},match_schema);
+    require(match_task.format_version==96 && native_task_protocol(match_task)==106,"Full match set lost exact qualification");
+    (void)restore_native_task_plan(receiver,match_task);
+    auto rows=run(receiver,matchset,{{native_source_definition(source),query(receiver,"SELECT * FROM (VALUES (9::BIGINT),(9),(NULL),(2)) t(k)")}});
+    std::sort(rows.begin(),rows.end());require(rows==Rows{{"2"},{"9"}},"match set lost global DISTINCT or NULL-marker removal");
+    require(run(receiver,matchset,{{native_source_definition(source),query(receiver,"SELECT NULL::BIGINT WHERE false")}}).empty(),
+        "empty stream created a spurious matched build identity");
+    auto missing_filter=plan_native_query(owner,parse(owner,"SELECT k FROM "+scan+" GROUP BY k"));
+    fails([&]{serialize_native_full_outer_stage_fragment(owner,missing_filter,2);},"Full BNLJ match set requires NULL-marker removal");
+    auto cross=numbered;cross.full_outer_stage=2;
+    fails([&]{restore_native_fragment(receiver,cross,{{native_source_definition(source),query(receiver,"SELECT 1::BIGINT")}});},"Full BNLJ phase mixed capabilities");
+}
+
 void partial_group_contracts() {
     using namespace lemo;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
@@ -1868,6 +1918,7 @@ int main() {
         seeded_generator_contracts();
         offset_contracts();
         local_pipeline_contracts();
+        full_outer_stage_contracts();
         partial_group_contracts();
         set_partition_contracts();
         optimizer_contract();

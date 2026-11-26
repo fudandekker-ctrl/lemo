@@ -100,6 +100,7 @@ struct NativeFragment {
     std::optional<NativeRangeContract> range = {};
     std::vector<NativeOutputLineage> output_lineage;
     bool seeded_generator = false;
+    uint32_t full_outer_stage = 0; // Format95/96 / Task106: complete build numbering / matched ID set.
     bool replicate_rows = false; // Format94 / Task105: restricted set-operation streaming replication.
     bool expand = false; // Format82 / Task93: exact partition-local Spark Expand tree.
     bool composite_set_keys = false; // Format59 / Task70: complete corresponding Set tuples.
@@ -168,6 +169,7 @@ NativeFragment serialize_native_map_fragment(duckdb::Connection &, NativeLogical
     const std::vector<uint32_t> &builds);
 NativeFragment serialize_native_range_fragment(duckdb::Connection &,NativeLogicalPlan &,const NativeRangeContract &);
 NativeFragment serialize_native_seeded_generator_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
+NativeFragment serialize_native_full_outer_stage_fragment(duckdb::Connection &, NativeLogicalPlan &,uint32_t phase);
 NativeFragment serialize_native_replicate_rows_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_expand_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_local_pipeline_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);

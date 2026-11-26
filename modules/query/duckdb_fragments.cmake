@@ -8,6 +8,7 @@ lemo_module(lemo_native_fragment
   modules/query/native_planning/src/fragment/fragment_shape.cpp
   modules/query/native_planning/src/fragment/fragment_expand.cpp
   modules/query/native_planning/src/fragment/fragment_replicate_rows.cpp
+  modules/query/native_planning/src/fragment/fragment_full_outer_join.cpp
   modules/query/native_planning/src/fragment/fragment_window_limit.cpp
   modules/query/native_planning/src/fragment/fragment_offset.cpp
   modules/query/native_planning/src/fragment/fragment_rank.cpp

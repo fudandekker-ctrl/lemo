@@ -32,6 +32,7 @@ struct Encoding {
     AggregateEncoding aggregate = AggregateEncoding::None;
     KeyedEncoding keyed = KeyedEncoding::None;
     ExpandEncoding expand = ExpandEncoding::None;
+    bool full_outer_stage = false;
 };
 
 bool same_comparison(const p::ComparisonSemantics &a,const p::ComparisonSemantics &b);

@@ -390,6 +390,32 @@ void default_pipeline_composition() {
             check(planned.query.validation && planned.query.result_action_factory && actual_consumer,
                 "default and optional-off Right/Full SMJ must pass formal RDD-to-EP validation");
         }
+        {
+            const TableDefinition source({"full-bnlj-must-not-open.parquet"},{{1,"k",{TypeKind::BigInt},true}});
+            const TableCatalog inputs{{"full_left",source},{"full_right",source}};
+            auto full=test::join_query_fixture(inputs,"full_left","full_right",NativeJoinKind::Full);
+            full.native_blocks[0].joins.back().condition=comparison_expression("<",
+                test::query_column(full,1,"k"),test::query_column(full,2,"k"));
+            auto planned=application.compile(full,inputs,conf,configuration,identity(),session_identity(),[]{},
+                full.native_blocks[0].output_schema);
+            unsigned numbered=0,matches=0;
+            std::function<void(const NativeTaskFragment &)> phases=[&](const NativeTaskFragment &fragment) {
+                if(fragment.format_version==95){++numbered;check(native_task_protocol(fragment)==106,"numbering Task gate");}
+                if(fragment.format_version==96){++matches;check(native_task_protocol(fragment)==106,"match-set Task gate");}
+                if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)phases(node.fragment);
+            };
+            for(const auto &stage:planned.query.stages)if(stage.native_fragment)phases(*stage.native_fragment);
+            check(planned.query.validation && planned.query.result_action_factory && numbered==1 && matches==1,
+                "default and optional-off non-equi Full BNLJ require one shared numbering producer and complete match set");
+            auto unsafe=full;
+            unsafe.native_blocks[0].joins.back().condition=comparison_expression("<",
+                arithmetic_expression(ExpressionKind::Add,test::query_column(unsafe,1,"k"),integer_expression(1)),
+                test::query_column(unsafe,2,"k"));
+            bool rejected=false;
+            try{(void)application.compile(unsafe,inputs,conf,configuration,identity(),session_identity(),[]{},
+                unsafe.native_blocks[0].output_schema);}catch(const std::exception &){rejected=true;}
+            check(rejected,"Full BNLJ must retain the potentially throwing ON safety gate");
+        }
         for (auto kind : {NativeQueryKind::IntersectAll, NativeQueryKind::ExceptAll}) {
             auto set = test::scan_query_fixture("default_source", fixed);
             set.native_query_version = 20;

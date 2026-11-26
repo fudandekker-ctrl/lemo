@@ -211,7 +211,10 @@ class NativeNarrowPlanningRDD final : public NativeBatchPlanningRDD {
     struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeSortBinding>, cppgc::Member<const NativeLimitBinding>> fields; };
     friend struct catalyst::NodeFactory<NativeNarrowPlanningRDD>;
     friend class NativeSparkPlanRDDBackend;
-    friend NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD &,
+    friend NativeRDDCompiledRegion compile_native_full_outer_stage_body(const NativeNarrowPlanningRDD &,const Schema &,
+    const std::optional<Schema> &output_storage = {});
+execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_full_outer_input(const NativeBatchPlanningRDD &);
+NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD &,
         const Schema &, const std::optional<Schema> &);
     static void validate_input(execution::SparkPlan::Ptr, Ptr, NativeSortBinding::Ptr, NativeLimitBinding::Ptr,
         const std::shared_ptr<const NativeRDDPlanningServices> &, const std::shared_ptr<SparkContext> &);

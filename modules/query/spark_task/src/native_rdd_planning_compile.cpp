@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "native_rdd_compile_internal.hpp"
@@ -189,10 +190,11 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             *selection.inputs[0].storage_schema==window->window_binding()->input_layout()->storage_schema(),
             "native Window requires its actual complete immediate parent computed cutoff");
     }
-    const auto expand_input = native_expand_input(rdd);
+    const auto full_input = native_full_outer_input(rdd);
+    const auto expand_input = full_input ? full_input : native_expand_input(rdd);
     const bool upper_expand = expand_input && expand_input != rdd.self();
     const auto expand_consumer = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(rdd.self());
-    const bool immediate_expand_cut = expand_consumer && has_local_expand(*expand_consumer->parent()) &&
+    const bool immediate_expand_cut = expand_consumer && (has_local_expand(*expand_consumer->parent()) || native_full_outer_input(*expand_consumer->parent())) &&
         selection.inputs.size() == 1 && selection.inputs[0].owner == expand_consumer->parent() &&
         selection.inputs[0].boundary == rdd.region()->children()[0] &&
         (selection.inputs[0].role == NativeRDDRegionInputRole::Boundary ||
@@ -573,7 +575,12 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
          e::CurrentAccess::get().cast<const c::LeftSingle>(semantic_join->join_type()) ||
          (e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(rdd.region()) &&
           e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(rdd.region())->is_null_aware_anti_join()));
-    auto fragment=native_subquery ? serialize_native_partitioned_subquery_fragment(connection,plan,
+    const auto aggregate = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(rdd.self());
+    const bool partial_groups = aggregate && (aggregate->phase_binding()->phase() == c::AggregateMode::Partial ||
+         aggregate->phase_binding()->phase() == c::AggregateMode::PartialMerge) &&
+        aggregate->phase_binding()->request().aggregate_expressions.empty();
+    auto fragment=partial_groups ? serialize_native_partial_groups_fragment(connection,plan) :
+        native_subquery ? serialize_native_partitioned_subquery_fragment(connection,plan,
         broadcast_roles.probe_port,{broadcast_roles.build_port}) : candidate ? serialize_native_ordered_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(rdd.region()) ? serialize_native_replicate_rows_fragment(connection,plan) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join,ordered_outer_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
         serialize_native_broadcast_fragment(connection,plan,broadcast_roles)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
@@ -624,6 +631,12 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
         const std::optional<Schema> &storage_schema) {
     const auto narrow = selection.root ? e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(selection.root) :
         e::PlanningBorrow<const NativeNarrowPlanningRDD>{};
+    if(narrow && e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(narrow->region()) && !selection.inputs.empty()) {
+        require(selection.inputs.size()==1 && selection.inputs[0].owner==narrow->parent() &&
+            selection.inputs[0].boundary==narrow->region()->children()[0] && selection.inputs[0].storage_schema &&
+            selection.inputs[0].role==NativeRDDRegionInputRole::Boundary,"Full BNLJ phase changed its complete parent cutoff");
+        return compile_native_full_outer_stage_body(*narrow,*selection.inputs[0].storage_schema,storage_schema);
+    }
     if (narrow && (e::CurrentAccess::get().cast<const e::ExpandExec>(narrow->region()) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(narrow->region())) && !selection.inputs.empty()) {
         require(selection.inputs.size() == 1 && selection.inputs[0].owner == narrow->parent() &&
             selection.inputs[0].boundary == narrow->region()->children()[0] && selection.inputs[0].storage_schema &&
@@ -665,7 +678,11 @@ NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregate
     const auto proof=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,proof);
     plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
     for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
-    auto fragment=serialize_native_fragment(connection,plan);
+    const bool partial_groups = (phase->phase() == c::AggregateMode::Partial ||
+        phase->phase() == c::AggregateMode::PartialMerge) &&
+        phase->request().aggregate_expressions.empty();
+    auto fragment=partial_groups ? serialize_native_partial_groups_fragment(connection,plan) :
+        serialize_native_fragment(connection,plan);
     if(lineage==NativeRegionLineage::FinalAggregate) {
         require(bool(final_hash_input(rdd)),"native aggregate core lineage requires its actual complete Hash input");
         attach_native_aggregate_lineage(fragment,plan);

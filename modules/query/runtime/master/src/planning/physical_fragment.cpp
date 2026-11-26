@@ -240,6 +240,16 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
         }
         if(request.kind==PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty())
             require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialGroups,"local grouping lost its native proof");
+        const bool full_number=request.kind==PhysicalNodeKind::Window &&
+            dynamic_cast<const WindowNode &>(*request.selected_node).parameters().full_outer_numbering;
+        const bool full_matches=request.kind==PhysicalNodeKind::Distinct &&
+            dynamic_cast<const DistinctNode &>(*request.selected_node).parameters().full_outer_match_set;
+        require(full_number==(encoded.fragment.format_version==95) && full_matches==(encoded.fragment.format_version==96),
+            "native codec changed selected Full BNLJ phase");
+        if(full_number || full_matches)require(request.node.inputs.size()==1 &&
+            request.node.inputs[0].domain==ConsumptionDomain::Complete &&
+            encoded.fragment.partitioning.scope==NativePartitionScope::Single && request.require_inline_inputs,
+            "Full BNLJ phase lost its complete immediate input");
         const bool seeded_generator=request.kind==PhysicalNodeKind::Generator &&
             dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().partitioned_seed;
         const bool expand = seeded_generator &&

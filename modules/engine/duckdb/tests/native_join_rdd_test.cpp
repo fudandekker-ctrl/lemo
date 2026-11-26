@@ -4,6 +4,7 @@
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/rdd/coalesced_partitioner.hpp"
 #include "lemo/rdd/dynamic_variable.hpp"
@@ -472,7 +473,7 @@ void exercise(const TableDefinition &fixed) {
         auto outer_build_left=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(identity,probe_scan,c::BuildLeft,
             test::native_rdd::make<c::LeftOuter>(),condition);
         outer_build_left->bind_rdd_backend(backend);rejects([&]{outer_build_left->execute();},"BuildRight");
-        for(const auto type:{c::JoinType::Ptr(test::native_rdd::make<c::RightOuter>()),c::JoinType::Ptr(test::native_rdd::make<c::FullOuter>())}) {
+        for(const auto type:{c::JoinType::Ptr(test::native_rdd::make<c::RightOuter>())}) {
             auto unsupported=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(probe_scan,identity,c::BuildRight,type,condition);
             unsupported->bind_rdd_backend(backend);rejects([&]{unsupported->execute();},"requires Inner either build side");
         }
@@ -498,7 +499,17 @@ void exercise(const TableDefinition &fixed) {
         rejects([&]{backend->broadcast_nested_loop_join(inner_loop_left,inner_loop_rdd->stream(),identity->execute_broadcast_value());},"ownership or schema");
         auto full_loop_left=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(right_identity,build_scan,c::BuildLeft,
             test::native_rdd::make<c::FullOuter>(),condition);
-        full_loop_left->bind_rdd_backend(backend);rejects([&]{full_loop_left->execute();},"requires Inner either build side");
+        for(const auto full:{e::SparkPlan::Ptr(full_loop_left),e::SparkPlan::Ptr(
+            test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(probe_scan,identity,c::BuildRight,
+                test::native_rdd::make<c::FullOuter>(),condition))}) {
+            full->bind_rdd_backend(backend);
+            auto result=test::native_rdd::cast<NativeUnionPlanningRDD>(full->execute());
+            check(result && result->parents().size()==2,"Full BNLJ must lower business and unmatched-build branches");
+            const auto original=full->output(),actual=result->region()->output();
+            check(actual.size()==original.size(),"Full BNLJ Union changed width");
+            for(size_t i=0;i<original.size();++i)check(actual[i]->fast_equals(*original[i]) && actual[i]->nullable(),
+                "Full BNLJ changed logical column order/identity/NULL extension");
+        }
         auto core=test::native_rdd::export_core<NativeJoinRDD>(join);
         native_actions.push_back([core,services] {
             const auto compiled_count=services->compilations;

@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "native_rdd_execution_internal.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
@@ -79,6 +80,13 @@ p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &sele
         } else if(const auto grouped=e::CurrentAccess::get().cast<const NativeCoalescedPlanningRDD>(encoding.root);
                 grouped && !native_coalesced_source_input(*grouped)) {
             compiled=compile_native_coalesced_output(*grouped,encoding.schema);
+        } else if(encoding.full_outer_stage) {
+            const auto body=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(encoding.root);
+            require(body && e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(body->region()) &&
+                encoding.selection && encoding.selection->inputs.size()==1 &&
+                encoding.selection->inputs[0].owner==body->parent() && encoding.selection->inputs[0].storage_schema,
+                "Full BNLJ encoder lost its actual complete phase body");
+            compiled=compile_native_full_outer_stage_body(*body,*encoding.selection->inputs[0].storage_schema,encoding.schema);
         } else if (encoding.expand != ExpandEncoding::None) {
             const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(encoding.root);
             require(body && (e::CurrentAccess::get().cast<const e::ExpandExec>(body->region()) ||

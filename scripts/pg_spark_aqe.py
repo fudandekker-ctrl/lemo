@@ -10,11 +10,20 @@ from rpc_fixture import observe_queries
 from test_pg_custom_scan import packet
 
 
-def check_ordered_region(client, db, scan, endpoint, root, shared):
+def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False):
     aggregates = 'count(*),count(r.amount)' if shared else 'count(*)'
     sql = (f'SELECT l.amount,{aggregates} FROM business.orders l JOIN business.orders r '
            'ON l.user_id=r.user_id ' + ('' if shared else 'WHERE r.amount IS NOT NULL ') +
            'GROUP BY l.amount')
+    if grouped:
+        sql = ('WITH grouped AS NOT MATERIALIZED (SELECT user_id,amount FROM business.orders '
+               'GROUP BY user_id,amount) SELECT l.amount,count(*),count(r.amount) '
+               'FROM grouped l JOIN grouped r ON l.user_id=r.user_id GROUP BY l.amount')
+    if branches:
+        sql = ('SELECT l.amount,count(*),count(r.amount) FROM business.orders l '
+               'JOIN business.orders r ON l.user_id=r.user_id GROUP BY l.amount '
+               'UNION ALL SELECT r.amount,count(*),count(l.amount) FROM business.orders l '
+               'JOIN business.orders r ON l.user_id=r.user_id GROUP BY r.amount')
     reference = [[None if value is None else str(value) for value in row]
                  for row in db.execute(sql.replace('business.orders', scan)).fetchall()]
     assert reference, sql
@@ -39,11 +48,18 @@ def check_ordered_region(client, db, scan, endpoint, root, shared):
     if shared:
         joins = [stage for stage in plan.split(' native_fragment\n')[1:]
                  if '\nrequired_task_protocol 86\n' in stage]
-        assert len(joins) == 1, plan
-        inputs = re.findall(r'^input_summary port (\d+) kind 2 exchange (\d+) producer_stage_id (\d+)',
-                            joins[0], re.MULTILINE)
-        assert len(inputs) == 2 and len({port for port, _, _ in inputs}) == 2, plan
-        assert len({(exchange, producer) for _, exchange, producer in inputs}) == 1, plan
+        if branches:
+            assert len(joins) == 2, plan
+            readers = [set(re.findall(r'(?m)^input_summary port \d+ kind 2 exchange (\d+) producer_stage_id (\d+)', stage))
+                       for stage in joins]
+            assert readers[0] & readers[1], plan
+            print('PASS PG distinct Join stages share one Shuffle: ' + str(readers), flush=True)
+        else:
+            assert len(joins) == 1, plan
+            inputs = re.findall(r'^input_summary port (\d+) kind 2 exchange (\d+) producer_stage_id (\d+)',
+                                joins[0], re.MULTILINE)
+            assert len(inputs) == 2 and len({port for port, _, _ in inputs}) == 2, plan
+            assert len({(exchange, producer) for _, exchange, producer in inputs}) == 1, plan
         deadline = time.monotonic() + 5
         admissions = []
         while not admissions and time.monotonic() < deadline:
@@ -53,7 +69,7 @@ def check_ordered_region(client, db, scan, endpoint, root, shared):
             if not admissions:
                 time.sleep(.02)
         assert len(admissions) == 1 and admissions[0]['stages'] == len(task_counts(plan)), admissions
-        print('PASS PG shared Hash Shuffle: two input ports, one producer ' + str(inputs), flush=True)
+        if not branches: print('PASS PG shared Hash Shuffle: two input ports, one producer ' + str(inputs), flush=True)
     client.socket.sendall(packet(b'S'))
     _, errors, _, _ = client.read_until(b'Z')
     assert not errors, errors
@@ -65,8 +81,8 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
     enabled = case == 'spark-aqe'
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
-    if case in ('spark-ordered-region', 'spark-shared-shuffle'):
-        return check_ordered_region(client, db, scan, endpoint, root, case == 'spark-shared-shuffle')
+    if case in ('spark-ordered-region', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches'):
+        return check_ordered_region(client, db, scan, endpoint, root, case != 'spark-ordered-region', grouped=case == 'spark-shared-grouping', branches=case == 'spark-shared-branches')
     evidence = []
 
     def expected(sql):

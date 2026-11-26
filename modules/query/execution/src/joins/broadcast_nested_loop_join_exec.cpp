@@ -102,6 +102,13 @@ std::string BroadcastNestedLoopJoinExec::code_arguments() const {
 }
 SparkPlan::JsonFields BroadcastNestedLoopJoinExec::json_fields() const { return {{"joinType", quote_json(join_type()->to_string())}, {"buildSide", quote_json(build_side().to_string())}}; }
 PlanningRDD::Ptr BroadcastNestedLoopJoinExec::do_execute() const {
+    if (c::CurrentAccess::get().cast<const c::FullOuter>(join_type())) {
+        auto a=c::CurrentAccess::get();
+        auto plan=rdd_backend()->full_outer_broadcast_plan(a.cast<const BroadcastNestedLoopJoinExec>(self()));
+        if(!plan)throw std::logic_error("Full BNLJ backend returned no complete plan");
+        plan->bind_rdd_backend(rdd_backend());
+        return plan->execute();
+    }
     const NativeBroadcastJoinSides sides(build_side());
     if (!sides.supports(join_type()))
         throw std::invalid_argument("native BroadcastNestedLoopJoin requires Inner either build side, LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");

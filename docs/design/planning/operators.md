@@ -277,7 +277,9 @@ DuckDB 已生成的 export / Join / combine_aggr / finalize 保留原生表达�
 
 普通确定性比较谓词、Any 与 Cross 可在保留侧逐分区执行，另一侧完整广播；Right 保留右侧域，Semi/Anti 只输出保留侧。无可用 Hash 键也不需要先把两侧原始数据 Gather 到一个执行 Task。全外连接不能逐分区重复输出广播侧未匹配行。
 
-无可用 Hash 键且条件无副作用、非易变、一致且不会抛错的 FULL comparison/Any Join，固定右侧为 build：先用原生全局 `row_number() OVER ()` 为已求值右输入的每个行实例编号，再执行保留左分区域的原生 LEFT JOIN。业务与标记分支各执行一次原生 LEFT JOIN；标记分支只投影编号，过滤 NULL 编号、全局 DISTINCT，右输入按编号对匹配集合执行原生等值 ANTI JOIN，补左侧 NULL 后 UNION ALL。编号不是业务键或行 Hash，相同值及重复文件中的行实例分别保留；空左输入时匹配集合为空，右行各输出一次。FULL 输出不继承分区/排序保证。可用 Hash 键的 FULL 仍沿原 Hash 路径；无法安全选择分布式路径的 FULL Join 在规划阶段报错。保留已准入的 Hash 路径和安全的 LEFT/ANTI 分解。
+旧原生规划入口对无可用 Hash 键且条件无副作用、非易变、一致且不会抛错的 FULL comparison/Any Join，固定右侧为 build：先用原生全局 `row_number() OVER ()` 为已求值右输入的每个行实例编号，再执行保留左分区域的原生 LEFT JOIN。业务与标记分支各执行一次原生 LEFT JOIN；标记分支只投影编号，过滤 NULL 编号、全局 DISTINCT，右输入按编号对匹配集合执行原生等值 ANTI JOIN，补左侧 NULL 后 UNION ALL。编号不是业务键或行 Hash，相同值及重复文件中的行实例分别保留；空左输入时匹配集合为空，右行各输出一次。FULL 输出不继承分区/排序保证。可用 Hash 键的 FULL 仍沿原 Hash 路径；无法安全选择分布式路径的 FULL Join 在规划阶段报错。保留已准入的 Hash 路径和安全的 LEFT/ANTI 分解。
+
+Spark BNLJ 路径复用上述全域匹配机制，保留 JoinSelection 实际选择的 BuildLeft/BuildRight，局部 Join 分别镜像为 RIGHT/LEFT。专用 NumberBuild 与 MatchedBuildIds 描述沿现有 Single Shuffle、Window/Distinct、Broadcast、ANTI 和 Union 交接；编号行只在一个完整 producer 中求值和物化，各分支引用同一次 Attempt 产物，身份不能在消费者内重新编号。匹配集合不受业务结果的上层过滤影响，空 stream 仍完整生成 build 尾部。全域编号/匹配集合增加必要物化和 Gather 成本，不新增执行阶段类型或 C++ 行/bitmap 计算；编号 producer 的实际多消费者沿现有失效后代退休合同处理重试。源码资格和运行证据分列于[基本 SQL 消费者 owner](../../reference/catalyst-rules.md#optimizer-basic-sql-closure)。
 
 普通 Comparison、Any 和 Cross Join 优先使用已有 Hash 或分区嵌套循环。无合法 Hash 键、无需保留 Join 内部投影映射的安全组合谓词可转入原生 Any Join，复用现有分区域和完整构建侧合同。无法满足这些条件的普通 Join 在规划阶段拒绝。已准入计划最终可以因输入规模而只有一个执行 Task。固定 DuckDB 2.0.0 的 `PlanComparisonJoin` 在不能使用专用比较算子时将条件构造成 `PhysicalBlockwiseNLJoin` 谓词；Lemo 复用既有 Any Join 片段及 Worker 的原生谓词执行。
 

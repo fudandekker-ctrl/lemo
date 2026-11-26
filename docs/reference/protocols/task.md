@@ -984,3 +984,7 @@ Range map 在[完整 Region 收尾](../rdd-core.md#native-range-writer-finalizat
 源码接入、未编译/未测试。format92/93分别认证原生RIGHT/FULL Join，均最低Task104；与原65/72/76/77共享实际双Hash域、完整配对键及双侧局部Sort证明，Right输出按右键排序，Full无输出Order。互改类型、键或Sort必须在native恢复拒绝。format94最低Task105，显式generators标志、唯一typed proxy和RowLocal，实际流式range及payload/参数由原生恢复独立重证；EP仅专用spark_replicate_rows角色编码为94，零业务列marker仅归Expand，不是通用Generator或UNNEST资格。完整机制和范围见[消费者owner](../catalyst-rules.md#optimizer-basic-sql-closure)。
 
 两类资格经Region、缓存定义、派发、文本/Protobuf、结果及sparse传播，旧Worker在准入时拒绝。保持未知格式拒绝；不接受表输出、Parquet字段映射或混合算子标志，不新增Stage类型、行编码或Protobuf字段。带指标时保留Task103外封套，最低Worker取max(103,实际计算协议)，内层104/105保持精确匹配；不能把新计算能力隐藏在103资格下。这里只新增源码及断言，无运行报告。
+
+### Full BNLJ 完整输入阶段：format95/96 / Task106
+
+源码接入、未编译/未测试。format95 是专用 build 行编号，format96 是去 NULL 的全局匹配 ID 集合；两者只接受唯一 typed 来源、完整 Single 域及互斥能力。95 独立重证原生 row_number 函数身份、完整输入透传及固定无分区无排序 frame；96 重证单 BIGINT 原槽的 IS NOT NULL 与单组 DISTINCT，无聚合状态。master 只将专用 `WindowSpec.full_outer_numbering` / `DistinctSpec.full_outer_match_set` 编码为对应格式，不能用普通 Window/Distinct 资格替代。最低 Task106 沿 Region/base/sparse/结果/Protobuf 和既有指标封套传播；旧 Worker、降级封套、表输出、mapped-read 及未知格式拒绝。未增加 Worker 行数据字段，机制及恢复边界见[消费者 owner](../catalyst-rules.md#optimizer-basic-sql-closure)。

@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "native_rdd_execution_internal.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
@@ -317,8 +318,16 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
     std::unordered_set<EvaluationKey,EvaluationHash> gray;
     std::unordered_set<const NativeBatchPlanningRDD *> seen;
     uint64_t next_evaluation_scope=1;
+    std::unordered_map<const NativeBatchPlanningRDD *,uint64_t> numbered_scopes;
+    std::unordered_map<const NativeShuffledPlanningRDD *,uint64_t> join_shuffle_scopes;
     std::function<size_t(e::PlanningBorrow<const NativeBatchPlanningRDD>,uint64_t)> visit;
     visit=[&](e::PlanningBorrow<const NativeBatchPlanningRDD> current,uint64_t scope)->size_t {
+        if(const auto full=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(current->region());
+                full && full->phase()==e::joins::FullOuterStage::NumberBuild) {
+            auto inserted=numbered_scopes.emplace(&*current,next_evaluation_scope);
+            if(inserted.second)++next_evaluation_scope;
+            scope=inserted.first->second;
+        }
         const EvaluationKey key{scope,(current ? &*current : nullptr)};
         if (const auto found=completed.find(key);found!=completed.end()) return found->second;
         const auto scoped_visit=[&](const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent) { return visit(parent,scope); };
@@ -358,13 +367,13 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 one_to_one(narrow,narrow->parent());
                 require(physical->children().size()==1 &&
                     (::lemo::is_native_projection(physical) || e::CurrentAccess::get().cast<const e::CollectMetricsExec>(physical) || e::CurrentAccess::get().cast<const e::FilterExec>(physical) ||
-                     e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || (e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical))) &&
+                     e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || (e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) &&
                     physical->children()[0]->fast_equals(*narrow->parent()->region()) &&
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
                 // Expand owns a complete immediate-parent computation input.
                 // Keep source-free recipes and preceding Sort/Limit outside
                 // its strict single-proxy native body, even at the root.
-                if ((e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical))) break;
+                if ((e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) break;
                 // Only certified ordered P/F needs a one-step property cut.
                 // Ordinary local chains keep their original compilation path.
                 if(e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) &&
@@ -515,6 +524,17 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 require(region.steps.empty(),"native Union root acquired unrelated local steps");
                 for(const auto &parent:united->parents())region.parents.push_back(visit(parent,next_evaluation_scope++));
             }
+        } else if(e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(boundary->region())) {
+            const auto body=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary);
+            require(body && native_full_outer_input(*current)==body,"Full BNLJ lost its actual complete-input phase");
+            NativeNarrowPlanningRDD::validate_input(body->region(),body->parent(),{},{},body->services(),body->context());
+            if(current!=body) {
+                require(!region.steps.empty(),"Full BNLJ consumer lost its local steps");
+                gray.erase({scope,&*boundary});path.pop_back();region.parents={scoped_visit(body)};
+            } else {
+                require(region.steps.empty(),"Full BNLJ phase acquired unrelated local steps");
+                one_to_one(body,body->parent());region.parents={scoped_visit(body->parent())};
+            }
         } else if (e::CurrentAccess::get().cast<const e::ExpandExec>(boundary->region()) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(boundary->region())) {
             const auto expand = native_expand_input(*current);
             require(expand == boundary, "Expand lost its actual generated input");
@@ -591,7 +611,15 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // The Join itself is a distinct real computation; its consumer
                 // is a genuine local region that the existing selector may fuse.
                 gray.erase({scope,(join ? &*join : nullptr)});path.pop_back();region.parents={scoped_visit(join)};
-            } else region.parents={scoped_visit(join->left()->parent()),scoped_visit(join->right()->parent())};
+            } else {
+                const auto producer = [&](e::PlanningBorrow<const NativeShuffledPlanningRDD> reader) {
+                    // Union arms evaluate independently, but an identical
+                    // materialized Hash reader still owns one producer cut.
+                    const auto entry = join_shuffle_scopes.emplace(&*reader,scope);
+                    return visit(reader->parent(),entry.first->second);
+                };
+                region.parents={producer(join->left()),producer(join->right())};
+            }
         } else if(const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(boundary)) {
             validate_aggregate(aggregate);
             if(current!=aggregate) {

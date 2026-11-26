@@ -10,7 +10,7 @@ namespace lemo { class SparkContext; }
 namespace lemo::rdd { template<class T> class RDD; }
 namespace lemo::execution {
 namespace exchange { class ShuffleExchangeExec; class BroadcastExchangeExec; }
-namespace joins { class CartesianProductExec; class BroadcastNestedLoopJoinExec; class SortMergeJoinExec; class ShuffledHashJoinExec; class BroadcastHashJoinExec; }
+namespace joins { class CartesianProductExec; class BroadcastNestedLoopJoinExec; class FullOuterStageExec; class SortMergeJoinExec; class ShuffledHashJoinExec; class BroadcastHashJoinExec; }
 namespace aggregate { class HashAggregateExec; class SortAggregateExec; }
 namespace window { class WindowExec; class WindowGroupLimitExec; }
 class CollectMetricsExec;
@@ -126,6 +126,12 @@ public:
     }
     virtual std::any broadcast_exchange(PlanningBorrow<const exchange::BroadcastExchangeExec>, BatchRDDPtr) const {
         throw std::logic_error("BroadcastExchange requires its actual native build declaration backend");
+    }
+    virtual PlanningBorrow<const SparkPlan> full_outer_broadcast_plan(PlanningBorrow<const joins::BroadcastNestedLoopJoinExec>) const {
+        throw std::logic_error("Full BNLJ requires its complete matched-build plan backend");
+    }
+    virtual BatchRDDPtr full_outer_stage(PlanningBorrow<const joins::FullOuterStageExec>, BatchRDDPtr) const {
+        throw std::logic_error("Full BNLJ requires its complete-input phase backend");
     }
     virtual BatchRDDPtr broadcast_nested_loop_join(PlanningBorrow<const joins::BroadcastNestedLoopJoinExec>, BatchRDDPtr, const std::any &) const {
         throw std::logic_error("BroadcastNestedLoopJoin requires its actual native broadcast backend");

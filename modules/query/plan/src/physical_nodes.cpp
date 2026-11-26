@@ -471,7 +471,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::Distinct) {
         const auto &a = dynamic_cast<const DistinctNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const DistinctNode &>(selected).parameters();
-        return a.comparison == b.comparison && same_keys(a.keys, b.keys) && a.buckets==b.buckets &&
+        return a.full_outer_match_set==b.full_outer_match_set && a.comparison == b.comparison && same_keys(a.keys, b.keys) && a.buckets==b.buckets &&
             bool(a.hash)==bool(b.hash) && (!a.hash || same_hash_contract(*a.hash,*b.hash));
     }
     if (frozen.kind() == PhysicalNodeKind::OrderedDistinct) {
@@ -515,7 +515,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::Window) {
         const auto &a=dynamic_cast<const WindowNode &>(frozen).parameters();
         const auto &b=dynamic_cast<const WindowNode &>(selected).parameters();
-        if (!(a.functions == b.functions) || a.mode != b.mode || a.exclusion != b.exclusion ||
+        if (a.full_outer_numbering!=b.full_outer_numbering || !(a.functions == b.functions) || a.mode != b.mode || a.exclusion != b.exclusion ||
             a.start.kind != b.start.kind || !(a.start.offset == b.start.offset) ||
             a.end.kind != b.end.kind || !(a.end.offset == b.end.offset) ||
             a.partition_keys.size() != b.partition_keys.size() || !same_order(a.order,b.order) ||
@@ -734,6 +734,11 @@ void validate_parameters(const GroupingSetsSpec &spec, const NodeDescription &no
     for (auto value : spec.synthetic_null_outputs) check_output_value(value, node, ValueRole::Business);
 }
 void validate_parameters(const DistinctSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    if(spec.full_outer_match_set)require(!spec.hash && spec.buckets==1 && node.inputs.size()==1 &&
+        node.inputs[0].columns.size()==1 && node.inputs[0].columns[0].type==duckdb::LogicalType::BIGINT &&
+        node.outputs[0].columns.size()==1 && node.outputs[0].columns[0].type==duckdb::LogicalType::BIGINT &&
+        !node.outputs[0].columns[0].nullable && spec.keys.size()==1 && spec.keys[0].ordinal==0,
+        "Full BNLJ match set requires its single complete BIGINT occurrence");
     check_keys(spec.keys, node); check_region(spec.comparison, node);check_buckets(spec.buckets);
     if(spec.hash) {
         require(!spec.keys.empty(),"partitioned Distinct has no complete tuple key");
@@ -857,6 +862,13 @@ void validate_parameters(const TopNSpec &spec, const NodeDescription &node, Phys
         "TopN ordering/role mismatch");
 }
 void validate_parameters(const WindowSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    if(spec.full_outer_numbering)require(!spec.hash && spec.buckets==1 && spec.partition_keys.empty() && spec.order.empty() &&
+        spec.mode==WindowFrameMode::Rows && spec.start.kind==FrameBoundary::UnboundedPreceding &&
+        spec.end.kind==FrameBoundary::CurrentRow && !spec.start.offset && !spec.end.offset &&
+        spec.exclusion==FrameExclusion::NoOthers && node.inputs.size()==1 &&
+        node.outputs[0].columns.size()==node.inputs[0].columns.size()+1 &&
+        node.outputs[0].columns.back().type==duckdb::LogicalType::BIGINT && !node.outputs[0].columns.back().nullable,
+        "Full BNLJ numbering requires one complete appended BIGINT identity");
     check_keys(spec.partition_keys, node); check_order(spec.order, node); check_region(spec.functions, node);
     check_buckets(spec.buckets);
     if (spec.hash) {

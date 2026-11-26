@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "native_rdd_compile_internal.hpp"
@@ -151,6 +152,18 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         const auto layout = native_rdd_output_layout(parent);
         layout->validate(*parent, native_rdd_task_output_schema(*parent));
         return; // Kernel qualification is performed by the actual backend.
+    }
+    if(const auto full=access.cast<const e::joins::FullOuterStageExec>(node)) {
+        const auto single=access.cast<const NativeShuffledPlanningRDD>(parent);
+        require(single && !single->hash_binding() && !single->range_binding() && single->get_num_partitions()==1 &&
+            access.cast<const c::SinglePartition>(single->region()->output_partitioning()) &&
+            parent->services()==services && parent->context()==context && !sort_binding && !limit_binding &&
+            full->child()->fast_equals(*parent->region()) && same_attributes(full->child()->output(),parent->region()->output()),
+            "Full BNLJ phase requires its actual complete Single Shuffle parent");
+        const auto layout=native_rdd_output_layout(parent);layout->validate(*parent,native_rdd_task_output_schema(*parent));
+        require(full->output_ordering().empty() && access.cast<const c::SinglePartition>(full->output_partitioning()),
+            "Full BNLJ phase changed its complete Single output domain");
+        return;
     }
     if (const auto filter = access.cast<const e::FilterExec>(node); filter && parent)
         qualify_native_filter_nullability(*filter, *parent);

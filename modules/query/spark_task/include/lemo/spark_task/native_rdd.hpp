@@ -75,6 +75,8 @@ public:
     BatchRDDPtr take_ordered(execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffle_exchange(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeExec>, BatchRDDPtr) const override;
     std::any broadcast_exchange(execution::PlanningBorrow<const execution::exchange::BroadcastExchangeExec>, BatchRDDPtr) const override;
+    execution::SparkPlan::Ptr full_outer_broadcast_plan(execution::PlanningBorrow<const execution::joins::BroadcastNestedLoopJoinExec>) const override;
+    BatchRDDPtr full_outer_stage(execution::PlanningBorrow<const execution::joins::FullOuterStageExec>, BatchRDDPtr) const override;
     BatchRDDPtr broadcast_nested_loop_join(execution::PlanningBorrow<const execution::joins::BroadcastNestedLoopJoinExec>, BatchRDDPtr, const std::any &) const override;
     BatchRDDPtr broadcast_hash_join(execution::PlanningBorrow<const execution::joins::BroadcastHashJoinExec>, BatchRDDPtr, const std::any &) const override;
     BatchRDDPtr cartesian_product(execution::PlanningBorrow<const execution::joins::CartesianProductExec>, BatchRDDPtr, BatchRDDPtr) const override;
