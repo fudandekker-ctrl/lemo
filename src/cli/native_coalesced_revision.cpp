@@ -142,10 +142,11 @@ public:
         require(!result_submitted_ && record && record->stage() == controller->executed_plan(),
             "source read recovery requires the actual unique Result record");
         validate_result_plan(access,record->stage()->plan());
+        if (installed_) controller->registry()->confirm_terminal_coalescing(record);
         result_submitted_ = true;
         sources_.clear(); // Native OutputTracker owns replacement materializations.
         // The registry authenticates either the single ordinary read domain
-        // or both original domains of the conservative two-Hash chain.
+        // or both serial domains with only the admitted terminal read coalesced.
         return true;
     }
     void close(std::exception_ptr) override {

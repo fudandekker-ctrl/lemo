@@ -538,7 +538,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
     }
 public:
     State(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
-    void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v); fields_.Trace(v); derived_.Trace(v); historical_.Trace(v); }
+    void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v); fields_.Trace(v); derived_.Trace(v); historical_.Trace(v); v->Trace(admitted_result_); }
     std::vector<NativeShuffleQueryStageBinding> bindings() const { return e::CurrentAccess::get().local(fields_.get<0>())->bindings(); }
     NativeShuffleQueryStageBinding binding(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
         const auto values = bindings();
@@ -668,6 +668,13 @@ public:
         nd::require(visible == 1 && hidden,"historical upstream is not hidden by the current serial downstream Stage");
         historical_.get<0>().insert(b.exchange_id);
     }
+    void confirm_terminal_coalescing(aq::StageMaterializationSubmission::Ptr record) const {
+        if (bindings().size() <= 1) return; // Existing single-domain contract.
+        auto access = e::CurrentAccess::get();
+        nd::require(!closed_ && !result_reads_ && bindings().size() == 2 && !admitted_result_ && record &&
+            access.cast<const aq::ResultQueryStageExec>(record->stage()),"terminal coalescing confirmation requires its unique actual Result record");
+        admitted_result_ = access.member(record);
+    }
     void handoff_result_reads(aq::StageMaterializationSubmission::Ptr record) const {
         auto access = e::CurrentAccess::get();
         const auto result = record ? access.cast<const aq::ResultQueryStageExec>(record->stage()) :
@@ -683,7 +690,8 @@ public:
         const bool chained = values.size() == 2;
         const std::function<void(e::SparkPlan::Ptr,size_t)> visit = [&](e::SparkPlan::Ptr node,size_t level) {
             if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
-                nd::require(!chained,"chained Result recovery requires its original unmodified read domains");
+                nd::require(!chained || (level == 0 && access.local(admitted_result_) == record),
+                    "chained coalesced Result read lacks its installed terminal receipt");
                 const auto stage = access.cast<const aq::ShuffleQueryStageExec>(read->child());
                 nd::require(bool(stage),"native Result read has no actual Shuffle Stage");
                 const auto b = binding(stage->shuffle());
@@ -737,6 +745,7 @@ public:
         nd::require(!chained || (visible == 1 && depth == 2),
             "chained Result recovery requires two serial Hash domains");
         result_reads_ = true;
+        admitted_result_ = nullptr;
     }
     bool handles(uint32_t stage) const {
         const auto values = bindings();
@@ -859,7 +868,7 @@ public:
         auto access = e::CurrentAccess::get();
         c::PlanningFailureHandle failure;
         if (error) failure = c::PlanningFailure::export_handle(access, capture_native_materialization_failure(access,error));
-        closed_ = true; runtime.closed = true;
+        closed_ = true; runtime.closed = true; admitted_result_ = nullptr;
         std::exception_ptr first;
         for (const auto &entry : fields_.get<4>()) {
             try {
@@ -877,6 +886,7 @@ public:
         if (first) std::rethrow_exception(first);
     }
 private:
+    mutable cppgc::Member<const aq::StageMaterializationSubmission> admitted_result_;
     void settle_source(const NativeShuffleQueryStageBinding &b,const std::shared_ptr<const Materialization> &source,
             const std::shared_ptr<nd::Submission> &submission,const aq::MaterializationProducerGuard &producer) const {
         std::vector<uint64_t> bytes;c::BigInt total = 0,rows = 0;
@@ -902,6 +912,9 @@ NativeSourceShuffleStageRegistry::GCArgs NativeSourceShuffleStageRegistry::prepa
 NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::create(e::PlanningOwnerAccess &access,
         std::shared_ptr<const ExecutionPlanSnapshot> definition, std::vector<NativeShuffleQueryStageBinding> bindings) {
     return c::NodeFactory<NativeSourceShuffleStageRegistry>::make(access,std::move(definition),std::move(bindings));
+}
+void NativeSourceShuffleStageRegistry::confirm_terminal_coalescing(aq::StageMaterializationSubmission::Ptr record) const {
+    e::CurrentAccess::get().local(state_)->confirm_terminal_coalescing(record);
 }
 void NativeSourceShuffleStageRegistry::handoff_result_reads(aq::StageMaterializationSubmission::Ptr record) const {
     e::CurrentAccess::get().local(state_)->handoff_result_reads(record);

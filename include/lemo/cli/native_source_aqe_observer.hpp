@@ -36,10 +36,13 @@ public:
     // downstream Stage. Native output selection/recomputation stays in the DAG.
     void preserve_historical_stage(execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>,
         execution::SparkPlan::Ptr current) const;
-    // Freeze one ordinary full-map domain or two serial original Hash domains
-    // after the unique Result was admitted.
+    // Freeze one ordinary full-map domain or two serial Hash domains after
+    // unique Result admission; only the admitted terminal read may coalesce.
     // Replacement native generations never republish the old source Future.
     void handoff_result_reads(execution::adaptive::StageMaterializationSubmission::Ptr) const;
+    // Actual revision driver confirms the unique terminal Result record only
+    // after consuming an installed receipt. This is a witness, not EP install.
+    void confirm_terminal_coalescing(execution::adaptive::StageMaterializationSubmission::Ptr) const;
     std::vector<execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>> invalidated_stages() const;
     void abort_before_observer(std::exception_ptr) const;
     void Trace(cppgc::Visitor *) const override;

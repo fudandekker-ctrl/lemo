@@ -187,6 +187,6 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_chaine
     (void)lowered.result_plan.source_shuffle(access,inner,lowered.query);
     (void)lowered.result_plan.source_shuffle(access,outer,lowered.query);
     return make_native_adaptive_result_action_factory(access,lowered,source,query,
-        make_native_row_adaptive_plan_services(access,query),{},make_native_conservative_revision_driver_factory(),std::move(request));
+        make_native_row_adaptive_plan_services(access,query),{},make_native_coalesced_revision_driver_factory(),std::move(request));
 }
 } // namespace lemo
