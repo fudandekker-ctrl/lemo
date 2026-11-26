@@ -26,7 +26,8 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> qualify_native
 // Native ROWS uses BIGINT storage for Spark's signed INTEGER literal offsets.
 // The source physical Window requires evaluated literals; no per-row controls.
 std::optional<int64_t> native_row_window_offset(const catalyst::Expression::Ptr &);
-// A nonempty result identifies a frozen numeric RANGE offset's direction.
+// Direction for a frozen numeric or component-monotone interval RANGE
+// offset. Mixed-sign calendar components have no fixed direction proof.
 std::optional<bool> native_range_window_preceding(const catalyst::Expression::Ptr &);
 bool native_basic_window_frame_supported(const catalyst::SpecifiedWindowFrame &, bool has_order);
 void apply_native_basic_window_frame(duckdb::Connection &, duckdb::BoundWindowExpression &, const catalyst::SpecifiedWindowFrame &);

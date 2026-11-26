@@ -158,7 +158,7 @@ c::LogicalPlan::Ptr freeze_native_window_frame_constants(duckdb::Connection &con
         const bool rows=frame->frame_type()==c::RowFrame;
         const auto boundaries=frame->value_boundary();
         if(!rows && std::any_of(boundaries.begin(),boundaries.end(),
-                [](const auto &value){return !value->data_type().IsNumeric();}))return {};
+                [](const auto &value){return !value->data_type().IsNumeric() && value->data_type()!=duckdb::LogicalType::INTERVAL;}))return {};
         const auto previous=prepared.find(frame.operator->());
         if(previous!=prepared.end())return previous->second==frame?std::nullopt:std::optional<Expr>{previous->second};
         // Reject structural/type failures before invoking either control. The
@@ -169,7 +169,8 @@ c::LogicalPlan::Ptr freeze_native_window_frame_constants(duckdb::Connection &con
         const auto freeze=[&](const Expr &boundary)->Expr {
             if(access.cast<const c::SpecialFrameBoundary>(boundary))return boundary;
             require(boundary->resolved() && boundary->foldable() && boundary->deterministic() &&
-                (rows?boundary->data_type()==duckdb::LogicalType::BIGINT:boundary->data_type().IsNumeric()),
+                (rows?boundary->data_type()==duckdb::LogicalType::BIGINT:
+                    (boundary->data_type().IsNumeric() || boundary->data_type()==duckdb::LogicalType::INTERVAL)),
                 "native Window frame control requires its bound foldable native type");
             if(access.cast<const c::Literal>(boundary)) {
                 require(rows?bool(native_row_window_offset(boundary)):bool(native_range_window_preceding(boundary)),"native Window frame literal must be in its non-NULL native domain");
@@ -186,6 +187,8 @@ c::LogicalPlan::Ptr freeze_native_window_frame_constants(duckdb::Connection &con
             auto literal=c::CurrentOrigin::with_origin(boundary->origin(),[&] {
                 return c::NodeFactory<c::Literal>::make(access,std::move(value),boundary->type_annotations());
             });
+            require(rows || bool(native_range_window_preceding(literal)),
+                "native RANGE frame constant lacks a fixed native direction");
             literal->copy_tags_from(*boundary);return literal;
         };
         // Preserve source occurrence order and cache only the identical frame

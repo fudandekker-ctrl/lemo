@@ -20,6 +20,7 @@
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include <duckdb/common/value_operations/value_operations.hpp>
+#include <duckdb/common/types/interval.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -45,7 +46,18 @@ std::optional<int64_t> native_row_window_offset(const c::Expression::Ptr &expres
 }
 std::optional<bool> native_range_window_preceding(const c::Expression::Ptr &expression) {
     const auto literal=c::CurrentAccess::get().cast<const c::Literal>(expression);
-    if(!literal || literal->value().IsNull() || !literal->data_type().IsNumeric())return {};
+    if(!literal || literal->value().IsNull())return {};
+    if(literal->data_type()==d::LogicalType::INTERVAL) {
+        const auto value=literal->value().GetValue<d::interval_t>();
+        const bool negative=value.months<0 || value.days<0 || value.micros<0;
+        const bool positive=value.months>0 || value.days>0 || value.micros>0;
+        // Calendar months are not fixed days. A mixed-sign interval may
+        // change direction with the actual date, so do not normalize it with
+        // the 30-day comparison representation or invent a fixed EP bound.
+        if(negative && positive)return {};
+        return negative;
+    }
+    if(!literal->data_type().IsNumeric())return {};
     using P=d::PhysicalType;
     switch(literal->data_type().InternalType()) {
     case P::INT8:case P::INT16:case P::INT32:case P::INT64:case P::INT128:
@@ -70,7 +82,7 @@ bool native_basic_window_frame_supported(const c::SpecifiedWindowFrame &frame,bo
 }
 void apply_native_basic_window_frame(d::Connection &connection,d::BoundWindowExpression &window,const c::SpecifiedWindowFrame &frame) {
     if(!native_basic_window_frame_supported(frame,!window.OrderBy().empty()))
-        throw std::invalid_argument("native Window requires its frozen ROWS or numeric RANGE frame");
+        throw std::invalid_argument("native Window requires its frozen ROWS or supported RANGE frame");
     auto access=c::CurrentAccess::get();
     const auto bound=[&](const c::Expression::Ptr &expression,d::WindowBoundary &kind,d::unique_ptr<d::Expression> &offset) {
         offset.reset();
@@ -81,17 +93,22 @@ void apply_native_basic_window_frame(d::Connection &connection,d::BoundWindowExp
         else if(frame.frame_type()==c::RangeFrame) {
             const auto preceding=native_range_window_preceding(expression);
             if(!preceding || window.OrderBy().size()!=1)
-                throw std::invalid_argument("native RANGE offset requires one actual ORDER and a frozen numeric control");
+                throw std::invalid_argument("native RANGE offset requires one actual ORDER and a frozen directional control");
             kind=*preceding?d::WindowBoundary::EXPR_PRECEDING_RANGE:d::WindowBoundary::EXPR_FOLLOWING_RANGE;
             const auto &order=window.OrderBy()[0];
             if(order.type!=d::OrderType::ASCENDING && order.type!=d::OrderType::DESCENDING)
                 throw std::invalid_argument("native RANGE offset requires its resolved order direction");
             const auto literal=access.cast<const c::Literal>(expression);
+            if(literal->data_type()==d::LogicalType::INTERVAL &&
+                order.expression->GetReturnType()!=d::LogicalType::DATE &&
+                order.expression->GetReturnType()!=d::LogicalType::TIMESTAMP)
+                throw std::invalid_argument("native interval RANGE requires DATE or TIMESTAMP order with its fixed intrinsic arithmetic");
             d::vector<d::unique_ptr<d::Expression>> arguments;
             arguments.push_back(order.expression->Copy());
             arguments.push_back(d::make_uniq<d::BoundConstantExpression>(literal->value()));
             // Use the signed control directly: ascending adds it, descending
-            // subtracts it. Avoid negating MIN_VALUE or rounding decimal input.
+            // subtracts it. Avoid negating MIN_VALUE, rounding decimals, or flattening
+            // calendar months/days into a fixed duration.
             offset=bind_native_binary_intrinsic(connection,order.type==d::OrderType::ASCENDING?
                 c::BinaryArithmeticKind::Add:c::BinaryArithmeticKind::Subtract,std::move(arguments));
         } else {
