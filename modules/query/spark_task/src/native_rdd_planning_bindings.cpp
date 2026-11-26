@@ -938,9 +938,11 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
                 "Expand Partial retains an unlowered DISTINCT instruction");
     }
     if (is_sort) {
-        require((request.grouping_expressions.size()==1 || (keys_only && !request.grouping_expressions.empty())) &&
-            parent->get_num_partitions()>0,
-            "native SortAggregate requires one ordinary key or a complete key-only tuple and a nonzero actual partition domain");
+        // Spark orders the entire grouping tuple. Native grouping, state
+        // offsets and output restoration below bind every actual occurrence;
+        // tuple width does not select a different local aggregation mechanism.
+        require(!request.grouping_expressions.empty() && parent->get_num_partitions()>0,
+            "native SortAggregate requires a nonempty grouping tuple and a nonzero actual partition domain");
         require(c::SortOrder::ordering_satisfies(request.child->output_ordering(),input_ordering),
             "native SortAggregate input ordering is not satisfied");
     }

@@ -130,7 +130,13 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                 "keyed Final input lineage requires its actual ordering-only Sort chain");
             keyed_sort_inputs.insert((input ? &*input : nullptr));input=sorted->parent();
         }
-        keyed_readers.insert((shuffle ? &*shuffle : nullptr));keyed_finals.insert((aggregate ? &*aggregate : nullptr));
+        keyed_readers.insert((shuffle ? &*shuffle : nullptr));
+        // A SortAggregate may project away every visible ordering key. Its
+        // merge still needs the real input bucket lineage, but the result then
+        // has no ordered/Hash output tuple for a downstream consumer to inherit.
+        if(!aggregate->phase_binding()->is_sort_aggregate() ||
+            !aggregate->phase_binding()->output_ordering().empty())
+            keyed_finals.insert((aggregate ? &*aggregate : nullptr));
     }
     // Inherited Window domains need actual native field lineage for every
     // computed producer, up to the original complete Shuffle read.
@@ -1666,6 +1672,9 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                 }
                 p::FragmentRequest sort_request;sort_request.identity=identity;sort_request.session=session;
                 sort_request.kind=p::PhysicalNodeKind::Sort;sort_request.node=sorted;
+                // Match the output codec's actual Final Hash domain for every
+                // tuple width, including the existing single-key path.
+                sort_request.hash_lineage=final_aggregate && aggregate_shuffle && aggregate_shuffle->hash_binding();
                 sort_request.synthetic_order=order;sort_request.output_schema=output_schema;
                 sort_request.selected_node=std::make_shared<p::SortNode>(sorted,order);
                 p::FragmentInput source;source.port=0;source.producer=core.ref;source.columns=input.columns;

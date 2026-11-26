@@ -688,7 +688,7 @@ NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregate
         serialize_native_fragment(connection,plan);
     if(lineage==NativeRegionLineage::FinalAggregate) {
         require(bool(final_hash_input(rdd)),"native aggregate core lineage requires its actual complete Hash input");
-        attach_native_aggregate_lineage(fragment,plan);
+        attach_native_aggregate_lineage(fragment,plan,phase->group_input_ordinals().size()>1);
     }
     auto checked=finalize_native_task_fragment(fragment,{source},layout->storage_schema());
     return {std::move(checked),1,{{0,1}},std::move(layout)};
@@ -739,7 +739,7 @@ NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggrega
     // A Hash-backed Final already needs the local Sort lineage capability at
     // its input. Preserve the same ordering-only proof at its output so the
     // enclosing immutable region can carry a coalesced bucket set internally.
-    auto fragment=phase->phase()==c::AggregateMode::Final && phase->group_input_ordinals().size()==1 && final_hash_input(rdd)?
+    auto fragment=phase->phase()==c::AggregateMode::Final && !phase->group_input_ordinals().empty() && final_hash_input(rdd)?
         serialize_native_local_sort_lineage_fragment(connection,plan):serialize_native_local_pipeline_fragment(connection,plan);
     auto checked=finalize_native_task_fragment(fragment,{source},layout->storage_schema());
     return {std::move(checked),1,{{0,1}},std::move(layout)};
