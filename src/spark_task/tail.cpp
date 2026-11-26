@@ -44,7 +44,7 @@ NativeCollectTailBinding::GCArgs NativeCollectTailBinding::prepare(e::PlanningOw
         e::PlanningBorrow<const e::CollectTailExec> node, NativeCollectTailScope scope,
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
     require(node && parent, "Tail requires its actual parent");
-    auto actual = access.cast<const e::CollectTailExec>(node->clone());
+    auto actual = access.cast<const e::CollectTailExec>(clone_native_region(node));
     auto layout = native_rdd_output_layout(parent);
     // Validation is shared with every later consumer; the immutable input owner
     // prevents a candidate/final certificate from being attached to another RDD.
@@ -71,7 +71,7 @@ NativeCollectTailBinding::Ptr NativeCollectTailPlanningRDD::phase_binding() cons
 NativeCollectTailPlanningRDD::GCArgs NativeCollectTailPlanningRDD::prepare(e::PlanningOwnerAccess &access,
         e::SparkPlan::Ptr node, Ptr parent, NativePlanningServicesAttachment services, NativeCollectTailBinding::Ptr binding) {
     require(node && parent && binding && services.get() == parent->services() && services.context() == parent->context(), "Tail phase requires its same-query parent");
-    auto region = node->clone(); auto actual = access.cast<const e::CollectTailExec>(region);
+    auto region = clone_native_region(node); auto actual = access.cast<const e::CollectTailExec>(region);
     require(bool(actual), "Tail phase has another physical owner"); binding->validate(*actual, *parent);
     auto core = std::shared_ptr<NativeCollectTailRDD>(new NativeCollectTailRDD(parent->native_core(), services.get()));
     return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {access.member(binding)}};
@@ -94,7 +94,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_tail(e
     NativeBatchShuffleDependency::Options roles; roles.serializer = std::shared_ptr<serializer::Serializer>{};
     roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
     auto dependency = NativeBatchShuffleDependency::create(parent->native_core(), std::make_shared<rdd::ConstantPartitioner>(), roles);
-    auto origin = access.cast<const e::CollectTailExec>(node->clone());
+    auto origin = access.cast<const e::CollectTailExec>(clone_native_region(node));
     auto shuffled = c::NodeFactory<NativeShuffledPlanningRDD>::make(access, node, parent, std::move(dependency), services_attachment(), NativeHashShuffleBinding::Ptr{}, origin);
     return phase(NativeCollectTailScope::Final, shuffled);
 }

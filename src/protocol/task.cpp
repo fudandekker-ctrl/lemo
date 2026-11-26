@@ -216,6 +216,17 @@ template<class Writer> void native_fragment(Writer &out, const NativeTaskFragmen
         }
     }
 
+    if (!fragment.metrics.empty()) {
+        out << "native_metrics " << fragment.metrics.size() << '\n';
+        for (const auto &metric : fragment.metrics) {
+            out << "native_metric " << metric.binding.accumulator << ' ' << metric.path.size();
+            for (auto child : metric.path) out << ' ' << child;
+            const auto &definition = metric.binding.definition;
+            out << ' ' << wire_quoted(definition.identity) << ' ' << wire_quoted(definition.update)
+                << ' ' << wire_quoted(definition.merge) << ' ' << wire_quoted(definition.result) << ' ' << definition.input_columns << '\n';
+        }
+    }
+
 }
 NativeTaskFragment native_fragment(std::istream &in) {
     NativeTaskFragment result;
@@ -301,6 +312,21 @@ NativeTaskFragment native_fragment(std::istream &in) {
         }
         result.offset=std::move(offset);
     }
+
+    in >> std::ws;
+    const auto tail = in.tellg(); std::string tag;
+    if (in >> tag && tag == "native_metrics") {
+        const auto count = number(in, 64);
+        for (uint64_t i = 0; i < count; ++i) {
+            field(in, "native_metric"); NativeMetricsMarker metric;
+            metric.binding.accumulator = static_cast<int64_t>(number(in, INT64_MAX));
+            const auto depth = number(in, 256);
+            for (uint64_t j = 0; j < depth; ++j) metric.path.push_back(number(in, 128));
+            metric.binding.definition = {quoted(in), quoted(in), quoted(in), quoted(in)};
+            metric.binding.definition.input_columns = number(in, 10000);
+            result.metrics.push_back(std::move(metric));
+        }
+    } else { in.clear(); if (tail != std::streampos(-1)) in.seekg(tail); }
     validate_native_task_fragment(result);
     return result;
 }
@@ -863,6 +889,17 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
     }
 }
 void validate_native_task_fragment(const NativeTaskFragment &fragment) {
+    require(fragment.metrics.size() <= 64, "too many native metric markers");
+    std::set<std::vector<uint32_t>> paths;
+    size_t metric_bytes = 0;
+    for (const auto &metric : fragment.metrics) {
+        require(metric.binding.accumulator >= 0 && metric.path.size() <= 256 && paths.insert(metric.path).second,
+            "invalid or duplicate native metric marker");
+        const auto &definition = metric.binding.definition;
+        metric_bytes += definition.update.size() + definition.merge.size() + definition.result.size();
+        require(metric_bytes <= 2 * 1024 * 1024, "native metric definition budget");
+        validate_metrics_aggregation_definition(definition);
+    }
     validate_native_fragment_impl(fragment, true);
 }
 bool is_native_region(const NativeTaskFragment &fragment) { return fragment.format_version == 26; }
@@ -1208,6 +1245,7 @@ NativeRangeMapProgram decode_native_range_map(const NativeTaskFragment &fragment
     result.input=decode_native_task_fragment(encoded);return result;
 }
 uint32_t native_task_protocol(const NativeTaskFragment &fragment) {
+    if (!task_metrics_bindings(fragment).empty()) return 103;
     return native_protocol_impl(fragment, nullptr);
 }
 WireSize native_task_fragment_wire_size(const NativeTaskFragment &fragment) {
@@ -1234,7 +1272,7 @@ std::shared_ptr<const TaskComputationBase> make_task_computation_base(const Nati
     std::ostringstream out; native_fragment(out, fragment);
     auto encoded = out.str();
     require(encoded.size() <= 16 * 1024 * 1024 && encoded.find('\0') == std::string::npos, "task base payload limit/NUL");
-    const auto protocol = native_protocol_impl(fragment, region.get());
+    const auto protocol = task_metrics_bindings(fragment).empty() ? native_protocol_impl(fragment, region.get()) : 103;
     std::vector<std::shared_ptr<const TaskComputationBase>> children;
     if(region)for(const auto &node:region->nodes)children.push_back(make_task_computation_base(node.fragment));
     std::optional<NativeRangeSampleSpec> sample;std::optional<NativeRangeMapSpec> map;
@@ -1302,6 +1340,7 @@ static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
 uint32_t required_task_protocol(const TaskSpec &spec) {
     const auto *fragment=task_native_fragment(spec);
     const auto protocol=fragment?native_task_protocol(*fragment):0;
+    if (protocol == 103) return 103;
     if(protocol==86 || protocol==88 || protocol==90 || protocol==93)return protocol;
     if (spec.table_output && !spec.table_output->upload_registry.empty())
         return spec.table_output->identity_partition_source ? 79 : 81;
@@ -1327,6 +1366,12 @@ void result_task_prefix(std::ostream &out,uint32_t port) {
 std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation,
     const std::function<void(std::ostringstream &,const std::string &)> &computation = {}) {
     check_spec(spec);
+    if (const auto fragment = task_native_fragment(spec); fragment && !task_metrics_bindings(*fragment).empty()) {
+        auto ordinary = spec; ordinary.computation_base.reset(); ordinary.native_fragment = strip_task_metrics(*fragment);
+        std::ostringstream wrapped; wrapped << "LEMO_TASK 103\nmetrics_definition " << std::quoted(encode_native_task_fragment(*fragment))
+            << "\nordinary_task\n" << encode_task_spec_impl(ordinary, true);
+        return wrapped.str();
+    }
     if(spec.table_output && !spec.table_output->upload_registry.empty()) {
         auto ordinary=spec;ordinary.table_output->upload_registry.clear();
         std::ostringstream wrapped;
@@ -1432,6 +1477,19 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
     field(in, "LEMO_TASK"); const auto wire_version = number(in, current_task_protocol);
+    if (wire_version == 103) {
+        field(in, "metrics_definition"); const auto fragment = decode_native_task_fragment(quoted(in));
+        require(!task_metrics_bindings(fragment).empty(), "Task103 requires native metric bindings");
+        field(in, "ordinary_task"); in >> std::ws;
+        const std::string ordinary{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        std::istringstream header(ordinary); field(header, "LEMO_TASK"); require(number(header, 102) != 103, "nested metric Task wrapper");
+        auto result = decode_task_spec_impl(ordinary, {});
+        require(same_native_task_fragment(*task_native_fragment(result), strip_task_metrics(fragment)), "metric Task changed its ordinary computation");
+        result.native_fragment.reset(); result.computation_base.reset();
+        if (base) { require(same_native_task_fragment(base->fragment(), fragment), "metric Task has a foreign checked base"); result.computation_base = std::move(base); }
+        else result.native_fragment = fragment;
+        check_spec(result); return result;
+    }
     if (wire_version==80) {
         field(in,"ordinary_task"); in >> std::ws;
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
@@ -1696,6 +1754,13 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
 
 } // namespace
 TaskTextParts task_text_parts(const TaskSpec &spec) {
+    // Metadata-bearing Tasks retain the complete canonical codec; the ordinary
+    // computation-only replay sharing remains available for all other Tasks.
+    if (required_task_protocol(spec) == 103) {
+        static const std::string empty;
+        return {encode_task_spec(spec), {}, &empty};
+    }
+
     if(spec.table_output && !spec.table_output->upload_registry.empty()) {
         check_spec(spec);
         auto ordinary=spec;ordinary.table_output->upload_registry.clear();
@@ -1758,6 +1823,12 @@ TaskSpec decode_task_spec(const std::string &text) {
     return decode_task_spec_impl(text, {});
 }
 TaskSpec make_task_spec_snapshot(const TaskSpec &spec) {
+    if (required_task_protocol(spec) == 103) {
+        auto result = decode_task_spec(encode_task_spec(spec));
+        if (spec.computation_base) { result.native_fragment.reset(); result.computation_base = spec.computation_base; }
+        check_spec(result); return result;
+    }
+
     if (!spec.computation_base) return decode_task_spec(encode_task_spec(spec));
     // The private binding codec retains the public decoder's checks and total
     // byte budget; only the already checked, immutable computation is omitted.
@@ -1775,6 +1846,23 @@ void validate_parquet_parts(const std::vector<uint64_t> &parts, uint64_t bytes) 
 }
 
 std::string encode_result_manifest(const ResultManifest &manifest) {
+    if (!manifest.metrics.empty()) {
+        require(manifest.metrics.size() <= 64, "Task metric receipt count limit");
+        auto ordinary = manifest; ordinary.metrics.clear();
+        std::ostringstream encoded; encoded << "LEMO_METRICS_RESULT 1\nbase " << std::quoted(encode_result_manifest(ordinary))
+            << "\nmetrics " << manifest.metrics.size() << '\n';
+        for (const auto &metric : manifest.metrics) {
+            require(metric.accumulator >= 0 && metric.definition.size() == 64 &&
+                metric.definition.find_first_not_of("0123456789abcdef") == std::string::npos &&
+                (metric.path.empty() ? !metric.bytes && metric.sha256.empty() : !metric.zero && metric.bytes && metric.sha256.size() == 64 &&
+                    metric.sha256.find_first_not_of("0123456789abcdef") == std::string::npos),
+                "invalid metric state receipt");
+            encoded << "metric " << metric.accumulator << ' ' << std::quoted(metric.definition) << ' ' << metric.zero
+                << ' ' << std::quoted(metric.path.string()) << ' ' << metric.bytes << ' ' << std::quoted(metric.sha256) << '\n';
+        }
+        return encoded.str();
+    }
+
     check_identity(manifest.identity);
     require(!manifest.outputs.empty() && manifest.outputs.size() <= max_entries, "invalid output count");
     std::ostringstream out;
@@ -1815,6 +1903,19 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
 
 ResultManifest decode_result_manifest(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "result payload limit/NUL");
+    if (text.rfind("LEMO_METRICS_RESULT ", 0) == 0) {
+        std::istringstream in(text); field(in, "LEMO_METRICS_RESULT"); require(number(in, 1) == 1, "metric result envelope version");
+        field(in, "base"); auto base = quoted(in);
+        require(base.rfind("LEMO_RESULT ", 0) == 0, "nested metric result envelope");
+        auto result = decode_result_manifest(base); field(in, "metrics"); const auto count = number(in, 64);
+        require(count > 0, "empty metric result envelope");
+        for (uint64_t i = 0; i < count; ++i) {
+            field(in, "metric"); TaskMetricStateFile metric; metric.accumulator = static_cast<int64_t>(number(in, INT64_MAX));
+            metric.definition = quoted(in); metric.zero = number(in, 1); metric.path = quoted(in);
+            metric.bytes = number(in); metric.sha256 = quoted(in); result.metrics.push_back(std::move(metric));
+        }
+        end(in); (void)encode_result_manifest(result); return result;
+    }
     std::istringstream in(text);
     field(in, "LEMO_RESULT"); auto version = number(in, 7); require(version >= 2, "unsupported result version");
     ResultManifest manifest;
@@ -1879,6 +1980,24 @@ std::string output_file_name(uint32_t port, uint32_t partition) {
     return output_suffix(port, partition).substr(1) + ".parquet";
 }
 void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) {
+    std::map<std::pair<int64_t, std::string>, std::pair<size_t, bool>> expected_metrics;
+    if (const auto fragment = task_native_fragment(spec))
+        for (const auto &binding : task_metrics_bindings(*fragment)) {
+            auto &expected = expected_metrics[{binding.accumulator, binding.definition.identity}];
+            ++expected.first; expected.second = decode_native_task_fragment(binding.definition.update).output_schema.empty();
+        }
+    require(result.metrics.size() <= 64, "Task metric receipt count limit");
+    for (const auto &metric : result.metrics) {
+        auto found = expected_metrics.find({metric.accumulator, metric.definition});
+        require(found != expected_metrics.end() && found->second.first, "unknown or duplicate Task metric receipt");
+        --found->second.first;
+        const bool no_file = metric.path.empty() && !metric.bytes && metric.sha256.empty();
+        require(metric.zero ? no_file : (no_file ? found->second.second : !metric.path.empty() && metric.bytes && metric.sha256.size() == 64 &&
+            metric.sha256.find_first_not_of("0123456789abcdef") == std::string::npos),
+            "invalid Task metric state file");
+    }
+    for (const auto &entry : expected_metrics) require(entry.second.first == 0, "missing Task metric completion receipt");
+
     check_spec(spec);
     require(result.table_output == spec.table_output.has_value(), "result output intent mismatch");
     require(result.identity == spec.identity, "result identity mismatch");

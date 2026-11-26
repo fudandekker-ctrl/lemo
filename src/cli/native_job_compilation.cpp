@@ -1,6 +1,7 @@
 // Native adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // DAGScheduler.scala:516-542,646-735; Stage.scala:100-107; StageInfo.fromStage.
 #include "lemo/cli/native_job_compilation.hpp"
+#include "lemo/execution/metrics_completion.hpp"
 #include "lemo/master/native_job.hpp"
 #include "lemo/plan/physical_nodes.hpp"
 #include "lemo/scheduler/native_stage_input.hpp"
@@ -65,6 +66,27 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
     const auto context=result->context();const auto profile=actual_default_profile(context);
     require(bool(profile),"native Job Context has no real default ResourceProfile");
     auto compiled=std::make_shared<NativeJobCompilation>();compiled->definition=query.validation;
+    std::map<int64_t, execution::AggregatingAccumulator::NativePtr> original_metrics;
+    const auto retain_metrics = [&](const NativeTaskFragment &fragment) {
+        for (const auto &binding : task_metrics_bindings(fragment)) {
+            auto original = std::dynamic_pointer_cast<execution::AggregatingAccumulator>(util::AccumulatorContext::get(binding.accumulator));
+            require(original && original->definition_identity() == binding.definition.identity, "native Job has no authentic original metric accumulator");
+            original_metrics.emplace(binding.accumulator, original->sealed_handle());
+        }
+    };
+    for (const auto &stage : query.stages) {
+        if (stage.native_fragment) retain_metrics(*stage.native_fragment);
+        for (const auto &fragment : stage.native_variants) retain_metrics(fragment);
+    }
+    std::vector<execution::AggregatingAccumulator::NativePtr> metrics_originals;
+    for (auto &entry : original_metrics) metrics_originals.push_back(std::move(entry.second));
+    compiled->make_metrics_completion = [metrics_originals] {
+        auto metrics = std::make_shared<execution::MetricsCompletion>(metrics_originals);
+        return [metrics](const TaskSpec &spec, const ResultManifest &result, bool result_task) {
+            return metrics->prepare(spec, result, result_task);
+        };
+    };
+
     const auto properties=result->captured_local_properties();
     compiled->properties=properties?properties->clone():nullptr;
     // IDs belong to this compilation's source Stage domain, never EP stage IDs

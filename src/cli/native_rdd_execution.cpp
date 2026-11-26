@@ -1,5 +1,6 @@
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
@@ -382,7 +383,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             if (const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary)) {
                 one_to_one(narrow,narrow->parent());
                 require(physical->children().size()==1 &&
-                    (::lemo::is_native_projection(physical) || e::CurrentAccess::get().cast<const e::FilterExec>(physical) ||
+                    (::lemo::is_native_projection(physical) || e::CurrentAccess::get().cast<const e::CollectMetricsExec>(physical) || e::CurrentAccess::get().cast<const e::FilterExec>(physical) ||
                      e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || e::CurrentAccess::get().cast<const e::ExpandExec>(physical)) &&
                     physical->children()[0]->fast_equals(*narrow->parent()->region()) &&
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
@@ -1406,7 +1407,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     value_references=projected_references(project->project_list(),current,value_references);
                 else if (e::CurrentAccess::get().cast<const e::ExpandExec>(step))
                     value_references.assign(step->output().size(), {}); // Every expanded value is a fresh occurrence.
-                else require(bool(e::CurrentAccess::get().cast<const e::FilterExec>(step)) ||
+                else require(bool(e::CurrentAccess::get().cast<const e::CollectMetricsExec>(step)) || bool(e::CurrentAccess::get().cast<const e::FilterExec>(step)) ||
                     bool(e::CurrentAccess::get().cast<const e::BaseLimitExec>(step)) || bool(e::CurrentAccess::get().cast<const e::SortExec>(step)) ||
                     bool(e::CurrentAccess::get().cast<const e::CollectLimitExec>(step)),
                     "native local provenance contains another operator family");

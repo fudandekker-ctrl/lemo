@@ -4,7 +4,7 @@
 
 模块 include 检查同时覆盖 `.cpp/.c/.hpp/.h/.inc`，识别双引号和 `<lemo/...>` 项目头文件；外部系统头文件不按项目目录推断所有者；frontend 与 Shuffle 无引擎依赖闭包也沿私有相对 include 继续核对。CLI 原生区域解码/重组另有归属约束。该检查与 CMake 传递依赖限制共同约束代码归属，不证明运行时正确性。
 
-V1 文件写入源码归 `lemo_spark_execution`：`V1Writes`、`InsertIntoHadoopFsRelationCommand`、`WriteFiles`、`FileFormatWriter`、`FileFormatDataWriter` 与 `WriteJobDescription`；通用 `connector::WriterCommitMessage` 观察接口归 Catalyst。原生 recipe、候选引用不引入 execution → protocol 依赖，具体 Worker/提交适配尚未安装，见[写入 owner](spark-plan.md#v1-file-writes)。
+V1 文件写入源码归 `lemo_spark_execution`：`V1Writes`、`InsertIntoHadoopFsRelationCommand`、`WriteFiles`、`FileFormatWriter`、`FileFormatDataWriter` 与 `WriteJobDescription`；通用 `connector::WriterCommitMessage` 观察接口归 Catalyst。V1 原生 recipe、候选引用本身不依赖协议；execution → protocol 的新增依赖来自独立指标完成 adapter，具体 V1 Worker/提交适配尚未安装，见[写入 owner](spark-plan.md#v1-file-writes)。
 
 V2 扫描报告的 connector descriptors/traits 归 Catalyst，`TransformExpression` 与纯 `BoundFunction` 默认实现归 `lemo_catalyst_expressions`，resolved LP 转换及 `V2ScanPartitioningAndOrdering` 归 `lemo_spark_execution`；不新增 expressions → plans/analyzer 依赖，见[报告属性 owner](spark-plan.md#v2-scan-reported-properties)。
 
@@ -43,6 +43,8 @@ VariantGet AST/VariantPathParser 归 `lemo_catalyst_expressions`；VariantMetada
 InjectRuntimeFilter 与 RuntimeFilterBackend 规划绑定角色归 `lemo_catalyst_optimizer`；SparkOptimizer 的批次和 Session 注入归 execution，实际 hash/Bloom 状态与内核归 DuckDB 原生边界，见[运行时过滤 owner](optimizer-framework.md#runtime-filter-injection)。
 
 ScalarSubqueryReference 纯临时表达式归 expressions，MergeScalarSubqueries/聚合实现分类角色归 `lemo_catalyst_optimizer`；CTE 复用 plans，struct 绑定复用既有 native 服务，Session 注入及批次归 execution，无 optimizer → execution 反链，见[标量合并 owner](optimizer-framework.md#scalar-subquery-merging)。
+
+CollectMetricsExec、AggregatingAccumulator 的源生命周期和完成 adapter 归 `lemo_spark_execution`；Task103/metric receipt 的纯结构归 `lemo_protocol`（execution 新增此依赖），编译资格归 `lemo_spark_task`，DuckDB 状态和 runtime tap 归 `lemo_duckdb_planning`。后者依赖 `lemo_rdd` 的实际 TaskContext；关闭的 immutable batch owner 实现在 `lemo_duckdb_types`，RDD 仅持有 common 声明，不反向依赖 DuckDB。master 只调用 entry 注入的完成准备函数，不链接 execution 聚合实现，见[指标 owner](spark-aqe.md#collect-metrics-translation-design)。
 
 ## 查询执行源码导航
 

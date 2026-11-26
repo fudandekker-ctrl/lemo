@@ -19,6 +19,9 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/collect_metrics_exec.hpp"
+#include "lemo/execution/metrics_completion.hpp"
+#include "../../src/protocol/worker_wire.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/execution/sort_exec.hpp"
@@ -821,6 +824,89 @@ void expand_composition(const Directory &directory) {
         check(entry.expected ? actual == *entry.expected : actual.size() == entry.expected_size, entry.message);
     }
 }
+void metrics_completion(const Directory &directory) {
+    std::optional<NativeRDDExecution> compiled;
+    e::AggregatingAccumulator::NativePtr original;
+    Directory input_directory;
+    const auto fixed = files(input_directory);
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        auto session = make<Session>(directory.path / "metrics-services");
+        auto input = session->read(fixed);
+        auto connection = NativePlanningConnection::create();
+        auto count = bind_native_count_star(*connection.get())->to_aggregate_expression();
+        auto sum = bind_native_sum(*connection.get(), input->output()[0])->to_aggregate_expression();
+        auto avg = bind_native_catalyst_aggregate(*connection.get(), "avg", {input->output()[0]})->to_aggregate_expression();
+        auto logical = make<c::CollectMetrics>("observed", c::CollectMetrics::Metrics{
+            make<c::Alias>(count, "n"), make<c::Alias>(sum, "sum"), make<c::Alias>(avg, "avg")}, input, 27);
+        auto query = make<e::QueryExecution>(session, logical);
+        auto wrapper = cast<e::SQLPlanningRDD>(query->to_rdd());
+        auto physical = cast<e::CollectMetricsExec>(query->executed_plan());
+        check(bool(physical), "logical CollectMetrics did not reach its actual physical node");
+        original = physical->accumulator();
+        compiled = lower_native_rdd_execution(wrapper, {p::PlanId(188), 0}, p::SessionId(189));
+    });
+    host.collect(); host.close();
+    const auto &stage = compiled->query.stages.front();
+    e::MetricsCompletion gate({original});
+    for (const auto &task : stage.tasks) {
+        auto spec = plan_task_spec(compiled->query, stage, task, {"metrics-local", stage.id, task.id, 0},
+            directory.path / "metrics-local" / std::to_string(task.id));
+        check(required_task_protocol(spec) == 103 && !task_protocol_compatible(spec, 102), "old Worker admitted metric computation");
+        const auto decoded = decode_task_spec(encode_task_spec(spec));
+        check(same_native_task_fragment(*task_native_fragment(spec), *task_native_fragment(decoded)), "Task103 lost metric definition");
+        auto base = make_task_computation_base(*task_native_fragment(spec));
+        const auto restored = protobuf::definition_from_wire(protobuf::definition_to_wire(*base));
+        check(same_native_task_fragment(base->fragment(), restored->fragment()), "protobuf lost frozen metric binding");
+        fs::create_directories(spec.output_directory.parent_path()); execute_task(spec);
+        auto result = read_result_manifest(spec.output_directory / "manifest.txt");
+        validate_result_layout(spec, result);
+        const auto legacy = decode_result_manifest(encode_result_manifest(result));
+        const auto wire = protobuf::from_wire(protobuf::to_wire(result));
+        check(!result.metrics.empty() && legacy.metrics.size() == result.metrics.size() && wire.metrics.size() == result.metrics.size(),
+            "result transport lost metric states");
+        check(gate.prepare(spec, result, true)(), "metric completion did not commit");
+        const auto before = original->value()->GetValue(0, 0).ToString();
+        check(gate.prepare(spec, result, true)() && original->value()->GetValue(0, 0).ToString() == before,
+            "duplicate result receipt appended metrics");
+        ++spec.identity.attempt_id; result.identity = spec.identity;
+        check(gate.prepare(spec, result, true)() && original->value()->GetValue(0, 0).ToString() == before,
+            "ResultTask recomputation appended an already finished output");
+        auto bad = result; bad.metrics[0].definition = std::string(64, 'f');
+        rejects([&] { validate_result_layout(spec, bad); }, "unknown or duplicate");
+        bad = result; bad.metrics[0].zero = false; bad.metrics[0].path.clear();
+        rejects([&] { validate_result_layout(spec, bad); }, "invalid Task metric state file");
+        bad = result; bad.metrics.clear();
+        rejects([&] { validate_result_layout(spec, bad); }, "missing Task metric completion receipt");
+    }
+    auto value = original->value();
+    check(value->GetValue(0, 0).ToString() == "6" && value->GetValue(1, 0).ToString() == "90" &&
+        value->GetValue(2, 0).GetValue<double>() == 22.5, "completed NULL/duplicate input metrics differ from fixed row bag");
+    // A successful non-Result recomputation appends; repeated delivery does not.
+    original->reset(); e::MetricsCompletion maps({original});
+    const auto &task = stage.tasks.front();
+    auto spec = plan_task_spec(compiled->query, stage, task, {"metrics-local", stage.id, task.id, 0},
+        directory.path / "metrics-local" / std::to_string(task.id));
+    auto result = read_result_manifest(spec.output_directory / "manifest.txt");
+    check(maps.prepare(spec, result, false)(), "map metrics did not commit");
+    const auto n = original->value()->GetValue(0, 0).GetValue<int64_t>();
+    ++spec.identity.attempt_id; result.identity = spec.identity;
+    check(maps.prepare(spec, result, false)() && maps.prepare(spec, result, false)() &&
+        original->value()->GetValue(0, 0).GetValue<int64_t>() == 2 * n, "map recomputation or duplicate delivery changed source count policy");
+    original->reset();
+    WorkerServer worker({"127.0.0.1", 0}, "127.0.0.1", directory.path / "metrics-worker"); worker.start();
+    test::RegisteredCoordinator coordinator(directory.path / "metrics-network", {worker.endpoint()});
+    const auto path = coordinator.execute(compiled->query);
+    DuckDBExecutor reader((directory.path / "metrics-reader").string());
+    check(reader.query("SELECT * FROM read_parquet(" + sql_string(path.string()) + ")").rows == 6,
+        "metrics changed remote business row count");
+    value = original->value();
+    check(value->GetValue(0, 0).ToString() == "6" && value->GetValue(1, 0).ToString() == "90" &&
+        value->GetValue(2, 0).GetValue<double>() == 22.5, "registered Worker metric completion lost native state");
+    input_directory.success = true;
+}
+
 void actual_ep(const Directory &directory,const TableDefinition &fixed) {
     std::vector<NativeCheck> checks;
     e::PlanningHeapHost host;
@@ -1085,6 +1171,6 @@ int main() {
         for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
             " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
         auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-        actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
+        metrics_completion(directory);actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

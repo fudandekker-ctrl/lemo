@@ -17,6 +17,7 @@
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/metrics.hpp"
 #include "lemo/native_planning/offset.hpp"
 #include "lemo/native_planning/rank.hpp"
 #include <duckdb/planner/operator/logical_filter.hpp>
@@ -1958,6 +1959,7 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
     NativeLogicalPlan sampled_canonical;
     if(range && range->sampled)sampled_canonical=native_sampled_range_plan(connection,*range,native_fragment_sources(*plan.root));
     NativeFragment result;
+    result.metrics = native_metrics_markers(*plan.root);
     result.engine_version = d::DuckDB::LibraryVersion();
     for (const auto &name : plan.names) result.names.push_back(name.GetIdentifierName());
     result.types.assign(plan.types.begin(), plan.types.end());
@@ -2653,6 +2655,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
         require(stream.GetPosition() == layout.plan.size(), "trailing native fragment payload");
         root->ResolveOperatorTypes(); validate_fragment(*root,0,{},true,fragment.state_window,fragment.range && fragment.range->sampled,fragment.expand);
+        validate_native_metrics_markers(*root, fragment.metrics);
         require(state_window_graph(*root)==fragment.state_window,"state Window capability mismatch");
         if(fragment.state_window) {
             require(fragment.state_codec && fragment.window && fragment.partitioning &&

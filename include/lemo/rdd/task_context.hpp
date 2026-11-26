@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/rdd/local_properties.hpp"
+#include "lemo/common/task_metrics_state.hpp"
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -111,6 +112,12 @@ public:
     virtual TaskContextDomain domain() const { return TaskContextDomain::SourceTask; }
     virtual const NativeExecutionIdentity *native_execution_identity() const { return nullptr; }
     void run_task_with_listeners(const std::function<void()> &, TaskExecutionErrors &);
+    // Private execution candidates only. Hosts may export them after the
+    // original run_task_with_listeners success boundary; heartbeat never reads them.
+    void record_native_metric(NativeTaskMetricContribution);
+    std::vector<NativeTaskMetricContribution> native_metric_candidates() const;
+    std::vector<NativeTaskMetricContribution> seal_native_metric_candidates();
+    std::vector<NativeTaskMetricContribution> completed_native_metrics() const;
     static TaskContext *get();
     static int32_t get_partition_id();
     static void set_task_context(TaskContext *);
@@ -167,6 +174,11 @@ public:
         if (error) std::rethrow_exception(error);
         return result;
     }
+private:
+    mutable std::mutex native_metrics_mutex_;
+    std::vector<NativeTaskMetricContribution> native_metrics_;
+    bool native_metrics_sealed_ = false;
+
 protected:
     // C++ template/virtual bridge for source polymorphic Closeable method.
     virtual void begin_resource_creation() = 0;

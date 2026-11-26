@@ -1,4 +1,5 @@
 #include "lemo/spark_task/scalar_eval.hpp"
+#include "lemo/spark_task/metrics.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
@@ -896,7 +897,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(partition_input);
     auto leaf=selection.root->region();
     if(partition_input) {
-        while(leaf->children().size()==1 && (::lemo::is_native_projection(leaf) || e::CurrentAccess::get().cast<const e::FilterExec>(leaf) || e::CurrentAccess::get().cast<const e::LocalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::GlobalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::SortExec>(leaf)))leaf=leaf->children()[0];
+        while(leaf->children().size()==1 && (::lemo::is_native_projection(leaf) || e::CurrentAccess::get().cast<const e::CollectMetricsExec>(leaf) || e::CurrentAccess::get().cast<const e::FilterExec>(leaf) || e::CurrentAccess::get().cast<const e::LocalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::GlobalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::SortExec>(leaf)))leaf=leaf->children()[0];
         require(leaf->fast_equals(*partition_input->region()),"partition input lost its actual physical leaf");
     }
     const bool input_pipeline=partition_input && partition_input!=selection.root;
@@ -1676,6 +1677,14 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         NativeSortBinding::Ptr sort_binding, NativeLimitBinding::Ptr limit_binding,
         const std::shared_ptr<const NativeRDDPlanningServices> &services, const std::shared_ptr<SparkContext> &context) {
     auto access = e::CurrentAccess::get();
+    if (const auto collector = access.cast<const e::CollectMetricsExec>(node)) {
+        require(parent && parent->services() == services && parent->context() == context && !sort_binding && !limit_binding &&
+            collector->child()->fast_equals(*parent->region()) && same_attributes(collector->child()->output(), parent->region()->output()),
+            "CollectMetrics requires its actual same-query one-to-one parent");
+        const auto layout = native_rdd_output_layout(parent);
+        layout->validate(*parent, native_rdd_task_output_schema(*parent));
+        return; // Kernel qualification is performed by the actual backend.
+    }
     if (const auto filter = access.cast<const e::FilterExec>(node); filter && parent)
         qualify_native_filter_nullability(*filter, *parent);
     if (parent && has_local_expand(*parent)) {
