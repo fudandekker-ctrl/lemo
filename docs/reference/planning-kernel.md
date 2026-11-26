@@ -419,7 +419,7 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 
 每个子 block 的 terminal 在其内部完成，父块不会把自己的排序/切片下推进去；集合根也沿同一 Sort→Offset→Global/LocalLimit 入口准备。绑定块包最初保留正 LIMIT 与单输入 terminal 限制；后继[终端输出作用域包](#bound-terminal-output-scope)已按真实输出身份接 Join/Aggregate、可选切片及纯 GROUP BY，INTEGER 上界和后端实际资格仍保留。原有原生 Sort 绑定、缺属性回写与输出投影仍由原 owner 管理，不以行数据 Gather 掩盖缺能力。
 
-**实际消费者及资格边界：** build_catalyst_query→NativeReadPlanningApplication.compile→两个 native read check→原 QueryExecution/Optimizer/Planner→既有 Union/Source/Narrow/聚合等 RDD consumer。没有跳过准入或安装旧链 fallback。UnionAll 仍须满足原按位置类型/annotation、确定性及后端输入域；Distinct 的原规则→key-only 聚合/read/Planner/RDD 源码接线见[无状态分组 owner](spark-plan.md#native-key-only-distinct)，未运行验收；非 ALL Intersect/Except 的整数 tuple 准入与原 semi/anti 降低、NULL-safe 实际键槽的后继源码见[集合键 owner](spark-plan.md#native-null-safe-set-keys)，未运行验收；ALL 执行域仍未接。Materialized CTE/query block 明确要求共享执行 owner，不当普通 FROM 重复展开；已绑定 Values 沿[集合输入 owner](#bound-values-input)接续；scalar/相关子查询、生成器、DISTINCT ON、ProjectSet、WITH TIES 及未资格类型/函数保留实际拒绝域。
+**实际消费者及资格边界：** build_catalyst_query→NativeReadPlanningApplication.compile→两个 native read check→原 QueryExecution/Optimizer/Planner→既有 Union/Source/Narrow/聚合等 RDD consumer。没有跳过准入或安装旧链 fallback。UnionAll 仍须满足原按位置类型/annotation、确定性及后端输入域；Distinct 的原规则→key-only 聚合/read/Planner/RDD 源码接线见[无状态分组 owner](spark-plan.md#native-key-only-distinct)，未运行验收；非 ALL Intersect/Except 的整数 tuple 准入与原 semi/anti 降低、NULL-safe 实际键槽的后继源码见[集合键 owner](spark-plan.md#native-null-safe-set-keys)，未运行验收；ALL 执行域仍未接。Materialized CTE/query block 明确要求共享执行 owner，不当普通 FROM 重复展开；已绑定 Values 沿[集合输入 owner](#bound-values-input)、固定整数序列沿[Range 输入 owner](#bound-integer-range-input)接续；scalar/相关子查询、未资格生成器、DISTINCT ON、ProjectSet、WITH TIES 及未资格类型/函数保留实际拒绝域。
 
 展开有查询局部的100000 entry预算，计 block/输出schema/inputschema/Join 的结构成本和实际 scalar 访问，所有 occurrence 共用；避免紧凑 DTO DAG 无界复制。该预算是栈上翻译 admission，不存进规划对象或运行时；topological/cycle/version/schema 检查仍由原 DTO validator 负责。超限和任一绑定/子块失败直接终止本次构造，不发布部分结果或重读来源。
 
@@ -434,9 +434,28 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 
 完整 rows/output 交给已有 NativeInlineTableEvaluator 的 ResolvedInlineTable→原生集合路径，核物化 row_count 等于输入行数；PG 声明非 NULL 列额外核实际常量集合。重复行、NULL、行序均不去重/重排，LocalRelation 核数据宽度与类型并持 immutable native data/controlled Connection 生命周期；此处只评估有限绑定常量，不读取业务表数据，不引入通用 Task row/value codec 或算子中间物化。沿原 native LocalRelation read checks→LocalTableScanExec→按自然分片的 LocalTable RDD→现有 Task 格式消费。下游 Join/Aggregate/Sort/Union 等是否可执行仍由各自真实资格决定，不以 LP 可构造宣称任意组合已经验收。
 
-采用固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：LocalRelation.scala:31–64,80–86 的外部集合/每次引用新字段；util/EvaluateUnresolvedInlineTable.scala:41–56,66–99,119–129 的维度、foldable 与可提前求值集合交接；optimizer/finishAnalysis.scala:83–105 的 EvalInlineTables 求值、失败上下文及 LocalRelation 发布；LocalTableScanExec.scala:34–65,88–108 的数据扫描/自然分片。测试源码实读 ResolveInlineTablesSuite.scala:39–90 的 foldable、非确定/聚合/未绑定引用拒绝、宽度与 cast 主题，未执行 JVM suite。保留差异是 PG 已完成名称/类型选择，局部求值及数据持有用项目现有 DuckDB 2.0.0 native collection；CURRENT_LIKE 延迟求值、更多常量族及 IntegerSeries 等不在本包。现有 NativeQuery VALUES validator 要求非空行、非零列和有限 cell 预算，未改其版本/协议/尺寸合同；过滤后的空集合仍由原优化器/LocalRelation 处理。
+采用固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：LocalRelation.scala:31–64,80–86 的外部集合/每次引用新字段；util/EvaluateUnresolvedInlineTable.scala:41–56,66–99,119–129 的维度、foldable 与可提前求值集合交接；optimizer/finishAnalysis.scala:83–105 的 EvalInlineTables 求值、失败上下文及 LocalRelation 发布；LocalTableScanExec.scala:34–65,88–108 的数据扫描/自然分片。测试源码实读 ResolveInlineTablesSuite.scala:39–90 的 foldable、非确定/聚合/未绑定引用拒绝、宽度与 cast 主题，未执行 JVM suite。保留差异是 PG 已完成名称/类型选择，局部求值及数据持有用项目现有 DuckDB 2.0.0 native collection；CURRENT_LIKE 延迟求值、更多常量族不在本包；已绑定 IntegerSeries 的后继 Range 域见[独立 owner](#bound-integer-range-input)。现有 NativeQuery VALUES validator 要求非空行、非零列和有限 cell 预算，未改其版本/协议/尺寸合同；过滤后的空集合仍由原优化器/LocalRelation 处理。
 
 仅写代码和同步 owner；未编译、测试、新增测试或独立 review，无本轮报告。VALUES 的重复/NULL/声明类型与非空约束、跨 FROM/set 的身份隔离、裸连接拒绝、Session 退出后集合寿命、LocalRelation 分片及组合消费者均待集中验收；旧 fixed-source/LocalTable 报告不外推本入口。进度归 CORE-BOUND-VALUES-INPUT。
+
+<a id="bound-integer-range-input"></a>
+### 已绑定整数序列到 Range 域（源码已写入，未运行）
+
+2026-11-26 [Builder::integer_series](../../src/native_planning/catalyst_query.cpp) 接入 NativeQueryInputKind::IntegerSeries 的 **固定参数、无 ordinality、可用非零步长** 到原 Range 主干。PG 已完成函数/OID、类型与 input schema 的选择；入口不再解析 generate_series 名称或调用旧全局 Binder。首域为现有描述允许的 INTEGER/BIGINT、现有 scalar adapter 能绑定且 native foldable/consistent 的参数；不把这个 Range 降低包算作通用 GenerateExec 完成。通用 outer/terminate/关联输入、ProjectSet/ordinality 与按需报错等仍归 [GenerateExec 原清单](spark-plan.md#operator-migration-register)，本包未改其运行协议。
+
+**身份、类型和参数。** 复用 VALUES 包接入的受控 NativePlanningConnection/NativeInlineTableEvaluator；每个 input occurrence 从独立 Range/Project 或 LocalRelation output 进入原 SubqueryAlias，再按 occurrence+PG field ID 供后续引用。参数在空 visible scope 经原 scalar/native constant compiler 绑定与求值，不捕获表字段、外层/聚合/Window 槽，也不生成整条 SQL。要求实际结果类型仍是 PG 已声明的 INTEGER/BIGINT；基数复用 common/integer_series.cpp 的 strict NULL 优先、方向判定和完整 signed row-index admission。NULL（包括另一个参数为零步长）或反向域产生真实 typed empty LocalRelation，不造一行 NULL；超出原 signed row-index 合同明确拒绝，不截断。INTEGER 输出通过原 native-bound Cast 和 Alias 对齐，Range 本身保持固定 Spark BIGINT 字段。
+
+**生产并行度供给。** cluster 的同次 NativeReadPlanningConfiguration 原已携带明确的 native query partition budget；现同时写入 options.planner.leaf_node_default_parallelism，供原 BasicOperators 的 RangeExec/LocalTableScanExec 使用。不是让 planner 猜硬件容量、拿缺值当 1，或在叶子节点另选执行策略；source/Shuffle 的原预算与准备设置保持。此项也接续上一包 VALUES 的非空 LocalTable 宿主，API 自定义 Configure 仍须供给自己的实际叶子策略。
+
+**闭区间降低。** PG integer generate_series 包含 finish，Spark Range 排除 end。先用既有完整基数和 BigInt 计算最后一个真实值，只计算域元数据，不在 C++ 生成业务序列。普通正/负步长取 last+1/last-1 为可表示的排他边界，沿原 RangeExec/RangeRDD 的默认叶并行度与 DuckDB Task 生产值。边界构造前核 INT64 域，保 step=INT64_MIN 等合法步长；不在 int64 中求 finish+step 或做可能溢出的减法。每次用实际 Range.num_elements 对账应该由该分支生产的基数。
+
+只有正向真实最后值为 INT64_MAX、或负向为 INT64_MIN 时，排他上界不可表示：先构造不含该最后值的原 Range，再用**同一受控原生常量集合**形成一行真实终点，交原 Union 窄依赖按分支顺序拼接。只有一个终点时直接返回该 LocalRelation。没有先物化完整 series，不引入新 Generator 执行器、Shuffle、Task/fragment 版本或状态账本；实际执行及分片交接由原 Range/LocalTable/Union/Region 编译器消费。常量集合 helper 与 VALUES 共用原生类型/NULL/行袋检查；端点不经 VALUES 的描述地址模板缓存，避免把短命临时描述当成可复用 input 身份。原 Union direct.compute 的限制保留，实际 Job/Worker 消费和资格见 [Union owner](rdd-core.md#native-union-rdd)。
+
+**保留资格与待办。** ordinality、ProjectSet/关联行展开以及现有 scalar adapter 外的参数族仍明确拒绝，后续沿真实 Generator 宿主和语义策略扩展。已知无 NULL 的零步长不提前冒充 PG/Spark 的某个错误：原 shared cardinality 返回未知，入口报缺少 demand-driven native Generator error provider 的资格错误；即使外层 LIMIT 0 可使原生执行不需求值，目前也不声称该组合已承接。不能用提前抛 step 错误、空序列或假 Range 代替按需错误。旧 native generator/ordinality 的产品能力未改，源路径的这一资格缺口仍保留；类型/函数/完整语义覆盖不阻塞当前 Range 域接线，不据此关闭通用 GenerateExec。
+
+实际实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 basicLogicalOperators.scala::Range:965–1037（非零 step、BigInt numElements、fresh output identity），以及当前 RangeExec/RangePlanningRDD、LocalRelation 集合和 Union RDD/EP 消费。PG 固定 17.4 的 int8.c:1383–1452（正/负方向、包含 finish、下一值溢出后返回最后值并结束）和 execSRF.c:188–196,604–618（strict NULL 不调用函数）；本地固定 DuckDB 2.0.0 table/range.cpp 的 NULL/零步长/inclusive 参数与原生执行入口，以及已有旧 streaming_series/shared cardinality 接线也已核读。测试源码只读 native_query_test.cpp 的正负/NULL/零/INT64_MIN/完整域越界断言，未运行；未核读全部 PG/Spark/DuckDB generator suites。
+
+本包只写代码和 owner/进度，未编译、测试、新增/修改测试或独立 review，无运行报告。正常正负/空/单值、不可达 finish、int4/int8、INT64 极值与极大 stride、独立输入身份、常量作用域/声明错配、优化关闭及原 Range/Union/LocalTable Job 生命周期均待集中验收；历史 Range 或 VALUES 报告不外推本入口。进度归 CORE-BOUND-INTEGER-RANGE。
 
 <a id="native-pg-terminal-clauses"></a>
 ### PG terminal clauses 到永久 LP

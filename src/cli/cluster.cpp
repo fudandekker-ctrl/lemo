@@ -1158,6 +1158,9 @@ bool run_cluster_cli(int argc,char **argv) {
                         [count, row_groups, packing, target_bytes, open_cost, partitions](lemo::execution::PlanningOwnerAccess &access) {
                             lemo::NativeReadPlanningConfiguration configuration;
                             auto &options = configuration.session;
+                            // This query's explicit native partition budget also
+                            // supplies the Session-owned Range/LocalTable leaf policy.
+                            options.planner.leaf_node_default_parallelism = count;
                             options.planner.join_selection.join_selection.num_shuffle_partitions = count;
                             options.preparations.requirements.num_shuffle_partitions = count;
                             options.preparations.requirements.default_num_shuffle_partitions = count;
