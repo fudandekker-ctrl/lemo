@@ -249,6 +249,24 @@ public:
 private:
     const Fields fields_;
 };
+constexpr const char *window_frame_rule_name = "lemo.native.PrepareWindowFrameConstants";
+class PrepareWindowFrameConstants final : public c::Rule<c::LogicalPlan> {
+    friend struct c::NodeFactory<PrepareWindowFrameConstants>;
+    using Fields = c::PlanningFields<c::QualifiedNative<NativeReadConnectionAttachment>>;
+    struct GCArgs { std::string name; Fields fields; };
+    static GCArgs prepare(e::PlanningOwnerAccess &, NativeReadConnectionAttachment connection) {
+        return {window_frame_rule_name, Fields(std::make_tuple(c::qualify_native(std::move(connection))))};
+    }
+public:
+    PrepareWindowFrameConstants(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule::Trace(visitor); fields_.Trace(visitor); }
+    Ptr apply(const Ptr &plan) const override {
+        return freeze_native_row_window_frames(*fields_.get<0>().get().get(),plan);
+    }
+private:
+    const Fields fields_;
+};
 class ReadOptimizer final : public e::SparkOptimizer {
     friend struct c::NodeFactory<ReadOptimizer>;
     using Fields = c::PlanningFields<c::QualifiedNative<NativeReadConnectionAttachment>>;
@@ -266,7 +284,9 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { SparkOptimizer::Trace(visitor); fields_.Trace(visitor); }
     std::vector<Batch> pre_optimization_batches() const override {
         auto access = c::CurrentAccess::get();
-        return {{"Native Round scales", once,
+        return {{"Native Window frame constants", once,
+            {c::NodeFactory<PrepareWindowFrameConstants>::make(access, fields_.get<0>().get())}},
+            {"Native Round scales", once,
             {c::NodeFactory<PrepareRoundScales>::make(access, fields_.get<0>().get())}}};
     }
     std::vector<Batch> default_batches() const override {
@@ -274,6 +294,8 @@ public:
         auto access = c::CurrentAccess::get();
         // FoldablePropagation and the optional candidate rules keep their
         // original order. Reinstall required value slots only after all of them.
+        result.push_back({"Native Window frame constants", once,
+            {c::NodeFactory<PrepareWindowFrameConstants>::make(access, fields_.get<0>().get())}});
         result.push_back({"Native Window keys", once, {c::NodeFactory<PrepareWindowKeys>::make(access)}});
         return result;
     }
@@ -281,6 +303,7 @@ public:
         auto result = SparkOptimizer::non_excludable_rules();
         result.push_back(window_key_rule_name);
         result.push_back(round_scale_rule_name);
+        result.push_back(window_frame_rule_name);
         return result;
     }
 private:
@@ -325,14 +348,14 @@ e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, c::Qu
     auto active = activate();
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<e::QueryExecution>::make(access, access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
-        lower_native_window_keys(lower_native_grouping_sets(*connection(), logical)), tracker);
+        lower_native_window_keys(lower_native_grouping_sets(*connection(), freeze_native_row_window_frames(*connection(), logical))), tracker);
 }
 e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, e::CommandExecutionMode mode) const {
     auto active = activate();
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<e::QueryExecution>::make(access,
         access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
-        lower_native_window_keys(lower_native_grouping_sets(*connection(), logical)), c::QueryPlanningTracker::Ptr{}, mode);
+        lower_native_window_keys(lower_native_grouping_sets(*connection(), freeze_native_row_window_frames(*connection(), logical))), c::QueryPlanningTracker::Ptr{}, mode);
 }
 e::PlanningBorrow<const c::Analyzer> NativeReadSession::analyzer() const {
     auto access = e::CurrentAccess::get(); return access.local(fields_.get<8>());

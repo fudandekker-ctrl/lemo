@@ -677,7 +677,7 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                 auto builder=configuration.split ? make_native_fixed_read_builder(access,std::move(fixed),configuration.split,
                     configuration.session.preparations.exchange_reuse) :
                     make_native_fixed_read_builder(access,std::move(fixed));
-                auto logical=lower_native_window_keys(build_catalyst_query(connection,query,std::move(builder)));
+                auto logical=lower_native_window_keys(freeze_native_row_window_frames(*connection.get(),build_catalyst_query(connection,query,std::move(builder))));
                 validate_native_optimizer_read_plan(*connection.get(),logical,c::OptimizerReadPhase::Before);
                 check_cancelled();
                 auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,planning_services_);

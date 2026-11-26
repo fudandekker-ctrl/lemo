@@ -76,5 +76,8 @@ catalyst::LogicalPlan::Ptr lower_native_grouping_sets(duckdb::Connection &, cons
 // Prepare already-bound Window value keys with ordinary Project/Window nodes.
 // Keeps original public output identities and never evaluates input rows.
 catalyst::LogicalPlan::Ptr lower_native_window_keys(const catalyst::LogicalPlan::Ptr &);
+// Freeze bound ROWS frame constants before read validation. Independent of
+// optional ConstantFolding; evaluates controls only, never input rows.
+catalyst::LogicalPlan::Ptr freeze_native_row_window_frames(duckdb::Connection &, const catalyst::LogicalPlan::Ptr &);
 
 }
