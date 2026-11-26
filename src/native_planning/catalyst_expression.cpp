@@ -86,6 +86,8 @@ bool comparison_preserves_non_null(const d::LogicalType &type) {
 // definitions; DuckDB owns all per-row/per-element values and execution state.
 struct CatalystExpressionCompiler::CompilationScope {
     CompilationScope *parent = nullptr;
+    bool boolean_expression = false;
+    bool boolean_context() const { return boolean_expression || (parent && parent->boolean_context()); }
     std::vector<d::LogicalType> slots;
     struct Parameter {
         execution::PlanningBorrow<const c::NamedLambdaVariable> variable;
@@ -783,6 +785,15 @@ d::Value CatalystExpressionCompiler::evaluate_constant(const c::Expression::Ptr 
 }
 d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::Expression::Ptr &expression, CompilationScope &scope) const {
     auto access = execution::CurrentAccess::get();
+    struct RestoreBooleanContext {
+        bool &slot;
+        bool previous;
+        ~RestoreBooleanContext() { slot=previous; }
+    } restore_boolean{scope.boolean_expression,scope.boolean_expression};
+    // Native expression rewrites (including MoveConstants and IN lowering)
+    // apply in value positions too. Keep checked operands opaque throughout
+    // a Boolean subtree without changing numeric Project optimization.
+    scope.boolean_expression = scope.boolean_expression || expression->data_type()==d::LogicalType::BOOLEAN;
     const auto compile_child = [&](const c::Expression::Ptr &child) { return compile_bound(child, scope); };
     d::unique_ptr<d::Expression> result;
     if (auto literal = access.cast<const c::Literal>(expression)) {
@@ -1091,9 +1102,11 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
     } else if (auto date = access.cast<const c::DateAdd>(expression)) {
         if (!date->resolved()) throw std::invalid_argument("DateAdd requires DATE and prepared day count");
         result = bind_native_date_days(connection_, false, compile_child(date->start_date()), compile_child(date->days()));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow()) result=d::ExpressionBarrier::Wrap(std::move(result));
     } else if (auto date = access.cast<const c::DateSub>(expression)) {
         if (!date->resolved()) throw std::invalid_argument("DateSub requires DATE and prepared day count");
         result = bind_native_date_days(connection_, true, compile_child(date->start_date()), compile_child(date->days()));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow()) result=d::ExpressionBarrier::Wrap(std::move(result));
     } else if (auto arithmetic = access.cast<const c::BinaryArithmetic>(expression)) {
         result = restore_native_binary_arithmetic(connection_, *arithmetic);
         d::vector<d::unique_ptr<d::Expression>> arguments;
@@ -1103,18 +1116,10 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                 throw std::invalid_argument("native binary arithmetic slot differs from bound input");
             node = arguments[reference.Index()]->Copy();
         });
-        // compile() has already authenticated/replaced AttributeReferences
-        // with actual input slots. Keep the ingress helper attribute-only and
-        // qualify this bound form after restoring its original definition.
-        const auto column = access.cast<const c::BoundReference>(arithmetic->left());
-        const auto offset = access.cast<const c::Literal>(arithmetic->right());
-        if (preserve_checked_arithmetic_ &&
-                (arithmetic->kind() == c::BinaryArithmeticKind::Add || arithmetic->kind() == c::BinaryArithmeticKind::Subtract) &&
-                arithmetic->eval_mode() == c::EvalMode::Ansi &&
-                arithmetic->data_type() == d::LogicalType::BIGINT && !arithmetic->type_annotations() &&
-                column && column->data_type() == d::LogicalType::BIGINT && !column->type_annotations() &&
-                offset && offset->data_type() == d::LogicalType::BIGINT && !offset->type_annotations() && !offset->value().IsNull())
-            result = d::ExpressionBarrier::Wrap(std::move(result));
+        // Filters/Join predicates must retain checked arithmetic in their
+        // candidate-row domain. This includes nested and non-offset arithmetic.
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && arithmetic->eval_mode()==c::EvalMode::Ansi && result->CanThrow())
+            result=d::ExpressionBarrier::Wrap(std::move(result));
     } else if (auto arithmetic = access.cast<const c::UnaryArithmeticExpression>(expression)) {
         result = restore_native_unary_arithmetic(connection_, *arithmetic);
         auto child = compile_child(arithmetic->child());
@@ -1123,6 +1128,8 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                 throw std::invalid_argument("native unary arithmetic slot differs from bound input");
             node = child->Copy();
         });
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && arithmetic->fail_on_error() && result->CanThrow())
+            result=d::ExpressionBarrier::Wrap(std::move(result));
     } else if (auto positive = access.cast<const c::UnaryPositive>(expression)) {
         if (!positive->resolved()) throw std::invalid_argument("UnaryPositive requires prepared numeric or interval input");
         result = compile_child(positive->replacement());

@@ -442,6 +442,33 @@ void contracts() {
         check(planned.query.validation && planned.query.stages.size()>=2 && planned.public_schema.fields.size()==6,
             "common aggregates and shared/multiple DISTINCT FILTER domains retain native states and public result types");
     }
+    for (bool aggregate : {false,true}) {
+        auto input=query;auto &block=input.native_blocks[0];
+        const auto key=test::query_column(input,1,"key"),value=test::query_column(input,1,"value");
+        const auto computed=arithmetic_expression(ExpressionKind::Multiply,
+            arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),value);
+        block.filter=comparison_expression(">",computed,integer_expression(0));
+        if (aggregate) {
+            auto group=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Coalesce,{TypeKind::BigInt},false,
+                0,0,{},{},0,{value,integer_expression(0)}});
+            block.aggregation=true;block.groups={group};
+            block.aggregates={{"count",{TypeKind::BigInt},{computed},false,{}}};
+            const auto rows=test::aggregate_reference({TypeKind::BigInt},1,false);
+            block.having=comparison_expression(">",rows,integer_expression(0));
+            test::query_outputs(input,{{"key",group},{"rows",rows}});
+        } else {
+            auto condition=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::IsNull,{TypeKind::Boolean},false,
+                0,0,{},{},0,{value}});
+            auto branch=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Case,{TypeKind::BigInt},true,
+                0,0,{},{},0,{condition,integer_expression(0),computed}});
+            test::query_outputs(input,{{"result",branch}});
+        }
+        auto planned=application.compile(input,{{"orders",fixed}},conf,configuration,
+            identity(),session_identity(),check_cancelled,block.output_schema);
+        check(planned.query.validation && !planned.query.stages.empty() && planned.query.result_action_factory &&
+            planned.public_schema.fields.size()==size_t(aggregate?2:1),
+            "general arithmetic and conditional/grouped consumers reach the formal native application result");
+    }
     auto bad = query; bad.native_blocks[0].distinct = true;
     unsupported([&] { application.compile(bad, {{"orders",fixed}}, conf, configuration,
         identity(), session_identity(), check_cancelled); });
