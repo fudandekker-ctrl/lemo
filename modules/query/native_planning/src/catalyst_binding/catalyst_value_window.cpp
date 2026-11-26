@@ -100,6 +100,12 @@ private:
     std::shared_ptr<d::Connection> connection() const { return fields_.get<0>().get().get(); }
 };
 }
+void validate_native_nth_value_window(const d::BoundWindowExpression &window) {
+    validate(window,window.GetReturnType(),window.IgnoreNulls());
+    if(!window.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()) ||
+        window.GetChildren()[1]->GetReturnType()!=d::LogicalType::BIGINT)
+        throw std::invalid_argument("native NthValue Window argument types differ from its fixed kernel");
+}
 execution::PlanningBorrow<const c::NthValue> bind_native_nth_value(d::Connection&connection,const execution::PlanningBorrow<const c::NthValue>&nth){
     auto access = execution::CurrentAccess::get();
     if (!nth || !nth->children_resolved()) throw std::invalid_argument("native NthValue requires resolved input");

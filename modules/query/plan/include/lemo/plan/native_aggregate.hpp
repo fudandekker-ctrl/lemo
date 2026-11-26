@@ -33,6 +33,10 @@ inline void native_window_contract(const std::string &name, size_t arguments, bo
         if(filter)throw std::invalid_argument("FILTER requires aggregate window");
         const bool valid=ranking?arguments==0:(name=="lag" || name=="lead")?arguments>=1 && arguments<=3:name=="nth_value"?arguments==2:arguments==1;
         if(!valid)throw std::invalid_argument("native window argument count");
+    } else if(name=="first" || name=="any_value") {
+        // Native First uses first (respect NULLs) or any_value (ignore NULLs).
+        // Keep their Window admission separate from grouped aggregate policy.
+        if(arguments!=1)throw std::invalid_argument("native first Window argument count");
     } else native_aggregate_contract(name,arguments,false);
 }
 } // namespace lemo

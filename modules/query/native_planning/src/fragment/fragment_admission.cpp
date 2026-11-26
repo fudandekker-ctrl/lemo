@@ -2,6 +2,7 @@
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
 #include "lemo/native_planning/row_domain_binding.hpp"
+#include "lemo/native_planning/catalyst_value_window.hpp"
 #include "../shared/row_domains.hpp"
 #include "builtin_identity.hpp"
 #include <duckdb/storage/statistics/numeric_stats.hpp>
@@ -317,7 +318,11 @@ void validate_fragment(d::LogicalOperator &op, size_t depth, std::vector<d::vect
                     std::to_string(window.GetChildren().size()));
             }
             require(!window.Filter() || window.Filter()->GetReturnType()==d::LogicalType::BOOLEAN,"native window FILTER type");
-            require(!window.Distinct() && !window.IgnoreNulls() && window.ArgOrders().empty(),
+            // IGNORE NULLS is implemented by the fixed NthValue native kernel.
+            // Authenticate that kernel on both serialization and Worker restore;
+            // a same-name function or an aggregate cannot gain the modifier.
+            if(window.IgnoreNulls())validate_native_nth_value_window(window);
+            require(!window.Distinct() && window.ArgOrders().empty(),
                 "unsupported native window modifiers");
             using X=d::WindowExcludeMode;
             require(window.WindowExclude()==X::NO_OTHER || window.WindowExclude()==X::CURRENT_ROW ||
