@@ -75,7 +75,7 @@ NativeAdaptivePlanServices::Ptr NativeAdaptiveSparkPlanExec::services() const {
     return e::CurrentAccess::get().local(native_fields_.get<1>());
 }
 void NativeAdaptiveSparkPlanExec::Trace(cppgc::Visitor *v) const {
-    AdaptiveSparkPlanExec::Trace(v); native_fields_.Trace(v); pending_result_.Trace(v);
+    AdaptiveSparkPlanExec::Trace(v); native_fields_.Trace(v); pending_result_.Trace(v); pending_shuffle_.Trace(v);
 }
 void NativeAdaptiveSparkPlanExec::enable_result_admission() const {
     if (source_action_suspended() || provisional_result_plan())
@@ -107,6 +107,53 @@ NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::resolve
     pending_result_.get<0>() = nullptr; pending_result_.get<1>() = nullptr;
     return progress;
 }
+void NativeAdaptiveSparkPlanExec::enable_shuffle_admission() const {
+    if (source_action_suspended()) throw std::logic_error("Shuffle admission must precede the source action");
+    shuffle_admission_enabled_ = true;
+}
+e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::provisional_shuffle_plan() const {
+    return e::CurrentAccess::get().local(pending_shuffle_.get<1>());
+}
+e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::conservative_shuffle_plan() const {
+    return e::CurrentAccess::get().local(pending_shuffle_.get<0>());
+}
+bool NativeAdaptiveSparkPlanExec::defer_shuffle_stage(e::SparkPlan::Ptr before,e::SparkPlan::Ptr optimized) const {
+    if (!shuffle_admission_enabled_ || !optimized->exists([](const auto &node) {
+            return bool(e::CurrentAccess::get().cast<const a::AQEShuffleReadExec>(node)); })) return false;
+    if (provisional_shuffle_plan()) throw std::logic_error("only one intermediate Shuffle may await admission");
+    auto access = e::CurrentAccess::get();
+    pending_shuffle_.get<0>() = access.member(before);pending_shuffle_.get<1>() = access.member(optimized);
+    return true;
+}
+NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::resolve_shuffle_admission(bool installed) const {
+    auto access = e::CurrentAccess::get();
+    if (!provisional_shuffle_plan() || !conservative_shuffle_plan() || pending_shuffle_.get<2>())
+        throw std::logic_error("Shuffle has no unique pending admission");
+    auto before = conservative_shuffle_plan();
+    auto chosen = installed ? provisional_shuffle_plan() : apply_post_stage_creation_rules(before,before->supports_columnar());
+    pending_shuffle_.get<2>() = access.member(chosen);
+    return resume_prepared_shuffle_stage();
+}
+e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::prepared_shuffle_stage(e::SparkPlan::Ptr plan) const {
+    auto access = e::CurrentAccess::get();
+    if (pending_shuffle_.get<2>()) {
+        if (plan != conservative_shuffle_plan()) throw std::logic_error("Shuffle admission resumed another Exchange");
+        auto chosen = access.local(pending_shuffle_.get<2>());
+        pending_shuffle_.get<0>() = nullptr;pending_shuffle_.get<1>() = nullptr;pending_shuffle_.get<2>() = nullptr;
+        return chosen;
+    }
+    auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(plan);
+    if (!exchange) return {};
+    // Replay already installed intervals on recovery, without selecting a new
+    // revision or changing the native Task domain of an attempted Stage.
+    if (!registry()->has_admitted_shuffle(exchange)) return {};
+    auto optimized = AdaptiveSparkPlanExec::optimize_query_stage(exchange->child(),false);
+    auto restored = registry()->restore_admitted_shuffle(exchange,optimized);
+    return apply_post_stage_creation_rules(restored,plan->supports_columnar());
+}
+bool NativeAdaptiveSparkPlanExec::can_restore_admitted_read(e::PlanningBorrow<const a::AQEShuffleReadExec> read) const {
+    return registry()->admits_intermediate_read(read);
+}
 int32_t NativeAdaptiveSparkPlanExec::runtime_default_parallelism() const {
     return services()->runtime_default_parallelism();
 }
@@ -124,7 +171,7 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::optimize_query_stage(e::SparkPlan
     // The original producer EP has fixed mapper Tasks. A source read rewrite
     // below another Exchange requires its own native revision/admission;
     // preserve the conservative producer while retaining normal final gating.
-    if (!is_final_stage && optimized->exists([](const auto &node) {
+    if (!is_final_stage && !shuffle_admission_enabled_ && optimized->exists([](const auto &node) {
             return bool(e::CurrentAccess::get().cast<const a::AQEShuffleReadExec>(node));
         })) return plan;
     return optimized;
@@ -210,6 +257,7 @@ NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::recover
             registry()->preserve_historical_stage(stage,executed_plan());
     }
     retire_shuffle_stages(stages);
+    pending_shuffle_.get<0>() = nullptr;pending_shuffle_.get<1>() = nullptr;pending_shuffle_.get<2>() = nullptr;
     pending_result_.get<0>() = nullptr; pending_result_.get<1>() = nullptr;
     auto progress = resume_after_shuffle_invalidation();
     auto all = progress;

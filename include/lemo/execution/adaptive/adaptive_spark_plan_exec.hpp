@@ -28,6 +28,7 @@
 #include "lemo/execution/adaptive/stage_materialization_event.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 namespace lemo::execution::adaptive {
+class AQEShuffleReadExec;
 // Incremental translation of the source controller, not an executable fallback.
 // Post-creation/preprocessing rules, native runtime binding and execution
 // remain required abstract dependencies. No default controller is installed.
@@ -90,6 +91,10 @@ protected:
     // Native installation barrier: the optimized PP is provisional until the
     // existing Coordinator admits its EP. Default source execution is unchanged.
     virtual bool defer_result_stage(SparkPlan::Ptr, SparkPlan::Ptr) const { return false; }
+    virtual bool defer_shuffle_stage(SparkPlan::Ptr, SparkPlan::Ptr) const { return false; }
+    virtual SparkPlan::Ptr prepared_shuffle_stage(SparkPlan::Ptr) const { return {}; }
+    virtual bool can_restore_admitted_read(PlanningBorrow<const AQEShuffleReadExec>) const { return false; }
+    ActionProgress resume_prepared_shuffle_stage() const;
     ActionProgress resume_prepared_result_stage(SparkPlan::Ptr prepared, SparkPlan::Ptr logical_source) const;
     PlanningBorrow<const ExchangeQueryStageExec> reuse_query_stage(
         PlanningBorrow<const ExchangeQueryStageExec>, PlanningBorrow<const exchange::Exchange>) const;

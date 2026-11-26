@@ -19,7 +19,7 @@ public:
     // Opt in only when the admitted read domain survives native map retries.
     virtual bool result_submitted(execution::PlanningOwnerAccess &,
         NativeAdaptiveSparkPlanExec::NativePtr, execution::adaptive::StageMaterializationSubmission::Ptr) { return false; }
-    // A one-shot receipt after no-change/rejection or an actual finish callback.
+    // One-shot receipt for the pending Result or intermediate Shuffle gate.
     virtual std::optional<bool> take_result_admission() { return {}; }
     virtual execution::SparkPlan::Ptr result_fallback(execution::PlanningOwnerAccess &) const { return {}; }
     virtual std::unique_ptr<SourceAdaptiveRevision> prepare(
@@ -39,8 +39,8 @@ using NativeAdaptiveRevisionDriverFactory = std::function<std::unique_ptr<Native
     execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
     std::shared_ptr<const ExecutionPlanSnapshot>)>;
 
-// Concrete terminal Hash consumer adapter, including a two-Hash chain. Source rules choose specs;
-// lowering preserves computation/producer contracts and delegates installation
+// Ordinary terminal Hash or one intermediate Partial consumer. Source rules choose specs;
+// lowering preserves computations/Exchanges, repairs mapper references and delegates installation
 // to existing TaskBase admission. Unsupported families keep the original plan.
 NativeAdaptiveRevisionDriverFactory make_native_coalesced_revision_driver_factory();
 // Authenticate and submit the original EP computation through the same source

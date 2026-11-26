@@ -348,6 +348,7 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_resul
         const auto new_plan = exchange_with_child(exchange_plan,result.new_plan);
         if (result.all_child_stages_materialized) {
             auto stage = access.cast<const ExchangeQueryStageExec>(new_query_stage(new_plan));
+            if (!stage) return {new_plan,false,{}};
             if (context()->session()->sql_conf()->exchange_reuse_enabled()) {
                 const auto cached = context()->cache_stage(stage->plan()->canonicalized(), stage);
                 if (cached != stage) stage = reuse_query_stage(cached, exchange_plan);
@@ -416,8 +417,12 @@ PlanningBorrow<const QueryStageExec> AdaptiveSparkPlanExec::new_query_stage(Spar
     }
     auto exchange_plan = access.cast<const exchange::Exchange>(plan);
     if (!exchange_plan) throw std::logic_error("AQE newQueryStage requires Exchange or InMemoryTableScanLike");
-    auto optimized = exchange_with_child(exchange_plan,optimize_query_stage(exchange_plan->child(), false));
-    auto new_plan = apply_post_stage_creation_rules(optimized, plan->supports_columnar());
+    auto new_plan = prepared_shuffle_stage(plan);
+    if (!new_plan) {
+        auto optimized = exchange_with_child(exchange_plan,optimize_query_stage(exchange_plan->child(), false));
+        new_plan = apply_post_stage_creation_rules(optimized, plan->supports_columnar());
+        if (access.cast<const exchange::ShuffleExchangeLike>(exchange_plan) && defer_shuffle_stage(plan,new_plan)) return {};
+    }
     PlanningBorrow<const QueryStageExec> stage;
     if (access.cast<const exchange::ShuffleExchangeLike>(exchange_plan)) {
         auto shuffle = access.cast<const exchange::ShuffleExchangeLike>(new_plan);
@@ -461,6 +466,16 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_prepared_res
         stage_ids()->next_id();
         set_logical_link_for_new_query_stage(stage,logical_source);
         auto progress = continue_final_plan_update({stage,false,{stage}});
+        action_turn_active_ = false;
+        return progress;
+    } catch (...) { release_action_state(); throw; }
+}
+AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_prepared_shuffle_stage() const {
+    if (!source_action_suspended()) throw std::logic_error("Shuffle admission requires a suspended source action");
+    action_turn_active_ = true;
+    try {
+        auto active = context()->session()->activate();
+        auto progress = continue_final_plan_update(create_query_stages(action_handler(),executed_plan(),false));
         action_turn_active_ = false;
         return progress;
     } catch (...) { release_action_state(); throw; }
@@ -702,13 +717,17 @@ void AdaptiveSparkPlanExec::retire_shuffle_stages(
     executed_plan()->foreach([&](const SparkPlan::Ptr &node) {
         auto read = access.cast<const AQEShuffleReadExec>(node);
         auto stage = read ? access.cast<const QueryStageExec>(read->child()) : PlanningBorrow<const QueryStageExec>{};
-        if (stage && matches(stage))
+        if (stage && matches(stage) && !can_restore_admitted_read(read))
             throw UnsupportedQueryExecutionPath("native source recovery requires rebuilding AQE partition-spec reads");
     });
     auto restored_reuses = restored_reuse_plans_;
     // QueryStage is a leaf. Do not invalidate a healthy downstream output
     // merely because its historical plan mentions an old upstream Stage.
     const std::function<SparkPlan::Ptr(SparkPlan::Ptr)> restore = [&](SparkPlan::Ptr node) -> SparkPlan::Ptr {
+        if (auto read = access.cast<const AQEShuffleReadExec>(node)) {
+            auto source = access.cast<const QueryStageExec>(read->child());
+            if (source && matches(source) && can_restore_admitted_read(read)) return restore(read->child());
+        }
         auto stage = access.cast<const ShuffleQueryStageExec>(node);
         if (stage && matches(stage)) {
             if (auto reused = access.cast<const exchange::ReusedExchangeExec>(stage->plan())) {

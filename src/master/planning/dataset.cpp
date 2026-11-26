@@ -361,8 +361,12 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
         "source coalescing statistics differ from complete selected blocks");
     const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s) { return s.id == stage_id; });
     require(sink != plan.stages.end(), "unknown source coalescing consumer");
-    if (stage_id != plan.result_stage || !sink->exchanges.empty() || sink->table_output ||
-            sink->shuffle_reads.size() != 1) return {};
+    const bool intermediate = stage_id != plan.result_stage;
+    if (sink->table_output || sink->shuffle_reads.size() != 1) return {};
+    if (intermediate) {
+        if (sink->exchanges.size() != 1 || sink->exchanges[0].kind != ExchangeKind::Hash ||
+                !sink->native_fragment || sink->native_fragment->partitioning.scope != NativePartitionScope::PartialAggregate) return {};
+    } else if (!sink->exchanges.empty()) return {};
     const auto &read = sink->shuffle_reads.front();
     if (read.revision || read.inputs.size() != 1 || read.tasks.size() != sink->tasks.size() ||
             read.tasks.size() != read.buckets || read.boundaries.size() != read.tasks.size()+1) return {};
@@ -428,6 +432,30 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
         require(found != tasks.end(),"source coalescing lost surviving Task identity");
         const auto index = size_t(found-tasks.begin());
         updated.tasks.push_back(std::move(*found)); result.task_groups.push_back(std::move(groups[index]));
+    }
+    if (intermediate) {
+        std::vector<uint32_t> old_maps,new_maps;
+        for (const auto &task : sink->tasks) old_maps.push_back(task.id);
+        for (const auto &task : updated.tasks) new_maps.push_back(task.id);
+        std::sort(old_maps.begin(),old_maps.end());std::sort(new_maps.begin(),new_maps.end());
+        // Only the next terminal full-map consumer is adapted. This is input
+        // repair for one source decision, not another coalescing selection.
+        size_t consumers=0;
+        for (auto &downstream : result.plan.stages) {
+            bool changed=false;
+            for (auto &task : downstream.tasks) for (auto &input : task.inputs) {
+                if (!input.producer || input.producer->stage_id != stage_id) continue;
+                if (downstream.id != plan.result_stage || downstream.table_output || !downstream.exchanges.empty() ||
+                        downstream.shuffle_reads.size() != 1 || downstream.shuffle_reads[0].inputs.size() != 1 ||
+                        downstream.shuffle_reads[0].inputs[0].exchange != sink->exchanges[0].id ||
+                        !input.shuffle || input.producer->port != sink->exchanges[0].port ||
+                        input.shuffle->map_begin != 0 || input.shuffle->map_end != old_maps.size() ||
+                        input.producer->task_id != old_maps.front()) return {};
+                input.producer->task_id = new_maps.front();input.shuffle->map_end = uint32_t(new_maps.size());changed=true;
+            }
+            if (changed) { ++consumers;result.revised_stages.push_back(downstream.id); }
+        }
+        if (consumers != 1) return {};
     }
     result.snapshot = make_plan_snapshot(std::move(result.plan),result.query_id,base);
     return result;

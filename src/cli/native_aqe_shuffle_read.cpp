@@ -31,11 +31,11 @@ NativeAQEShuffleReadRange read_range(const e::ShufflePartitionSpec &spec, int32_
 }
 }
 NativeAQEShuffleReadGeneration::NativeAQEShuffleReadGeneration(uint64_t generation, uint32_t port,
-        int32_t reducers, std::vector<Mapper> maps)
-    : generation_(generation), port_(port), reducers_(reducers), mappers_count_(int32_t(maps.size())),
+        int32_t reducers, int32_t lowering_mappers, std::vector<Mapper> maps)
+    : generation_(generation), port_(port), reducers_(reducers), mappers_count_(int32_t(maps.size())), lowering_mappers_(lowering_mappers),
       mappers_(std::make_shared<const std::vector<Mapper>>(std::move(maps))) {}
 std::shared_ptr<NativeAQEShuffleReadGeneration> NativeAQEShuffleReadGeneration::from_authenticated(
-        const std::shared_ptr<const Materialization> &source, const std::vector<uint32_t> &map_tasks, uint32_t port, int32_t reducers) {
+        const std::shared_ptr<const Materialization> &source, const std::vector<uint32_t> &map_tasks, uint32_t port, int32_t reducers, int32_t lowering_mappers) {
     std::map<uint32_t, const ResultManifest *> manifests;
     for (const auto &manifest : source->blocks.producers) manifests.emplace(manifest->identity.task_id, manifest.get());
     std::vector<Mapper> maps;
@@ -46,7 +46,7 @@ std::shared_ptr<NativeAQEShuffleReadGeneration> NativeAQEShuffleReadGeneration::
             map.payloads.emplace(file.partition,file);
         maps.push_back(std::move(map));
     }
-    auto result = std::shared_ptr<NativeAQEShuffleReadGeneration>(new NativeAQEShuffleReadGeneration(source->generation,port,reducers,std::move(maps)));
+    auto result = std::shared_ptr<NativeAQEShuffleReadGeneration>(new NativeAQEShuffleReadGeneration(source->generation,port,reducers,lowering_mappers,std::move(maps)));
     result->source_ = source;
     return result;
 }
@@ -90,7 +90,7 @@ NativeAQEShuffleReadRDD::NativeAQEShuffleReadRDD(std::shared_ptr<NativeShuffledR
         std::shared_ptr<NativeAQEShuffleReadGeneration> generation, e::PartitionSpecs specs)
     : RDD(original->context(),{original->dependency()}), original_(std::move(original)), generation_(std::move(generation)), specs_(std::move(specs)) {
     original_->handle()->validate(original_->dependency());
-    require(generation_->num_mappers() == original_->parent()->get_num_partitions() &&
+    require(generation_->lowering_mappers() == original_->parent()->get_num_partitions() &&
         generation_->num_reducers() == original_->handle()->num_partitions(),"AQE selected layout differs from original Shuffle dependency");
     bool coalesced = true; std::vector<int32_t> starts; std::set<int32_t> unique;
     for (const auto &spec : specs_) {

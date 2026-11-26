@@ -13,7 +13,9 @@ class CoalescedRevisionDriver final : public NativeAdaptiveRevisionDriver {
 public:
     CoalescedRevisionDriver(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,bool allow_coalescing=true)
-        : original_(access.export_root(controller->input_plan())), initial_(base), admitted_(std::move(base)), allow_coalescing_(allow_coalescing) {}
+        : original_(access.export_root(controller->input_plan())), initial_(base), admitted_(std::move(base)), allow_coalescing_(allow_coalescing) {
+        if (allow_coalescing_ && initial_->plan().stages.size() == 3) controller->enable_shuffle_admission();
+    }
     bool needs_result_admission() const override { return true; }
     void set_replanning_enabled(bool value) override { enabled_ = value; }
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
@@ -33,40 +35,49 @@ public:
             uint32_t stage, uint32_t) override {
         require(!closed_ && base == admitted_,"source candidate uses another admitted EP");
         if (result_submitted_) return {};
-        if (stage != base->plan().result_stage) return {};
-        auto provisional = controller->provisional_result_plan();
+        const bool intermediate = stage != base->plan().result_stage;
+        auto provisional = intermediate ? controller->provisional_shuffle_plan() : controller->provisional_result_plan();
+        if (intermediate && !provisional) return {};
         require(provisional && !pending_ && !receipt_,"source Result candidate is missing or already awaiting a receipt");
-        auto before = controller->conservative_result_plan();
-        auto original = access.borrow(original_);
-        // Rebuild the original lowered computation using only exact source
-        // Stage identities already materialized by this action. A rejected
-        // computation rewrite must not accidentally execute on the old EP.
-        std::vector<e::PlanningBorrow<const a::ShuffleQueryStageExec>> stages;
-        before->foreach([&](const auto &node) {
-            if (auto s = access.cast<const a::ShuffleQueryStageExec>(node)) stages.push_back(s);
-        });
-        auto fallback = original->transform_down([&](const e::SparkPlan::Ptr &node) -> e::SparkPlan::Ptr {
-            auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(node);
-            if (!exchange) return node;
-            const auto expected = controller->registry()->binding_for(exchange);
-            auto found = std::find_if(stages.begin(),stages.end(),[&](const auto &s) {
-                // Source may have rebuilt the outer Exchange around an inner
-                // Stage. Only the registry's exact original domain connects
-                // those issued identities; equality cannot choose a producer.
-                return controller->registry()->binding_for(s->shuffle()).exchange == expected.exchange;
+        auto before = intermediate ? controller->conservative_shuffle_plan() : controller->conservative_result_plan();
+        if (intermediate) {
+            auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(before);
+            require(exchange && controller->registry()->binding_for(exchange).producer_stage == stage,
+                "intermediate admission targets another Exchange");
+        }
+        pending_shuffle_ = intermediate;
+        auto original = intermediate ? native_adaptive_task_plan(access,before) : access.borrow(original_);
+        if (!intermediate) {
+            // Rebuild the original lowered computation using only exact source
+            // Stage identities already materialized by this action. A rejected
+            // computation rewrite must not accidentally execute on the old EP.
+            std::vector<e::PlanningBorrow<const a::ShuffleQueryStageExec>> stages;
+            before->foreach([&](const auto &node) {
+                if (auto s = access.cast<const a::ShuffleQueryStageExec>(node)) stages.push_back(s);
             });
-            require(found != stages.end() && (*found)->is_materialized(),"conservative Result lost its exact source Shuffle Stage");
-            auto lineage = access.cast<const NativeShuffledPlanningRDD>((*found)->read_source());
-            require(bool(lineage),"conservative Result lacks its original lowered reader");
-            validate_native_aqe_shuffle_reader(expected.exchange,lineage,expected.shuffle_id,
-                int32_t(lineage->parent()->get_num_partitions()),int32_t(expected.buckets));
-            require(native_adaptive_task_plan(access,(*found)->plan())->fast_equals(*native_adaptive_task_plan(access,node)),
-                "conservative Result Stage changed its original lowered computation");
-            return *found;
-        });
-        fallback_ = access.export_root(fallback);
+            auto fallback = original->transform_down([&](const e::SparkPlan::Ptr &node) -> e::SparkPlan::Ptr {
+                auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(node);
+                if (!exchange) return node;
+                const auto expected = controller->registry()->binding_for(exchange);
+                auto found = std::find_if(stages.begin(),stages.end(),[&](const auto &s) {
+                    // Source may have rebuilt the outer Exchange around an inner
+                    // Stage. Only the registry's exact original domain connects
+                    // those issued identities; equality cannot choose a producer.
+                    return controller->registry()->binding_for(s->shuffle()).exchange == expected.exchange;
+                });
+                require(found != stages.end() && (*found)->is_materialized(),"conservative Result lost its exact source Shuffle Stage");
+                auto lineage = access.cast<const NativeShuffledPlanningRDD>((*found)->read_source());
+                require(bool(lineage),"conservative Result lacks its original lowered reader");
+                validate_native_aqe_shuffle_reader(expected.exchange,lineage,expected.shuffle_id,
+                    int32_t(lineage->parent()->get_num_partitions()),int32_t(expected.buckets));
+                require(native_adaptive_task_plan(access,(*found)->plan())->fast_equals(*native_adaptive_task_plan(access,node)),
+                    "conservative Result Stage changed its original lowered computation");
+                return *found;
+            });
+            fallback_ = access.export_root(fallback);
+        }
         auto reject = [&]() -> std::unique_ptr<SourceAdaptiveRevision> { installed_ = false; receipt_ = false; return {}; };
-        if (!allow_coalescing_ || !enabled_ || !native_adaptive_task_plan(access,before)->fast_equals(*original) ||
+        if (!allow_coalescing_ || !enabled_ || middle_installed_ || !native_adaptive_task_plan(access,before)->fast_equals(*original) ||
                 !native_adaptive_task_plan(access,provisional)->fast_equals(*original)) return reject();
         std::vector<e::PlanningBorrow<const a::AQEShuffleReadExec>> reads;
         provisional->foreach([&](const auto &node) {
@@ -112,12 +123,17 @@ public:
         candidate_ = access.export_root(provisional);
         return std::make_unique<SourceAdaptiveRevision>(SourceAdaptiveRevision{base,std::move(*decision),{},{source->second}});
     }
-    void finish(e::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
+    void finish(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed, bool installed) override {
         require(!closed_ && !result_submitted_ && pending_ && base == admitted_ && proposed == pending_ && !receipt_,
             "source admission receipt does not identify its exact pending candidate");
+        if (installed && pending_shuffle_) {
+            controller->registry()->install_shuffle_revision(base,proposed,access.borrow(candidate_));
+            middle_installed_ = true;
+        }
         if (installed) admitted_ = proposed;
-        installed_ = installed; receipt_ = installed; pending_.reset();
+        if (!pending_shuffle_) installed_ = installed;
+        receipt_ = installed; pending_.reset();
     }
     std::optional<bool> take_result_admission() override {
         auto result = receipt_; receipt_.reset(); return result;
@@ -160,6 +176,7 @@ private:
     std::optional<bool> receipt_;
     const bool allow_coalescing_;
     bool enabled_ = true, installed_ = false, closed_ = false, result_submitted_ = false;
+    bool pending_shuffle_ = false, middle_installed_ = false;
 };
 }
 NativeAdaptiveRevisionDriverFactory make_native_coalesced_revision_driver_factory() {

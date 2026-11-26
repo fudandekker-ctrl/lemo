@@ -60,6 +60,10 @@ public:
     void handoff_result_read_recovery(execution::adaptive::StageMaterializationSubmission::Ptr) const;
     void invalidate_result_reads() const;
     void enable_result_admission() const;
+    void enable_shuffle_admission() const;
+    execution::SparkPlan::Ptr provisional_shuffle_plan() const;
+    execution::SparkPlan::Ptr conservative_shuffle_plan() const;
+    ActionProgress resolve_shuffle_admission(bool installed) const;
     execution::SparkPlan::Ptr provisional_result_plan() const;
     execution::SparkPlan::Ptr conservative_result_plan() const;
     ActionProgress resolve_result_admission(bool installed, execution::SparkPlan::Ptr conservative = {}) const;
@@ -71,6 +75,9 @@ public:
 protected:
     int32_t runtime_default_parallelism() const override;
     bool defer_result_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
+    bool defer_shuffle_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
+    execution::SparkPlan::Ptr prepared_shuffle_stage(execution::SparkPlan::Ptr) const override;
+    bool can_restore_admitted_read(execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec>) const override;
     PhysicalRules preprocessing_rules() const override;
     void validate_reoptimized_plan(execution::SparkPlan::Ptr) const override;
     execution::SparkPlan::Ptr exchange_with_child(execution::PlanningBorrow<const execution::exchange::Exchange>, execution::SparkPlan::Ptr) const override;
@@ -86,7 +93,9 @@ protected:
     execution::PlanningRDD::Ptr do_execute() const override;
 private:
     NativeAdaptivePlanServices::Ptr services() const;
-    mutable bool result_admission_enabled_ = false;
+    mutable bool result_admission_enabled_ = false, shuffle_admission_enabled_ = false;
+    mutable catalyst::PlanningFields<cppgc::Member<const execution::SparkPlan>,cppgc::Member<const execution::SparkPlan>,cppgc::Member<const execution::SparkPlan>> pending_shuffle_{
+        std::tuple<cppgc::Member<const execution::SparkPlan>,cppgc::Member<const execution::SparkPlan>,cppgc::Member<const execution::SparkPlan>>{}};
     mutable bool result_read_recovery_ = false;
     mutable catalyst::PlanningFields<cppgc::Member<const execution::SparkPlan>, cppgc::Member<const execution::SparkPlan>> pending_result_{
         std::tuple<cppgc::Member<const execution::SparkPlan>, cppgc::Member<const execution::SparkPlan>>{}};

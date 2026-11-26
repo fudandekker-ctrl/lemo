@@ -21,8 +21,8 @@ class NativeAQEShuffleReadGeneration final {
     friend class native_aqe_detail::Submission;
     struct Mapper { TaskIdentity producer; std::map<uint32_t, OutputFile> payloads; };
     static std::shared_ptr<NativeAQEShuffleReadGeneration> from_authenticated(
-        const std::shared_ptr<const Materialization> &, const std::vector<uint32_t> &, uint32_t port, int32_t reducers);
-    NativeAQEShuffleReadGeneration(uint64_t, uint32_t, int32_t, std::vector<Mapper>);
+        const std::shared_ptr<const Materialization> &, const std::vector<uint32_t> &, uint32_t port, int32_t reducers, int32_t lowering_mappers);
+    NativeAQEShuffleReadGeneration(uint64_t, uint32_t, int32_t, int32_t, std::vector<Mapper>);
 public:
     bool matches_source(const std::shared_ptr<const Materialization> &) const;
     void assert_current() const;
@@ -30,13 +30,14 @@ public:
     uint64_t generation() const { return generation_; }
     int32_t num_mappers() const { return mappers_count_; }
     int32_t num_reducers() const { return reducers_; }
+    int32_t lowering_mappers() const { return lowering_mappers_; }
     std::vector<NativeAQEShuffleReadSlice> select(const NativeAQEShuffleReadRange &) const;
 private:
     std::weak_ptr<const Materialization> source_;
     const uint64_t generation_;
     const uint32_t port_;
     const int32_t reducers_;
-    const int32_t mappers_count_;
+    const int32_t mappers_count_, lowering_mappers_;
     std::shared_ptr<const std::vector<Mapper>> mappers_;
     std::atomic<bool> current_{true};
 };

@@ -1,6 +1,7 @@
 #pragma once
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/execution/adaptive/stage_materialization_event.hpp"
+namespace lemo::execution::adaptive { class AQEShuffleReadExec; }
 namespace lemo::native_aqe_detail { struct SourceObserverEnvelope; class SourceOwnerObserver; }
 namespace lemo {
 // One execution's owner-local registry. It issues real native runtimes but never
@@ -32,12 +33,19 @@ public:
     execution::SparkPlan::Ptr with_source_child(
         execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>, execution::SparkPlan::Ptr) const;
     void attach(execution::adaptive::StageMaterializationSubmission::Ptr) const;
+    // Consume an installed intermediate revision before creating its source cell.
+    void install_shuffle_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
+        std::shared_ptr<const ExecutionPlanSnapshot> proposed, execution::SparkPlan::Ptr exchange) const;
+    bool admits_intermediate_read(execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec>) const;
+    bool has_admitted_shuffle(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;
+    execution::SparkPlan::Ptr restore_admitted_shuffle(
+        execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>, execution::SparkPlan::Ptr child) const;
     // Qualify a revoked, published upstream cell hidden by the current serial
     // downstream Stage. Native output selection/recomputation stays in the DAG.
     void preserve_historical_stage(execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>,
         execution::SparkPlan::Ptr current) const;
     // Freeze one ordinary full-map domain or two serial Hash domains after
-    // unique Result admission; only the admitted terminal read may coalesce.
+    // unique Result admission; coalesced reads require their installed domain.
     // Replacement native generations never republish the old source Future.
     void handoff_result_reads(execution::adaptive::StageMaterializationSubmission::Ptr) const;
     // Actual revision driver confirms the unique terminal Result record only

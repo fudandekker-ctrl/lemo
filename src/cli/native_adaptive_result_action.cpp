@@ -138,13 +138,20 @@ struct State {
     std::shared_ptr<const ExecutionPlanSnapshot> initial_definition;
     bool replanning_enabled = true;
     void resolve_admission(e::PlanningOwnerAccess &access) {
-        if (auto receipt = revisions->take_result_admission())
-            accept(access,access.borrow(controller)->resolve_result_admission(*receipt,revisions->result_fallback(access)));
+        if (auto receipt = revisions->take_result_admission()) {
+            auto plan = access.borrow(controller);
+            accept(access,plan->provisional_shuffle_plan() ? plan->resolve_shuffle_admission(*receipt) :
+                plan->resolve_result_admission(*receipt,revisions->result_fallback(access)));
+        }
     }
     void resolve_disabled_admission(e::PlanningOwnerAccess &access) {
+        auto plan = access.borrow(controller);
         if (replanning_enabled || !revisions->needs_result_admission() ||
-                !access.borrow(controller)->provisional_result_plan()) return;
-        auto candidate = revisions->prepare(access,access.borrow(controller),initial_definition,initial_definition->plan().result_stage,1);
+                (!plan->provisional_result_plan() && !plan->provisional_shuffle_plan())) return;
+        auto stage = initial_definition->plan().result_stage;
+        if (auto shuffle = plan->provisional_shuffle_plan())
+            stage = plan->registry()->binding_for(access.cast<const e::exchange::ShuffleExchangeLike>(shuffle)).producer_stage;
+        auto candidate = revisions->prepare(access,plan,initial_definition,stage,1);
         if (candidate) throw std::logic_error("disabled source adapter proposed an EP revision");
         resolve_admission(access);
     }
