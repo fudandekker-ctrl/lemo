@@ -1477,7 +1477,7 @@ merge_prefix 还在 typed validation 前按最终 EP 的真实 Task inputs 重�
 
 实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` CollectMetricsExec.scala 的原 observation、TaskCompletionListener/setState/merge/最终 collect，以及 AggregatingAccumulatorSuite.scala:56–88 的 copyAndReset、setState 和重复 merge 断言；本项目原 registered accumulator capture、MetricsCompletion 的原账本与动态 ID/definition 查找、NativeJob prepare/install 和 prefix typed 定义/历史域合同。采用源贡献及观测身份；native factory 保活是 C++ 资源生命周期适配，没有改变源重复成功 attempt 的 append 语义。未核读全部上游指标取消 suite。
 
-源码已写入，待发布；未编译、未执行测试或独立 review，无本批报告。现有 source_result_recovery_boundaries 仍有针对旧“CollectMetrics identity handoff”拒绝消息的断言，本批未改测试源码，该断言须在集中测试维护时改为验证共享 observation/recipe ID 与原 Stage ID 不变，不能把旧断言或旧通过报告当作新合同证据。还需验证 compiler 释放/GC 后目标保活、接受/拒绝/安装异常、连续版本及排队的旧 Task 指标回执；当前仅说明实现，T15/T29 仍开放。
+源码已以 `8368f79f2` 及合并 `5bda1f454` 发布远端 main；未编译、未执行测试或独立 review，无本批报告。现有 source_result_recovery_boundaries 仍有针对旧“CollectMetrics identity handoff”拒绝消息的断言，本批未改测试源码，该断言须在集中测试维护时改为验证共享 observation/recipe ID 与原 Stage ID 不变，不能把旧断言或旧通过报告当作新合同证据。还需验证 compiler 释放/GC 后目标保活、接受/拒绝/安装异常、连续版本及排队的旧 Task 指标回执；当前仅说明实现，T15/T29 仍开放。
 
 ### 主干编译组件的独立交付记录
 
