@@ -38,6 +38,7 @@ ALLOWED = {
     "table": {"table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
     "transaction": {"transaction", "catalog", "common", "storage", "executor", "protocol", "transport"},
     "cli": set(),  # Query integration composes planning/runtime adapters.
+    "metadata_service": {"catalog", "transaction", "transport", "common"},
     "application": set(),  # Product entry composes role services.
 }
 # Query wire was split from Task wire; existing protocol consumers retain the
@@ -52,6 +53,7 @@ MODULES = {
     "query_protocol": Path("modules/query/api/protocol"),
     "cluster": Path("modules/cluster/membership"),
     "catalog": Path("modules/catalog/metastore"),
+    "metadata_service": Path("modules/catalog/service"),
     "catalyst": Path("modules/query/catalyst"),
     "cli": Path("modules/query/integration"),
     "application": Path("modules/application"),
@@ -292,16 +294,17 @@ def main():
     references = []
     cmake_files = [ROOT / "CMakeLists.txt", *sorted((ROOT / "cmake").glob("*.cmake")),
                    *sorted((ROOT / "modules").rglob("*.cmake")),
-                   *sorted((ROOT / "services").rglob("CMakeLists.txt"))]
+                   *sorted((ROOT / "modules").rglob("CMakeLists.txt")),
+                   *sorted((ROOT / "tests/registration").glob("*.cmake"))]
     for cmake_file in cmake_files:
         for declaration in re.findall(r"include\((modules/[^)\s]+)\)", cmake_file.read_text()):
             if not (ROOT / declaration).is_file():
                 errors.append(f"{cmake_file.relative_to(ROOT)}: missing module declaration {declaration}")
-        for name in re.findall(r"(?:\.\./)*(?:modules/[\w/.-]+/)?src/[\w/.-]+\.(?:cpp|c)\b", cmake_file.read_text()):
+        declarations = cmake_file.read_text().replace("${LEMO_ROOT}/", "").replace("${CMAKE_SOURCE_DIR}/", "")
+        for name in re.findall(r"(?<![\w./-])(?:[\w.-]+/)*src/[\w/.-]+\.(?:cpp|c)\b", declarations):
             # Module declarations are included in the root directory scope;
             # the independent service CMake projects retain their own scope.
-            base = ROOT if (cmake_file.parent == ROOT / "cmake" or
-                            ROOT / "modules" in cmake_file.parents) else cmake_file.parent
+            base = ROOT if (cmake_file.parent == ROOT / "cmake" or cmake_file.suffix == ".cmake") else cmake_file.parent
             references.append(str((base / name).resolve().relative_to(ROOT)))
     sources = {str(path.relative_to(ROOT)) for base in (ROOT / module / "src" for module in MODULES.values())
                for path in base.rglob("*") if path.suffix in {".cpp", ".c"}}

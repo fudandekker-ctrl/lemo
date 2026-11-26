@@ -100,12 +100,13 @@ class DeploymentContracts(unittest.TestCase):
                 metadata = release / deploy.METADATA_BINARY
                 metadata.parent.mkdir()
                 metadata.write_text('metadata fixture')
-                launcher = release / 'scripts/start_role.py'
+                launcher = release / 'modules/application/runtime/start_role.py'
+                launcher.parent.mkdir(parents=True, exist_ok=True)
                 launcher.parent.mkdir()
                 launcher.write_text('launcher fixture')
                 (release / 'manifest.json').write_text(json.dumps({
                     'files': {deploy.METADATA_BINARY: deploy.digest(metadata),
-                              'scripts/start_role.py': deploy.digest(launcher)},
+                              'modules/application/runtime/start_role.py': deploy.digest(launcher)},
                     'machine': platform.machine(), 'source_commit': 'test-commit'}))
                 events = []
                 with patch.object(deploy.os, 'chown'), patch.object(deploy.os, 'fchown'), \
@@ -127,7 +128,7 @@ class DeploymentContracts(unittest.TestCase):
 
                 if enabled:
                     console, port, *events = events
-                    self.assertEqual(console[-2:], ['/release/scripts/start_role.py', 'console'])
+                    self.assertEqual(console[-2:], ['/release/modules/application/runtime/start_role.py', 'console'])
                     self.assertEqual(read('console')['console_metadata_endpoint'], endpoint)
                     self.assertEqual(port, 18765)
                     status = json.loads((root / 'state/console-deployment.json').read_text())
@@ -135,13 +136,13 @@ class DeploymentContracts(unittest.TestCase):
                 else:
                     self.assertFalse((root / 'state/console-deployment.json').exists())
                 catalog, ready, master, pg, worker = events
-                self.assertEqual(catalog[-2:], ['/release/scripts/start_role.py', 'metadata'])
+                self.assertEqual(catalog[-2:], ['/release/modules/application/runtime/start_role.py', 'metadata'])
                 self.assertEqual(ready, 'catalog-ready')
                 self.assertEqual(read('metadata')['metadata_listen_endpoint'], endpoint)
-                self.assertEqual(master[-2:], ['/release/scripts/start_role.py', 'master'])
+                self.assertEqual(master[-2:], ['/release/modules/application/runtime/start_role.py', 'master'])
                 self.assertEqual(read('master')['master_metadata_endpoint'], endpoint)
                 self.assertEqual(pg[-3:], ['start', '/state/frontend', '--runtime-only'])
-                self.assertEqual(worker[-2:], ['/release/scripts/start_role.py', 'worker'])
+                self.assertEqual(worker[-2:], ['/release/modules/application/runtime/start_role.py', 'worker'])
                 self.assertEqual(read('worker')['worker_slots'], config['nodes'][0]['slots'])
 
     def test_remote_driver_has_no_checkout_import_dependency(self):
@@ -157,8 +158,9 @@ class DeploymentContracts(unittest.TestCase):
                                text=True,capture_output=True,timeout=15)
             self.assertEqual(run.returncode,0,run.stderr)
             release=Path(directory);(release/'scripts').mkdir()
-            shutil.copy2(ROOT/'scripts/parameter_names.json',release/'scripts/parameter_names.json')
-            driver=release/'deploy_cluster.py';shutil.copy2(ROOT/'scripts/deploy_cluster.py',driver)
+            (release/'modules/application/runtime').mkdir(parents=True)
+            shutil.copy2(ROOT/'modules/application/runtime/parameter_names.json',release/'modules/application/runtime/parameter_names.json')
+            driver=release/'deploy_cluster.py';shutil.copy2(ROOT/'modules/application/deployment/deploy_cluster.py',driver)
             payload=("import runpy; ns=runpy.run_path("+repr(str(driver))+"); "
                      "assert ns['parameter_field_names']()['worker']['threads']=='worker_engine_threads'")
             run=subprocess.run([sys.executable,'-I','-c',payload],cwd=directory,

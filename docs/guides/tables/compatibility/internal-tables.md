@@ -55,8 +55,8 @@ Catalog 使用 C++17 `catalog-serve`；coordinator 将内部表、外部来源�
 在常驻 frontend 初始化并启动后，用既有 provisioning 命令分别映射两个来源（--source 是 coordinator 注册名）：
 
 ```sh
-python3 scripts/pg_frontend.py bind /absolute/frontend --schema business --relation orders --source orders
-python3 scripts/pg_frontend.py bind /absolute/frontend --schema business --relation input --source input
+python3 modules/frontend/postgres/runtime/pg_frontend.py bind /absolute/frontend --schema business --relation orders --source orders
+python3 modules/frontend/postgres/runtime/pg_frontend.py bind /absolute/frontend --schema business --relation input --source input
 ```
 
 然后通过正常 PG 连接执行，不设置 CSPARK_PRIVATE_PG_DEBUG：

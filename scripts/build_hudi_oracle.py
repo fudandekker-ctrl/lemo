@@ -28,7 +28,7 @@ def main():
     verify_hudi(classpath)
     output=args.output.resolve();output.mkdir(parents=True,exist_ok=False)
     classes=output/'classes';classes.mkdir()
-    source=ROOT/'services/hudi/oracle/src/main/java/org/cspark/hudi/Oracle.java'
+    source=ROOT/'modules/catalog/tests/oracle/hudi/src/main/java/org/cspark/hudi/Oracle.java'
     subprocess.run([str(java.parent/'javac'),'--release','17','-cp',classpath,'-d',str(classes),str(source)],check=True)
     command=[str(java),'-Xmx1g','-Dfile.encoding=UTF-8','-Djol.skipHotspotSAAttach=true']
     for package in ['java.lang','java.lang.invoke','java.nio','java.util','sun.nio.ch']:

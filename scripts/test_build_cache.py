@@ -1164,7 +1164,7 @@ class MetadataPackages(unittest.TestCase):
                  patch.object(metadata_package, 'pinned_wheel', return_value={'platform': 'fixture'}), \
                  patch.object(metadata_package.subprocess, 'check_output', return_value='fixture compiler'):
                 before = metadata_package.identity(env)
-                (root / 'services/catalog/main.cpp').write_text('changed service')
+                (root / 'modules/catalog/service/src/main.cpp').write_text('changed service')
                 self.assertEqual(before, metadata_package.identity(env))
                 (root / 'cmake/MetadataDependencies.cmake').write_text('changed dependency recipe')
                 self.assertNotEqual(before, metadata_package.identity(env))

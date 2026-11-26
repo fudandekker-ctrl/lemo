@@ -2,7 +2,7 @@
 
 旧 SubmitSql RPC 与 SQL 字符串编译回调已删除；未升级的客户端调用该旧方法会被拒绝，不回退到查询编译。当前提交接口只接收带 principal 的 NativeQuery/Statement。
 
-内部接口由 `proto/transport.proto` 的 `Cluster` 服务和 `proto/values.proto` 定义。`ClusterClient` 直接发送/接收生成消息；PG 本地 C ABI、保存计划和检查点的文本格式不作为 RPC 正文。部署见[frontend 指南](../../guides/deployment/frontend.md)，通用生命周期见[transport](transport.md)。
+内部接口由 构建组装的 `transport.proto` 的 `Cluster` 服务和 构建组装的 `values.proto` 定义。`ClusterClient` 直接发送/接收生成消息；PG 本地 C ABI、保存计划和检查点的文本格式不作为 RPC 正文。部署见[frontend 指南](../../guides/deployment/frontend.md)，通用生命周期见[transport](transport.md)。
 
 ## 计划提交与固定来源
 

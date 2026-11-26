@@ -52,8 +52,8 @@ def extract_source(archive, staging, prefix):
 
 
 DEPENDENCY_SOURCES = ['scripts/bootstrap_iceberg.py', 'scripts/bootstrap_provenance.py',
-                      'services/catalog/arrow-wheels.json', 'services/catalog/iceberg_gc_patch.py',
-                      'services/catalog/iceberg_partition_patch.py']
+                      'modules/catalog/service/arrow-wheels.json', 'modules/catalog/service/iceberg_gc_patch.py',
+                      'modules/catalog/service/iceberg_partition_patch.py']
 DEPENDENCY_OUTPUTS = ['iceberg-cpp-source.tar.gz', 'avro-source.tar.gz',
                       'croaring-v4.7.1.tar.gz', 'apache-arrow-nanoarrow-0.9.0.tar.gz',
                       'utf8proc-2.10.0.tar.gz', 'nlohmann-json-3.11.3.tar.xz',
@@ -61,7 +61,7 @@ DEPENDENCY_OUTPUTS = ['iceberg-cpp-source.tar.gz', 'avro-source.tar.gz',
 
 
 def pinned_wheel(root):
-    wheels = json.loads((root / 'services/catalog/arrow-wheels.json').read_text())
+    wheels = json.loads((root / 'modules/catalog/service/arrow-wheels.json').read_text())
     machine = platform.machine()
     if machine == 'arm64' and platform.system() == 'Linux':
         machine = 'aarch64'
@@ -78,7 +78,7 @@ def configure_metadata(build, compiler, build_type, hudi_bridge, compiler_launch
                 'LEMO_METADATA_PREFIX': str(dependency_prefix)}
     if hudi_bridge:
         expected['LEMO_HUDI_BRIDGE'] = str(hudi_bridge.resolve())
-    command = ['cmake', '-S', str(ROOT / 'services/catalog'), '-B', str(build), '-G', 'Ninja',
+    command = ['cmake', '-S', str(ROOT / 'modules/catalog/service'), '-B', str(build), '-G', 'Ninja',
                *['-D' + name + '=' + value for name, value in expected.items()]]
     cache = build / 'CMakeCache.txt'
     # CMake resets -D settings when changing compilers. Reapply once and verify.
@@ -221,7 +221,7 @@ def main(argv=None):
     if not args.no_prepare:
         import importlib.util
         for name in ('iceberg_gc_patch', 'iceberg_partition_patch'):
-            spec = importlib.util.spec_from_file_location(name, ROOT / 'services/catalog' / (name + '.py'))
+            spec = importlib.util.spec_from_file_location(name, ROOT / 'modules/catalog/service' / (name + '.py'))
             patch = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(patch)
             patch.apply(source)

@@ -596,7 +596,7 @@ class NightlyReport(unittest.TestCase):
                     name, image, command, cpus, memory, role_mounts, runtime_env, uid = launch.args
                     role = 'master' if index == 0 else 'worker'
                     self.assertEqual(remote, f'/remote/run/instances/{name}/conf/{role}.conf')
-                    self.assertEqual(command, ['python3', '/work/release/scripts/start_role.py', role,
+                    self.assertEqual(command, ['python3', '/work/release/modules/application/runtime/start_role.py', role,
                                                '--instance-dir', f'/work/instances/{name}'])
                     self.assertEqual((image, cpus, memory, runtime_env, uid),
                                      ('compute', str(index), '2g' if not index else '4g', {'HOME': '/home/bench'}, 1001))
@@ -712,7 +712,7 @@ class NightlyReport(unittest.TestCase):
             root = Path(temp)
             (root/'CMakeLists.txt').touch()
             (root/'scripts').mkdir()
-            launcher = root/'scripts/start_role.py'
+            launcher = root/'modules/application/runtime/start_role.py'
             launcher.write_text('fixture')
             package = root/'prepared'
             package.mkdir()
@@ -721,7 +721,7 @@ class NightlyReport(unittest.TestCase):
             write(package/'release-manifest.json', {'files': {}})
             with self.assertRaisesRegex(ValueError, '缺少当前角色启动脚本'):
                 prepared_input(root, package)
-            write(package/'release-manifest.json', {'files': {'scripts/start_role.py': digest(launcher)}})
+            write(package/'release-manifest.json', {'files': {'modules/application/runtime/start_role.py': digest(launcher)}})
             self.assertEqual(prepared_input(root, package)[0], package)
             module = root/'modules/cluster/worker/client.cmake'
             module.parent.mkdir(parents=True)

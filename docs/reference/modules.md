@@ -12,14 +12,14 @@
 |---|---|---|
 | 公共基础 | `modules/foundation/` | common、通用配置、通信、指纹和规划内存设施 |
 | 存储 | `modules/storage/` | 文件/对象存储、格式访问及 FileIO；DuckDB 文件系统适配保留显式引擎依赖 |
-| 目录与事务 | `modules/catalog/` | metastore、第三方元信息、快照、表事务；独立服务仍由 services/catalog 构建 |
+| 目录与事务 | `modules/catalog/` | metastore、第三方元信息、快照、表事务；独立服务仍由 modules/catalog/service 构建 |
 | 前端 | `modules/frontend/` | 当前 PostgreSQL 协议、绑定、权限、Portal 和网关 |
 | 单机引擎 | `modules/engine/` | DuckDB 类型、语义、局部片段执行和原生批次适配 |
 | 分布式查询 | `modules/query/` | 查询契约、规划、RDD/Stage/Task、查询调度、Shuffle 控制、AQE 与引擎/目录适配 |
 | 集群 | `modules/cluster/` | 成员、容量与预留、任务协议/客户端、Worker 执行承载 |
 | 产品应用 | `modules/application/` | 统一命令、产品配置、角色组装及启动关闭；不拥有查询规划或 AQE 算法 |
 
-各 `.cmake` 文件由根工程通过 `include()` 加载，构建声明中的源码路径相对根工程解析；不能直接以子工程配置。根 CMake 保留依赖准备、加载顺序、跨模块依赖检查和测试注册；`cmake/Foundations.cmake`、`cmake/Frontend.cmake` 分别组装基础与前端选择并保留各自闭包检查。同一模块内客户端和服务实现保持独立链接入口，例如 [Worker 客户端](../../modules/cluster/worker/client.cmake)与[服务实现](../../modules/cluster/worker/server.cmake)。
+各 `.cmake` 文件由根工程通过 `include()` 加载，构建声明中的源码路径相对根工程解析；不能直接以子工程配置。根 CMake 保留依赖准备、加载顺序、跨模块依赖检查及测试注册调度；模块测试声明归各 modules/<模块>/tests/registration，跨模块夹具归 tests/registration；`cmake/Foundations.cmake`、`cmake/Frontend.cmake` 分别组装基础与前端选择并保留各自闭包检查。同一模块内客户端和服务实现保持独立链接入口，例如 [Worker 客户端](../../modules/cluster/worker/client.cmake)与[服务实现](../../modules/cluster/worker/server.cmake)。
 
 应用管理命令由可执行目标 `lemo` 编译，入口声明收在 `modules/application/src/admin_commands.hpp`。查询编译、读会话、AQE、指标完成及数据接入适配归 `modules/query/integration/`；现有 `lemo/cli/...` 公共 include 拼写继续兼容，头文件目标为 `lemo_query_integration_headers`。产品入口只创建依赖、选择配置并注入固定来源、授权、读取租约与表提交回调。
 
@@ -33,7 +33,7 @@ Worker 整体归 cluster/worker，仅链接共享 lemo_native_fragment 而不链
 
 查询读取上下文、结果批次、QueryStatus 和 WriteResult 的公共头与 wire 适配位于 query/api/protocol；`lemo_query_protocol` 仅导出该目录。集群 Task、资源和 Worker 协议继续位于 cluster/protocol，沿既有 lemo_protocol→lemo_query_protocol 单向依赖复用查询结果值。frontend 的头文件闭包不因兼容 `lemo/protocol/...` 命名空间而获得 Task/Worker 协议目录。
 
-独立 metadata 服务仍由 `services/catalog/CMakeLists.txt` 拥有，不与主工程跨工具链共享库对象。源码唯一归属检查扫描模块声明；runner 的源码指纹和 nightly 已准备制品校验均将 `modules/` 纳入构建输入。测试发现仍从原注册位置读取；后续迁移测试声明时须同步扩展发现规则，不能只移动 CMake 文本。
+独立 metadata 服务仍由 `modules/catalog/service/CMakeLists.txt` 拥有，不与主工程跨工具链共享库对象。源码唯一归属检查扫描模块声明；runner 的源码指纹和 nightly 已准备制品校验均将 `modules/` 纳入构建输入。runner 通过 scripts/cmake_test_sources.py 递归读取项目内显式 include 的注册源，选择和构建目标发现共用该来源。cmake/ModuleTests.cmake 按原顺序调用各模块宏，宏保留原调用作用域、条件、资源预算、RUN_SERIAL 与超时。特殊 frontend/foundation 模式由其各自注册文件拥有。
 
 V1 文件写入源码归 `lemo_spark_execution`：`V1Writes`、`InsertIntoHadoopFsRelationCommand`、`WriteFiles`、`FileFormatWriter`、`FileFormatDataWriter` 与 `WriteJobDescription`；通用 `connector::WriterCommitMessage` 观察接口归 Catalyst。V1 原生 recipe、候选引用本身不依赖协议；execution → protocol 的新增依赖来自独立指标完成 adapter，具体 V1 Worker/提交适配尚未安装，见[写入 owner](spark-plan.md#v1-file-writes)。
 
@@ -76,6 +76,22 @@ InjectRuntimeFilter 与 RuntimeFilterBackend 规划绑定角色归 `lemo_catalys
 ScalarSubqueryReference 纯临时表达式归 expressions，MergeScalarSubqueries/聚合实现分类角色归 `lemo_catalyst_optimizer`；CTE 复用 plans，struct 绑定复用既有 native 服务，Session 注入及批次归 execution，无 optimizer → execution 反链，见[标量合并 owner](optimizer-framework.md#scalar-subquery-merging)。
 
 CollectMetricsExec、AggregatingAccumulator 的源生命周期归 `lemo_spark_execution`，Task 指标完成适配归应用侧 `lemo_metrics_completion`；Task103/metric receipt 的结构归 `lemo_protocol`，编译资格归 `lemo_spark_task`，DuckDB 状态和 runtime tap 归 `lemo_duckdb_planning`。后者依赖 `lemo_rdd` 的实际 TaskContext；关闭的 immutable batch owner 实现在 `lemo_duckdb_types`，RDD 仅持有 common 声明，不反向依赖 DuckDB。master 只调用 entry 注入的完成准备函数，不链接 execution 聚合实现，见[指标 owner](spark-aqe.md#collect-metrics-translation-design)。
+
+## 服务、运行管理与协议源码
+
+| 原入口 | 当前实现归属 | 边界 |
+|---|---|---|
+| services/catalog | modules/catalog/service | 独立 C++23 服务入口、工具链与依赖包；不与 C++17 执行库合并对象 |
+| services/hudi | modules/catalog/adapters/hudi | 原 Hudi metadata/commit/recovery 适配；oracle 归 catalog/tests/oracle |
+| services/frontend | modules/frontend/postgres/service | 复用正式源码的独立 frontend 构建入口 |
+| tools/console | modules/application/console | 产品 Console、静态资源和诊断展示 |
+| pg_frontend / start_role / deploy_cluster / parameter_names | frontend/postgres/runtime、application/runtime、application/deployment | 前端管理和产品角色组装；旧 scripts 命令仅为薄兼容入口 |
+| tools/catalog.py | frontend/postgres/runtime/catalog_binding.py + catalog/adapters/python/source_resolution.py | PG 映射资格归 frontend；固定第三方/内部目录解析归 catalog |
+| grpc_transport / descriptor proxy | application/runtime/grpc_transport.py + tests/support/rpc_proxy.py | 产品调用与测试故障代理分开；发布包不包含测试代理 |
+
+发布包保持与仓库相同的模块相对布局，同时保留正式命令兼容入口。开发准备与测试仍只从 scripts/prepare_dev.py、scripts/run_tests.py 进入，构建、依赖材料、通用验证工具不迁入产品模块。
+
+原两份 protobuf schema 的源定义按 foundation/query/cluster/catalog/application 归属拆为 `.proto.inc`，唯一组装顺序归 `cmake/protocol_sources.json`。`scripts/assemble_protocols.py` 只按顺序连接原始文本，生成 build 内的 values.proto / transport.proto 后交固定 protoc；包名、服务名、方法、字段号、声明顺序和生成接口保持。现有 Cluster 同时承载 query/member RPC，因此服务定义归 application 的组合契约，消息分别归各 owner；本次不新增或拆分网络服务。生成文件不回写源码目录。
 
 ## 查询执行源码导航
 
@@ -178,7 +194,7 @@ Worker 服务通过 PRIVATE `lemo_rdd` 依赖复用原 TaskContext 监听器/TLS
 
 `WorkerNode` 是节点内执行核心，`WorkerServer` 才是完整任务服务。`worker/client.hpp` 是远程调用接口，其构建库不链接 Worker 服务或 DuckDB。master 使用这个客户端，不依赖 Worker 实现。
 
-`modules/application/src/open_table_execution.cpp` 仅提供文件表及 Hudi 管理入口，`services/hudi/` 独立使用 JDK 17/Hudi 1.0.2；固定读准备和 Hudi 原生事务状态仍在 Java 适配器中。历史操作确认、abort 和 `LegacyWriteFence` 写者封口保留。Hudi 的 Spark oracle 仅用于互操作测试。原型边界与运行条件见[使用说明](../guides/tables/open-tables.md)。
+`modules/application/src/open_table_execution.cpp` 仅提供文件表及 Hudi 管理入口，`modules/catalog/adapters/hudi/` 独立使用 JDK 17/Hudi 1.0.2；固定读准备和 Hudi 原生事务状态仍在 Java 适配器中。历史操作确认、abort 和 `LegacyWriteFence` 写者封口保留。Hudi 的 Spark oracle 仅用于互操作测试。原型边界与运行条件见[使用说明](../guides/tables/open-tables.md)。
 
 生产查询服务直接接收 ExecutionPlan，不传递反馈对象，也不写空的 `optimizer-feedback.txt`；实际选中输出统计仍归 master。测试模型契约见[优化器反馈](optimizer-framework.md#预计与实际反馈关联)。
 
@@ -477,9 +493,9 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 
 ## iceberg-cpp 独立构建
 
-`services/catalog/CMakeLists.txt` 分别拥有 `modules/catalog/metastore/src/iceberg/sqlite_store.cpp`、`modules/catalog/metastore/src/catalog_manager.cpp`、内部/外部目录提供者和 `modules/catalog/transaction/src/iceberg/service.cpp`，构建 C++23 的 `lemo_iceberg_store`、`lemo_iceberg_service` 与常驻 `lemo-metadata`。Catalog 管理名称/身份、Namespace 属性和原子管理回执；TM 服务拥有读写生命周期并直接调用 iceberg-cpp。C03 的表列举/存在性与无扫描描述复用同一服务，描述不创建读 pin；管理和读取/提交接口分别保持边界。`catalog/metadata_client.hpp` 是 C++17 RPC 接口，`cli/metadata_execution.cpp` 组合 frontend、master 和客户端；master/Worker 不链接 Catalog/TM 实现。
+`modules/catalog/service/CMakeLists.txt` 分别拥有 `modules/catalog/metastore/src/iceberg/sqlite_store.cpp`、`modules/catalog/metastore/src/catalog_manager.cpp`、内部/外部目录提供者和 `modules/catalog/transaction/src/iceberg/service.cpp`，构建 C++23 的 `lemo_iceberg_store`、`lemo_iceberg_service` 与常驻 `lemo-metadata`。Catalog 管理名称/身份、Namespace 属性和原子管理回执；TM 服务拥有读写生命周期并直接调用 iceberg-cpp。C03 的表列举/存在性与无扫描描述复用同一服务，描述不创建读 pin；管理和读取/提交接口分别保持边界。`catalog/metadata_client.hpp` 是 C++17 RPC 接口，`cli/metadata_execution.cpp` 组合 frontend、master 和客户端；master/Worker 不链接 Catalog/TM 实现。
 
-`transaction/iceberg/service.cpp` 还拥有内表维护任务的后台执行和原生 GC 规划适配；SQLite store 拥有任务、候选代次、版本失效与删除围栏。固定依赖的无删除规划接缝由 `services/catalog/iceberg_gc_patch.py` 纳入来源及包身份校验，不增加执行引擎依赖。
+`transaction/iceberg/service.cpp` 还拥有内表维护任务的后台执行和原生 GC 规划适配；SQLite store 拥有任务、候选代次、版本失效与删除围栏。固定依赖的无删除规划接缝由 `modules/catalog/service/iceberg_gc_patch.py` 纳入来源及包身份校验，不增加执行引擎依赖。
 
 `cli/metadata_read_scope.hpp/.cpp` 属于 `lemo_query_data_adapter`，拥有读取身份日志及 TM 收尾适配；`MetadataReadPlanningJobs` 为已固定单来源的采样 Job 组装独立现有 scope，不改变日志、pin 或 drain 权威，见[固定来源排序](rdd-core.md#native-fixed-source-global-sort)。Master 只持有通用 `ExecutionLifecycle` 附件并由 Registry 提供精确 Worker/query 的关闭观察，不包含元信息事务身份或链接 TM。`PreparedClusterWrite` 保留完整 `CompiledQuery`，附件不参与计划或 Task 编码。
 
@@ -678,7 +694,7 @@ Worker 的 `modules/cluster/worker/src/artifact_lifecycle.{hpp,cpp}` 归 `lemo_w
 `common/managed_buffer.hpp`、`common/block_sink.hpp`只拥有不可变逻辑字节的size/read、共享持有和append/seal接口，不依赖DuckDB、Task或文件。`modules/cluster/worker/src/block_store.cpp`属于`lemo_worker`，拥有输出页/磁盘预算、后台迁移、封存文件句柄与删除重试；生产spill放入原Attempt清理目录，ArtifactLifecycle在状态锁外释放块；它不管理DuckDB计算内存或选中Attempt。executor的`OutputFingerprintFileSystem`将固定DuckDB Parquet回调交给注入的sink，保留SHA256；transport持有读取接口，Worker ArtifactLifecycle仍负责发布/撤销，ResultStore仍负责独立结果保留。实际合同见[Shuffle块存储](../design/execution/shuffle.md#shuffle-block-storage)。
 
 
-`tools/console/retention.py` 只管理本地Web会话目录的进程租约、命名范围和无主目录回收；`server.py`继续拥有查询记录、到期与HTTP读者状态及后台触发，不取得Master/Worker/业务表的结果或事务权威。文件删除在查询状态锁和namespace锁外执行，生命周期与升级条件见[控制台生命周期](../guides/deployment/console.md#console-result-lifecycle)。
+`modules/application/console/retention.py` 只管理本地Web会话目录的进程租约、命名范围和无主目录回收；`server.py`继续拥有查询记录、到期与HTTP读者状态及后台触发，不取得Master/Worker/业务表的结果或事务权威。文件删除在查询状态锁和namespace锁外执行，生命周期与升级条件见[控制台生命周期](../guides/deployment/console.md#console-result-lifecycle)。
 
 Worker Shuffle 的进程内取消与代次事件由 [common/cancellation.hpp](../../modules/foundation/common/include/lemo/common/cancellation.hpp) 提供，不持有角色状态或负责资源准入。Worker 的 Attempt/loader 持有取消源，Shuffle 等待者登记通知，transport 的单次 Download 订阅 TryCancel 并排空回调；职责和锁边界见 [Worker 取消交接](../design/worker.md#shuffle-等待的取消交接)。不新增公共线协议或运行时依赖。
 
@@ -700,7 +716,7 @@ Worker Shuffle 的进程内取消与代次事件由 [common/cancellation.hpp](..
 
 计划诊断文本由`plan.cpp::describe_plan`负责Stage/Exchange汇总、有限Task样例和构造期字节预算；`query_service.cpp`分别传入EXPLAIN/查询上下文的展示预算，保留自身512 KiB回复校验。文本不提供执行状态、不会改写快照，完整Plan/Task校验仍沿原所有者。输出合同见[EXPLAIN展示](protocols/execution-plan.md#explain-display-boundary)。
 
-`tools/console/diagnostics.py`消费Stage摘要的真实任务数和父依赖，旧平铺日志解析只用于历史文本兼容；`scripts/plan_description.py`供PG/AQE测试共享读取摘要，完整性断言不从Task样例推断。控制台对缺失计数显示未知，查询总计读取头部`summary`并随服务响应交付，不将截断后的子集当完整任务数。
+`modules/application/console/diagnostics.py`消费Stage摘要的真实任务数和父依赖，旧平铺日志解析只用于历史文本兼容；`modules/application/console/plan_description.py`供PG/AQE测试共享读取摘要，完整性断言不从Task样例推断。控制台对缺失计数显示未知，查询总计读取头部`summary`并随服务响应交付，不将截断后的子集当完整任务数。
 
 Table/Column connector 元数据接口归 Catalyst catalog（`catalog/table.hpp`、`catalog/column.hpp`、`catalog/table.cpp`），不承担数据读取或类型计算；当前实现及拒绝/待办边界见[表元数据合同](catalyst-catalog.md#table-metadata)。
 

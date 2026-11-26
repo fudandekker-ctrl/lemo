@@ -6,6 +6,7 @@ sys.dont_write_bytecode = True
 import argparse
 import time
 import build_cache
+import cmake_test_sources
 import ast
 from datetime import datetime, timezone
 import fcntl
@@ -79,7 +80,7 @@ AUXILIARY = {
 
 def source_tests(root):
     """The CMake source owns expected names; optional dependencies cannot hide them."""
-    text = (root / 'CMakeLists.txt').read_text()
+    text = cmake_test_sources.source_text(root)
     labels = (root / 'cmake/TestLabels.cmake').read_text()
     tiers = {}
     for tier in TIERS.values():
@@ -94,8 +95,8 @@ def source_tests(root):
     for name in commands:
         if name not in tiers:
             raise EnvironmentError('Unclassified source test: ' + name)
-    service = root / 'services/catalog/CMakeLists.txt'
-    metadata_names = set(re.findall(r'add_test\(NAME\s+(\w+)', service.read_text())) if service.exists() else set()
+    service = root / 'modules/catalog/service/CMakeLists.txt'
+    metadata_names = set(re.findall(r'add_test\(NAME\s+(\w+)', cmake_test_sources.source_text(root, service.relative_to(root)))) if service.exists() else set()
     unknown = set(tiers) - set(commands) - metadata_names
     if unknown:
         raise EnvironmentError('Layer entries without source tests: ' + ', '.join(sorted(unknown)))
@@ -198,7 +199,7 @@ def validate_registration(tests, expected, jobs, labelled=True, complete=False, 
 
 
 def selected_targets(root, commands, names):
-    text = (root / 'CMakeLists.txt').read_text()
+    text = cmake_test_sources.source_text(root)
     executables = set(re.findall(r'add_executable\((\w+)', text))
     targets = set()
     for name in names:
@@ -211,7 +212,7 @@ def selected_targets(root, commands, names):
 
 
 def source_fingerprint(root):
-    names = ['CMakeLists.txt', 'cmake', 'modules', 'src', 'include', 'tests', 'scripts', 'services', 'tools', 'patches', 'proto']
+    names = ['CMakeLists.txt', 'cmake', 'modules', 'tests', 'scripts', 'tools', 'patches']
     return fingerprint(root, [name for name in names if (root / name).exists()])
 
 
@@ -469,7 +470,7 @@ class Runner:
 
     def selection(self):
         commands, tiers = source_tests(self.root)
-        service = self.root / 'services/catalog/CMakeLists.txt'
+        service = self.root / 'modules/catalog/service/CMakeLists.txt'
         metadata_names = set(re.findall(r'add_test\(NAME\s+(\w+)', service.read_text())) if service.exists() else set()
         names = self.args.tests
         if self.args.rerun_failed:
@@ -653,7 +654,7 @@ class Runner:
                 (environment.metadata / 'test-runner-registration.json').write_text(json.dumps(registered))
             else:
                 registered = json.loads((environment.metadata / 'test-runner-registration.json').read_text())
-            source_names = set(re.findall(r'add_test\(NAME\s+(\w+)', (self.root / 'services/catalog/CMakeLists.txt').read_text()))
+            source_names = set(re.findall(r'add_test\(NAME\s+(\w+)', cmake_test_sources.source_text(self.root, 'modules/catalog/service/CMakeLists.txt')))
             self.report['metadata_registration'] = validate_registration(registered['tests'], selection['metadata'], self.args.jobs,
                 complete=set(selection['metadata']) == source_names, expected_tiers=self.report['layers'])
             metadata_artifacts = {str(Path(arg).resolve()): digest(arg)

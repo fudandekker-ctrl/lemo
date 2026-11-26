@@ -62,7 +62,7 @@ vm.runInContext('renderConfiguration()',c);
 assert.equal(updatedInstance.open,true,'refresh lost the expanded instance');
 '''
         result=subprocess.run([shutil.which('node') or 'node','-e',program,
-                               str(ROOT/'tools/console/web/app.js')],capture_output=True,text=True,timeout=15)
+                               str(ROOT/'modules/application/console/web/app.js')],capture_output=True,text=True,timeout=15)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_poll_submit_and_expiration_order(self):
@@ -118,6 +118,6 @@ function snapshot(queries){return {session:'same',queries,catalogs:[]};}
 })().catch(error=>{console.error(error);process.exitCode=1;});
 '''
         result=subprocess.run([shutil.which('node') or 'node','-e',program,
-                               str(ROOT/'tools/console/web/app.js')],capture_output=True,text=True,timeout=15)
+                               str(ROOT/'modules/application/console/web/app.js')],capture_output=True,text=True,timeout=15)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         print(result.stdout.strip())

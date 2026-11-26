@@ -250,10 +250,10 @@ def main():
         workers = [start([binary, 'join-worker', endpoint, '127.0.0.1:0', output / f'worker-{i}'],
                          f'worker-{i}') for i in range(2)]
         password = output / 'password'; password.write_text('tpcds-local-fixture\n'); password.chmod(0o600)
-        run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'init', frontend, '--deps', args.deps,
+        run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--deps', args.deps,
              '--module', module, '--master', endpoint, '--socket-dir', sockets, '--port', '55443',
              '--listen', '', '--password-file', password, '--auth-local', 'trust'])
-        run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend]); started = True
+        run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'start', frontend]); started = True
         client = Client(sockets / '.s.PGSQL.55443'); client.socket.settimeout(args.timeout + 10)
         query('SET statement_timeout=' + literal(str(args.timeout * 1000)))
         query('CREATE SCHEMA business; SET search_path TO business,pg_catalog,public')
@@ -367,7 +367,7 @@ def main():
             except OSError:
                 pass
         if started:
-            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'stop', frontend])
+            run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'stop', frontend])
         for process in reversed(children):
             if process.poll() is None:
                 process.terminate()

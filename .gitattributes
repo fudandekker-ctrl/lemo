@@ -1,5 +1,9 @@
 # Preserve upstream third-party legal texts verbatim, including their whitespace.
-services/catalog/licenses/* -whitespace
+modules/catalog/service/licenses/* -whitespace
+
+# Protocol fragments preserve the original schema bytes across ownership cuts.
+modules/**/*.proto.inc whitespace=-blank-at-eof
+modules/catalog/tests/oracle/hudi/probe.mf whitespace=-blank-at-eof
 
 # Unified patch context prefixes precede upstream tabs and blank lines.
 patches/postgresql/*.patch whitespace=-space-before-tab,-blank-at-eol

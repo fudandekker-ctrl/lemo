@@ -92,9 +92,9 @@ def main():
         master=start([binary,'master','127.0.0.1:0',root/'master','--catalog',catalog,'--catalog-table','lake=sales.orders','--extensions',args.extensions.resolve(),'--frontend-role',getpass.getuser(),'--consumer-lease-ms','2500'],'coordinator')
         start([binary,'worker',master,'127.0.0.1:0',root/'worker'],'worker');proxy=Proxy(master)
         password=root/'password';password.write_text('catalog-test-password\n');password.chmod(0o600)
-        run([sys.executable,ROOT/'scripts/pg_frontend.py','init',frontend,'--deps',args.deps,'--module',args.module,'--master',proxy.endpoint,'--socket-dir',sockets,'--port','55439','--listen','','--password-file',password,'--auth-local','trust'])
-        run([sys.executable,ROOT/'scripts/pg_frontend.py','start',frontend]);started=True
-        run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','lake','--source','lake'])
+        run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','init',frontend,'--deps',args.deps,'--module',args.module,'--master',proxy.endpoint,'--socket-dir',sockets,'--port','55439','--listen','','--password-file',password,'--auth-local','trust'])
+        run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','start',frontend]);started=True
+        run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',frontend,'--schema','business','--relation','lake','--source','lake'])
         client=Client(sockets/'.s.PGSQL.55439');clients.append(client)
         def query(sql):
             rows,errors,_,_=client.query(sql);assert not errors,(sql,errors,(frontend/'postgres.log').read_text());return rows

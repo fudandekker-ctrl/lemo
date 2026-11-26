@@ -21,7 +21,7 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     table = 'local.default.schema_orders'
     quoted = '"local" "default" "schema_orders"'
     run([binary, 'metadata-create', endpoint, table, 'schema-create', schema])
-    run([sys.executable, root.parents[1] / 'scripts/pg_frontend.py', 'bind', frontend,
+    run([sys.executable, root.parents[1] / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
          '--schema', 'business', '--relation', 'schema_orders', '--source', 'schema_orders'])
     query('INSERT INTO business.schema_orders SELECT user_id,amount FROM business.input')
     query('PREPARE schema_prepared AS SELECT COUNT(*) FROM business.schema_orders')
@@ -289,7 +289,7 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     old_operation, old_mapping = pending[0]
     # Add inheritance after the remote commit but before recovery. Both normal
     # execution and recovery must retain the single-table boundary.
-    run([sys.executable, root.parents[1] / 'scripts/pg_frontend.py', 'bind', frontend,
+    run([sys.executable, root.parents[1] / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
          '--schema', 'business', '--relation', 'ddl_child', '--source', 'schema_orders'])
     query('ALTER FOREIGN TABLE business.ddl_child INHERIT business.schema_orders')
     inherited_head = head()
@@ -312,7 +312,7 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     query('ALTER FOREIGN TABLE business.ddl_child NO INHERIT business.schema_orders')
     query('DROP FOREIGN TABLE business.ddl_child')
     query('DROP FOREIGN TABLE business.schema_orders')
-    run([sys.executable, root.parents[1] / 'scripts/pg_frontend.py', 'bind', frontend,
+    run([sys.executable, root.parents[1] / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
          '--schema', 'business', '--relation', 'schema_orders', '--source', 'schema_orders'])
     faults['ddl_block_recover'] = False
     deadline = time.monotonic() + 10

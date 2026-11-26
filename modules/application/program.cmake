@@ -4,7 +4,7 @@ add_executable(lemo modules/application/src/main.cpp modules/application/src/clu
   modules/application/src/metadata_cli.cpp
   modules/application/src/open_table_execution.cpp)
 target_compile_definitions(lemo PRIVATE LEMO_HUDI_BRIDGE="${LEMO_HUDI_BRIDGE}"
-  LEMO_FRONTEND_SCRIPT="${CMAKE_SOURCE_DIR}/scripts/pg_frontend.py")
+  LEMO_FRONTEND_SCRIPT="${CMAKE_SOURCE_DIR}/modules/frontend/postgres/runtime/pg_frontend.py")
 add_custom_command(TARGET lemo POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E create_symlink "$<TARGET_FILE_NAME:lemo>" "$<TARGET_FILE_DIR:lemo>/cspark")
 add_custom_target(cspark DEPENDS lemo)

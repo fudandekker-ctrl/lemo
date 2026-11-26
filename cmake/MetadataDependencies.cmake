@@ -15,8 +15,8 @@ if(NOT avro_sha256 STREQUAL "058f3ba014be8cc4823b5e3e96a9309628a3f27548181bcea2a
   message(FATAL_ERROR "Avro source checksum mismatch")
 endif()
 set(ENV{ICEBERG_AVRO_URL} "file://${LEMO_AVRO_ARCHIVE}")
-set(Arrow_DIR "${LEMO_METADATA_ROOT}/services/catalog/arrow-package" CACHE PATH "Pinned Arrow package")
-set(Parquet_DIR "${LEMO_METADATA_ROOT}/services/catalog/arrow-package" CACHE PATH "Pinned Parquet package")
+set(Arrow_DIR "${LEMO_METADATA_ROOT}/modules/catalog/service/arrow-package" CACHE PATH "Pinned Arrow package")
+set(Parquet_DIR "${LEMO_METADATA_ROOT}/modules/catalog/service/arrow-package" CACHE PATH "Pinned Parquet package")
 set(LEMO_ARROW_ROOT "${LEMO_METADATA_ROOT}/.deps/arrow25/pyarrow" CACHE PATH "Pinned Arrow wheel C++ payload")
 # These are verified archive sources, not a Git checkout. Do not let the
 # upstream version probe capture the enclosing cspark HEAD and rebuild headers

@@ -47,7 +47,7 @@ def main():
     password = OUT / 'password'
     password.write_text(secrets.token_urlsafe(24) + '\n')
     password.chmod(0o600)
-    script = P / 'release/scripts/pg_frontend.py'
+    script = P / 'release/modules/frontend/postgres/runtime/pg_frontend.py'
     command(['python3', script, 'init', front, '--master', MASTER, '--deps', P / 'release/pg',
              '--module', P / 'release/lib/lemo_pg.so', '--socket-dir', sock,
              '--port', '56058', '--listen', '', '--password-file', password, '--auth-local', 'trust'])

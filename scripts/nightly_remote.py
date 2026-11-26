@@ -613,7 +613,7 @@ class Deployment:
         receipt=json.loads(self.docker('exec',build,'cat','/work/source/build/test-runner/test-runner.json'))
         if receipt['source_sha256']!=config['source_sha256']:raise ValueError('remote source snapshot differs')
         write(self.directory/'build-receipt.json',receipt)
-        self.docker('exec','-w','/work/source',build,'python3','scripts/deploy_cluster.py','pack','--source','/work/source',
+        self.docker('exec','-w','/work/source',build,'python3','modules/application/deployment/deploy_cluster.py','pack','--source','/work/source',
                     '--build','/work/source/build/test-runner','--pg-deps',receipt['dependencies']['pg'],'--duckdb-root',receipt['dependencies']['duckdb'],'--output','/work/release.tar.gz','--without-metadata',timeout=1800)
         self.docker('exec',build,'tar','-xzf','/work/release.tar.gz','-C','/work/release',timeout=300)
         self.docker('exec',build,'chmod','-R','a+rX','/work/release')
@@ -681,7 +681,7 @@ class Deployment:
             self.remote.upload(local, remote + '/conf/' + local.name)
             self.remote.run(['chmod', '644', remote + '/conf/' + local.name])
         return [self.launch(name, site['images']['cspark'],
-                            ['python3', '/work/release/scripts/start_role.py', role,
+                            ['python3', '/work/release/modules/application/runtime/start_role.py', role,
                              '--instance-dir', '/work/instances/' + name],
                             cpus, memory, role_mounts, container_env, 1001)
                 for name, role, _, cpus, memory, role_mounts in instances]
@@ -892,7 +892,7 @@ def prepared_input(root, path=None):
         raise ValueError('制品尚未准备完成；请核对准备报告，完成 --nightly --prepare-only 后再运行；执行阶段不会自动编译')
     manifest = read(directory/'source-manifest.json')
     # Require exact build inputs; report-only changes do not require recompilation.
-    prefixes = ('src/', 'include/', 'cmake/', 'modules/', 'proto/', 'patches/')
+    prefixes = ('cmake/', 'modules/', 'patches/')
     expected = {k:v for k,v in manifest.items() if k.startswith(prefixes) or k=='CMakeLists.txt'}
     actual_names = {str(p.relative_to(root)) for name in prefixes for p in (root/name).rglob('*') if p.is_file()}
     actual_names.add('CMakeLists.txt')
@@ -903,7 +903,7 @@ def prepared_input(root, path=None):
         if name.startswith('scripts/') and name not in report_only:
             if not (root/name).is_file() or digest(root/name) != checksum:
                 raise ValueError('Prepared runtime script changed: '+name+'; run --nightly --prepare-only')
-    launcher = 'scripts/start_role.py'
+    launcher = 'modules/application/runtime/start_role.py'
     release = read(directory/'release-manifest.json')['files']
     if release.get(launcher) != digest(root/launcher):
         raise ValueError('制品缺少当前角色启动脚本；请先运行 --nightly --prepare-only')

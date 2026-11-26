@@ -57,7 +57,7 @@ fs::path frontend_script() {
 #else
     executable = fs::canonical("/proc/self/exe");
 #endif
-    const auto packaged = executable.parent_path().parent_path() / "scripts/pg_frontend.py";
+    const auto packaged = executable.parent_path().parent_path() / "modules/frontend/postgres/runtime/pg_frontend.py";
     if (fs::is_regular_file(packaged)) return packaged;
     const fs::path source(LEMO_FRONTEND_SCRIPT);
     if (fs::is_regular_file(source)) return source;

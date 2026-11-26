@@ -38,7 +38,7 @@ mkdir -p runs/catalog
 
 端口 0 自动分配；实际地址写入 SESSION_DIRECTORY/endpoint。数据库文件在会话目录之外，可用相同数据库和新的会话目录重启。当前用进程信号停止服务，不提供远程关闭命令。
 
-`CatalogClient(Endpoint)` 使用生成的 `Catalog` gRPC 方法，输入输出与 CatalogStore 一致；`CatalogRpcService` 注册这些方法并委托既有 Store。请求/响应包含类型化提交、快照、Schema、文件和引用组，没有角色命令号或文本消息头。普通控制池有界，消息上限 8 MiB。Load 的 revision 缺失表示当前版本，显式历史版本必须为正数。完整方法和字段定义以 `proto/transport.proto` 为准。
+`CatalogClient(Endpoint)` 使用生成的 `Catalog` gRPC 方法，输入输出与 CatalogStore 一致；`CatalogRpcService` 注册这些方法并委托既有 Store。请求/响应包含类型化提交、快照、Schema、文件和引用组，没有角色命令号或文本消息头。普通控制池有界，消息上限 8 MiB。Load 的 revision 缺失表示当前版本，显式历史版本必须为正数。完整方法和字段定义以 构建组装的 `transport.proto` 为准。
 
 应用冲突保持 CatalogConflict 类型；传输超时/断连作为 NetworkError 传播，不据此断言提交失败。调用者应保留请求 ID，通过 committed 查询或原样重试恢复结果。当前不提供自动无限重试。
 

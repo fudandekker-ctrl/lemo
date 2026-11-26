@@ -108,17 +108,17 @@ PY
 继续在终端 D 执行。init 只执行一次；start 和 bind 依赖前一步成功。
 
 ```sh
-python3 scripts/pg_frontend.py init runs/first-sql/frontend \
+python3 modules/frontend/postgres/runtime/pg_frontend.py init runs/first-sql/frontend \
   --deps "$PG_DEPS" --module "$PWD/build/test-runner/lemo_pg.so" \
   --master 127.0.0.1:19090 --port 55432 \
   --user "$(id -un)" \
   --socket-dir "$PWD/runs/first-sql/pg-socket" \
   --password-file "$HOME/.lemo-first-sql-password"
 
-python3 scripts/pg_frontend.py start runs/first-sql/frontend \
+python3 modules/frontend/postgres/runtime/pg_frontend.py start runs/first-sql/frontend \
   --password-file "$HOME/.lemo-first-sql-password"
 
-python3 scripts/pg_frontend.py bind runs/first-sql/frontend \
+python3 modules/frontend/postgres/runtime/pg_frontend.py bind runs/first-sql/frontend \
   --schema business --relation orders --source orders \
   --password-file "$HOME/.lemo-first-sql-password"
 ```
@@ -170,8 +170,8 @@ bind 创建 Foreign Table 映射，不复制演示数据到 PG。PG 用户与 ma
 先结束客户端请求并等待结果消费完成，再停止 PG：
 
 ```sh
-python3 scripts/pg_frontend.py status runs/first-sql/frontend
-python3 scripts/pg_frontend.py stop runs/first-sql/frontend
+python3 modules/frontend/postgres/runtime/pg_frontend.py status runs/first-sql/frontend
+python3 modules/frontend/postgres/runtime/pg_frontend.py stop runs/first-sql/frontend
 ```
 
 随后在终端 A 停止 master（Ctrl-C），等待其退出；再分别在 B、C 停止 Worker 并等待退出。未完成查询的处理和停止顺序见[部署验收与停止](deployment/cluster.md#部署验收与停止顺序)。保留 `runs/first-sql/` 以及依赖和构建，不通过删除目录停服。

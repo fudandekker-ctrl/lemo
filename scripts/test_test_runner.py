@@ -695,7 +695,8 @@ class Contracts(unittest.TestCase):
             for name in ('cmake', 'modules'):
                 shutil.copytree(runner.ROOT / name, root / name)
             shutil.copy2(runner.ROOT / 'CMakeLists.txt', root / 'CMakeLists.txt')
-            for cmake in (runner.ROOT / 'services').rglob('CMakeLists.txt'):
+            runner.cmake_test_sources.copy_sources(runner.ROOT, root)
+            for cmake in (runner.ROOT / 'modules').rglob('CMakeLists.txt'):
                 target = root / cmake.relative_to(runner.ROOT)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(cmake, target)
@@ -729,7 +730,8 @@ class Contracts(unittest.TestCase):
             for name in ('cmake', 'modules'):
                 shutil.copytree(runner.ROOT / name, root / name)
             shutil.copy2(runner.ROOT / 'CMakeLists.txt', root / 'CMakeLists.txt')
-            for cmake in (runner.ROOT / 'services').rglob('CMakeLists.txt'):
+            runner.cmake_test_sources.copy_sources(runner.ROOT, root)
+            for cmake in (runner.ROOT / 'modules').rglob('CMakeLists.txt'):
                 target = root / cmake.relative_to(runner.ROOT)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(cmake, target)
@@ -1481,7 +1483,7 @@ lemo_label_tests(tooling ok bad)
         return result, instance
 
     def test_metadata_independent_phase_lifecycle_and_artifact_guards(self):
-        service = self.root / 'services/catalog'
+        service = self.root / 'modules/catalog/service'
         service.mkdir(parents=True)
         (service / 'fixture.cpp').write_text('int main() { return 0; }')
         (service / 'CMakeLists.txt').write_text(
@@ -1749,7 +1751,7 @@ else:
             other.terminate(); other.wait(timeout=5)
 
     def test_metadata_only_check_rejects_replaced_binary(self):
-        source = self.root / 'services/catalog'; source.mkdir(parents=True)
+        source = self.root / 'modules/catalog/service'; source.mkdir(parents=True)
         (source / 'CMakeLists.txt').write_text(
             'cmake_minimum_required(VERSION 3.20)\nproject(metadata_fixture NONE)\nenable_testing()\n'
             + 'file(WRITE "${CMAKE_BINARY_DIR}/iceberg_store" "#!%s\\nprint(1)\\n")\n' % sys.executable

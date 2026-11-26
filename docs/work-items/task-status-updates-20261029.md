@@ -84,7 +84,7 @@
 
 ### 合并后 Linux 制品与一轮 Q7
 
-Linux 制品通过正式 `scripts/deploy_cluster.py prepare/pack` 入口准备，底层仍使用 `run_tests.py --list/--prepare-only`。源码为完整浅克隆 `3a25c3dd6057fa4cc75e31f7dd3aa67e4678a578`；初次独立镜像缺 Git，发布准备以127退出，尚未进入Q7。仅在本次构建容器补齐 Git 后重试，原失败日志保留。PG/DuckDB 安装仍只读，原安装和运行制品未修改。最终发布包摘要 `c94d10198a53e4b3277be3db990e8ea9846364448bdbef98a62467483f3f35ec`；CLI 为 `adc5a3ee96c9215cf73ded70316be2aefb2d63b6f5bb9e656dc1ad7557487d58`，三机一致；PG 模块 `ab735f18a0004429a6f6e2cf591d5f9823f4cef042e643e03b2810493d1f62a8` 与原Q7制品相同。
+Linux 制品通过正式 `modules/application/deployment/deploy_cluster.py prepare/pack` 入口准备，底层仍使用 `run_tests.py --list/--prepare-only`。源码为完整浅克隆 `3a25c3dd6057fa4cc75e31f7dd3aa67e4678a578`；初次独立镜像缺 Git，发布准备以127退出，尚未进入Q7。仅在本次构建容器补齐 Git 后重试，原失败日志保留。PG/DuckDB 安装仍只读，原安装和运行制品未修改。最终发布包摘要 `c94d10198a53e4b3277be3db990e8ea9846364448bdbef98a62467483f3f35ec`；CLI 为 `adc5a3ee96c9215cf73ded70316be2aefb2d63b6f5bb9e656dc1ad7557487d58`，三机一致；PG 模块 `ab735f18a0004429a6f6e2cf591d5f9823f4cef042e643e03b2810493d1f62a8` 与原Q7制品相同。
 
 平台交互补验仅选 Linux `worker_local_plan/master_control/cluster_registry`，3/3通过（23.26秒），runner报告 `20261029T093044Z-058586ec`。没有扩大为完整99条、全模块或全仓回归。
 
