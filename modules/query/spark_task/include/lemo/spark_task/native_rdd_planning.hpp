@@ -478,6 +478,8 @@ NativeRDDCompiledRegion compile_native_coalesced_output(const NativeCoalescedPla
 execution::PlanningBorrow<const NativeCoalescedPlanningRDD> native_coalesced_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeUnionPlanningRDD> native_union_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeWindowPlanningRDD> native_window_input(const NativeBatchPlanningRDD &);
+// Public computed consumers may read a collection Final, never its map Candidate.
+void qualify_native_collection_final_output(const NativeBatchPlanningRDD &);
 // Complete-input cutoff for Expand and the set-only ReplicateRows consumer.
 execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const NativeBatchPlanningRDD &);
 // Semantic lineage, distinct from the P/F-only compilation cutoff lookup.

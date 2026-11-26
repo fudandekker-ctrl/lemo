@@ -196,11 +196,14 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         require(access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
             access.cast<const NativeShuffledPlanningRDD>(parent) || access.cast<const NativeJoinPlanningRDD>(parent) ||
             access.cast<const NativeCartesianPlanningRDD>(parent) ||
+            access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent) ||
             access.cast<const NativeBroadcastJoinPlanningRDD>(parent) || access.cast<const NativeAggregatePlanningRDD>(parent) ||
             access.cast<const NativeLocalTablePlanningRDD>(parent) || access.cast<const NativeRangePlanningRDD>(parent) ||
             access.cast<const NativeOneRowPlanningRDD>(parent) || access.cast<const NativeEmptyPlanningRDD>(parent) ||
             access.cast<const NativeUnionPlanningRDD>(parent) || access.cast<const NativeCoalescedPlanningRDD>(parent),
             "Expand parent has no installed complete-output qualification");
+        if (access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent))
+            qualify_native_collection_final_output(*parent);
         const auto layout = native_rdd_output_layout(parent);
         layout->validate(*parent, native_rdd_task_output_schema(*parent));
         require(access.cast<const c::UnknownPartitioning>(expand->output_partitioning()) && expand->output_ordering().empty(),
@@ -217,6 +220,17 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
                     (output[i]->nullable() || !projection[i]->nullable()), "Expand projection type/nullability is not qualified");
         }
         return; // Native compilation and Worker restoration revalidate no-throw projection fields.
+    }
+    const bool collection_final = access.cast<const NativeCollectLimitPlanningRDD>(parent) ||
+        access.cast<const NativeCollectTailPlanningRDD>(parent);
+    if (collection_final) {
+        qualify_native_collection_final_output(*parent);
+        require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
+            (access.cast<const e::BaseLimitExec>(node) && limit_binding) ||
+            (access.cast<const e::SortExec>(node) && sort_binding)),
+            "native collection Final requires actual P/F or a bound Limit/Sort consumer");
+        for (const auto &expression : node->expressions()) require(expression && expression->deterministic(),
+            "native collection Final requires deterministic local consumers");
     }
     const auto topk = e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(parent);
     const auto coalesced = parent ? find_native_coalesced_input(*parent) : nullptr;
@@ -295,7 +309,7 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
          e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(parent) ||
          (e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(parent)) || e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(parent) ||
-         e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(parent) || topk || coalesced || union_rdd || window) &&
+         e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(parent) || topk || collection_final || coalesced || union_rdd || window) &&
         parent->services() == services && parent->context() == context,
         "native narrow backend requires its real same-query parent RDD");
 }

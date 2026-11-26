@@ -354,6 +354,16 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
                     (root_narrow && (root_narrow->limit_binding() || root_narrow->sort_binding())),
                     "native TopK consumer ordering requires its qualified immediate input");
             }
+            bool local_above_collection=false;
+            if(e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(input.owner) ||
+                e::CurrentAccess::get().cast<const NativeCollectTailPlanningRDD>(input.owner)) {
+                qualify_native_collection_final_output(*input.owner);
+                auto local=rdd.region();
+                while(local!=input.boundary && (::lemo::is_native_projection(local) ||
+                        e::CurrentAccess::get().cast<const e::FilterExec>(local)) && local->children().size()==1)
+                    local=local->children()[0];
+                local_above_collection=local==input.boundary;
+            }
             const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
             const bool broadcast_input=broadcast && ((broadcast->logical_input(false)==input.owner && rdd.region()->children()[0]==input.boundary) ||
                 (broadcast->logical_input(true)==input.owner && rdd.region()->children()[1]==input.boundary));
@@ -370,7 +380,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
                 cartesian_input || e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(input.owner) ||
                 e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input.owner) ||
                 e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(input.owner) || broadcast_input || immediate_sort_parent || local_above_sort ||
-                immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent || local_above_topk ||
+                immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent || local_above_topk || local_above_collection ||
                 immediate_expand_cut || (upper_expand && input.owner == expand_input) ||
                 (union_rdd && (input.owner ? &*input.owner : nullptr)==union_rdd) || (window && window->parent()==input.owner) ||
                 (upper_window && (input.owner ? &*input.owner : nullptr)==window_input),

@@ -355,7 +355,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 physical=physical->children()[0];boundary=coalesced->parent();continue;
             }
             if (const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(boundary);
-                    collect && find_native_partition_input(*collect)) {
+                    collect && boundary==current && find_native_partition_input(*collect)) {
                 require(boundary==current && region.steps.empty(), "source Collect must be its actual phase root");
                 const auto actual=e::CurrentAccess::get().cast<const e::CollectLimitExec>(physical);
                 require(bool(actual), "source Collect lost its actual physical phase");
@@ -573,19 +573,35 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 region.parents={scoped_visit(reader->parent())};
             } else if(!find_native_partition_input(*topk->parent()))region.parents={scoped_visit(topk->parent())};
         } else if (const auto tail=e::CurrentAccess::get().cast<const NativeCollectTailPlanningRDD>(boundary)) {
-            require(current == boundary && region.steps.empty(), "Tail phases cannot acquire unrelated local steps");
             one_to_one(tail, tail->parent());
             const auto actual = e::CurrentAccess::get().cast<const e::CollectTailExec>(tail->region());
             require(actual && tail->phase_binding(), "Tail lost its actual typed phase");
             tail->phase_binding()->validate(*actual, *tail->parent());
-            region.parents = {scoped_visit(tail->parent())};
+            if(current!=tail) {
+                qualify_native_collection_final_output(*tail);
+                for(const auto &step:region.steps)
+                    require(::lemo::is_native_projection(step) || e::CurrentAccess::get().cast<const e::FilterExec>(step),
+                        "Tail Final cutoff requires actual Project/Filter consumers");
+                gray.erase({scope,&*tail});path.pop_back();region.parents={scoped_visit(tail)};
+            } else {
+                require(region.steps.empty(), "Tail phase acquired unrelated local steps");
+                region.parents={scoped_visit(tail->parent())};
+            }
         } else if (const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(boundary)) {
-            require(current == boundary && region.steps.empty(), "native Collect phases cannot acquire unrelated local steps");
             one_to_one(collect,collect->parent());
             const auto actual=e::CurrentAccess::get().cast<const e::CollectLimitExec>(collect->region());
             require(actual && collect->phase_binding(), "native Collect requires its actual typed phase");
             collect->phase_binding()->validate(*actual,*collect->parent());
-            region.parents={scoped_visit(collect->parent())};
+            if(current!=collect) {
+                qualify_native_collection_final_output(*collect);
+                for(const auto &step:region.steps)
+                    require(::lemo::is_native_projection(step) || e::CurrentAccess::get().cast<const e::FilterExec>(step),
+                        "Collect Final cutoff requires actual Project/Filter consumers");
+                gray.erase({scope,&*collect});path.pop_back();region.parents={scoped_visit(collect)};
+            } else {
+                require(region.steps.empty(), "Collect phase acquired unrelated local steps");
+                region.parents={scoped_visit(collect->parent())};
+            }
         } else if (const auto cartesian=e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(boundary)) {
             validate_cartesian(cartesian);
             if(current!=cartesian) {
