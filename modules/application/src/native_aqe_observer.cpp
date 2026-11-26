@@ -588,7 +588,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
     // has no Tasks. Task inputs alone cannot recover that graph.
     static Parents source_dependency_graph(const ExecutionPlanSnapshot &definition,
             const NativeJobCompilation &job, const std::vector<ReplanBinding> &bindings,
-            std::set<uint32_t> &required) {
+            std::set<uint32_t> &required, bool verify_required = true) {
         nd::require(execution_plan_matches_validation(definition.plan(),job.definition),
             "source registry Job and installed definition have different validation");
         std::map<uint32_t,const NativeShuffleQueryStageBinding *> cuts;
@@ -662,7 +662,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
                 pending.push_back(cuts.at(cut)->producer_stage);
             }
         }
-        for (const auto &value : bindings)
+        if (verify_required) for (const auto &value : bindings)
             nd::require(value.required == bool(required.count(value.binding.exchange_id)),
                 "source registry cut has a foreign Result requirement witness");
         return graph;
@@ -696,11 +696,16 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
     }
 public:
     State(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
-    void retain_from(e::PlanningBorrow<const State> before, std::shared_ptr<const ExecutionPlanSnapshot> base) const {
+    void retain_from(e::PlanningBorrow<const State> before, std::shared_ptr<const ExecutionPlanSnapshot> base,
+            const NativeJobCompilation &job) const {
         nd::require(before && !before->closed_ && !before->result_reads_ && before->claimed_ &&
             before->fields_.get<9>().get() == base && fields_.get<1>() == base->query(),
             "source registry revision has a stale or foreign base");
         const auto values = bindings();
+        std::vector<ReplanBinding> graph_bindings;
+        for (const auto &value : values) graph_bindings.push_back({value,{},false});
+        std::set<uint32_t> required;
+        auto parents = source_dependency_graph(*fields_.get<9>().get(),job,graph_bindings,required,false);
         for (const auto &old : before->bindings()) {
             if (!before->fields_.get<4>().count(old.exchange_id)) continue;
             const auto found = std::find_if(values.begin(),values.end(),[&](const auto &b) {
@@ -724,7 +729,8 @@ public:
         coalesced_stages_.get<0>() = before->coalesced_stages_.get<0>();
         archived_factories_.get<0>()=before->archived_factories_.get<0>();
         archived_factories_.get<0>().push_back(before->fields_.get<0>());
-        for(const auto &value:values)if(required_source(value.producer_stage))required_.insert(value.exchange_id);
+        fields_.get<10>().swap(parents);
+        required_.swap(required);
         source_graph_=true;
         revision_base_ = c::qualify_native(base);
     }
@@ -745,6 +751,13 @@ public:
     }
     bool required_source(uint32_t producer) const {
         const auto &plan=fields_.get<9>().get()->plan();
+        if (source_graph_) {
+            if (producer == plan.result_stage) return true;
+            const auto values = bindings();
+            return std::any_of(values.begin(),values.end(),[&](const auto &value) {
+                return value.producer_stage == producer && required_.count(value.exchange_id);
+            });
+        }
         std::set<uint32_t> seen;std::vector<uint32_t> pending{plan.result_stage};
         while(!pending.empty()) {
             const auto id=pending.back();pending.pop_back();
@@ -1460,10 +1473,10 @@ std::vector<NativeShuffleQueryStageBinding> NativeSourceShuffleStageRegistry::bi
 }
 NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::prepare_revision(
         std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed,
-        std::vector<NativeShuffleQueryStageBinding> bindings) const {
+        std::vector<NativeShuffleQueryStageBinding> bindings, const NativeJobCompilation &job) const {
     auto access = e::CurrentAccess::get();
     auto prepared = create(access,std::move(proposed),std::move(bindings));
-    access.local(prepared->state_)->retain_from(access.local(state_),std::move(base));
+    access.local(prepared->state_)->retain_from(access.local(state_),std::move(base),job);
     return prepared;
 }
 void NativeSourceShuffleStageRegistry::install_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, Ptr prepared) const {

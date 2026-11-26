@@ -5,6 +5,7 @@ namespace lemo::execution::adaptive { class AQEShuffleReadExec; }
 namespace lemo::native_aqe_detail { struct SourceObserverEnvelope; class SourceOwnerObserver; }
 namespace lemo {
 class NativeSourceReplanPrefix;
+struct NativeJobCompilation;
 // One execution's owner-local registry. It issues real native runtimes but never
 // constructs/publishes QueryStages; the source controller supplies its records.
 class NativeSourceShuffleStageRegistry final : public execution::PlanningHeapObject {
@@ -31,8 +32,10 @@ public:
     std::vector<NativeShuffleQueryStageBinding> bindings() const;
     // Prepared state shares retained runtime/outcome cells. It creates no
     // QueryStage, Submission or selected-output authority.
+    // The matching Job certifies source parents even for zero-Task EP domains.
     Ptr prepare_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
-        std::shared_ptr<const ExecutionPlanSnapshot> proposed, std::vector<NativeShuffleQueryStageBinding>) const;
+        std::shared_ptr<const ExecutionPlanSnapshot> proposed, std::vector<NativeShuffleQueryStageBinding>,
+        const NativeJobCompilation &) const;
     void install_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, Ptr prepared) const;
     // Compilation may inspect only this installed version and actual current
     // source records. A pending Stage is a valid boundary, not a completed input.

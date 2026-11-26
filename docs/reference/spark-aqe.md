@@ -1433,6 +1433,18 @@ Registry 准备版本共享保留 cut 的原 runtime、outcome、注册记录和
 
 源码已以 `0e5c5fba8` 发布远端 main；按本 chat 授权未新增或修改测试、未编译、未执行测试或独立 review，无本批运行报告。前述聚焦网络/PG 证据属于其原 SHA，不覆盖本批队列边界；同轮不同分支完成、连续准入、拒绝后新图、排队失败、优化关闭与失效/取消须在后续集中验证。
 
+### 生产换图的源 Job 依赖与零 Task 域
+
+2026-11-26 基于 `802dcfda1` 核对生产 lower_source_replan / prepare_revision：独立 Prefix API 已沿原 NativeJob 父域保留零 Task 祖先，但生产 driver 仍只从 EP Task 输入求保留前缀；registry prepared revision 也从这些输入推导 parents/required。零 Task Stage 没有 Task input，实际 source Job 父边因此可能被遗漏，导致真实 Stage 父关系在 Result handoff 认证失败，或在 required_source / invalidation 分类中被误作无关域。这是当前调用链的静态缺口，未运行复现。
+
+本批将生产 driver 的保留域扩为“实际 NativeJob parents 与 EP Task 输入祖先”的闭包，使用显式工作栈保留深链；每个原 Job 父 ID 须实际存在，不能以 source ID 等于 EP ID 猜测。prepared registry 必须消费最终 NativeJobCompilation，不再独自猜测源依赖。它复用已有 source_dependency_graph：核 exact typed definition、Shuffle/Result/port 角色、完整 EP 域、每条真实 Task edge、闭合无环 Job 父域，再产生当前 source parents 与 Result 所需 cut 闭包。独立 Prefix API 继续核其 required 见证，生产准备路径由同一校验器直接签发 required；没有通过 optional flag 绕过图或角色校验。
+
+source_graph 版本的 required_source 随后读取上述认证闭包，供旧/新 source 物化、失效分类及 Result handoff 使用；初始旧路径仍保原资格。EP historical_stages 继续以实际 EP Task 依赖可达性分类，source Job 的父依赖不能冒充 EP 行输入或改变原历史域 wire 合同。保留但不参与 EP Result 的源祖先仍保有原 runtime/outcome/registration，并由原 Job/registry 生命周期持有；本批不新建输出选择、就绪或尝试状态，也不修改 DuckDB 计算。
+
+依据实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 DAGScheduler.scala:764–802 按真实 RDD/ShuffleDependency 查缺失父 Stage、ASPE.scala:585–623 的先 child 物化再建 Stage/缓存复用，以及 QueryStageExec.scala:224–233 对无 mapper 分区时 MapStats=None 的区别；已有 AdaptiveQueryExecSuite.scala:258–284 断言只涉及零字节桶和非零 mapper 的并行度，不能当作零 Task 父边证明。本项目实读原 Prefix 的 Job 祖先保留、NativeJob 的未启动版本交接及 native_job_test 空 Result 对 historical_stages 的拒绝断言；未核读完整上游零 Task 恢复 suite。
+
+源码已写入，待发布；没有新增或修改测试，按本 chat 约束未编译、未运行测试或独立 review，无本批报告。源缓存选择和两条 lowering 路径尚未完全合流，不因本次依赖交接宣称该范围闭合；零 Task source 父域、非零 mapper 全零字节、空 Result、共享祖先及相关失效/关闭仍需后续集中验证。
+
 ### 主干编译组件的独立交付记录
 
 以下为主干各组件在对应提交时的交付记录，其中“尚未接通/未验收”描述当时的组件状态。当前生产 Source 主链和运行证据以本节上面的端到端记录为准；独立 NativeSourceReplanCompilation/prefix 编译 API 的细分能力和限制仍保留，不能把当前普通 Hash 主链验证外推为这些 API 全部验收。

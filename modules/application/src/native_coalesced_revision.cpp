@@ -79,12 +79,26 @@ LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveS
         for(auto input:node->inputs())collect(input);
     };
     collect(rdd);
+    std::map<int32_t,const NativeCompiledStage *> old_jobs;
+    for (const auto &stage : job->stages)
+        require(old_jobs.emplace(stage.id,&stage).second,"source replan has duplicate original Job Stage identities");
+    std::map<uint32_t,std::set<uint32_t>> source_parents;
+    for (const auto &stage : job->stages) for (auto parent : stage.parents) {
+        const auto found = old_jobs.find(parent);
+        require(found != old_jobs.end(),"source replan original Job has an absent parent");
+        source_parents[stage.execution_stage].insert(found->second->execution_stage);
+    }
     std::set<uint32_t> retained;
-    const std::function<void(uint32_t)> retain=[&](uint32_t id) {
-        if(!retained.insert(id).second)return;
-        require(id!=base->plan().result_stage,"source replan cannot retain a submitted Result");
-        for(const auto &task:stage_at(base->plan(),id).tasks)for(const auto &input:task.inputs)
-            if(input.producer)retain(input.producer->stage_id);
+    const auto retain = [&](uint32_t first) {
+        std::vector<uint32_t> pending{first};
+        while (!pending.empty()) {
+            const auto id = pending.back(); pending.pop_back();
+            if (!retained.insert(id).second) continue;
+            require(id != base->plan().result_stage,"source replan cannot retain a submitted Result");
+            for (auto parent : source_parents[id]) pending.push_back(parent);
+            for (const auto &task : stage_at(base->plan(),id).tasks) for (const auto &input : task.inputs)
+                if (input.producer) pending.push_back(input.producer->stage_id);
+        }
     };
     for(const auto &b:old_bindings)if(controller->registry()->has_admitted_shuffle(b.exchange))retain(b.producer_stage);
     for(const auto &entry:sources)retain(entry.first);
@@ -149,18 +163,6 @@ LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveS
         b.producer_stage=stages.at(b.producer_stage);b.exchange_id=exchanges.at(b.exchange_id);
         if(!retained.count(b.producer_stage))merged.push_back(b);
     }
-    std::set<uint32_t> required;
-    const std::function<void(uint32_t)> require_stage=[&](uint32_t id) {
-        if(!required.insert(id).second)return;
-        for(const auto &task:stage_at(plan,id).tasks)for(const auto &input:task.inputs)
-            if(input.producer)require_stage(input.producer->stage_id);
-    };
-    require_stage(plan.result_stage);
-    plan.historical_stages.clear();
-    for(auto id:retained)if(!required.count(id))plan.historical_stages.push_back(id);
-    std::shared_ptr<const ExecutionPlanValidation> validation;PlanValidationReuse reuse;
-    validate_plan_reusing(plan,job->definition,validation,reuse);
-    auto snapshot=make_plan_snapshot_from_validation(std::move(plan),base->query(),validation);
     auto compiled=std::make_shared<NativeJobCompilation>(*lowered.query.native_job);
     std::map<int32_t,int32_t> ids{{compiled->result_stage,job->result_stage}};
     for(const auto &stage:compiled->stages)if(stage.shuffle_id) {
@@ -179,9 +181,26 @@ LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveS
         for(auto &parent:stage.parents)parent=ids.at(parent);
         definitions.push_back(std::move(stage));
     }
-    compiled->stages=std::move(definitions);compiled->result_stage=job->result_stage;compiled->definition=validation;
+    compiled->stages=std::move(definitions);compiled->result_stage=job->result_stage;
+    // Execution reachability remains the EP contract. Source Job dependency
+    // reachability is separately certified by the registry below; a retained
+    // zero-Task source ancestor need not be an EP Result input.
+    std::set<uint32_t> execution_required;
+    std::vector<uint32_t> pending{plan.result_stage};
+    while (!pending.empty()) {
+        const auto id = pending.back(); pending.pop_back();
+        if (!execution_required.insert(id).second) continue;
+        for (const auto &task : stage_at(plan,id).tasks) for (const auto &input : task.inputs)
+            if (input.producer) pending.push_back(input.producer->stage_id);
+    }
+    plan.historical_stages.clear();
+    for (auto id : retained) if (!execution_required.count(id)) plan.historical_stages.push_back(id);
+    std::shared_ptr<const ExecutionPlanValidation> validation;PlanValidationReuse reuse;
+    validate_plan_reusing(plan,job->definition,validation,reuse);
+    auto snapshot=make_plan_snapshot_from_validation(std::move(plan),base->query(),validation);
+    compiled->definition=validation;
     revision.native_job=std::move(compiled);
-    auto registry=controller->registry()->prepare_revision(base,snapshot,std::move(merged));
+    auto registry=controller->registry()->prepare_revision(base,snapshot,std::move(merged),*revision.native_job);
     // Reconnect source children by their actual RDD position. Compiler clones
     // cannot become registry identities merely by structural equality.
     const std::function<e::SparkPlan::Ptr(e::SparkPlan::Ptr,e::PlanningRDD::Ptr)> link=
