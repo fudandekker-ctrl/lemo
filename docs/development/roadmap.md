@@ -162,7 +162,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 已绑定整数生成源的 Range 域包源码已写入：固定整数参数/strict NULL 与原 signed 基数、PG 闭区间到 Range 的 BigInt 边界、INT64 极端终点的原 LocalRelation/Union 交接，以及实际 Session 叶子并行度预算供给；见[唯一 owner](../reference/planning-kernel.md#bound-integer-range-input)。无 ordinality/非零步长为当前资格，通用 Generator 的按需错误与 ProjectSet 等仍留原清单；未编译/测试/review。
+2026-11-26 `d93685498` 已发布 main：已绑定整数生成源的 Range 域包源码已写入：固定整数参数/strict NULL 与原 signed 基数、PG 闭区间到 Range 的 BigInt 边界、INT64 极端终点的原 LocalRelation/Union 交接，以及实际 Session 叶子并行度预算供给；见[唯一 owner](../reference/planning-kernel.md#bound-integer-range-input)。无 ordinality/非零步长为当前资格，通用 Generator 的按需错误与 ProjectSet 等仍留原清单；未编译/测试/review。
 
 2026-11-26 已核对下一完整模块：ranking Window 的真实 child 图输入域，入口/LP、QueryExecution、RDD、Region 与 EP Narrow 证明仍共同限 fixed-source/专用候选；方案见[唯一 owner](../reference/rdd-core.md#native-general-window-input)。需覆盖 Join/聚合满足既有 Hash 时不另增 Shuffle；普通直接保留键可复用已有 output_lineage/递归桶与完整块覆盖事实，但 Window binding 与其 consumer 仍待同包改造。输入合同扩展范围仍待确认；未改产品代码或启动编译/测试/review。
 

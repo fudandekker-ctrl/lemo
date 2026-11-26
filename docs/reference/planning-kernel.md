@@ -441,7 +441,7 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 <a id="bound-integer-range-input"></a>
 ### 已绑定整数序列到 Range 域（源码已写入，未运行）
 
-2026-11-26 [Builder::integer_series](../../src/native_planning/catalyst_query.cpp) 接入 NativeQueryInputKind::IntegerSeries 的 **固定参数、无 ordinality、可用非零步长** 到原 Range 主干。PG 已完成函数/OID、类型与 input schema 的选择；入口不再解析 generate_series 名称或调用旧全局 Binder。首域为现有描述允许的 INTEGER/BIGINT、现有 scalar adapter 能绑定且 native foldable/consistent 的参数；不把这个 Range 降低包算作通用 GenerateExec 完成。通用 outer/terminate/关联输入、ProjectSet/ordinality 与按需报错等仍归 [GenerateExec 原清单](spark-plan.md#operator-migration-register)，本包未改其运行协议。
+2026-11-26 `d93685498` 已发布 main。[Builder::integer_series](../../src/native_planning/catalyst_query.cpp) 接入 NativeQueryInputKind::IntegerSeries 的 **固定参数、无 ordinality、可用非零步长** 到原 Range 主干。PG 已完成函数/OID、类型与 input schema 的选择；入口不再解析 generate_series 名称或调用旧全局 Binder。首域为现有描述允许的 INTEGER/BIGINT、现有 scalar adapter 能绑定且 native foldable/consistent 的参数；不把这个 Range 降低包算作通用 GenerateExec 完成。通用 outer/terminate/关联输入、ProjectSet/ordinality 与按需报错等仍归 [GenerateExec 原清单](spark-plan.md#operator-migration-register)，本包未改其运行协议。
 
 **身份、类型和参数。** 复用 VALUES 包接入的受控 NativePlanningConnection/NativeInlineTableEvaluator；每个 input occurrence 从独立 Range/Project 或 LocalRelation output 进入原 SubqueryAlias，再按 occurrence+PG field ID 供后续引用。参数在空 visible scope 经原 scalar/native constant compiler 绑定与求值，不捕获表字段、外层/聚合/Window 槽，也不生成整条 SQL。要求实际结果类型仍是 PG 已声明的 INTEGER/BIGINT；基数复用 common/integer_series.cpp 的 strict NULL 优先、方向判定和完整 signed row-index admission。NULL（包括另一个参数为零步长）或反向域产生真实 typed empty LocalRelation，不造一行 NULL；超出原 signed row-index 合同明确拒绝，不截断。INTEGER 输出通过原 native-bound Cast 和 Alias 对齐，Range 本身保持固定 Spark BIGINT 字段。
 
