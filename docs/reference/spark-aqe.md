@@ -1465,7 +1465,7 @@ source_graph 版本的 required_source 随后读取上述认证闭包，供旧/�
 
 固定依据实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` CollectMetricsExec.scala 的 lazy accumulator、withNewChildInternal=copy、copyAndReset/TaskCompletionListener/setState/merge 与 collect 最终 PP 观测；AggregatingAccumulatorSuite.scala:133–156 的真实 Job 注册/更新和既有 copy/reset/merge 断言。项目实读 AggregatingAccumulatorLease、native actual_input_regions、clone_native_region、metrics Job capture 与 MetricsCompletion 的原 handle/动态登记查找，以及原 native_rdd_execution_test 的原 accumulator/Task 配方断言。采用源观测/完成语义；显式视图是 C++ native 输入对齐适配，不冒称上游通用 copy 会共享 accumulator。
 
-源码已写入，待发布；未新增或修改测试、未编译、未执行测试或独立 review，无本批运行报告。独立 NativeSourceReplanCompilation 的 CollectMetrics 门禁保留：该路径仍需成批使用上述视图并将指标配方/版本交接接通；本批只修正已有生产重连，不宣称两条 lowering 完成合流。后续集中验证须覆盖 AQE wrapper 对齐、collector 位于 Project/Join 下、换图接受/拒绝、普通 copy 独立性、空输入、失败/关闭和 GC 保活。
+源码已以 `8b917d374` 发布，合并 main `28704e68e` 保留共享 Hash Shuffle 恢复；未新增或修改测试、未编译、未执行测试或独立 review，无本批运行报告。独立 NativeSourceReplanCompilation 的 CollectMetrics 门禁保留：该路径仍需成批使用上述视图并将指标配方/版本交接接通；本批只修正已有生产重连，不宣称两条 lowering 完成合流。后续集中验证须覆盖 AQE wrapper 对齐、collector 位于 Project/Join 下、换图接受/拒绝、普通 copy 独立性、空输入、失败/关闭和 GC 保活。
 
 ### 主干编译组件的独立交付记录
 
