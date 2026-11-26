@@ -146,6 +146,22 @@ int32_t QueryExecutionSession::leaf_node_default_parallelism() const {
         throw UnsupportedQueryExecutionPath("actual Session leafNodeDefaultParallelism unavailable");
     return *value;
 }
+namespace {
+SparkPlan::Ptr prepare_native_session_plan(QueryExecutionSession::Ptr session,const SparkPlan::Ptr &plan,
+        const NativeBatchPreparationOptions &options,catalyst::PlanChangeLogSettings logging) {
+    auto active=session->activate_query();
+    if (!active) throw UnsupportedQueryExecutionPath("native subquery preparation requires its actual Session");
+    auto access=catalyst::CurrentAccess::get();
+    // QueryExecution.scala:543: PlanSubqueries precedes the bounded cleanup /
+    // requirements sequence. It recursively prepares optimized child LPs with
+    // this same Session; no re-analysis, execution or alternate planner occurs.
+    const auto rule=catalyst::NodeFactory<PlanSubqueries>::make(access,session);
+    auto planned=rule->apply(plan);
+    catalyst::PlanChangeLogger<SparkPlan> logger(logging);
+    logger.log_rule(rule->rule_name(),plan,planned);
+    return prepare_native_batch_plan(planned,options,std::move(logging));
+}
+}
 QueryExecution::PhysicalRules QueryExecution::preparations(QueryExecutionSession::Ptr session,
         PlanningBorrow<const catalyst::Rule<SparkPlan>> adaptive_rule, bool subquery) {
     if (!session) throw std::invalid_argument("physical preparations require their actual Session");
@@ -195,11 +211,12 @@ QueryExecution::PhysicalPtr QueryExecution::prepare_executed_plan(QueryExecution
     if (!session || !plan) throw std::invalid_argument("subquery preparation requires its actual Session and physical plan");
     auto active = session->activate_query();
     if (!active) throw UnsupportedQueryExecutionPath("subquery Session activation unavailable");
-    const auto rules = preparations(session, {}, true);
     const auto conf = session->sql_conf();
     if (!conf) throw UnsupportedQueryExecutionPath("subquery preparation requires query SQLConf");
-    return prepare_for_execution(rules, plan,
-        catalyst::rule_executor_settings_from_sql_conf(std::const_pointer_cast<sql::internal::SQLConf>(conf)).plan_change_log);
+    auto logging=catalyst::rule_executor_settings_from_sql_conf(std::const_pointer_cast<sql::internal::SQLConf>(conf)).plan_change_log;
+    if (const auto options=session->native_batch_preparation_options())
+        return prepare_native_session_plan(session,plan,*options,std::move(logging));
+    return prepare_for_execution(preparations(session, {}, true),plan,std::move(logging));
 }
 QueryExecution::PhysicalPtr QueryExecution::prepare_executed_plan(QueryExecutionSession::Ptr session, LogicalPtr logical) {
     if (!session || !logical) throw std::invalid_argument("subquery preparation requires its actual Session and logical plan");
@@ -507,7 +524,10 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         if (const auto join = plan_cast<const joins::BroadcastHashJoinExec>(node)) {
             const joins::NativeBroadcastJoinSides sides(join->build_side());
             const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->children()[sides.build_index]);
-            if (sides.supports(join->join_type()) && !join->is_null_aware_anti_join() && build) {
+            // NAAJ retains the same complete build handoff. The actual RDD
+            // validates the null-aware broadcast mode; Task lowers it to native
+            // three-valued MARK + NOT/Filter, including the empty RHS domain.
+            if (sides.supports(join->join_type()) && build) {
                 visit(join->children()[sides.stream_index]);visit(build->child());return;
             }
         }
@@ -730,7 +750,7 @@ QueryExecution::PhysicalPtr QueryExecution::executed_plan() const {
         auto plan = execute_phase(c::QueryPlanningTracker::planning, [&] {
             const auto profile = native_batch_profile();
             const auto options = profile->options();
-            if (options) return prepare_native_batch_plan(spark_plan()->clone(), *options, log_settings());
+            if (options) return prepare_native_session_plan(session(),spark_plan()->clone(),*options,log_settings());
             auto rules = preparations();
             auto candidate = spark_plan()->clone();
             return prepare_for_execution(rules, candidate, log_settings());

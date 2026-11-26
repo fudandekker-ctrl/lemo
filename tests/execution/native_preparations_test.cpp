@@ -28,6 +28,8 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/execution/scalar_subquery.hpp"
+#include "lemo/execution/subquery_exec.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
@@ -252,6 +254,16 @@ void capability_failures() {
     auto project = make<e::ProjectExec>(e::ProjectExec::NamedList{
         make<c::Alias>(scalar, "scalar")}, scan);
     rejects([&] { prepare(project); }, "subquery preparation");
+    // Only the source-lowered ordinary scalar descriptor is admitted. This
+    // is a structural preparation assertion, not a completed execution claim.
+    auto collected=e::SubqueryExec::create_for_scalar_subquery(c::CurrentAccess::get(),"native-scalar",scan);
+    auto executable=make<e::ScalarSubquery>(collected,c::ExprId::new_expr_id());
+    auto bound_scalar=make<e::ProjectExec>(e::ProjectExec::NamedList{make<c::Alias>(executable,"scalar")},scan);
+    check(bool(prepare(bound_scalar)),"ordinary bounded scalar preparation remains distinct from logical/foreign plans");
+    auto unbounded=make<e::SubqueryExec>("unbounded",scan);
+    auto wrong_scalar=make<e::ProjectExec>(e::ProjectExec::NamedList{
+        make<c::Alias>(make<e::ScalarSubquery>(unbounded,c::ExprId::new_expr_id()),"scalar")},scan);
+    rejects([&] { prepare(wrong_scalar); },"bounded ordinary");
     auto physical = make<e::ProjectExec>(e::ProjectExec::NamedList{
         make<c::Alias>(make<PhysicalSubqueryExpression>(scan), "physical")}, scan);
     rejects([&] { prepare(physical); }, "subquery preparation");

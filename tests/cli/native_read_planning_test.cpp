@@ -20,6 +20,12 @@
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/master/planning.hpp"
+#include "lemo/master/coordinator.hpp"
+#include "lemo/execution/spark_optimizer.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include <algorithm>
+#include <cstdlib>
+#include <unistd.h>
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
@@ -187,8 +193,227 @@ void application_release_keeps_actual_observer_owner() {
     }
     check(expired_runtime.expired(), "last actual artifact/factory/observer release frees the original runtime");
 }
+void default_batch_assembly() {
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
+    auto services=NativePlanningServicesAttachment::create_runtime(runtime,context);
+    auto conf=sql::internal::SQLConf::create_native_safe();
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread=util::ThreadContext::bind_root();
+        auto connection=NativeReadConnectionAttachment::create(std::make_unique<duckdb::Connection>(runtime->database()));
+        auto catalog=make_bound_native_read_catalog(access);
+        auto hints=c::NodeFactory<Hints>::make(access);
+        auto methods=c::NodeFactory<sql::ExperimentalMethods>::make(access);
+        auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,services);
+        auto diagnostics=make_native_read_log_diagnostics(access);
+        auto session=NativeReadSession::create(access,connection,catalog,hints,NativeReadSQLConfAttachment::acquire(conf),
+            methods,backend,diagnostics,NativeReadCachePolicy::DisabledRegistration,{});
+        auto active=session->activate_query();
+        auto optimizer=session->optimizer();
+        const auto batches=optimizer->default_batches();
+        // Fixed Optimizer.scala:173-275 and SparkOptimizer.scala:52-100,
+        // including source filtering of genuinely empty extension batches.
+        const std::vector<std::string> expected{
+            "Finish Analysis","Rewrite With expression","Eliminate Distinct","Inline CTE","Union",
+            "LocalRelation early","Pullup Correlated Expressions","Subquery","Replace Operators","Aggregate",
+            "Operator Optimization before Inferring Filters","Infer Filters","Operator Optimization after Inferring Filters",
+            "Push extra predicate through join","Clean Up Temporary CTE Info","Pre CBO Rules",
+            "Early Filter and Projection Push-Down","Update CTE Relation Stats","Join Reorder","Eliminate Sorts",
+            "Decimal Optimizations","Distinct Aggregate Rewrite","Object Expressions Optimization","LocalRelation",
+            "Optimize One Row Plan","Check Cartesian Products","RewriteSubquery","NormalizeFloatingNumbers",
+            "ReplaceUpdateFieldsExpression","Optimize Metadata Only Query","PartitionPruning","InjectRuntimeFilter",
+            "MergeScalarSubqueries","Pushdown Filters from PartitionPruning","Cleanup filters that cannot be pushed down",
+            "Extract Python UDFs","Infer window group limit","Replace CTE with Repartition"};
+        check(batches.size()==expected.size(),"query-owned default optimizer must assemble every nonempty source batch");
+        std::vector<std::string> before,after;
+        for (size_t i=0;i<expected.size();++i) {
+            check(batches[i].name==expected[i] && !batches[i].rules.empty(),"default source batch order/empty filtering changed");
+            if (batches[i].name=="Subquery" || batches[i].name=="Finish Analysis" || batches[i].name=="Join Reorder" ||
+                    batches[i].name=="InjectRuntimeFilter")
+                check(batches[i].strategy.kind==c::Optimizer::Strategy::Kind::FixedPoint && batches[i].strategy.max_iterations==1,
+                    "source recursive/non-idempotent batches retain FixedPoint(1)");
+            if (batches[i].name=="Operator Optimization before Inferring Filters" ||
+                    batches[i].name=="Operator Optimization after Inferring Filters") {
+                check(batches[i].strategy.max_iterations==conf->optimizer_max_iterations() &&
+                    batches[i].strategy.max_iterations_setting==std::optional<std::string>("spark.sql.optimizer.maxIterations"),
+                    "operator batches retain actual SQLConf fixed-point termination");
+                auto &names=batches[i].name=="Operator Optimization before Inferring Filters"?before:after;
+                for (const auto &rule:batches[i].rules)names.push_back(rule->rule_name());
+            }
+        }
+        check(before==after && std::find(before.begin(),before.end(),"org.apache.spark.sql.catalyst.optimizer.OptimizeRand")!=before.end(),
+            "operator passes preserve identical ordered rules and the existing Rand qualification gate");
+        const auto protected_rules=optimizer->non_excludable_rules();
+        check(std::find(protected_rules.begin(),protected_rules.end(),
+            "org.apache.spark.sql.catalyst.optimizer.RewritePredicateSubquery")!=protected_rules.end(),
+            "ordinary predicate lowering remains non-excludable");
+    });
+    host.close();
+}
+// Fixture preparation executor returns native completed artifacts. It checks
+// the real production action proof but deliberately does not certify Worker
+// execution or replace the production QueryService executor.
+class ScalarPreparationFixture final : public PlanningJobExecutor {
+public:
+    enum class Failure { None, Cancel, Execution };
+    ScalarPreparationFixture(std::shared_ptr<NativePlanningRuntime> runtime,std::vector<int> rows,
+            Failure failure=Failure::None,std::string native_type="BIGINT")
+        : runtime_(std::move(runtime)),rows_(std::move(rows)),failure_(failure),native_type_(std::move(native_type)) {
+        auto text=(std::filesystem::temp_directory_path()/"cspark-scalar-prepare-XXXXXX").string();
+        if (!mkdtemp(text.data())) throw std::runtime_error("scalar preparation fixture directory");
+        directory_=text;
+    }
+    ~ScalarPreparationFixture() override { std::error_code ignored;std::filesystem::remove_all(directory_,ignored); }
+    size_t calls=0;
+    DeliveredQueryResult run_job(CompiledQuery job) override {
+        bool owner=false;try { (void)e::CurrentAccess::get();owner=true; } catch(const std::logic_error &) {}
+        check(!owner,"scalar preparation must leave the planning owner before invoking the Job executor");
+        check(job.validation && job.native_job && job.subquery_preparation &&
+            job.subquery_preparation->matches(job.validation,job.result_stage),
+            "formal scalar preparation carries an exact validated native Job proof");
+        check(calls<rows_.size(),"scalar preparation submitted an unexpected extra Job");
+        for (const auto &stage:job.stages)check(!stage.table_output,"scalar action acquired write responsibilities");
+        const auto count=rows_[calls++];
+        if (failure_==Failure::Cancel)throw Cancelled();
+        if (failure_==Failure::Execution)throw ClusterQueryError("22012","fixture preparation execution failed");
+        auto path=directory_/("result-"+std::to_string(calls)+".parquet");
+        auto body="SELECT 7::"+native_type_+" AS scalar_value";
+        if(count==0)body+=" WHERE FALSE";
+        else if(count>1)body+=" UNION ALL SELECT 8::"+native_type_;
+        duckdb::Connection connection(runtime_->database());
+        auto result=connection.Query("COPY ("+std::string(body)+") TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+        if(result->HasError())result->ThrowError();
+        DeliveredQueryResult delivered;delivered.artifact=path;return delivered;
+    }
+private:
+    const std::shared_ptr<NativePlanningRuntime> runtime_;
+    const std::vector<int> rows_;
+    const Failure failure_;
+    const std::string native_type_;
+    std::filesystem::path directory_;
+};
+void default_pipeline_composition() {
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
+    NativeReadPlanningApplication application(runtime,context);
+    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    TableDefinition fixed({"default-source-must-not-open.parquet"},schema);
+    auto query=test::scan_query_fixture("default_source",fixed);query.native_query_version=20;
+    test::query_outputs(query,{{"key",test::query_column(query,1,"key")}});
+    query.native_blocks[0].parent=2;
+    NativeQueryBlock outer;outer.parent=0;
+    outer.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+    auto scalar=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,{TypeKind::BigInt},true,
+        0,0,{},"__cspark_native_subquery",1,{}});
+    outer.projections={{"scalar",scalar}};outer.output_schema={{1,"scalar",{TypeKind::BigInt},true}};
+    query.native_blocks.push_back(outer);query.native_root=2;
+    const auto configuration_for=[](bool disable_cleanup) {
+        return [disable_cleanup](e::PlanningOwnerAccess &access) {
+        NativeReadSessionOptions options;
+        if(disable_cleanup) {
+            options.preparations.remove_redundant_projects=false;
+            options.preparations.ordering_aware_limit_offset=false;
+            options.preparations.remove_redundant_sorts=false;
+            options.preparations.remove_redundant_window_group_limits=false;
+            options.preparations.optimize_out_repartition=false;
+        }
+        return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
+            [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain) {
+                return p::fixed_source_domain_partitions(domain);
+            })};
+        };
+    };
+    for (bool exclude_optional : {false,true}) {
+        const auto configuration=configuration_for(exclude_optional);
+        auto conf=sql::internal::SQLConf::create_native_safe();
+        if (exclude_optional)conf->set_conf_string("spark.sql.optimizer.excludedRules",
+            "org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.CollapseProject,"
+            "org.apache.spark.sql.catalyst.optimizer.NullPropagation,org.apache.spark.sql.catalyst.optimizer.PushFoldableIntoBranches,"
+            "org.apache.spark.sql.catalyst.optimizer.RewritePredicateSubquery");
+        for(auto kind:{NativeQuerySubqueryKind::Any,NativeQuerySubqueryKind::Exists})
+        for(bool correlated:{false,true})for(bool value_position:{false,true})for(bool negate:{false,true}) {
+            auto predicate_query=test::scan_query_fixture("default_source",fixed);
+            predicate_query.native_query_version=20;
+            auto &blocks=predicate_query.native_blocks;
+            auto root=blocks[0];blocks[0].parent=2;
+            const auto key=test::query_column(predicate_query,1,"key");
+            if(correlated) {
+                auto outer_key=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,
+                    {TypeKind::BigInt},true,0,0,{},"__cspark_native_outer_ref",1,{key}});
+                blocks[0].filter=comparison_expression("=",key,outer_key);
+            }
+            auto rhs=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,
+                {TypeKind::BigInt},true,0,0,{},"__cspark_native_subquery_column",1,{}});
+            root.subqueries={{kind,1,kind==NativeQuerySubqueryKind::Any?comparison_expression("=",key,rhs):Expression{}}};
+            Expression marker=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,
+                {TypeKind::Boolean},kind==NativeQuerySubqueryKind::Any,0,0,{},"__cspark_native_subquery",1,{}});
+            if(negate)marker=scalar_expression("not",{marker});
+            if(value_position) {
+                root.projections={{"membership",marker}};
+                root.output_schema={{1,"membership",{TypeKind::Boolean},marker->nullable}};
+            } else root.filter=marker;
+            blocks.push_back(root);predicate_query.native_root=2;
+            // Fixed FinishAnalysis rewrites non-correlated EXISTS to an
+            // INTEGER scalar limited to one row; it needs real preparation too.
+            const bool collected_exists=!correlated && kind==NativeQuerySubqueryKind::Exists;
+            for(int count:collected_exists?std::vector<int>{0,1}:std::vector<int>{0}) {
+                ScalarPreparationFixture jobs(runtime,{count},ScalarPreparationFixture::Failure::None,"INTEGER");
+                auto planned=application.compile(predicate_query,{{"default_source",fixed}},conf,configuration,
+                    identity(),session_identity(),[]{},root.output_schema,&jobs);
+                check(planned.query.validation && planned.query.result_action_factory && planned.output_expr_ids.size()==1 &&
+                    jobs.calls==size_t(collected_exists),
+                    "default and optional-off IN/NOT IN/EXISTS retain validated artifacts and actual preparation");
+            }
+        }
+        for (int count : {0,1,2}) {
+            ScalarPreparationFixture jobs(runtime,{count});
+            if (count==2) {
+                bool failed=false;
+                try { (void)application.compile(query,{{"default_source",fixed}},conf,configuration,
+                    identity(),session_identity(),[]{},outer.output_schema,&jobs); }
+                catch(const ClusterQueryError &error) { failed=true;check(error.sqlstate=="21000","scalar cardinality preserves source SQLSTATE"); }
+                check(failed && jobs.calls==1,"scalar second-row witness must fail after one actual preparation");
+            } else {
+                auto result=application.compile(query,{{"default_source",fixed}},conf,configuration,
+                    identity(),session_identity(),[]{},outer.output_schema,&jobs);
+                check(result.query.validation && result.query.result_action_factory && jobs.calls==1 &&
+                    result.public_schema.fields.size()==1,"default and excluded-rule scalar paths reach validated final artifacts");
+            }
+            check(!util::ThreadContext::is_bound() && !NativeReadSession::active_session(),
+                "scalar completion and cardinality failure restore the caller context");
+        }
+        for (auto failure:{ScalarPreparationFixture::Failure::Cancel,ScalarPreparationFixture::Failure::Execution}) {
+            ScalarPreparationFixture jobs(runtime,{1},failure);
+            if (failure==ScalarPreparationFixture::Failure::Cancel)
+                rejects<Cancelled>([&]{application.compile(query,{{"default_source",fixed}},conf,configuration,
+                    identity(),session_identity(),[]{},outer.output_schema,&jobs);});
+            else {
+                bool failed=false;
+                try { (void)application.compile(query,{{"default_source",fixed}},conf,configuration,
+                    identity(),session_identity(),[]{},outer.output_schema,&jobs); }
+                catch(const ClusterQueryError &error) { failed=true;check(error.sqlstate=="22012","preparation failure preserves original SQLSTATE"); }
+                check(failed,"preparation execution failure reached caller");
+            }
+            check(jobs.calls==1 && !util::ThreadContext::is_bound(),"failed preparation must not publish or replay itself");
+        }
+        // A nested physical subquery must pass through the same native profile
+        // and finish its preparation before the enclosing scalar action.
+        auto nested=query;auto &middle=nested.native_blocks[1];middle.parent=3;
+        // A real scan prevents default OptimizeOneRowRelationSubquery from
+        // legally inlining this wrapper and removing the second preparation.
+        middle.inputs=nested.native_blocks[0].inputs;
+        middle.joins=nested.native_blocks[0].joins;middle.join_root=nested.native_blocks[0].join_root;
+        NativeQueryBlock root=outer;root.subqueries={{NativeQuerySubqueryKind::Scalar,2,{}}};
+        nested.native_blocks.push_back(root);nested.native_root=3;
+        ScalarPreparationFixture jobs(runtime,{1,1});
+        auto result=application.compile(nested,{{"default_source",fixed}},conf,configuration,
+            identity(),session_identity(),[]{},root.output_schema,&jobs);
+        check(result.query.validation && jobs.calls==2,"nested scalars use two dependency-ordered preparations");
+    }
+}
 void contracts() {
-    auto conf = sql::internal::SQLConf::create_native_safe(); configure(conf);
+    auto conf = sql::internal::SQLConf::create_native_safe();
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
     auto host = std::make_shared<e::PlanningHeapHost>();
@@ -308,7 +533,7 @@ void contracts() {
         const auto label = std::string("concurrent-caller-") + std::to_string(ordinal);
         auto caller_conf = sql::internal::SQLConf::create_native_safe();
         auto request_conf = sql::internal::SQLConf::create_native_safe();
-        configure(request_conf);
+        // Full default optimizer; caller SQLConf remains query-owned.
         request_conf->set_conf_string("spark.sql.optimizer.maxIterations", std::to_string(100 + ordinal));
         sql::internal::SQLConf::ExistingScope caller_configuration(caller_conf);
         request_marker.set_value(50 + ordinal);
@@ -487,6 +712,8 @@ int main() {
         }));
         std::cerr << "NATIVE_READ phase=provenance\n"; actual_native_owner_provenance();
         std::cerr << "NATIVE_READ phase=contracts\n"; contracts();
+        std::cerr << "NATIVE_READ phase=default_batches\n"; default_batch_assembly();
+        std::cerr << "NATIVE_READ phase=default_pipeline\n"; default_pipeline_composition();
         std::cerr << "NATIVE_READ phase=observer_owner_release\n"; application_release_keeps_actual_observer_owner(); std::cout << "Actual native read entry composition contracts passed\n";
     }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
