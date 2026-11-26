@@ -160,6 +160,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 普通 ResolveReferences 的 Star 消费组已按固定源码写入：COUNT 资格、STRUCT/ARRAY/IN、Aggregate/Unpivot、原 trailing-comma helper 与 NameScope 展开，见[原 owner](../reference/catalyst-rules.md#resolve-references-star)。复用已有聚合引用解析器，源未定义 hash/Regex 类留原 owner；永久函数装载依赖整组外部目录，继续记录而不阻塞普通查询主干。本轮只写代码，未编译/测试/review；已有空 Star 的旧 unsupported 测试断言待后续批量更新。
+
 2026-11-26 SQLFunction/UserDefinedFunction 元数据完整 companion、CatalogFunction/资源三类与 UTF-16 分块/重组、函数体两种源简化已按固定源码写入并以 `5405d2f9f` 推送 main，见[原 owner](../reference/catalyst-catalog.md#sql-function-catalog)。Parser/DDL renderer 为调用期 native 适配，具体 provider、永久函数 loader 与真实目录往返仍未闭合；本轮只写代码，未编译/测试/review。
 
 2026-11-26 ResolveFunctions 整组命令/TVF/TABLE/Generator 分支及必要 Star、命令结果描述依赖已按固定源码写入并以 `33a71796a` 推送 main，见[原 owner](../reference/catalyst-rules.md#resolve-functions-tvf-routing)。保原目录权威、配置与作用域，永久函数 loader/生产 provider/UDTF Task 仍未闭合；本轮只写代码，未编译/测试/review。

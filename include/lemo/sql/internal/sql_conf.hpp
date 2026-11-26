@@ -165,6 +165,7 @@ public:
     int32_t coalesce_buckets_in_join_max_bucket_ratio() const;
     int32_t default_num_shuffle_partitions() const;
     bool tvf_allow_multiple_table_arguments() const;
+    bool allow_star_with_single_table_identifier_in_count() const;
     std::optional<int32_t> coalesce_partitions_initial_partition_num() const;
     int64_t max_single_partition_bytes() const;
     bool require_all_cluster_keys_for_co_partition() const;

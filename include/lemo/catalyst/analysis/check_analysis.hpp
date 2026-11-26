@@ -112,6 +112,7 @@ template<> struct FieldRead<CheckAnalysisSettingsStored> {
 };
 // CheckAnalysis.scala's ordered validation and successful-analysis lifecycle.
 class CheckAnalysis {
+    friend class ResolveReferences;
 public:
     void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
     template<class Error> void set_preempted_error(Error error, std::optional<int> priority = {}) const {
@@ -139,7 +140,7 @@ protected:
         throw UnsupportedAnalysisPath("CheckAnalysis CatalogManager unavailable");
     }
     virtual bool is_view(const std::vector<std::string> &) const = 0;
-    void check_trailing_comma_in_select(const LogicalPlan::Ptr &, bool star_removed = false) const;
+    static void check_trailing_comma_in_select(const LogicalPlan::Ptr &, bool star_removed = false);
     void clear_preempted_error() const { deferred_error().clear(); }
 private:
     void check_limit_like_clause(const std::string &, const Expression::Ptr &) const;

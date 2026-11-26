@@ -1057,3 +1057,6 @@ TVF 未解析叶子/一元节点（`analysis/unresolved_table_valued_function.hp
 
 
 SQL routine 元数据包沿原 `lemo_catalyst_plans`：`catalog/function_resources.cpp`、`function_properties.cpp`、`user_defined_function.cpp` 与原 `sql_function.cpp` 成组登记；声明 header 在 catalog，PG ParserInterface 在 catalyst/parser，RoutineTypeRenderer 为调用期 native DDL 角色。JSON 读取只新增固定 DuckDB yyjson 源 header 的 PRIVATE include，链接继续沿原 expressions→DuckDB 公共依赖，不增加分析/角色库反向链接。CatalogFunction/资源均 owned native 值；parser 结果只在当前 owner 帧返回，不把 parser/renderer 留在声明或 PlanningSQLFunctionValue。流程与未安装 provider 边界见[目录 owner](catalyst-catalog.md#sql-function-catalog)。
+
+
+普通 Star 消费成组归 `lemo_catalyst_analysis`：ResolveReferences 的表达式/Project/Aggregate/Unpivot、NameScope.expand_star 沿现有永久 Star 与 frame-local AttributeSeq；不新增 metadata 权威或跨 scope fallback。CheckAnalysis 原 trailing-comma helper 变为无实例状态的 protected static，friend 复用同一实现；新增 COUNT(table.*) legacy 配置仍归 lemo_sql_configuration。STRUCT/IN 新布局清除旧 native 绑定，后续由原 native provider 重新绑定，见[Star 消费 owner](catalyst-rules.md#resolve-references-star)。

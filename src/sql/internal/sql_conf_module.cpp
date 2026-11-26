@@ -144,6 +144,7 @@ SQLConfModule::SQLConfModule()
       coalesce_buckets_in_join_max_bucket_ratio(declaration("spark.sql.bucketing.coalesceBucketsInJoin.maxBucketRatio", "Maximum ratio between join bucket counts eligible for coalescing.", "3.1.0", false)->int_conf().check_value([](int32_t value) { return value > 0; }, "must be positive").create_with_default(4)),
       default_num_shuffle_partitions(declaration("spark.sql.shuffle.partitions", "Default number of partitions for joins and aggregations.", "1.1.0", false)->int_conf().check_value([](int32_t value) { return value > 0; }, "must be positive").create_with_default(200)),
       tvf_allow_multiple_table_arguments_enabled(declaration("spark.sql.tvf.allowMultipleTableArguments.enabled", "Allow multiple table arguments, receiving their cartesian product.", "3.5.0", false)->boolean_conf().create_with_default(false)),
+      allow_star_with_single_table_identifier_in_count(declaration("spark.sql.legacy.allowStarWithSingleTableIdentifierInCount", "Allow count(table.*) expansion.", "3.2", true)->boolean_conf().create_with_default(false)),
       coalesce_partitions_initial_partition_num(declaration("spark.sql.adaptive.coalescePartitions.initialPartitionNum", "Initial shuffle partition count when AQE partition coalescing is enabled.", "3.0.0", false)->int_conf().check_value([](int32_t value) { return value > 0; }, "must be positive").create_optional()),
       max_single_partition_bytes(declaration("spark.sql.maxSinglePartitionBytes", "Maximum single-partition bytes before introducing shuffle for parallelism.", "3.4.0", false)->bytes_conf(lemo::network::util::ByteUnit::BYTE).create_with_default_string("128m")),
       require_all_cluster_keys_for_co_partition(declaration("spark.sql.requireAllClusterKeysForCoPartition", "Require all clustering keys when proving children are co-partitioned.", "3.3.0", true)->boolean_conf().create_with_default(true)),
@@ -270,6 +271,7 @@ bool SQLConf::coalesce_buckets_in_join_enabled() const { return get_conf(*SQLCon
 int32_t SQLConf::coalesce_buckets_in_join_max_bucket_ratio() const { return get_conf(*SQLConfModule::get().coalesce_buckets_in_join_max_bucket_ratio); }
 int32_t SQLConf::default_num_shuffle_partitions() const { return get_conf(*SQLConfModule::get().default_num_shuffle_partitions); }
 bool SQLConf::tvf_allow_multiple_table_arguments() const { return get_conf(*SQLConfModule::get().tvf_allow_multiple_table_arguments_enabled); }
+bool SQLConf::allow_star_with_single_table_identifier_in_count() const { return get_conf(*SQLConfModule::get().allow_star_with_single_table_identifier_in_count); }
 std::optional<int32_t> SQLConf::coalesce_partitions_initial_partition_num() const { return get_conf(*SQLConfModule::get().coalesce_partitions_initial_partition_num); }
 int64_t SQLConf::max_single_partition_bytes() const { return get_conf(*SQLConfModule::get().max_single_partition_bytes); }
 bool SQLConf::require_all_cluster_keys_for_co_partition() const { return get_conf(*SQLConfModule::get().require_all_cluster_keys_for_co_partition); }

@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolver/name_scope.hpp"
+#include "lemo/catalyst/analysis/unresolved_star.hpp"
 #include "lemo/catalyst/analysis/resolver/lateral_column_alias_registry_impl.hpp"
 #include "lemo/catalyst/analysis/resolver/lateral_column_alias_prohibited_registry.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
@@ -30,8 +31,13 @@ PlanningBorrow<const LateralColumnAliasRegistry> NameScope::lca_registry()const{
     auto access=CurrentAccess::get();auto cached=access.local(fields_.get<5>());
     if(!cached){if(settings().lateral_column_alias_implicit_enabled)cached=NodeFactory<LateralColumnAliasRegistryImpl>::make(access,output());else cached=NodeFactory<LateralColumnAliasProhibitedRegistry>::make(access);fields_.get<5>()=access.member(cached);}return cached;
 }
-std::vector<PlanningBorrow<const NamedExpression>> NameScope::expand_star(const UnresolvedStar &) const {
-    throw UnsupportedAnalysisPath("UnresolvedStar/UnresolvedStarBase.expandStar");
+std::vector<PlanningBorrow<const NamedExpression>> NameScope::expand_star(const UnresolvedStar &star) const {
+    const auto attributes = output();
+    const auto lookup = attributes_for_resolution();
+    const auto compare = settings().name_comparator;
+    return star.expand_star(attributes, {}, [&](const auto &parts, const auto &comparator) {
+        return lookup.resolve(parts, comparator);
+    }, attributes, compare, true);
 }
 std::pair<std::vector<AttributePtr>,std::optional<AttributePtr>> NameScope::get_lca_candidates(const std::vector<std::string> &parts) const {
     const auto referenced=lca_registry()->get_attribute(parts.at(0));

@@ -272,7 +272,7 @@ NameScopeStack初始空scope，overwrite_top创建新scope（不会修改保留�
 | MetadataResolver/BridgedRelationMetadataProvider、RelationResolution与FunctionResolution / analysis与目录适配 | metadata入口/预遍历/bridge身份与持续性已按源接入；native table/temp-view/time-travel和完整FunctionResolution/永久函数目录仍拒绝或未接入，继续接受控PG/DuckDB目录，不以测试fixture的None替代真实查询。全局规划仍只有新框架，不能为接线调用旧整体DuckDB planner |
 | 其余operator resolver与配置 / analysis resolver | UnresolvedWith、UnresolvedRelation的CTE命中及已预取metadata/bridge命中路径已接入；真实native关系lookup、View、Union、inline table、subquery列别名、Local/GlobalLimit等仍未完成；补原职责与scope/mapping/config调用，再验证合法/拒绝路径，不能从节点已定义推导解析已支持 |
 | 专用表达式resolver与原生类型准备 / analysis及DuckDB适配 | BinaryArithmetic/Predicate/Conditional/Function/Aggregate/UpCast/TimeZone等专用分派及generic binder尚未接，当前明确拒绝；按源相同位置与顺序调用DuckDB并回写永久Cast/绑定事实，未支持重载/类型分支登记而不吞错误 |
-| Star/View-column及诊断 / analysis expressions | Star/ResolvedStar描述已有[节点合同](catalyst-expressions.md#star)，UnresolvedStar/View-column未定义；single-pass的UnresolvedStar接口继续拒绝，不能假展开。补节点后保留源Project专用展开与outside-Project明确控制流异常。已有UnresolvedNamedLambdaVariable按源抛ExplicitlyUnsupportedResolverFeature，不把其他未知NamedExpression归入Hybrid可回退类 |
+| Star/View-column及诊断 / analysis expressions | Star/ResolvedStar描述已有[节点合同](catalyst-expressions.md#star)，UnresolvedStar/Base 已有永久节点，NameScope.expand_star 已按[Star 消费包](#resolve-references-star)接入；View-column 与 single-pass Guard/Project 分派仍未完整接通，不能据 helper 存在称已放行 SQL。补节点后保留源Project专用展开与outside-Project明确控制流异常。已有UnresolvedNamedLambdaVariable按源抛ExplicitlyUnsupportedResolverFeature，不把其他未知NamedExpression归入Hybrid可回退类 |
 | ResolverRunner/Hybrid/默认Analyzer / analysis | owned LP、metadata与[ResolverRunner](#resolver-runner)的context/独立validator/CleanupAliases/extended checks已组合；Hybrid已接当前节点域；native元信息/函数类型、默认Analyzer及PG仍未接。不声明已经生产切换 |
 | PlanLogger非ASCII展示宽度 / analysis诊断 | ASCII逐行差异与对齐已实现；源JVM为UTF-16单元宽度，当前按UTF-8字节。后续统一元信息字宽并补非ASCII展示验证，不影响本批名称/身份合同 |
 
@@ -1259,7 +1259,7 @@ OptimizeUpdateFields 保留源匹配顺序：先对全部 WithField 的重复名
 | Alias、BinaryArithmetic、ConditionalExpression、Cast、UnresolvedAlias | 递归对应child/左右/全部children，不读取resolved/dataType或执行native绑定 |
 | UnresolvedAttribute | 源IdentifierMap大小写不敏感地检查**第一段**名字，拒绝current_date/current_timestamp/current_user/user/session_user/grouping__id/_metadata，并拒绝任何已存在PLAN_ID_TAG（值为0仍存在）。沿已有IdentifierMap，非ASCII folding明确拒绝；空nameParts从源head失败适配为out_of_range |
 | Predicate、Literal、AttributeReference、CreateNamedStruct | Predicate若同时是SubqueryExpression则拒绝，否则检查全部children（InSubquery通过其ListQuery子节点拒绝）；Literal/AttributeReference直接接受；NamedStruct检查全部children。其余表达式默认false |
-| 尚缺节点/分派 | UnresolvedSubqueryColumnAliases已有[fixed-point描述与规则](#subquery-outputs)，但single-pass Resolver/Guard分派尚未接入，Guard继续拒绝；UnresolvedStar、GetViewColumnByNameAndOrdinal尚未移植；[View永久描述](../../include/lemo/catalyst/plans/logical/view.hpp)已有，但single-pass Resolver/Guard分派尚未接入并继续拒绝；UpCast已有[永久描述与fixed-point规则](#resolve-up-cast)，single-pass Resolver/Guard分派尚未接入并继续拒绝；Unresolved/ResolvedInlineTable正式节点、fixed-point分析与原生求值已有，single-pass Guard分派尚未接入，继续拒绝；UnresolvedFunction已有永久描述但Guard函数分派尚未接入。没有以node_name字符串、占位节点或native callable冒充源case，未知类型仍false |
+| 尚缺节点/分派 | UnresolvedSubqueryColumnAliases已有[fixed-point描述与规则](#subquery-outputs)，但single-pass Resolver/Guard分派尚未接入，Guard继续拒绝；UnresolvedStar/Base 永久节点与 NameScope helper 已按[Star 消费包](#resolve-references-star)接续，Guard 分派仍待接；GetViewColumnByNameAndOrdinal 尚未移植；[View永久描述](../../include/lemo/catalyst/plans/logical/view.hpp)已有，但single-pass Resolver/Guard分派尚未接入并继续拒绝；UpCast已有[永久描述与fixed-point规则](#resolve-up-cast)，single-pass Resolver/Guard分派尚未接入并继续拒绝；Unresolved/ResolvedInlineTable正式节点、fixed-point分析与原生求值已有，single-pass Guard分派尚未接入，继续拒绝；UnresolvedFunction已有永久描述但Guard函数分派尚未接入。没有以node_name字符串、占位节点或native callable冒充源case，未知类型仍false |
 
 **Guard为原形状门禁，不等于当前Resolver能力认证。** 例如UnresolvedRelation可通过Guard，但真实RelationResolution native lookup仍明确拒绝；Cast/算术/复杂表达式可符合源形状，实际ExpressionResolver的native类型准备仍未完成。Hybrid已消费该形状门禁，默认Analyzer/生产入口尚未装配；不能把Guard返回true推导为SQL可接受，Hybrid只回退源ExplicitlyUnsupportedResolverFeature，不能吞掉真实绑定错误或任意未实现异常。
 
@@ -1555,10 +1555,10 @@ do_apply沿源resolveOperatorsUp，使用unknownRuleId；analyzed保护和Origin
 | Filter | 先basic，再aggregate候选，再缺列恢复，最后outer/变量。新增后代属性后，以外层Project恢复原始输出；未新增输出时保持源原child选择，不创建Exchange或执行阶段 |
 | RepartitionByExpression | 基础解析→缺列恢复→last resort；保留explicit/default分区数、advisory size及已有query配置。恢复属性后投影回原输出，不改成单task |
 | Generate | generator已resolved时不绑定generator output；否则仅按child.output绑定generator，再typed重建，保留unrequired/outer/qualifier/output |
-| Star与函数 | 以[永久Star/ResolvedStar](catalyst-expressions.md#star)做RTTI分派，支持ResolvedStar的Project/CollectMetrics列表展开、函数直接Star实参展开，以及源非distinct COUNT(ResolvedStar)→COUNT(1)。保留函数filter/ignoreNulls/order/isInternal字段，尚无UnresolvedStar/Base或普通表名.*支持 |
+| Star与函数 | 以[永久Star/ResolvedStar](catalyst-expressions.md#star)及 UnresolvedStar/Base 做RTTI分派；[成组消费者](#resolve-references-star)包含源 COUNT(*)/COUNT(tbl.*)资格、STRUCT/ARRAY/IN、Aggregate/Unpivot 和真实 trailing-comma 诊断；保全部函数修饰语，仍无 Regex/hash 专用永久节点 |
 | deserializer及generic | 包含UNRESOLVED_DESERIALIZER时按源等待专用规则；最后普通分支才mapExpressions(resolveExpressionByPlanChildren(...,includeLastResort=true))。不以generic替代已有专用分支 |
 
-Aggregate已交给下节[ResolveReferencesInAggregate](#resolve-references-in-aggregate)，包括已resolved节点的grouping alias清理；LCA已接两阶段规则，仍受变量/特殊列能力边界限制。需解析或有missing input的Sort交给[ResolveReferencesInSort](#resolve-references-in-sort)，保留源优先级与输出恢复。复杂star、Aggregate star/ordinal、Generate非法star错误、star扩展缩短列表后的trailing-comma检查均明确标unsupported，不宣称与源所有诊断完全一致。UnresolvedStar/Base、DML/SetVariable/Merge/MapGroups/CoGroup等节点或专用规则未定义/接通；UnresolvedHaving仅有描述/outer作用域/LCA屏障，完整Having解析仍缺，开放节点前须补源对应case，不能任其落到generic。
+Aggregate已交给下节[ResolveReferencesInAggregate](#resolve-references-in-aggregate)，包括已resolved节点的grouping alias清理；LCA已接两阶段规则，仍受变量/特殊列能力边界限制。需解析或有missing input的Sort交给[ResolveReferencesInSort](#resolve-references-in-sort)，保留源优先级与输出恢复。Aggregate star/ordinal、Generate 非法 star、STRUCT/ARRAY/IN、Unpivot 和缩短列表的 trailing-comma 已按[Star 消费包](#resolve-references-star)写入。Regex/hash 专用节点、DML/SetVariable/Merge/MapGroups/CoGroup 等节点或专用规则仍未定义/接通；UnresolvedHaving仅有描述/outer作用域/LCA屏障，完整Having解析仍缺，开放节点前须补源对应case，不能任其落到generic。
 
 Star的outer fallback沿源仅允许outer Project/Aggregate/CollectMetrics；再次展开失败时保留原AnalysisException，C++bad_alloc和Cancelled直接透传。当前具体ResolvedStar不需要名称查找，因此完整UnresolvedStar/outer-star行为未作运行验证；不得据此宣称相关子查询Star已支持。
 
@@ -1570,7 +1570,7 @@ Star的outer fallback沿源仅允许outer Project/Aggregate/CollectMetrics；再
 |---|---|
 | ResolveReferencesInAggregate / analysis | 源虚拟子规则主体和父规则分派已按[下节](#resolve-references-in-aggregate)接通；LCA/变量和函数native绑定依赖shared helper/后续规则，不代表完整聚合SQL分析完成 |
 | ResolveReferencesInSort / analysis | 主体与父分派已按[下节](#resolve-references-in-sort)接通；TempResolvedColumn已接[聚合候选解析](#resolve-aggregate-functions)，native排序能力仍按原生owner补齐，不将引用绑定当成完整Sort分析 |
-| UnresolvedStar/Base及复杂star / analysis expressions | 目前仅Star/ResolvedStar与上述展开形状；补表/struct/metadata匹配、COUNT(tbl.*)约束、数组/struct/hash/In展开和原诊断；单点统计或假output全展开不是替代方案 |
+| UnresolvedStar/Base及复杂star / analysis expressions | 永久 UnresolvedStar/Base 和普通消费者已按[Star 消费包](#resolve-references-star)接续；Murmur3Hash/XxHash64、Regex/EXCEPT/WithColumns 等独立类/策略仍待其原生描述与真实绑定，不以 node_name 或不同 hash 替代 |
 | 原生collation及完整默认Resolution批次 / 原生语义适配、analysis | 默认prepass仍需要真实DuckDB规则；基础两规则组合不等于生产Analyzer，按源次序接所有规则/必要检查后再切入口 |
 | DML/对象/特殊命令描述与分派 / plans、analysis | 仍未开放这些node family；保留源DEFAULT提前解析和target/source作用域，不以普通递归替代 |
 
@@ -4196,8 +4196,26 @@ TVF 等所有参数 resolved 后先 builtin/temp，未命中再按源 session ca
 
 已 resolved 的含 TABLE plan 只在自身表达式中向下替换每个 TABLE：按出现顺序生成 `_0...` SubqueryAlias，调用原 evaluable，用 UnresolvedAttribute(alias,c) 占位；不遍历并重写 TABLE 内层作用域。沿原 SQLConf 注册 `spark.sql.tvf.allowMultipleTableArguments.enabled`（默认 false），超一参数保源错误；启用时左侧按顺序生成无条件 Inner Join，右侧是独立 alias 包裹的 LateralSubquery，最外层 Project(UnresolvedStar(alias))。首 TABLE 的额外分区列按源两路计算索引：无 selected 用原 partitioningExpressionIndexes，有 selected 则用 selected.size + 额外列序号；复制 PythonUDTF 保原 schema/bytes/resultId，复制 Generate 保全部原字段。Int32 域显式检查。分区数取原 SQLConf.num_shuffle_partitions，STRUCT binder 从同一个 AnalyzerResolutionServices.named_struct 传入 traced PlanningClosure；未配置时仍只有原未绑定 LP blueprint，无第二种计算或旧链回退。
 
-新增必要依赖 UnresolvedStarBase/UnresolvedStar：完整移植源 qualifier 后缀匹配、非限定普通输出、限定 hidden metadata 解限、table 优先于 STRUCT、可选 nested Alias cleanup、逐字段 GetStructField/Alias 和错误路径。公开 expand_star 是 frame-local resolver 入口，可由 plan/scope 传入，回调不持久存储；当前原 ResolveReferences 已消费 Star.expand，single-pass NameScope 的旧拒绝尚未由本包改变。Regex/EXCEPT/WithColumns 等独立 star 策略未纳入。TVF companion 的 FunctionIdentifier 转 multipart 按实读 CatalogV2Implicits 保 database+funcName，不引入 catalog 部分。
+新增必要依赖 UnresolvedStarBase/UnresolvedStar：完整移植源 qualifier 后缀匹配、非限定普通输出、限定 hidden metadata 解限、table 优先于 STRUCT、可选 nested Alias cleanup、逐字段 GetStructField/Alias 和错误路径。公开 expand_star 是 frame-local resolver 入口，可由 plan/scope 传入，回调不持久存储；当前原 ResolveReferences 已消费 Star.expand，single-pass NameScope 的 helper 已由[后续 Star 消费包](#resolve-references-star)接续，完整 single-pass Guard/Project/函数分派仍未验收。Regex/EXCEPT/WithColumns 等独立 star 策略未纳入。TVF companion 的 FunctionIdentifier 转 multipart 按实读 CatalogV2Implicits 保 database+funcName，不引入 catalog 部分。
 
 来源实际核读：[固定 Analyzer](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala)上述规则完整分支；unresolved.scala:306–325/417–520/766–767；v2ResolutionPlans.scala:213–228；V1Function.scala 全文；CatalogV2Util.scala:407–414；CatalogV2Implicits.scala:128–135/176–180；SessionCatalog.scala:1980–2063；SQLConf.scala:2931–2937；QueryCompilationErrors 对应错误工厂。错误目录 SQLSTATE 未核全，新增错误不捏造 SQLSTATE。测试源码仅阅读既有 PythonUDTFSuite:178–240 的分区/单分区/排序形状；命令、star 与 Generator 本轮没有新增运行或测试证据。
 
 剩余主干：SessionCatalog 永久函数 qualification/cache/external load/resource/register/synchronization、生产 registry/analyze provider、V2 函数实际 binding、完整 STRUCT/选列绑定、CheckAnalysis 及 UDTF native Task/PG 多 Worker。新原始节点与规则仍须批量编译、运行和独立 review；按当前用户要求本包均未执行，也未新增测试。父 Analyzer/SQL 模块保持移植中。
+
+
+<a id="resolve-references-star"></a>
+## ResolveReferences 的 Star 消费组
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Analyzer.scala:1516–1552/1867–1954` 已按同一行为边界接续普通 Star 消费：现有 ResolveReferencesInAggregate 主体继续复用，不另造聚合引用解析器；本包补它之前的投影扩展及表达式/诊断依赖。
+
+COUNT 星号资格按源区分：非 DISTINCT 且单一非限定 UnresolvedStar(None) 或 ResolvedStar 才转 COUNT(1)，大小写折叠只用于该识别；DISTINCT 和多参数仍展开真实列。COUNT(tbl.*) 的单表禁用检查保源 `nameParts == Seq("count")` 条件、isQualifiedByTable 判定与 SQLConf legacy 开关（默认 false），不把 struct.* 误作 table.*，也不擅自改变源大小写分支。filter/ignoreNulls/order/isInternal 原样保留。
+
+STRUCT 按原 name/value 成对展开直接 Star 值，使用真实 CreateStruct 生成字段；ARRAY 保 useStringTypeWhenEmpty，IN 仅展开 list、保 value 和 legacy null flag。涉及字段/参数布局变化的 STRUCT/IN 显式重建并清除旧 native binding，后续由原绑定服务重证；保原 tags，不复用旧位置证明。Murmur3Hash/XxHash64 尚无本项目永久类/实际 native binding，未用名字分派或别的 hash 代替。其余嵌套非法 Star 及 Generate Star 用源 INVALID_USAGE_OF_STAR_OR_REGEX/prettyName 错误；当前未实现 Regex 类，elem 为真实 Star 的 '*'，不宣称 Regex 消息已有。
+
+Project 与 Aggregate 在展开列表缩短后复用原 CheckAnalysis.check_trailing_comma_in_select(star_removed=true)，无尾逗号时正常继续，不再一律抛 unsupported。该原 helper 无实例状态，C++ 作为 protected static 由 ResolveReferences friend 调用，保唯一诊断实现。Aggregate 有原 UnresolvedOrdinal 分组则保 STAR_GROUP_BY_POS，其余组/child/hint 保留并在后续迭代交原聚合解析器。Unpivot 保源 ids/values 触发条件，ids 展开为列表，单维值路径展平后重新每列包成一项，aliases/variable/value names 原样保留。未匹配 Star 专用分支的节点沿原 generic 解析/CheckAnalysis，不提前由整个子树 Star guard 一概拒绝。
+
+NameScope.expand_star 按固定 `resolver/NameScope.scala:166–176` 从当前 output 与同一个 attributesForResolution/nameComparator 调用 UnresolvedStarBase.expand_star；metadata 为空，suggestedAttributes 为当前 output，nested Alias cleanup=true。不新建 scope、不做 LCA 查找或回溯其他 scope，解析 callback 只在当前帧使用。完整 single-pass ResolverGuard/Project/函数分派仍需原 owner 接续；不会因本 helper 存在开放输入域。
+
+来源实读：上述 Analyzer 原分支、固定 CheckAnalysis.scala:191–211、NameScope.scala:166–176、SQLConf.scala:2441–2447、QueryCompilationErrors 的 STAR_GROUP_BY_POS/非法 Star/COUNT 单表工厂；当前 C++ Star/UnresolvedStar、CreateStruct/Array/IN 换子与原 helper。上游 AnalysisSuite:517–550 已读 Star/TVF/alias 消费，原本地 resolve_references_test:121–143 的 ResolvedStar/COUNT/Aggregate 断言仅阅读，**本轮没有执行编译、测试、新增或修改测试、独立 review**。该本地文件的空 ResolvedStar 缩短列表仍期待旧 UnsupportedAnalysisPath，已过时，后续批量测试前须按新源码行为更新；不隐藏这个已知旧断言。COUNT qualifier、STRUCT/IN 新绑定、Unpivot、NameScope 与 PG/Worker 组合运行证据均未取得。
+
+外围独立类留原 owner（Regex、hash、EXCEPT/WithColumns）；普通列身份/作用域/聚合解析仍在原主干持续推进，父 Analyzer 模块保持移植中。SessionCatalog 永久装载/SQL UDF builder 依赖整组外部目录能力，留[目录 owner](catalyst-catalog.md#sql-function-catalog)后续模块推进，不以补齐其周边策略延迟普通查询主干。

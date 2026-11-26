@@ -114,7 +114,7 @@ std::string ordinal(size_t index) {
     return std::to_string(index + 1) + "th";
 }
 }
-void CheckAnalysis::check_trailing_comma_in_select(const Plan &p, bool star_removed) const {
+void CheckAnalysis::check_trailing_comma_in_select(const Plan &p, bool star_removed) {
     std::vector<PlanningBorrow<const NamedExpression>> values;
     if (const auto *proj = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) values = proj->project_list().to_vector();
     else if (const auto *agg = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) values = agg->aggregate_expressions();

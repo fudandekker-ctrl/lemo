@@ -21,6 +21,11 @@
 #include "lemo/catalyst/analysis/unresolved_having.hpp"
 #include "lemo/catalyst/analysis/unresolved_alias.hpp"
 #include "lemo/catalyst/analysis/unresolved_function.hpp"
+#include "lemo/catalyst/analysis/unresolved_star.hpp"
+#include "lemo/catalyst/analysis/unresolved_ordinal.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/plans/logical/unpivot.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -82,9 +87,20 @@ std::vector<LogicalPlan::Named> ResolveReferences::expand(const Star &star, cons
 }
 Expression::Ptr ResolveReferences::expand_star_expression(const Expression::Ptr &expression, const LogicalPlan::Ptr &child) const {
     if (!expression || !child) throw std::invalid_argument("null star expansion dependencies");
+    const auto expand_arguments = [&](const Expression::Children &arguments) {
+        Expression::Children result;
+        for (auto argument : arguments) {
+            if (const auto star = CurrentAccess::get().cast<const Star>(argument)) {
+                const auto expanded = expand(*star, child);
+                result.insert(result.end(), expanded.begin(), expanded.end());
+            } else result.push_back(argument);
+        }
+        return result;
+    };
     return expression->transform_up([&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
-        if (const auto function = CurrentAccess::get().cast<const UnresolvedFunction>(e);
-            function && contains_star(function->arguments().to_vector())) {
+        auto access = CurrentAccess::get();
+        if (const auto function = access.cast<const UnresolvedFunction>(e);
+                function && contains_star(function->arguments().to_vector())) {
             bool count = function->name_parts().size() == 1;
             if (count) {
                 auto name = function->name_parts()[0];
@@ -94,20 +110,61 @@ Expression::Ptr ResolveReferences::expand_star_expression(const Expression::Ptr 
                 }
                 count = name == "count";
             }
-            Expression::Children args;
-            const bool count_star = count && !function->is_distinct() && function->arguments().size() == 1 &&
-                dynamic_cast<const ResolvedStar *>([&] { const auto planning_checked_borrow = function->arguments()[0]; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
-            if (count_star) args.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(1)); }());
-            else for (const auto &arg : function->arguments()) {
-                if (const auto star = dynamic_cast<const Star *>([&] { const auto planning_checked_borrow = arg; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
-                    const auto expanded = expand(*star, child); args.insert(args.end(), expanded.begin(), expanded.end());
-                } else args.push_back(arg);
+            bool allowed_count_star = false;
+            if (function->arguments().size() == 1) {
+                const auto argument = function->arguments()[0];
+                const auto unresolved = access.cast<const UnresolvedStar>(argument);
+                allowed_count_star = (unresolved && !unresolved->target()) || access.cast<const ResolvedStar>(argument);
             }
-            return [&] { auto access = CurrentAccess::get(); return NodeFactory<UnresolvedFunction>::make(access, count_star ? std::vector<std::string>{"count"} : function->name_parts(),
-                std::move(args), function->is_distinct(), function->filter(), function->ignore_nulls(),
-                function->ordering_within_group().to_vector(), function->is_internal()); }();
+            const bool count_star = count && !function->is_distinct() && allowed_count_star;
+            if (!count_star && !conf()->allow_star_with_single_table_identifier_in_count() &&
+                    function->name_parts() == std::vector<std::string>{"count"} && function->arguments().size() == 1) {
+                if (const auto star = access.cast<const UnresolvedStar>(function->arguments()[0]);
+                        star && star->is_qualified_by_table(*child, column_resolution_settings().name_comparator)) {
+                    std::string target;
+                    for (const auto &part : *star->target()) { if (!target.empty()) target += '.'; target += part; }
+                    throw AnalysisException("_LEGACY_ERROR_TEMP_1021", "", {{"targetString", target}},
+                        function->origin(), "single table star in count is not allowed");
+                }
+            }
+            auto arguments = count_star ? Expression::Children{NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(1))}
+                : expand_arguments(function->arguments().to_vector());
+            return NodeFactory<UnresolvedFunction>::make(access, count_star ? std::vector<std::string>{"count"} : function->name_parts(),
+                std::move(arguments), function->is_distinct(), function->filter(), function->ignore_nulls(),
+                function->ordering_within_group().to_vector(), function->is_internal());
         }
-        if (contains_star(e->children().to_vector())) throw UnsupportedAnalysisPath("ResolveReferences star expansion for " + e->node_name());
+        if (const auto structure = access.cast<const CreateNamedStruct>(e);
+                structure && contains_star(structure->val_exprs())) {
+            Expression::Children children;
+            const auto original = structure->children();
+            if (original.size() % 2) throw std::logic_error("named struct has an incomplete name/value pair");
+            for (size_t i = 0; i < original.size(); i += 2) {
+                if (const auto star = access.cast<const Star>(original[i + 1])) {
+                    const auto expanded = expand(*star, child);
+                    const auto fields = CreateStruct::apply(Expression::Children(expanded.begin(), expanded.end()));
+                    const auto generated = fields->children();
+                    children.insert(children.end(), generated.begin(), generated.end());
+                } else { children.push_back(original[i]); children.push_back(original[i + 1]); }
+            }
+            // Star expansion changes field count/identity. Rebind the native
+            // STRUCT later rather than retaining its old positional proof.
+            const auto result = NodeFactory<CreateNamedStruct>::make(access, std::move(children));
+            result->copy_tags_from(*structure);
+            return result;
+        }
+        if (const auto array = access.cast<const CreateArray>(e); array && contains_star(array->children().to_vector()))
+            return array->with_new_children(expand_arguments(array->children().to_vector()));
+        // Murmur3Hash/XxHash64 await their permanent native expression classes;
+        // do not identify them by node_name or substitute a different hash.
+        if (const auto in = access.cast<const In>(e); in && contains_star(in->children().to_vector())) {
+            const auto result = NodeFactory<In>::make(access, in->value(), expand_arguments(in->list().to_vector()),
+                in->legacy_null_in_empty_behavior());
+            result->copy_tags_from(*in);
+            return result;
+        }
+        if (contains_star(e->children().to_vector()))
+            throw AnalysisException("INVALID_USAGE_OF_STAR_OR_REGEX", "", {{"elem", "'*'"},
+                {"prettyName", "expression `" + e->pretty_name() + "`"}}, e->origin(), "invalid star usage");
         return {};
     });
 }
@@ -139,19 +196,58 @@ LogicalPlan::Ptr ResolveReferences::do_apply(const Ptr &plan) const {
         if (const auto project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             if (contains_star({project->project_list().begin(), project->project_list().end()})) {
                 auto list = build_expanded_project_list([&] { const auto view = project->project_list(); return std::vector<LogicalPlan::Named>(view.begin(), view.end()); }(), project->child());
-                if (list.size() < project->project_list().size()) throw UnsupportedAnalysisPath("ResolveReferences trailing comma check after star expansion");
-                return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(list), project->child()); }();
+                auto access = CurrentAccess::get();
+                const auto expanded = NodeFactory<Project>::make(access, std::move(list), project->child());
+                if (expanded->project_list().size() < project->project_list().size())
+                    CheckAnalysis::check_trailing_comma_in_select(expanded, true);
+                return expanded;
             }
         }
         if (const auto filter = dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); filter && contains_star({filter->condition()}))
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, expand_star_expression(filter->condition(), filter->child()), filter->child()); }();
-        if (const auto aggregate = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); aggregate && contains_star([&] { const auto values = aggregate->aggregate_expressions(); return Expression::Children(values.begin(), values.end()); }()))
-            throw UnsupportedAnalysisPath("ResolveReferences Aggregate star/ordinal expansion");
+        if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(node);
+                aggregate && contains_star([&] {
+                    const auto values = aggregate->aggregate_expressions();
+                    return Expression::Children(values.begin(), values.end());
+                }())) {
+            for (auto group : aggregate->grouping_expressions())
+                if (CurrentAccess::get().cast<const UnresolvedOrdinal>(group))
+                    throw AnalysisException("STAR_GROUP_BY_POS", "", {}, aggregate->origin(), "star is not allowed with GROUP BY ordinal");
+            auto access = CurrentAccess::get();
+            const auto expanded = NodeFactory<Aggregate>::make(access, aggregate->grouping_expressions(),
+                build_expanded_project_list(aggregate->aggregate_expressions(), aggregate->child()), aggregate->child(), aggregate->hint());
+            if (expanded->aggregate_expressions().size() < aggregate->aggregate_expressions().size())
+                CheckAnalysis::check_trailing_comma_in_select(expanded, true);
+            return expanded;
+        }
         if (const auto metrics = dynamic_cast<const CollectMetrics *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); metrics && contains_star([&] { const auto values = metrics->metrics(); return Expression::Children(values.begin(), values.end()); }()))
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<CollectMetrics>::make(access, metrics->name(), build_expanded_project_list(metrics->metrics(), metrics->child()), metrics->child(), metrics->dataframe_id()); }();
         if (const auto generate = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); generate && contains_star([&] { const auto view = generate->generator()->children(); return Expression::Children(view.begin(), view.end()); }()))
-            throw UnsupportedAnalysisPath("ResolveReferences invalid star use in generator");
-        if (contains_star(node->expressions().to_vector())) throw UnsupportedAnalysisPath("ResolveReferences specialized star operator " + node->node_name());
+            throw AnalysisException("INVALID_USAGE_OF_STAR_OR_REGEX", "", {{"elem", "'*'"},
+                {"prettyName", "explode/json_tuple/UDTF"}}, node->origin(), "invalid star usage in generator");
+        if (const auto unpivot = CurrentAccess::get().cast<const Unpivot>(node)) {
+            const auto ids = unpivot->ids();
+            const auto values = unpivot->values();
+            const bool id_star = ids && contains_star(Expression::Children(ids->begin(), ids->end()));
+            const bool single_value = values && std::any_of(values->begin(), values->end(), [](const auto &row) { return row.size() == 1; });
+            const bool value_star = values && std::any_of(values->begin(), values->end(), [&](const auto &row) {
+                return contains_star(Expression::Children(row.begin(), row.end()));
+            });
+            if (id_star || (single_value && value_star)) {
+                std::optional<Unpivot::NamedList> expanded_ids;
+                std::optional<Unpivot::Values> expanded_values;
+                if (ids) expanded_ids = build_expanded_project_list(*ids, unpivot->child());
+                if (values) {
+                    expanded_values.emplace();
+                    for (const auto &row : *values)
+                        for (auto expanded : build_expanded_project_list(row, unpivot->child()))
+                            expanded_values->push_back(Unpivot::NamedList{expanded});
+                }
+                auto access = CurrentAccess::get();
+                return NodeFactory<Unpivot>::make(access, std::move(expanded_ids), std::move(expanded_values), unpivot->aliases(),
+                    unpivot->variable_column_name(), unpivot->value_column_names(), unpivot->child());
+            }
+        }
         if (const auto union_plan = dynamic_cast<const Union *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             LogicalPlan::Children children;
             bool changed = false;
