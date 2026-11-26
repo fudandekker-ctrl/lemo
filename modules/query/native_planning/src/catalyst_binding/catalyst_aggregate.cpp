@@ -2,6 +2,7 @@
 #include <duckdb/function/aggregate/distributive_functions.hpp>
 #include <core_functions/aggregate/distributive_functions.hpp>
 #include <core_functions/aggregate/regression_functions.hpp>
+#include <core_functions/aggregate/algebraic_functions.hpp>
 #include "lemo/plan/native_aggregate.hpp"
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include <duckdb/function/function_binder.hpp>
@@ -116,6 +117,38 @@ d::unique_ptr<d::BoundAggregateExpression> bind_sum_template(d::Connection &conn
         auto builtin = *functions.GetFunctionByArguments(*connection.context, {physical});
         builtin.SetName("sum");
         result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(inputs));
+    });
+    return result;
+}
+d::unique_ptr<d::BoundAggregateExpression> bind_statistical_template(d::Connection &connection,
+        const std::string &name,const std::vector<c::AnnotatedType> &types,
+        const std::optional<d::LogicalType> &raw_sum_type) {
+    if(name=="sum")return bind_sum_template(connection,types,raw_sum_type);
+    d::vector<d::unique_ptr<d::Expression>> arguments;
+    d::vector<d::LogicalType> inputs;
+    for(size_t i=0;i<types.size();++i) {
+        inputs.push_back(types[i].native_type);
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[i].native_type,i));
+    }
+    d::unique_ptr<d::BoundAggregateExpression> result;
+    connection.context->RunFunctionInTransaction([&] {
+        if(name=="avg") {
+            auto functions=d::AvgFun::GetFunctions();
+            auto builtin=*functions.GetFunctionByArguments(*connection.context,inputs);
+            builtin.SetName(name);
+            result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
+        } else {
+            // Caller proves numeric arity before entering the direct DOUBLE
+            // factory, so explicit casts cannot expand the source input domain.
+            auto builtin=name=="stddev_samp"?d::StdDevSampFun::GetFunction():
+                name=="stddev_pop"?d::StdDevPopFun::GetFunction():
+                name=="var_samp"?d::VarSampFun::GetFunction():
+                name=="var_pop"?d::VarPopFun::GetFunction():
+                name=="covar_samp"?d::CovarSampFun::GetFunction():
+                name=="covar_pop"?d::CovarPopFun::GetFunction():d::CorrFun::GetFunction();
+            builtin.SetName(name);
+            result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
+        }
     });
     return result;
 }
@@ -390,6 +423,27 @@ bool native_regression_combinable(d::Connection &connection,const c::AggregateFu
     (void)definition->restore(connection,true);
     return !actual->GetFilter() && !actual->IsDistinct() && !actual->GetOrderBys() &&
         actual->Function().HasStateCombineCallback() && actual->Function().HasGetStateTypeCallback();
+}
+bool native_statistical_combinable(d::Connection &connection,const c::AggregateFunction &function) {
+    if(native_regression_combinable(connection,function))return true;
+    const auto *native=dynamic_cast<const c::NativeAggregateFunction *>(&function);
+    if(!native || !native->binding_matches_input())return false;
+    const auto definition=c::CurrentAccess::get().cast<const Definition>(native->definition());
+    if(!definition)return false;
+    const auto &name=definition->name();
+    const bool pair=name=="covar_pop" || name=="covar_samp" || name=="corr";
+    const bool single=name=="sum" || name=="avg" || name=="stddev_pop" || name=="stddev_samp" ||
+        name=="var_pop" || name=="var_samp";
+    if((!pair && !single) || native->children().size()!=(pair?size_t(2):size_t(1)))return false;
+    for(const auto &argument:definition->argument_types())if(!argument.native_type.IsNumeric())return false;
+    // Source Sum/Average/CentralMomentAgg/Covariance/PearsonCorrelation all
+    // merge partial states. Preserve native floating order metadata and prove
+    // the actual fixed implementation, including decimal scale/casts/bind data.
+    const auto actual=definition->restore(connection,false);
+    const auto expected=bind_statistical_template(connection,name,definition->argument_types(),definition->raw_sum_type());
+    if(!same_sum_kernel(*actual,*expected))return false;
+    (void)definition->restore(connection,true);
+    return actual->Function().HasStateCombineCallback() && actual->Function().HasGetStateTypeCallback();
 }
 std::optional<bool> native_first_ignore_nulls(duckdb::Connection &connection, const catalyst::AggregateFunction &function) {
     auto access = execution::CurrentAccess::get();

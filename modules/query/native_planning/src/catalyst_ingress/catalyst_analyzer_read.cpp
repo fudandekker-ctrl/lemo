@@ -276,7 +276,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         if (lambda_scope || !aggregate_scope || aggregate->mode()!=c::AggregateMode::Complete ||
                 !function || (function->order_dependent() &&
                  native_first_ignore_nulls(connection,*function) != std::optional<bool>(true) &&
-                 !native_boolean_first(connection,*function) && !native_regression_combinable(connection,*function)))
+                 !native_boolean_first(connection,*function) && !native_statistical_combinable(connection,*function)))
             unsupported("native read Aggregate requires qualified bound native functions");
         // DISTINCT is a logical instruction here. RewriteDistinctAggregates
         // and AggUtils own its relational lowering; the actual RDD producer

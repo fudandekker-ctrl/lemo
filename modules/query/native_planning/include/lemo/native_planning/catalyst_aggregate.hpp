@@ -74,6 +74,9 @@ bool native_tuple_count(const catalyst::AggregateFunction &);
 // Fixed regression states have source-defined merge semantics. Keep their
 // native floating-point order-dependence metadata; this is not a sort proof.
 bool native_regression_combinable(duckdb::Connection &, const catalyst::AggregateFunction &);
+// Numeric Sum/Avg, moments, covariance/correlation and the regression family:
+// authenticate fixed kernels and native state without claiming order invariance.
+bool native_statistical_combinable(duckdb::Connection &, const catalyst::AggregateFunction &);
 // Exact BOOLEAN first(..., false), required by predicate-subquery wrappers.
 // Its native order dependence remains visible; this does not certify sorting.
 bool native_boolean_first(duckdb::Connection &,const catalyst::AggregateFunction &);
