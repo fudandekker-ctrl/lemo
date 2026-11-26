@@ -1686,7 +1686,19 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         for (auto parent : dependencies[id]) visit(parent,depth+1);
         colors[id] = 2; order.push_back(id);
     };
-    visit(plan.result_stage,0); require(order.size() == stages.size(), "unreachable stage");
+    visit(plan.result_stage,0);
+    const std::set<uint32_t> active(order.begin(),order.end());
+    std::set<uint32_t> declared;
+    for(const auto *stage:plan.original_stages)if(plan.historical_stages.count(stage->id)) {
+        require(stage->id!=plan.result_stage && !stage->table_output && !stage->exchanges.empty() &&
+            std::all_of(stage->exchanges.begin(),stage->exchanges.end(),[](const auto &edge) { return edge.kind==ExchangeKind::Hash; }),
+            "historical Stage requires a nonterminal pure-read Hash cut");
+        declared.insert(stage->id);
+    }
+    require(declared==plan.historical_stages,"historical domain names a foreign Stage");
+    for(auto id:plan.historical_nodes)require(!active.count(id),"historical Stage is still required by Result");
+    for(auto id:plan.historical_nodes)visit(id,0);
+    require(order.size()==stages.size(),"unreachable stage outside the declared historical domain");
     for (const auto &stage : plan.stages) if (!reused.count(stage.id) && !stage.shuffle_reads.empty()) {
         require(stage.native_fragment.has_value(),"ambiguous physical Shuffle reads");
         const auto actual = plan_analysis_detail::analyze(plan,stage);
@@ -1733,7 +1745,7 @@ void validate_general_range_inputs(const ExecutionPlan &plan,const ExecutionPlan
             input.checked_computations.push_back(child);
         }
         for(auto &task:input.tasks)task.output_ports={{0,OutputLayout::Single,1,0,0}};
-        ExecutionPlan semantic=copy_plan_header(plan);semantic.result_stage=action.id;semantic.result_port=0;
+        ExecutionPlan semantic=copy_plan_header(plan);semantic.result_stage=action.id;semantic.result_port=0;semantic.historical_stages.clear();
         std::set<uint32_t> reachable;std::vector<uint32_t> pending{action.id};
         while(!pending.empty()) {
             const auto id=pending.back();pending.pop_back();if(!reachable.insert(id).second)continue;
@@ -1772,6 +1784,7 @@ std::set<uint32_t> selected_range_actions(const ExecutionPlan &plan) {
 }
 } // namespace
 std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
+    validate_plan_header(plan);
     require(!plan.stages.empty() && plan.stages.size()<=10000,"invalid stage count");
     auto checked=build_validation_evidence(plan,nullptr);
     for(const auto &stage:plan.stages)if(stage.native_fragment && is_native_region(*stage.native_fragment) && !stage.shuffle_reads.empty()) {
@@ -1787,6 +1800,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
 bool execution_plan_matches_validation(const ExecutionPlan &plan,
         const std::shared_ptr<const ExecutionPlanValidation> &proof) {
     if (!proof || !plan_comparison_detail::Comparison::same_header(plan, proof->header) ||
+            plan.historical_stages != proof->header.historical_stages ||
             plan.stages.size() != proof->stages.size()) return false;
     std::set<uint32_t> seen;
     for (const auto &stage : plan.stages) {

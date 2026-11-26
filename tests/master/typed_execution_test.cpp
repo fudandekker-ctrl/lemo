@@ -313,7 +313,7 @@ void source_stage_observer_contract(const fs::path &root) {
     host.invoke([&](e::PlanningOwnerAccess &access) {
         bool revoked = false; try { (void)access.borrow(stage)->runtime()->runtime_statistics(access.borrow(exchange)); } catch (const std::exception &) { revoked = true; }
         require(revoked,"invalidated source runtime cannot expose stale statistics");
-        old_stage = stage;
+        old_stage = access.export_root(access.borrow(stage));
         const auto original_context = access.borrow(controller)->context();
         require(original_context->find_stage(access.borrow(exchange)->canonicalized())->outcome()==access.borrow(old_stage)->outcome(),
             "old generation occupies the actual source reuse cache before recovery");
@@ -708,11 +708,11 @@ void shuffle_read_contract(const fs::path &root) {
         const auto standalone = coalesce_shuffle_reads(plan,3,source);
         require(standalone && standalone->task_groups == candidate->task_groups &&
             same_adaptive_plan(standalone->plan,revised),"standalone and snapshot candidate task bindings differ");
-        require(wire.rfind("LEMO_EXECUTION_PLAN 25\n",0) == 0 && wire.find("physical_read") == std::string::npos,
+        require(wire.rfind("LEMO_EXECUTION_PLAN 26\n",0) == 0 && wire.find("physical_read") == std::string::npos,
             "retired read descriptor or plan version emitted");
         for (uint32_t version = 18; version <= 24; ++version) {
             auto retired = wire;
-            retired.replace(0,std::string("LEMO_EXECUTION_PLAN 25").size(),
+            retired.replace(0,std::string("LEMO_EXECUTION_PLAN 26").size(),
                 "LEMO_EXECUTION_PLAN " + std::to_string(version));
             bool rejected = false;
             try { (void)decode_plan(retired,query); }
@@ -925,12 +925,12 @@ int main() {
                 require(rejected, "unsupported Stage fragment did not reach the expected validation boundary");
             }
             const auto encoded = encode_plan(plan,"retired-read");
-            require(encoded.rfind("LEMO_EXECUTION_PLAN 25\n",0)==0 &&
+            require(encoded.rfind("LEMO_EXECUTION_PLAN 26\n",0)==0 &&
                 encoded.find("local_plan")==std::string::npos && encoded.find("task_plan")==std::string::npos &&
                 encoded.find("SELECT * FROM input")==std::string::npos &&
                 encoded.find("explicit_read_sets")==std::string::npos,"retired plan placeholders emitted");
-            for(unsigned version=13;version<=24;++version) {
-                auto old=encoded;old.replace(0,std::string("LEMO_EXECUTION_PLAN 25").size(),
+            for(unsigned version=13;version<=25;++version) {
+                auto old=encoded;old.replace(0,std::string("LEMO_EXECUTION_PLAN 26").size(),
                     "LEMO_EXECUTION_PLAN "+std::to_string(version));
                 bool rejected=false;
                 try {(void)decode_plan(old,"retired-read");}catch(const std::exception &){rejected=true;}

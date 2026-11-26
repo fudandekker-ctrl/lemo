@@ -98,6 +98,9 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
         << "\nresult " << plan.result_stage
         << "\nstrategy " << wire_quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
     out << "result_port " << plan.result_port << '\n';
+    out << "historical_stages " << plan.historical_stages.size();
+    for (auto id : plan.historical_stages) out << ' ' << id;
+    out << '\n';
     for (const auto &s : plan.snapshots)
         out << "snapshot " << wire_quoted(s.table_id) << ' ' << s.catalog_revision << ' '
             << s.snapshot_id << ' ' << wire_quoted(s.metadata_uri) << '\n';
@@ -296,6 +299,8 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     r.field("strategy"); plan.strategy_reason = r.quoted();
     r.field("snapshots"); const auto snapshots = r.count();
     r.field("result_port"); plan.result_port = r.number();
+    r.field("historical_stages"); const auto historical = r.count();
+    for (uint64_t i = 0; i < historical; ++i) plan.historical_stages.push_back(r.number());
     for (uint64_t i = 0; i < snapshots; ++i) {
         r.field("snapshot"); SourceSnapshot s; s.table_id = r.quoted();
         s.catalog_revision = static_cast<int64_t>(r.number(INT64_MAX));

@@ -28,6 +28,27 @@ bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::A
     for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
     return true;
 }
+// AQE wrappers execute to an already-issued native reader. Compile against
+// that reader's region only after proving each substituted child returned the
+// exact RDD handed to this backend; structural equality cannot mint a reader.
+template<class T> e::PlanningBorrow<const T> actual_input_regions(e::PlanningBorrow<const T> node,
+        const std::vector<NativeBatchPlanningRDD::Ptr> &inputs) {
+    require(bool(node),"native input alignment requires its actual physical node");
+    auto access=e::CurrentAccess::get();const auto children=node->children();
+    require(children.size()==inputs.size(),"native input alignment changed child arity");
+    e::SparkPlan::Children regions;bool changed=false;
+    for(size_t i=0;i<children.size();++i) {
+        const auto &input=inputs[i];
+        require(bool(input),"native input alignment requires actual native RDDs");
+        if(!children[i]->fast_equals(*input->region())) {
+            require(children[i]->execute()==input && same_attributes(children[i]->output(),input->region()->output()),
+                "native input alignment has a foreign RDD or changed output");
+            changed=true;
+        }
+        regions.push_back(input->region());
+    }
+    return changed?access.cast<const T>(node->make_copy(std::move(regions))):node;
+}
 }
 NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(int32_t requested,
         const rdd::RDDNode::Partitions &parents) const {
@@ -133,8 +154,9 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e
         BatchRDDPtr input, NativeSortBinding::Ptr sort_binding, NativeLimitBinding::Ptr limit_binding) const {
     auto access = e::CurrentAccess::get();
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    NativeNarrowPlanningRDD::validate_input(node, parent, sort_binding, limit_binding, services(), context());
-    auto result = c::NodeFactory<NativeNarrowPlanningRDD>::make(access, node, parent, services_attachment(), sort_binding, limit_binding);
+    auto actual=actual_input_regions(node,{parent});
+    NativeNarrowPlanningRDD::validate_input(actual, parent, sort_binding, limit_binding, services(), context());
+    auto result = c::NodeFactory<NativeNarrowPlanningRDD>::make(access, actual, parent, services_attachment(), sort_binding, limit_binding);
     (void)native_expand_input(*result);
     return result;
 }
@@ -156,6 +178,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort(e::Planni
     auto access = e::CurrentAccess::get();
     require(bool(node), "native Sort backend requires its actual physical Sort");
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
+    node=actual_input_regions(node,{parent});
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if (parent && native_expand_in_local_lineage(*parent)) {
         require(!node->global(), "Expand Sort requires its actual partition-local scope");
@@ -182,6 +205,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
         e::PlanningBorrow<const e::exchange::ShuffleExchangeExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get();
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
+    node=actual_input_regions(node,{parent});
     // Exchange consumes the actual computed parent output, independent of its
     // leaf family. Hash qualification below binds that complete output layout;
     // tracing back to OneRow/Range would reject legal projected business keys.
@@ -256,6 +280,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_merge_joi
         e::PlanningBorrow<const e::joins::SortMergeJoinExec> node, BatchRDDPtr left, BatchRDDPtr right) const {
     auto access=e::CurrentAccess::get();
     auto l=access.cast<const NativeBatchPlanningRDD>(left),r=access.cast<const NativeBatchPlanningRDD>(right);
+    node=actual_input_regions(node,{l,r});
     require(l && r && l->context()==context() && r->context()==context() && l->services()==services() && r->services()==services(),
         "native SMJ backend requires actual same-query inputs");
     return c::NodeFactory<NativeJoinPlanningRDD>::make(access,node,l,r,services_attachment());
@@ -265,6 +290,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffled_hash_
     auto access = e::CurrentAccess::get();
     auto l = access.cast<const NativeShuffledPlanningRDD>(left);
     auto r = access.cast<const NativeShuffledPlanningRDD>(right);
+    node=actual_input_regions(node,{l,r});
     require(node && l && r && l->context() == context() && r->context() == context() &&
         l->services() == services() && r->services() == services(), "native Join backend requires actual same-query Hash Shuffle RDDs");
     return c::NodeFactory<NativeJoinPlanningRDD>::make(access, node, l, r, services_attachment());
@@ -272,6 +298,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffled_hash_
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::hash_aggregate(
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
+    node=actual_input_regions(node,{parent});
     if (!parent || !native_expand_in_local_lineage(*parent)) require_non_one_row_parent(parent);
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native aggregate backend requires its actual same-query parent RDD");
@@ -282,6 +309,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::hash_aggregate
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_aggregate(
         e::PlanningBorrow<const e::aggregate::SortAggregateExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
+    node=actual_input_regions(node,{parent});
     require_non_one_row_parent(parent);
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native Sort aggregate backend requires its actual same-query parent RDD");

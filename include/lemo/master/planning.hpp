@@ -11,6 +11,7 @@
 namespace lemo {
 class AdaptiveControllerContext;
 struct SourceAdaptiveRevision;
+struct NativeJobCompilation;
 // Configure the existing result tasks to write table candidates. No new Stage,
 // shuffle, or transaction commit is introduced. Target constraints are checked
 // by the output writer, independently of the fragment's inferred nullability.
@@ -90,6 +91,9 @@ struct SourceAdaptiveRevision {
     // SourceReplan only: exact old Stage IDs absent from the next version.
     // Retirement never authorizes changing an attempted or materialized Stage.
     std::vector<uint32_t> retired_stages = {};
+    // Required for SourceReplan: issued by actual candidate RDD lowering,
+    // installed with the EP before any new source Stage can be submitted.
+    std::shared_ptr<const NativeJobCompilation> native_job;
 };
 // Live admission exposes no mutable computation graph. Copying a revision only
 // shares the immutable version and copies its small declared-change metadata.

@@ -602,7 +602,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
             if (reader) {
                 nd::require(stage->native_fragment && stage->native_fragment->output_schema == reader->input_schema(),
                     "source AQE reader layout differs from original EP producer");
-                validate_native_aqe_shuffle_reader(binding.exchange,reader,binding.shuffle_id,int32_t(tasks.size()),int32_t(binding.buckets));
+                validate_native_aqe_shuffle_reader(binding.exchange,reader,binding.shuffle_id,reader->parent()->get_num_partitions(),int32_t(binding.buckets));
                 readers.emplace(binding.exchange_id,access.member(e::PlanningRDD::Ptr(reader)));
             }
             maps.emplace(binding.exchange_id, std::move(tasks));
@@ -611,8 +611,63 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
     }
 public:
     State(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
+    void retain_from(e::PlanningBorrow<const State> before, std::shared_ptr<const ExecutionPlanSnapshot> base) const {
+        nd::require(before && !before->closed_ && !before->result_reads_ && before->claimed_ &&
+            before->fields_.get<9>().get() == base && fields_.get<1>() == base->query(),
+            "source registry revision has a stale or foreign base");
+        const auto values = bindings();
+        for (const auto &old : before->bindings()) {
+            if (!before->fields_.get<4>().count(old.exchange_id)) continue;
+            const auto found = std::find_if(values.begin(),values.end(),[&](const auto &b) {
+                return b.exchange_id == old.exchange_id;
+            });
+            nd::require(found != values.end() && found->exchange == old.exchange && found->reader == old.reader &&
+                found->shuffle_id == old.shuffle_id && found->producer_stage == old.producer_stage &&
+                found->output_port == old.output_port && found->buckets == old.buckets,
+                "source registry revision changed an issued cut");
+            fields_.get<4>().emplace(old.exchange_id,before->fields_.get<4>().at(old.exchange_id));
+            if (auto records=before->fields_.get<5>().find(old.exchange_id);records!=before->fields_.get<5>().end())
+                fields_.get<5>().emplace(old.exchange_id,records->second);
+            if (before->fields_.get<6>().count(old.exchange_id)) fields_.get<6>().insert(old.exchange_id);
+        }
+        // StageStatistics deliberately retain the original query digest across
+        // execution versions; current Task/layout authentication uses field 9.
+        fields_.get<2>() = before->fields_.get<2>();
+        fields_.get<7>() = before->fields_.get<7>();
+        derived_.get<0>() = before->derived_.get<0>();
+        historical_.get<0>() = before->historical_.get<0>();
+        coalesced_stages_.get<0>() = before->coalesced_stages_.get<0>();
+        revision_base_ = c::qualify_native(base);
+    }
+    void claim_revision(e::PlanningBorrow<const State> before, std::shared_ptr<const ExecutionPlanSnapshot> base) const {
+        nd::require(!claimed_ && !closed_ && before && before->claimed_ && !before->closed_ &&
+            !before->result_reads_ && revision_base_ && revision_base_->get() == base && before->fields_.get<9>().get() == base,
+            "source registry installation receipt is stale");
+        claimed_ = true;
+    }
     void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v); fields_.Trace(v); derived_.Trace(v); historical_.Trace(v); coalesced_stages_.Trace(v); v->Trace(admitted_result_); }
-    std::vector<NativeShuffleQueryStageBinding> bindings() const { return e::CurrentAccess::get().local(fields_.get<0>())->bindings(); }
+    std::vector<NativeShuffleQueryStageBinding> bindings() const {
+        auto access=e::CurrentAccess::get();auto values=access.local(fields_.get<0>())->bindings();
+        for(auto &binding:values) {
+            const auto reader=fields_.get<8>().find(binding.exchange_id);
+            if(reader!=fields_.get<8>().end())binding.reader=access.cast<const NativeShuffledPlanningRDD>(access.local(reader->second));
+        }
+        return values;
+    }
+    bool required_source(uint32_t producer) const {
+        const auto &plan=fields_.get<9>().get()->plan();
+        std::set<uint32_t> seen;std::vector<uint32_t> pending{plan.result_stage};
+        while(!pending.empty()) {
+            const auto id=pending.back();pending.pop_back();
+            if(id==producer)return true;
+            if(!seen.insert(id).second)continue;
+            const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s) { return s.id==id; });
+            nd::require(stage!=plan.stages.end(),"source registry dependency is absent");
+            for(const auto &task:stage->tasks)for(const auto &input:task.inputs)
+                if(input.producer)pending.push_back(input.producer->stage_id);
+        }
+        return false;
+    }
     NativeShuffleQueryStageBinding binding(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
         const auto values = bindings();
         for (const auto &value : values) if (value.exchange == exchange) return value;
@@ -887,7 +942,10 @@ public:
             "native Result handoff requires one pending source Result submission");
         const auto values = bindings();
         nd::require(std::all_of(fields_.get<6>().begin(),fields_.get<6>().end(),
-                [&](auto id) { return historical_.get<0>().count(id); }),
+                [&](auto id) {
+                    const auto b=std::find_if(values.begin(),values.end(),[&](const auto &value) { return value.exchange_id==id; });
+                    return historical_.get<0>().count(id) || (b!=values.end() && !required_source(b->producer_stage));
+                }),
             "native Result recovery requires current ordinary Hash read domains");
         std::set<uint32_t> sources;
         std::set<uint32_t> visiting;
@@ -958,7 +1016,9 @@ public:
             return parents;
         };
         const auto roots=visit(result->plan(),0);
-        nd::require(sources.size() == values.size(),"native Result handoff omitted a registered source domain");
+        for(const auto &binding:values)
+            nd::require(bool(sources.count(binding.exchange_id))==required_source(binding.producer_stage),
+                "native Result handoff differs from its installed reachable source domain");
         if(multiple_domains)nd::require(roots==fields_.get<10>().at(fields_.get<9>().get()->plan().result_stage),
             "Result Hash DAG changed its actual root dependency frontier");
         result_reads_ = true;
@@ -975,7 +1035,8 @@ public:
         // Renewal by one controller must not consume another controller's
         // recovery notification. Keep the actual old outcome witnesses for
         // this query; each controller tracks its own retired outcomes.
-        for (auto stage : fields_.get<7>()) result.push_back(access.local(stage));
+        for (auto stage : fields_.get<7>())
+            if(required_source(binding(access.local(stage)->shuffle()).producer_stage))result.push_back(access.local(stage));
         return result;
     }
     nd::Generation &synchronize(nd::Runtime &runtime, uint32_t id) const {
@@ -1049,6 +1110,9 @@ public:
             if (value.source && std::find(value.source->statistics.selected.begin(), value.source->statistics.selected.end(), identity) != value.source->statistics.selected.end()) {
                 if (value.invalidated) continue; // A late old notice cannot revoke the replacement runtime.
                 value.invalidated = true; value.submission->revoke(); fields_.get<6>().insert(entry.first);
+                const auto values=bindings();
+                const auto binding=std::find_if(values.begin(),values.end(),[&](const auto &b) { return b.exchange_id==entry.first; });
+                if(binding!=values.end() && !required_source(binding->producer_stage))historical_.get<0>().insert(entry.first);
                 const auto records = fields_.get<5>().find(entry.first);
                 if (records != fields_.get<5>().end()) for (const auto &record : records->second) {
                     auto &retired = fields_.get<7>();
@@ -1109,6 +1173,7 @@ public:
         if (first) std::rethrow_exception(first);
     }
 private:
+    mutable std::optional<Snapshot> revision_base_;
     mutable cppgc::Member<const aq::StageMaterializationSubmission> admitted_result_;
     void settle_source(const NativeShuffleQueryStageBinding &b,const std::shared_ptr<const Materialization> &source,
             const std::shared_ptr<nd::Submission> &submission,const aq::MaterializationProducerGuard &producer) const {
@@ -1157,6 +1222,23 @@ void NativeSourceShuffleStageRegistry::handoff_result_reads(aq::StageMaterializa
 }
 NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::binding_for(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
     return e::CurrentAccess::get().local(state_)->binding(exchange);
+}
+std::vector<NativeShuffleQueryStageBinding> NativeSourceShuffleStageRegistry::bindings() const {
+    return e::CurrentAccess::get().local(state_)->bindings();
+}
+NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::prepare_revision(
+        std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed,
+        std::vector<NativeShuffleQueryStageBinding> bindings) const {
+    auto access = e::CurrentAccess::get();
+    auto prepared = create(access,std::move(proposed),std::move(bindings));
+    access.local(prepared->state_)->retain_from(access.local(state_),std::move(base));
+    return prepared;
+}
+void NativeSourceShuffleStageRegistry::install_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, Ptr prepared) const {
+    auto access = e::CurrentAccess::get();
+    nd::require(prepared && prepared != local_self<NativeSourceShuffleStageRegistry>(),"source registry requires a prepared version");
+    access.local(prepared->state_)->claim_revision(access.local(state_),std::move(base));
+    state_ = prepared->state_;
 }
 e::SparkPlan::Ptr NativeSourceShuffleStageRegistry::with_source_child(
         e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange,e::SparkPlan::Ptr child) const {

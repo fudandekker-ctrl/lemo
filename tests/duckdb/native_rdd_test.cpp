@@ -206,6 +206,10 @@ void actual_lineage(const Directory &directory) {
         physical->bind_rdd_backend(backend); physical->bind_rdd_backend(backend);
         auto rdd=test::native_rdd::cast<NativeNarrowPlanningRDD>(physical->execute());
         check(bool(rdd) && physical->execute()==rdd && splits.value()==1,"SparkPlan did not cache its real RDD or split once");
+        auto project=test::native_rdd::cast<e::ProjectExec>(physical);
+        auto filtered=test::native_rdd::cast<NativeNarrowPlanningRDD>(rdd->parent());
+        check(project && filtered,"native lineage fixture must retain its Project/Filter chain");
+        rejects([&] { (void)backend->project(project,filtered->parent()); },"foreign RDD or changed output");
         check(rdd->region()!=physical && rdd->region()->output().size()==3 &&
             rdd->region()->output()[0]->name()=="duplicate" && rdd->region()->output()[1]->name()=="duplicate",
             "detached physical region lost duplicate public output ordinals");
@@ -378,7 +382,8 @@ void expand_source_domains(const Directory &directory) {
             else if (shape==2) seed=test::native_rdd::make<e::RDDScanExec>();
             else if (shape==3) seed=test::native_rdd::make<e::EmptyRelationExec>(test::native_rdd::make<c::OneRowRelation>());
             else {
-                auto connection=NativePlanningConnection::create();
+                d::DuckDB database(nullptr);
+                auto connection=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
                 auto result=connection.get()->Query(shape==4?"SELECT * FROM (VALUES (NULL::BIGINT),(2),(2))t(k)":"SELECT NULL::BIGINT k WHERE false");
                 if(result->HasError())result->ThrowError();
                 std::vector<d::unique_ptr<d::DataChunk>> chunks;

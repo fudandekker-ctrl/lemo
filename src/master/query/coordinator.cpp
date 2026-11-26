@@ -325,6 +325,7 @@ struct NetworkCoordinator::Impl {
         check(!used, "coordinator instances run one query only");
         check(!definition || definition->query() == query,"execution definition belongs to another query");
         auto active_plan = definition ? std::move(definition) : make_plan_snapshot(original_plan, query);
+        check(active_plan->plan().historical_stages.empty(),"initial execution cannot claim an AQE historical Stage domain");
         const auto plan = [&]() -> const ExecutionPlan & { return active_plan->plan(); };
         const auto policy_plan = physical_plan;
         const auto *shuffle_policy = policy_plan && policy_plan->shuffle_read_policy
@@ -662,20 +663,22 @@ struct NetworkCoordinator::Impl {
                         const auto revised=std::find_if(candidate.plan().stages.begin(),candidate.plan().stages.end(),
                             [&](const auto &stage){return stage.id==stage_id;});
                         check(revised!=candidate.plan().stages.end(),"adaptive revised stage missing");
-                        const auto &previous=find_stage(stage_id);
+                        const auto previous=std::find_if(plan().stages.begin(),plan().stages.end(),
+                            [&](const auto &stage){return stage.id==stage_id;});
                         for(const auto &task:revised->tasks) {
                             auto &base=candidate_bases[{revised->id,task.native_variant}];
                             // Task domains change independently of computation. Reuse
                             // only an exactly identical fragment and table action.
-                            const bool same_computation=task.native_variant<=previous.native_variants.size() &&
-                                same_native_task_fragment(plan_native_fragment(*revised,task),plan_native_fragment(previous,task)) &&
-                                bool(revised->table_output)==bool(previous.table_output) &&
-                                (!revised->table_output || (revised->table_output->port==previous.table_output->port &&
-                                    revised->table_output->schema==previous.table_output->schema &&
-                                    revised->table_output->destination==previous.table_output->destination &&
-                                    revised->table_output->identity_partition_source==previous.table_output->identity_partition_source &&
-                                    revised->table_output->upload_registry==previous.table_output->upload_registry &&
-                                    revised->table_output->count_matched_rows==previous.table_output->count_matched_rows));
+                            const bool same_computation=previous!=plan().stages.end() &&
+                                task.native_variant<=previous->native_variants.size() &&
+                                same_native_task_fragment(plan_native_fragment(*revised,task),plan_native_fragment(*previous,task)) &&
+                                bool(revised->table_output)==bool(previous->table_output) &&
+                                (!revised->table_output || (revised->table_output->port==previous->table_output->port &&
+                                    revised->table_output->schema==previous->table_output->schema &&
+                                    revised->table_output->destination==previous->table_output->destination &&
+                                    revised->table_output->identity_partition_source==previous->table_output->identity_partition_source &&
+                                    revised->table_output->upload_registry==previous->table_output->upload_registry &&
+                                    revised->table_output->count_matched_rows==previous->table_output->count_matched_rows));
                             if(admitted_computations.insert({revised->id,task.native_variant}).second && (!base || !same_computation)) {
                                 base=candidate.snapshot->task_base(revised->id,task.native_variant);
                             }
@@ -686,13 +689,24 @@ struct NetworkCoordinator::Impl {
                     return true;
         };
         const auto install_adaptive_candidate = [&](AdaptivePlanState::PreparedRevision prepared, auto &candidate_bases,
-                const AdaptivePlanState::CurrentMaterialization &current_sources) {
+                const AdaptivePlanState::CurrentMaterialization &current_sources,
+                std::shared_ptr<const NativeJobCompilation> compilation = {}) {
+            std::optional<NativeJobExecution::PlanInstallation> job_installation;
+            if (native_job) job_installation.emplace(native_job->prepare_plan(prepared.proof(), std::move(compilation)));
             adaptive_state->commit_revision(std::move(prepared), [&](const auto &installation) {
                 const auto &decision = installation.revision();
                 auto next_plan = decision.snapshot;
-                dag.replace_unstarted_tasks(next_plan, decision.revised_stages, [&] {
-                    outputs->replace_unstarted_tasks(next_plan->plan(), decision.revised_stages, &installation.proof());
-                });
+                const auto install_outputs = [&] {
+                    if (installation.proof().graph_replacement())
+                        outputs->replace_unstarted_graph(installation.proof(), decision.revised_stages);
+                    else outputs->replace_unstarted_tasks(next_plan->plan(), decision.revised_stages, &installation.proof());
+                    if (job_installation) native_job->install_plan(std::move(*job_installation));
+                };
+                if (installation.proof().graph_replacement())
+                    dag.replace_unstarted_graph(installation.proof(), decision.revised_stages, install_outputs);
+                else dag.replace_unstarted_tasks(next_plan, decision.revised_stages, install_outputs);
+                for (auto stage : decision.revised_stages) checked_stages.erase(stage);
+                for (auto stage : decision.retired_stages) checked_stages.erase(stage);
                 active_plan.swap(next_plan);
                 task_bases.swap(candidate_bases);
             }, current_sources);
@@ -714,22 +728,33 @@ struct NetworkCoordinator::Impl {
                     return outputs->materialization_snapshot(producer);
                 };
                 auto candidate_bases = task_bases;
+                for (auto it=candidate_bases.begin();it!=candidate_bases.end();) {
+                    if(std::find(candidate->retired_stages.begin(),candidate->retired_stages.end(),it->first.first)!=candidate->retired_stages.end())
+                        it=candidate_bases.erase(it);
+                    else ++it;
+                }
                 std::set<std::pair<uint32_t,uint32_t>> admitted_computations;
                 const auto proposed = candidate->decision.snapshot;
+                const auto candidate_job = candidate->native_job;
+                const bool graph_replacement = candidate->decision.rule == AdaptiveRule::SourceReplan;
                 auto prepared = adaptive_state->prepare_source_revision(std::move(*candidate), selected,
                     [&](const AdaptivePlanRevision &revision) {
                         return admit_adaptive_candidate(revision, candidate_bases, admitted_computations);
                     });
                 const bool installed = prepared.has_value();
                 const auto tasks_before = find_stage(id).tasks.size();
-                if (prepared) install_adaptive_candidate(std::move(*prepared), candidate_bases, selected);
+                if (prepared) install_adaptive_candidate(std::move(*prepared), candidate_bases, selected, candidate_job);
                 materialization_observer->finish_source_revision(base, proposed, installed);
                 check(active_plan == (installed ? proposed : base), "source outcome callback changed installed EP");
                 if (installed) capture_log([&] {
                     LogRecord record("master", "aqe", "INFO", "adaptive_source_revision");
                     record.context(query_context()).field("stage_id", id)
+                        .field("graph_replacement", graph_replacement)
+                        .field("plan_sha256", proposed->sha256())
+                        .field("stages_after", uint64_t(proposed->plan().stages.size()))
                         .field("tasks_before", uint64_t(tasks_before))
-                        .field("tasks_after", uint64_t(find_stage(id).tasks.size()));
+                        .field("tasks_after", uint64_t(std::any_of(plan().stages.begin(),plan().stages.end(),
+                            [&](const auto &stage) { return stage.id==id; }) ? find_stage(id).tasks.size() : 0));
                     diagnostics->events.append(log_message(std::move(record)));
                 });
                 return;

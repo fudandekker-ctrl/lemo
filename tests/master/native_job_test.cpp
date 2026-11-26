@@ -2,6 +2,7 @@
 #include "../selected_output_fixture.hpp"
 #include "../rdd/context_fixture.hpp"
 #include "lemo/master/native_job.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/cli/native_result_action.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/master/stage_outputs.hpp"
@@ -410,8 +411,90 @@ void listener_and_terminal_cleanup() {
         check(f.state->failures == 1, "terminal source cleanup is idempotent");
     }
 }
+void source_graph_installation() {
+    for (const bool empty : {false,true}) {
+        Fixture f;
+        f.owner->before_begin(f.snapshot,0,1,{2,5});
+        f.select(0,2);f.select(0,5);f.outputs->commit(0,1);f.owner->stage_completed(0,1);
+        const auto selected=f.outputs->materialization_snapshot(0);
+        auto plan=f.plan;
+        if(!empty) {
+            auto &target=plan.stages.back().tasks.front();
+            const auto &other=plan.stages.back().tasks.back();
+            for(const auto &input:other.inputs) {
+                target.input_ports.front().inputs.push_back(uint32_t(target.inputs.size()));
+                target.inputs.push_back(input);
+            }
+        }
+        plan.stages.back().tasks.resize(empty?0:1);
+        if(empty)plan.historical_stages={0};
+        auto snapshot=make_plan_snapshot(plan,f.snapshot->query(),f.snapshot);
+        if(empty) {
+            const auto wire=encode_plan(plan,f.snapshot->query());
+            check(wire.rfind("LEMO_EXECUTION_PLAN 26\n",0)==0 &&
+                decode_plan(wire,f.snapshot->query()).historical_stages==std::vector<uint32_t>{0},
+                "historical Stage membership must survive the current versioned codec");
+            auto old_wire=wire;old_wire.replace(0,std::string("LEMO_EXECUTION_PLAN 26").size(),"LEMO_EXECUTION_PLAN 25");
+            rejects([&] { (void)decode_plan(old_wire,f.snapshot->query()); });
+            auto invalid=plan;invalid.historical_stages.clear();rejects([&] { (void)validate_plan(invalid); });
+            invalid=plan;invalid.historical_stages={0,0};rejects([&] { (void)validate_plan(invalid); });
+            invalid=plan;invalid.historical_stages={99};rejects([&] { (void)validate_plan(invalid); });
+            invalid=plan;invalid.historical_stages={1};rejects([&] { (void)validate_plan(invalid); });
+            invalid=f.plan;invalid.historical_stages={0};rejects([&] { (void)validate_plan(invalid); });
+            rejects([&] { AdaptivePlanState initial(snapshot); });
+            rejects([&] { NativeJobExecution initial(f.compilation,snapshot,f.outputs,AsyncLogFile{}); });
+        }
+        AdaptiveResultPlan decision;
+        decision.snapshot=snapshot;decision.consumer_stage=1;decision.revised_stages={1};
+        decision.query_id=f.snapshot->query();decision.original_plan_sha256=f.snapshot->sha256();
+        decision.producer_stage=0;decision.producer_generation=selected->generation;
+        decision.selected=selected->statistics.selected;decision.rule=AdaptiveRule::SourceReplan;
+        SourceAdaptiveRevision proposal{f.snapshot,std::move(decision),{1},{selected}};
+        AdaptivePlanState state(f.snapshot);
+        const auto lookup=[&](uint32_t id) { return f.outputs->materialization_snapshot(id); };
+        check(!state.prepare_source_revision(proposal,lookup,[](const auto &) { return false; }) &&
+            state.validated_plan().snapshot()==f.snapshot && f.outputs->materialization_snapshot(0)==selected,
+            "Worker rejection preserves the installed graph and selected output owner");
+        auto interrupted=state.prepare_source_revision(proposal,lookup,[](const auto &) { return true; });
+        rejects([&] { state.commit_revision(std::move(*interrupted),[](const auto &) {
+            throw std::runtime_error("installation failure fixture");
+        },lookup); });
+        check(state.validated_plan().snapshot()==f.snapshot,"failed installation callback cannot publish a plan receipt");
+        auto prepared=state.prepare_source_revision(proposal,lookup,[](const auto &) { return true; });
+        check(bool(prepared),"source graph fixture requires a real authenticated revision proof");
+        auto compilation=std::make_shared<NativeJobCompilation>(*f.compilation);
+        if(empty)compilation->stages.back().parents.clear();
+        PlanValidationReuse reuse;validate_plan_reusing(plan,f.compilation->definition,compilation->definition,reuse);
+        rejects([&] { (void)f.owner->prepare_plan(prepared->proof()); });
+        auto foreign=std::make_shared<NativeJobCompilation>(*compilation);
+        foreign->stages[0].provenance=std::make_shared<s::NativeStageProvenance>(*foreign->stages[0].provenance);
+        rejects([&] { (void)f.owner->prepare_plan(prepared->proof(),foreign); });
+        foreign=std::make_shared<NativeJobCompilation>(*compilation);++foreign->result_stage;
+        rejects([&] { (void)f.owner->prepare_plan(prepared->proof(),foreign); });
+        auto token=f.owner->prepare_plan(prepared->proof(),compilation);
+        auto stale=f.owner->prepare_plan(prepared->proof(),compilation);
+        state.commit_revision(std::move(*prepared),[&](const auto &installation) {
+            f.outputs->replace_unstarted_graph(installation.proof(),installation.revision().revised_stages);
+            f.owner->install_plan(std::move(token));
+        },lookup);
+        rejects([&] { f.owner->install_plan(std::move(stale)); });
+        check(f.outputs->materialization_snapshot(0)==selected && !f.owner->job() && f.state->registrations==0,
+            "graph installation retains actual selected outputs without registering another action");
+        std::vector<uint32_t> missing;if(!empty)missing.push_back(2);
+        f.owner->before_begin(snapshot,1,1,missing);
+        const auto job=f.owner->job();
+        check(job && job->num_partitions==(empty?0:1) && f.state->registrations==1 &&
+            job->final_stage->id==f.compilation->result_stage,
+            "same native Result identity uses only the installed partition domain and original action callbacks");
+        auto after_result=proposal;after_result.base=snapshot;
+        after_result.decision.snapshot=make_plan_snapshot(plan,snapshot->query(),snapshot);
+        auto late=state.prepare_source_revision(after_result,lookup,[](const auto &) { return true; });
+        check(bool(late),"Result boundary fixture requires an otherwise current graph proof");
+        rejects([&] { (void)f.owner->prepare_plan(late->proof(),compilation); });
+    }
+}
 }
 int main() {
-    try { zero_result_job(); success_and_selection(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
+    try { source_graph_installation(); zero_result_job(); success_and_selection(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

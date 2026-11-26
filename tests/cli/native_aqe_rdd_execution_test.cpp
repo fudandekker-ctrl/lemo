@@ -21,6 +21,7 @@
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
@@ -33,6 +34,7 @@
 #include "lemo/master/materialization.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/plan/comparison.hpp"
+#include "lemo/catalyst/analysis/eliminate_subquery_aliases.hpp"
 #include "lemo/master/native_job.hpp"
 #include "lemo/scheduler/active_job.hpp"
 #include "lemo/scheduler/result_stage.hpp"
@@ -618,6 +620,18 @@ public:
     size_t rewrites() const { return rewrites_; }
     Ptr apply(const Ptr &plan) const override {
         auto access=e::CurrentAccess::get();
+        if(mode_==4 && !rewrites_)return plan->transform_down([&](const Ptr &node)->std::optional<Ptr> {
+            auto shuffle=access.cast<const e::exchange::ShuffleExchangeExec>(node);
+            auto hash=shuffle?access.cast<const c::HashPartitioning>(shuffle->output_partitioning()):Borrow<c::HashPartitioning>{};
+            if(!hash || hash->num_partitions()==2 || !shuffle->child()->exists([&](const Ptr &child) {
+                    return bool(access.cast<const e::adaptive::ShuffleQueryStageExec>(child));
+                }))return {};
+            ++rewrites_;
+            auto replacement=make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(hash->expressions(),2),
+                shuffle->child(),shuffle->shuffle_origin(),shuffle->advisory_partition_size());
+            if(auto logical=shuffle->logical_link())replacement->set_logical_link(logical);
+            return replacement;
+        });
         if(mode_==1 && plan->exists([&](const Ptr &node) { return bool(access.cast<const e::EmptyRelationExec>(node)); }))
             ++rewrites_;
         if(mode_<2) return plan;
@@ -2553,6 +2567,15 @@ void source_shuffle_recovery(const Directory &directory) {
 
 // Exercise the public application configuration, without a fixture service or
 // custom revision provider. The existing Coordinator invokes the actual action.
+DeliveredQueryResult execute_source_action(test::RegisteredCoordinator &coordinator,const CompiledQuery &query) {
+    auto copy=query;
+    auto definition=std::move(copy).bind_execution(coordinator.query_id());
+    auto factory=std::move(definition.result_action_factory);
+    if(!factory)return coordinator.execute_result(std::move(definition),QueryResultDelivery::LocalFile);
+    auto action=factory->create();check(bool(action),"source integration requires its actual Result action");
+    return action->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile);
+}
+
 void source_application_entry(const Directory &directory,const TableDefinition &fixed,const std::string &source,
         DuckDBExecutor &oracle,const std::vector<Endpoint> &workers) {
     auto runtime=NativePlanningRuntime::create_native_safe();
@@ -2582,7 +2605,7 @@ void source_application_entry(const Directory &directory,const TableDefinition &
     check(bool(execution.query.result_action_factory),"explicit application source mode did not install its actual Result action");
     NetworkOptions options;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;
     test::RegisteredCoordinator coordinator(directory.path/"source-application-entry",workers,options);
-    auto result=coordinator.execute_result(execution.query,QueryResultDelivery::LocalFile);
+    auto result=execute_source_action(coordinator,execution.query);
     size_t selected=0;
     for(const auto &attempt:coordinator.attempts())
         selected+=attempt.state=="selected" && attempt.identity.stage_id==execution.query.result_stage;
@@ -2607,16 +2630,53 @@ public:
     Ptr apply(const Ptr &plan) const override {
         auto access=e::CurrentAccess::get();
         if(plan->exists([&](const Ptr &node) { return bool(access.cast<const e::adaptive::LogicalQueryStage>(node)); }))return plan;
-        return access.local(fields_.get<0>());
+        // Extra optimizer rules run after FinishAnalysis; keep the injected
+        // resolved fixture in that phase's alias-free contract.
+        return make<c::EliminateSubqueryAliases>()->apply(access.local(fields_.get<0>()));
     }
     void Trace(cppgc::Visitor *visitor) const override { Rule::Trace(visitor);fields_.Trace(visitor); }
 private:
     c::PlanningFields<cppgc::Member<const c::LogicalPlan>> fields_;
 };
+// Extend the actual prepared input. Rebuilding a raw relation here would bypass
+// FinishAnalysis and native scan preparation, which precede extra rules.
+class PreparedChainedApplicationInput final : public c::Rule<c::LogicalPlan> {
+    using Connection=c::QualifiedNative<NativePlanningConnection>;
+    using GCArgs=std::tuple<Connection,bool>;
+    friend struct c::NodeFactory<PreparedChainedApplicationInput>;
+    static GCArgs prepare(e::PlanningOwnerAccess &,NativePlanningConnection connection,bool empty) {
+        return {c::qualify_native(std::move(connection)),empty};
+    }
+public:
+    PreparedChainedApplicationInput(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
+        : Rule(access,"test.PreparedChainedApplicationInput"),fields_(std::move(args)) {}
+    Ptr apply(const Ptr &plan) const override {
+        auto access=e::CurrentAccess::get();
+        if(plan->exists([&](const Ptr &node) { return bool(access.cast<const e::adaptive::LogicalQueryStage>(node)); }))return plan;
+        return plan->transform_down([&](const Ptr &node)->std::optional<Ptr> {
+            auto aggregate=access.cast<const c::Aggregate>(node);
+            if(!aggregate || aggregate->child()->exists([&](const Ptr &child) {
+                return bool(access.cast<const c::RepartitionByExpression>(child));
+            }))return std::nullopt;
+            const auto attrs=aggregate->child()->output();
+            check(attrs.size()==2,"prepared chained fixture must retain key and value");
+            Ptr child=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attrs[1]},aggregate->child(),std::optional<int32_t>(4));
+            if(fields_.get<1>()) {
+                auto predicate=CatalystExpressionCompiler(*fields_.get<0>().get().get(),c::AttributeSeq(attrs)).bind_comparison(
+                    make<c::EqualTo>(attrs[0],make<c::Literal>(d::Value::BIGINT(987654321))));
+                child=make<c::Filter>(predicate,child);
+            }
+            return aggregate->with_new_children({child});
+        });
+    }
+    void Trace(cppgc::Visitor *visitor) const override { Rule::Trace(visitor);fields_.Trace(visitor); }
+private:
+    c::PlanningFields<Connection,bool> fields_;
+};
 void source_chained_application_entry(const Directory &directory,const TableDefinition &fixed,const std::string &source,
-        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers) {
+        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,bool graph_only=false) {
     check(!NativeReadPlanningConfiguration{}.source_coalesced_aqe,"application source mode must remain opt-in");
-    for(int mode=0;mode<5;++mode) {
+    for(int mode=graph_only?5:0;mode<(graph_only?7:5);++mode) {
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto host=std::make_shared<e::PlanningHeapHost>();NativeReadPlanningRoots roots;
@@ -2624,6 +2684,11 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
         auto &block=query.native_blocks.front();const auto key=test::query_column(query,1,"key");
         block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
         test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+        if(graph_only) {
+            block.aggregates.push_back({"min",{TypeKind::BigInt},{test::query_column(query,1,"value")}});
+            test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)},
+                {"minimum",test::aggregate_reference({TypeKind::BigInt},2,true)}});
+        }
         host->invoke([&](e::PlanningOwnerAccess &access) {
             auto thread=util::ThreadContext::bind_root();
             auto connection=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
@@ -2632,9 +2697,17 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
             auto input=build_catalyst_query(*connection.get(),scan,make_native_fixed_read_builder(access,{{"orders",fixed}}));
             const auto attrs=input->output();
             auto repartition=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attrs[1]},input,std::optional<int32_t>(4));
+            c::LogicalPlan::Ptr reduced=repartition;
+            if(mode==6) {
+                auto predicate=CatalystExpressionCompiler(*connection.get(),c::AttributeSeq(attrs)).bind_comparison(
+                    make<c::EqualTo>(attrs[0],make<c::Literal>(d::Value::BIGINT(987654321))));
+                reduced=make<c::Filter>(predicate,repartition);
+            }
             auto target=make<c::Aggregate>(c::LogicalPlan::Expressions{attrs[0]},c::Aggregate::AggregateList{
-                attrs[0],make<c::Alias>(bind_native_count_star(*connection.get())->to_aggregate_expression(),"rows")},repartition);
-            auto experimental=make<sql::ExperimentalMethods>();experimental->set_extra_optimizations({make<ChainedApplicationInput>(target)});
+                attrs[0],make<c::Alias>(bind_native_count_star(*connection.get())->to_aggregate_expression(),"rows")},reduced);
+            auto experimental=make<sql::ExperimentalMethods>();
+            if(graph_only)experimental->set_extra_optimizations({make<PreparedChainedApplicationInput>(connection,mode==6)});
+            else experimental->set_extra_optimizations({make<ChainedApplicationInput>(target)});
             roots.catalog=access.export_root(make_bound_native_read_catalog(access));
             roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
             roots.experimental=access.export_root(experimental);roots.diagnostics=access.export_root(make_native_read_log_diagnostics(access));
@@ -2643,11 +2716,16 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
         conf->set_conf_string("spark.sql.shuffle.partitions","4");
         conf->set_conf_string("spark.sql.adaptive.enabled",mode==2?"false":"true");
-        conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",mode==3?"false":"true");
+        conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",(mode==3 || mode>=5)?"false":"true");
         conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","false");
         conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
         auto execution=application.compile(query,{{"orders",fixed}},conf,[&](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration value;value.source_coalesced_aqe=mode!=1;
+            if(mode>=5) {
+                auto rewrite=make<ReplanBoundaryRule>();rewrite->mode(4);
+                value.session.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
+                    e::adaptive::AdaptiveRulesHolder::PhysicalRules{rewrite});
+            }
             value.session.planner.join_selection.join_selection.num_shuffle_partitions=4;
             value.session.preparations.requirements.num_shuffle_partitions=4;
             value.session.preparations.requirements.default_num_shuffle_partitions=4;
@@ -2657,16 +2735,71 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
             "application must lower the actual two-Hash input and install its Result action");
         NetworkOptions options;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;options.aqe_enabled=mode!=4;
         test::RegisteredCoordinator coordinator(directory.path/("source-chain-application-"+std::to_string(mode)),workers,options);
-        auto result=coordinator.execute_result(execution.query,QueryResultDelivery::LocalFile);
+        auto result=execute_source_action(coordinator,execution.query);
+        if(mode>=5) {
+            std::map<uint32_t,size_t> selected;
+            for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected[attempt.identity.stage_id];
+            const auto reducers=selected.count(execution.query.result_stage)?selected.at(execution.query.result_stage):0;
+            check(selected.size()==(mode==5?3U:2U) && reducers==(mode==5?2U:0U),
+                "source graph must install a fresh Hash suffix and a two-partition Result");
+            size_t retired=0,added=0;
+            for(const auto &stage:execution.query.stages)retired+=stage.id!=execution.query.result_stage && !selected.count(stage.id);
+            for(const auto &entry:selected)added+=std::none_of(execution.query.stages.begin(),execution.query.stages.end(),
+                [&](const auto &stage) { return stage.id==entry.first; });
+            check(retired==1 && added==1,"source graph must retire the unstarted old cut and execute exactly one new cut");
+        }
         for(const auto &stage:execution.query.stages) {
             size_t selected=0;
             for(const auto &attempt:coordinator.attempts())selected+=attempt.state=="selected" && attempt.identity.stage_id==stage.id;
-            check(selected==(stage.id==execution.query.result_stage && mode==0?1U:stage.tasks.size()),
+            check(mode>=5 || selected==(stage.id==execution.query.result_stage && mode==0?1U:stage.tasks.size()),
                 "application must coalesce only the enabled terminal consumer and retain producer Tasks");
         }
-        const auto expected="SELECT key,count(*) FROM "+source+" GROUP BY key";
-        check(oracle.query("SELECT * FROM ((SELECT * FROM read_parquet("+sql_string(result.artifact.string())+") EXCEPT ALL "+expected+") UNION ALL ("+expected+
+        const auto expected=std::string("SELECT key,count(*)")+(graph_only?",min(value)":"")+" FROM "+source+
+            (mode==6?" WHERE key=987654321":"")+" GROUP BY key";
+        if(result.sealed_empty)check(result.artifact.empty() && result.remote_files.empty() && oracle.query(expected).rows==0,
+            "sealed empty source graph differs from the independent expected bag");
+        else check(oracle.query("SELECT * FROM ((SELECT * FROM read_parquet("+sql_string(result.artifact.string())+") EXCEPT ALL "+expected+") UNION ALL ("+expected+
             " EXCEPT ALL SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")))").rows==0,"two-Hash application result differs from oracle");
+    }
+}
+
+void source_empty_graph_application(const Directory &directory,const TableDefinition &fixed,const std::string &source,const std::vector<Endpoint> &workers) {
+    for(int mode=0;mode<4;++mode) {
+        auto runtime=NativePlanningRuntime::create_native_safe();
+        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        NativeReadPlanningApplication application(runtime,context);
+        auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+        conf->set_conf_string("spark.sql.shuffle.partitions","4");
+        conf->set_conf_string("spark.sql.adaptive.enabled",mode==1?"false":"true");
+        conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",mode==2?"false":"true");
+        auto query=test::scan_query_fixture("orders",fixed);
+        const auto key=test::query_column(query,1,"key");auto &block=query.native_blocks.front();
+        block.filter=comparison_expression("=",key,integer_expression(987654321));
+        block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
+        test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+        auto execution=application.compile(query,{{"orders",fixed}},conf,[](e::PlanningOwnerAccess &) {
+            NativeReadPlanningConfiguration value;value.source_coalesced_aqe=true;
+            value.session.planner.join_selection.join_selection.num_shuffle_partitions=4;
+            value.session.preparations.requirements.num_shuffle_partitions=4;
+            value.session.preparations.requirements.default_num_shuffle_partitions=4;return value;
+        },{p::PlanId(590+mode),0},p::SessionId(600+mode),[] {},block.output_schema);
+        check(execution.query.stages.size()==2,"empty runtime fixture must start with a real Hash plan");
+        NetworkOptions options;options.aqe_enabled=mode!=3;
+        test::RegisteredCoordinator coordinator(directory.path/("source-empty-graph-"+std::to_string(mode)),workers,options);
+        auto result=execute_source_action(coordinator,execution.query);
+        DuckDBExecutor oracle((directory.path/("empty-graph-oracle-"+std::to_string(mode))).string());
+        const auto expected="SELECT key,count(*) FROM "+source+" WHERE key=987654321 GROUP BY key";
+        check(oracle.query(expected).rows==0,"runtime empty fixture must have an independently empty expected bag");
+        if(result.sealed_empty)check(result.artifact.empty() && result.remote_files.empty(),"sealed empty is not a file result");
+        else check(oracle.query("SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")").rows==0,
+            "runtime empty propagation changed the result bag");
+        size_t maps=0,reducers=0;
+        for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
+            if(attempt.identity.stage_id==execution.query.result_stage)++reducers;else ++maps;
+        }
+        check(maps==3 && reducers==((mode==1 || mode==3)?4U:0U),
+            "runtime empty propagation must retain real maps and replace only the unstarted Result computation");
     }
 }
 
@@ -2739,7 +2872,7 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
-void run(const Directory &directory) {
+void run(const Directory &directory,bool source_graph_only=false) {
     auto planning_heap = std::make_unique<e::PlanningHeapHost>();
     auto planning_owner = planning_heap->dispatcher();
     rejects([&] { make_native_shuffle_query_stage_observer({}, planning_owner); });
@@ -2749,6 +2882,15 @@ void run(const Directory &directory) {
     oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,20::BIGINT),(1,10),(NULL,NULL),(2,NULL))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
     const auto fixed=discover_parquet_table({a,b,a});
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
+    if(source_graph_only) {
+        planning_owner={};planning_heap->close();
+        WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-a");first.start();
+        WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-b");second.start();
+        const std::vector<Endpoint> workers{first.endpoint(),second.endpoint()};
+        source_empty_graph_application(directory,fixed,source,workers);
+        source_chained_application_entry(directory,fixed,source,oracle,workers,true);
+        return;
+    }
     const std::vector<Case> cases{{},{false},{true,false},{true,true,false},{true,true,true,false},
         {true,true,true,true,true},{true,true,true,true,false,true},{true,true,true,true,false,false,false}};
     std::vector<Built> plans;
@@ -3324,12 +3466,16 @@ void native_task_context_lifecycle(const Directory &directory) {
 }
 
 }
-int main() {
+int main(int argc,char **argv) {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }));
-        auto root=util::ThreadContext::bind_root();Directory directory;run(directory);
+        auto root=util::ThreadContext::bind_root();Directory directory;
+        if(argc==2 && std::string(argv[1])=="--source-graph") {
+            run(directory,true);directory.success=true;std::cout<<"Native source graph replan passed\n";return 0;
+        }
+        run(directory);
         generation_recovery(directory);source_shuffle_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);final_result_recovery(directory,QueryResultDelivery::RemotePartitions);running_job_cancellation(directory);native_task_context_lifecycle(directory);directory.success=true;
         std::cout<<"Native AQE qualified read-domain on/off/explicit-origin and artifact replay passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

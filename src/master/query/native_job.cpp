@@ -1,5 +1,6 @@
 #include "lemo/master/native_job.hpp"
 #include "lemo/master/stage_outputs.hpp"
+#include "lemo/master/plan_comparison.hpp"
 #include "lemo/scheduler/active_job.hpp"
 #include "lemo/scheduler/result_stage.hpp"
 #include "lemo/scheduler/shuffle_map_stage.hpp"
@@ -149,6 +150,7 @@ int64_t now_ms() {
 struct NativeJobExecution::Impl {
     std::shared_ptr<const NativeJobCompilation> compilation;
     std::shared_ptr<const ExecutionPlanSnapshot> initial;
+    std::shared_ptr<const ExecutionPlanSnapshot> current;
     std::shared_ptr<StageOutputTracker> outputs;
     AsyncLogFile log;
     std::map<int32_t, const NativeCompiledStage *> definitions;
@@ -261,8 +263,10 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
     std::shared_ptr<const ExecutionPlanSnapshot> snapshot, std::shared_ptr<StageOutputTracker> outputs, AsyncLogFile log)
     : impl_(std::make_unique<Impl>()) {
     require(compilation && snapshot && outputs && snapshot->query() == outputs->query(), "native Job missing execution owners");
+    require(snapshot->plan().historical_stages.empty(),"initial native Job cannot claim AQE historical Stages");
     require(execution_plan_matches_validation(snapshot->plan(), compilation->definition), "native Job compilation differs from initial plan");
     impl_->compilation = std::move(compilation); impl_->initial = std::move(snapshot);
+    impl_->current = impl_->initial;
     impl_->outputs = std::move(outputs); impl_->log = std::move(log);
     impl_->outputs->require_active();
     for (const auto &definition : impl_->compilation->stages) {
@@ -294,6 +298,80 @@ NativeJobExecution::~NativeJobExecution() {
         // Match the planning producer's fail-stop policy for an unclosed owner.
         if (impl_->result_observer) std::terminate();
     }
+}
+NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const ValidatedAdaptivePlan &proof,
+    std::shared_ptr<const NativeJobCompilation> compilation) const {
+    require(!impl_->closed && !impl_->publication && proof.base()==impl_->current && proof.snapshot() &&
+        proof.snapshot()->query()==impl_->initial->query(), "native Job installation has a stale or foreign base");
+    PlanInstallation result;
+    result.owner_=this;result.base_=proof.base();result.next_=proof.snapshot();
+    result.base_compilation_=impl_->compilation;result.graph_=proof.graph_replacement();
+    if (!result.graph_) {
+        require(!compilation,"Task-only revision cannot replace native Job compilation");
+        return result;
+    }
+    require(!impl_->result_job && !impl_->prepared && compilation &&
+        execution_plan_matches_validation(proof.snapshot()->plan(),compilation->definition),
+        "source graph requires its real compilation before Result submission");
+    require(compilation->result_stage==impl_->compilation->result_stage,
+        "source graph changed the native Result identity");
+    auto owned=std::make_shared<NativeJobCompilation>(*compilation);
+    // An execution version changes computation/provenance, not action owners,
+    // query properties, listener identities or publication callbacks.
+    owned->properties=impl_->compilation->properties;
+    owned->make_listener=impl_->compilation->make_listener;
+    owned->registered=impl_->compilation->registered;
+    owned->action_failed=impl_->compilation->action_failed;
+    owned->make_result_observer=impl_->compilation->make_result_observer;
+    for (const auto &definition:owned->stages) {
+        require(bool(definition.provenance),"source graph has missing native Stage provenance");
+        if(!result.definitions_.emplace(definition.id,&definition).second) {
+            std::string domain;
+            for(const auto &stage:owned->stages)domain+=" [native="+std::to_string(stage.id)+",ep="+
+                std::to_string(stage.execution_stage)+",shuffle="+(stage.shuffle_id?std::to_string(*stage.shuffle_id):"none")+"]";
+            throw std::invalid_argument("source graph has duplicate native Stage identity "+std::to_string(definition.id)+domain);
+        }
+        (void)stage_definition(*proof.snapshot(),definition.execution_stage);
+    }
+    const auto final=result.definitions_.find(owned->result_stage);
+    require(final!=result.definitions_.end() && !final->second->broadcast && !final->second->exchange &&
+        !final->second->shuffle_id && final->second->execution_stage==proof.snapshot()->plan().result_stage &&
+        final->second->output_port==proof.snapshot()->plan().result_port,
+        "source graph native Result differs from its execution result");
+    for (const auto &entry:result.definitions_)
+        for (auto parent:entry.second->parents)
+            require(result.definitions_.count(parent),"source graph native parent is absent");
+    std::set<int32_t> visiting, visited;
+    const std::function<void(int32_t)> visit = [&](int32_t id) {
+        if (visited.count(id)) return;
+        require(visiting.insert(id).second,"source graph native parents contain a cycle");
+        for (auto parent:result.definitions_.at(id)->parents) visit(parent);
+        visiting.erase(id);visited.insert(id);
+    };
+    for (const auto &entry:result.definitions_) visit(entry.first);
+    // Created source objects already belong to actual attempts. A new suffix
+    // cannot replace their domain, provenance, Shuffle identity or parents.
+    for (const auto &entry:impl_->stages) {
+        const auto next=result.definitions_.find(entry.first);
+        require(next!=result.definitions_.end(),"source graph retired a created native Stage");
+        const auto &before=*impl_->definitions.at(entry.first), &after=*next->second;
+        require(before.execution_stage==after.execution_stage && before.output_port==after.output_port &&
+            before.exchange==after.exchange && before.shuffle_id==after.shuffle_id &&
+            before.provenance==after.provenance && before.parents==after.parents && before.broadcast==after.broadcast,
+            "source graph changed an attempted native Stage");
+        impl_->domains.at(entry.first)->matches(*proof.snapshot());
+    }
+    result.next_compilation_=std::move(owned);
+    return result;
+}
+void NativeJobExecution::install_plan(PlanInstallation prepared) {
+    require(prepared.owner_==this && !impl_->closed && prepared.base_==impl_->current &&
+        prepared.base_compilation_==impl_->compilation,"native Job installation receipt is stale or foreign");
+    if (prepared.graph_) {
+        impl_->compilation.swap(prepared.next_compilation_);
+        impl_->definitions.swap(prepared.definitions_);
+    }
+    impl_->current.swap(prepared.next_);
 }
 void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapshot> snapshot, uint32_t stage,
     uint64_t next_round, const std::vector<uint32_t> &missing) {

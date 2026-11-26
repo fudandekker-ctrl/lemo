@@ -125,12 +125,16 @@ struct ExecutionPlan {
     std::vector<PlanStage> stages;
     uint32_t result_stage = 0;
     uint32_t result_port = 0;
+    // AQE execution versions only: exact, sorted Stage IDs retained for their
+    // existing runtime/output owners but unreachable from the current Result.
+    // This is definition metadata, never evidence of selected materialization.
+    std::vector<uint32_t> historical_stages;
 };
 
 // Copy only the definition header when constructing a different Stage graph.
 inline ExecutionPlan copy_plan_header(const ExecutionPlan &plan) {
     return {plan.snapshots, plan.strategy_reason, plan.partition_count,
-        plan.partition_rule, {}, plan.result_stage, plan.result_port};
+        plan.partition_rule, {}, plan.result_stage, plan.result_port, plan.historical_stages};
 }
 
 // Validate the chosen action before dispatch/recovery. Table files are a
@@ -175,7 +179,7 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan);
 inline constexpr size_t max_plan_description_bytes = 480 * 1024;
 std::string describe_plan(const ExecutionPlan &plan, size_t max_bytes = max_plan_description_bytes);
 // Current plan interchange only; obsolete saved plans must be recompiled.
-inline constexpr uint32_t execution_plan_wire_version = 25;
+inline constexpr uint32_t execution_plan_wire_version = 26;
 // Versioned plan interchange, bound to the query. Decoding validates the whole graph.
 std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id);
 // Optionally retain the independent result of the same mandatory round-trip

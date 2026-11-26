@@ -27,6 +27,12 @@ public:
         : PlanningHeapObject(access), state_(args.state) {}
     ShuffleRuntime runtime_for(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;
     NativeShuffleQueryStageBinding binding_for(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;
+    std::vector<NativeShuffleQueryStageBinding> bindings() const;
+    // Prepared state shares retained runtime/outcome cells. It creates no
+    // QueryStage, Submission or selected-output authority.
+    Ptr prepare_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
+        std::shared_ptr<const ExecutionPlanSnapshot> proposed, std::vector<NativeShuffleQueryStageBinding>) const;
+    void install_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, Ptr prepared) const;
     // Construct a source-owned child substitution from an already issued
     // Exchange. This records exact derived identity; it never looks up a
     // caller-created clone by equality, canonical form or name.
@@ -59,7 +65,7 @@ public:
     void abort_before_observer(std::exception_ptr) const;
     void Trace(cppgc::Visitor *) const override;
 private:
-    cppgc::Member<const State> state_;
+    mutable cppgc::Member<const State> state_;
 };
 // Bound to one registry/query. A replay must create a fresh controller/registry.
 // decision_owner creates the actual source adapter; no empty decision provider

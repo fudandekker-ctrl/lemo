@@ -72,7 +72,8 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
     }
 
     using Comparison = adaptive_comparison_detail::Comparison;
-    bool same = Comparison::same_header(plan_->plan(), plan) && plan_->plan().stages.size() == plan.stages.size();
+    bool same = Comparison::same_header(plan_->plan(), plan) && plan_->plan().historical_stages==plan.historical_stages &&
+        plan_->plan().stages.size() == plan.stages.size();
     for (size_t i = 0; same && i < plan_->plan().stages.size(); ++i) {
         const auto &previous = plan_->plan().stages[i];
         const auto &updated = plan.stages[i];

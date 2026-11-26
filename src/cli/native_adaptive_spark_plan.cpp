@@ -94,6 +94,15 @@ void NativeAdaptiveSparkPlanExec::enable_result_admission() const {
         throw std::logic_error("Result admission must be configured before the source action");
     result_admission_enabled_ = true;
 }
+void NativeAdaptiveSparkPlanExec::enable_replan_admission() const {
+    if (source_action_suspended()) throw std::logic_error("Replan admission must precede the source action");
+    replan_admission_enabled_ = true;
+}
+bool NativeAdaptiveSparkPlanExec::defer_reoptimized_plan(e::SparkPlan::Ptr candidate) const {
+    auto access = e::CurrentAccess::get();
+    return replan_admission_enabled_ &&
+        !native_adaptive_task_plan(access,candidate)->fast_equals(*native_adaptive_task_plan(access,executed_plan()));
+}
 bool NativeAdaptiveSparkPlanExec::defer_result_stage(e::SparkPlan::Ptr before, e::SparkPlan::Ptr optimized) const {
     if (!result_admission_enabled_) return false;
     if (provisional_result_plan()) throw std::logic_error("source Result candidate already awaits admission");
@@ -221,6 +230,16 @@ void NativeAdaptiveSparkPlanExec::validate_reoptimized_plan(e::SparkPlan::Ptr ca
                 std::find(stages.begin(),stages.end(),node) == stages.end())
             throw std::logic_error("native AQE replan contains a foreign source Stage");
     });
+    if (replan_admission_enabled_) {
+        candidate->foreach([&](const auto &node) {
+            if (auto exchange=access.cast<const e::exchange::Exchange>(node)) {
+                const auto shuffle=access.cast<const e::exchange::ShuffleExchangeLike>(exchange);
+                if (!shuffle || !access.cast<const c::HashPartitioning>(shuffle->output_partitioning()))
+                    throw a::InvalidAQEPlanException("native source graph replan requires ordinary Hash Exchanges",candidate);
+            }
+        });
+        return; // Lowering and installation precede adoption and Stage creation.
+    }
     const auto before = native_adaptive_task_plan(access,current);
     const auto after = native_adaptive_task_plan(access,candidate);
     std::vector<e::SparkPlan::Ptr> exchanges;
@@ -279,7 +298,8 @@ void NativeAdaptiveSparkPlanExec::invalidate_result_reads() const {
 NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::recover_invalidated_shuffles() const {
     auto stages = registry()->invalidated_stages();
     stages.erase(std::remove_if(stages.begin(), stages.end(), [&](const auto &stage) { return shuffle_stage_retired(stage); }), stages.end());
-    if (stages.empty()) return {};
+    if (stages.empty()) return provisional_replan_plan() ? resolve_replan_admission(false) : ActionProgress{};
+    discard_reoptimized_plan();
     if (!source_action_suspended()) throw std::logic_error("native Shuffle recovery requires an active suspended source action");
     for (auto stage : stages) {
         if (!executed_plan()->exists([&](const auto &node) {

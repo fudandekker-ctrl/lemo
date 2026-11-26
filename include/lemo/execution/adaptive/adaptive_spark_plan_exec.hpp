@@ -69,7 +69,7 @@ public:
     bool supports_columnar() const override { return fields_.get<3>(); }
     std::string node_name() const override { return "AdaptiveSparkPlan"; }
     void Trace(cppgc::Visitor *visitor) const override {
-        LeafExecNode::Trace(visitor); fields_.Trace(visitor); action_fields_.Trace(visitor); assembly_fields_.Trace(visitor);
+        LeafExecNode::Trace(visitor); fields_.Trace(visitor); action_fields_.Trace(visitor); assembly_fields_.Trace(visitor); pending_replan_.Trace(visitor);
         for (auto rule : preparation_rules_) visitor->Trace(rule);
         for (auto rule : optimizer_rules_) visitor->Trace(rule);
         for (auto outcome : retired_shuffle_outcomes_) visitor->Trace(outcome);
@@ -103,6 +103,26 @@ protected:
     // existing Coordinator admits its EP. Default source execution is unchanged.
     virtual bool defer_result_stage(SparkPlan::Ptr, SparkPlan::Ptr) const { return false; }
     virtual bool defer_shuffle_stage(SparkPlan::Ptr, SparkPlan::Ptr) const { return false; }
+    virtual bool defer_reoptimized_plan(SparkPlan::Ptr) const { return false; }
+    SparkPlan::Ptr pending_reoptimized_plan() const { return catalyst::CurrentAccess::get().local(pending_replan_.get<0>()); }
+    catalyst::LogicalPlan::Ptr pending_reoptimized_logical_plan() const { return catalyst::CurrentAccess::get().local(pending_replan_.get<1>()); }
+    template<class Function> decltype(auto) with_adaptive_logical_link_scope(Function &&function) const {
+        auto logical = pending_reoptimized_logical_plan();
+        if (!logical) logical = current_logical_plan();
+        std::optional<SparkPlan::AdaptiveLogicalLinkScope> links;
+        if (logical) links.emplace(logical);
+        return std::forward<Function>(function)();
+    }
+    ActionProgress resume_reoptimized_plan(bool installed) const;
+    void bind_reoptimized_plan(SparkPlan::Ptr plan) const {
+        auto pending = pending_reoptimized_plan();
+        if (!pending || !plan || !pending->fast_equals(*plan))
+            throw std::logic_error("native replan binding changed the source candidate");
+        pending_replan_.get<0>() = catalyst::CurrentAccess::get().member(plan);
+    }
+    void discard_reoptimized_plan() const {
+        pending_replan_.get<0>() = nullptr; pending_replan_.get<1>() = nullptr;
+    }
     virtual SparkPlan::Ptr prepared_shuffle_stage(SparkPlan::Ptr) const { return {}; }
     virtual bool can_restore_admitted_read(PlanningBorrow<const AQEShuffleReadExec>) const { return false; }
     ActionProgress resume_prepared_shuffle_stage() const;
@@ -206,6 +226,8 @@ private:
     mutable catalyst::PlanningFields<StoredHandler, cppgc::Member<const SparkPlan>> action_fields_{
         std::tuple<StoredHandler, cppgc::Member<const SparkPlan>>{}};
     mutable bool action_active_ = false;
+    mutable catalyst::PlanningFields<cppgc::Member<const SparkPlan>, cppgc::Member<const catalyst::LogicalPlan>> pending_replan_{
+        std::tuple<cppgc::Member<const SparkPlan>, cppgc::Member<const catalyst::LogicalPlan>>{}};
     mutable bool action_turn_active_ = false;
     mutable bool is_final_plan_ = false;
     mutable bool final_plan_update_done_ = false;

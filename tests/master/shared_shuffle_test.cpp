@@ -63,7 +63,7 @@ void shape_contracts() {
     }
     for(const auto dimensions:{std::pair<uint32_t,uint32_t>{1280,256},{4096,256},{10001,1}}) {
         const auto plan=shape_plan(dimensions.first,dimensions.second);validate_plan(plan);
-        const auto wire=encode_plan(plan,"shared-shape");check(wire.rfind("LEMO_EXECUTION_PLAN 25\n",0)==0,"shared plan lost codec capability");
+        const auto wire=encode_plan(plan,"shared-shape");check(wire.rfind("LEMO_EXECUTION_PLAN 26\n",0)==0,"shared plan lost codec capability");
         check(encode_plan(decode_plan(wire,"shared-shape"),"shared-shape")==wire,"shared plan codec changed domain");
         size_t records=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)records+=task.inputs.size();
         check(records==uint64_t(dimensions.first)+dimensions.second,"plan contains a Cartesian dependency expansion");

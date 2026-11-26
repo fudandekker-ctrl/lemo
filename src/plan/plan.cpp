@@ -21,6 +21,10 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
 }
 
 void validate_plan_header(const ExecutionPlan &plan) {
+    require(plan.historical_stages.size() <= plan.stages.size() &&
+        std::is_sorted(plan.historical_stages.begin(),plan.historical_stages.end()) &&
+        std::adjacent_find(plan.historical_stages.begin(),plan.historical_stages.end()) == plan.historical_stages.end(),
+        "invalid historical Stage domain");
     const bool zero_result = std::any_of(plan.stages.begin(), plan.stages.end(), [&](const auto &stage) {
         return stage.id == plan.result_stage && stage.tasks.empty() && !stage.table_output;
     });

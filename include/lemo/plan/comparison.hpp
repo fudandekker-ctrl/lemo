@@ -64,7 +64,7 @@ struct Comparison {
             a.result_port == b.result_port && sequence(a.snapshots, b.snapshots);
     }
     static bool same(const ExecutionPlan &a, const ExecutionPlan &b) {
-        return same_header(a, b) && sequence(a.stages, b.stages);
+        return same_header(a, b) && a.historical_stages == b.historical_stages && sequence(a.stages, b.stages);
     }
 };
 } // namespace plan_comparison_detail

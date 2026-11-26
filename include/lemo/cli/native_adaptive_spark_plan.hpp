@@ -61,6 +61,13 @@ public:
     void invalidate_result_reads() const;
     void enable_result_admission() const;
     void enable_shuffle_admission() const;
+    void enable_replan_admission() const;
+    execution::SparkPlan::Ptr provisional_replan_plan() const { return pending_reoptimized_plan(); }
+    template<class Function> decltype(auto) with_source_plan_scope(Function &&function) const {
+        return with_adaptive_logical_link_scope(std::forward<Function>(function));
+    }
+    ActionProgress resolve_replan_admission(bool installed) const { return resume_reoptimized_plan(installed); }
+    void bind_replan_candidate(execution::SparkPlan::Ptr plan) const { bind_reoptimized_plan(plan); }
     execution::SparkPlan::Ptr provisional_shuffle_plan() const;
     execution::SparkPlan::Ptr conservative_shuffle_plan() const;
     bool has_pending_shuffle_admission(uint32_t producer_stage) const;
@@ -77,6 +84,7 @@ protected:
     int32_t runtime_default_parallelism() const override;
     bool defer_result_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
     bool defer_shuffle_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
+    bool defer_reoptimized_plan(execution::SparkPlan::Ptr) const override;
     execution::SparkPlan::Ptr prepared_shuffle_stage(execution::SparkPlan::Ptr) const override;
     bool can_restore_admitted_read(execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec>) const override;
     PhysicalRules preprocessing_rules() const override;
@@ -95,6 +103,7 @@ protected:
 private:
     NativeAdaptivePlanServices::Ptr services() const;
     mutable bool result_admission_enabled_ = false, shuffle_admission_enabled_ = false;
+    mutable bool replan_admission_enabled_ = false;
     struct ShuffleAdmission {
         cppgc::Member<const execution::SparkPlan> before, provisional, chosen;
         void Trace(cppgc::Visitor *visitor) const {

@@ -216,6 +216,7 @@ public:
     std::string node_name() const override { return "ShuffleQueryStage"; }
     void Trace(cppgc::Visitor *visitor) const override { ExchangeQueryStageExec::Trace(visitor); fields_.Trace(visitor); }
 protected:
+    PlanningRDD::Ptr do_execute() const override { auto source = read_source(); return source ? source : plan()->execute(); }
     MaterializationFuture do_materialize() const override;
     void do_cancel(const std::string &) const override;
     Ptr copy_with_children(Children) const override;

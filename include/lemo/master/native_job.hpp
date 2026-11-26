@@ -18,6 +18,7 @@ namespace lemo {
 class LocalProperties;
 class StageOutputTracker;
 struct Materialization;
+class ValidatedAdaptivePlan;
 
 // Observes the original native action, not QueryService cursor/archive or table
 // transaction publication. A receipt may coexist with a listener/action error:
@@ -76,6 +77,20 @@ struct NativeResultPartitionReceipt {
 // Attempts, selected outputs and publication remain with their current owners.
 class NativeJobExecution {
 public:
+    // Prepared on the existing query control turn. Keeps the exact graph and
+    // compilation versions together; it cannot dispatch or select outputs.
+    class PlanInstallation {
+    public:
+        PlanInstallation(PlanInstallation &&) noexcept = default;
+    private:
+        friend class NativeJobExecution;
+        PlanInstallation() = default;
+        const NativeJobExecution *owner_ = nullptr;
+        std::shared_ptr<const ExecutionPlanSnapshot> base_, next_;
+        std::shared_ptr<const NativeJobCompilation> base_compilation_, next_compilation_;
+        std::map<int32_t,const NativeCompiledStage *> definitions_;
+        bool graph_ = false;
+    };
     NativeJobExecution(std::shared_ptr<const NativeJobCompilation>,
         std::shared_ptr<const ExecutionPlanSnapshot>, std::shared_ptr<StageOutputTracker>, AsyncLogFile);
     // With an observer installed, destruction without explicit post-detach
@@ -85,6 +100,9 @@ public:
     NativeJobExecution &operator=(const NativeJobExecution &) = delete;
     void before_begin(std::shared_ptr<const ExecutionPlanSnapshot>, uint32_t stage,
         uint64_t next_round, const std::vector<uint32_t> &missing);
+    PlanInstallation prepare_plan(const ValidatedAdaptivePlan &,
+        std::shared_ptr<const NativeJobCompilation> = {}) const;
+    void install_plan(PlanInstallation);
     void stage_completed(uint32_t stage, uint64_t round);
     void prepare_result(std::shared_ptr<const ExecutionPlanSnapshot>,
         std::shared_ptr<const Materialization>);

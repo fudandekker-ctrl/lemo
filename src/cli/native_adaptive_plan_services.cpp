@@ -204,7 +204,7 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_hash_r
     // grouped Final profile on Join and other existing native result consumers.
     qualify_source_hash_graph(access,source,lowered,sql_conf()->exchange_reuse_enabled(),1);
     return make_native_adaptive_result_action_factory(access,lowered,source,query,
-        make_native_row_adaptive_plan_services(access,query),{},make_native_coalesced_revision_driver_factory(),std::move(request));
+        make_native_row_adaptive_plan_services(access,query),{},make_native_replanning_revision_driver_factory(lowered.query.native_job),std::move(request));
 }
 std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_coalesced_result_action(
         const NativeRDDExecution &lowered, e::QueryExecution::Ptr query, PlanningRequestContext request) const {
@@ -234,7 +234,7 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_coales
     });
     require(exchanges == 1,"source AQE entry requires a single exact Exchange cut");
     return make_native_adaptive_result_action_factory(access,lowered,source,query,
-        make_native_row_adaptive_plan_services(access,query),{binding},make_native_coalesced_revision_driver_factory(),std::move(request));
+        make_native_row_adaptive_plan_services(access,query),{binding},make_native_replanning_revision_driver_factory(lowered.query.native_job),std::move(request));
 }
 std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_chained_hash_result_action(
         const NativeRDDExecution &lowered,e::QueryExecution::Ptr query,PlanningRequestContext request) const {

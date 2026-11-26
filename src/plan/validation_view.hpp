@@ -5,6 +5,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 
@@ -256,11 +257,20 @@ struct GraphView {
     Range<const NodeView &> stages;
     uint32_t result_stage,result_port,partition_count;
     PartitionRule partition_rule;
-    explicit GraphView(const ExecutionPlan &plan):result_stage(plan.result_stage),result_port(plan.result_port),partition_count(plan.partition_count),partition_rule(plan.partition_rule) {}
+    std::set<uint32_t> historical_stages, historical_nodes;
+    explicit GraphView(const ExecutionPlan &plan):result_stage(plan.result_stage),result_port(plan.result_port),partition_count(plan.partition_count),partition_rule(plan.partition_rule),
+        historical_stages(plan.historical_stages.begin(),plan.historical_stages.end()) {}
     GraphView(const GraphView &)=delete;
     GraphView &operator=(const GraphView &)=delete;
     static const NodeView &node(Context c,size_t i) {return static_cast<const GraphView *>(c.owner)->storage.at(i);}
-    void add(const StageEvidence &stage) { original_stages.push_back(&stage.original);for(const auto &node:stage.nodes)storage.emplace_back(stage,node,aliases);stages=Range<const NodeView &>({this,nullptr,0},storage.size(),node); }
+    void add(const StageEvidence &stage) {
+        original_stages.push_back(&stage.original);
+        for(const auto &part:stage.nodes) {
+            storage.emplace_back(stage,part,aliases);
+            if(historical_stages.count(stage.original.id))historical_nodes.insert(part.id);
+        }
+        stages=Range<const NodeView &>({this,nullptr,0},storage.size(),node);
+    }
 };
 inline const NativeTaskFragment &plan_native_fragment(const NodeView &stage,const TaskView &task) { return task.native_variant?stage.native_variants.at(task.native_variant-1):stage.native_fragment.value(); }
 inline bool is_table_output(const NodeView &stage) { return bool(stage.table_output); }

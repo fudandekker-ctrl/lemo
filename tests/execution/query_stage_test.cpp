@@ -1,9 +1,11 @@
 #include "lemo/execution/adaptive/plan_adaptive_dynamic_pruning_filters.hpp"
 #include "lemo/execution/subquery_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/in_subquery_exec.hpp"
 #include "lemo/execution/subquery_adaptive_broadcast_exec.hpp"
 #include "lemo/execution/joins/hashed_relation_broadcast_mode.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/catalyst/expressions/bound_attribute.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 /*
@@ -46,6 +48,7 @@
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
 #include "lemo/execution/adaptive/coalesce_shuffle_partitions.hpp"
+#include "lemo/execution/adaptive/shuffle_partitions_util.hpp"
 #include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
 #include "lemo/execution/adaptive/optimize_skew_in_rebalance_partitions.hpp"
 #include "lemo/execution/adaptive/optimize_skewed_join.hpp"
@@ -93,6 +96,9 @@ template<> struct NativeQualification<std::shared_ptr<stage_fixture::BroadcastRu
 namespace stage_fixture {
 namespace c = lemo::catalyst; namespace e = lemo::execution; namespace aq = e::adaptive;
 using PP = e::SparkPlan::Ptr; using LP = c::LogicalPlan::Ptr;
+using Attributes = e::SparkPlan::Attributes;
+using Expressions = e::SparkPlan::Expressions;
+using Children = e::SparkPlan::Children;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F &&action) {
     bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }
@@ -812,6 +818,9 @@ class ReplanController final : public aq::AdaptiveSparkPlanExec {
     }
 public:
     ReplanController(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : AdaptiveSparkPlanExec(access,std::move(args.base)),fields_(std::move(args.fields)) {}
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override {
         AdaptiveSparkPlanExec::Trace(v); fields_.Trace(v); v->Trace(shuffle_source_);
     }
@@ -873,7 +882,7 @@ class AssemblyPlan final : public aq::AdaptiveSparkPlanExec {
 public:
     AssemblyPlan(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : AdaptiveSparkPlanExec(access, std::move(args.base)), preprocessing_(std::make_tuple(std::move(args.preprocessing))) {}
-    Rules preprocessing() const { return c::FieldRead<StoredRules>::read(c::CurrentAccess::get(), preprocessing_.get<0>()); }
+    Rules preprocessing() const { auto access=c::CurrentAccess::get(); return c::FieldRead<StoredRules>::read(access, preprocessing_.get<0>()); }
     void Trace(cppgc::Visitor *v) const override { AdaptiveSparkPlanExec::Trace(v); preprocessing_.Trace(v); }
     auto optimizer() const { return replanning_optimizer(); }
     auto cost() const { return replanning_cost_evaluator(); }
@@ -987,7 +996,7 @@ void adaptive_insertion_and_helpers() {
     check(rule->apply(unsigned_input) == unsigned_input, "forceApply cannot bypass the required actual logical link");
     // Set only the parent's own source link, leaving its child unsigned.
     auto missing_parent = make<Input>(Attributes{k}, e::SparkPlan::Children{make<Input>(Attributes{k})});
-    missing_parent->set_tag_value(e::SparkPlan::LOGICAL_PLAN_TAG, logical);
+    missing_parent->set_tag_value(e::SparkPlan::LOGICAL_PLAN_TAG, LP(logical));
     check(rule->apply(missing_parent) == missing_parent, "source recursively checks each child's logical link");
     session->configuration()->set_conf_string("spark.sql.adaptive.forceApply", "false");
     auto sub = cast<aq::AdaptiveSparkPlanExec>(rule->compile_subquery(logical));
@@ -1058,7 +1067,7 @@ void adaptive_dpp_planning() {
     auto adaptive = make<AssemblyPlan>(build, context, true);
     auto bound = c::BindReferences::bind_references(Expressions{k}, c::AttributeSeq(build->output()));
     auto exchange = make<e::exchange::BroadcastExchangeExec>(make<e::joins::HashedRelationBroadcastMode>(bound), build);
-    auto join = make<e::joins::BroadcastHashJoinExec>(Expressions{probe_key}, Expressions{k}, c::Inner::instance(), c::BuildRight,
+    auto join = make<e::joins::BroadcastHashJoinExec>(Expressions{probe_key}, Expressions{k}, make<c::Inner>(), c::BuildRight,
         std::optional<c::Expression::Ptr>{}, probe, exchange);
     auto root = make<AssemblyPlan>(join, context);
     auto rule = make<aq::PlanAdaptiveDynamicPruningFilters>(root);
@@ -1158,7 +1167,7 @@ void adaptive_assembly_dependencies() {
     check(cast<aq::SimpleCostEvaluator>(cost) && controller->cost() == cost && session->custom_calls == 0,
         "unconfigured source default chooses and retains SimpleCostEvaluator");
     auto skew_join = make<e::joins::SortMergeJoinExec>(Expressions{k}, Expressions{other},
-        c::Inner::instance(), std::nullopt, input, input, true);
+        make<c::Inner>(), std::nullopt, input, input, true);
     auto forced_session = make<CreationSession>(evaluator, holder);
     forced_session->configuration()->set_conf_string("spark.sql.adaptive.forceOptimizeSkewedJoin", "true");
     auto forced_context = make<aq::AdaptiveExecutionContext>(forced_session, make<e::QueryExecution>(forced_session, lp));
@@ -1207,10 +1216,10 @@ void adaptive_assembly_dependencies() {
     auto dropped = make<e::ProjectExec>(e::ProjectExec::NamedList{other}, by_num);
     check(!aq::AQEUtils::get_required_distribution(dropped), "Project hiding any repartition key returns None, preserving user repartition in EnsureRequirements");
     auto filter = make<e::FilterExec>(make<c::Literal>(duckdb::Value::BOOLEAN(true)), by_num);
-    auto sort = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(k)}, false, filter);
+    auto sort = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(k,c::SortDirection::ascending())}, false, filter);
     check(bool(cast<c::ClusteredDistribution>(*aq::AQEUtils::get_required_distribution(sort))),
         "Filter and local Sort retain the effective user repartition");
-    auto global_sort = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(k)}, true, by_num);
+    auto global_sort = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(k,c::SortDirection::ascending())}, true, by_num);
     check(cast<c::UnspecifiedDistribution>(*aq::AQEUtils::get_required_distribution(global_sort)) &&
         cast<c::UnspecifiedDistribution>(*aq::AQEUtils::get_required_distribution(shuffle(e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS))),
         "global Sort and non-user Exchange stop root repartition discovery");
@@ -1240,14 +1249,14 @@ void adaptive_assembly_dependencies() {
         actual_invalid = error.plan() == source.stage && std::string(error.what()) == "Invalid broadcast query stage";
     }
     check(actual_invalid, "invalid broadcast stage throws the source typed error retaining the actual offending plan");
-    auto legal = make<e::joins::BroadcastNestedLoopJoinExec>(input, source.stage, c::BuildRight, c::Inner::instance());
+    auto legal = make<e::joins::BroadcastNestedLoopJoinExec>(input, source.stage, c::BuildRight, make<c::Inner>());
     check(validate->apply(legal) == legal, "direct broadcast build stage is accepted without descending into its internal plan");
-    auto illegal = make<e::joins::BroadcastNestedLoopJoinExec>(source.stage, input, c::BuildRight, c::Inner::instance());
+    auto illegal = make<e::joins::BroadcastNestedLoopJoinExec>(source.stage, input, c::BuildRight, make<c::Inner>());
     rejects([&] { validate->apply(illegal); });
     auto hidden = make<Input>(Attributes{k, other}, Children{source.stage});
-    rejects([&] { validate->apply(make<e::joins::BroadcastNestedLoopJoinExec>(input, hidden, c::BuildRight, c::Inner::instance())); });
+    rejects([&] { validate->apply(make<e::joins::BroadcastNestedLoopJoinExec>(input, hidden, c::BuildRight, make<c::Inner>())); });
     auto direct_hash = make<e::joins::BroadcastHashJoinExec>(c::Expression::Children{k}, c::Expression::Children{k},
-        c::Inner::instance(), c::BuildRight, std::optional<c::Expression::Ptr>{}, input, source.stage);
+        make<c::Inner>(), c::BuildRight, std::optional<c::Expression::Ptr>{}, input, source.stage);
     check(validate->apply(direct_hash) == direct_hash, "direct BHJ build stage is also legal");
     auto illegal_hash = direct_hash->with_new_children({source.stage, input});
     rejects([&] { validate->apply(illegal_hash); });
@@ -1262,7 +1271,7 @@ void adaptive_assembly_lifetime() {
     e::PlanningRoot<const AssemblyPlan> root;
     host.invoke([&](e::PlanningOwnerAccess &access) {
         auto lease = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
-        connection = lease.connection();
+        connection = lease.get();
         auto extension = make<RuntimeExtension>();
         auto holder = make<aq::AdaptiveRulesHolder>(aq::AdaptiveRulesHolder::PhysicalRules{},
             aq::AdaptiveRulesHolder::LogicalRules{extension});
@@ -1629,7 +1638,7 @@ void adaptive_final_action_lifetime() {
     const auto destroyed = ResultHandlerState::destroyed.load();
     host.invoke([&](e::PlanningOwnerAccess &access) {
         auto lease = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
-        connection = lease.connection();
+        connection = lease.get();
         auto session = make<CreationSession>();
         aq::AQEOptimizerInputs inputs;
         inputs.local_relations = make<lemo::NativeLocalRelationEvaluator>(lease);
@@ -1803,8 +1812,8 @@ void optimize_skewed_join() {
             c::BuildLeft, std::optional<c::Expression::Ptr>{condition}, left, right, skew, true);
         return make<e::joins::SortMergeJoinExec>(Expressions{lkey}, Expressions{rkey}, type,
             std::optional<c::Expression::Ptr>{condition},
-            make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(lkey)}, false, left, 17),
-            make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(rkey)}, false, right, 19), skew, true);
+            make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(lkey,c::SortDirection::ascending())}, false, left, 17),
+            make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(rkey,c::SortDirection::ascending())}, false, right, 19), skew, true);
     };
     auto requirements = make<e::exchange::EnsureRequirements>();
     auto rule = make<aq::OptimizeSkewedJoin>(requirements);
@@ -1820,7 +1829,7 @@ void optimize_skewed_join() {
     };
     for (bool merge : {true, false}) {
         auto left = source(true, {10,200,10,200}), right = source(false, {10,10,200,200});
-        auto original = join(left.first, right.first, c::Inner::instance(), merge);
+        auto original = join(left.first, right.first, make<c::Inner>(), merge);
         c::TreeNodeTag<std::string> tag{"skew-copy-contract"}; original->set_tag_value(tag, std::string("retained"));
         auto optimized = rule->apply(original);
         auto typed = cast<e::joins::ShuffledJoin>(optimized);
@@ -1851,8 +1860,8 @@ void optimize_skewed_join() {
         check(rule->apply(optimized) == optimized && left.second->block_reads + right.second->block_reads == before,
             "already skew-marked joins are not split again");
     }
-    for (auto type : std::vector<c::JoinType::Ptr>{c::Cross::instance(), c::LeftSemi::instance(), c::LeftAnti::instance(),
-            c::LeftOuter::instance(), c::RightOuter::instance(), c::FullOuter::instance(), c::LeftSingle::instance()}) {
+    for (auto type : std::vector<c::JoinType::Ptr>{make<c::Cross>(), make<c::LeftSemi>(), make<c::LeftAnti>(),
+            make<c::LeftOuter>(), make<c::RightOuter>(), make<c::FullOuter>(), make<c::LeftSingle>()}) {
         for (bool merge : {true, false}) {
             auto left = source(true, {10,200,10,200}), right = source(false, {10,10,200,200});
             auto original = join(left.first, right.first, type, merge);
@@ -1871,7 +1880,7 @@ void optimize_skewed_join() {
         }
     }
     auto left = source(true, {10,200,10,200}), right = source(false, {10,10,200,200});
-    auto original = join(left.first, right.first, c::Inner::instance(), true);
+    auto original = join(left.first, right.first, make<c::Inner>(), true);
     for (bool fixed : {false, true}) {
         auto distribution = make<c::ClusteredDistribution>(Expressions{lkey}, false,
             fixed ? std::optional<int32_t>(4) : std::nullopt);
@@ -1894,13 +1903,13 @@ void optimize_skewed_join() {
     conf->set_conf_string("spark.sql.adaptive.forceOptimizeSkewedJoin", "false");
     for (auto origin : {O::REPARTITION_BY_NUM, O::REPARTITION_BY_COL, O::REBALANCE_PARTITIONS_BY_COL, O::REBALANCE_PARTITIONS_BY_NONE}) {
         auto ineligible = source(true, {10,200,10,200}, {}, origin);
-        auto plan = join(ineligible.first, right.first, c::Inner::instance(), false);
+        auto plan = join(ineligible.first, right.first, make<c::Inner>(), false);
         check(rule->apply(plan) == plan && ineligible.second->block_reads == 0, "only actual ENSURE_REQUIREMENTS origin is eligible");
     }
     auto pending = source(true, {10,200,10,200}, {}, O::ENSURE_REQUIREMENTS, false);
     auto undefined = source(true, {10,200,10,200}, {}, O::ENSURE_REQUIREMENTS, true, false);
     for (auto input : {pending, undefined}) {
-        auto plan = join(input.first, right.first, c::Inner::instance(), false);
+        auto plan = join(input.first, right.first, make<c::Inner>(), false);
         check(rule->apply(plan) == plan && input.second->block_reads == 0, "pending Stage and materialized None mapStats are ineligible");
     }
     conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled", "false");
@@ -1909,41 +1918,41 @@ void optimize_skewed_join() {
         "independent skew optimization switch preserves the original plan without mapper lookups");
     conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled", "true");
     auto shorter = source(false, {10,200,10});
-    rejects([&] { rule->apply(join(left.first, shorter.first, c::Inner::instance(), false)); });
+    rejects([&] { rule->apply(join(left.first, shorter.first, make<c::Inner>(), false)); });
     auto missing = source(true, {10,200,10,200}); missing.second->sizes_by_reducer.reset();
-    rejects([&] { rule->apply(join(missing.first, right.first, c::Inner::instance(), false)); });
+    rejects([&] { rule->apply(join(missing.first, right.first, make<c::Inner>(), false)); });
     auto negative = source(true, {10,200,10,200}, {{5,5},{100,-1},{5,5},{-1,100}});
     auto small_right = source(false, {10,10,10,10});
-    auto unavailable = join(negative.first, small_right.first, c::Inner::instance(), false);
+    auto unavailable = join(negative.first, small_right.first, make<c::Inner>(), false);
     check(rule->apply(unavailable) == unavailable, "missing selected mapper size retains conservative original reducers");
     auto one_map = source(true, {10,200,10,200}, {{10},{200},{10},{200}});
-    auto indivisible = join(one_map.first, small_right.first, c::Inner::instance(), false);
+    auto indivisible = join(one_map.first, small_right.first, make<c::Inner>(), false);
     check(rule->apply(indivisible) == indivisible, "one large map remains indivisible");
     auto project = make<e::ProjectExec>(e::ProjectExec::NamedList{lkey}, left.first);
-    auto indirect = join(project, right.first, c::Inner::instance(), false);
+    auto indirect = join(project, right.first, make<c::Inner>(), false);
     auto indirect_reads = left.second->block_reads + right.second->block_reads;
     check(rule->apply(indirect) == indirect && left.second->block_reads + right.second->block_reads == indirect_reads,
         "source ShuffleStage extractor does not look through an intervening Project");
     conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "0");
     conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes", "200");
-    auto equal = join(left.first, right.first, c::Inner::instance(), false);
+    auto equal = join(left.first, right.first, make<c::Inner>(), false);
     auto reads_before = left.second->block_reads + right.second->block_reads;
     check(rule->apply(equal) == equal && left.second->block_reads + right.second->block_reads == reads_before,
         "partition exactly equal to the skew threshold is not split");
     conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes", "0");
     conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "5");
     auto clamped_left = source(true, {0,0,4}), clamped_right = source(false, {0,0,0});
-    auto clamped = join(clamped_left.first, clamped_right.first, c::Inner::instance(), false);
+    auto clamped = join(clamped_left.first, clamped_right.first, make<c::Inner>(), false);
     check(rule->apply(clamped) == clamped && clamped_left.second->block_reads == 0, "source median clamps zero to one before threshold calculation");
     auto overflow = source(true, {uint64_t(INT64_MAX),uint64_t(INT64_MAX)}, {{INT64_MAX},{INT64_MAX}});
     auto no_skew = source(false, {0,0});
-    auto overflow_plan = join(overflow.first, no_skew.first, c::Inner::instance(), false);
+    auto overflow_plan = join(overflow.first, no_skew.first, make<c::Inner>(), false);
     check(rule->apply(overflow_plan) == overflow_plan && overflow.second->block_reads == 2,
         "even median preserves JVM wrapping addition before clamping to one; single maps remain unsplit");
     conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "2");
     auto average = source(true, {100,200,600}, {{100,0,0,0,0,0},{200,0,0,0,0,0},{80,70,80,70,150,150}});
     auto uniform = source(false, {10,10,10});
-    auto average_plan = rule->apply(join(average.first, uniform.first, c::Inner::instance(), false));
+    auto average_plan = rule->apply(join(average.first, uniform.first, make<c::Inner>(), false));
     check(read(average_plan, false, true)->partition_specs().size() == 6 &&
         dynamic_cast<const e::PartialReducerPartitionSpec &>(*read(average_plan, false, true)->partition_specs()[2]).end_map_index == 2,
         "target uses non-skew average 150 instead of advisory 100, preserving source map ranges");

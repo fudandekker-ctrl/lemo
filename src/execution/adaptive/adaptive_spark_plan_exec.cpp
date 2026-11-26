@@ -230,6 +230,7 @@ ResultQueryStageExec::Handler AdaptiveSparkPlanExec::action_handler() const {
     return c::FieldRead<StoredHandler>::read(access, action_fields_.get<0>());
 }
 void AdaptiveSparkPlanExec::release_action_state() const {
+    discard_reoptimized_plan();
     action_fields_.get<0>() = StoredHandler{};
     fields_.get<5>() = nullptr;
     fields_.get<6>().clear();
@@ -333,6 +334,8 @@ AdaptiveSparkPlanExec::BaseGCArgs AdaptiveSparkPlanExec::prepare_base(PlanningOw
 AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_query_stages(
         ResultQueryStageExec::Handler handler, SparkPlan::Ptr plan, bool first_run) const {
     auto access = c::CurrentAccess::get();
+    std::optional<SparkPlan::AdaptiveLogicalLinkScope> links;
+    if (auto logical=current_logical_plan()) links.emplace(logical);
     if (!plan) throw std::invalid_argument("AQE stage creation requires a physical plan");
     if (auto result_stage = access.cast<const ResultQueryStageExec>(plan)) {
         assert_stage_not_failed(result_stage);
@@ -485,6 +488,8 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_prepared_res
     try {
         auto active = context()->session()->activate();
         auto access = c::CurrentAccess::get();
+        std::optional<SparkPlan::AdaptiveLogicalLinkScope> links;
+        if (auto logical=current_logical_plan()) links.emplace(logical);
         auto stage = c::NodeFactory<ResultQueryStageExec>::make(access,stage_ids()->current_id(),prepared,action_handler());
         stage_ids()->next_id();
         set_logical_link_for_new_query_stage(stage,logical_source);
@@ -681,11 +686,34 @@ bool AdaptiveSparkPlanExec::replan_and_adopt() const {
     if (comparison < 0 || (new_cost->equals(original_cost) && !old_physical->fast_equals(*candidate->physical))) {
         auto stored_physical = access.member(candidate->physical);
         auto stored_logical = access.member(candidate->logical);
+        if (defer_reoptimized_plan(candidate->physical)) {
+            if (pending_reoptimized_plan()) throw std::logic_error("AQE replan already awaits native installation");
+            pending_replan_.get<0>() = stored_physical; pending_replan_.get<1>() = stored_logical;
+            return false;
+        }
         clean_up_temp_tags(candidate->physical);
         fields_.get<4>() = stored_physical; fields_.get<5>() = stored_logical; fields_.get<6>().clear();
         return true;
     }
     return false;
+}
+AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_reoptimized_plan(bool installed) const {
+    if (!source_action_suspended() || !pending_reoptimized_plan())
+        throw std::logic_error("AQE replan receipt requires its suspended source action");
+    action_turn_active_ = true;
+    try {
+        auto active = context()->session()->activate_query();
+        auto candidate = pending_reoptimized_plan();
+        if (installed) {
+            clean_up_temp_tags(candidate);
+            fields_.get<4>() = pending_replan_.get<0>(); fields_.get<5>() = pending_replan_.get<1>();
+            fields_.get<6>().clear();
+        }
+        discard_reoptimized_plan();
+        auto result = continue_final_plan_update(create_query_stages(action_handler(),executed_plan(),false));
+        action_turn_active_ = false;
+        return result;
+    } catch (...) { release_action_state(); throw; }
 }
 std::vector<StageMaterializationSubmission::Ptr> AdaptiveSparkPlanExec::materialize_new_stages(
         const CreateStageResult &result) const {
@@ -745,7 +773,8 @@ std::optional<AdaptiveSparkPlanExec::CreateStageResult> AdaptiveSparkPlanExec::p
     }
     if (!current_event) return {};
     if (!errors.empty()) clean_up_and_throw_exception(errors,{});
-    if (!access.cast<const ResultQueryStageExec>(executed_plan())) (void)replan_and_adopt();
+    if (!pending_reoptimized_plan() && !access.cast<const ResultQueryStageExec>(executed_plan())) (void)replan_and_adopt();
+    if (pending_reoptimized_plan()) return {};
     return create_query_stages(handler,executed_plan(),false);
 }
 void AdaptiveSparkPlanExec::retire_shuffle_stages(

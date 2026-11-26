@@ -137,12 +137,15 @@ struct State {
     std::optional<a::NativeMaterializationResult> result;
     std::shared_ptr<const ExecutionPlanSnapshot> initial_definition;
     bool replanning_enabled = true;
-    void resolve_admission(e::PlanningOwnerAccess &access) {
+    bool resolve_admission(e::PlanningOwnerAccess &access) {
         if (auto receipt = revisions->take_result_admission()) {
             auto plan = access.borrow(controller);
-            accept(access,plan->provisional_shuffle_plan() ? plan->resolve_shuffle_admission(*receipt) :
+            accept(access,plan->provisional_replan_plan() ? plan->resolve_replan_admission(*receipt) :
+                plan->provisional_shuffle_plan() ? plan->resolve_shuffle_admission(*receipt) :
                 plan->resolve_result_admission(*receipt,revisions->result_fallback(access)));
+            return true;
         }
+        return false;
     }
     std::unique_ptr<SourceAdaptiveRevision> prepare_source_revision(e::PlanningOwnerAccess &access,
             std::shared_ptr<const ExecutionPlanSnapshot> base, uint32_t stage, uint32_t parallelism) {
@@ -152,7 +155,7 @@ struct State {
         // receipts, before exposing the requested sibling. Never hand a
         // foreign consumer revision to this Coordinator fence or let a native
         // producer run before its source Stage/submission is registered.
-        while (plan->has_pending_shuffle_admission(stage)) {
+        while (!plan->provisional_replan_plan() && plan->has_pending_shuffle_admission(stage)) {
             const auto before = plan->conservative_shuffle_plan();
             auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(before);
             const auto front = plan->registry()->binding_for(exchange).producer_stage;
@@ -168,7 +171,7 @@ struct State {
     void resolve_disabled_admission(e::PlanningOwnerAccess &access) {
         auto plan = access.borrow(controller);
         if (replanning_enabled || !revisions->needs_result_admission()) return;
-        while(plan->provisional_result_plan() || plan->provisional_shuffle_plan()) {
+        while(plan->provisional_replan_plan() || plan->provisional_result_plan() || plan->provisional_shuffle_plan()) {
             const auto before=plan->provisional_shuffle_plan()?plan->conservative_shuffle_plan():plan->conservative_result_plan();
             auto stage=initial_definition->plan().result_stage;
             if(auto shuffle=plan->provisional_shuffle_plan())
@@ -184,7 +187,8 @@ struct State {
         input->owner.invoke([&](e::PlanningOwnerAccess &access) {
             auto captured = input->request.activate_captured();
             auto session = access.borrow(input->qe)->session()->activate_query();
-            f(access);
+            if (controller) access.borrow(controller)->with_source_plan_scope([&] { f(access); });
+            else f(access);
         });
     }
     void accept(e::PlanningOwnerAccess &access, const a::AdaptiveSparkPlanExec::ActionProgress &progress) {
@@ -305,14 +309,36 @@ public:
     std::unique_ptr<SourceAdaptiveRevision> prepare_source_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, uint32_t stage, uint32_t parallelism) override {
         auto state = get(); std::unique_ptr<SourceAdaptiveRevision> result;
         state->owner_turn([&](e::PlanningOwnerAccess &access) {
-            result = state->prepare_source_revision(access,std::move(base),stage,parallelism);
-            if (!result) state->resolve_admission(access);
+            for (size_t turn=0;turn<64;++turn) {
+                result = state->prepare_source_revision(access,base,stage,parallelism);
+                if (result || !state->resolve_admission(access)) return;
+                auto plan=access.borrow(state->controller);
+                if (!plan->provisional_replan_plan() && !plan->has_pending_shuffle_admission(stage) &&
+                    !(stage==base->plan().result_stage && plan->provisional_result_plan())) return;
+            }
+            throw std::logic_error("source admission did not settle its bounded preparation turn");
         }); return result;
     }
     void finish_source_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed, bool installed) override {
         auto state = get(); state->owner_turn([&](e::PlanningOwnerAccess &access) {
-            state->revisions->finish(access, access.borrow(state->controller), std::move(base), std::move(proposed), installed);
+            state->revisions->finish(access, access.borrow(state->controller), base, std::move(proposed), installed);
             state->resolve_admission(access);
+            if (!installed) {
+                // A rejected graph may immediately reach the original Result
+                // barrier. Settle that barrier conservatively before returning
+                // to a Coordinator fence that will execute the unchanged EP.
+                auto plan=access.borrow(state->controller);
+                for(size_t turn=0;(plan->provisional_result_plan() || plan->provisional_shuffle_plan()) && turn<64;++turn) {
+                    auto stage=base->plan().result_stage;
+                    if(auto shuffle=plan->provisional_shuffle_plan())stage=plan->registry()->binding_for(
+                        access.cast<const e::exchange::ShuffleExchangeLike>(shuffle)).producer_stage;
+                    auto candidate=state->revisions->prepare(access,plan,base,stage,1);
+                    if(candidate)state->revisions->finish(access,plan,base,candidate->decision.snapshot,false);
+                    if(!state->resolve_admission(access))break;
+                }
+                if(plan->provisional_result_plan() || plan->provisional_shuffle_plan())
+                    throw std::logic_error("rejected graph did not settle its conservative source barriers");
+            }
         });
     }
     void close(std::exception_ptr error) override {

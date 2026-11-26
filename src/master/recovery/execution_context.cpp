@@ -52,6 +52,7 @@ AdaptivePlanState::AdaptivePlanState(const ExecutionPlan &original, std::string 
 AdaptivePlanState::AdaptivePlanState(std::shared_ptr<const ExecutionPlanSnapshot> original)
     : query_(original ? original->query() : std::string{}), current_state_(std::move(original)) {
     require(bool(current_state_), "missing original plan snapshot");
+    require(current_state_->plan().historical_stages.empty(),"initial adaptive plan cannot claim historical Stages");
     original_sha256_ = current_state_->sha256();
 }
 std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_revision(const ExecutionPlan &current,
@@ -140,10 +141,14 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_so
     const bool graph_replacement = decision.rule == AdaptiveRule::SourceReplan;
     std::set<uint32_t> revised;
     for (auto id : decision.revised_stages) require(revised.insert(id).second, "duplicate source revised stage");
-    require(!revised.empty() && revised.count(decision.consumer_stage), "source candidate omits its consumer stage");
+    require(!revised.empty() && (revised.count(decision.consumer_stage) ||
+        (graph_replacement && std::find(source_candidate.retired_stages.begin(),source_candidate.retired_stages.end(),
+            decision.consumer_stage)!=source_candidate.retired_stages.end())), "source candidate omits its consumer stage");
     using Comparison = plan_comparison_detail::Comparison;
     require(Comparison::same_header(base->plan(), decision.snapshot->plan()),
         "source candidate changed the query/result header");
+    require(graph_replacement || base->plan().historical_stages==decision.snapshot->plan().historical_stages,
+        "source read revision changed historical Stage membership");
     require(graph_replacement || base->plan().stages.size() == decision.snapshot->plan().stages.size(),
         "source read revision changed the closed EP Stage domain");
     std::set<uint32_t> retired;
@@ -180,6 +185,34 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_so
         }
     }
     require(removed == retired, "source retirement names a foreign Stage");
+    for(auto id:decision.snapshot->plan().historical_stages) {
+        const auto old=std::find_if(base->plan().stages.begin(),base->plan().stages.end(),[&](const auto &stage) { return stage.id==id; });
+        require(old!=base->plan().stages.end() && !revised.count(id) && !retired.count(id),
+            "source historical domain must retain an unchanged existing Stage");
+    }
+    if(!decision.snapshot->plan().historical_stages.empty()) {
+        std::map<uint32_t,const PlanStage *> next, previous;
+        for(const auto &stage:decision.snapshot->plan().stages)next.emplace(stage.id,&stage);
+        for(const auto &stage:base->plan().stages)previous.emplace(stage.id,&stage);
+        std::set<uint32_t> active;
+        const std::function<void(uint32_t)> visit=[&](uint32_t id) {
+            if(!active.insert(id).second)return;
+            for(const auto &task:next.at(id)->tasks)for(const auto &input:task.inputs)
+                if(input.producer)visit(input.producer->stage_id);
+        };
+        visit(decision.snapshot->plan().result_stage);
+        std::set<uint32_t> historical;
+        const std::function<void(uint32_t)> retain=[&](uint32_t id) {
+            if(!historical.insert(id).second)return;
+            for(const auto &task:next.at(id)->tasks)for(const auto &input:task.inputs)
+                if(input.producer)retain(input.producer->stage_id);
+        };
+        for(auto id:decision.snapshot->plan().historical_stages)retain(id);
+        for(const auto &stage:next)if(!active.count(stage.first) || historical.count(stage.first))
+            require(previous.count(stage.first) && !revised.count(stage.first) &&
+                Comparison::same(*stage.second,*previous.at(stage.first)),
+                "source historical ancestry must preserve the complete base definition");
+    }
     if (graph_replacement) {
         require(decision.task_groups.empty(), "source graph replacement is not a reducer grouping decision");
         for (const auto &next : decision.snapshot->plan().stages) {
