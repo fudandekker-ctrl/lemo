@@ -879,6 +879,44 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         d::vector<d::unique_ptr<d::Expression>> map_arguments;
         map_arguments.push_back(std::move(filtered));
         result = bind_native_scalar(connection_, "main", "map_from_entries", std::move(map_arguments));
+    } else if (auto base64 = access.cast<const c::Base64>(expression)) {
+        result=compile_bound(base64->replacement(),scope);
+    } else if (auto base64 = access.cast<const c::Base64Encode>(expression)) {
+        if(!base64->resolved() || base64->child()->data_type().HasAlias() ||
+            base64->child()->data_type().HasExtensionInfo() || base64->child()->type_annotations())
+            throw std::invalid_argument("Base64 native execution requires prepared BLOB input");
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(compile_child(base64->child()));
+        auto encoded=bind_native_scalar(connection_,"main","to_base64",std::move(arguments));
+        if(encoded->GetReturnType()!=d::LogicalType::VARCHAR)
+            throw std::logic_error("Base64 native encoding changed its VARCHAR result");
+        if(!base64->chunk_base64())result=std::move(encoded);
+        else {
+            // MIME output is ASCII. Native regexp chunks it into consecutive
+            // groups of at most 76 bytes, then native string_agg inserts CRLF
+            // only between groups. Neither operation evaluates the input again.
+            d::vector<d::unique_ptr<d::Expression>> chunks;
+            chunks.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,0));
+            chunks.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(".{1,76}")));
+            auto split=bind_native_scalar(connection_,"main","regexp_extract_all",std::move(chunks));
+            d::vector<d::unique_ptr<d::Expression>> join;
+            join.push_back(std::move(split));
+            join.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("string_agg")));
+            join.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("\r\n")));
+            auto joined=bind_native_scalar(connection_,"main","list_aggregate",std::move(join));
+            if(joined->GetReturnType()!=d::LogicalType::VARCHAR)
+                throw std::logic_error("Base64 native MIME join changed its VARCHAR result");
+            // string_agg over zero chunks is NULL, but encoding an empty BLOB
+            // returns an empty string. Preserve NULL input separately below.
+            auto nonempty=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE,d::LogicalType::VARCHAR);
+            nonempty->GetChildrenMutable().push_back(std::move(joined));
+            nonempty->GetChildrenMutable().push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("")));
+            auto is_null=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,0));
+            auto body=d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR)),std::move(nonempty));
+            result=bind_native_lambda_invoke(connection_,std::move(encoded),std::move(body));
+        }
     } else if (auto find = access.cast<const c::FindInSet>(expression)) {
         if(!find->resolved())throw std::invalid_argument("FindInSet requires prepared string inputs");
         for(const auto &child:find->children()) {

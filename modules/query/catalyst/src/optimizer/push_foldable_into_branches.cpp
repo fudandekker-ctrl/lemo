@@ -41,7 +41,7 @@ bool supported_unary_expression(const UnaryExpression &expression) {
         dynamic_cast<const Ascii *>(&expression) || dynamic_cast<const BitLength *>(&expression) ||
         dynamic_cast<const Chr *>(&expression) || dynamic_cast<const Length *>(&expression) ||
         dynamic_cast<const Cast *>(&expression) || dynamic_cast<const ExtractValue *>(&expression) ||
-        dynamic_cast<const Base64 *>(&expression) || dynamic_cast<const TryEval *>(&expression) ||
+        dynamic_cast<const TryEval *>(&expression) ||
         dynamic_cast<const GetDateField *>(&expression) || dynamic_cast<const LastDay *>(&expression) ||
         dynamic_cast<const ExtractIntervalPart *>(&expression) || dynamic_cast<const ArraySetLike *>(&expression);
 }
@@ -82,12 +82,14 @@ std::optional<Expr> rewrite(const Expr &expression) {
     // Retain the original whenever the bound definition cannot prove that
     // this change preserves errors and volatile evaluation.
     if (!expression->resolved() || !expression->deterministic() || expression->throwable()) return {};
-    if (const auto *unary = dynamic_cast<const UnaryExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
-        unary && supported_unary_expression(*unary)) {
+    const auto unary=CurrentAccess::get().cast<const UnaryExpression>(expression);
+    const auto base64=CurrentAccess::get().cast<const Base64>(expression);
+    if ((unary && supported_unary_expression(*unary)) || base64) {
+        const auto child=base64?base64->child():unary->child();
         const auto push = [&](const Expr &value) { return expression->with_new_children({value}); };
-        if (const auto *branch = dynamic_cast<const If *>([&] { const auto planning_checked_borrow = unary->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); branch && at_most_one_unfoldable(*branch))
+        if (const auto *branch = dynamic_cast<const If *>([&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); branch && at_most_one_unfoldable(*branch))
             return push_if(*branch,push);
-        if (const auto *branch = dynamic_cast<const CaseWhen *>([&] { const auto planning_checked_borrow = unary->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); branch && at_most_one_unfoldable(*branch))
+        if (const auto *branch = dynamic_cast<const CaseWhen *>([&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); branch && at_most_one_unfoldable(*branch))
             return push_case(*branch,push);
     }
     const auto binary = SupportedBinaryExpr::unapply(expression);
