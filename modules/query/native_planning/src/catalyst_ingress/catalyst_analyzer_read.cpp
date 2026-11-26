@@ -27,7 +27,7 @@
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
-#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -317,8 +317,8 @@ void check_window_group_limit(const c::WindowGroupLimit &node, duckdb::Connectio
 void check_window(const c::Window &node, const LP &, duckdb::Connection &connection) {
     // WindowExecBase accepts the real child; distribution and ordering are
     // prepared later. Each child/consumer is independently admitted by visit.
-    if (node.is_streaming() || node.window_expressions().empty() || node.order_spec().empty())
-        unsupported("native read Window requires its bound-ranking domain");
+    if (node.is_streaming() || node.window_expressions().empty())
+        unsupported("native read Window requires bound ranking or basic aggregate expressions");
     const auto candidate=c::CurrentAccess::get().cast<const c::WindowGroupLimit>(node.child());
     if(candidate) {
         check_window_group_limit(*candidate,connection);
@@ -349,7 +349,7 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         const auto alias=c::CurrentAccess::get().cast<const c::Alias>(named);
         const auto expression=alias?c::CurrentAccess::get().cast<const c::WindowExpression>(alias->child()):execution::PlanningBorrow<const c::WindowExpression>{};
         if(!expression || expression->window_spec()->partition_spec().size()!=node.partition_spec().size())
-            unsupported("native read Window requires named native ranking expressions with the actual partition tuple");
+            unsupported("native read Window requires named native expressions with the actual partition tuple");
         for(size_t i=0;i<node.partition_spec().size();++i)
             require(expression->window_spec()->partition_spec()[i]->fast_equals(*node.partition_spec()[i]),
                 "native Window expression partition tuple differs from its actual node");
@@ -357,8 +357,31 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         require(orders.size()==node.order_spec().size(),"native Window expression ORDER differs from its actual node");
         for(size_t i=0;i<orders.size();++i)
             require(orders[i]->fast_equals(*node.order_spec()[i]),"native Window expression ORDER differs from its actual node");
+        if(const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function())) {
+            const auto native=qualify_native_basic_window_aggregate(*aggregate);
+            for(const auto &argument:native->children())check_expression(argument,input,compiler,connection);
+            // Authenticate the real private aggregate owner/environment without
+            // evaluating arguments or inventing a frame in this read callback.
+            const auto restored=restore_native_aggregate_function(connection,*native);
+            require(!restored->GetFilter() && !restored->IsDistinct(),
+                "native Window aggregate has an unsupported intrinsic modifier");
+            const auto frame=expression->window_spec()->frame_specification();
+            const bool unspecified=bool(c::CurrentAccess::get().cast<const c::UnspecifiedFrame>(frame));
+            const auto specified=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(frame);
+            const bool prefix=specified && c::CurrentAccess::get().cast<const c::CurrentRow>(specified->upper()) && !orders.empty();
+            const bool whole=specified && specified->frame_type()==c::RowFrame &&
+                c::CurrentAccess::get().cast<const c::UnboundedFollowing>(specified->upper());
+            require(unspecified || (specified && c::CurrentAccess::get().cast<const c::UnboundedPreceding>(specified->lower()) &&
+                (whole || (prefix && (specified->frame_type()==c::RowFrame || specified->frame_type()==c::RangeFrame)))),
+                "native Window aggregate requires its default, whole-partition or ordered-prefix frame");
+            if(candidate)require(prefix && specified->frame_type()==c::RowFrame,
+                "WindowGroupLimit can feed only expanding ROWS-prefix functions");
+            require(restored->GetReturnType().EqualsIncludingCollation(named->data_type()) &&
+                named->nullable()==native->nullable(),"native Window aggregate output differs from its actual native definition");
+            continue;
+        }
         const auto function=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
-        if(!function || !function->binding_matches_input())
+        if(!function || !function->binding_matches_input() || orders.empty())
             unsupported("native read Window requires an actual bound native ranking definition");
         if(candidate)matching_candidate |= function->kind()==c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->kind() &&
             function->definition()->equals(*c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->definition());

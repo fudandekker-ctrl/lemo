@@ -37,20 +37,27 @@ void validate_native_basic_window_frames(
         common=frame;
     }
 }
-d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d::Connection &connection,
-        const c::WindowExpression &expression,const c::AttributeSeq &input) {
+c::PlanningBorrow<const c::NativeAggregateFunction> qualify_native_basic_window_aggregate(
+        const c::AggregateExpression &aggregate) {
     auto access=c::CurrentAccess::get();
-    if(access.cast<const c::RankingWindowFunction>(expression.window_function()))
-        return compile_native_ranking_window_expression(connection,expression,input);
-    const auto aggregate=access.cast<const c::AggregateExpression>(expression.window_function());
-    const auto function=aggregate?access.cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):c::PlanningBorrow<const c::NativeAggregateFunction>{};
-    if(!aggregate || aggregate->mode()!=c::AggregateMode::Complete || aggregate->is_distinct() || aggregate->filter() ||
+    const auto function=access.cast<const c::NativeAggregateFunction>(aggregate.aggregate_function());
+    if(aggregate.mode()!=c::AggregateMode::Complete || aggregate.is_distinct() || aggregate.filter() ||
         !function || !function->binding_matches_input())throw std::invalid_argument("native Window requires a complete bound ordinary aggregate");
     const auto name=function->definition()->name();
     if(name!="count" && name!="count_star" && name!="sum" && name!="avg" && name!="min" && name!="max")
         throw std::invalid_argument("native Window aggregate is outside the basic read profile");
     if((name=="count_star" && !function->children().empty()) || (name!="count_star" && function->children().size()!=1))
         throw std::invalid_argument("native Window aggregate requires its canonical argument tuple");
+    return function;
+}
+d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d::Connection &connection,
+        const c::WindowExpression &expression,const c::AttributeSeq &input) {
+    auto access=c::CurrentAccess::get();
+    if(access.cast<const c::RankingWindowFunction>(expression.window_function()))
+        return compile_native_ranking_window_expression(connection,expression,input);
+    const auto aggregate=access.cast<const c::AggregateExpression>(expression.window_function());
+    if(!aggregate)throw std::invalid_argument("native Window requires bound ranking or ordinary aggregate");
+    const auto function=qualify_native_basic_window_aggregate(*aggregate);
     const auto spec=expression.window_spec();
     const auto frame=access.cast<const c::SpecifiedWindowFrame>(spec->frame_specification());
     const bool whole=frame && frame->frame_type()==c::RowFrame && access.cast<const c::UnboundedPreceding>(frame->lower()) &&

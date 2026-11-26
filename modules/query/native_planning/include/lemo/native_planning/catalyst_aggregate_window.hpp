@@ -19,6 +19,10 @@
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 namespace lemo {
+// Shared metadata qualification before default frame resolution and during
+// native compilation. The actual engine definition is restored by the caller.
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> qualify_native_basic_window_aggregate(
+    const catalyst::AggregateExpression &);
 // Ordinary read profile: existing ranking, or six native aggregates with a
 // whole-partition / ROWS-prefix / RANGE-peer-prefix frame. No state transport.
 duckdb::unique_ptr<duckdb::BoundWindowExpression> compile_native_basic_window_expression(
