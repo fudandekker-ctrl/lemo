@@ -331,6 +331,9 @@ execution::PlanningBorrow<const c::CreateNamedStruct> CatalystExpressionCompiler
     if (!expression || !expression->children_resolved()) throw std::invalid_argument("native struct binding requires resolved children");
     const auto check = expression->check_input_data_types();
     if (check.is_success() || check.message != "NATIVE_NAMED_STRUCT_NOT_BOUND") return expression;
+    const auto original = expression->native_binding();
+    if (original && original->result_annotations)
+        throw std::invalid_argument("native struct rebinding cannot discard its explicit output schema");
     c::NativeNamedStructBinding binding;
     binding.name_expressions = expression->name_exprs();
     std::vector<std::string> names;

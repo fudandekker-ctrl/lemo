@@ -85,7 +85,9 @@ CreateNamedStruct::Prepared CreateNamedStruct::prepare(PlanningOwnerAccess &acce
         for (auto &type : binding->value_types) types.push_back(qualify_native(std::move(type)));
         std::optional<QualifiedNative<duckdb::LogicalType>> result;
         if (binding->result_type) result.emplace(qualify_native(std::move(*binding->result_type)));
-        prepared.emplace(std::move(names), std::move(binding->names), std::move(types), std::move(result));
+        std::optional<QualifiedNative<TypeAnnotationsPtr>> annotations;
+        if (binding->result_annotations) annotations.emplace(qualify_native(*binding->result_annotations));
+        prepared.emplace(std::move(names), std::move(binding->names), std::move(types), std::move(result), std::move(annotations));
     }
     return {{std::move(origin), Fields(std::make_tuple(std::move(stored), std::move(prepared)))}};
 }
@@ -98,6 +100,7 @@ std::optional<NativeNamedStructBinding> CreateNamedStruct::native_binding() cons
     result.names = std::get<1>(*binding);
     for (const auto &type : std::get<2>(*binding)) result.value_types.push_back(type.get());
     if (std::get<3>(*binding)) result.result_type = std::get<3>(*binding)->get();
+    if (std::get<4>(*binding)) result.result_annotations.emplace(std::get<4>(*binding)->get());
     return result;
 }
 Expression::Children CreateNamedStruct::name_exprs() const {
@@ -147,6 +150,19 @@ TypeCheckResult CreateNamedStruct::check_input_data_types() const {
             duckdb::StructType::GetChildName(type, i).GetIdentifierName() == *names()[i];
         if (!valid_name || !duckdb::StructType::GetChildType(type, i).EqualsIncludingCollation(binding_->value_types[i])) throw std::logic_error("native named struct binding field differs");
     }
+    if (binding_->result_annotations) {
+        const auto &annotations = *binding_->result_annotations;
+        validate_type_annotations(type, annotations);
+        if (annotations) {
+            const auto values = val_exprs();
+            for (size_t i = 0; i < values.size(); ++i) {
+                const auto &field = annotations->fields().at(i);
+                if (field.name != *names()[i] || (!field.nullable && values[i]->nullable()) ||
+                        !same_type_annotations(field.type_annotations, values[i]->type_annotations()))
+                    return {TypeCheckResult::Kind::Failure, "NATIVE_NAMED_STRUCT_OUTPUT_ANNOTATIONS_MISMATCH", {}};
+            }
+        }
+    }
     return {};
 }
 duckdb::LogicalType CreateNamedStruct::data_type() const {
@@ -154,11 +170,20 @@ duckdb::LogicalType CreateNamedStruct::data_type() const {
     const auto result = check_input_data_types(); if (result.is_failure()) throw std::logic_error(result.message); return *binding_->result_type;
 }
 TypeAnnotationsPtr CreateNamedStruct::type_annotations() const {
-    const auto type = data_type(); std::vector<StructField> fields; const auto values = val_exprs();
+    const auto type = data_type();
+    const auto binding = native_binding();
+    if (binding->result_annotations) return *binding->result_annotations;
+    std::vector<StructField> fields; const auto values = val_exprs();
     for (size_t i = 0; i < values.size(); ++i) {
         Metadata metadata;
         if (const auto *named = dynamic_cast<const NamedExpression *>(values[i].operator->())) metadata = named->metadata();
-        else if (const auto *field = dynamic_cast<const GetStructField *>(values[i].operator->())) metadata = field->metadata();
+        else if (const auto *field = dynamic_cast<const GetStructField *>(values[i].operator->())) {
+            // UpdateFields lowers retained fields into positional extracts.
+            // An unknown input attachment does not establish known-empty
+            // metadata for those fields or for the reconstructed container.
+            if (!field->child()->type_annotations()) return {};
+            metadata = field->metadata();
+        }
         fields.push_back({*names()[i], values[i]->data_type(), values[i]->nullable(), metadata, values[i]->type_annotations()});
     }
     return TypeAnnotations::struct_type(type, std::move(fields));
@@ -184,6 +209,8 @@ bool CreateNamedStruct::same_parameters(const Expression &other_expression) cons
     const auto &a = *binding_, &b = *other_binding;
     if (a.names != b.names || a.value_types.size() != b.value_types.size() || a.name_expressions.size() != b.name_expressions.size() || a.result_type.has_value() != b.result_type.has_value()) return false;
     if (a.result_type && !a.result_type->EqualsIncludingCollation(*b.result_type)) return false;
+    if (a.result_annotations.has_value() != b.result_annotations.has_value() ||
+            (a.result_annotations && !same_type_annotations(*a.result_annotations, *b.result_annotations))) return false;
     for (size_t i = 0; i < a.value_types.size(); ++i) if (!a.value_types[i].EqualsIncludingCollation(b.value_types[i])) return false;
     for (size_t i = 0; i < a.name_expressions.size(); ++i) {
         if (bool(a.name_expressions[i]) != bool(b.name_expressions[i])) return false;
@@ -199,7 +226,9 @@ size_t CreateNamedStruct::parameter_hash() const {
     for (const auto &name : binding_->names) combine(name ? std::hash<std::string>{}(*name) : 0);
     for (const auto &name : binding_->name_expressions) combine(name ? name->hash_code() : 0);
     for (const auto &type : binding_->value_types) combine(type.Hash());
-    if (binding_->result_type) combine(binding_->result_type->Hash()); return hash;
+    if (binding_->result_type) combine(binding_->result_type->Hash());
+    if (binding_->result_annotations) combine(1 + type_annotations_hash(*binding_->result_annotations));
+    return hash;
 }
 std::string CreateNamedStruct::arg_string(size_t max_fields) const {
     std::string text;

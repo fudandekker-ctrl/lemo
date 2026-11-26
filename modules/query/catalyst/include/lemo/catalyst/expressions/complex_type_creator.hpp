@@ -127,10 +127,14 @@ struct NativeNamedStructBinding {
     std::vector<std::optional<std::string>> names;
     std::vector<duckdb::LogicalType> value_types;
     std::optional<duckdb::LogicalType> result_type;
+    // A lowered operation can preserve its public schema independently of
+    // metadata inherited from value expressions. Engaged nullptr means unknown.
+    std::optional<TypeAnnotationsPtr> result_annotations;
 };
 class CreateNamedStruct final : public Expression, public NoThrow {
     using StoredBinding = std::tuple<std::vector<cppgc::Member<const Expression>>, std::vector<std::optional<std::string>>,
-        std::vector<QualifiedNative<duckdb::LogicalType>>, std::optional<QualifiedNative<duckdb::LogicalType>>>;
+        std::vector<QualifiedNative<duckdb::LogicalType>>, std::optional<QualifiedNative<duckdb::LogicalType>>,
+        std::optional<QualifiedNative<TypeAnnotationsPtr>>>;
     using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>, std::optional<StoredBinding>>;
     struct GCArgs { PreparedOrigin origin; Fields fields; };
     struct Prepared { GCArgs args; };
