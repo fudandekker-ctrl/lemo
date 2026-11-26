@@ -42094,7 +42094,7 @@
         {
           "id": "B02",
           "name": "聚合及降低产物消费者闭合",
-          "status": "已有普通路径；限定域与完整组合需核对闭合，不整项标未实现",
+          "status": "已有聚合/Distinct/Expand/状态消费者按机制核对；完整scalar分组表达式身份接缝已补，限定资格，独立静态复审完成，未编译未运行",
           "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
         },
         {
@@ -42123,7 +42123,7 @@
       ],
       "rand": "既有资格门禁不变",
       "validation": "编译与测试限制仍有效；只静态核查，不执行documentation runner；解除须由用户明确授权",
-      "next": "B01正式入口0/1/>1、三值IN、COUNT/HAVING及失败/取消运行证据待用户解除禁令；B02/B03未由此全量关闭",
+      "next": "按B03推进已绑定表达式/类型/准入闭包；B01/B02正式结果、空输入、失败/取消和B04默认组合验证仍待用户解除禁令",
       "review": {
         "status": "独立静态复审v2完成，无剩余可操作文档finding",
         "scope": "本次Optimizer状态修订/必要接口分类/B01–B04关键接缝；未重新独立审计43全文、Analyzer历史节或全仓",
@@ -42139,6 +42139,15 @@
         "scalar_preparation": "正式入口真实SubqueryExec/CollectLimit(2)→原lowering准备Job→owner外执行→实际artifact原生批次→owner发布不可变完成结果；ScalarSubquery保留0/1/>1及21000，外侧零行不省略准备；新增进程内validation/result Stage凭据，无新Worker协议/阶段类型",
         "lexical_scope": "表达式/派生/集合分支按真实block parent传递祖先身份；非LATERAL派生禁止同层捕获",
         "backend_binding": "已启动节点仅可幂等确认已安装的同一backend；首次/冲突绑定仍拒绝，整树原子校验保留，准备后to_rdd与新增wrapper可接续"
+      },
+      "b02_implementation": {
+        "scope": "已准入scalar完整分组表达式→聚合输出身份→原PullOutGroupingExpressions→现有派生key Project/AggUtils/原生phase消费者；不新增聚合算法或公共协议",
+        "existing_consumers": "普通COUNT/SUM/AVG/MIN/MAX真实state、全局/分组域、单DISTINCT四相位、多DISTINCT Expand/gid/First及FILTER相位证明均沿现有机制核对；限定资格保留",
+        "default_enablement": "显式Spark读入口接入；夹具SQLConf不是B04全默认装配证据",
+        "duckdb_qualification": "真实native定义、group key/type、state/export/combine、producer及完整分区域；Expand确定且不抛错门禁不放开",
+        "review": "固定完整源码快照独立静态复审完成，未发现确认可操作finding；全部kernel/Worker/Shuffle运行和默认SQLConf仍未验证",
+        "runtime_validation": "未编译、未运行测试/runner；新增逻辑及正式应用编译断言均未运行",
+        "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
       }
     }
   }

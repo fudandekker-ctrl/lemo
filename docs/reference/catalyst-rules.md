@@ -24,7 +24,7 @@
 | 编号/优先级 | 当前实现与确认缺口 | 最小完整闭合边界及后续证据 |
 |---|---|---|
 | B01 / 首要：子查询完整降低链 | 已沿既有描述接入Scalar/Exists/InSubquery及显式OuterReference；Before递归核对原生绑定/外层作用域，After拒绝残留相关表达式；domain比较、原生First、空输入聚合、Limit/Offset服务已装配。nullable值位置IN使用独立NullableMarkJoin；semi/anti及COUNT/HAVING仍沿原规则。存在性、nullable mark及LeftSingle以完整build接原生dependent-join/布尔量化；计算型build与typed空build复用既有交接。仅源码实现，未编译或运行 | 完成条件为正式入口到PP/RDD/Task的同一机制闭合：TRUE/FALSE/UNKNOWN、空域、标量0/1/>1行及COUNT/HAVING修正；新增/既有断言均待运行。volatile/复杂相关类型和原生域资格仍有限定，不能由节点构造或43文件核对推导任意子查询已支持；见下方实现与资格边界 |
-| B02 / 必要：聚合及降低产物的消费者闭合 | 普通native聚合、DISTINCT重写、Expand、AggUtils和原生状态机制均已有；入口聚合分组仍只接Column，参数走受限scalar构建；native准入要求Complete模式及限定顺序依赖，Expand投影要求确定且不抛错。不是“聚合整体未实现”，也不能据构造成功宣称任意聚合组合接通 | 核对常见COUNT/SUM/AVG/MIN/MAX、全局空输入、nullable分组、HAVING、单/多DISTINCT与FILTER从绑定→重写→Partial/Final或合法Complete→结果类型的完整边界。区分已有守卫、真正缺消费者与尚无运行证据；不预先宣称现有限定均须放开 |
+| B02 / 必要：聚合及降低产物的消费者闭合 | 普通native聚合、DISTINCT重写、Expand、AggUtils和原生状态机制均已有；入口已补完整已准入scalar分组表达式→聚合输出身份，复用源PullOutGroupingExpressions及现有派生key Project。LP准入要求Complete，物理相位另由AggUtils/producer认证；顺序依赖和Expand确定/不抛错门禁保留。源码修改与新增断言未编译未运行；见下方B02范围 | 核对常见COUNT/SUM/AVG/MIN/MAX、全局空输入、nullable分组、HAVING、单/多DISTINCT与FILTER从绑定→重写→Partial/Final或合法Complete→结果类型的完整边界。区分已有守卫、真正缺消费者与尚无运行证据；不预先宣称现有限定均须放开 |
 | B03 / 必要：表达式、类型绑定与准入闭包 | 原生比较/Cast/CASE编译已有。正式scalar Builder只支持明确分支，普通算术有BIGINT Add/Sub等限制；未覆盖的scalar直接拒绝。CaseWhen原生编译已有，B01所需CASE/COALESCE结构及CaseWhen read准入已接；其余表达式族仍须独立资格。38的日期等role接口不能补上这些算法 | 按基本表达式族核对PG已定型描述→永久节点→native绑定/重绑定→Before/After准入→Task编译；先闭合CASE/COALESCE、普通算术/比较、NULL、decimal及常见日期时间类型的实际绑定合同。保留collation、精度、ANSI/TRY、错误/确定性/NULL附件证明；不按函数名字放行或重新解析业务SQL |
 | B04 / 必要：正式入口与批次组合证据 | `NativeReadPlanningApplication::compile`已实际构建LP、先Before校验，再创建NativeReadSession并execute_plan；生产接线存在，但43装配全组不表示每个host已安装。现有用例和断言尚不能代替本快照整链证据 | 前三包接缝就绪后，以同一制品、同一query SQLConf及来源快照核对实际Analyzer/Optimizer/PP/RDD/Task计划、来源/输出身份、失败与可选优化关闭路径；保留当前单引擎职责，不能调用另一个planner补失败。该项是集成/证据工作，不再添加零散SQL特判 |
 
@@ -46,6 +46,20 @@
 当前默认接入只表示上述入口/services/消费者源码已连接。volatile/no-dedup及LIST等复杂相关类型的分支即便可构造，也可能被原片段repeatability、私有row-number probe及类型资格拒绝；尚未证明这些域正式可执行。JSON/CSV、Rand既有门禁和其他专项能力边界不变。普通聚合、表达式与来源本身仍受B02/B03既有资格；不以B01改动宣称这些父域全量完成。
 
 新增及修订断言覆盖入口作用域/Before-After分离、nullable与复合比较MARK、空RHS、keyless存在性及多行SINGLE、普通SubqueryExec结果登记/未就绪/typed空结果/重复发布与原生First资格；既有标量与COUNT/HAVING规则断言复用。所有断言均未编译、未执行，正式入口运行、错误传播及完整组合仍待授权验证；静态review不替代运行证据。 固定完整源码快照独立静态复审已完成；发现的派生/集合祖先作用域和准备后同backend接续问题已修正并复核，无剩余可操作finding，未扩称全Worker/Shuffle/类型域审计。
+
+### B02 聚合输入与降低产物消费者（源码接续，未运行）
+
+本项沿固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `PullOutGroupingExpressions`、`PhysicalAggregation`、`RewriteDistinctAggregates` 和 `AggUtils` 接续。核对结果是已有规则与原生消费者主体可复用；本次必要代码改动为完整分组表达式的入口/输出身份交接，不重写聚合算法或放开所有表达式、状态和来源资格。
+
+| 机制 | 当前源码与本次处理 | 保留边界 |
+|---|---|---|
+| 分组输入/输出身份 | [入口Builder](../../src/native_planning/catalyst_query.cpp)保留已准入scalar的完整分组表达式，非NamedExpression以Alias输出；同一完整描述共享一个输出，分组tuple仍保留重复顺序。投影、嵌套表达式及HAVING按完整已绑定描述引用该输出；原始子列仍不可越过聚合边界 | construction-local映射只含描述和实际ExprId，计入既有展开预算；不按显示名匹配，不增加公共描述/协议。未准入算术和其他表达式族仍归B03；GROUPING SETS仍只接原单Column/COUNT特例，不随普通分组表达式扩展 |
+| 表达式提取→物理key | 复用[源规则](../../src/catalyst/optimizer/pull_out_grouping_expressions.cpp)的canonical去重、首次顺序、foldable和AggregateExpression递归屏障；[PhysicalAggregation](../../src/catalyst/planning/patterns.cpp)与[原Session backend](../../src/cli/native_read_session.cpp)将派生key放在Partial前的真实Project | 保持原规则装配和遍历；不提前把原始输入列暴露给HAVING。nullable键和常量键保留本来分组域；全常量分组不能改成空输入仍产生一行的全局聚合 |
+| 普通COUNT/SUM/AVG/MIN/MAX及结果类型 | [绑定owner](../../src/native_planning/catalyst_aggregate.cpp)认证实际定义/空输入值/状态。[AggUtils](../../src/execution/aggregate/agg_utils.cpp)保留Partial→完整分组Shuffle（全局为Gather）→Final及原FILTER相位规则；[RDD phase](../../src/spark_task/native_rdd_planning_bindings.cpp)核对完整key/state/producer与offset | SUM等内部结果沿DuckDB真实类型，HUGEINT到NUMERIC桥仅沿既有public出口Cast；真实state/export/combine与内部Schema资格仍必要，不能按函数名字推导全部类型可执行 |
+| 单/多DISTINCT及FILTER | 原RewriteDistinctAggregates的去重、gid、filter MAX与普通First修正保留；单DISTINCT按AggUtils四相位及完整参数集合认证；多DISTINCT沿真实Expand和下层全局唯一域证明，上层First继续要求实际gid=0单行证据 | `NativeCountDistinctRole`名称不等于所有路径只支持COUNT；实际按function/state、tuple/producer和First证明准入。专项COUNT形态证书仍保持本范围，不据通用底座删除限定。Expand投影的确定/不抛错条件和未降低DISTINCT FILTER拒绝不放开 |
+| 空域/NULL/失败 | 复用零partition与typed空输入交接、PropagateEmptyRelation的分组空域、全局原生聚合初始/最终状态，以及原COUNT/HAVING修正；原生局部NULL、聚合错误、内存和spill仍由DuckDB负责 | 不新增C++聚合值计算、状态codec、阶段或Worker wire；本次未取得正式执行/错误/取消证据 |
+
+新增未运行断言覆盖非列分组、独立但相同的描述、重复键、嵌套输出、HAVING、原始子列越界拒绝、常量/Cast键及源提取的实际身份；[正式应用入口夹具](../../tests/cli/native_read_planning_test.cpp)补计算键/FILTER/HAVING和常见聚合的共享/多个DISTINCT完整编译交接断言。夹具沿自身SQLConf选择，不代表B04全默认装配已验证；COUNT/SUM/AVG/MIN/MAX、全局空输入及DISTINCT结果仍须在解除禁令后取得真实运行证据。已阅读固定Spark `PlannerSuite` 的普通/混合DISTINCT Partial断言和DuckDB 2.0.0 `group_binder.cpp`、`physical_hash_aggregate.cpp`、`test_group_by.test` 的表达式分组与聚合/NULL输入域，未执行上游测试。 本轮完整固定快照独立静态复审未发现可操作finding；不据此关闭B03表达式族、B04默认批次组合或任何运行验证缺口。
 
 定位依据（均为本次实读）：B01的[入口Builder](../../src/native_planning/catalyst_query.cpp) `Builder::build_block/scalar_value`、[准入](../../src/native_planning/catalyst_optimizer_read.cpp) `validate_native_optimizer_read_plan/check_expression`、[services](../../src/native_planning/catalyst_optimizer_settings.cpp) `make_native_read_optimizer_settings`、[谓词降低](../../src/catalyst/optimizer/rewrite_predicate_subquery.cpp) `domain/in_conditions/handle_unary`，以及[join执行](../../src/execution/joins/broadcast_hash_join_exec.cpp) `do_execute`和[JoinSelection](../../src/execution/join_selection.cpp)。B02为同Builder的`aggregate`、准入的Aggregate/Expand分支和[聚合策略](../../src/execution/aggregate/agg_utils.cpp)依赖；未重新逐函数审计所有聚合kernel。B03为同Builder/准入和[编译器](../../src/native_planning/catalyst_expression.cpp) `compile_bound`。B04为[应用入口](../../src/cli/native_read_planning.cpp) `NativeReadPlanningApplication::compile`；默认旧链、所有Task算子/数据源和生产部署状态不在本次复审范围。
 

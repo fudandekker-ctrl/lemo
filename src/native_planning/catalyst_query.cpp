@@ -85,6 +85,7 @@ private:
         if (block.having) require(block.grouping_sets.empty(),
             "Catalyst ingress HAVING over grouping sets requires prepared nullable grouping outputs");
         if (!block.grouping_sets.empty()) require(block.aggregation && !block.aggregates.empty() && block.groups.size() == 1 &&
+            block.groups[0] && block.groups[0]->kind==ExpressionKind::Column && block.groups[0]->children.empty() &&
             block.grouping_sets == std::vector<std::vector<uint32_t>>{{0},{}},
             "Catalyst ingress supports GROUPING SETS ((key), ()) COUNT only");
         const auto *relations=bound_relations(query);require(relations,"Catalyst ingress fixed relations are missing");
@@ -568,16 +569,25 @@ private:
         c::LogicalPlan::Expressions groups;
         c::Aggregate::AggregateList outputs;
         for (const auto &group:block.groups) {
-            require(group && group->kind==ExpressionKind::Column && group->children.empty(),
-                "Catalyst ingress Aggregate grouping key requires an actual attribute");
-            auto attribute=access.cast<const c::AttributeReference>(scalar(group,input));
-            require(bool(attribute), "Catalyst ingress Aggregate grouping key requires an actual attribute");
-            groups.push_back(attribute);
-            // Repeated bound grouping entries retain their order in the grouping
-            // tuple, but expose the same input identity only once to consumers.
+            auto expression=scalar(group,input);
+            require(expression->deterministic(),"Catalyst ingress grouping expression must be deterministic");
+            groups.push_back(expression);
+            auto named=access.cast<const c::NamedExpression>(expression);
+            if (!named) {
+                const auto previous=std::find_if(group_outputs_.begin(),group_outputs_.end(),[&](const auto &entry) {
+                    return same_group_descriptor(group,entry.first);
+                });
+                if (previous!=group_outputs_.end()) continue;
+                named=c::NodeFactory<c::Alias>::make(access,expression,
+                    "__native_group_"+std::to_string(group_outputs_.size()+1));
+                group_outputs_.emplace_back(group,named->to_attribute());
+            }
+            // Keep the actual grouping expressions for the source rule to pull
+            // out below Aggregate. Public consumers reference only its outputs;
+            // raw fields inside a compound grouping key remain out of scope.
             if (std::none_of(outputs.begin(),outputs.end(),[&](const auto &output) {
-                    return output->expr_id()==attribute->expr_id();
-                })) outputs.push_back(attribute);
+                    return output->expr_id()==named->expr_id();
+                })) outputs.push_back(named);
         }
         // PG owns OID/namespace admission. This adapter accepts its canonical
         // aggregate instructions and keeps the full bound argument tuple and
@@ -629,7 +639,25 @@ private:
         }
         return c::NodeFactory<c::Aggregate>::make(access, std::move(groups),std::move(outputs),child);
     }
+    bool same_group_descriptor(const Expression &left,const Expression &right) {
+        consume_entries(1);
+        if (!left || !right) return left==right;
+        if (left->kind!=right->kind || !(left->type==right->type) || left->nullable!=right->nullable ||
+                left->relation_id!=right->relation_id || left->column_id!=right->column_id ||
+                left->qualifier!=right->qualifier || left->name!=right->name || left->integer!=right->integer ||
+                left->children.size()!=right->children.size()) return false;
+        for (size_t i=0;i<left->children.size();++i)
+            if (!same_group_descriptor(left->children[i],right->children[i])) return false;
+        return true;
+    }
     c::Expression::Ptr scalar(const Expression &value,const c::LogicalPlan::Attributes &visible,bool predicate_offsets=false) {
+        for (const auto &group:group_outputs_) {
+            consume_entries(1);
+            const auto present=std::find_if(visible.begin(),visible.end(),[&](const auto &attribute) {
+                return attribute->expr_id()==group.second->expr_id();
+            });
+            if (present!=visible.end() && same_group_descriptor(value,group.first)) return *present;
+        }
         auto result=scalar_value(value,visible,predicate_offsets);
         // An aggregate slot resolves by its actual bound output identity.
         // Its PG marker carries a provisional return type, not an instruction
@@ -867,6 +895,9 @@ private:
     BoundValues &bound_values_; // Query-construction stack only; no materialization or output authority.
     const execution::PlanningBorrow<const NativeInlineTableEvaluator> inline_values_; // Same owner frame only.
     std::map<std::pair<uint32_t,uint32_t>,c::AttributePtr> attributes_;
+    // Construction-only binding of admitted group descriptors to Aggregate
+    // output identities; not a query-result cache or runtime state.
+    std::vector<std::pair<Expression,c::AttributePtr>> group_outputs_;
     c::LogicalPlan::Attributes aggregate_slots_;
     c::AttributePtr grouping_slot_;
     c::LogicalPlan::Attributes window_slots_;
