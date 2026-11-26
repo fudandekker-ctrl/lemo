@@ -1,6 +1,7 @@
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
+#include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
 #include <duckdb/catalog/catalog.hpp>
@@ -140,16 +141,12 @@ d::unique_ptr<d::BoundWindowExpression> restore_native_nth_value(d::Connection &
 d::unique_ptr<d::BoundWindowExpression> compile_native_nth_value_window_expression(d::Connection&connection,const c::WindowExpression&expression,const c::AttributeSeq&input){
     const auto *nth=dynamic_cast<const c::NthValue*>(expression.window_function().operator->());if(!nth||!nth->binding_matches_input())throw std::invalid_argument("NthValue window requires native binding");
     const auto spec=expression.window_spec();const auto *frame=dynamic_cast<const c::SpecifiedWindowFrame*>(spec->frame_specification().operator->());
-    const bool rows=frame && frame->frame_type()==c::RowFrame;
-    const bool prefix=frame && (rows || frame->frame_type()==c::RangeFrame) && dynamic_cast<const c::CurrentRow*>(frame->upper().operator->());
-    const bool whole=rows && dynamic_cast<const c::UnboundedFollowing*>(frame->upper().operator->());
-    if(!spec->resolved()||spec->order_spec().empty()||!frame||!dynamic_cast<const c::UnboundedPreceding*>(frame->lower().operator->())||(!prefix&&!whole))
-        throw std::invalid_argument("native NthValue requires analyzed ORDER and whole ROWS or ordered ROWS/RANGE prefix frame");
+    if(!spec->resolved() || spec->order_spec().empty() || !frame || !native_basic_window_frame_supported(*frame,true))
+        throw std::invalid_argument("native NthValue requires analyzed ORDER and its native frame");
     auto result=restore_native_nth_value(connection,*nth);result->GetChildrenMutable()[0]=CatalystExpressionCompiler(connection,input).compile(nth->input());
-    result->WindowEndMutable()=whole?d::WindowBoundary::UNBOUNDED_FOLLOWING:
-        rows?d::WindowBoundary::CURRENT_ROW_ROWS:d::WindowBoundary::CURRENT_ROW_RANGE;
     CatalystExpressionCompiler compiler(connection,input);
     for(const auto &partition:spec->partition_spec()){auto key=prepare_native_grouping_key(connection,compiler.compile(partition));result->PartitionsMutable().push_back(std::move(key.key));}
-    for(const auto &order:spec->order_spec())result->OrderByMutable().push_back(compiler.compile_order(*order));return result;
+    for(const auto &order:spec->order_spec())result->OrderByMutable().push_back(compiler.compile_order(*order));
+    apply_native_basic_window_frame(*result,*frame);return result;
 }
 } // namespace lemo

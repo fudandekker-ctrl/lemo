@@ -1397,15 +1397,15 @@ void metadata(const e::window::WindowExec &node) {
         const auto nth=e::CurrentAccess::get().cast<const c::NthValue>(expression->window_function());
         const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
         const auto native=aggregate?e::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>{};
-        const bool whole=frame && frame->frame_type()==c::RowFrame && e::CurrentAccess::get().cast<const c::UnboundedFollowing>(frame->upper());
-        const bool prefix=frame && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame) &&
+        const bool prefix=frame && frame->frame_type()==c::RowFrame &&
+            e::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&
             e::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()) && !node.order_spec().empty();
-        require(frame && e::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&
-            ((rank && rank->binding_matches_input() && prefix && frame->frame_type()==c::RowFrame) ||
-             (nth && nth->binding_matches_input() && !node.order_spec().empty() && (whole || prefix)) ||
+        require(frame && native_basic_window_frame_supported(*frame,!node.order_spec().empty()) &&
+            ((rank && rank->binding_matches_input() && prefix) ||
+             (nth && nth->binding_matches_input() && !node.order_spec().empty()) ||
              (aggregate && native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
-                !aggregate->is_distinct() && !aggregate->filter() && (whole || prefix))),
-            "native Window requires a bound ranking, value or ordinary aggregate and its complete actual frame");
+                !aggregate->is_distinct() && !aggregate->filter())),
+            "native Window requires a bound function and its complete actual frame");
         require(std::find(ids.begin(),ids.end(),alias->expr_id())==ids.end(),
             "native Window result identity shadows an actual input/result");
         ids.push_back(alias->expr_id());
@@ -1466,8 +1466,10 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
         const auto alias=c::CurrentAccess::get().cast<const c::Alias>(node.window_expressions().at(0));
         const auto expression=alias?c::CurrentAccess::get().cast<const c::WindowExpression>(alias->child()):c::PlanningBorrow<const c::WindowExpression>{};
         const auto frame=expression?c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):c::PlanningBorrow<const c::SpecifiedWindowFrame>{};
-        require(frame && frame->frame_type()==c::RowFrame && c::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()),
-            "WindowGroupLimit cannot truncate a complete/peer aggregate frame");
+        require(frame && frame->frame_type()==c::RowFrame &&
+            c::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&
+            c::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()),
+            "WindowGroupLimit cannot truncate a non-expanding ROWS-prefix frame");
         const auto final=candidate->actual();
         require(final->mode()==e::window::WindowGroupLimitMode::Final && node.partition_spec().size()==1 &&
             final->partition_spec()[0]->fast_equals(*node.partition_spec()[0]) &&

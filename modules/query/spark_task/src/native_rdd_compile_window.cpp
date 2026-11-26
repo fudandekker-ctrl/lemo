@@ -112,15 +112,15 @@ void metadata(const e::window::WindowExec &node) {
         const auto nth=e::CurrentAccess::get().cast<const c::NthValue>(expression->window_function());
         const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
         const auto native=aggregate?e::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>{};
-        const bool whole=frame && frame->frame_type()==c::RowFrame && e::CurrentAccess::get().cast<const c::UnboundedFollowing>(frame->upper());
-        const bool prefix=frame && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame) &&
+        const bool prefix=frame && frame->frame_type()==c::RowFrame &&
+            e::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&
             e::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()) && !node.order_spec().empty();
-        require(frame && e::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&
-            ((rank && rank->binding_matches_input() && prefix && frame->frame_type()==c::RowFrame) ||
-             (nth && nth->binding_matches_input() && !node.order_spec().empty() && (whole || prefix)) ||
+        require(frame && native_basic_window_frame_supported(*frame,!node.order_spec().empty()) &&
+            ((rank && rank->binding_matches_input() && prefix) ||
+             (nth && nth->binding_matches_input() && !node.order_spec().empty()) ||
              (aggregate && native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
-                !aggregate->is_distinct() && !aggregate->filter() && (whole || prefix))),
-            "native Window requires a bound ranking, value or ordinary aggregate and its complete actual frame");
+                !aggregate->is_distinct() && !aggregate->filter())),
+            "native Window requires a bound function and its complete actual frame");
         require(std::find(ids.begin(),ids.end(),alias->expr_id())==ids.end(),
             "native Window result identity shadows an actual input/result");
         ids.push_back(alias->expr_id());

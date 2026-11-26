@@ -23,6 +23,7 @@
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/native_planning/aggregate_state_binding.hpp"
 #include "lemo/native_planning/state.hpp"
+#include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/catalyst/plans/join_types.hpp"
 #include <functional>
@@ -1129,9 +1130,21 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                 const auto frame=expression?e::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):e::PlanningBorrow<const c::SpecifiedWindowFrame>{};
                 require(bool(frame),"native Window EP lost its actual common frame");
                 spec.mode=frame->frame_type()==c::RangeFrame?p::WindowFrameMode::Range:p::WindowFrameMode::Rows;
-                spec.start.kind=p::FrameBoundary::UnboundedPreceding;
-                spec.end.kind=e::CurrentAccess::get().cast<const c::UnboundedFollowing>(frame->upper())?
-                    p::FrameBoundary::UnboundedFollowing:p::FrameBoundary::CurrentRow;
+                const auto frame_bound=[&](const c::Expression::Ptr &value,p::FrameBound &bound) {
+                    auto access=e::CurrentAccess::get();
+                    if(access.cast<const c::UnboundedPreceding>(value))bound.kind=p::FrameBoundary::UnboundedPreceding;
+                    else if(access.cast<const c::UnboundedFollowing>(value))bound.kind=p::FrameBoundary::UnboundedFollowing;
+                    else if(access.cast<const c::CurrentRow>(value))bound.kind=p::FrameBoundary::CurrentRow;
+                    else {
+                        const auto offset=native_row_window_offset(value);
+                        require(frame->frame_type()==c::RowFrame && bool(offset),"native Window EP lost its frozen ROWS offset");
+                        bound.kind=*offset<0?p::FrameBoundary::Preceding:p::FrameBoundary::Following;
+                        // As in NativePlanningSession's Window region, the
+                        // frozen native body owns both functions and controls.
+                        bound.offset=spec.functions;
+                    }
+                };
+                frame_bound(frame->lower(),spec.start);frame_bound(frame->upper(),spec.end);
                 const auto &attributes=input_layout.business_attributes();const c::AttributeSeq scope(attributes);
                 if(binding.hash_binding()) {
                     const auto &hash=*binding.hash_binding();

@@ -537,13 +537,12 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
             const auto frame=expression->window_spec()->frame_specification();
             const bool unspecified=bool(c::CurrentAccess::get().cast<const c::UnspecifiedFrame>(frame));
             const auto specified=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(frame);
-            const bool rows=specified && specified->frame_type()==c::RowFrame;
-            const bool prefix=specified && (rows || specified->frame_type()==c::RangeFrame) &&
-                c::CurrentAccess::get().cast<const c::CurrentRow>(specified->upper());
-            const bool whole=rows && c::CurrentAccess::get().cast<const c::UnboundedFollowing>(specified->upper());
-            require(unspecified || (specified && c::CurrentAccess::get().cast<const c::UnboundedPreceding>(specified->lower()) &&
-                (whole || prefix)),"native Window NthValue requires default, whole ROWS or ordered ROWS/RANGE prefix frame");
-            if(candidate)require(prefix && rows,"WindowGroupLimit can feed only expanding ROWS-prefix functions");
+            require(unspecified || (specified && native_basic_window_frame_supported(*specified,!orders.empty())),
+                "native Window NthValue requires its default or supported analyzed frame");
+            if(candidate)require(specified && specified->frame_type()==c::RowFrame &&
+                c::CurrentAccess::get().cast<const c::UnboundedPreceding>(specified->lower()) &&
+                c::CurrentAccess::get().cast<const c::CurrentRow>(specified->upper()),
+                "WindowGroupLimit can feed only expanding ROWS-prefix functions");
             require(named->data_type().EqualsIncludingCollation(nth->data_type()) && named->nullable(),
                 "native Window NthValue output differs from its bound input");
             continue;
@@ -559,13 +558,11 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
             const auto frame=expression->window_spec()->frame_specification();
             const bool unspecified=bool(c::CurrentAccess::get().cast<const c::UnspecifiedFrame>(frame));
             const auto specified=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(frame);
-            const bool prefix=specified && c::CurrentAccess::get().cast<const c::CurrentRow>(specified->upper()) && !orders.empty();
-            const bool whole=specified && specified->frame_type()==c::RowFrame &&
-                c::CurrentAccess::get().cast<const c::UnboundedFollowing>(specified->upper());
-            require(unspecified || (specified && c::CurrentAccess::get().cast<const c::UnboundedPreceding>(specified->lower()) &&
-                (whole || (prefix && (specified->frame_type()==c::RowFrame || specified->frame_type()==c::RangeFrame)))),
-                "native Window aggregate requires its default, whole-partition or ordered-prefix frame");
-            if(candidate)require(prefix && specified->frame_type()==c::RowFrame,
+            require(unspecified || (specified && native_basic_window_frame_supported(*specified,!orders.empty())),
+                "native Window aggregate requires its default or supported analyzed frame");
+            if(candidate)require(specified && specified->frame_type()==c::RowFrame &&
+                c::CurrentAccess::get().cast<const c::UnboundedPreceding>(specified->lower()) &&
+                c::CurrentAccess::get().cast<const c::CurrentRow>(specified->upper()) && !orders.empty(),
                 "WindowGroupLimit can feed only expanding ROWS-prefix functions");
             require(restored->GetReturnType().EqualsIncludingCollation(named->data_type()) &&
                 named->nullable()==native->nullable(),"native Window aggregate output differs from its actual native definition");

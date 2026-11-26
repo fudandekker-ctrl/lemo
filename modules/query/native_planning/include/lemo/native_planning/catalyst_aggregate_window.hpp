@@ -23,8 +23,13 @@ namespace lemo {
 // native compilation. The actual engine definition is restored by the caller.
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> qualify_native_basic_window_aggregate(
     const catalyst::AggregateExpression &);
-// Ordinary read profile: existing ranking, or six native aggregates with a
-// whole-partition / ROWS-prefix / RANGE-peer-prefix frame. No state transport.
+// Native ROWS uses BIGINT storage for Spark's signed INTEGER literal offsets.
+// The source physical Window requires evaluated literals; no per-row controls.
+std::optional<int64_t> native_row_window_offset(const catalyst::Expression::Ptr &);
+bool native_basic_window_frame_supported(const catalyst::SpecifiedWindowFrame &, bool has_order);
+void apply_native_basic_window_frame(duckdb::BoundWindowExpression &, const catalyst::SpecifiedWindowFrame &);
+// Ordinary read profile: bound ranking, value and admitted native aggregates.
+// DuckDB owns frame calculation and aggregate state; no state transport.
 duckdb::unique_ptr<duckdb::BoundWindowExpression> compile_native_basic_window_expression(
     duckdb::Connection &, const catalyst::WindowExpression &, const catalyst::AttributeSeq &);
 // EP has one frame description. Reject heterogeneous frames before compilation.

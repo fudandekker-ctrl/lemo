@@ -390,21 +390,23 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 const auto aggregate=expression?plan_cast<const c::AggregateExpression>(expression->window_function()):nullptr;
                 const auto native=aggregate?plan_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):nullptr;
                 const bool prefix=frame && plan_cast<const c::CurrentRow>(frame->upper()) && !window_node->order_spec().empty();
-                const bool whole=frame && frame->frame_type()==c::RowFrame && plan_cast<const c::UnboundedFollowing>(frame->upper());
-                if(!expression || !expression->resolved() || !frame || !plan_cast<const c::UnboundedPreceding>(frame->lower()) ||
+                const bool supported=frame && (frame->frame_type()==c::RowFrame ||
+                    (frame->frame_type()==c::RangeFrame && plan_cast<const c::UnboundedPreceding>(frame->lower()) &&
+                        (plan_cast<const c::UnboundedFollowing>(frame->upper()) || prefix)));
+                if(!expression || !expression->resolved() || !frame || !supported ||
                     spec->partition_spec().size()!=window_node->partition_spec().size() ||
                     spec->order_spec().size()!=window_node->order_spec().size() ||
-                    !((function && function->binding_matches_input() && frame->frame_type()==c::RowFrame && prefix) ||
-                      (nth && nth->binding_matches_input() && !window_node->order_spec().empty() &&
-                        (whole || (prefix && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame)))) ||
+                    !((function && function->binding_matches_input() && frame->frame_type()==c::RowFrame && prefix &&
+                        plan_cast<const c::UnboundedPreceding>(frame->lower())) ||
+                      (nth && nth->binding_matches_input() && !window_node->order_spec().empty()) ||
                       (native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
-                        !aggregate->is_distinct() && !aggregate->filter() &&
-                        (whole || (prefix && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame))))))
+                        !aggregate->is_distinct() && !aggregate->filter())))
                     throw UnsupportedQueryExecutionPath("native Window requires a complete bound ranking/value/basic aggregate and its actual frame");
                 if(common_frame && !common_frame->fast_equals(*frame))
                     throw UnsupportedQueryExecutionPath("native Window requires one common actual frame");
                 common_frame=frame;
-                if(candidate && (frame->frame_type()!=c::RowFrame || !prefix))
+                if(candidate && (frame->frame_type()!=c::RowFrame || !prefix ||
+                    !plan_cast<const c::UnboundedPreceding>(frame->lower())))
                     throw UnsupportedQueryExecutionPath("WindowGroupLimit can feed only expanding ROWS-prefix functions");
                 if(candidate && function) {
                     const auto candidate_function=plan_cast<const c::RankingWindowFunction>(candidate->rank_like_function());
