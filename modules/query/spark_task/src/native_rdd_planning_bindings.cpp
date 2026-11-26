@@ -941,8 +941,12 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         // Spark orders the entire grouping tuple. Native grouping, state
         // offsets and output restoration below bind every actual occurrence;
         // tuple width does not select a different local aggregation mechanism.
-        require(!request.grouping_expressions.empty() && parent->get_num_partitions()>0,
-            "native SortAggregate requires a nonempty grouping tuple and a nonzero actual partition domain");
+        // Empty recipe inputs retain zero map Tasks. A Partial has no local
+        // execution in that domain; Final/Complete still require a real input
+        // partition, supplied by the original prepared Shuffle where needed.
+        require(!request.grouping_expressions.empty() && parent->get_num_partitions()>=0 &&
+            (phase==c::AggregateMode::Partial || parent->get_num_partitions()>0),
+            "native SortAggregate requires a grouping tuple and a qualified actual partition domain");
         require(c::SortOrder::ordering_satisfies(request.child->output_ordering(),input_ordering),
             "native SortAggregate input ordering is not satisfied");
     }

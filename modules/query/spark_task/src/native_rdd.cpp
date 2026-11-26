@@ -72,7 +72,7 @@ NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(in
     return result;
 }
 namespace {
-void require_non_one_row_parent(const NativeBatchPlanningRDD::Ptr &parent) {
+void require_non_expand_parent(const NativeBatchPlanningRDD::Ptr &parent) {
     for (auto input = parent; input;) {
         require(!e::CurrentAccess::get().cast<const e::ExpandExec>(input->region()),
             "Expand consumers require a separate execution qualification");
@@ -80,6 +80,9 @@ void require_non_one_row_parent(const NativeBatchPlanningRDD::Ptr &parent) {
         if (!narrow) break;
         input = narrow->parent();
     }
+}
+void require_non_one_row_parent(const NativeBatchPlanningRDD::Ptr &parent) {
+    require_non_expand_parent(parent);
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if(partition_input && (e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
         require(parent==partition_input,"partition input supports actual Project/Filter consumers only");
@@ -373,7 +376,9 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::hash_aggregate
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     node=actual_input_regions(node,{parent});
-    if (!parent || !native_expand_in_local_lineage(*parent)) require_non_one_row_parent(parent);
+    // Aggregation consumes the actual computed parent through its certified
+    // layout. Inputless recipes remain independent producer computations,
+    // including their private row carrier when business columns are empty.
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native aggregate backend requires its actual same-query parent RDD");
     auto session = services()->open_compile_session(); require(bool(session), "native aggregate metadata compile session unavailable");
@@ -384,7 +389,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_aggregate
         e::PlanningBorrow<const e::aggregate::SortAggregateExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     node=actual_input_regions(node,{parent});
-    require_non_one_row_parent(parent);
+    require_non_expand_parent(parent);
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native Sort aggregate backend requires its actual same-query parent RDD");
     auto session = services()->open_compile_session(); require(bool(session), "native Sort aggregate metadata compile session unavailable");
