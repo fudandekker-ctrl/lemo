@@ -1377,7 +1377,7 @@ SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实�
 <a id="native-source-replan-graph"></a>
 ## Source 候选图重新降低与安装（内核与临时编译已有源码，完整交接实现中）
 
-2026-11-26 下一完整主干包，按既定完整 Spark AQE 迁移目标推进。固定 Stage/父域是当前读区间修订的实现限制，不能作为目标架构约束：下一不可变版本可以重新降低尚未启动的后缀，保已物化输出、已派发 Task 契约和原状态权威。此方向已明确，无需再次选择架构方向。当前先完成下面的执行版本安装内核源码；候选输入边界和临时编译亦已有源码；真实前缀/读取域合并、registry 版本见证和 source 采用/回执仍未接通；NativeJob/Coordinator 安装交接已有源码，不将这些组件存在作为完整能力。固定源仍为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。
+2026-11-26 下一完整主干包，按既定完整 Spark AQE 迁移目标推进。固定 Stage/父域是当前读区间修订的实现限制，不能作为目标架构约束：下一不可变版本可以重新降低尚未启动的后缀，保已物化输出、已派发 Task 契约和原状态权威。此方向已明确，无需再次选择架构方向。当前先完成下面的执行版本安装内核源码；候选输入边界和临时编译亦已有源码；真实前缀合并已有编译期模块，读取域重放、registry 版本见证和 source 采用/回执仍未接通；NativeJob/Coordinator 安装交接已有源码，不将这些组件存在作为完整能力。固定源仍为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。
 
 **执行版本安装内核（2026-11-26 `5d27c295e` 已发布 main，未验收）。** SourceAdaptiveRevision/AdaptivePlanRevision 增加明确退休域，SourceReplan 使用独立候选类别，不冒充 Coalesce；原四类候选仍走固定图合同。AdaptivePlanState 按当前 immutable base 认证增删域、已选中输入、未声明 Stage、原 cut/结果 schema、完整 source 围栏和新 Stage 身份；累计退休 ID 在后续版本不得复用。ValidatedAdaptivePlan 携带私有签发的 graph 标记、base 与退休域，prepare 阶段预建 ID 集，commit 沿原双围栏及限额发布。
 
@@ -1401,7 +1401,15 @@ normalized PP 经原 native profile/物理要求校验及同一 backend 绑定�
 
 **指标身份限制。** 候选中可见的 CollectMetricsExec 当前由临时编译器明确拒绝：Stage child 归一化会调用普通 make_copy 创建新懒注册 accumulator，而原 candidate 仍持有原观测身份。完整重规划包须成批交接这个身份后才能开放；不得借 native RDD snapshot 的 clone 适配推断候选归一化也已等价。已物化 QueryStage 内部历史观测不穿透重编。
 
-**编译产物尚不是可安装图。** 真实物化前缀替换、每个 source read spec 的 Task 域重放、版本 ID 分配、旧未启动域退休、合并后 NativeJobCompilation 的生成、registry 及 source 采用/回执尚待后续同包接线。原 producer 定义存在于临时图中，不能直接运行而重算其输入。normalized 原始域不能满足源所选布局的物理要求时，当前以 UnsupportedQueryExecutionPath 明确拒绝，仍需完成相应 native input-domain lowering，不能以忽略 source 规格、另插无依据 Exchange 或回退原图冒充完成。未接到生产 gate，不宣称已安装新计算/拓扑。
+**真实输入前缀合并与版本身份（2026-11-26 源码已写，未验收）。** native_source_replan_graph.cpp 的 merge_prefix 消费当前 base、原 Job metadata、已认证输入 cut 和执行 owner 提供的 frozen Stage 域，产出仍不可派发的 NativeSourceReplanPrefix。它同时遍历原 EP Task 依赖与原 source Job 父域，保留冻结域、输入 cut 及其恢复祖先；在临时结果反向遍历时遇到真实 cut 就停止，裁掉它的临时 producer 上游。cut 绑定逐项核真实 Stage/Exchange/port/shuffle、完整 schema 和 Hash 域，不按数字相等、SQL 文本或 canonical equality 猜测身份。尚 pending 的实际 source cut 可以作为依赖，不能由本模块宣称物化完成；live DAG 仍是尝试/冻结事实的最终核验者。
+
+NativeSourceReplanIds 是外部执行 owner 持有的单调分配预算，以原验证过的 Job 初始化，并跨成功/拒绝提案保留已消耗 ID；新 EP Stage、Exchange 与 native Job Stage 分域分配，保原 query/header/Result ID，不代分配源 AQE QueryStage ID。合并器重映射后缀全部 ProducerPartition、input port、Shuffle read 声明与 Job 父引用；Task ID 仍只属于各自 Stage。完整共享 map 范围按当前前缀 Task-ID 排序域重新绑定，包含零 map 的 anchor0；不把临时 mapper 编号当成当前事实，不以部分 map 范围冒充完整读取。显式 mapper 输入仅在两个实际 Task 域完全一致时原样重绑定；需要域改写时明确拒绝，普通 native Hash lowering 原本使用共享完整范围。所有保留 Stage/Job provenance/父域直接沿原对象；新后缀用实际 fresh lowering 的 provenance，合并后重新取得 typed plan validation 和匹配 Job definition，并复核当前 registry 输入。退休域为本次未保留的旧非 Result Stage，其是否真正未尝试仍由原 DAG 安装围栏裁定。
+
+每个不同 source read 节点即使输出身份完全相同，也创建独立的透明 Project occurrence；仅不同输出需要位置 Alias。这样两个 read 共享 producer 时不会在归一化入口塌成同一节点。原 SparkPlan.execute 的真实懒 RDD 缓存给每个 occurrence 签发 normalized_rdd 身份，显式 Roots 持其物理节点和 RDD，input_rdd 只在原规划 owner 借用；未给 Task/Job/RDD core 新增受管图。与源 AQEShuffleReadExec 各自持有 lazy Shuffle RDD/specs 对应，此适配没有增加物化或逐行编解码。
+
+本模块已有 compiler 调用接口，尚未由 source revision driver 调用；它输出的是前缀合并后的 baseline，**尚未重放各 occurrence 的 source PartitionSpecs**，也未生产 SourceAdaptiveRevision、更新 registry 或开放 gate。原生输入域不满足所选物理要求时仍明确拒绝，完整域重放和源 receipts 继续属于同一主干包。实读固定 ASPE.scala:301–345 的实际提交/完成事件、576–623 的真实子 Stage/复用边界、AQEShuffleReadExec.scala:250–263 的 lazy RDD/specs、AdaptiveQueryExecSuite.scala:520–536 的重规划后 Exchange 复用断言；本项目 source metadata 恢复夹具、native lowering 的 attach_exchange/shuffle_read/最终 source binding、原 Job capture 父域和 typed region 分区域校验。只采用输入身份、Stage 创建/复用及既有边界适配，未核读完整上游恢复用例；未编译、未新增或执行测试、未独立 review，无本批运行报告。
+
+**编译产物尚不是可安装图。** merge_prefix 已提供真实 cut 替换、版本 ID/退休域与匹配 Job baseline；每个 source read spec 的 Task 域重放、合并器 live 接线、registry 及 source 采用/回执尚待后续同包接线。原 producer 定义仍存在于未合并临时图中，不能直接运行而重算其输入；合并后的 baseline 也不能越过 source 规格重放。normalized 原始域不能满足源所选布局的物理要求时，当前以 UnsupportedQueryExecutionPath 明确拒绝，仍需完成相应 native input-domain lowering，不能以忽略 source 规格、另插无依据 Exchange 或回退原图冒充完成。未接到生产 gate，不宣称已安装新计算/拓扑。
 
 固定来源实读 Exchange.scala:43–84 的 ReusedExchange 输出 ID、RDD 委托及分布/排序重映射，AQEShuffleReadExec.scala:250–263 的真实 Stage Shuffle/PartitionSpecs 读取，ReuseExchangeAndSubquerySuite.scala:29–65 的实际 producer 复用身份断言；并读本项目 exchange_test 的 output/partitioning/ordering 映射断言和实际 registry/lowering/SQLPlanningRDD/后端绑定调用。采用原 source 读取节点/身份语义；位置 Project 是 C++ native 输出布局适配，当前仅用于临时编译。未核读完整上游 suite，未新增或运行测试、未编译或独立 review，无本批报告。
 
@@ -1418,7 +1426,7 @@ normalized PP 经原 native profile/物理要求校验及同一 backend 绑定�
 
 首个完整执行域为已有 native 资格的纯读、普通 Hash 图（含无剩余 Shuffle 的空/本地结果），覆盖现有 PG 已绑定输入、Join/聚合/窄链；不是只接空结果或某一个 Join 特例。复用现有 source 算法，不扩 PG 解析/名字/star/View，不新增类型/UDF 策略、Broadcast/Range runtime、表提交、缓存/检查点或默认切换。Worker 计算、内存和 spill 始终归 DuckDB。新算法家族与上述运行时扩展仍归原 owner。
 
-**来源、替代与验收。** 实读固定 ASPE.scala:330–355 的完成事件/错误收束与重规划入口、793–817 的 reOptimize，以及 556–568/639–647 的通用 Stage/Result 创建；本项目 ASPE.re_optimize/replan_and_adopt、NativeAdaptiveSparkPlanExec 原门禁、NativeAdaptiveRevisionDriver、AdaptivePlanState.prepare_source_revision/commit_revision、DAGScheduler.replacement_tasks、MaterializationState.replace_unstarted_tasks 和 native Job compilation/Stage 对应关系。已读 native_aqe_rdd_execution_test 的 rewrite/异常保守边界；尚未逐项核读上游所有新图恢复测试。最小兼容替代是继续拒绝新计算/新 cut，保持现在已安装图的正确执行，但它不能闭合完整 AQE 主干，因此不作为目标终态。此包按上述既定职责成包演进原安装合同，不把解除当前固定图门禁再次作为待选择方向；不能仅删除门禁而缺失新版本证明和完整安装/恢复交接。集中验收需覆盖真实物化→LP/PP 改写→新 native 计算/新 cut→同一 Job/Result 继续执行，多分支/共享、无拓扑变化与拓扑变化、空域、优化关闭、Worker 拒绝、安装异常和相关失效/取消/生命周期。按用户当前要求仍不编译/测试/review；当前只有安装内核、临时编译与 NativeJob/Coordinator 交接源码，尚无候选新图的完整真实交接或运行报告，T15/T29 保持开放。
+**来源、替代与验收。** 实读固定 ASPE.scala:330–355 的完成事件/错误收束与重规划入口、793–817 的 reOptimize，以及 556–568/639–647 的通用 Stage/Result 创建；本项目 ASPE.re_optimize/replan_and_adopt、NativeAdaptiveSparkPlanExec 原门禁、NativeAdaptiveRevisionDriver、AdaptivePlanState.prepare_source_revision/commit_revision、DAGScheduler.replacement_tasks、MaterializationState.replace_unstarted_tasks 和 native Job compilation/Stage 对应关系。已读 native_aqe_rdd_execution_test 的 rewrite/异常保守边界；尚未逐项核读上游所有新图恢复测试。最小兼容替代是继续拒绝新计算/新 cut，保持现在已安装图的正确执行，但它不能闭合完整 AQE 主干，因此不作为目标终态。此包按上述既定职责成包演进原安装合同，不把解除当前固定图门禁再次作为待选择方向；不能仅删除门禁而缺失新版本证明和完整安装/恢复交接。集中验收需覆盖真实物化→LP/PP 改写→新 native 计算/新 cut→同一 Job/Result 继续执行，多分支/共享、无拓扑变化与拓扑变化、空域、优化关闭、Worker 拒绝、安装异常和相关失效/取消/生命周期。按用户当前要求仍不编译/测试/review；当前只有安装内核、临时编译、前缀合并与 NativeJob/Coordinator 交接源码，尚无候选新图的完整真实交接或运行报告，T15/T29 保持开放。
 
 
 <a id="collect-metrics-translation-design"></a>

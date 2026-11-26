@@ -26,11 +26,9 @@ e::SparkPlan::Ptr project_source_output(e::PlanningOwnerAccess &access,e::SparkP
         const e::SparkPlan::Attributes &output) {
     const auto actual = original->output();
     require(actual.size() == output.size(),"source replan input changed its native output width");
-    if (std::equal(actual.begin(),actual.end(),output.begin(),[](const auto &left,const auto &right) {
-            return left->fast_equals(*right);
-        })) return original;
     e::ProjectExec::NamedList values;
     for (size_t i=0;i<actual.size();++i) {
+        if (actual[i]->fast_equals(*output[i])) { values.push_back(actual[i]); continue; }
         require(actual[i]->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
             (!actual[i]->nullable() || output[i]->nullable()),"source replan input changed its type/nullability proof");
         // ReusedExchange outputs are positional views of one actual producer.
@@ -43,6 +41,10 @@ e::SparkPlan::Ptr project_source_output(e::PlanningOwnerAccess &access,e::SparkP
         values.push_back(c::NodeFactory<c::Alias>::make(access,reference,output[i]->name(),output[i]->expr_id(),
             output[i]->qualifier(),std::optional<c::Metadata>(output[i]->metadata())));
     }
+    // Even identical outputs need a distinct occurrence anchor. Two source
+    // read nodes may select different specs over the very same actual reader;
+    // collapsing both to original would erase the only structural distinction
+    // before native region selection. This Project adds no materialization.
     const auto project = c::NodeFactory<e::ProjectExec>::make(access,std::move(values),original);
     const auto projected = project->output();
     for (size_t i=0;i<output.size();++i)
@@ -82,10 +84,11 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         const auto binding = registry->replan_input(stage);
         require(binding.reader->context() == backend->spark_context(),"source replan input belongs to another Context");
         const auto normalized=project_source_output(access,binding.exchange,node->output());
-        inputs.push_back({access.identity_key(node),access.identity_key(normalized),access.identity_key(stage),access.identity_key(binding.reader),
+        inputs.push_back({access.identity_key(node),access.identity_key(normalized),access.identity_key(stage),access.identity_key(binding.reader),{},
             stage->id(),binding.shuffle_id,binding.producer_stage,binding.exchange_id,binding.output_port,binding.buckets,
             0,0,0,e::NativePartitionSpecs::create(specs).get()});
-        boundaries.push_back({access.export_root(e::SparkPlan::Ptr(stage)),access.export_root(e::PlanningRDD::Ptr(binding.reader))});
+        boundaries.push_back({access.export_root(e::SparkPlan::Ptr(stage)),access.export_root(e::PlanningRDD::Ptr(binding.reader)),
+            access.export_root(normalized),{}});
         return normalized;
     };
     const std::function<e::SparkPlan::Ptr(e::SparkPlan::Ptr)> normalize = [&](e::SparkPlan::Ptr node) -> e::SparkPlan::Ptr {
@@ -143,6 +146,10 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     for (size_t i=0;i<output.size();++i)
         require(output[i]->expr_id()==lowered.output_expr_ids[i],"source candidate output occurrence differs after lowering");
     for (size_t i=0;i<inputs.size();++i) {
+        auto occurrence=access.borrow(boundaries[i].normalized)->execute();
+        require(bool(access.cast<const NativeBatchPlanningRDD>(occurrence)),"source candidate lost its actual native read occurrence");
+        inputs[i].normalized_rdd=access.identity_key(occurrence);
+        boundaries[i].normalized_reader=access.export_root(occurrence);
         const auto reader=access.cast<const NativeShuffledPlanningRDD>(access.borrow(boundaries[i].reader));
         const auto fresh=lowered.result_plan.source_shuffle(access,reader,lowered.query);
         require(fresh.buckets==inputs[i].buckets,"source candidate changed a reused cut's reducer domain");
@@ -167,6 +174,12 @@ e::SparkPlan::Ptr NativeSourceReplanCompilation::task_plan(e::PlanningOwnerAcces
 e::PlanningRDD::Ptr NativeSourceReplanCompilation::rdd(e::PlanningOwnerAccess &access) const {
     owner_.assert_owner_thread();return access.borrow(rdd_);
 }
+e::PlanningRDD::Ptr NativeSourceReplanCompilation::input_rdd(e::PlanningOwnerAccess &access,size_t input) const {
+    owner_.assert_owner_thread();
+    auto reader=access.borrow(boundaries_.at(input).normalized_reader);
+    require(access.matches_identity(inputs_.at(input).normalized_rdd,reader),"source replan read occurrence lost its identity");
+    return reader;
+}
 void NativeSourceReplanCompilation::validate_current_inputs(e::PlanningOwnerAccess &access) const {
     owner_.assert_owner_thread();
     const auto session=access.borrow(session_);
@@ -180,6 +193,8 @@ void NativeSourceReplanCompilation::validate_current_inputs(e::PlanningOwnerAcce
         const auto binding=registry->replan_input(stage);
         const auto &input=inputs_[i];
         require(access.matches_identity(input.stage,stage) && access.matches_identity(input.reader,binding.reader) &&
+            access.matches_identity(input.normalized_node,access.borrow(boundaries_[i].normalized)) &&
+            access.matches_identity(input.normalized_rdd,access.borrow(boundaries_[i].normalized_reader)) &&
             e::PlanningRDD::Ptr(binding.reader)==access.borrow(boundaries_[i].reader) && binding.shuffle_id==input.shuffle_id &&
             binding.producer_stage==input.producer_stage && binding.exchange_id==input.exchange_id &&
             binding.output_port==input.output_port && binding.buckets==input.buckets,
