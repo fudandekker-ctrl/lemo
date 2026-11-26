@@ -160,6 +160,41 @@ std::string GetStructField::sql() const {
     for (char c : extract_field_name()) { field += c; if (c == '`') field += c; }
     return child()->sql() + '.' + field + '`';
 }
+TypeCheckResult GetArrayStructFields::check_input_data_types() const {
+    const auto failure = [](const char *message) {
+        return TypeCheckResult{TypeCheckResult::Kind::DataTypeMismatch, message, {}};
+    };
+    const auto type = child()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::LIST && type.id() != duckdb::LogicalTypeId::ARRAY)
+        return failure("GetArrayStructFields requires a native LIST/ARRAY child");
+    const auto element = type.id() == duckdb::LogicalTypeId::LIST ?
+        duckdb::ListType::GetChildType(type) : duckdb::ArrayType::GetChildType(type);
+    if (!duckdb::StructType::IsStruct(element))
+        return failure("GetArrayStructFields requires STRUCT/TUPLE elements");
+    const auto count = duckdb::StructType::GetChildCount(element);
+    if (ordinal() < 0 || static_cast<duckdb::idx_t>(ordinal()) >= count)
+        return failure("GetArrayStructFields ordinal outside element schema");
+    if (num_fields() < 0 || static_cast<duckdb::idx_t>(num_fields()) != count)
+        return failure("GetArrayStructFields numFields differs from element schema");
+    if (!field().data_type.EqualsIncludingCollation(duckdb::StructType::GetChildType(element, ordinal())))
+        return failure("GetArrayStructFields field type differs from element schema");
+    const auto facts = child()->type_annotations();
+    validate_type_annotations(type, facts);
+    validate_type_annotations(field().data_type, field().type_annotations);
+    const auto element_facts = facts ? facts->children().at(0) : TypeAnnotationsPtr{};
+    if (element_facts) {
+        const auto &actual = element_facts->fields().at(static_cast<size_t>(ordinal()));
+        // Display names may preserve query spelling, and missing annotations
+        // remain conservative. A declared NOT NULL or nested schema proof must
+        // not contradict the actual positional input facts.
+        if ((!field().nullable && actual.nullable) ||
+                (field().type_annotations && !same_type_annotations(field().type_annotations, actual.type_annotations)))
+            return failure("GetArrayStructFields field annotations differ from element schema");
+    }
+    if (!contains_null() && (!facts || facts->contains_null().value_or(true) || field().nullable))
+        return failure("GetArrayStructFields cannot discard possible NULL elements or fields");
+    return {};
+}
 bool GetArrayStructFields::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const GetArrayStructFields &>(expression);
     return this->field() == other.field() && this->ordinal() == other.ordinal() && this->num_fields() == other.num_fields() && this->contains_null() == other.contains_null();

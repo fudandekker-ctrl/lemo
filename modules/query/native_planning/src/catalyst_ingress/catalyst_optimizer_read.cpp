@@ -285,6 +285,16 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         if (!contains_planning_subquery(in) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*in)))
             compile_in_scope(in);
+    } else if (exact<c::CreateArray>(*expression) || exact<c::CreateNamedStruct>(*expression) ||
+            exact<c::GetStructField>(*expression) || exact<c::GetArrayStructFields>(*expression)) {
+        require(expression->resolved() && !expression->check_input_data_types().is_failure(),
+            "native read nested expression requires its actual bound schema and annotations");
+        // Field names are bound planning metadata; ordinals and native types
+        // select values. Validate actual children below, but compile aggregate
+        // results/subqueries only after their existing relational lowering.
+        if (!contains_planning_subquery(expression) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
+            compile_in_scope(expression);
     } else if (native_read_detail::validate_native_read_string(expression, connection)) {
         // Providers are checked above without evaluating query rows. Actual
         // aggregate results and subqueries compile after their existing lowering;
@@ -346,12 +356,6 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto parser = c::CurrentAccess::get().cast<const c::FormatExpression>(expression);
         require(parser->binding_matches_input(), "native read JSON parser requires its bound input/schema");
         (void)restore_native_format_expression(connection, *parser);
-    } else if (exact<c::GetStructField>(*expression) || exact<c::GetArrayStructFields>(*expression) ||
-            exact<c::CreateNamedStruct>(*expression) || exact<c::Coalesce>(*expression)) {
-        // Native JSON schema rewrites retain these original expression nodes.
-        // The compiler validates real field ordinals/types and struct binding;
-        // descendants still undergo the read-domain checks below.
-        compile_in_scope(expression);
     } else if (exact<c::UnscaledValue>(*expression)) {
         const auto unscaled = c::CurrentAccess::get().cast<const c::UnscaledValue>(expression);
         const auto type = unscaled->child()->data_type();

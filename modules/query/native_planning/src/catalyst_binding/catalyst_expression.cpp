@@ -108,7 +108,13 @@ struct CatalystExpressionCompiler::CompilationScope {
     d::vector<d::unique_ptr<d::Expression>> native_captures;
 };
 d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile(const c::Expression::Ptr &expression) const {
-    if (!expression || !expression->resolved()) throw std::invalid_argument("Catalyst native compilation requires a resolved expression");
+    if (!expression) throw std::invalid_argument("Catalyst native compilation requires a resolved expression");
+    if (!expression->resolved()) {
+        std::string message = "Catalyst native compilation requires a resolved expression";
+        // Unresolved children may not expose a computational type yet.
+        if (expression->children_resolved()) message += ": " + expression->check_input_data_types().message;
+        throw std::invalid_argument(message);
+    }
     CompilationScope scope;
     for (size_t i = 0; i < input_.size(); ++i) scope.slots.push_back(input_[i]->data_type());
     return compile_bound(c::BindReferences::bind_reference(expression, input_), scope);
