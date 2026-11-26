@@ -50,6 +50,10 @@
 #include <duckdb/common/type_visitor.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/function/cast/cast_function_set.hpp>
+#include <duckdb/function/function_binder.hpp>
+#include <duckdb/function/scalar/string_functions.hpp>
+#include <duckdb/function/scalar/list_functions.hpp>
+#include <duckdb/main/settings.hpp>
 
 namespace lemo {
 namespace c = catalyst;
@@ -875,6 +879,55 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         d::vector<d::unique_ptr<d::Expression>> map_arguments;
         map_arguments.push_back(std::move(filtered));
         result = bind_native_scalar(connection_, "main", "map_from_entries", std::move(map_arguments));
+    } else if (auto find = access.cast<const c::FindInSet>(expression)) {
+        if(!find->resolved())throw std::invalid_argument("FindInSet requires prepared string inputs");
+        for(const auto &child:find->children()) {
+            const auto type=child->data_type();
+            if(!type.EqualsIncludingCollation(d::LogicalType::VARCHAR) || type.HasAlias() || type.HasExtensionInfo() || child->type_annotations())
+                throw std::invalid_argument("FindInSet native execution requires binary VARCHAR inputs");
+        }
+        if(!d::Settings::Get<d::DefaultCollationSetting>(*connection_.context).empty())
+            throw std::invalid_argument("FindInSet binary native execution requires an empty default collation");
+        auto word=compile_child(find->left());
+        CompilationScope word_scope;word_scope.parent=&scope;word_scope.slots={d::LogicalType::VARCHAR};
+        auto set=compile_bound(find->right(),word_scope);
+        const auto intrinsic=[&](d::ScalarFunction prototype,const char *name,
+                d::vector<d::unique_ptr<d::Expression>> arguments) {
+            d::unique_ptr<d::Expression> value;
+            connection_.context->RunFunctionInTransaction([&] {
+                prototype.SetName(name);
+                d::FunctionBinder binder(*connection_.context);
+                value=binder.BindScalarFunction(prototype,std::move(arguments),false);
+            });
+            if(!value)throw std::logic_error("FindInSet intrinsic binding returned no expression");
+            return value;
+        };
+        d::vector<d::unique_ptr<d::Expression>> split_args;
+        split_args.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,0));
+        split_args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(",")));
+        auto fields=intrinsic(d::StringSplitFun::GetFunction(),d::StringSplitFun::Name,std::move(split_args));
+        d::vector<d::unique_ptr<d::Expression>> search_args;
+        search_args.push_back(std::move(fields));
+        search_args.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,1));
+        auto position=intrinsic(d::ListPositionFun::GetFunction(),d::ListPositionFun::Name,std::move(search_args));
+        if(position->GetReturnType()!=d::LogicalType::INTEGER)
+            throw std::logic_error("FindInSet native position changed its INTEGER result");
+        auto absent=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE,d::LogicalType::INTEGER);
+        absent->GetChildrenMutable().push_back(std::move(position));
+        absent->GetChildrenMutable().push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(0)));
+        const auto guard=[&](d::unique_ptr<d::Expression> body) {
+            auto is_null=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::INTEGER)),std::move(body));
+        };
+        d::vector<d::unique_ptr<d::Expression>> captures;
+        captures.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,0));
+        auto searched=bind_native_lambda_invoke(connection_,std::move(set),guard(std::move(absent)),std::move(captures));
+        // BinaryExpression evaluates left once and skips right on NULL. Keep
+        // both guards outside coalesce: NULL inputs are not an absent match.
+        // A comma-containing word cannot equal any individual split field.
+        result=bind_native_lambda_invoke(connection_,std::move(word),guard(std::move(searched)),std::move(word_scope.native_captures));
     } else if (auto transform = access.cast<const c::TransformValues>(expression)) {
         if (!transform->check_argument_data_types().is_success())
             throw std::invalid_argument("TransformValues native compilation requires valid MAP argument");

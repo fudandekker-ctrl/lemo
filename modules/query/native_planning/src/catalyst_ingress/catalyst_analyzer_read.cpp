@@ -40,6 +40,7 @@
 #include "lemo/catalyst/expressions/arithmetic.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/string_expressions.hpp"
 #include <typeinfo>
 #include <unordered_set>
 namespace lemo {
@@ -266,6 +267,11 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         (void)restore_native_binary_arithmetic(connection,*arithmetic);
     } else if (const auto arithmetic=c::CurrentAccess::get().cast<const c::UnaryArithmeticExpression>(expression)) {
         (void)restore_native_unary_arithmetic(connection,*arithmetic);
+    } else if (exact<c::FindInSet>(*expression)) {
+        require(expression->resolved(),"native read FindInSet requires prepared string inputs");
+        if(!contains_planning_subquery(expression) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
+            compile_in_scope(expression);
     } else if (exact<c::DateAdd>(*expression) || exact<c::DateSub>(*expression)) {
         require(expression->resolved() && !expression->check_input_data_types().is_failure(),
             "native read DATE arithmetic requires prepared DATE/day operands");

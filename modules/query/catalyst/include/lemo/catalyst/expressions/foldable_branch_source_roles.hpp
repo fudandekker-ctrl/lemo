@@ -23,7 +23,6 @@ class ArraySetLike { public: virtual ~ArraySetLike() = default; };
 class AddMonths { public: virtual ~AddMonths() = default; };
 class DateAddYMInterval { public: virtual ~DateAddYMInterval() = default; };
 class DateDiff { public: virtual ~DateDiff() = default; };
-class FindInSet { public: virtual ~FindInSet() = default; };
 class DateAddInterval {
 public:
     virtual ~DateAddInterval() = default;

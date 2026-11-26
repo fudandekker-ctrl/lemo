@@ -22,6 +22,35 @@
 #include "lemo/catalyst/expressions/default_string_producing_expression.hpp"
 
 namespace lemo::catalyst {
+class FindInSet final : public ImplicitCastInputTypesExpression<BinaryExpression> {
+    using Shape = ImplicitCastInputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<FindInSet>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr word, Ptr set) {
+        auto origin = capture_origin();
+        auto children = BinaryLike<Expression>::prepare_children(access, Children{std::move(word), std::move(set)});
+        return {std::move(origin), std::move(children)};
+    }
+public:
+    FindInSet(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::string(), NativeInputType::string()}; }
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
+    bool null_intolerant() const override { return true; }
+    std::string node_name() const override { return "FindInSet"; }
+    std::string pretty_name() const override { return "find_in_set"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left",left()->to_json()}, {"right",right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        if(children.size()!=2)throw std::invalid_argument("FindInSet arity");
+        return NodeFactory<FindInSet>::make(access, children[0], children[1]);
+    }
+};
 // Planning part of String2StringExpression. convert/eval/codegen are supplied
 // by the native backend, never by a C++ SQL value implementation.
 template<class ExpressionBase> class String2StringExpression : public ImplicitCastInputTypesExpression<ExpressionBase> {
