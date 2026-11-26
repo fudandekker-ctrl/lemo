@@ -488,6 +488,22 @@ catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_gro
     auto access = execution::CurrentAccess::get();
     namespace c = catalyst;
     if (!aggregate || !aggregate->resolved()) throw std::invalid_argument("Native grouping preparation requires a resolved Aggregate");
+    if (aggregate->grouping_expressions().empty() &&
+            std::none_of(aggregate->aggregate_expressions().begin(), aggregate->aggregate_expressions().end(),
+                [](const auto &result) { return c::AggregateExpression::contains_aggregate(*result); })) {
+        // DuckDB 2.0.0 RemoveUnusedColumns retains COUNT(*) when a global
+        // aggregate loses all functions. Do the same after Catalyst column
+        // pruning, before AggUtils constructs the actual Partial/Final pair.
+        // The strategy restores the original public output with a Project;
+        // native COUNT owns initialization, state transport and finalization.
+        c::Aggregate::AggregateList outputs(aggregate->aggregate_expressions().begin(), aggregate->aggregate_expressions().end());
+        outputs.push_back(c::NodeFactory<c::Alias>::make(access,
+            bind_native_count_star(connection)->to_aggregate_expression(), "_native_global_row_count"));
+        auto prepared = c::NodeFactory<c::Aggregate>::make(access, c::Expression::Children{},
+            std::move(outputs), aggregate->child(), aggregate->hint());
+        prepared->copy_tags_from(*aggregate);
+        return prepared;
+    }
     struct Replacement { c::Expression::Ptr original, key, representative; };
     std::vector<Replacement> replacements;
     c::Expression::Children groups;

@@ -19,6 +19,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/spark_strategies.hpp"
+#include <algorithm>
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
@@ -88,6 +89,25 @@ Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &pla
     const auto prepared = provider->prepare_aggregate(plan);
     extracted = c::PhysicalAggregation::unapply(prepared);
     if (!extracted) throw std::invalid_argument("Aggregate semantic preparation lost PhysicalAggregation");
+    const auto public_output = plan->output();
+    const auto restore_output = [&](Candidates candidates) {
+        for (auto &candidate : candidates) {
+            const auto output = candidate->output();
+            bool identical = output.size() == public_output.size();
+            for (size_t i = 0; identical && i < output.size(); ++i)
+                identical = output[i]->fast_equals(*public_output[i]);
+            if (identical) continue;
+            // Semantic preparation may retain private aggregate results to
+            // preserve a native row domain. It must preserve every public
+            // field's identity, type, annotations, NULLability and metadata.
+            for (const auto &field : public_output)
+                if (std::none_of(output.begin(), output.end(), [&](const auto &value) { return value->fast_equals(*field); }))
+                    throw std::invalid_argument("Aggregate semantic preparation changed its public output contract");
+            candidate = c::NodeFactory<ProjectExec>::make(access,
+                ProjectExec::NamedList(public_output.begin(), public_output.end()), candidate);
+        }
+        return candidates;
+    };
     aggregate::AggUtils aggregates(provider);
     aggregate::AggUtils::AggregateList distinct, ordinary;
     std::vector<c::ExpressionSet> distinct_sets;
@@ -119,8 +139,8 @@ Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &pla
         grouping.push_back(std::move(named));
     }
     if (distinct.empty())
-        return aggregates.plan_aggregate_without_distinct(grouping, extracted->aggregate_expressions,
-            extracted->result_expressions, plan_later(extracted->child));
+        return restore_output(aggregates.plan_aggregate_without_distinct(grouping, extracted->aggregate_expressions,
+            extracted->result_expressions, plan_later(extracted->child)));
     c::Expression::Children distinct_keys;
     aggregate::AggUtils::NamedList named_distinct;
     for (const auto &key : distinct.front()->aggregate_function()->children()) {
@@ -136,8 +156,8 @@ Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &pla
         }
         named_distinct.push_back(std::move(named));
     }
-    return aggregates.plan_aggregate_with_one_distinct(grouping, distinct, ordinary, distinct_keys,
-        named_distinct, extracted->result_expressions, plan_later(extracted->child));
+    return restore_output(aggregates.plan_aggregate_with_one_distinct(grouping, distinct, ordinary, distinct_keys,
+        named_distinct, extracted->result_expressions, plan_later(extracted->child)));
 }
 std::optional<SpecialLimits::PhysicalPtr> SpecialLimits::plan_take_ordered(const catalyst::LogicalPlan::Ptr &plan) const {
     auto access = catalyst::CurrentAccess::get();

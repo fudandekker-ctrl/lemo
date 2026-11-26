@@ -156,9 +156,6 @@ LP empty_grouping_branch(d::Connection &connection, const c::Aggregate &original
     for (const auto &named : original.aggregate_expressions()) {
         projected.push_back(grouping_output(rewrite(named), named));
     }
-    // The existing native ungrouped pipeline requires a real selected aggregate
-    // result. A hidden witness is insufficient: column pruning can remove it.
-    require(!aggregates.empty(), "native empty grouping sets requires a selected native aggregate result");
     projected.push_back(gid_alias->to_attribute());
     auto aggregate = c::NodeFactory<c::Aggregate>::make(access, c::Expression::Children{}, outputs, original.child());
     return c::NodeFactory<c::Project>::make(access, std::move(projected), aggregate);
