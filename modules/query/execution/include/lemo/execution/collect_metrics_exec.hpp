@@ -21,6 +21,10 @@ public:
     }
     Attributes metrics_schema() const;
     AggregatingAccumulator::NativePtr accumulator() const;
+    // Native compilation/lineage adaptation only. The replacement child must
+    // retain the exact output binding; the user observation remains this same
+    // source accumulator. Ordinary Spark copies keep their fresh lazy state.
+    PlanningBorrow<const CollectMetricsExec> with_native_input(SparkPlan::Ptr) const;
     int64_t accumulator_id() const { return accumulator()->id(); }
     AggregatingAccumulator::Row collected_metrics() const { return accumulator()->value(); }
     Attributes output() const override { return child()->output(); }
@@ -33,7 +37,7 @@ public:
     JsonFields json_fields() const override;
     using CollectedMetrics = std::map<std::string, AggregatingAccumulator::Row>;
     static CollectedMetrics collect(SparkPlan::Ptr);
-    void Trace(cppgc::Visitor *v) const override { UnaryExecNode::Trace(v); fields_.Trace(v); }
+    void Trace(cppgc::Visitor *v) const override { UnaryExecNode::Trace(v); fields_.Trace(v); v->Trace(native_observation_); }
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_children(Children) const override;
@@ -44,5 +48,8 @@ protected:
 private:
     catalyst::PlanningFields<std::string, StoredMetrics> fields_;
     mutable std::optional<catalyst::QualifiedNative<AggregatingAccumulatorLease>> accumulator_;
+    // Managed view-to-source edge only; no planning graph enters native kernels
+    // or the accumulator lease delivered to Task completion.
+    mutable cppgc::Member<const CollectMetricsExec> native_observation_;
 };
 } // namespace lemo::execution

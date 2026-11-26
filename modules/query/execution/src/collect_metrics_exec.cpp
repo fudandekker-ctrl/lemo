@@ -16,6 +16,14 @@ SparkPlan::Attributes CollectMetricsExec::metrics_schema() const {
 AggregatingAccumulator::NativePtr CollectMetricsExec::accumulator() const {
     if (!accumulator_) {
         auto backend = rdd_backend();
+        if (native_observation_) {
+            auto source = c::CurrentAccess::get().local(native_observation_);
+            // Reaffirming the original backend is legal after execution; a
+            // foreign backend fails before sharing the registered observation.
+            source->bind_rdd_backend(backend);
+            accumulator_.emplace(c::qualify_native(AggregatingAccumulatorLease::acquire(source->accumulator())));
+            return accumulator_->get().get();
+        }
         auto value = backend->aggregating_accumulator(c::CurrentAccess::get().cast<const CollectMetricsExec>(self()));
         if (!value) throw std::logic_error("native backend returned no metrics accumulator");
         value = value->sealed_handle();
@@ -25,6 +33,23 @@ AggregatingAccumulator::NativePtr CollectMetricsExec::accumulator() const {
         accumulator_.emplace(c::qualify_native(AggregatingAccumulatorLease::acquire(value)));
     }
     return accumulator_->get().get();
+}
+PlanningBorrow<const CollectMetricsExec> CollectMetricsExec::with_native_input(SparkPlan::Ptr input) const {
+    if (!input) throw std::invalid_argument("native metrics view requires an actual input");
+    const auto before = child()->output(), after = input->output();
+    if (before.size() != after.size()) throw std::invalid_argument("native metrics view changed input width");
+    for (size_t i = 0; i < before.size(); ++i)
+        if (!before[i]->fast_equals(*after[i]))
+            throw std::invalid_argument("native metrics view changed its original input binding");
+    auto access = c::CurrentAccess::get();
+    if (input == child()) return access.cast<const CollectMetricsExec>(self());
+    auto view = c::NodeFactory<CollectMetricsExec>::make(access,name(),metric_expressions(),input);
+    // Collapse view chains without forcing registration during plan copying.
+    const auto source = native_observation_ ? access.local(native_observation_) : access.cast<const CollectMetricsExec>(self());
+    view->native_observation_ = access.member(source);
+    view->copy_tags_from(*this);
+    view->bind_rdd_backend(rdd_backend());
+    return view;
 }
 void CollectMetricsExec::reset_metrics() const { accumulator()->reset(); SparkPlan::reset_metrics(); }
 SparkPlan::Expressions CollectMetricsExec::expression_arguments() const {

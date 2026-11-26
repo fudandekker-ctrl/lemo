@@ -116,10 +116,10 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
             const auto binding=registry->replan_input(stage);
             result=boundary(node,stage,binding.reader->partition_specs(),false);
         } else {
-            // Normalization may replace a Stage child. Ordinary make_copy
-            // would allocate a second lazy accumulator while candidate()
-            // still exposes the source observation. Keep this provisional
-            // compiler closed until that identity handoff is implemented.
+            // Production RDD/lineage adapters use with_native_input to retain
+            // the source observation. This independent compiler still needs
+            // that view and its metric recipe bound as one complete path;
+            // ordinary make_copy here must never mint a second accumulator.
             if (access.cast<const e::CollectMetricsExec>(node))
                 throw e::UnsupportedQueryExecutionPath("source native replan CollectMetrics identity handoff is unavailable");
             if (access.cast<const a::QueryStageExec>(node))
