@@ -385,6 +385,47 @@ NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPre
         catalyst::NodeFactory<RemoveRedundantSorts>::make(access, options.remove_redundant_sorts),
         catalyst::NodeFactory<RemoveRedundantWindowGroupLimits>::make(access, options.remove_redundant_window_group_limits)};
 }
+SparkPlan::Ptr prepare_native_window_consumers(const SparkPlan::Ptr &plan) {
+    if (!plan) throw std::invalid_argument("null native Window consumer input");
+    auto access = c::CurrentAccess::get();
+    return plan->transform_up([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
+        const auto limit = access.cast<const BaseLimitExec>(node);
+        if (!limit) return {};
+        auto input = limit->child();
+        auto source = input;
+        while (access.cast<const ProjectExec>(source) || access.cast<const FilterExec>(source)) {
+            if (source->children().size() != 1) return {};
+            source = source->children()[0];
+        }
+        if (!access.cast<const window::WindowExec>(source)) return {};
+        const auto inherited = input->output_ordering();
+        if (inherited.empty()) return {};
+        // Retain the complete inherited PP ordering, including equivalences
+        // used by already-prepared ancestors. NativeSortBinding binds primary
+        // keys against the actual computed layout; the Sort publishes real EP
+        // ordering without inferring materialized order from Window metadata.
+        auto sorted = c::NodeFactory<SortExec>::make(access, inherited, false, input);
+        if (const auto logical = input->logical_link()) sorted->set_logical_link(logical);
+        return limit->with_new_children({sorted});
+    });
+}
+namespace {
+class PrepareNativeWindowConsumers final : public c::Rule<SparkPlan> {
+    struct GCArgs { std::string name; };
+    friend struct catalyst::NodeFactory<PrepareNativeWindowConsumers>;
+    static GCArgs prepare(PlanningOwnerAccess &) {
+        return {"lemo.execution.PrepareNativeWindowConsumers"};
+    }
+public:
+    PrepareNativeWindowConsumers(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)) {}
+    Ptr apply(const Ptr &plan) const override { return prepare_native_window_consumers(plan); }
+};
+}
+PlanningBorrow<const catalyst::Rule<SparkPlan>> native_window_consumer_preparation() {
+    auto access = c::CurrentAccess::get();
+    return c::NodeFactory<PrepareNativeWindowConsumers>::make(access);
+}
 SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     const NativeBatchPreparationOptions &options, catalyst::PlanChangeLogSettings logging) {
     validate_native_batch_preparation_input(plan, options);
@@ -397,6 +438,7 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
         auto reused = rule->apply(result);
         if (exchange::ValidateRequirements::validate(*reused)) result = std::move(reused);
     }
+    result = prepare_native_window_consumers(result);
     validate_native_batch_preparation_output(result, options);
     return result;
 }

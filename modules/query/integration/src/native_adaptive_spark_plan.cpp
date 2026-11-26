@@ -1,6 +1,7 @@
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include <algorithm>
@@ -307,7 +308,8 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::prepared_shuffle_stage(e::SparkPl
     // Replay installed intervals or the submitted conservative domain, without a new
     // revision or changing the native Task domain of an attempted Stage.
     if (!registry()->has_admitted_shuffle(exchange)) return {};
-    auto optimized = AdaptiveSparkPlanExec::optimize_query_stage(exchange->child(),false);
+    auto optimized = e::prepare_native_window_consumers(
+        AdaptiveSparkPlanExec::optimize_query_stage(exchange->child(),false));
     auto restored = registry()->restore_admitted_shuffle(exchange,optimized);
     return apply_post_stage_creation_rules(restored,plan->supports_columnar());
 }
@@ -319,6 +321,11 @@ int32_t NativeAdaptiveSparkPlanExec::runtime_default_parallelism() const {
 }
 NativeAdaptiveSparkPlanExec::PhysicalRules NativeAdaptiveSparkPlanExec::preprocessing_rules() const {
     return services()->preprocessing_rules(context());
+}
+NativeAdaptiveSparkPlanExec::PhysicalRules NativeAdaptiveSparkPlanExec::query_stage_preparation_rules() const {
+    auto rules = AdaptiveSparkPlanExec::query_stage_preparation_rules();
+    rules.push_back(e::native_window_consumer_preparation());
+    return rules;
 }
 e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::exchange_with_child(
         e::PlanningBorrow<const e::exchange::Exchange> plan,e::SparkPlan::Ptr child) const {
@@ -334,7 +341,7 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::optimize_query_stage(e::SparkPlan
     if (!is_final_stage && !shuffle_admission_enabled_ && optimized->exists([](const auto &node) {
             return bool(e::CurrentAccess::get().cast<const a::AQEShuffleReadExec>(node));
         })) return plan;
-    return optimized;
+    return e::prepare_native_window_consumers(optimized);
 }
 void NativeAdaptiveSparkPlanExec::validate_reoptimized_plan(e::SparkPlan::Ptr candidate) const {
     auto access = e::CurrentAccess::get();

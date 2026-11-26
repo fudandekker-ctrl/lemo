@@ -222,10 +222,12 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
     const auto union_rdd = parent ? find_native_union_input(*parent) : nullptr;
     const auto window = parent ? find_native_window_input(*parent) : nullptr;
     if (window) {
-        require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node)) && !sort_binding && !limit_binding,
-            "native Window supports actual Project/Filter consumers only");
+        require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
+            (access.cast<const e::BaseLimitExec>(node) && limit_binding) ||
+            (access.cast<const e::SortExec>(node) && sort_binding)),
+            "native Window requires actual P/F or a bound Limit/Sort consumer");
         for (const auto &expression : node->expressions()) require(expression && expression->deterministic(),
-            "native Window requires deterministic Project/Filter consumers");
+            "native Window requires deterministic consumers");
     }
     if (union_rdd) {
         require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
