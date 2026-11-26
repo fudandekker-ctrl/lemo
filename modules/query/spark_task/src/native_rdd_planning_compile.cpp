@@ -159,7 +159,10 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         while(leaf->children().size()==1 && (::lemo::is_native_projection(leaf) || e::CurrentAccess::get().cast<const e::CollectMetricsExec>(leaf) || e::CurrentAccess::get().cast<const e::FilterExec>(leaf) || e::CurrentAccess::get().cast<const e::LocalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::GlobalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::SortExec>(leaf)))leaf=leaf->children()[0];
         require(leaf->fast_equals(*partition_input->region()),"partition input lost its actual physical leaf");
     }
-    const bool input_pipeline=partition_input && partition_input!=selection.root;
+    // A zero-field collection has an internal semantic projection over its
+    // physical witness scan, even when no public P/F node precedes the leaf.
+    const bool input_pipeline=partition_input && (partition_input!=selection.root ||
+        (local && local->region()->output().empty()));
     require(selection.root && ((local || range) ? selection.inputs.empty() : !selection.inputs.empty()) && selection.inputs.size()<=128,
         "native region selection requires its actual root and declared cutoffs");
     const auto &rdd=*selection.root;
@@ -481,7 +484,10 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
                 local->get_num_partitions()==int32_t(std::min<uint64_t>(count,uint64_t(local->leaf_node_default_parallelism()))))),
             "native LocalTableScan internal leaf facts differ from its actual owner");
         bindings.push_back({scan,[scan,count](d::Connection &target,const NativeTaskIndexAllocator &allocate) {
-            return compile_native_local_table_scan(target,*scan,0,count,allocate());
+            const auto scan_index=allocate();
+            std::optional<d::TableIndex> zero_column_projection;
+            if (scan->output().empty()) zero_column_projection=allocate();
+            return compile_native_local_table_scan(target,*scan,0,count,scan_index,zero_column_projection);
         }});
     }
     if (range) {

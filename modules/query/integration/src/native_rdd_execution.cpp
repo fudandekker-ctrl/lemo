@@ -992,12 +992,13 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             graph.execution.result_stage=computation.id;graph.execution.result_port=0;
             graph.computations.push_back(std::move(computation));continue;
         }
-        if(topk_input || range || (local_table && !region.steps.empty())) {
+        const bool zero_column_collection=local_table && local_table->region()->output().empty();
+        if(topk_input || range || (local_table && (!region.steps.empty() || zero_column_collection))) {
             const p::RegionRef computation{session,p::RegionId(next_region++)};description.regions.push_back(computation);
             p::SingleRegionSpec spec;spec.reason=p::SingleRegionReason::SourceFree;spec.computation=computation;
             spec.closure_reason="self-contained native ordered root";spec.semantic_families={"source_free_ordered"};
             spec.source_partitions=uint32_t(region.root->get_num_partitions());
-            if(!region.steps.empty())spec.semantic_families={"source_free_input_pipeline"};
+            if(!region.steps.empty() || zero_column_collection)spec.semantic_families={"source_free_input_pipeline"};
             request.kind=p::PhysicalNodeKind::SingleRegion;
             request.selected_node=std::make_shared<p::SingleRegionNode>(description,std::move(spec));
         } else if(local_table || empty_branch || one_row) {

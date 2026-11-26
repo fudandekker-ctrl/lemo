@@ -263,9 +263,9 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     native.scalar_subqueries.evaluator = native.constant_evaluator;
     native.eliminate_outer_join.evaluate = native.constant_evaluator;
     native.local_relations = c::NodeFactory<NativeLocalRelationEvaluator>::make(access, connection_lease);
-    // Native LocalTable admits empty zero-column leaves, but nonempty
-    // zero-column rows stay in a Project over their original typed source.
-    native.materialize_nonempty_zero_column_relations = false;
+    // Native LocalTable now retains zero-field row multiplicity through its
+    // private witness scan and the existing collection input pipeline.
+    native.materialize_nonempty_zero_column_relations = true;
     native.set_operations = c::NodeFactory<NativeSetOperationBackend>::make(access, connection_lease);
     native.window_functions = make_native_window_functions_backend(access, connection_lease);
     native.update_fields_binder = decltype(native.update_fields_binder)::make(access, captures,

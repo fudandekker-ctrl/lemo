@@ -194,7 +194,6 @@ namespace {
 namespace d = duckdb;
 std::shared_ptr<const NativeLocalRelationData> qualified_local_data(execution::PlanningBorrow<const e::LocalTableScanExec> scan) {
     require(scan && !scan->get_stream(), "native LocalTableScan requires a batch leaf");
-    require(!scan->output().empty() || !scan->row_count(), "native LocalTableScan zero-column leaf is not supported");
     auto data=scan->rows()?native_local_relation_data(*scan->rows()):std::shared_ptr<const NativeLocalRelationData>{};
     if (!data) {
         require(scan->row_count()==0, "native empty LocalTableScan cardinality differs");
@@ -204,7 +203,8 @@ std::shared_ptr<const NativeLocalRelationData> qualified_local_data(execution::P
     require(!data->row_count() || (parallelism && *parallelism>0), "native LocalTableScan requires query-owned leafNodeDefaultParallelism");
     require(data->types().size()==scan->output().size() && data->row_count()==scan->row_count(),
         "native LocalTableScan collection schema/cardinality differs");
-    require(data->types().size()<=10000 && (data->types().empty() ? data->row_count()==0 : data->row_count()<=10000/data->types().size()),
+    // Zero-field rows occupy one private witness in the compiled collection.
+    require(data->types().size()<=10000 && data->row_count()<=10000/std::max<size_t>(1,data->types().size()),
         "native LocalTableScan collection exceeds native fragment cell budget");
     const auto output=scan->output();
     std::vector<size_t> nonnull;

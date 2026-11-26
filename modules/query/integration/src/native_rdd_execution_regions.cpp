@@ -455,7 +455,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 local->scan()->fast_equals(*physical) && local->dependencies()->empty(),
                 "native LocalTableScan EP requires its actual leaf");
             const auto count=local->slice_count();const auto parallelism=local->leaf_node_default_parallelism();
-            require((!physical->output().empty() || !count) && !local->scan()->get_stream() &&
+            require(!local->scan()->get_stream() &&
                 local->slice_offset()==0 && (!local->native_data() || count==local->native_data()->row_count()) &&
                 count==local->scan()->row_count() &&
                 (!count || parallelism>0),
