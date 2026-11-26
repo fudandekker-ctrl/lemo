@@ -2971,13 +2971,44 @@
       "published": true,
       "accepted": false,
       "delivery": "93126dbb5 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
-      "next": "继续完整专用ExpressionResolver模块及默认source transformation provider；captured/native环境资格留原owner。",
+      "next": "UnaryMinus/Conditional源helper已写入，继续完整默认transformation/native provider装配及其余专用resolver。",
       "note": "默认ApplyDefault尚未安装，明确拒绝；Cast时区字符串精确核对，不改变连接或虚构UTC。",
       "documents": [
         "docs/reference/catalyst-rules.md#single-pass-expression-type-flow"
       ],
       "related_task_ids": [],
       "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-SINGLE-PASS-SPECIALIZED-TYPE-RESOLVERS",
+      "title": "翻译UnaryMinus和Conditional专用表达式解析模块",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-SINGLE-PASS-SPECIALIZED-TYPE-RESOLVERS",
+      "source": "固定Spark4.0.1两个专用Resolver全文；TypeCoercionSuite和AnsiTypeCoercionSuite的If/CaseWhen相关片段只作源码依据。",
+      "goal": "保两个专用列表、ANSI快照、原children解析与独立TypeCoercionResolver调用。",
+      "acceptance": "两个helper和父级接线的源码交付；真实transformation/native binder与运行资格另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/独立review。",
+      "next": "按完整模块继续真实transformation与native binder装配；随后其他专用表达式resolver。",
+      "note": "不消费generic custom列表；缺真实provider/native binder明确拒绝，不伪造成功。",
+      "documents": [
+        "docs/reference/catalyst-rules.md#single-pass-specialized-type-resolvers"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-SINGLE-PASS-EXPRESSION-TYPE-FLOW"
+      ],
       "reports": [],
       "updated": "2026-11-26"
     }

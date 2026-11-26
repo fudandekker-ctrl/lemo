@@ -12,6 +12,9 @@ public:
     using Transformations = std::vector<Transformation>;
     using ApplyDefault = PlanningClosure<Expression::Ptr(Kind, const Expression::Ptr &, bool ansi)>;
     static std::vector<Kind> default_order(bool ansi);
+    // Closed adapters select exactly the source list used by a dedicated resolver.
+    static Transformations select_transformations(PlanningOwnerAccess &, const std::vector<Kind> &,
+        ApplyDefault, bool ansi);
 private:
     using StoredTransformations = typename FieldCodec<Transformations>::Stored;
     using StoredDefault = typename FieldCodec<ApplyDefault>::Stored;

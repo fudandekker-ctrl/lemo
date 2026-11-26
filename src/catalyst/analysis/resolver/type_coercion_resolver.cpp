@@ -14,6 +14,22 @@ std::vector<TypeCoercionResolver::Kind> TypeCoercionResolver::default_order(bool
         Kind::Stack, Kind::Division, Kind::IntegralDivision, Kind::Implicit, Kind::DateTimeOperations,
         Kind::WindowFrame, Kind::StringLiteral};
 }
+TypeCoercionResolver::Transformations TypeCoercionResolver::select_transformations(
+        PlanningOwnerAccess &access, const std::vector<Kind> &kinds, ApplyDefault apply, bool ansi) {
+    if (kinds.empty()) throw std::invalid_argument("empty dedicated type coercion list");
+    Transformations transformations;
+    transformations.reserve(kinds.size());
+    using Captures = std::tuple<ApplyDefault, Kind, bool>;
+    for (const auto kind : kinds) {
+        transformations.push_back(Transformation::make(access, Captures{apply, kind, ansi},
+            [](PlanningOwnerAccess &, const Captures &stored, const Expression::Ptr &expression) {
+                const auto &provider = std::get<0>(stored);
+                if (!provider) throw UnsupportedAnalysisPath("single-pass dedicated type coercion transformations are not configured");
+                return provider(std::get<1>(stored), expression, std::get<2>(stored));
+            }));
+    }
+    return transformations;
+}
 TypeCoercionResolver::GCArgs TypeCoercionResolver::prepare(PlanningOwnerAccess &access,
         PlanningBorrow<const TimezoneAwareExpressionResolver> timezone, Transformations transformations, ApplyDefault defaults, bool ansi) {
     if (!timezone) throw std::invalid_argument("TypeCoercionResolver requires original timezone resolver");

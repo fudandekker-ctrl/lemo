@@ -41,7 +41,9 @@ ExpressionResolver::GCArgs ExpressionResolver::prepare(PlanningOwnerAccess &acce
     auto limits=NodeFactory<LimitExpressionResolver>::make(access,evaluator);
     auto timezone=NodeFactory<TimezoneAwareExpressionResolver>::make(access,types.zone,types.bind_cast);
     auto coercion=NodeFactory<TypeCoercionResolver>::make(access,timezone,types.transformations,types.apply_default,types.ansi_enabled);
-    return {{lca,false,Parents{},access.member(assigner),Contexts{},access.member(scopes),access.member(functions),access.member(logger),access.member(aliases),access.member(limits),access.member(timezone),access.member(coercion),FieldCodec<TypeCoercionResolver::Transformation>::store(access,types.bind_expression)}};
+    auto unary_minus=NodeFactory<UnaryMinusResolver>::make(access,timezone,types.apply_default,types.ansi_enabled);
+    auto conditional=NodeFactory<ConditionalExpressionResolver>::make(access,timezone,types.apply_default,types.ansi_enabled);
+    return {{lca,false,Parents{},access.member(assigner),Contexts{},access.member(scopes),access.member(functions),access.member(logger),access.member(aliases),access.member(limits),access.member(timezone),access.member(coercion),FieldCodec<TypeCoercionResolver::Transformation>::store(access,types.bind_expression),access.member(unary_minus),access.member(conditional)}};
 }
 void ExpressionResolver::Trace(cppgc::Visitor *v)const{PlanningHeapObject::Trace(v);TreeNodeResolver<Expression,Expression>::Trace(v);fields_.Trace(v);}
 PlanningBorrow<const PlanLogger> ExpressionResolver::plan_logger()const{auto access=CurrentAccess::get();return access.local(fields_.get<7>());}
@@ -49,6 +51,8 @@ PlanningBorrow<const AliasResolver> ExpressionResolver::alias_resolver()const{au
 PlanningBorrow<const LimitExpressionResolver> ExpressionResolver::limit_expression_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<9>());}
 PlanningBorrow<const TimezoneAwareExpressionResolver> ExpressionResolver::timezone_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<10>());}
 PlanningBorrow<const TypeCoercionResolver> ExpressionResolver::type_coercion_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<11>());}
+PlanningBorrow<const UnaryMinusResolver> ExpressionResolver::unary_minus_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<13>());}
+PlanningBorrow<const ConditionalExpressionResolver> ExpressionResolver::conditional_expression_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<14>());}
 Expression::Ptr ExpressionResolver::resolve_expression_tree_in_operator(
     const Expression::Ptr &expression, const LogicalPlan::Ptr &parent) const {
     return resolve_expression_tree_in_operator_impl(expression, parent).first;
@@ -100,11 +104,11 @@ Expression::Ptr ExpressionResolver::resolve(const Expression::Ptr &expression) c
         else if (CurrentAccess::get().cast<const Literal>(expression)) result = expression;
         else if (dynamic_cast<const PredicateMarker *>(&*expression))
             throw UnsupportedAnalysisPath("single-pass PredicateResolver is not configured");
-        else if (CurrentAccess::get().cast<const UnaryMinus>(expression))
-            throw UnsupportedAnalysisPath("single-pass UnaryMinusResolver is not configured");
+        else if (const auto unary_minus = CurrentAccess::get().cast<const UnaryMinus>(expression))
+            result = bind_native_expression(unary_minus_resolver()->resolve(local_self<ExpressionResolver>(), unary_minus));
         else if (CurrentAccess::get().cast<const CreateNamedStruct>(expression)) result = resolve_expression_generically(expression);
-        else if (CurrentAccess::get().cast<const ConditionalExpression>(expression))
-            throw UnsupportedAnalysisPath("single-pass ConditionalExpressionResolver is not configured");
+        else if (const auto conditional = CurrentAccess::get().cast<const ConditionalExpression>(expression))
+            result = bind_native_expression(conditional_expression_resolver()->resolve(local_self<ExpressionResolver>(), conditional));
         else if (const auto view_column = CurrentAccess::get().cast<const GetViewColumnByNameAndOrdinal>(expression)) {
             const auto candidates = get_name_scopes()->top()->find_attributes_by_name(view_column->col_name());
             if (view_column->expected_num_candidates() < 0 || candidates.size() != static_cast<size_t>(view_column->expected_num_candidates()))
