@@ -240,9 +240,15 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else if (exact<c::Coalesce>(*expression) || exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
         exact<c::Or>(*expression) || exact<c::Not>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // These are the real permanent classes emitted by the PG/native adapter.
-    } else if (lambda_scope && (exact<c::If>(*expression) || exact<c::CaseWhen>(*expression))) {
-        // Bound conditional predicates retain native branch evaluation inside
-        // the lambda; their children still undergo ordinary read admission.
+    } else if (exact<c::If>(*expression) || exact<c::CaseWhen>(*expression)) {
+        require(expression->resolved() && !expression->check_input_data_types().is_failure(),
+            "native read conditional requires BOOLEAN tests and aligned branch types");
+        // The native CASE owns lazy branch evaluation. Aggregate results and
+        // subqueries compile after their existing lowering; Lambda bodies use
+        // the enclosing higher-order expression's real lexical input scope.
+        if (!contains_planning_subquery(expression) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
+            compile_in_scope(expression);
     } else if (exact<c::Cast>(*expression)) {
         const auto cast = c::CurrentAccess::get().cast<const c::Cast>(expression);
         // PG has already selected the target (including positional set

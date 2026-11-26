@@ -252,8 +252,16 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     if (exact<c::AttributeReference>(*expression)) {
         check_attribute(static_cast<const c::AttributeReference &>(*expression), visible);
     } else if (exact<c::Coalesce>(*expression) || exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
-        exact<c::Or>(*expression) || exact<c::Not>(*expression) || exact<c::CaseWhen>(*expression) || exact<c::If>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
+        exact<c::Or>(*expression) || exact<c::Not>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // Permanent PG/native inputs plus the real optimizer boolean closure.
+    } else if (exact<c::If>(*expression) || exact<c::CaseWhen>(*expression)) {
+        require(expression->resolved() && !expression->check_input_data_types().is_failure(),
+            "native read conditional requires BOOLEAN tests and aligned branch types");
+        // Match Analyzer admission without compiling an aggregate result,
+        // unevaluated subquery or Lambda body in an ordinary row scope.
+        if (!contains_planning_subquery(expression) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
+            compile_in_scope(expression);
     } else if (exact<c::In>(*expression)) {
         const auto in = c::CurrentAccess::get().cast<const c::In>(expression);
         require(in->legacy_null_in_empty_behavior() == sql::internal::SQLConf::get()->legacy_null_in_empty_behavior(),
