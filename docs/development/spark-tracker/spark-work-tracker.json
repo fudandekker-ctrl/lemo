@@ -3061,8 +3061,8 @@
       "published": true,
       "accepted": false,
       "delivery": "绑定块61b9a06e0、追加Cast交接415752440均已推送远端main；仅源码交付，未编译/测试/独立review。",
-      "next": "按实际消费者继续绑定后必要降低及Intersect/Except后继模块，不扩名称解析或新增无依据全局重绑。",
-      "note": "绑定块源码61b9a06e0已发布；追加Cast分析准入已写入，沿PG目标复核真实native绑定与编译，不再限BIGINT到INTEGER。Distinct的key-only主干源码已写入，Intersect/Except仍未接完整read/backend；物化CTE/相关子查询明确拒绝。全部追加源码未编译/测试/独立review。",
+      "next": "NULL-safe整数集合接缝源码已写入；继续实际绑定后消费者及ALL等必要后继模块，不扩名称解析。",
+      "note": "绑定块61b9a06e0与Cast交接415752440已发布；DISTINCT及非ALL整数Intersect/Except的后继read/Planner/键槽源码已写入，均未运行验收。物化CTE/相关子查询/ALL仍保明确拒绝。",
       "documents": [
         "docs/reference/planning-kernel.md#bound-query-block-ingress",
         "docs/reference/catalyst-expressions.md#bound-cast-admission"
@@ -3091,8 +3091,8 @@
       "published": true,
       "accepted": false,
       "delivery": "c2fe7cc1b 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
-      "next": "Sort key-only阶段/排序包装后继源码已写入；继续真实集合/准备/AQE消费者及剩余Hash域，不扩前端解析。",
-      "note": "无假COUNT；局部保完整键、全局裁剪由普通Project表达。Sort key-only/普通无Shuffle Hash复用及更广类型仍未资格；历史报告不计本包通过。",
+      "next": "Sort key-only阶段与NULL-safe整数集合接缝已有后继源码；继续真实绑定后消费者及剩余Hash域，不扩前端解析。",
+      "note": "无假COUNT；局部保完整键、全局裁剪由普通Project表达。Sort后继源码已写入，普通无Shuffle Hash复用及更广类型仍未资格；历史报告不计本包通过。",
       "documents": [
         "docs/reference/spark-plan.md#native-key-only-distinct"
       ],
@@ -3129,6 +3129,39 @@
       ],
       "related_task_ids": [],
       "depends_on": [
+        "CORE-NATIVE-KEY-ONLY-DISTINCT"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-NATIVE-NULL-SAFE-SET-KEYS",
+      "title": "接续DISTINCT集合降低与NULL-safe Join真实键槽",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-NATIVE-NULL-SAFE-SET-KEYS",
+      "source": "固定Spark4.0.1 Optimizer.scala semi/anti集合降低、patterns.scala双分量提取、HashJoin/SparkStrategies及ReplaceOperatorSuite；既有native Shuffle/Broadcast/SMJ真实键消费者。",
+      "goal": "保原集合降低与选型机制，将原生NULL-safe计算键在现有必要准备中落实为真实Project槽，保公开输出与完整分布元组。",
+      "acceptance": "整数DISTINCT集合准入、绑定默认值、实际键槽及QE/AQE调用接线；真实PG/Worker与空/NULL/0、关闭优化和恢复另行验收。",
+      "status": "待验收",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码已写入，待提交/发布；未编译/测试/独立review。",
+      "next": "发布完整源码包，再按实际绑定后消费者推进ALL或其它必要降低；当前运行验收保持未完成。",
+      "note": "沿原BHJ/SHJ/SMJ选型，物理键投影在原requirements前，保原LP link；AQE逻辑Stage以真实Project对齐公开身份/Schema。同时接通QE的key-only Hash/Sort RDD结构准入，原phase binding继续认证阶段/生产者/输入域。不造新Stage/Task/wire或状态权威；整数外default/任意计算键/NAAJ或skew计算键/ALL仍未资格，未运行验收。",
+      "documents": [
+        "docs/reference/spark-plan.md#native-null-safe-set-keys",
+        "docs/reference/spark-aqe.md#adaptive-native-stage-output"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-BOUND-QUERY-BLOCK-INGRESS",
         "CORE-NATIVE-KEY-ONLY-DISTINCT"
       ],
       "reports": [],
@@ -29876,8 +29909,8 @@
         "published": true,
         "accepted": false,
         "delivery": "绑定块61b9a06e0、追加Cast交接415752440均已推送远端main；仅源码交付，未编译/测试/独立review。",
-        "next": "按实际消费者继续绑定后必要降低及Intersect/Except后继模块，不扩名称解析或新增无依据全局重绑。",
-        "note": "绑定块源码61b9a06e0已发布；追加Cast分析准入已写入，沿PG目标复核真实native绑定与编译，不再限BIGINT到INTEGER。Distinct的key-only主干源码已写入，Intersect/Except仍未接完整read/backend；物化CTE/相关子查询明确拒绝。全部追加源码未编译/测试/独立review。",
+        "next": "NULL-safe整数集合接缝源码已写入；继续实际绑定后消费者及ALL等必要后继模块，不扩名称解析。",
+        "note": "绑定块61b9a06e0与Cast交接415752440已发布；DISTINCT及非ALL整数Intersect/Except的后继read/Planner/键槽源码已写入，均未运行验收。物化CTE/相关子查询/ALL仍保明确拒绝。",
         "documents": [
           "docs/reference/planning-kernel.md#bound-query-block-ingress",
           "docs/reference/catalyst-expressions.md#bound-cast-admission"
@@ -29906,8 +29939,8 @@
         "published": true,
         "accepted": false,
         "delivery": "c2fe7cc1b 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
-        "next": "Sort key-only阶段/排序包装后继源码已写入；继续真实集合/准备/AQE消费者及剩余Hash域，不扩前端解析。",
-        "note": "无假COUNT；局部保完整键、全局裁剪由普通Project表达。Sort key-only/普通无Shuffle Hash复用及更广类型仍未资格；历史报告不计本包通过。",
+        "next": "Sort key-only阶段与NULL-safe整数集合接缝已有后继源码；继续真实绑定后消费者及剩余Hash域，不扩前端解析。",
+        "note": "无假COUNT；局部保完整键、全局裁剪由普通Project表达。Sort后继源码已写入，普通无Shuffle Hash复用及更广类型仍未资格；历史报告不计本包通过。",
         "documents": [
           "docs/reference/spark-plan.md#native-key-only-distinct"
         ],
@@ -29944,6 +29977,39 @@
         ],
         "related_task_ids": [],
         "depends_on": [
+          "CORE-NATIVE-KEY-ONLY-DISTINCT"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-NATIVE-NULL-SAFE-SET-KEYS",
+        "title": "接续DISTINCT集合降低与NULL-safe Join真实键槽",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-NATIVE-NULL-SAFE-SET-KEYS",
+        "source": "固定Spark4.0.1 Optimizer.scala semi/anti集合降低、patterns.scala双分量提取、HashJoin/SparkStrategies及ReplaceOperatorSuite；既有native Shuffle/Broadcast/SMJ真实键消费者。",
+        "goal": "保原集合降低与选型机制，将原生NULL-safe计算键在现有必要准备中落实为真实Project槽，保公开输出与完整分布元组。",
+        "acceptance": "整数DISTINCT集合准入、绑定默认值、实际键槽及QE/AQE调用接线；真实PG/Worker与空/NULL/0、关闭优化和恢复另行验收。",
+        "status": "待验收",
+        "published": false,
+        "accepted": false,
+        "delivery": "源码已写入，待提交/发布；未编译/测试/独立review。",
+        "next": "发布完整源码包，再按实际绑定后消费者推进ALL或其它必要降低；当前运行验收保持未完成。",
+        "note": "沿原BHJ/SHJ/SMJ选型，物理键投影在原requirements前，保原LP link；AQE逻辑Stage以真实Project对齐公开身份/Schema。同时接通QE的key-only Hash/Sort RDD结构准入，原phase binding继续认证阶段/生产者/输入域。不造新Stage/Task/wire或状态权威；整数外default/任意计算键/NAAJ或skew计算键/ALL仍未资格，未运行验收。",
+        "documents": [
+          "docs/reference/spark-plan.md#native-null-safe-set-keys",
+          "docs/reference/spark-aqe.md#adaptive-native-stage-output"
+        ],
+        "related_task_ids": [],
+        "depends_on": [
+          "CORE-BOUND-QUERY-BLOCK-INGRESS",
           "CORE-NATIVE-KEY-ONLY-DISTINCT"
         ],
         "reports": [],

@@ -902,6 +902,13 @@ with_new_plan/普通 child 复制保留结果、广播及原 ExprId，创建新�
 
 替换先按当前物理树的 Stage 对象身份确认仍存在，再按 TEMP tag 优先/普通 link 次之取原逻辑节点，按物理 pre-order 首个身份/tag/link 命中节点处理部分逻辑子树。向选中物理普通 children 递归设置 temp tag，按逻辑对象身份 transformDown 替换为原 LogicalQueryStage；不按结构等价误替换其它 LP，不重复下降已包装 Stage 的非 child plan。统计失效复用原 invalidate_stats_cache，随后实际 AQEOptimizer.execute → Session SparkPlanner.plan(ReturnAnswer).next → post-planner strategy rules → preprocessing ++ queryStagePreparationRules。保留 inputPlan 为 Broadcast 而候选不是时恢复外层 Broadcast 的分支。仅类型化 InvalidAQEPlanException 返回 None；其它错误原样传播。
 
+<a id="adaptive-native-stage-output"></a>
+**原生物理键槽与逻辑 Stage 输出（源码已写入，未运行）。** [必要键槽准备](spark-plan.md#native-null-safe-set-keys)可以在物化 Exchange 前增加原生计算列；这些列不改变原 LP 身份。`replace_with_query_stages_in_logical_plan` 仍按原 TEMP/link 及对象身份选中逻辑/物理节点。若实际物理输出与原逻辑输出不完全一致，先逐个核原 ExprId、原生类型/annotation 及安全 NULL 性，再构造真实 ProjectExec 选择原字段/顺序，作为 LogicalQueryStage 的 physical_plan；缺字段、改类型或不安全 NULL 性直接失败。不能只让 LogicalQueryStage.output 返回窄 Schema、却仍把宽 Stage 原样交 Planner，也不为隐藏槽另造不能在原逻辑树中命中的 link。
+
+该 Project 只影响重规划消费视图，选中的原 Stage 及其实际宽 Schema、物化/Attempt/恢复状态不变。新物理计划如需计算键仍走同一必要 native 准备；精确物理输出本来就匹配时不加投影。沿源 `computeStats/isMaterialized` 遍历真实物理 Stage；有 Project 的视图不伪装成 `isDirectStage=true`，依赖直接 Stage 的可选策略仍走原保守分支。没有承诺该视图能保留已裁隐藏列的全部分布优化或准确列宽估算。
+
+本包实际补读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AdaptiveSparkPlanExec.scala::replaceWithQueryStagesInLogicalPlan/reOptimize 与 LogicalQueryStage.scala::output/computeStats/isMaterialized/isDirectStage；保留源身份、回链及统计路径，附加 Project 是物理键外置到原生槽位后的必要边界适配。未编译、测试或独立 review；隐藏槽 Stage 的实际重规划、选择/安装、取消及恢复仍未验收，不复用既有不含此适配的结果证明。
+
 默认 [SimpleCostEvaluator](../../src/execution/adaptive/cost_evaluator.cpp)保留普通物理树中 ShuffleExchangeLike 计数；forceOptimizeSkewedJoin 时沿源把负 skew Join 计数放 signed Long 高32位，保留 JVM Int/Long 位运算，不用 bytes 估值替代。Cost/SimpleCost/CostEvaluator 角色已提供受管扩展点；SimpleCost 与其它 cost 类型比较拒绝。原 JVM class-name 插件反射未迁入；默认 config→SimpleCostEvaluator 与显式 custom provider 选择已接入，见[装配依赖](#adaptive-controller-assembly-dependencies)；实际自定义实现仍须由 Session 提供，缺失明确拒绝，不偷偷选择另一个模型。
 
 采用先评估旧成本再评估新成本；Cost.compare 与 Cost.equals 分开，保留源自定义成本的相等语义，不以 compare=0 替代 equals。更低成本，或等成本且物理计划结构不等时采用（不是比较指针是否不同）。采用前清候选普通物理树 temp tags，再成对更新 LP/PP、清 stagesToReplace；更高成本、等价计划或安全拒绝保留旧 LP/PP 与待替换列表。source 将部分共享节点的普通 logicalLink 在 replanning 中改写，源 temp link 机制保留，并不在拒绝分支自行还原/清除 temp tags。本方法组之后的事件提交与批处理见[阶段事件推进](#adaptive-stage-event-processing)；withFinalPlanUpdate 的非阻塞 action 主流程已接入，见[最终 action](#adaptive-final-plan-action)；完整默认装配及生产安装仍未接。

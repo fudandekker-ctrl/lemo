@@ -429,7 +429,7 @@ Catalyst的[SupportsRead](../../include/lemo/catalyst/catalog/supports_read.hpp)
 
 ## 原生批处理的必要物理准备
 
-[接口](../../include/lemo/execution/native_preparations.hpp)及[实现](../../src/execution/native_preparations.cpp)提供`prepare_native_batch_plan`：能力预检→复用QueryExecution原顺序折叠/日志→ValidateRequirements后检。原QueryExecution.scala:531–563中六条已迁规则按相对顺序装配：RemoveRedundantProjects、EnsureRequirements、InsertSortForLimitAndOffset、ReplaceHashWithSortAgg、RemoveRedundantSorts、RemoveRedundantWindowGroupLimits。可选清理关闭仍保留EnsureRequirements；未安装AQE/reuse请求明确拒绝。公开低层build仅供装配检查，不是替代安全准备入口。
+[接口](../../include/lemo/execution/native_preparations.hpp)及[实现](../../src/execution/native_preparations.cpp)提供`prepare_native_batch_plan`：能力预检→必需原生表达式键槽→复用QueryExecution原顺序折叠/日志→ValidateRequirements后检。键槽在普通与AQE准备入口共用，范围见[NULL-safe集合键 owner](#native-null-safe-set-keys)。原QueryExecution.scala:531–563中六条已迁规则按相对顺序装配：RemoveRedundantProjects、EnsureRequirements、InsertSortForLimitAndOffset、ReplaceHashWithSortAgg、RemoveRedundantSorts、RemoveRedundantWindowGroupLimits。可选清理关闭仍保留EnsureRequirements；未安装AQE/reuse请求明确拒绝。公开低层build仅供装配检查，不是替代安全准备入口。
 
 预检递归普通树、表达式及inner children，拒绝PlanLater、逻辑/物理子查询、streaming、未承接的JVM/Python/DPP、QueryStage/reused及未知内部节点；固定扫描叶子的具体来源/Task provider由后续lowering核验。后检只证明必要分布和排序满足，不证明输入覆盖、Task可执行或生产调度。这里没有冒称迁移PlanSubqueries/InsertAdaptiveSparkPlan或JVM代码生成，普通计算继续由完整DuckDB Task承担。默认QueryExecution::preparations仍保持未完成拒绝；真实Session消费及生产链是后续接续义务。
 
@@ -693,7 +693,7 @@ Spark 4.0.1 原 ResolveGroupingAnalytics/ExpandExec 将分组集展开为 `(key,
 
 单键 ROLLUP/CUBE 接收真实 Catalyst Rollup/Cube 节点，先核验 raw grouping_sets 恰有一个单元、单元恰有一个字段，再调用原 `BaseGroupingSets::selected_group_by_exprs` 展开并核验结果为 `((key), ())`，复用同一必要原生语义适配。不在入口重新实现 rollup/cube 枚举，不在准入前展开多键 Cube 幂集；零字段、多分组单元、一个单元中的多字段及混合空单元均拒绝。现有 PG `expand_grouping_sets` 已将单键语法送为同一 NativeQuery 集合描述，因此不增加 wire 语法标记；本批用原始 Rollup/Cube 节点证明新增 Catalyst 入口，PG 文本到该描述的整链运行仍未验收。
 
-`GROUPING(key)` 仅允许引用该唯一实际分组列，在既定 `((key), ())` 两路分别 lowering 为 BIGINT 0/1；真实 NULL 键仍是普通分组的 0，总计为 1，不根据 key 的 NULL 值计算标志。原生 Grouping 节点类型沿 DuckDB 2.0.0 SelectBinder::BindGroupingFunction 的 BIGINT；不沿 Spark 的 TINYINT。NativeQuery 使用既有 `__cspark_native_grouping` INTEGER 描述，核验参数/分组上下文后先生成 BIGINT 分组标记槽，再用已绑定的 DuckDB BIGINT→INTEGER cast 保持 PG 输出合同，不修改 wire 或 PG 协议类型。read verifier 仅补充此精确源/目标类型、非 TRY、无 annotations 且原生绑定重证相符的转换资格，不开放任意 cast；Cast 现有 nullable 元数据仍保守为 true。错误列、多参数、其它分组集上下文继续拒绝。
+`GROUPING(key)` 仅允许引用该唯一实际分组列，在既定 `((key), ())` 两路分别 lowering 为 BIGINT 0/1；真实 NULL 键仍是普通分组的 0，总计为 1，不根据 key 的 NULL 值计算标志。原生 Grouping 节点类型沿 DuckDB 2.0.0 SelectBinder::BindGroupingFunction 的 BIGINT；不沿 Spark 的 TINYINT。NativeQuery 使用既有 `__cspark_native_grouping` INTEGER 描述，核验参数/分组上下文后先生成 BIGINT 分组标记槽，再用已绑定的 DuckDB BIGINT→INTEGER cast 保持 PG 输出合同，不修改 wire 或 PG 协议类型。read verifier 的通用已绑定 Cast 交接已由[原生 Cast owner](catalyst-expressions.md#bound-cast-admission)接续；此 GROUPING 入口仍只构造上述精确转换，不自行推导其它目标；Cast 现有 nullable 元数据仍保守为 true。错误列、多参数、其它分组集上下文继续拒绝。
 
 两路保留同一固定来源语义、输出顺序/ExprId/名称/metadata，并将 key 的总计 NULL 性传播至上层引用。原 Analyzer 继续处理重复来源/分支身份；Union 继承第一分支输出身份并合并 NULL 性。总计是全局 COUNT，不会把真实 NULL 键的分组与总计合并；无 GroupingID 输出时两行同为 NULL key 也保留 UNION ALL 的袋语义。两个普通聚合各走已有 Partial/Hash-or-Gather/Final；Union 的 Analyzer/Optimizer/QE/backend 接缝仅增加已认证普通 COUNT 结果分支，保持真实分区域及逐位置 schema。未新增算子类、Task 版本或中间行 codec。允许重复读取来源，不承诺共享扫描或性能收益。
 
@@ -1611,9 +1611,24 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 
 NativeAggregatePhaseBinding 沿原 LocalKeys→完整 Hash Shuffle 或实际 Single→GlobalKeys 交接，保持同 query/parent、完整 key 顺序、实际 local producer、Shuffle handle/dependency/hash binding、partition 域与 buffer-offset 检查。旧的“键宽>=3即必须来自多 DISTINCT Expand”改为仅在**真实 Expand lineage**存在时执行其专用认证；普通三列及更宽整数 tuple 不冒充 Expand。无新的角色枚举、wire、Stage、物化或 Attempt 权威；空 states 与原 key-only 编译路径相同，DuckDB 仍拥有局部分组计算/资源。计数 DISTINCT 的实际 Expand producer、gid 元组和后继状态验证没有撤销。
 
-**仍未资格：** 初始零键 Distinct、非整数/带 annotation 或 alias 的键、computed grouping、无新 Shuffle 的普通 Hash local/global 复用，以及 INTERSECT/EXCEPT 的 NULL-safe Join/ALL→Generate 等完整后继能力。Sort key-only 的后继源码及未验证范围见[排序阶段](#native-key-only-sort-aggregate)。默认 native preparation 的可选 Hash→Sort 替换仍为关闭，没有靠修改开关获得路径。可用域的完整 Hash writer/reader 或实际 Single 是本包原 backend 前置，不宣称所有合法 Spark 物理替代都已覆盖。不同输入组合、优化开关、空/NULL/重复域和取消恢复仍需真实运行验收。
+**仍未资格：** 初始零键 Distinct、非整数/带 annotation 或 alias 的键、computed grouping、无新 Shuffle 的普通 Hash local/global 复用，以及 ALL 集合→Generate 等完整后继能力。非 ALL 整数 INTERSECT/EXCEPT 的 NULL-safe Join 接缝见[后继源码](#native-null-safe-set-keys)，尚未运行验收。Sort key-only 的后继源码及未验证范围见[排序阶段](#native-key-only-sort-aggregate)。默认 native preparation 的可选 Hash→Sort 替换仍为关闭，没有靠修改开关获得路径。可用域的完整 Hash writer/reader 或实际 Single 是本包原 backend 前置，不宣称所有合法 Spark 物理替代都已覆盖。不同输入组合、优化开关、空/NULL/重复域和取消恢复仍需真实运行验收。
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实读 Optimizer.scala 的 ReplaceDistinctWithAggregate、既有 C++ protected rule 列表/Replace Operators/AggUtils；固定 ReplaceOperatorSuite 的 Distinct→Aggregate 片段和 ColumnPruningSuite 的 Distinct/集合与被裁 Aggregate 输出片段只作源码依据。当前 native read checks、Session factory、NativeAggregatePhaseBinding/global_distinct_keys_producer、native group-only compiler、Project(empty) 行域和既有多 DISTINCT 夹具中 LocalKeys/GlobalKeys/空状态断言也已核读。**未编译、运行测试、新增/修改测试或独立 review；历史 COUNT DISTINCT、聚合或单块 PG 报告不认证本次 DISTINCT/UNION DISTINCT 新路径。**
+
+<a id="native-null-safe-set-keys"></a>
+### DISTINCT 集合降低与 NULL-safe Join 键槽（源码已写入，未运行）
+
+PG 已绑定的位置集合输入仍由 [LP 适配器](planning-kernel.md#bound-query-block-ingress)提供。两个 native read check 对非 ALL Intersect/Except 先递归核验分支，再核相同宽度/原生类型、独立字段身份及现有非空 INTEGER/BIGINT tuple 资格；Optimizer After 拒绝残留集合节点。实际降低仍是原不可排除 Replace Operators 批次的 ReplaceIntersectWithSemiJoin / ReplaceExceptWithFilter / ReplaceExceptWithAntiJoin，最终 DISTINCT 复用[无函数分组链](#native-key-only-distinct)，没有新增集合计算内核。ALL 的 SUM/计数/复制行执行域不在本包，继续明确拒绝。
+
+NativeReadPlannerBackend 与 AQE 的统计/重规划共用 `native_null_safe_join_default_literal`，只为既有整数键提供同类型、非 NULL 的 0。原 ExtractEquiJoinKeys 仍生成每列有序的 Coalesce(key,0)、IsNull(key) 两分量；NULL 与真实 0 由第二分量区分，不把原始 nullable key 冒充这对键。Planner 的 native Hash 资格承接这两种已解析、确定性的实际属性组件，复核原生表达式编译、相等与 grouping/raw scalar 路由事实；普通 Aggregate normalize_key 仍限直接属性。SMJ orderability 也经同一传输资格及原 native order binder/compiler 核验，保留源 JoinSelection 的 BHJ/SHJ/SMJ 选择，不为集合另指定算法或伪造统计。
+
+[现有必需键准备](../../src/execution/native_preparations.cpp)在 EnsureRequirements 之前，为选中的 SHJ/BHJ/SMJ 两侧追加真实 ProjectExec/Alias 槽；原键对顺序、build side、residual、分布配置均保留。Join 消费真实槽位，后置 Project 恢复原公开字段/ExprId/顺序/NULL 性，内部键不会成为 DISTINCT 的公开分组域。传输 Schema 仍由原 NativeRDDOutputLayout 生成按位置唯一槽名；原 NativeHashShuffleBinding、Broadcast key ordinals 与完整有序元组验证不放宽。Project 后再要求的 Exchange/local Sort 仍由原 EnsureRequirements 插入，Slot 计算归 DuckDB，不新增 Stage、Task/wire 编码、路由函数或状态权威。 QueryExecution 的 RDD 前置结构检查同时承接真实 key-only Hash/Sort 聚合，不再用“函数非空”挡住集合去重；仍要求非空分组、空聚合输出属性及实际 requirements，LocalKeys/GlobalKeys/Complete 的生产者、offset、顺序/输入域继续由原 NativeAggregatePhaseBinding 认证。
+
+该原生适配统一为幂等的 `prepare_native_expression_keys`，复用原排序键准备；QueryExecution 的原准备折叠以及 AQE 的首次计划、重新规划均在各自 requirements 前调用。已有纯属性键不重复投影；其它计算表达式仍归各自 provider/准入，不由本适配器通用求值。隐藏槽只属于物理准备，子 Project、内 Join/Sort 及外输出 Project 保留各自原 LP 回链，不制造原逻辑树中不存在的节点。AQE 替换 Stage 时对齐原逻辑输出的真实物理投影见[Stage 输出 owner](spark-aqe.md#adaptive-native-stage-output)。既有 LogicalQueryStage 的 owning scope 检查保持，物化/修订/失败/取消状态机不变。
+
+**源码依据与差异：** 实际核读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 Optimizer.scala 两条 semi/anti 集合降低、patterns.scala::ExtractEquiJoinKeys 的双键/反向分支、HashJoin.scala 的 build/streamed bound keys 与 UnsafeProjection，以及 SparkStrategies.scala 的 source 选型/排序资格。读取 ReplaceOperatorSuite 的整数双列集合替换断言、本项目 replace_operators/join_selection 测试源码及真实 RDD/Task ordinal/完整元组消费者；未运行这些测试。Spark 的 UnsafeProjection 计算适配为 DuckDB 原生 Project，既有 native Hash/Sort/广播及 key-only 分组能力的限制仍保留。
+
+**未验收：** 本包未编译、测试或独立 review；未取得真实 PG、多 Worker、NULL/0、重复行、空分片、优化关闭、AQE 物化/重试/恢复的本包运行证据。整数以外 NULL-safe default、任意计算键、NAAJ/skew 计算键、未支持的 Join 算法/输入域及 ALL 集合保持各自拒绝/待办；源码接线不等于整个集合或 AQE 已完成。
 
 <a id="native-key-only-sort-aggregate"></a>
 ### 无状态 SortAggregate 的阶段与排序包装（源码已接，未运行）

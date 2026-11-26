@@ -3418,7 +3418,7 @@ Task FILTER求值/条件参数规范化的完整适配后续归本节及[原nati
 
 [ReplaceExceptWithFilter](../../src/catalyst/optimizer/replace_operators.cpp)保留固定源的非ALL/右Filter形状、投影同源判定、左输出名唯一、子查询拒绝、确定性、精确名称映射及Coalesce/Not/Distinct。沿现有Rule/SQLConfHelper读取typed `spark.sql.optimizer.replaceExceptWithFilter`（默认true），配置关闭时返回原计划，由随后ReplaceExceptWithAntiJoin继续必要降低。生成表达式复用原生绑定事实及现有compiler，不实现值计算。
 
-必要差异：CombineFilters收敛后若根Filter的child仍为Filter，本规则返回原Except；不丢弃内层条件，不自行把残留条件拼成And，不改变求值次序。真实绑定或计划损坏仍传播错误，不作为优化不适用吞掉。此资格适配与完整源对象一起装入原ReplaceIntersectWithSemiJoin之后、ReplaceExceptWithAntiJoin之前；七规则及配置固定点由正式Optimizer工厂拥有，取消原限定read profile才可构造该组的限制。原read前后校验仍拒绝集合输入，不借此开放生产EXCEPT。
+必要差异：CombineFilters收敛后若根Filter的child仍为Filter，本规则返回原Except；不丢弃内层条件，不自行把残留条件拼成And，不改变求值次序。真实绑定或计划损坏仍传播错误，不作为优化不适用吞掉。此资格适配与完整源对象一起装入原ReplaceIntersectWithSemiJoin之后、ReplaceExceptWithAntiJoin之前；七规则及配置固定点由正式Optimizer工厂拥有，取消原限定read profile才可构造该组的限制。非 ALL 整数集合的 read 准入与实际 NULL-safe 键槽后继源码见[集合键 owner](spark-plan.md#native-null-safe-set-keys)；该接线未运行验收，不以规则夹具替代生产EXCEPT证据。
 
 验证设计：规则测试覆盖原五种Filter/Project形状、fresh ExprId映射、NULL保护、ALL/不同源/重复名字/缺输出映射/子查询/非确定性拒绝及配置关闭后的AntiJoin；原生夹具保留残留Filter反例，并增加真实规则输出经compiler→DuckDB Filter/Distinct与独立EXCEPT完整行袋比较，覆盖NULL、重复行、全NULL与空输入。框架测试核七规则原顺序及配置固定点。未运行固定Spark JVM suite。
 

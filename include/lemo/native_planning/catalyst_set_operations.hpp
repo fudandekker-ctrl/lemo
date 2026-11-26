@@ -2,8 +2,13 @@
 #include "lemo/native_planning/planning_connection.hpp"
 #include "lemo/catalyst/trees/planning_fields.hpp"
 #include "lemo/catalyst/plans/logical/set_operation_backend.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb.hpp>
 namespace lemo {
+// ExtractEquiJoinKeys needs a typed non-NULL sentinel, paired with IsNull.
+// This supplies only the existing native integer set-key domain, not type coercion.
+catalyst::PlanningBorrow<const catalyst::Literal> native_null_safe_join_default_literal(
+    const catalyst::Expression::Ptr &);
 class NativeSetOperationBackend final : public catalyst::SetOperationBackend {
     using Fields = catalyst::PlanningFields<catalyst::QualifiedNative<NativePlanningConnection>>;
     struct GCArgs {

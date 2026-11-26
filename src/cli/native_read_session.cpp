@@ -27,6 +27,9 @@
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_set_operations.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/native_planning/distribution.hpp"
 #include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -130,10 +133,23 @@ public:
     bool hash_key_supported(const c::Expression::Ptr &expression) const override {
         auto access = e::CurrentAccess::get();
         auto connection = fields_.get<0>().get().get();
+        if (!expression || !expression->resolved() || !expression->deterministic()) return false;
         const auto attribute = access.cast<const c::AttributeReference>(expression);
-        if (!attribute || !attribute->resolved() || !attribute->deterministic()) return false;
-        const auto type = attribute->data_type();
-        const auto annotations = attribute->type_annotations();
+        if (!attribute) {
+            // ExtractEquiJoinKeys' two NULL-safe components are materialized
+            // by the mandatory native key-slot adapter before requirements.
+            const auto coalesce = access.cast<const c::Coalesce>(expression);
+            const auto is_null = access.cast<const c::IsNull>(expression);
+            const auto args = expression->children();
+            const bool value_key = coalesce && args.size() == 2 &&
+                access.cast<const c::AttributeReference>(args[0]) && access.cast<const c::Literal>(args[1]) &&
+                !args[1]->nullable();
+            const bool null_key = is_null && access.cast<const c::AttributeReference>(is_null->child());
+            if (!value_key && !null_key) return false;
+            (void)CatalystExpressionCompiler(*connection, c::AttributeSeq(expression->references().to_seq())).compile(expression);
+        }
+        const auto type = expression->data_type();
+        const auto annotations = expression->type_annotations();
         // The existing native type eligibility intersected with the currently
         // installed scalar Shuffle domain; no new type policy is introduced.
         if (!native_join_hash_type(type, true) || type.HasAlias() ||
@@ -141,7 +157,7 @@ public:
             (annotations && (!annotations->fields().empty() || !annotations->children().empty() || annotations->contains_null())))
             return false;
         CatalystExpressionCompiler compiler(*connection, c::AttributeSeq({}));
-        const auto equality = compiler.bind_equality(c::NodeFactory<c::EqualTo>::make(access, attribute, attribute));
+        const auto equality = compiler.bind_equality(c::NodeFactory<c::EqualTo>::make(access, expression, expression));
         const auto &facts = equality->native_binding();
         if (!facts || !facts->consistent || facts->volatile_expression || facts->can_throw)
             throw std::invalid_argument("native Join hash equality binding is inconsistent or observable");
@@ -157,7 +173,7 @@ public:
         return true;
     }
     c::Expression::Ptr normalize_key(const c::Expression::Ptr &key) const override {
-        if (!hash_key_supported(key))
+        if (!e::CurrentAccess::get().cast<const c::AttributeReference>(key) || !hash_key_supported(key))
             throw e::UnsupportedQueryExecutionPath("native aggregate grouping requires a qualified direct scalar key");
         return key;
     }
@@ -232,11 +248,22 @@ public:
             return c::NodeFactory<e::ProjectExec>::make(access,requested_results,result);
         return result;
     }
-    e::PlanningBorrow<const c::Literal> default_literal(const c::Expression::Ptr &) const override {
-        throw e::UnsupportedQueryExecutionPath("native read has no NULL-safe key default factory");
+    e::PlanningBorrow<const c::Literal> default_literal(const c::Expression::Ptr &key) const override {
+        return native_null_safe_join_default_literal(key);
     }
-    bool orderable_keys(const c::Expression::Children &) const override {
-        throw e::UnsupportedQueryExecutionPath("native read has no SortMerge orderability provider");
+    bool orderable_keys(const c::Expression::Children &keys) const override {
+        auto access = e::CurrentAccess::get();
+        const auto connection = fields_.get<0>().get().get();
+        for (const auto &key : keys) {
+            // Native SMJ still routes the same complete scalar Hash tuple.
+            // Orderability cannot qualify a key that its transport cannot use.
+            if (!hash_key_supported(key)) return false;
+            CatalystExpressionCompiler compiler(*connection, c::AttributeSeq(key->references().to_seq()));
+            const auto order = compiler.bind_order(c::NodeFactory<c::SortOrder>::make(access,
+                key, c::SortDirection::ascending()));
+            (void)compiler.compile_order(*order);
+        }
+        return true;
     }
     e::PlanningBorrow<const c::HintErrorHandler> hint_error_handler() const override {
         auto access = e::CurrentAccess::get(); return access.local(fields_.get<1>());
@@ -331,11 +358,10 @@ e::adaptive::AQEOptimizerInputs NativeReadSession::adaptive_optimizer_inputs() c
     result.limits = {native.constant_evaluator, native.bind_least};
     result.grouping_type_check = settings.grouping_type_check;
     result.log_sink = settings.log_sink;
-    // Same unsupported native key domain as NativeReadPlannerBackend; do not
-    // fabricate a Spark Literal.default for DuckDB NULL-safe key extraction.
+    // Replanning and its statistics use the same typed sentinel as the Planner.
     result.default_literals = c::DefaultLiteralFactory::make(access, std::tuple<>{},
-        +[](e::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &) -> e::PlanningBorrow<const c::Literal> {
-            throw e::UnsupportedQueryExecutionPath("native read has no NULL-safe key default factory");
+        +[](e::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &key) -> e::PlanningBorrow<const c::Literal> {
+            return native_null_safe_join_default_literal(key);
         });
     return result;
 }

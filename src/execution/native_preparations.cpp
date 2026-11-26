@@ -44,8 +44,12 @@
 #include "lemo/execution/remove_redundant_window_group_limits.hpp"
 #include "lemo/catalyst/expressions/plan_expression.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
+#include <algorithm>
 #include <unordered_set>
 
 namespace lemo::execution {
@@ -78,15 +82,90 @@ SparkPlan::Ptr materialize_sort_keys(const SparkPlan::Ptr &plan) {
         }
         auto input = c::NodeFactory<ProjectExec>::make(access, projects, child);
         if (const auto logical = child->logical_link())
-            input->set_logical_link(c::NodeFactory<c::Project>::make(access, projects, logical));
+            input->set_logical_link(logical);
         if (topk) return topk->with_sort_order_and_child(std::move(order), input);
         auto sorted = c::NodeFactory<SortExec>::make(access, order, sort->global(), input, sort->test_spill_frequency());
-        if (const auto logical = input->logical_link())
-            sorted->set_logical_link(c::NodeFactory<c::Sort>::make(access, order, sort->global(), logical));
+        if (const auto logical = sort->logical_link())
+            sorted->set_logical_link(logical);
         ProjectExec::NamedList output;
         for (const auto &attribute : sort->output()) output.push_back(attribute);
         auto result = c::NodeFactory<ProjectExec>::make(access, std::move(output), sorted);
         result->copy_tags_from(*sort);
+        return result;
+    });
+}
+SparkPlan::Ptr materialize_join_keys(const SparkPlan::Ptr &plan) {
+    auto access = c::CurrentAccess::get();
+    return plan->transform_up([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
+        const auto shuffled = access.cast<const joins::ShuffledHashJoinExec>(node);
+        const auto broadcast = access.cast<const joins::BroadcastHashJoinExec>(node);
+        const auto merge = access.cast<const joins::SortMergeJoinExec>(node);
+        if (!shuffled && !broadcast && !merge) return {};
+        auto left_keys = shuffled ? shuffled->left_keys() : broadcast ? broadcast->left_keys() : merge->left_keys();
+        auto right_keys = shuffled ? shuffled->right_keys() : broadcast ? broadcast->right_keys() : merge->right_keys();
+        const auto requires_slot = [&](const c::Expression::Ptr &key) {
+            const auto args = key->children();
+            const auto coalesce = access.cast<const c::Coalesce>(key);
+            const auto is_null = access.cast<const c::IsNull>(key);
+            return (coalesce && args.size() == 2 &&
+                access.cast<const c::AttributeReference>(args[0]) && access.cast<const c::Literal>(args[1]) &&
+                !args[1]->nullable()) ||
+                (is_null && access.cast<const c::AttributeReference>(is_null->child()));
+        };
+        const auto needs_slots = [&](const SparkPlan::Expressions &keys) {
+            return std::any_of(keys.begin(), keys.end(), requires_slot);
+        };
+        if (!needs_slots(left_keys) && !needs_slots(right_keys)) return {};
+        if (left_keys.empty() || left_keys.size() != right_keys.size())
+            throw std::invalid_argument("native Join requires paired nonempty keys");
+        if ((broadcast && broadcast->is_null_aware_anti_join()) || (shuffled && shuffled->is_skew_join()) ||
+                (merge && merge->is_skew_join()))
+            throw UnsupportedNativePreparation("native computed Join keys require ordinary non-skew/non-NAAJ input");
+        const auto materialize = [&](SparkPlan::Ptr child, SparkPlan::Expressions &keys) -> SparkPlan::Ptr {
+            if (!needs_slots(keys)) return child;
+            ProjectExec::NamedList projects;
+            for (const auto &attribute : child->output()) projects.push_back(attribute);
+            for (auto &key : keys) {
+                // Other expression families retain their existing provider's
+                // contract; this adapter is not a second general evaluator.
+                if (!requires_slot(key)) continue;
+                if (!key->resolved() || !key->deterministic())
+                    throw UnsupportedNativePreparation("native computed Join key requires a resolved NULL-safe component");
+                auto slot = c::NodeFactory<c::Alias>::make(access, key, "__native_join_key");
+                projects.push_back(slot);
+                key = slot->to_attribute();
+            }
+            auto result = c::NodeFactory<ProjectExec>::make(access, projects, child);
+            if (const auto logical = child->logical_link())
+                result->set_logical_link(logical);
+            return result;
+        };
+        auto left = materialize(node->children()[0], left_keys);
+        auto right = materialize(node->children()[1], right_keys);
+        SparkPlan::Ptr joined;
+        if (shuffled)
+            joined = c::NodeFactory<joins::ShuffledHashJoinExec>::make(access, left_keys, right_keys,
+                shuffled->join_type(), shuffled->build_side(), shuffled->condition(), left, right,
+                shuffled->is_skew_join(), shuffled->require_all_cluster_keys_for_distribution());
+        else if (broadcast)
+            joined = c::NodeFactory<joins::BroadcastHashJoinExec>::make(access, left_keys, right_keys,
+                broadcast->join_type(), broadcast->build_side(), broadcast->condition(), left, right,
+                broadcast->is_null_aware_anti_join(), broadcast->options());
+        else
+            joined = c::NodeFactory<joins::SortMergeJoinExec>::make(access, left_keys, right_keys,
+                merge->join_type(), merge->condition(), left, right, merge->is_skew_join(),
+                merge->require_all_cluster_keys_for_distribution());
+        if (const auto logical = node->logical_link()) {
+            // These slots implement the original key expressions. They do
+            // not introduce logical nodes absent from AQE's current LP.
+            joined->set_logical_link(logical);
+        }
+        // Hidden slots belong only to this Join's input/output domain. In
+        // particular Semi/Anti retains its original left occurrence exactly.
+        ProjectExec::NamedList output;
+        for (const auto &attribute : node->output()) output.push_back(attribute);
+        auto result = c::NodeFactory<ProjectExec>::make(access, std::move(output), joined);
+        result->copy_tags_from(*node);
         return result;
     });
 }
@@ -222,9 +301,13 @@ NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPre
 SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     const NativeBatchPreparationOptions &options, catalyst::PlanChangeLogSettings logging) {
     validate_native_batch_preparation_input(plan, options);
-    auto result = QueryExecution::prepare_for_execution(build_native_batch_preparations(options), materialize_sort_keys(plan),
+    auto result = QueryExecution::prepare_for_execution(build_native_batch_preparations(options), plan,
         std::move(logging));
     validate_native_batch_preparation_output(result, options);
     return result;
+}
+SparkPlan::Ptr prepare_native_expression_keys(const SparkPlan::Ptr &plan) {
+    if (!plan) throw std::invalid_argument("null native expression-key input");
+    return materialize_join_keys(materialize_sort_keys(plan));
 }
 } // namespace lemo::execution

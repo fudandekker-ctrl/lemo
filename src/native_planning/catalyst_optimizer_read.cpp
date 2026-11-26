@@ -507,6 +507,21 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                 unsupported("native read DISTINCT requires its actual INTEGER/BIGINT result tuple");
             return; // Structural analysis only; the source optimizer owns lowering.
         }
+        const auto intersect=c::CurrentAccess::get().cast<const c::Intersect>(node);
+        const auto except=c::CurrentAccess::get().cast<const c::Except>(node);
+        if (intersect || except) {
+            if (phase == c::OptimizerReadPhase::After)
+                unsupported("native read DISTINCT set operation must be lowered by the original Replace Operators batch");
+            if ((intersect && intersect->is_all()) || (except && except->is_all()))
+                unsupported("native read ALL set operations require their aggregate/replication execution domain");
+            for (const auto &child:node->children()) visit(child);
+            require(node->resolved() && !node->is_streaming(),
+                "native read DISTINCT set operation requires aligned, separate bound input occurrences");
+            if (!native_distinct_key_attributes(node->children()[0]->output()) ||
+                    !native_distinct_key_attributes(node->children()[1]->output()))
+                unsupported("native read DISTINCT set operation requires its actual INTEGER/BIGINT result tuple");
+            return;
+        }
         if (exact<c::Union>(*node)) {
             const auto union_node=c::CurrentAccess::get().cast<const c::Union>(node);
             check_union(*union_node);

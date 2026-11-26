@@ -522,6 +522,15 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         if (const auto aggregation=plan_cast<const aggregate::HashAggregateExec>(node)) {
             if (!aggregation->is_streaming()) {
                 const auto calls = aggregation->aggregate_expressions();
+                // Empty functions describe genuine key-only phases. Their
+                // LocalKeys/GlobalKeys producer, offsets and full domain are
+                // authenticated by NativeAggregatePhaseBinding, not a fake
+                // AggregateExpression inserted just to pass this preflight.
+                if (calls.empty() && !aggregation->grouping_expressions().empty() &&
+                        aggregation->aggregate_attributes().empty() && node->children().size()==1 &&
+                        exchange::ValidateRequirements::validate_node(*aggregation)) {
+                    visit(node->children()[0]);return;
+                }
                 if (!calls.empty() && calls.front() && node->children().size()==1) {
                     const auto mode=calls.front()->mode();
                     if ((mode==c::AggregateMode::Partial || mode==c::AggregateMode::Final) &&
@@ -534,6 +543,10 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         if (const auto aggregation=plan_cast<const aggregate::SortAggregateExec>(node)) {
             if (!aggregation->is_streaming() && !aggregation->grouping_expressions().empty()) {
                 const auto calls = aggregation->aggregate_expressions();
+                if (calls.empty() && aggregation->aggregate_attributes().empty() && node->children().size()==1 &&
+                        exchange::ValidateRequirements::validate_node(*aggregation)) {
+                    visit(node->children()[0]);return;
+                }
                 if (!calls.empty() && calls.front() && node->children().size()==1) {
                     const auto mode=calls.front()->mode();
                     if ((mode==c::AggregateMode::Partial || mode==c::AggregateMode::Final || mode==c::AggregateMode::Complete) &&
@@ -830,7 +843,7 @@ QueryExecution::PhysicalPtr QueryExecution::prepare_for_execution(const Physical
     const PhysicalPtr &plan, c::PlanChangeLogSettings settings) {
     if (!plan) throw std::invalid_argument("null physical preparation input");
     c::PlanChangeLogger<SparkPlan> logger(std::move(settings));
-    auto current = plan;
+    auto current = prepare_native_expression_keys(plan);
     for (const auto &rule : rules) {
         if (!rule) throw std::invalid_argument("null physical preparation rule");
         auto result = rule->apply(current);

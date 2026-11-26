@@ -17,6 +17,8 @@
 
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
 #include <functional>
+#include <algorithm>
+#include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_rule.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/adaptive/logical_query_stage.hpp"
@@ -24,6 +26,7 @@
 #include "lemo/execution/adaptive/stage_materialization_exception.hpp"
 #include "lemo/execution/adaptive/aqe_utils.hpp"
 #include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/bucketing/coalesce_buckets_in_join.hpp"
 #include "lemo/execution/bucketing/disable_unnecessary_bucketed_scan.hpp"
 #include "lemo/execution/remove_redundant_projects.hpp"
@@ -198,6 +201,7 @@ SparkPlan::Ptr AdaptiveSparkPlanExec::prepare_initial_plan() const {
         return plan;
     };
     auto initial = apply(input_plan(), query_post_planner_strategy_rules(), "AQE Query Post Planner Strategy Rules");
+    initial = prepare_native_expression_keys(initial);
     initial = apply(initial, query_stage_preparation_rules(), "AQE Preparations");
     action_fields_.get<1>() = access.member(initial);
     return initial;
@@ -559,8 +563,38 @@ AdaptiveSparkPlanExec::LogicalPtr AdaptiveSparkPlanExec::replace_with_query_stag
             return {};
         });
         if (!physical) throw std::logic_error("AQE stage replacement physical node not found");
-        set_temp_tag_recursive(*physical,*logical);
-        auto replacement = c::NodeFactory<LogicalQueryStage>::make(access,*logical,*physical);
+        auto semantic_physical = *physical;
+        const auto expected = (*logical)->output();
+        const auto actual = semantic_physical->output();
+        for (const auto &attribute : expected) if (!attribute)
+            throw std::logic_error("AQE logical stage has a null output attribute");
+        for (const auto &attribute : actual) if (!attribute)
+            throw std::logic_error("AQE physical stage has a null output attribute");
+        bool aligned = expected.size() == actual.size();
+        if (aligned) for (size_t i = 0; i < expected.size(); ++i)
+            aligned = aligned && expected[i]->fast_equals(*actual[i]);
+        if (!aligned) {
+            // Native preparation can append physical-only key slots before
+            // an Exchange. LogicalQueryStage must expose real computation
+            // with the original LP output, not relabel the wider Stage.
+            ProjectExec::NamedList projects;
+            for (const auto &attribute : expected) {
+                const auto found = std::find_if(actual.begin(), actual.end(), [&](const auto &candidate) {
+                    return candidate->expr_id() == attribute->expr_id();
+                });
+                if (found == actual.end() ||
+                        !(*found)->data_type().EqualsIncludingCollation(attribute->data_type()) ||
+                        !c::same_type_annotations((*found)->type_annotations(), attribute->type_annotations()) ||
+                        ((*found)->nullable() && !attribute->nullable()))
+                    throw std::logic_error("AQE physical stage cannot produce its original logical output identity/type");
+                projects.push_back(attribute);
+            }
+            semantic_physical = c::NodeFactory<ProjectExec>::make(access, std::move(projects), semantic_physical);
+            SparkPlan::AdaptiveLogicalLinkScope links(logical_plan);
+            semantic_physical->set_logical_link(*logical);
+        }
+        set_temp_tag_recursive(semantic_physical,*logical);
+        auto replacement = c::NodeFactory<LogicalQueryStage>::make(access,*logical,semantic_physical);
         logical_plan = logical_plan->transform_down([&](const LogicalPtr &node) -> std::optional<LogicalPtr> {
             if (node == *logical) return replacement;
             return {};
@@ -596,6 +630,7 @@ std::optional<AdaptiveSparkPlanExec::ReoptimizedPlan> AdaptiveSparkPlanExec::re_
             logger.log_batch(batch,initial,current); return current;
         };
         physical = apply(physical,query_post_planner_strategy_rules(),"AQE Query Post Planner Strategy Rules");
+        physical = prepare_native_expression_keys(physical);
         auto rules = preprocessing_rules(); auto preparations = query_stage_preparation_rules();
         rules.insert(rules.end(),preparations.begin(),preparations.end());
         physical = apply(physical,rules,"AQE Replanning");

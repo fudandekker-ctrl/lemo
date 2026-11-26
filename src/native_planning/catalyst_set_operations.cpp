@@ -3,6 +3,14 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 namespace lemo {
 namespace c = catalyst;
+c::PlanningBorrow<const c::Literal> native_null_safe_join_default_literal(const c::Expression::Ptr &key) {
+    if (!key || !key->resolved() || key->data_type().HasAlias() || key->type_annotations() ||
+            (key->data_type() != duckdb::LogicalType::INTEGER && key->data_type() != duckdb::LogicalType::BIGINT))
+        throw std::invalid_argument("native NULL-safe Join default requires its qualified INTEGER/BIGINT key");
+    auto access = c::CurrentAccess::get();
+    return c::NodeFactory<c::Literal>::make(access,
+        duckdb::Value::Numeric(key->data_type(), int64_t(0)));
+}
 void NativeSetOperationBackend::validate_all_keys(const c::LogicalPlan::Attributes &keys) const {
     for (const auto &key : keys) {
         const auto type = key->data_type();
