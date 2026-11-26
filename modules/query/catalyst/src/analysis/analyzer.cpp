@@ -168,7 +168,21 @@ AnalyzerResolutionServices::Arguments Analyzer::resolution_services() const {
 LogicalPlan::Ptr Analyzer::execute_same_context(const Ptr &plan) const {
     if (!configuration().resolution_services) return RuleExecutor<LogicalPlan>::execute(plan);
     const auto &s = resolution_services();
-    s.validate_read_plan(plan);
+    auto read_input = plan;
+    if (conf()->ansi_enabled()) {
+        auto access = CurrentAccess::get();
+        const auto date_fields = NodeFactory<AnsiGetDateFieldOperations>::make(access, s.cast);
+        // The input proof must admit the DATE preparation that this source
+        // rule performs later in the real Resolution batch. Validate a private
+        // immutable view, including subqueries, without evaluating the child
+        // or changing the actual plan's rule order. The output proof below
+        // still checks the real result, so missed preparation cannot escape.
+        const auto prepare_date_fields = date_fields->transform();
+        read_input = plan->transform_up_with_subqueries([&](const Ptr &node) -> std::optional<Ptr> {
+            return node->transform_expressions_up(prepare_date_fields);
+        });
+    }
+    s.validate_read_plan(read_input);
     auto result = RuleExecutor<LogicalPlan>::execute(plan);
     s.validate_read_plan(result);
     return result;
@@ -199,7 +213,7 @@ std::vector<PlanningBorrow<const Rule<LogicalPlan>>> Analyzer::type_coercion_rul
     else combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<DateTimeOperations>::make(access, s.cast); }());
     if (s.window_frame) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<WindowFrameCoercion>::make(access, s.window_frame); }());
     if (!ansi && s.string_literal) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<StringLiteralCoercion>::make(access, s.string_literal); }());
-    // ANSI GetDateFieldOperations is likewise excluded until its native rule exists.
+    if (ansi) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AnsiGetDateFieldOperations>::make(access, s.cast); }());
     if (ansi) result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AnsiCombinedTypeCoercionRule>::make(access, std::move(combined)); }());
     else result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<CombinedTypeCoercionRule>::make(access, std::move(combined)); }());
     return result;

@@ -55,4 +55,22 @@ private:
     PlanningBorrow<const AnsiDateTimeOperationsTypeCoercion> helper() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
     PlanningFields<cppgc::Member<const AnsiDateTimeOperationsTypeCoercion>> fields_;
 };
+class AnsiGetDateFieldOperations final : public TypeCoercionRule {
+private:
+    struct GCArgs { std::string rule_name; bool testing; std::tuple<cppgc::Member<const AnsiGetDateFieldOperationsTypeCoercion>> fields; };
+    friend struct NodeFactory<AnsiGetDateFieldOperations>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CastSupport::CastFactory factory = {}, bool testing_rules = false) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.AnsiTypeCoercion$GetDateFieldOperations");
+        auto helper = NodeFactory<AnsiGetDateFieldOperationsTypeCoercion>::make(access, std::move(factory));
+        return {std::move(rule_name), testing_rules, {access.member(helper)}};
+    }
+public:
+    AnsiGetDateFieldOperations(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TypeCoercionRule(access, std::move(args.rule_name), args.testing), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { TypeCoercionRule::Trace(visitor); fields_.Trace(visitor); }
+    Expression::Rule transform() const override;
+private:
+    PlanningBorrow<const AnsiGetDateFieldOperationsTypeCoercion> helper() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const AnsiGetDateFieldOperationsTypeCoercion>> fields_;
+};
 } // namespace lemo::catalyst
