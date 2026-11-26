@@ -2792,9 +2792,9 @@
       "goal": "保星号展开的列身份、聚合/Unpivot布局及原作用域，不复制解析权威。",
       "acceptance": "成组源码与真实原helper接入；PG/Worker/新的binding组合另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码写入；未编译/测试/review。",
+      "delivery": "6113df586已推送main；仅源码发布，未编译/测试/review。",
       "next": "继续普通Analyzer剩余主干；集中验证前更新空Star旧unsupported断言，hash/Regex与UDF目录外围依赖留原owner。",
       "note": "复用原聚合解析器；STRUCT/IN丢弃旧binding；full single-pass Guard/Project未开放，无运行证据。",
       "documents": [
