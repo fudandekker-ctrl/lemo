@@ -162,7 +162,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 已核对下一完整模块：ranking Window 的真实 child 图输入域，入口/LP、QueryExecution、RDD、Region 与 EP Narrow 证明仍共同限 fixed-source/专用候选；方案见[唯一 owner](../reference/rdd-core.md#native-general-window-input)。需覆盖 Join/聚合满足既有 Hash 时不另增 Shuffle，原 native 输入合同扩展待确认；本轮未改产品代码或启动编译/测试/review。
+2026-11-26 已核对下一完整模块：ranking Window 的真实 child 图输入域，入口/LP、QueryExecution、RDD、Region 与 EP Narrow 证明仍共同限 fixed-source/专用候选；方案见[唯一 owner](../reference/rdd-core.md#native-general-window-input)。需覆盖 Join/聚合满足既有 Hash 时不另增 Shuffle；普通直接保留键可复用已有 output_lineage/递归桶与完整块覆盖事实，但 Window binding 与其 consumer 仍待同包改造。输入合同扩展范围仍待确认；未改产品代码或启动编译/测试/review。
 
 2026-11-26 `508b6b268` 已发布 main：已绑定 VALUES 输入包源码已写入：真实入口传受控 native owner，递归 occurrence/字段隔离、PG 声明类型与空字段作用域、原 inline evaluator→LocalRelation 集合生命周期接线；见[唯一 owner](../reference/planning-kernel.md#bound-values-input)。沿已有 LocalTableScan/RDD/Task，不扩 PG 解析/推断、Task 协议或生成器；未编译/测试/review。
 

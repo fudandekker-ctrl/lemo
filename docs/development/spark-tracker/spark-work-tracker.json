@@ -3457,9 +3457,9 @@
       "status": "待讨论",
       "published": false,
       "accepted": false,
-      "delivery": "已形成真实消费者/固定源码依据和完整包方案；未改产品代码。",
-      "next": "确认native Window输入合同及必要版本化证明的完整实现包，再成套推进入口、物理/RDD与EP，不单独删除fixed-source/format89 guard。",
-      "note": "源Window机制已存在，剩余为真实child图：入口只限单非聚合输入，LP/QE/RDD限fixed-source和实际Shuffle，EP HashWindow Narrow只认format89。需同时承担满足Hash时的合法不增Shuffle路径；首域保已有ranking/frame/common spec资格，不扩名称解析或函数族。未编译/测试/review。",
+      "delivery": "完整包方案及既有EP证明链已记录；普通retained-key路径先复用原output_lineage/桶与块覆盖，不预设新wire。产品代码未改，范围确认仍待回复。",
+      "next": "等待已发出的完整包范围确认；随后将输入域/键/layout与可选真实Shuffle见证分开，同步接线LP/QE/RDD/Region/EP。已有事实足够时复用协议，确有缺事实再版本化，不单独删guard。",
+      "note": "现有native_tuple_layout可沿普通Join/直接grouping/localSort实际output_lineage递归到Hash tuple与桶；恢复fragment重证lineage，末端保完整Narrow块覆盖。Window当前仍用hash_binding指针混合判断输入域种类与真实Shuffle；需同包解耦。未改生产代码/协议/门禁，未编译/测试/review；原确认请求待回复。",
       "documents": [
         "docs/reference/rdd-core.md#native-general-window-input"
       ],
@@ -30612,9 +30612,9 @@
         "status": "待讨论",
         "published": false,
         "accepted": false,
-        "delivery": "已形成真实消费者/固定源码依据和完整包方案；未改产品代码。",
-        "next": "确认native Window输入合同及必要版本化证明的完整实现包，再成套推进入口、物理/RDD与EP，不单独删除fixed-source/format89 guard。",
-        "note": "源Window机制已存在，剩余为真实child图：入口只限单非聚合输入，LP/QE/RDD限fixed-source和实际Shuffle，EP HashWindow Narrow只认format89。需同时承担满足Hash时的合法不增Shuffle路径；首域保已有ranking/frame/common spec资格，不扩名称解析或函数族。未编译/测试/review。",
+        "delivery": "完整包方案及既有EP证明链已记录；普通retained-key路径先复用原output_lineage/桶与块覆盖，不预设新wire。产品代码未改，范围确认仍待回复。",
+        "next": "等待已发出的完整包范围确认；随后将输入域/键/layout与可选真实Shuffle见证分开，同步接线LP/QE/RDD/Region/EP。已有事实足够时复用协议，确有缺事实再版本化，不单独删guard。",
+        "note": "现有native_tuple_layout可沿普通Join/直接grouping/localSort实际output_lineage递归到Hash tuple与桶；恢复fragment重证lineage，末端保完整Narrow块覆盖。Window当前仍用hash_binding指针混合判断输入域种类与真实Shuffle；需同包解耦。未改生产代码/协议/门禁，未编译/测试/review；原确认请求待回复。",
         "documents": [
           "docs/reference/rdd-core.md#native-general-window-input"
         ],

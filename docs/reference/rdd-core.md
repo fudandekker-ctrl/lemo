@@ -948,6 +948,14 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 4. 可选 WindowGroupLimit/属性复用：全窗口必须在这些优化关闭时合法。候选 Partial/Final 及其 ordered read 能完整证明才成组保留；后端不支持的候选应完整保守撤回、保持原 Window/Filter 与行袋，不能只安装一边、关闭必要排序/分布或偷偷加 Shuffle。原 rank/frame 资格不因此扩全。
 5. 失败和寿命：实际 binding/collection/Region owner 穿过原 QueryExecution/Task 冻结边界；输入错配、native 绑定失败、取消和 FetchFailed 仍交原所有者，不补新 Attempt/输出权威，不复活失效的旧 publication。AQE 新窗口重规划/更多 root shape 的整体接线仍归其原 owner，不借本包宣称完整 AQE 已验收。
 
+**实施前的现有证明链细化（同包、仍待确认）。** 继续核读 typed_execution.cpp::native_tuple_layout/preserves_bucket 后确认：Narrow 读域并非只有 format89 可表示。通用 helper 已按真实 producer Stage/Task/output port 读取 fragment.output_lineage，把 consumer 的完整键元组映射到同一实际 source port，再递归追到 Hash Exchange 的 tuple/bucket 集合；每步核 bucket 身份与 Task partition，最终还走全部已发块的唯一/完整 Narrow coverage。普通 Join、保留侧 Join、直接可见 grouping keys 和 local Sort 已有对应 lineage producer；fragment.cpp 在恢复原生计算树时重算 retained_lineage/local_sort_lineage，并拒绝伪造的 source field/port。因此，**这些已有事实足够的普通直接键路径先复用现有协议**，不应为拆开 Window 的内部绑定就预定新 wire/Task 版本。现有 guard 限制的是 Window 对通用证明的消费入口，不能把删除 guard 等同于整包实现。
+
+同一 Window 需要明确区分两条路径：若原 EnsureRequirements 插入真实 Hash/Single Exchange，域证明在这个实际边界收口，下游不要求再把任意 Join/聚合 child 伪装成 scan，也不要求未保留的上游键取得 lineage；该 child 的计算合法性仍由其自身 compiler/EP 证明。若已有分布满足要求而没有新 Exchange，则必须消费实际 retained tuple 与完整 bucket coverage，不能仅拿 PP output_partitioning 当执行凭证。Single 的 complete_partition_reads 快判也不是单独的完整性证明，仍要保留后续 emitted/read_blocks 的实际块覆盖及重复读校验。无 lineage 的计算结果、未保留的 outer-join 侧、被删除/改写的键、无法认证的合并区间均不得获准；新事实确实不可表示时才进入原方案的版本化扩展，不用降级检查冒充复用。
+
+对应的 native binding 设计依赖也已定位：NativeWindowBinding 目前只存 actual Window/input layout/可选 NativeHashShuffleBinding，task_inputs、collector 和 fragment 选择用“hash_binding 非空”同时推断 partitioned Window 和 Sort 下真实 Shuffle。这在 source 允许的 narrow child 下不成立。完整包须把**已认证的输入域种类/键元组/layout**与**可选的真实 Shuffle 见证**分开，再同步修改所有消费者，不能为 narrow child 填一个假 Shuffle binding 或把 null binding 误认成 global Window。该对象只记录冻结计算/输入事实，不拥有选中输出、统计发布或 Attempt 状态。
+
+本次另实读 fragment_codec_test.cpp 中复合 Join retained capability、伪造 field/port、保留侧与 NULL-extended 侧的相关断言源码；未运行这些测试，也不将既有断言当成本包的执行证据。当前只细化原方案，未修改 native validator、binding 或任何生产门禁，未取得用户的新范围回复。
+
 影响 owner 为原 ingress/native read check、execution QueryExecution/准备、spark_task Window binding/collector/compiler，以及 plan 的 native tuple/完整读域校验；模块依赖仍沿原向下方向。该包会扩展目前只准 fixed-source/专用 candidate 的 native 输入合同，且是否需版本化 Task 证明须按实际可表示事实落定，先确认完整范围再改生产门禁。最小替代是继续明确拒绝非 fixed-source 图，成本最低但不推进 Window 与主干算子的组合，不能把它标成 Window 输入模块闭合。
 
 后续集中验收需含：PG Window over Join/聚合/VALUES、已有 Single/Hash 不增 Exchange 与不满足时的真实准备、可选属性复用和候选关闭/拒绝、正常/NULL/并列/空/重复、单/多 Worker 完整桶、假 lineage/缺 map/桶/错端口拒绝、取消/FetchFailed/迟到代及跨 frame/GC 寿命。仅实读上游 DataFrameWindowFunctionsSuite.scala:434–442 的窗口/聚合组合和1469–1477的相邻 Window 查询片段，其他 WindowGroupLimit/EnsureRequirements suite 尚未逐项核读；未执行任何测试、编译或独立 review。本方案证明当前缺口与下一依赖，不证明实现或运行通过。
