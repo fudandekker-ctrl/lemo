@@ -593,7 +593,11 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         if (const auto join = c::CurrentAccess::get().cast<const c::Join>(node)) {
             require(bool(join->join_type()), "null native read Join type");
             const auto &kind = *join->join_type();
-            if (!(exact<c::Inner>(kind) || exact<c::LeftOuter>(kind) || exact<c::RightOuter>(kind) || exact<c::FullOuter>(kind)))
+            // Semi/anti joins already have their source output, selection and
+            // native Hash/SMJ/Broadcast consumers. ON still reads both child
+            // scopes; only the Join's public output is restricted to the left.
+            if (!(exact<c::Inner>(kind) || exact<c::LeftOuter>(kind) || exact<c::RightOuter>(kind) || exact<c::FullOuter>(kind) ||
+                    exact<c::LeftSemi>(kind) || exact<c::LeftAnti>(kind)))
                 unsupported("native read analysis Join kind is not yet supported");
         }
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
