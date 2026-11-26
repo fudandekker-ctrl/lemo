@@ -604,19 +604,19 @@ void aggregates(d::Connection &connection) {
     bad=grouped;test::query_outputs(bad,{{"escaped",value},{"count",count}});
     rejects([&]{build_catalyst_query(connection,bad);},"escapes its input scope");
     bad=query;bad.native_blocks[0].aggregates[0].function="sum";
-    rejects([&]{build_catalyst_query(connection,bad);},"canonical fixed COUNT");
+    rejects([&]{build_catalyst_query(connection,bad);},"result type");
     bad=query;bad.native_blocks[0].aggregates[0].function="business.count";
     rejects([&]{build_catalyst_query(connection,bad);},"");
     bad=query;bad.native_blocks[0].aggregates[0].arguments={integer_expression(1)};
-    rejects([&]{build_catalyst_query(connection,bad);},"actual attribute");
+    check(build_catalyst_query(connection,bad)->resolved(),"COUNT literal preserves its native argument/default contract");
     bad=query;bad.native_blocks[0].aggregates[0].arguments={};
     rejects([&]{build_catalyst_query(connection,bad);},"");
     bad=query;bad.native_blocks[0].aggregates[1].arguments={value};
     rejects([&]{build_catalyst_query(connection,bad);},"");
     bad=query;bad.native_blocks[0].aggregates[0].distinct=true;
-    rejects([&]{build_catalyst_query(connection,bad);},"DISTINCT/FILTER");
+    check(build_catalyst_query(connection,bad)->resolved(),"owned DISTINCT instruction reaches the Spark rewrite/strategy");
     bad=query;bad.native_blocks[0].aggregates[0].filter=block.filter;
-    rejects([&]{build_catalyst_query(connection,bad);},"DISTINCT/FILTER");
+    check(build_catalyst_query(connection,bad)->resolved(),"aggregate FILTER retains its bound Boolean input scope");
     // Ingress preserves the real zero-reference expression. The default
     // optimizer/Session tests own its Project(empty) and row-domain lowering.
     auto star_only=query;star_only.native_blocks[0].aggregates={block.aggregates[1]};
@@ -639,9 +639,9 @@ void aggregates(d::Connection &connection) {
     bad=query;bad.native_blocks[0].inputs.clear();bad.native_blocks[0].joins.clear();bad.native_blocks[0].join_root=0;
     rejects([&]{build_catalyst_query(connection,bad);},"");
     bad=query;bad.native_blocks[0].groups={key,value};
-    rejects([&]{build_catalyst_query(connection,bad);},"single grouping key");
+    check(build_catalyst_query(connection,bad)->resolved(),"Aggregate retains its complete grouping tuple");
     bad=query;test::query_outputs(bad,{{"constant",integer_expression(1)}});
-    rejects([&]{build_catalyst_query(connection,bad);},"group attribute or aggregate slot");
+    rejects([&]{build_catalyst_query(connection,bad);},"referenced aggregate slot");
     bad=query;bad.native_blocks[0].output_schema[0].name="wrong";
     rejects([&]{build_catalyst_query(connection,bad);},"");
     bad=query;auto foreign=std::make_shared<BoundExpression>(*value);foreign->column_id=999;
@@ -651,12 +651,12 @@ void aggregates(d::Connection &connection) {
     test::query_outputs(bad,{{"bad",wrong_slot}});
     rejects([&]{build_catalyst_query(connection,bad);},"slot");
     bad=grouped;test::query_outputs(bad,{{"key_only",key}});
-    rejects([&]{build_catalyst_query(connection,bad);},"referenced COUNT slot");
+    rejects([&]{build_catalyst_query(connection,bad);},"referenced aggregate slot");
     TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
     auto joined=test::join_query_fixture(tables,"left","right");joined.native_blocks[0].aggregation=true;
     joined.native_blocks[0].aggregates={{"count",{TypeKind::BigInt},{test::query_column(joined,1,"v")},false,{}}};
     test::query_outputs(joined,{{"rows",count}});
-    rejects([&]{build_catalyst_query(connection,joined);},"one fixed input");
+    check(build_catalyst_query(connection,joined)->resolved(),"bound Join output remains the actual Aggregate input scope");
     auto repeated=query;repeated.native_blocks[0].aggregates.push_back(block.aggregates[0]);
     test::query_outputs(repeated,{{"first",count},{"second",test::aggregate_reference({TypeKind::BigInt},3,false)}});
     auto repeated_project=planning_cast<const c::Project>(build_catalyst_query(connection,repeated));

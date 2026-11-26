@@ -1,5 +1,6 @@
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/spark_task/aggregate.hpp"
+#include <duckdb/planner/expression/bound_conjunction_expression.hpp>
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
@@ -213,7 +214,13 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_aggregate_phase(d::Co
                     "Native aggregate function slot/type differs from compiled argument");
                 node=arguments[reference.Index()]->Copy();
             });
-            if (aggregate->filter()) call->Cast<d::BoundAggregateExpression>().GetFilterMutable()=compiler.compile(*aggregate->filter());
+            if (aggregate->filter()) {
+                auto condition = compiler.compile(*aggregate->filter());
+                auto &intrinsic = call->Cast<d::BoundAggregateExpression>().GetFilterMutable();
+                if (intrinsic) intrinsic = d::make_uniq<d::BoundConjunctionExpression>(
+                    d::ExpressionType::CONJUNCTION_AND,std::move(condition),std::move(intrinsic));
+                else intrinsic = std::move(condition);
+            }
             calls.push_back(rebase(std::move(call),bindings));
         }
     }

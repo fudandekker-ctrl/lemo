@@ -281,6 +281,9 @@ private:
 class NativeAggregatePlanningRDD;
 // Query-local certificates for Spark's global single-column DISTINCT path.
 // These roles never travel as a Task protocol flag or as aggregate state.
+// Legacy names retained for source compatibility. Local/GlobalKeys certify a
+// real grouped key/state producer; PartialCount/FinalCount now certify native
+// functions over the complete deduplicated argument set, not just COUNT.
 enum class NativeCountDistinctRole { None, LocalKeys, GlobalKeys, PartialCount, FinalCount };
 class NativeAggregatePhaseBinding final : public execution::PlanningHeapObject {
     using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
@@ -325,7 +328,9 @@ public:
     bool prepared_distinct_input() const {
         return distinct_role() == NativeCountDistinctRole::PartialCount || distinct_role() == NativeCountDistinctRole::FinalCount;
     }
-    // Issued only after authenticating the actual multi-DISTINCT Partial/Final input.
+    // Historical accessor name: now also covers single FILTER DISTINCT and
+    // non-COUNT regular results. Issued from the actual singleton-safe input,
+    // never from an aggregate name or a caller-provided capability flag.
     bool multi_distinct_count_upper() const { return std::get<18>(fields_.get<0>()); }
     bool distinct_key_merge() const { return distinct_role() == NativeCountDistinctRole::GlobalKeys; }
     execution::PlanningBorrow<const NativeAggregatePlanningRDD> distinct_producer() const;

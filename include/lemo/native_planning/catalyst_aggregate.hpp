@@ -10,8 +10,9 @@ std::string native_aggregate_definition_identity(
     duckdb::Connection &, const catalyst::NativeAggregateFunction &);
 // These builtins are type-driven. This is not a generic constant-dependent
 // UDAF binder. DuckDB retains all binding casts, derived keys and bind data.
-// Count bindings evaluate a native empty-input plan: borrow an exclusive idle
-// connection, outside an active query or ClientContext transaction callback.
+// Count and generic aggregate default-result bindings evaluate a native empty-input
+// plan: borrow an exclusive idle connection, outside an active query or
+// ClientContext transaction callback.
 // Native MinBy preserves NULL value arguments while ignoring NULL ordering.
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_min_by(duckdb::Connection &, catalyst::Expression::Ptr value, catalyst::Expression::Ptr ordering);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_max(duckdb::Connection &, catalyst::Expression::Ptr);
@@ -19,6 +20,11 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_fi
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count(duckdb::Connection &, catalyst::Expression::Ptr);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &, catalyst::Expression::Ptr);
+// Bind an already admitted aggregate instruction through the native semantic
+// owner. Multi-argument COUNT retains its argument tuple and uses a native NULL
+// FILTER mask; this is not permission to accept arbitrary frontend function names.
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_catalyst_aggregate(
+    duckdb::Connection &, const std::string &, catalyst::Expression::Children);
 // Exact intrinsic identity plus Decimal(38, scale) result and original input domain.
 bool native_decimal_sum_qualified(duckdb::Connection &, const catalyst::AggregateFunction &);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_unscaled_decimal_sum(

@@ -5,6 +5,8 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/function/aggregate/distributive_function_utils.hpp>
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include <duckdb/planner/expression/bound_conjunction_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
@@ -35,6 +37,22 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
     d::vector<d::unique_ptr<d::Expression>> arguments;
     for (size_t index = 0; index < types.size(); ++index)
         arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[index].native_type, index));
+    if (name == "count" && arguments.size() > 1) {
+        // Spark Count.scala counts a row only when every argument is present.
+        // Keep the argument tuple for DISTINCT extraction. Match the existing
+        // native v16 count-compatibility adapter: COUNTSTAR with an all-present
+        // FILTER, so an external FILTER retains native short-circuit/error scope.
+        d::unique_ptr<d::Expression> present;
+        for (auto &argument : arguments) {
+            auto test = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NOT_NULL,d::LogicalType::BOOLEAN);
+            test->GetChildrenMutable().push_back(std::move(argument));
+            if (present) present = d::make_uniq<d::BoundConjunctionExpression>(
+                d::ExpressionType::CONJUNCTION_AND,std::move(present),std::move(test));
+            else present = std::move(test);
+        }
+        arguments.clear();
+        return bind_native_aggregate(connection,"main","count_star",std::move(arguments),std::move(present));
+    }
     return bind_native_aggregate(connection, "main", name, std::move(arguments));
 }
 void require_count_kernel(const d::BoundAggregateExpression &expression, NativeCountRole role) {
@@ -128,7 +146,9 @@ public:
     const NativeExpressionSnapshot &state_snapshot() const { return fields_.get<7>().get(); }
     const NativeAggregateProperties &facts() const { return fields_.get<5>().get(); }
     std::vector<c::TreePattern> node_patterns() const override {
-        if (fields_.get<8>() == NativeCountRole::Arguments) return {c::TreePattern::COUNT};
+        if (fields_.get<8>() == NativeCountRole::Arguments ||
+            (fields_.get<8>() == NativeCountRole::Star && fields_.get<0>() == "count" && fields_.get<1>().get().size() > 1))
+            return {c::TreePattern::COUNT};
         return builtin_sum() ? std::vector<c::TreePattern>{c::TreePattern::SUM} : std::vector<c::TreePattern>{};
     }
     bool equals(const c::NativeAggregateDefinition &other) const override {
@@ -256,7 +276,7 @@ std::string definition_identity(const Definition &definition) {
 }
 enum class ResultPolicy { PreserveArgument, PreserveFirstOfTwo, Count, BoundType };
 c::PlanningBorrow<const c::NativeAggregateFunction> bind_function(d::Connection &connection, c::Expression::Children children,
-    const std::string &name, ResultPolicy policy) {
+    const std::string &name, ResultPolicy policy, bool discover_default = false) {
     auto access = execution::CurrentAccess::get();
     std::vector<c::AnnotatedType> arguments;
     std::vector<d::LogicalType> input_types;
@@ -271,8 +291,7 @@ c::PlanningBorrow<const c::NativeAggregateFunction> bind_function(d::Connection 
     const auto facts = native_aggregate_properties(*expression);
     NativeCountRole count_role = NativeCountRole::None;
     if (policy == ResultPolicy::Count) {
-        if (children.size() > 1) throw std::invalid_argument("Native Count adapter requires unary Count or nullary CountStar");
-        count_role = children.empty() ? NativeCountRole::Star : NativeCountRole::Arguments;
+        count_role = children.size() == 1 ? NativeCountRole::Arguments : NativeCountRole::Star;
         require_count_kernel(*expression, count_role);
     }
     c::TypeAnnotationsPtr annotations;
@@ -284,10 +303,12 @@ c::PlanningBorrow<const c::NativeAggregateFunction> bind_function(d::Connection 
     }
     const c::AnnotatedType result_type(facts.expression.type, annotations);
     c::PlanningBorrow<const c::Literal> default_result;
-    if (policy == ResultPolicy::Count) {
-        auto value = evaluate_native_empty_aggregate(connection, *expression, input_types);
-        if (value.IsNull()) throw std::invalid_argument("Native Count empty-input result unexpectedly NULL");
-        default_result = c::NodeFactory<c::Literal>::make(access, std::move(value), annotations);
+    if (policy == ResultPolicy::Count || discover_default) {
+        auto empty_value = evaluate_native_empty_aggregate(connection,*expression,input_types);
+        if (policy == ResultPolicy::Count && empty_value.IsNull())
+            throw std::invalid_argument("Native Count empty-input result unexpectedly NULL");
+        if (!empty_value.IsNull())
+            default_result = c::NodeFactory<c::Literal>::make(access,std::move(empty_value),annotations);
     }
     auto snapshot = snapshot_native_expression(connection, *expression);
     auto state = export_native_aggregate_state(connection, std::move(expression));
@@ -728,6 +749,22 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_co
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &connection) {
     return bind_function(connection, {}, "count_star", ResultPolicy::Count);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_catalyst_aggregate(
+        duckdb::Connection &connection, const std::string &name, catalyst::Expression::Children children) {
+    if (name == "count") {
+        if (children.empty()) throw std::invalid_argument("Native Count requires at least one argument");
+        return bind_function(connection,std::move(children),name,ResultPolicy::Count);
+    }
+    if (name == "count_star") {
+        if (!children.empty()) throw std::invalid_argument("Native CountStar cannot have arguments");
+        return bind_native_count_star(connection);
+    }
+    // PG already authenticates its builtin instruction. The native owner binds,
+    // snapshots and revalidates the actual definition, including state export.
+    // Do not infer support merely from the instruction name.
+    return bind_function(connection,std::move(children),name,
+        name == "min" || name == "max" ? ResultPolicy::PreserveArgument : ResultPolicy::BoundType,true);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
     return bind_function(connection, {std::move(child)}, "sum", ResultPolicy::BoundType);

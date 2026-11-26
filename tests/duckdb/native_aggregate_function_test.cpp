@@ -335,6 +335,14 @@ void run() {
         check(nonnullable->resolved(),"outer column nullability change does not change native binding types");
         count=lemo::bind_native_count(con,integer);
         count_star=lemo::bind_native_count_star(con);
+        const auto multi_count=lemo::bind_native_catalyst_aggregate(con,"count",{integer,attr("other",d::LogicalType::INTEGER)});
+        check(multi_count->children().size()==2 && multi_count->default_result() &&
+            multi_count->default_result()->value().GetValue<int64_t>()==0,
+            "multi-argument Count keeps its DISTINCT tuple and native empty default");
+        check(execute(con,multi_count,"SELECT * FROM (VALUES (1,2),(NULL,2),(1,NULL),(NULL,NULL)) t(a,b)").GetValue<int64_t>()==1,
+            "Spark Count all-arguments-present semantics must be evaluated by the native mask");
+        check(execute(con,multi_count,"SELECT 1::INTEGER a,2::INTEGER b WHERE false").GetValue<int64_t>()==0,
+            "empty native multi-argument Count must return zero");
         sum=lemo::bind_native_sum(con,integer);
         decimal_sum=lemo::bind_native_sum(con,attr("d",d::LogicalType::DECIMAL(38,0)));
         double_sum=lemo::bind_native_sum(con,attr("d",d::LogicalType::DOUBLE));

@@ -162,6 +162,17 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
         return access.cast<const c::EqualTo>(
             CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_equality(c::NodeFactory<c::EqualTo>::make(access, left, right)));
     });
+    native.distinct_aggregates.equality = native.collapse_project.equality;
+    native.distinct_aggregates.max = decltype(native.distinct_aggregates.max)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::Expression::Ptr &child)
+                -> c::PlanningBorrow<const c::AggregateFunction> {
+            return bind_native_max(*std::get<0>(stored).get().get(), child);
+        });
+    native.distinct_aggregates.first = decltype(native.distinct_aggregates.first)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::Expression::Ptr &child, bool ignore_nulls)
+                -> c::PlanningBorrow<const c::AggregateFunction> {
+            return bind_native_first(*std::get<0>(stored).get().get(), child, ignore_nulls);
+        });
     native.collapse_project.null_safe_equality = decltype(native.collapse_project.null_safe_equality)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &stored, const c::Expression::Ptr &left, const c::Expression::Ptr &right) {
         const auto connection = std::get<0>(stored).get().get();

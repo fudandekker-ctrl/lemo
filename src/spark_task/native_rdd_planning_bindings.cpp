@@ -689,7 +689,7 @@ void validate_distinct_producer(NativeCountDistinctRole role,
     } else if (role == NativeCountDistinctRole::PartialCount) {
         const auto actual = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(parent);
         require(actual && actual == producer && actual->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
-            !actual->phase_binding()->group_input_ordinals().empty() && actual->phase_binding()->group_input_ordinals().size() <= 2, "DISTINCT COUNT lost its complete deduplicated key input");
+            !actual->phase_binding()->group_input_ordinals().empty(), "DISTINCT COUNT lost its complete deduplicated key input");
         const auto source = actual->phase_binding()->input_layout()->owner();
         validate_distinct_producer(NativeCountDistinctRole::GlobalKeys, source, actual->phase_binding()->distinct_producer());
     } else if (role == NativeCountDistinctRole::FinalCount) {
@@ -698,58 +698,139 @@ void validate_distinct_producer(NativeCountDistinctRole role,
         validate_distinct_producer(NativeCountDistinctRole::PartialCount, producer->parent(), producer->phase_binding()->distinct_producer());
     }
 }
+// The native First used by RewriteDistinctAggregates is order-dependent in
+// isolation. It is safe here only after the *actual* lower aggregate has made
+// (business keys, NULL distinct keys, gid=0) a globally unique row.
+bool rewritten_first_input(d::Connection &connection,
+        const e::aggregate::AggregateExecRequest &request,
+        const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent) {
+    auto access = e::CurrentAccess::get();
+    auto source = parent;
+    std::vector<c::ExprId> computed_columns;
+    while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(source)) {
+        if (const auto project = access.cast<const e::ProjectExec>(narrow->region())) {
+            const auto visible = narrow->parent()->region()->output();
+            for (const auto &expression : project->project_list()) {
+                const auto column = access.cast<const c::AttributeReference>(expression);
+                const auto ordinal = column ? c::AttributeSeq(visible).index_of(column->expr_id()) : -1;
+                if (ordinal < 0 || !same_key_reference(*column,*visible[size_t(ordinal)]))
+                    computed_columns.push_back(expression->expr_id());
+            }
+        } else if (!(access.cast<const e::SortExec>(narrow->region()) ||
+                     access.cast<const e::FilterExec>(narrow->region())) ||
+                   !same_attributes(narrow->region()->output(),narrow->parent()->region()->output())) return false;
+        source = narrow->parent();
+    }
+    const auto inner = access.cast<const NativeAggregatePlanningRDD>(source);
+    if (!inner) return false;
+    const auto binding = inner->phase_binding();
+    e::PlanningBorrow<const NativeAggregatePlanningRDD> partial;
+    if (binding->phase() == c::AggregateMode::Final) {
+        partial = binding->local_partial_producer();
+        if (!partial) {
+            const auto shuffle = access.cast<const NativeShuffledPlanningRDD>(inner->parent());
+            if (shuffle) partial = access.cast<const NativeAggregatePlanningRDD>(shuffle->parent());
+        }
+    } else if (binding->distinct_key_merge()) {
+        partial = binding->distinct_producer();
+    }
+    if (!partial) return false;
+    const auto owner = native_expand_input(*partial->parent());
+    const auto expand = owner ? access.cast<const e::ExpandExec>(owner->region()) : e::PlanningBorrow<const e::ExpandExec>{};
+    if (!expand) return false;
+    const auto lower = binding->request();
+    const auto keys = lower.grouping_expressions.size(), groups = request.grouping_expressions.size();
+    const auto input = parent->region()->output(), expanded = expand->output();
+    const auto original_output = inner->region()->output();
+    const auto carries_key = [&](const c::Expression::Ptr &key) {
+        const auto named = access.cast<const c::NamedExpression>(key);
+        if (named && std::find(computed_columns.begin(),computed_columns.end(),named->expr_id()) != computed_columns.end()) return false;
+        const auto ordinal = named ? c::AttributeSeq(original_output).index_of(named->expr_id()) : -1;
+        if (ordinal < 0 || size_t(ordinal) >= lower.result_expressions.size()) return false;
+        c::Expression::Ptr result = lower.result_expressions[size_t(ordinal)];
+        while (const auto alias = access.cast<const c::Alias>(result)) result = alias->child();
+        return access.cast<const c::AttributeReference>(result) && result->semantic_equals(*key);
+    };
+    if (keys <= groups + 1) return false;
+    for (size_t i = 0; i < groups; ++i)
+        if (!request.grouping_expressions[i]->semantic_equals(*lower.grouping_expressions[i]) ||
+            !carries_key(lower.grouping_expressions[i])) return false;
+    const auto gid = lower.grouping_expressions.back()->to_attribute();
+    if (c::AttributeSeq(input).index_of(gid->expr_id()) < 0 || !carries_key(gid)) return false;
+    if (gid->data_type() != d::LogicalType::INTEGER || gid->nullable()) return false;
+    std::vector<size_t> slots;
+    for (size_t i = 0; i < keys; ++i) {
+        const auto slot = c::AttributeSeq(expanded).index_of(lower.grouping_expressions[i]->expr_id());
+        if (slot < 0) return false;
+        slots.push_back(size_t(slot));
+    }
+    size_t regular_rows = 0;
+    for (const auto &row : expand->projections()) {
+        if (row.size() != expanded.size()) return false;
+        const auto id = access.cast<const c::Literal>(row[slots.back()]);
+        if (!id || id->data_type() != d::LogicalType::INTEGER || id->value().IsNull()) return false;
+        if (id->value().GetValue<int32_t>() != 0) continue;
+        ++regular_rows;
+        for (size_t i = groups; i + 1 < keys; ++i) {
+            const auto nil = access.cast<const c::Literal>(row[slots[i]]);
+            if (!nil || !nil->value().IsNull() ||
+                !nil->data_type().EqualsIncludingCollation(lower.grouping_expressions[i]->data_type())) return false;
+        }
+    }
+    if (regular_rows != 1) return false;
+    bool first = false;
+    for (const auto &call : request.aggregate_expressions) {
+        if (!call || call->is_distinct()) return false;
+        const auto function = call->aggregate_function();
+        if (!function->order_dependent()) continue;
+        first = true;
+        if (native_first_ignore_nulls(connection,*function) != std::optional<bool>(true) ||
+            !call->filter() || function->children().size() != 1) return false;
+        // Foldable propagation may replace a regular aggregate output with
+        // a literal. Uniqueness concerns the protected grouping/gid values;
+        // the selected payload need not itself be an AttributeReference.
+        for (const auto &argument : function->children()[0]->references().to_seq()) {
+            const auto ordinal = c::AttributeSeq(input).index_of(argument->expr_id());
+            if (ordinal < 0 || !same_key_reference(*argument,*input[size_t(ordinal)])) return false;
+        }
+        const auto equal = access.cast<const c::EqualTo>(*call->filter());
+        if (!equal || !equal->binding_matches_input()) return false;
+        const auto zero = [&](const c::Expression::Ptr &expression) {
+            const auto literal = access.cast<const c::Literal>(expression);
+            return literal && literal->data_type() == d::LogicalType::INTEGER &&
+                !literal->value().IsNull() && literal->value().GetValue<int32_t>() == 0;
+        };
+        if (!((equal->left()->semantic_equals(*gid) && zero(equal->right())) ||
+              (equal->right()->semantic_equals(*gid) && zero(equal->left())))) return false;
+    }
+    return first;
+}
 void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent,
         const e::PlanningBorrow<const NativeAggregatePlanningRDD> &partial,
-        NativeCountDistinctRole role, const std::vector<e::PlanningBorrow<const c::NamedExpression>> &groups) {
+        NativeCountDistinctRole, const std::vector<e::PlanningBorrow<const c::NamedExpression>> &groups) {
     auto access = e::CurrentAccess::get();
-    const auto expanded_keys = access.cast<const NativeAggregatePlanningRDD>(partial->parent());
-    const auto expanded_output = expanded_keys ? expanded_keys->region()->output() : e::SparkPlan::Attributes{};
-    bool same_groups = expanded_output.size() >= groups.size();
-    for (size_t i = 0; same_groups && i < groups.size(); ++i)
-        same_groups = groups[i]->semantic_equals(*expanded_output[i]);
-    const bool expanded_counts = expanded_keys && same_groups &&
-        expanded_keys->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
-        expanded_keys->phase_binding()->group_input_ordinals().size() >= groups.size() + 3 &&
-        (native_multi_count_distinct_filters(partial->phase_binding()->request().aggregate_expressions,expanded_keys->region()->output()) ||
-         // The immutable Partial was qualified against its entire physical
-         // mixed profile at construction. This check proves its input domain;
-         // native definitions are restored separately by revalidate_prepared.
-         (partial->phase_binding()->states().size() >= 3 &&
-          expanded_keys->region()->output().size() == expanded_keys->phase_binding()->group_input_ordinals().size() + expanded_keys->phase_binding()->states().size() &&
-          !expanded_keys->phase_binding()->states().empty()));
-    if (expanded_counts) validate_distinct_producer(NativeCountDistinctRole::GlobalKeys,expanded_keys->parent(),
-        expanded_keys->phase_binding()->distinct_producer());
-    const auto expanded_owner = native_expand_input(*partial->parent());
-    const auto expanded_node = expanded_owner ? access.cast<const e::ExpandExec>(expanded_owner->region()) : e::PlanningBorrow<const e::ExpandExec>{};
-    const bool mixed_keys = role == NativeCountDistinctRole::GlobalKeys && groups.size() >= 3 &&
-        partial->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys && expanded_node &&
-        native_mixed_multi_count_distinct_expansion(expanded_node->projections(),expanded_node->output(),expanded_node->child()->output());
-    const bool single = (bool(access.cast<const c::SinglePartition>(parent->region()->output_partitioning())) &&
-        bool(access.cast<const c::SinglePartition>(partial->region()->output_partitioning()))) ||
-        (((role == NativeCountDistinctRole::FinalCount && groups.empty()) || expanded_counts || mixed_keys) && parent == partial &&
-         parent->get_num_partitions() == 1 && partial->get_num_partitions() == 1 &&
-         parent->region()->output_partitioning()->num_partitions() == 1);
-    // Spark AllTuples also accepts an actual one-partition scalar Partial whose
-    // hidden grouping key leaves UnknownPartitioning(1), rather than Single.
+    auto actual = parent;
+    while (actual != partial) {
+        const auto sorted = access.cast<const NativeNarrowPlanningRDD>(actual);
+        require(sorted && access.cast<const e::SortExec>(sorted->region()) &&
+            same_attributes(sorted->region()->output(),sorted->parent()->region()->output()) &&
+            *sorted->region()->output_partitioning() == *sorted->parent()->region()->output_partitioning(),
+            "local Final lost its ordering-only Partial lineage");
+        actual = sorted->parent();
+    }
     const auto current = parent->partitions(), produced = partial->partitions();
-    if (single) {
-        require(current->size() == 1 && produced->size() == 1, "local Single Final has an invalid partition domain");
-    } else {
-        // Only the same-column DISTINCT path may finalize in its existing
-        // complete Hash buckets. No generic local grouped Final is authorized.
-        require(parent == partial && role == NativeCountDistinctRole::FinalCount && groups.size() == 1 &&
-            partial->phase_binding()->distinct_role() == NativeCountDistinctRole::PartialCount,
-            "local Hash Final requires its actual prepared DISTINCT Partial");
-        validate_distinct_producer(NativeCountDistinctRole::PartialCount, partial->parent(),
-            partial->phase_binding()->distinct_producer());
-        const auto keys = partial->parent()->region()->output();
-        require(keys.size() == 2 + partial->phase_binding()->distinct_producer()->phase_binding()->states().size() && keys[0]->expr_id() == keys[1]->expr_id() &&
-            groups[0]->semantic_equals(*keys[0]), "local Hash Final requires identical grouping and DISTINCT keys");
+    require(current->size() == produced->size() && !produced->empty(),
+        "local Final changed its actual Partial partition domain");
+    if (parent->get_num_partitions() != 1) {
         const auto hash = access.cast<const c::HashPartitioning>(partial->region()->output_partitioning());
-        require(hash && !hash->expressions().empty() && hash->num_partitions() == partial->get_num_partitions() &&
-            current->size() == produced->size() && !produced->empty(), "local Hash Final partition domain differs");
-        for (const auto &key : hash->expressions())
-            require(key->semantic_equals(*groups[0]), "local Hash Final partitions by an unrelated key");
+        require(hash && !groups.empty() && !hash->expressions().empty() &&
+            hash->num_partitions() == partial->get_num_partitions(),
+            "local grouped Final requires a complete native Hash domain");
+        for (const auto &key : hash->expressions()) {
+            bool found = false;
+            for (const auto &group : groups) found |= key->semantic_equals(*group);
+            require(found, "local Final partitions by a key outside its grouping tuple");
+        }
     }
     for (size_t i = 0; i < current->size(); ++i)
         require(current->at(i) == produced->at(i) && current->at(i)->index() == int32_t(i),
@@ -785,44 +866,37 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     const bool keys_only = request.aggregate_expressions.empty();
     const bool has_distinct = std::any_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),
         [](const auto &call){return call && call->is_distinct();});
-    const bool mixed = !is_sort && request.aggregate_expressions.size() >= 2 && request.grouping_expressions.size() <= 1 &&
-        request.aggregate_expressions.back() && request.aggregate_expressions.back()->mode() == c::AggregateMode::Partial &&
-        request.aggregate_expressions.back()->is_distinct() &&
-        std::all_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end()-1,[](const auto &call) {
-            return call && call->mode() == c::AggregateMode::PartialMerge && !call->is_distinct();
+    const bool mixed = !is_sort && has_distinct &&
+        std::any_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),[](const auto &call) {
+            return call && call->mode() == c::AggregateMode::PartialMerge;
+        }) && std::any_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),[](const auto &call) {
+            return call && call->is_distinct() && call->mode() == c::AggregateMode::Partial;
         });
     NativeCountDistinctRole distinct_role = NativeCountDistinctRole::None;
     bool multi_distinct_upper = false;
     bool key_only_complete=false;
     e::PlanningBorrow<const NativeAggregatePlanningRDD> distinct_producer;
+    bool key_results = request.result_expressions.size() == request.grouping_expressions.size();
+    for (size_t i = 0; key_results && i < request.grouping_expressions.size(); ++i) {
+        const auto column = access.cast<const c::AttributeReference>(request.result_expressions[i]);
+        key_results = column && column->fast_equals(*request.grouping_expressions[i]->to_attribute());
+    }
     if (keys_only) {
         const auto width = request.grouping_expressions.size();
-        require(width > 0 && width <= size_t(std::numeric_limits<int32_t>::max()) && request.aggregate_attributes.empty() &&
-            request.result_expressions.size() == width, "DISTINCT key phase requires a nonempty qualified key tuple");
-        for (size_t i = 0; i < width; ++i) {
-            const auto key = access.cast<const c::AttributeReference>(request.grouping_expressions[i]);
-            require(key && distinct_integer_key(*key) && request.result_expressions[i]->to_attribute()->fast_equals(*key),
-                "DISTINCT keys must retain exact INTEGER/BIGINT attributes");
-        }
+        require(width <= size_t(std::numeric_limits<int32_t>::max()) && request.aggregate_attributes.empty(),
+            "native grouping-only phase has an invalid key/aggregate layout");
+        if (is_sort) require(width > 0 && key_results,
+            "native Sort grouping-only phase requires its complete canonical key tuple");
         if (!request.required_child_distribution_expressions) {
-            require(request.initial_input_buffer_offset == 0, "DISTINCT local keys have invalid buffer offset");
-            if (native_expand_in_local_lineage(*parent)) {
-                require(width>=3,"expanded DISTINCT keys require the complete multi-set tuple");
-                const auto expand_owner = native_expand_input(*parent);
-                const auto expand = expand_owner ? access.cast<const e::ExpandExec>(expand_owner->region()) : e::PlanningBorrow<const e::ExpandExec>{};
-                require(expand && expand->output().size() == width && native_multi_count_distinct_expansion(expand->projections(),expand->output(),expand->child()->output()),
-                    "expanded DISTINCT keys require the actual multi-set Expand producer");
-                for (size_t i = 0; i < width; ++i)
-                    require(request.grouping_expressions[i]->to_attribute()->fast_equals(*expand->output()[i]),
-                        "expanded DISTINCT keys changed the complete tuple");
-            }
-            distinct_role = NativeCountDistinctRole::LocalKeys;
+            require(request.initial_input_buffer_offset == 0 && key_results,
+                "native grouping Partial must preserve its complete key tuple");
+            if (width) distinct_role = NativeCountDistinctRole::LocalKeys;
         } else {
             require(request.initial_input_buffer_offset == int32_t(width) && request.required_child_distribution_expressions->size() == width,
-                "DISTINCT global key distribution width differs");
+                "native grouping Final distribution width differs");
             for (size_t i = 0; i < width; ++i)
                 require(request.required_child_distribution_expressions->at(i)->semantic_equals(*request.grouping_expressions[i]),
-                    "DISTINCT global key distribution order differs");
+                    "native grouping Final changed its complete distribution tuple");
             const auto ordered_input=ordering_only_input(parent);
             const auto shuffled=access.cast<const NativeShuffledPlanningRDD>(ordered_input);
             const auto candidate=access.cast<const NativeAggregatePlanningRDD>(shuffled?shuffled->parent():ordered_input);
@@ -833,7 +907,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
                 // retain that scope only with the actual complete input-domain
                 // validation below, never by inventing an aggregate or producer.
                 key_only_complete=true;
-            } else {
+            } else if (width && key_results) {
                 distinct_role = NativeCountDistinctRole::GlobalKeys;
                 distinct_producer = global_distinct_keys_producer(parent);
                 const auto produced = distinct_producer->region()->output();
@@ -849,8 +923,9 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     require(e::exchange::ValidateRequirements::validate_node(node),"native aggregate RDD has unmet physical requirements");
     // The mixed phase emits Partial states while each request expression keeps
     // its real PartialMerge or Partial mode for the native compiler.
-    phase = keys_only ? (key_only_complete ? c::AggregateMode::Complete :
-        distinct_role == NativeCountDistinctRole::GlobalKeys ? c::AggregateMode::PartialMerge : c::AggregateMode::Partial) :
+    phase = keys_only ? (key_only_complete ? c::AggregateMode::Complete : request.required_child_distribution_expressions ?
+        (distinct_role == NativeCountDistinctRole::GlobalKeys ? c::AggregateMode::PartialMerge : c::AggregateMode::Final) :
+        c::AggregateMode::Partial) :
         mixed ? c::AggregateMode::Partial : request.aggregate_expressions.front()->mode();
     require(keys_only || phase==c::AggregateMode::Partial || phase==c::AggregateMode::Final ||
         (!is_sort && phase==c::AggregateMode::PartialMerge) ||
@@ -858,20 +933,12 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         is_sort ? "native Sort aggregate RDD requires Partial, Final or Complete" :
             "native aggregate RDD currently supports Partial or Final only");
     const bool expanded_input = native_expand_in_local_lineage(*parent);
-    if (expanded_input && keys_only) require(request.grouping_expressions.size() >= 3,
-        "Expand key-only aggregation requires the qualified multi-set tuple");
     if (expanded_input && !keys_only) {
-        require(!keys_only && !is_sort && phase == c::AggregateMode::Partial,
-            "Expand aggregation requires ordinary Hash Partial COUNT");
-        for (const auto &expression : request.aggregate_expressions) {
-            require(expression && expression->mode() == c::AggregateMode::Partial &&
-                !expression->is_distinct() && !expression->filter() &&
-                native_count_role(*expression->aggregate_function()) != NativeCountRole::None,
-                "Expand aggregation supports ordinary native COUNT only");
-            const auto children = expression->aggregate_function()->children();
-            require(children.empty() || (children.size() == 1 && access.cast<const c::AttributeReference>(children[0])),
-                "Expand COUNT argument requires its actual input column");
-        }
+        require(!is_sort && phase == c::AggregateMode::Partial,
+            "Expand aggregation requires its native Partial phase");
+        for (const auto &expression : request.aggregate_expressions)
+            require(expression && expression->mode() == c::AggregateMode::Partial && !expression->is_distinct(),
+                "Expand Partial retains an unlowered DISTINCT instruction");
     }
     if (is_sort) {
         require((request.grouping_expressions.size()==1 || (keys_only && !request.grouping_expressions.empty())) &&
@@ -898,71 +965,29 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             reference->GetReturnType().EqualsIncludingCollation(type),"native aggregate grouping requires unchanged native scalar identity");
         groups.push_back(uint32_t(ordinal));
     }
-    const auto integer_column = [&](const auto &expression) {
-        const auto attribute = access.cast<const c::AttributeReference>(expression);
-        return attribute && distinct_integer_key(*attribute);
-    };
-    const auto ordinary_count = [&](const auto &call) {
-        if (!call || call->is_distinct() || call->filter() || native_count_role(*call->aggregate_function()) == NativeCountRole::None)
-            return false;
-        const auto arguments = call->aggregate_function()->children();
-        return std::all_of(arguments.begin(),arguments.end(),integer_column);
-    };
-    const auto expanded_owner = native_expand_input(*parent);
-    const auto expanded_node = expanded_owner ? access.cast<const e::ExpandExec>(expanded_owner->region()) : e::PlanningBorrow<const e::ExpandExec>{};
-    const bool regular_keys = !is_sort && groups.size() >= 3 && !request.aggregate_expressions.empty() &&
-        std::all_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),ordinary_count);
-    if (regular_keys && phase == c::AggregateMode::Partial && expanded_node &&
-            std::all_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),[&](const auto &call) {
-                return native_mixed_multi_count_distinct_regular(*call,expanded_node->projections(),expanded_node->output(),expanded_node->child()->output());
-            })) {
-        require(native_mixed_multi_count_distinct_keys(expanded_node->projections(),expanded_node->output(),expanded_node->child()->output()) ==
-            std::optional<size_t>(groups.size()), "mixed DISTINCT key width differs");
-        for (size_t i = 0; i < groups.size(); ++i) require(request.grouping_expressions[i]->fast_equals(*expanded_node->output()[i]),
-            "mixed multiple DISTINCT COUNT dropped its gid key tuple");
+    const bool regular_keys = !is_sort && !keys_only && !groups.empty() && !has_distinct &&
+        std::all_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),[](const auto &call) {
+            return call && !call->aggregate_function()->order_dependent();
+        });
+    if (regular_keys && phase == c::AggregateMode::Partial) {
         distinct_role = NativeCountDistinctRole::LocalKeys;
-    } else if (regular_keys && phase == c::AggregateMode::Final) {
-        const auto shuffled = access.cast<const NativeShuffledPlanningRDD>(parent);
-        const auto candidate = access.cast<const NativeAggregatePlanningRDD>(shuffled ? shuffled->parent() : parent);
-        const auto owner = candidate ? native_expand_input(*candidate->parent()) : e::PlanningBorrow<const NativeNarrowPlanningRDD>{};
-        const auto expand = owner ? access.cast<const e::ExpandExec>(owner->region()) : e::PlanningBorrow<const e::ExpandExec>{};
-        if (candidate && candidate->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys &&
-                expand && std::all_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),[&](const auto &call) {
-                    return native_mixed_multi_count_distinct_regular(*call,expand->projections(),expand->output(),expand->child()->output());
-                })) {
-            const auto producer = global_distinct_keys_producer(parent);
-            require(producer->phase_binding()->group_input_ordinals().size() == groups.size() && producer->phase_binding()->states().size() == request.aggregate_expressions.size(),
-                "mixed multiple DISTINCT merge lost its regular COUNT producer");
-            for (size_t i = 0; i < groups.size(); ++i) require(request.grouping_expressions[i]->fast_equals(*producer->region()->output()[i]),
-                "mixed multiple DISTINCT merge changed its complete gid tuple");
-            distinct_role = NativeCountDistinctRole::GlobalKeys; distinct_producer = producer;
-        }
-    }
-    // Optional qualification must not narrow any existing ordinary COUNT domain.
-    if (!keys_only && !is_sort && !expanded_input && !groups.empty() && groups.size() <= 2 &&
-            std::all_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),ordinary_count) &&
-            std::all_of(request.grouping_expressions.begin(),request.grouping_expressions.end(),integer_column)) {
-        if (phase == c::AggregateMode::Partial) distinct_role = NativeCountDistinctRole::LocalKeys;
-        else if (phase == c::AggregateMode::PartialMerge) {
-            require(request.required_child_distribution_expressions && request.initial_input_buffer_offset == int32_t(groups.size()) &&
-                input.size() == groups.size() + request.aggregate_expressions.size() && request.required_child_distribution_expressions->size() == groups.size(),
-                "mixed key merge layout differs");
-            distinct_role = NativeCountDistinctRole::GlobalKeys;
-            distinct_producer = global_distinct_keys_producer(parent);
-            require(distinct_producer->phase_binding()->states().size() == request.aggregate_expressions.size() &&
-                distinct_producer->phase_binding()->group_input_ordinals().size() == groups.size(), "mixed key merge lost its Partial state");
-            for (size_t i = 0; i < groups.size(); ++i)
-                require(groups[i] == c::AttributeSeq(input).index_of(input[i]->expr_id()) &&
-                    request.grouping_expressions[i]->semantic_equals(*input[i]) &&
-                    request.required_child_distribution_expressions->at(i)->semantic_equals(*input[i]),
-                    "mixed key merge changed its complete key tuple");
-        }
+    } else if (regular_keys && (phase == c::AggregateMode::PartialMerge || phase == c::AggregateMode::Final)) {
+        const auto producer = global_distinct_keys_producer(parent);
+        require(producer->phase_binding()->group_input_ordinals().size() == groups.size() &&
+            producer->phase_binding()->states().size() == request.aggregate_expressions.size(),
+            "native grouped merge lost its complete key/state producer");
+        for (size_t i = 0; i < groups.size(); ++i)
+            require(request.grouping_expressions[i]->semantic_equals(*producer->region()->output()[i]),
+                "native grouped merge changed its complete grouping tuple");
+        distinct_role = NativeCountDistinctRole::GlobalKeys;
+        distinct_producer = producer;
     }
     require(phase != c::AggregateMode::PartialMerge || keys_only || distinct_role == NativeCountDistinctRole::GlobalKeys,
-        "native state PartialMerge requires the actual mixed COUNT key producer");
-    if (mixed) for (size_t i = 0; i + 1 < request.aggregate_expressions.size(); ++i)
-        require(ordinary_count(request.aggregate_expressions[i]), "mixed PartialMerge supports native COUNT columns without FILTER only");
+        "native state PartialMerge requires its actual complete key producer");
     const bool mixed_two_distinct = native_mixed_multi_count_distinct_phase(connection,request);
+    const bool rewritten_first = !is_sort && phase == c::AggregateMode::Partial &&
+        rewritten_first_input(connection,request,parent);
+    if (rewritten_first) multi_distinct_upper = true;
     if (!is_sort && phase == c::AggregateMode::Partial) {
         const auto producer = access.cast<const NativeAggregatePlanningRDD>(parent);
         const bool pure_multi = producer && producer->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
@@ -980,31 +1005,40 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     const auto output=node.output();
     for(size_t i=0;i<request.aggregate_expressions.size();++i) {
         const auto &expression=request.aggregate_expressions[i];
-        require(expression && (expression->mode()==phase || (mixed && i+1<request.aggregate_expressions.size() && expression->mode()==c::AggregateMode::PartialMerge)),
+        require(expression && (expression->mode()==phase || (mixed && !expression->is_distinct() && expression->mode()==c::AggregateMode::PartialMerge)),
             "native aggregate RDD requires certified phase functions");
         if (expression->is_distinct()) {
-            const auto args = expression->aggregate_function()->children();
-            const auto key = args.size() == 1 ? access.cast<const c::AttributeReference>(args[0]) : e::PlanningBorrow<const c::AttributeReference>{};
-            require(!is_sort && groups.size() <= 1 && !expression->filter() &&
-                native_count_role(*expression->aggregate_function()) == NativeCountRole::Arguments && key && distinct_integer_key(*key),
-                "DISTINCT phase requires one native COUNT column with at most one grouping key");
-            for (const auto &group : request.grouping_expressions) {
-                const auto attribute = access.cast<const c::AttributeReference>(group);
-                require(attribute && distinct_integer_key(*attribute), "DISTINCT grouping requires INTEGER/BIGINT columns");
-            }
+            require(!is_sort && !expression->filter(), "physical DISTINCT retains an unlowered FILTER");
             if (phase == c::AggregateMode::Partial) {
-                require(!request.required_child_distribution_expressions && request.initial_input_buffer_offset == int32_t(groups.size() + 1) && input.size() == groups.size() + 1 + (mixed ? request.aggregate_expressions.size()-1 : 0) &&
-                    same_key_reference(*key, *input[groups.size()]), "DISTINCT COUNT key input/offset differs");
                 distinct_role = NativeCountDistinctRole::PartialCount;
                 distinct_producer = access.cast<const NativeAggregatePlanningRDD>(parent);
-                validate_distinct_producer(distinct_role, parent, distinct_producer);
-                for (size_t i = 0; i < groups.size(); ++i)
-                    require(groups[i] == i && same_key_reference(*request.grouping_expressions[i]->to_attribute(), *input[i]),
-                        "DISTINCT COUNT grouping must retain the deduplicated key prefix");
+                validate_distinct_producer(distinct_role,parent,distinct_producer);
+                const auto key_width = distinct_producer->phase_binding()->group_input_ordinals().size();
+                const auto ordinary_states = distinct_producer->phase_binding()->states().size();
+                require(key_width >= groups.size() && !request.required_child_distribution_expressions &&
+                    request.initial_input_buffer_offset == int32_t(key_width) && input.size() == key_width + ordinary_states,
+                    "DISTINCT Partial input does not preserve its complete deduplicated tuple/state layout");
+                for (size_t group = 0; group < groups.size(); ++group)
+                    require(groups[group] == group && same_key_reference(*request.grouping_expressions[group]->to_attribute(),*input[group]),
+                        "DISTINCT Partial changed its business grouping prefix");
+                const auto args = expression->aggregate_function()->children();
+                for (const auto &argument : args) if (!argument->foldable()) {
+                    bool found = false;
+                    for (size_t key = groups.size(); key < key_width; ++key)
+                        found |= argument->semantic_equals(*input[key]);
+                    require(found, "DISTINCT argument escapes its deduplicated tuple");
+                }
+                for (size_t key = groups.size(); key < key_width; ++key) {
+                    bool found = false;
+                    for (const auto &argument : args)
+                        found |= !argument->foldable() && argument->semantic_equals(*input[key]);
+                    require(found, "DISTINCT functions do not share the same complete argument set");
+                }
             } else distinct_role = NativeCountDistinctRole::FinalCount;
         }
         const auto function=access.cast<const c::NativeAggregateFunction>(expression->aggregate_function());
-        require(function && (!function->order_dependent() || mixed_two_distinct),"native aggregate RDD requires frozen order-independent native aggregate functions");
+        require(function && (!function->order_dependent() || mixed_two_distinct || rewritten_first ||
+            (phase == c::AggregateMode::Final && native_first_ignore_nulls(connection,*function) == std::optional<bool>(true))),"native aggregate RDD requires frozen order-independent native aggregate functions");
         const auto buffers=function->agg_buffer_attributes(), incoming=function->input_agg_buffer_attributes();
         require(buffers.size()==1 && incoming.size()==1,"native aggregate RDD requires one native state per function");
         auto state=qualify_native_aggregate_state(connection,*function);
@@ -1013,13 +1047,15 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         states.push_back(std::move(state));function_input_buffers.push_back(incoming[0]);
         if(phase==c::AggregateMode::Partial || phase==c::AggregateMode::PartialMerge) {
             const auto position=groups.size()+i;
-            require(position<output.size() && output[position]->expr_id()==incoming[0]->expr_id() &&
+            const auto result_column = position < request.result_expressions.size() ?
+                access.cast<const c::AttributeReference>(request.result_expressions[position]) : e::PlanningBorrow<const c::AttributeReference>{};
+            require(result_column && result_column->fast_equals(*incoming[0]) && position<output.size() && output[position]->expr_id()==incoming[0]->expr_id() &&
                 output[position]->fast_equals(*incoming[0]),"native Partial output does not preserve its exact input buffer occurrence");
             outputs.push_back(uint32_t(position));producer_buffers.push_back(output[position]);
             if (expression->mode() == c::AggregateMode::PartialMerge) {
                 const auto source = mixed ? access.cast<const NativeAggregatePlanningRDD>(parent) : distinct_producer;
                 const auto slot = size_t(request.initial_input_buffer_offset) + i;
-                require(!expression->filter() && source && source->phase_binding()->states().size() == (mixed ? request.aggregate_expressions.size()-1 : request.aggregate_expressions.size()) &&
+                require(!expression->filter() && source && source->phase_binding()->states().size() == (mixed ? size_t(std::count_if(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),[](const auto &call) { return call->mode() == c::AggregateMode::PartialMerge; })) : request.aggregate_expressions.size()) &&
                     states.back()->equals(*source->phase_binding()->states()[i]) && slot < input.size() &&
                     input[slot]->fast_equals(*incoming[0]) && input[slot]->fast_equals(*source->region()->output()[source->phase_binding()->buffer_output_ordinals().at(i)]) &&
                     input[slot]->data_type().EqualsIncludingCollation(states.back()->state_type()),
@@ -1044,20 +1080,15 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             require(output[i]->fast_equals(*request.grouping_expressions[i]->to_attribute()),
                 "mixed key merge changed its output key identity");
     }
-    if (distinct_role == NativeCountDistinctRole::FinalCount && request.aggregate_expressions.size() > 1) {
-        require(groups.size() <= 1 && std::count_if(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),
-            [](const auto &call){return call->is_distinct();}) == 1, "mixed Final requires one DISTINCT occurrence");
-        for (const auto &call : request.aggregate_expressions)
-            require(!call->filter() && native_count_role(*call->aggregate_function()) != NativeCountRole::None,
-                "mixed Final supports COUNT only");
-    }
     if(phase==c::AggregateMode::Partial) {
         require(!request.required_child_distribution_expressions &&
-            request.initial_input_buffer_offset==(distinct_role == NativeCountDistinctRole::PartialCount ? int32_t(groups.size() + 1) : 0) &&
+            request.initial_input_buffer_offset==(distinct_role == NativeCountDistinctRole::PartialCount ? int32_t(distinct_producer->phase_binding()->group_input_ordinals().size()) : 0) &&
             output.size()==groups.size()+states.size(),"native Partial requires original AggUtils state layout");
-        for(size_t i=0;i<groups.size();++i)
-            require(output[i]->fast_equals(*request.grouping_expressions[i]->to_attribute()),
-                "native Partial output grouping identity differs");
+        for(size_t i=0;i<groups.size();++i) {
+            const auto column = access.cast<const c::AttributeReference>(request.result_expressions[i]);
+            require(column && column->fast_equals(*request.grouping_expressions[i]->to_attribute()) &&
+                output[i]->fast_equals(*column), "native Partial output grouping occurrence differs");
+        }
     } else if (phase==c::AggregateMode::Final) {
         const auto shuffle_parent=ordering_only_input(parent);
         const auto shuffle=access.cast<const NativeShuffledPlanningRDD>(shuffle_parent);
@@ -1066,6 +1097,9 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         require(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial,
             "native Final requires its actual Partial producer");
         multi_distinct_upper = !is_sort && partial->phase_binding()->multi_distinct_count_upper();
+        for (const auto &call : request.aggregate_expressions)
+            require(!call->aggregate_function()->order_dependent() || multi_distinct_upper,
+                "native Final First lost its singleton-certified Partial producer");
         if (!shuffle) {
             validate_local_final_domain(parent, partial, distinct_role, request.grouping_expressions);
             local_partial=partial;

@@ -148,6 +148,12 @@ public:
             if (!value_key && !null_key) return false;
             (void)CatalystExpressionCompiler(*connection, c::AttributeSeq(expression->references().to_seq())).compile(expression);
         }
+        return hash_value_supported(expression);
+    }
+    bool hash_value_supported(const c::Expression::Ptr &expression) const {
+        auto access = e::CurrentAccess::get();
+        const auto connection = fields_.get<0>().get().get();
+        if (!expression || !expression->resolved() || !expression->deterministic()) return false;
         const auto type = expression->data_type();
         const auto annotations = expression->type_annotations();
         // The existing native type eligibility intersected with the currently
@@ -173,7 +179,7 @@ public:
         return true;
     }
     c::Expression::Ptr normalize_key(const c::Expression::Ptr &key) const override {
-        if (!e::CurrentAccess::get().cast<const c::AttributeReference>(key) || !hash_key_supported(key))
+        if (!hash_value_supported(key))
             throw e::UnsupportedQueryExecutionPath("native aggregate grouping requires a qualified direct scalar key");
         return key;
     }
@@ -181,11 +187,26 @@ public:
         auto access = e::CurrentAccess::get();
         auto connection = fields_.get<0>().get().get();
         if (request.is_streaming) throw e::UnsupportedQueryExecutionPath("native read aggregation requires batch phases");
+        // Preserve AggUtils's named key identities while evaluating derived
+        // keys in the existing native Project pipeline before the Partial.
+        const auto input = request.child->output();
+        e::ProjectExec::NamedList projections(input.begin(),input.end());
+        bool derived = false;
+        for (auto &group : request.grouping_expressions) {
+            if (access.cast<const c::AttributeReference>(group)) continue;
+            if (!hash_value_supported(group))
+                throw e::UnsupportedQueryExecutionPath("native aggregate derived key has no qualified Hash semantics");
+            for (const auto &column : input)
+                if (column->expr_id() == group->expr_id())
+                    throw std::invalid_argument("derived grouping key reuses an unrelated input identity");
+            projections.push_back(group); group = group->to_attribute(); derived = true;
+        }
+        if (derived) request.child = c::NodeFactory<e::ProjectExec>::make(access,std::move(projections),request.child);
         const bool keys_only = request.aggregate_expressions.empty();
         const auto requested_results=request.result_expressions;
         bool project_key_results=false;
         if (keys_only) {
-            if (request.grouping_expressions.empty() || !request.aggregate_attributes.empty())
+            if (!request.aggregate_attributes.empty())
                 throw e::UnsupportedQueryExecutionPath("native key-only phase requires a nonempty complete grouping tuple");
             c::AttributeSet keys;
             c::LogicalPlan::Attributes key_attributes;
@@ -194,8 +215,9 @@ public:
                 if (!key) throw e::UnsupportedQueryExecutionPath("native key-only phase requires actual grouping attributes");
                 key_attributes.push_back(key);keys=keys.added(key);
             }
-            if (!native_distinct_key_attributes(key_attributes))
-                throw e::UnsupportedQueryExecutionPath("native key-only phase requires qualified INTEGER/BIGINT attributes");
+            for (const auto &key : key_attributes)
+                if (!hash_key_supported(key))
+                    throw e::UnsupportedQueryExecutionPath("native key-only phase requires qualified native grouping attributes");
             bool exact=request.result_expressions.size()==request.grouping_expressions.size();
             if (exact) for (size_t i=0;i<request.grouping_expressions.size();++i) {
                 const auto result=access.cast<const c::AttributeReference>(request.result_expressions[i]);
@@ -217,28 +239,23 @@ public:
         }
         if (!keys_only && !request.aggregate_expressions.front())
             throw e::UnsupportedQueryExecutionPath("null native read aggregate phase");
-        const bool mixed = request.aggregate_expressions.size() >= 2 && request.grouping_expressions.size() <= 1 &&
-            request.aggregate_expressions.back() && request.aggregate_expressions.back()->mode() == c::AggregateMode::Partial &&
-            request.aggregate_expressions.back()->is_distinct() &&
-            std::all_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end()-1,[](const auto &call) {
-                return call && call->mode() == c::AggregateMode::PartialMerge && !call->is_distinct();
-            });
+        const bool mixed = std::any_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),[](const auto &call) {
+            return call && call->mode() == c::AggregateMode::PartialMerge;
+        }) && std::any_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),[](const auto &call) {
+            return call && call->is_distinct() && call->mode() == c::AggregateMode::Partial;
+        });
         const auto mode = keys_only ? c::AggregateMode::Partial : request.aggregate_expressions.front()->mode();
         const bool mixed_two_distinct = native_mixed_multi_count_distinct_phase(*connection,request);
         for (const auto &call:request.aggregate_expressions) {
             const auto function=call?access.cast<const c::NativeAggregateFunction>(call->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>();
-            if (!call || (!mixed && call->mode()!=mode) || !function || (function->order_dependent() && !mixed_two_distinct) ||
+            if (!call || (!mixed && call->mode()!=mode) || !function || (function->order_dependent() && !mixed_two_distinct &&
+                     native_first_ignore_nulls(*connection,*function) != std::optional<bool>(true)) ||
                     (mode!=c::AggregateMode::Partial && mode!=c::AggregateMode::PartialMerge && mode!=c::AggregateMode::Final))
                 throw e::UnsupportedQueryExecutionPath("native read aggregation requires certified order-independent batch phases");
         }
-        for (const auto &call : request.aggregate_expressions) if (call->is_distinct()) {
-            const auto args = call->aggregate_function()->children();
-            if (request.grouping_expressions.size() > 1 || call->filter() ||
-                native_count_role(*call->aggregate_function()) != NativeCountRole::Arguments || args.size() != 1 ||
-                !access.cast<const c::AttributeReference>(args[0]) || args[0]->type_annotations() || args[0]->data_type().HasAlias() ||
-                (args[0]->data_type() != duckdb::LogicalType::INTEGER && args[0]->data_type() != duckdb::LogicalType::BIGINT))
-                throw e::UnsupportedQueryExecutionPath("native DISTINCT count phase requires one prepared global COUNT");
-        }
+        for (const auto &call : request.aggregate_expressions)
+            if (call->is_distinct() && call->filter())
+                throw e::UnsupportedQueryExecutionPath("physical DISTINCT requires RewriteDistinctAggregates to lower FILTER first");
         const auto support=qualify_native_hash_aggregate(*connection,request);
         e::SparkPlan::Ptr result=c::NodeFactory<e::aggregate::HashAggregateExec>::make(access,request.required_child_distribution_expressions,
             request.is_streaming,request.num_shuffle_partitions,std::move(request.grouping_expressions),

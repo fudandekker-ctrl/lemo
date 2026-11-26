@@ -154,7 +154,7 @@ private:
         auto project=c::NodeFactory<c::Project>::make(access, std::move(projections),root);
         auto result=terminal(block,std::move(project),fixed_scalar_input);
         if (block.aggregation && !block.aggregates.empty()) require(!used_aggregate_slots_.empty(),
-            "Catalyst ingress Aggregate requires a referenced COUNT slot in output, HAVING or ORDER BY");
+            "Catalyst ingress Aggregate requires a referenced aggregate slot in output, HAVING or ORDER BY");
         return check_block_output(block,result);
     }
     c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const {
@@ -399,8 +399,7 @@ private:
             require(group && group->kind==ExpressionKind::Column && group->children.empty(),
                 "Catalyst ingress Aggregate grouping key requires an actual attribute");
             auto attribute=access.cast<const c::AttributeReference>(scalar(group,input));
-            require(attribute && (attribute->data_type()==d::LogicalType::BIGINT || attribute->data_type()==d::LogicalType::INTEGER),
-                "Catalyst ingress Aggregate grouping key requires INTEGER or BIGINT");
+            require(bool(attribute), "Catalyst ingress Aggregate grouping key requires an actual attribute");
             groups.push_back(attribute);
             // Repeated bound grouping entries retain their order in the grouping
             // tuple, but expose the same input identity only once to consumers.
@@ -408,51 +407,30 @@ private:
                     return output->expr_id()==attribute->expr_id();
                 })) outputs.push_back(attribute);
         }
-        const auto distincts = std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
-            return call.distinct && call.function == "count" && !call.filter && call.arguments.size() == 1;
-        });
-        const auto regulars = std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
-            return !call.distinct && !call.filter && ((call.function == "count_star" && call.arguments.empty()) ||
-                (call.function == "count" && call.arguments.size() == 1));
-        });
-        const bool multi_distinct = block.grouping_sets.empty() && distincts >= 2 &&
-            size_t(distincts + regulars) == block.aggregates.size();
-        if (multi_distinct) {
-            std::vector<c::Expression::Ptr> arguments;
-            for (const auto &call : block.aggregates) if (call.distinct) {
-                const auto argument = scalar(call.arguments[0],input);
-                for (const auto &previous : arguments)
-                    require(!previous->semantic_equals(*argument), "multiple DISTINCT counts require different actual columns");
-                arguments.push_back(argument);
-            }
-        }
-        // PG has already admitted the function OID/namespace. The wire carries
-        // canonical builtin instructions, not an independently verifiable OID.
-        // These native adapters additionally qualify the fixed kernel identity.
-        for (const auto &call:block.aggregates) {
-            require(!call.filter, "Catalyst ingress aggregate FILTER is not yet supported");
-            if (call.distinct) require(call.function == "count" && block.grouping_sets.empty() &&
-                (multi_distinct || (block.groups.size() <= 1 &&
-                 std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &value){return value.distinct;}) == 1)),
-                "native DISTINCT requires one DISTINCT COUNT with ordinary COUNTs and at most one grouping key");
-            execution::PlanningBorrow<const c::NativeAggregateFunction> function;
-            if (call.function=="count") {
-                require(call.arguments.size()==1 && call.arguments[0] && call.arguments[0]->kind==ExpressionKind::Column &&
-                    call.arguments[0]->children.empty(),"Catalyst ingress COUNT requires one actual attribute argument");
-                auto argument=access.cast<const c::AttributeReference>(scalar(call.arguments[0],input));
-                require(bool(argument),"Catalyst ingress COUNT requires an actual attribute argument");
-                if (call.distinct || multi_distinct) require(!argument->data_type().HasAlias() && !argument->type_annotations() &&
-                    (argument->data_type() == d::LogicalType::INTEGER || argument->data_type() == d::LogicalType::BIGINT),
-                    "native COUNT DISTINCT requires an unannotated INTEGER/BIGINT column");
-                function=bind_native_count(connection_,argument);
-            } else {
-                require(call.function=="count_star" && call.arguments.empty(),
-                    "Catalyst ingress Aggregate requires a canonical fixed COUNT instruction");
-                function=bind_native_count_star(connection_);
-            }
+        // PG owns OID/namespace admission. This adapter accepts its canonical
+        // aggregate instructions and keeps the full bound argument tuple and
+        // FILTER until the Spark rewrite/strategy lowers them.
+        static const std::set<std::string> functions{
+            "count", "count_star", "sum", "min", "max", "avg", "stddev_samp", "stddev_pop",
+            "var_samp", "var_pop", "bool_and", "bool_or", "covar_pop", "covar_samp", "corr",
+            "regr_count", "regr_slope", "regr_intercept", "regr_r2", "regr_avgx", "regr_avgy",
+            "regr_sxx", "regr_syy", "regr_sxy"};
+        for (const auto &call : block.aggregates) {
+            require(functions.count(call.function), "Catalyst ingress requires a canonical native aggregate instruction");
+            c::Expression::Children arguments;
+            for (const auto &argument : call.arguments) arguments.push_back(scalar(argument,input));
+            const auto function = bind_native_catalyst_aggregate(connection_,call.function,std::move(arguments));
             require(function->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
                 "Catalyst ingress Aggregate result type disagrees with PG descriptor");
-            auto alias=c::NodeFactory<c::Alias>::make(access, function->to_aggregate_expression(call.distinct),
+            std::optional<c::Expression::Ptr> filter;
+            if (call.filter) {
+                filter = scalar(call.filter,input);
+                require((*filter)->data_type() == d::LogicalType::BOOLEAN,
+                    "Catalyst ingress aggregate FILTER must be BOOLEAN");
+            }
+            auto expression = c::NodeFactory<c::AggregateExpression>::make(access,function,c::AggregateMode::Complete,
+                call.distinct,std::move(filter));
+            auto alias = c::NodeFactory<c::Alias>::make(access,expression,
                 "__native_aggregate_"+std::to_string(aggregate_slots_.size()+1));
             aggregate_slots_.push_back(alias->to_attribute());
             outputs.push_back(std::move(alias));
@@ -521,6 +499,12 @@ private:
                 require(attribute->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),"Catalyst ingress column type mismatch");return attribute;
             }
             throw std::invalid_argument("Catalyst ingress column escapes its input scope");
+        }
+        if (value->kind == ExpressionKind::Cast) {
+            require(value->children.size() == 1, "Catalyst ingress Cast requires one argument");
+            auto child = scalar(value->children[0],visible,predicate_offsets);
+            return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
+                c::NodeFactory<c::Cast>::make(access,std::move(child),decode_duckdb_type(value->type)));
         }
         if (value->kind==ExpressionKind::Integer) {
             require(value->children.empty(),"Catalyst ingress integer arity");auto type=decode_duckdb_type(value->type);require(type.IsIntegral(),"Catalyst ingress integer type is not integral");return c::NodeFactory<c::Literal>::make(access, d::Value::BIGINT(value->integer).DefaultCastAs(type));

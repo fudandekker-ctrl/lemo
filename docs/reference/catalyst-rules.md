@@ -789,7 +789,23 @@ Max、First(ignoreNulls=true)、EqualTo 由显式 query-scoped bindings 提供�
 
 [catalyst_rewrite_distinct_aggregates](../../tests/duckdb/rewrite_distinct_aggregates_test.cpp) 对照专属上游 suite 的单组不变、多组 Expand、cosmetic 分组归并、SPARK-49261 常量 grouping，并补充上游 suite 未直接断言的 filtered DISTINCT Max、重复 filter 最后映射、fresh regular/distinct 身份、First/defaultResult、常量/零参数 regular、全局全常量 DISTINCT、固定点、hint 默认行为、嵌套 Struct 注释及缺失/错误绑定拒绝。真实 CatalystExpressionCompiler 和 DuckDB ExpressionExecutor 执行 Expand 的投影向量，检查值、NULL、gid 和分支隔离；聚合函数 fixture 只提供元数据，不计算 Max/First/COUNT。
 
-测试还将重写后的正式 Aggregate 交给 PhysicalAggregation 和 AggUtils 普通两阶段路径，核对原 FILTER DISTINCT 变成带 gid 条件的普通聚合描述。这不是完整 Spark Aggregation strategy、Expand/聚合 Task backend、上游 SQL 或跨 Worker 执行验收。Optimizer 默认批次、生产 bindings 及新主链消费尚待接线；AggUtils 对未先重写的特殊 DISTINCT 拒绝仍保留，不能因新增独立规则就删除正确性门禁。
+上述历史测试将重写后的 Aggregate 交给 PhysicalAggregation/AggUtils，只证明当时的规则及规划交接，不证明当前完整制品或跨 Worker 执行验收。
+
+### 默认装配与原生消费者（源码已改，未编译/运行）
+
+[默认工厂](../../src/native_planning/catalyst_optimizer_settings.cpp)现按原 query-scoped closure 合同装配 native Max、First(ignoreNulls) 和 EqualTo。默认批次及 SparkOptimizer 的规则顺序未改；规则本体的 trigger/no-op、transformUp、FILTER Max、gid 隔离、First/defaultResult 和两层逻辑 Aggregate 保持固定上游流程。重新核读 `29434ea` 的 RewriteDistinctAggregates.scala、专属 suite、SparkStrategies.Aggregation、AggUtils 的两层/四层，以及 Count.scala 的多参数 NULL 条件；本地规则和 suite 文件 SHA256 与库存记录一致。上游测试未执行。
+
+[绑定入口](../../src/native_planning/catalyst_query.cpp)保留完整参数元组、DISTINCT、Boolean FILTER 和既有 PG canonical builtin 指令，并接入所需的原生 Cast 参数。Analyzer/Optimizer read check 不再用整数 COUNT 的输出形状充当整个聚合族的资格；仍逐个认证私有原生定义、实际参数/FILTER 作用域、类型、ExprId 和绑定环境。入口仅接收原 PG 已承认的指令，字符串不是 OID 证明；原先的前端 namespace/OID 权威未迁移。
+
+[物理工厂](../../src/cli/native_read_session.cpp)把派生 grouping key 交给现有 ProjectExec 求值，保持原属性身份，再交给原 HashAggregate/AggUtils。[RDD 阶段绑定](../../src/spark_task/native_rdd_planning_bindings.cpp)按实际键元组、Partial producer、Hash/Single 分区域、opaque state 身份及 buffer occurrence 认证分组/去重与合并，不再假定一个 DISTINCT、一个参数或最后一个 DISTINCT 调用；同集合多函数和普通聚合的 PartialMerge/Partial 各保真实 mode。完整参数集合不同仍由原规则拆分，不能只凭函数名、宽度或一个 DISTINCT 标记跳过去重。最终 [Task 编译器](../../src/spark_task/aggregate.cpp)及既有 EP/Worker 状态消费者仍负责 native export/combine/finalize；没有新增协议、执行阶段、状态权威或传输 codec。
+
+原生 First 的 order-dependent 事实未关闭。只有从实际全局内聚合追溯到真实 Expand，验证业务分组、gid、gid=0 时其余去重键全为 NULL、键值未经输出计算替换，以及 First 的 native ignoreNulls 与绑定的 gid=0 FILTER 后，才颁发上层 Partial 的 singleton 资格；Final 必须消费该真实 Partial 的同一状态。仅保持业务分组与 gid 值的投影/排序/过滤可交接这份证明；非关键载荷可以是计算结果，First 参数也允许 FoldablePropagation 产生的常量，任意同名 Alias 或更改 gid 的计算不能替代。普通、无证明的 First 仍拒绝。 与 main 的无状态去重消费者集成时，仍先输出完整键元组，再用公开 Project 选择结果；保留无状态 SortAggregate 的排序/Complete 域证明，以及 NULL-safe Join 键的既有独立准入。
+
+必要 DuckDB 适配：多参数 COUNT 保留 Catalyst 参数元组，沿既有 native v16 count-compatibility 语义，由原生 COUNTSTAR 和“所有参数非 NULL”的内部 FILTER 计算；Task 编译将外部 FILTER 与内部 mask 合并，不能覆盖 mask；内部 mask 的参数及公共 FILTER 只准入原生非抛错、无 volatile 且 consistent 的表达式，不从 Boolean 真值等价推定任意异常/短路行为也等价；不在 C++ 内实现计数值或 JVM buffer。新增通用 native binder 从原生空输入计算取得非 NULL defaultResult。常量 FILTER 消去全部函数后仍沿原两阶段分组/全局聚合保留行域，复用已有零列 row-witness 适配，全局空输入不丢行。
+
+**仍未实现/未开放的域**：当前生产 Hash/native 类型与 annotations、collation 代表值、Expand 非抛错投影及内部 FILTER 非抛错资格政策未扩成全表达式/全类型；须转换键并恢复代表值的 collation 入口、order-dependent 聚合（除上述已证明的 First）、不能原生绑定或不能 export/combine 的函数/对象状态仍拒绝。PG integer SUM 的既有 public-result 转换不由本次裸 aggregate binder 自动替代，返回域与 descriptor 不符仍报错。这些是剩余消费者/语义能力，不能计为完成或伪称必要的 Spark 分支删除；不支持所有 Spark UDAF，也不表示整个默认优化器已闭合。JSON/CSV 不纳入，Rand 资格门禁未改。
+
+[真实 RDD/Worker 测试源码](../../tests/cli/native_aggregate_rdd_execution_test.cpp)新增单 FILTER DISTINCT、多集合/多参数、重复 FILTER、普通 Max/Decimal Sum/FILTER COUNT、同集合 Count/Sum 的四阶段 no-op、全 foldable DISTINCT、NULL FILTER、无函数常量聚合的空/非空及分组/全局组合，并复用原执行器检查行袋、Exchange 域、owner 释放和同 EP 重放；原 Count-only 准入拒绝断言改为正式准入，同时保留非法槽位/类型/缺字段，补任意 First、错误 gid 过滤和丢失业务分组的真实阶段绑定拒绝。[原生函数测试源码](../../tests/duckdb/native_aggregate_function_test.cpp)补多参数 COUNT 的 NULL/空输入。**这些新增和受影响用例均未编译、未运行**；独立静态 review 与运行验收分开报告。
 
 
 <a id="optimize-in"></a>
