@@ -390,9 +390,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 const auto aggregate=expression?plan_cast<const c::AggregateExpression>(expression->window_function()):nullptr;
                 const auto native=aggregate?plan_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):nullptr;
                 const bool prefix=frame && plan_cast<const c::CurrentRow>(frame->upper()) && !window_node->order_spec().empty();
-                const bool supported=frame && (frame->frame_type()==c::RowFrame ||
-                    (frame->frame_type()==c::RangeFrame && plan_cast<const c::UnboundedPreceding>(frame->lower()) &&
-                        (plan_cast<const c::UnboundedFollowing>(frame->upper()) || prefix)));
+                const bool supported=frame && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame);
                 if(!expression || !expression->resolved() || !frame || !supported ||
                     spec->partition_spec().size()!=window_node->partition_spec().size() ||
                     spec->order_spec().size()!=window_node->order_spec().size() ||

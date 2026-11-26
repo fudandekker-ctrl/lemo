@@ -262,7 +262,7 @@ public:
         : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { Rule::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &plan) const override {
-        return freeze_native_row_window_frames(*fields_.get<0>().get().get(),plan);
+        return freeze_native_window_frame_constants(*fields_.get<0>().get().get(),plan);
     }
 private:
     const Fields fields_;
@@ -348,14 +348,14 @@ e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, c::Qu
     auto active = activate();
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<e::QueryExecution>::make(access, access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
-        lower_native_window_keys(lower_native_grouping_sets(*connection(), freeze_native_row_window_frames(*connection(), logical))), tracker);
+        lower_native_window_keys(lower_native_grouping_sets(*connection(), freeze_native_window_frame_constants(*connection(), logical))), tracker);
 }
 e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, e::CommandExecutionMode mode) const {
     auto active = activate();
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<e::QueryExecution>::make(access,
         access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
-        lower_native_window_keys(lower_native_grouping_sets(*connection(), freeze_native_row_window_frames(*connection(), logical))), c::QueryPlanningTracker::Ptr{}, mode);
+        lower_native_window_keys(lower_native_grouping_sets(*connection(), freeze_native_window_frame_constants(*connection(), logical))), c::QueryPlanningTracker::Ptr{}, mode);
 }
 e::PlanningBorrow<const c::Analyzer> NativeReadSession::analyzer() const {
     auto access = e::CurrentAccess::get(); return access.local(fields_.get<8>());

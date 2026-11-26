@@ -147,6 +147,6 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_nth_value_window_expressi
     CatalystExpressionCompiler compiler(connection,input);
     for(const auto &partition:spec->partition_spec()){auto key=prepare_native_grouping_key(connection,compiler.compile(partition));result->PartitionsMutable().push_back(std::move(key.key));}
     for(const auto &order:spec->order_spec())result->OrderByMutable().push_back(compiler.compile_order(*order));
-    apply_native_basic_window_frame(*result,*frame);return result;
+    apply_native_basic_window_frame(connection,*result,*frame);return result;
 }
 } // namespace lemo

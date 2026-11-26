@@ -1137,8 +1137,10 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                     else if(access.cast<const c::CurrentRow>(value))bound.kind=p::FrameBoundary::CurrentRow;
                     else {
                         const auto offset=native_row_window_offset(value);
-                        require(frame->frame_type()==c::RowFrame && bool(offset),"native Window EP lost its frozen ROWS offset");
-                        bound.kind=*offset<0?p::FrameBoundary::Preceding:p::FrameBoundary::Following;
+                        const auto preceding=frame->frame_type()==c::RowFrame?
+                            (offset?std::optional<bool>(*offset<0):std::nullopt):native_range_window_preceding(value);
+                        require(bool(preceding),"native Window EP lost its frozen frame offset");
+                        bound.kind=*preceding?p::FrameBoundary::Preceding:p::FrameBoundary::Following;
                         // As in NativePlanningSession's Window region, the
                         // frozen native body owns both functions and controls.
                         bound.offset=spec.functions;

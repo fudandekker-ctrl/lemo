@@ -147,36 +147,42 @@ c::LogicalPlan::Ptr lower_native_window_keys(const LP &plan) {
 }
 // Spark's physical RowBoundOrdering consumes evaluated INTEGER literals.
 // Keep that required lowering independent of the optional optimizer fold rule.
-c::LogicalPlan::Ptr freeze_native_row_window_frames(duckdb::Connection &connection,const LP &plan) {
+c::LogicalPlan::Ptr freeze_native_window_frame_constants(duckdb::Connection &connection,const LP &plan) {
     require(bool(plan),"native Window frame preparation requires its actual bound LP");
     auto access=c::CurrentAccess::get();
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
     std::map<const c::SpecifiedWindowFrame *,c::PlanningBorrow<const c::SpecifiedWindowFrame>> prepared;
     return plan->transform_all_expressions_with_subqueries([&](const Expr &expression)->std::optional<Expr> {
         const auto frame=access.cast<const c::SpecifiedWindowFrame>(expression);
-        if(!frame || frame->frame_type()!=c::RowFrame)return {};
+        if(!frame)return {};
+        const bool rows=frame->frame_type()==c::RowFrame;
+        const auto boundaries=frame->value_boundary();
+        if(!rows && std::any_of(boundaries.begin(),boundaries.end(),
+                [](const auto &value){return !value->data_type().IsNumeric();}))return {};
         const auto previous=prepared.find(frame.operator->());
         if(previous!=prepared.end())return previous->second==frame?std::nullopt:std::optional<Expr>{previous->second};
         // Reject structural/type failures before invoking either control. The
         // missing comparison proof is rebuilt from frozen literals below.
         const auto check=frame->check_input_data_types();
         require(check.is_success() || check.message=="NATIVE_WINDOW_FRAME_COMPARISON_NOT_BOUND",
-            "native ROWS frame control has an invalid source structure or type");
+            "native Window frame control has an invalid source structure or type");
         const auto freeze=[&](const Expr &boundary)->Expr {
             if(access.cast<const c::SpecialFrameBoundary>(boundary))return boundary;
             require(boundary->resolved() && boundary->foldable() && boundary->deterministic() &&
-                boundary->data_type()==duckdb::LogicalType::BIGINT,
-                "native ROWS frame control requires a bound foldable BIGINT");
+                (rows?boundary->data_type()==duckdb::LogicalType::BIGINT:boundary->data_type().IsNumeric()),
+                "native Window frame control requires its bound foldable native type");
             if(access.cast<const c::Literal>(boundary)) {
-                require(bool(native_row_window_offset(boundary)),"native ROWS frame literal must be a non-NULL source INTEGER offset");
+                require(rows?bool(native_row_window_offset(boundary)):bool(native_range_window_preceding(boundary)),"native Window frame literal must be in its non-NULL native domain");
                 return boundary;
             }
             auto value=compiler.evaluate_constant(boundary);
-            require(value.type()==duckdb::LogicalType::BIGINT && !value.IsNull(),
-                "native ROWS frame control must evaluate to a non-NULL BIGINT");
-            const auto offset=value.GetValue<int64_t>();
-            require(offset>=std::numeric_limits<int32_t>::min() && offset<=std::numeric_limits<int32_t>::max(),
-                "native ROWS frame control exceeds the source INTEGER offset domain");
+            require(value.type().EqualsIncludingCollation(boundary->data_type()) && !value.IsNull(),
+                "native Window frame control must evaluate to its non-NULL native type");
+            if(rows) {
+                const auto offset=value.GetValue<int64_t>();
+                require(offset>=std::numeric_limits<int32_t>::min() && offset<=std::numeric_limits<int32_t>::max(),
+                    "native ROWS frame control exceeds the source INTEGER offset domain");
+            }
             auto literal=c::CurrentOrigin::with_origin(boundary->origin(),[&] {
                 return c::NodeFactory<c::Literal>::make(access,std::move(value),boundary->type_annotations());
             });
@@ -189,7 +195,7 @@ c::LogicalPlan::Ptr freeze_native_row_window_frames(duckdb::Connection &connecti
         if(lower!=frame->lower() || upper!=frame->upper())
             result=access.cast<const c::SpecifiedWindowFrame>(frame->with_new_children({lower,upper}));
         result=compiler.bind_window_frame(result);
-        require(result->resolved(),"native ROWS frame controls have an invalid bound comparison");
+        require(result->resolved(),"native Window frame controls have an invalid bound comparison");
         if(result!=frame)result->copy_tags_from(*frame);
         prepared.emplace(frame.operator->(),result);
         return result==frame?std::nullopt:std::optional<Expr>{result};
