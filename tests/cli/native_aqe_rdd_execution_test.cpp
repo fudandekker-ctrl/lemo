@@ -25,6 +25,8 @@
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/master/planning.hpp"
@@ -1527,6 +1529,298 @@ void source_serial_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRD
     observer->close({});gate->close({});
 }
 
+
+// Preserve a real shared native Hash cut, rather than equating two native
+// producers by canonical plan. The right row-local filter/projection keeps its
+// actual output occurrences while both branches execute the same left reader.
+e::PlanningRDD::Ptr shared_hash_dag_source(e::PlanningOwnerAccess &access,e::QueryExecution::Ptr qe,
+        const c::LogicalPlan::Attributes &left_columns,const c::LogicalPlan::Attributes &right_columns,int shape=0) {
+    e::PlanningBorrow<const e::joins::ShuffledHashJoinExec> join;
+    qe->executed_plan()->foreach([&](const auto &node) { if(auto actual=access.cast<const e::joins::ShuffledHashJoinExec>(node))join=actual; });
+    check(bool(join),"shared DAG fixture requires its actual ShuffledHashJoin");
+    std::vector<e::PlanningBorrow<const e::exchange::ShuffleExchangeExec>> left,right;
+    join->left()->foreach([&](const auto &node) { if(auto cut=access.cast<const e::exchange::ShuffleExchangeExec>(node))left.push_back(cut); });
+    join->right()->foreach([&](const auto &node) { if(auto cut=access.cast<const e::exchange::ShuffleExchangeExec>(node))right.push_back(cut); });
+    check(left.size()==2 && right.size()==2,"shared DAG fixture must retain both two-cut branches");
+    const auto common=shape?left.front():left.back(),replaced=shape?right.front():right.back();
+    const auto actual_left=common->output(),actual_right=replaced->output();
+    const auto source_column=[&](size_t ordinal) {
+        auto found=std::find_if(actual_left.begin(),actual_left.end(),[&](const auto &column) { return column->expr_id()==left_columns.at(ordinal)->expr_id(); });
+        check(found!=actual_left.end(),"shared Hash reader lost its actual input occurrence");return *found;
+    };
+    e::SparkPlan::Ptr filtered=common;
+    if(!shape)filtered=make<e::FilterExec>(make<c::And>(make<c::IsNotNull>(source_column(0)),make<c::IsNotNull>(source_column(1))),common);
+    e::ProjectExec::NamedList aliases;
+    for(const auto &column:actual_right) {
+        auto found=std::find_if(right_columns.begin(),right_columns.end(),[&](const auto &input) { return input->expr_id()==column->expr_id(); });
+        check(found!=right_columns.end(),"shared DAG right output is not an original bound occurrence");
+        auto alias=make<c::Alias>(source_column(size_t(found-right_columns.begin())),column->name(),column->expr_id(),column->qualifier(),std::optional<c::Metadata>(column->metadata()));
+        check(alias->to_attribute()->fast_equals(*column),"shared DAG alias changed its actual type/identity");aliases.push_back(alias);
+    }
+    auto projected=make<e::ProjectExec>(aliases,filtered);projected->set_logical_link(replaced->logical_link());
+    auto replacement=shape==2?replaced->make_copy({projected}):e::SparkPlan::Ptr(projected);
+    auto plan=qe->executed_plan()->transform_down([&](const e::SparkPlan::Ptr &node)->std::optional<e::SparkPlan::Ptr> {
+        return node==replaced?std::optional<e::SparkPlan::Ptr>(replacement):std::nullopt;
+    });
+    const auto options=qe->session()->native_batch_preparation_options();check(bool(options),"shared DAG lost its native preparation profile");
+    e::validate_native_batch_preparation_output(plan,*options);plan->bind_rdd_backend(qe->session()->native_rdd_backend());
+    return make<e::SQLPlanningRDD>(plan->execute(),*qe->session()->sql_conf());
+}
+
+// Actual source/registry DAG events with synthetic selected manifests. This
+// fixture does not execute payloads; the network matrix below owns that proof.
+void source_hash_dag_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
+        e::QueryExecution::Ptr qe,int scenario,e::PlanningRDD::Ptr actual_source={}) {
+    namespace aq=e::adaptive;
+    if(!actual_source)actual_source=qe->to_rdd();
+    auto definition=lowered.query.bind_execution("source-dag-"+std::to_string(lowered.query.stages.size())+"-"+std::to_string(scenario)).plan;
+    auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
+    auto controller=make_native_adaptive_spark_plan(access,lowered,actual_source->region(),
+        make<aq::AdaptiveExecutionContext>(qe->session(),qe),definition,*ids,{},
+        make<ChainMetadataServices>(make_native_row_adaptive_plan_services(access,qe)),actual_source);
+    bool branched=false;
+    for(const auto &stage:definition->plan().stages) {
+        std::set<uint32_t> parents;
+        for(const auto &task:stage.tasks)for(const auto &input:task.inputs)if(input.producer)parents.insert(input.producer->stage_id);
+        branched|=parents.size()>1;
+    }
+    check(branched,"DAG fixture lost its actual distributed branches");
+    auto gate=make_native_coalesced_revision_driver_factory()(access,controller,definition);controller->enable_result_admission();
+    c::PlanningFailure::Ptr closed;
+    try { throw std::runtime_error("DAG fixture closed"); } catch(...) { closed=c::PlanningFailure::capture_current(access); }
+    auto outcome=aq::MaterializationOutcome::from_signal(access,aq::NativeMaterializationSignal::create(),closed);
+    auto producer=aq::MaterializationProducerGuard::create(access,outcome);
+    using Capture=std::tuple<aq::MaterializationOutcome::Ptr>;
+    auto handler=aq::ResultQueryStageExec::Handler::make(access,Capture{outcome},
+        +[](e::PlanningOwnerAccess &,const Capture &capture,e::SparkPlan::Ptr) { return aq::MaterializationFuture(std::get<0>(capture)); });
+    auto observer=make_native_source_shuffle_query_stage_observer(access,controller->registry(),
+        [](auto,auto) { return std::make_unique<RecoveryMetadataOwner>(); })(definition,{});
+    std::map<uint32_t,Borrow<aq::ShuffleQueryStageExec>> stages;
+    std::map<uint32_t,NativeShuffleQueryStageBinding> bindings;
+    std::map<uint32_t,std::shared_ptr<const Materialization>> sources;
+    const auto remember=[&](const auto &progress) {
+        for(const auto &record:progress.submissions) {
+            auto stage=access.cast<const aq::ShuffleQueryStageExec>(record->stage());
+            check(bool(stage),"DAG frontier unexpectedly created Result before its gate");
+            auto binding=controller->registry()->binding_for(stage->shuffle());stages[binding.producer_stage]=stage;bindings[binding.producer_stage]=binding;
+        }
+    };
+    const auto selected=[&](uint32_t id,uint64_t generation) {
+        const auto &binding=bindings.at(id);auto value=std::make_shared<Materialization>();value->generation=generation;
+        std::vector<ResultManifest> manifests;
+        for(const auto &stage:definition->plan().stages)if(stage.id==id)for(const auto &task:stage.tasks) {
+            ResultManifest manifest{{definition->query(),id,task.id,uint32_t(generation-1)},{}};
+            for(uint32_t bucket=0;bucket<binding.buckets;++bucket)
+                manifest.outputs.push_back({bucket,"/tmp/source-dag-"+std::to_string(id)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),1,10,binding.output_port});
+            value->blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));manifests.push_back(std::move(manifest));
+        }
+        value->statistics=summarize_stage(definition->plan(),definition->query(),definition->sha256(),id,manifests);
+        return std::shared_ptr<const Materialization>(value);
+    };
+    const auto complete=[&](uint32_t id,uint64_t generation) {
+        auto source=selected(id,generation);sources[id]=source;observer->completed(id,source);gate->completed(id,source);
+    };
+    const auto reject_gate=[&](uint32_t id) {
+        auto candidate=gate->prepare(access,controller,definition,id,1);
+        if(candidate)gate->finish(access,controller,definition,candidate->decision.snapshot,false);
+        auto receipt=gate->take_result_admission();check(receipt && !*receipt && !gate->take_result_admission(),"DAG gate needs its own one-shot rejection");
+        auto progress=controller->resolve_shuffle_admission(false);remember(progress);return progress;
+    };
+    auto progress=controller->begin_final_plan_update(handler);remember(progress);
+    check(progress.submissions.size()==2,"both ready Hash branches must be submitted in the original DFS pass");
+    const auto roots=bindings;
+    for(const auto &root:roots)complete(root.first,1);
+    progress=controller->advance_final_plan_update();remember(progress);
+    check(bool(controller->provisional_shuffle_plan()),"DAG needs its intermediate sibling barriers");
+    const auto first=controller->registry()->binding_for(access.cast<const e::exchange::ShuffleExchangeLike>(controller->conservative_shuffle_plan())).producer_stage;
+    std::set<uint32_t> siblings;
+    for(const auto &stage:definition->plan().stages)if(stage.id!=definition->plan().result_stage && !roots.count(stage.id)) {
+        std::set<uint32_t> parents;for(const auto &task:stage.tasks)for(const auto &input:task.inputs)if(input.producer)parents.insert(input.producer->stage_id);
+        if(parents.size()==1 && roots.count(*parents.begin()))siblings.insert(stage.id);
+    }
+    check(siblings.size()==2 && siblings.count(first),"DAG fixture lost its two actual sibling consumers");
+    const auto other=*std::find_if(siblings.begin(),siblings.end(),[&](auto id) { return id!=first; });
+    check(controller->has_pending_shuffle_admission(other),"the same source pass must retain both sibling admission candidates");
+    const auto old_ids=ids->ids(access,*definition)->current_id();
+    check(!gate->prepare(access,controller,definition,other,1) && !gate->take_result_admission() &&
+        ids->ids(access,*definition)->current_id()==old_ids && controller->has_pending_shuffle_admission(first),
+        "a later sibling cannot consume the source prefix or allocate an ID through the wrong native fence");
+    uint32_t ancestor=0;
+    for(const auto &stage:definition->plan().stages)if(stage.id==first)
+        for(const auto &task:stage.tasks)for(const auto &input:task.inputs)if(input.producer)ancestor=input.producer->stage_id;
+    check(roots.count(ancestor),"first sibling must retain its exact upstream binding");
+    if(scenario==1) {
+        const auto old=sources.at(ancestor);std::optional<uint32_t> healthy;
+        for(const auto &entry:roots)if(entry.first!=ancestor)healthy=entry.first;
+        aq::MaterializationPublication::Ptr publication;if(healthy)publication=stages.at(*healthy)->publication();
+        observer->invalidated(old->statistics.selected.front(),"DAG pending sibling source lost");gate->invalidated(old->statistics.selected.front());
+        progress=controller->recover_invalidated_shuffles();remember(progress);
+        check(!progress.submissions.empty(),"invalidated visible root must get a fresh actual source Stage");
+        for(const auto &record:progress.submissions)check(controller->registry()->binding_for(access.cast<const aq::ShuffleQueryStageExec>(record->stage())->shuffle()).producer_stage==ancestor,
+            "one branch recovery recreated an unrelated sibling root");
+        if(healthy)check(stages.at(*healthy)->publication()==publication,"pending recovery changed a healthy sibling publication");
+        complete(ancestor,2);remember(controller->advance_final_plan_update());
+        while(auto pending=controller->provisional_shuffle_plan()) {
+            const auto id=controller->registry()->binding_for(access.cast<const e::exchange::ShuffleExchangeLike>(pending)).producer_stage;
+            (void)reject_gate(id);
+        }
+    } else {
+        progress=reject_gate(first);
+        check(progress.submissions.size()==1 && ids->ids(access,*definition)->current_id()==old_ids+1,
+            "the first sibling Stage must be created only after its own receipt");
+        check(controller->registry()->binding_for(access.cast<const aq::ShuffleQueryStageExec>(progress.submissions[0]->stage())->shuffle()).producer_stage==first,
+            "source DFS order changed after a later native sibling fence");
+        progress=reject_gate(other);
+        check(progress.submissions.size()==1 && ids->ids(access,*definition)->current_id()==old_ids+2,
+            "the later sibling needs its own receipt after the source prefix settles");
+    }
+    for(auto id:siblings)check(stages.count(id),"DAG sibling was omitted after admission");
+    complete(first,1);remember(controller->advance_final_plan_update());
+    if(scenario==2) {
+        auto old=sources.at(ancestor);observer->invalidated(old->statistics.selected.front(),"DAG hidden ancestor lost");gate->invalidated(old->statistics.selected.front());
+        const auto healthy=stages.at(other)->outcome();const auto count=ids->ids(access,*definition)->current_id();
+        check(controller->recover_invalidated_shuffles().submissions.empty() && stages.at(other)->outcome()==healthy &&
+            ids->ids(access,*definition)->current_id()==count,"hidden loss must preserve healthy/running DAG siblings");
+        complete(ancestor,old->generation+1);
+    }
+    complete(other,1);remember(controller->advance_final_plan_update());
+    while(auto pending=controller->provisional_shuffle_plan()) {
+        const auto id=controller->registry()->binding_for(access.cast<const e::exchange::ShuffleExchangeLike>(pending)).producer_stage;
+        (void)reject_gate(id);
+    }
+    std::vector<uint32_t> remaining;
+    for(const auto &entry:bindings)if(!sources.count(entry.first))remaining.push_back(entry.first);
+    check(remaining.size()==1,"DAG must create one real Join/Partial Hash producer after both branches publish");
+    complete(remaining.front(),1);remember(controller->advance_final_plan_update());
+    check(bool(controller->provisional_result_plan()),"DAG Result must await its unique terminal admission");
+    auto candidate=gate->prepare(access,controller,definition,definition->plan().result_stage,1);
+    check(candidate && candidate->sources.size()==1 && candidate->changed_computations.empty(),"DAG terminal must use only its actual selected outer Hash");
+    if(scenario==4) {
+        auto stale=candidate->decision.snapshot;auto old=sources.at(ancestor);
+        observer->invalidated(old->statistics.selected.front(),"DAG ancestor lost during terminal admission");gate->invalidated(old->statistics.selected.front());
+        check(controller->recover_invalidated_shuffles().submissions.empty(),"healthy DAG output must not recreate historical ancestors");
+        rejects([&] { gate->finish(access,controller,definition,stale,true); });complete(ancestor,old->generation+1);
+        candidate=gate->prepare(access,controller,definition,definition->plan().result_stage,1);
+    }
+    AdaptivePlanState admission(definition);const AdaptivePlanState::CurrentMaterialization lookup=[&](uint32_t id) {
+        auto found=sources.find(id);return found==sources.end()?std::shared_ptr<const Materialization>{}:found->second;
+    };
+    auto prepared=admission.prepare_source_revision(*candidate,lookup,[](const auto &) { return true; });
+    check(bool(prepared),"DAG terminal revision must retain native admission fences");admission.commit_revision(std::move(*prepared),[](const auto &) {},lookup);
+    gate->finish(access,controller,definition,candidate->decision.snapshot,true);
+    auto receipt=gate->take_result_admission();check(receipt && *receipt && !gate->take_result_admission(),"DAG terminal needs one exact installed receipt");
+    auto result=controller->resolve_result_admission(true,gate->result_fallback(access));
+    check(result.submissions.size()==1 && gate->result_submitted(access,controller,result.submissions[0]),"DAG must submit only one real Result");
+    controller->handoff_result_read_recovery(result.submissions[0]);const auto count=ids->ids(access,*definition)->current_id();
+    if(scenario==3 || scenario==5)for(const auto &entry:bindings) {
+        auto old=sources.at(entry.first);observer->invalidated(old->statistics.selected.front(),"DAG in-flight Result read lost");controller->invalidate_result_reads();
+        auto replacement=selected(entry.first,old->generation+1);sources[entry.first]=replacement;observer->completed(entry.first,replacement);
+    }
+    check(controller->advance_final_plan_update().submissions.empty() && ids->ids(access,*definition)->current_id()==count &&
+        !result.submissions[0]->future().ready(),"DAG replacements must preserve the same Result Future and source IDs");
+    if(scenario==5) {
+        auto failure=std::make_exception_ptr(Cancelled());producer.failure(c::PlanningFailure::export_handle(access,capture_native_materialization_failure(access,failure)));
+        result.submissions[0]->deliver_ready();bool cancelled=false;
+        try { (void)controller->advance_final_plan_update(); } catch(const Cancelled &) { cancelled=true; }
+        check(cancelled,"DAG cancellation must preserve its native type");observer->close(failure);gate->close(failure);return;
+    }
+    auto value=aq::NativeMaterializationResult::from(c::qualify_native(aq::NativeMaterializationMapStats::create(bindings.at(remaining.front()).shuffle_id,{0})));
+    producer.success(value);result.submissions[0]->deliver_ready();
+    check(controller->advance_final_plan_update().result && controller->is_final_plan(),"only the actual DAG Result handler may publish success");
+    observer->close({});gate->close({});
+}
+
+// Nested shared cuts without source cache reuse, including J(S, B(S)) where
+// a renewed visible S coexists with its exact retired occurrence inside B.
+void source_shared_alias_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
+        e::QueryExecution::Ptr qe,e::PlanningRDD::Ptr source,bool mixed) {
+    namespace aq=e::adaptive;
+    auto definition=lowered.query.bind_execution(mixed?"shared-mixed":"shared-nested").plan;
+    auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
+    auto controller=make_native_adaptive_spark_plan(access,lowered,source->region(),
+        make<aq::AdaptiveExecutionContext>(qe->session(),qe),definition,*ids,{},
+        make<ChainMetadataServices>(make_native_row_adaptive_plan_services(access,qe)),source);
+    auto gate=make_native_coalesced_revision_driver_factory()(access,controller,definition);controller->enable_result_admission();
+    c::PlanningFailure::Ptr closed;
+    try { throw std::runtime_error("shared alias fixture closed"); } catch(...) { closed=c::PlanningFailure::capture_current(access); }
+    auto outcome=aq::MaterializationOutcome::from_signal(access,aq::NativeMaterializationSignal::create(),closed);
+    auto producer=aq::MaterializationProducerGuard::create(access,outcome);
+    using Capture=std::tuple<aq::MaterializationOutcome::Ptr>;
+    auto handler=aq::ResultQueryStageExec::Handler::make(access,Capture{outcome},
+        +[](e::PlanningOwnerAccess &,const Capture &capture,e::SparkPlan::Ptr) { return aq::MaterializationFuture(std::get<0>(capture)); });
+    auto observer=make_native_source_shuffle_query_stage_observer(access,controller->registry(),
+        [](auto,auto) { return std::make_unique<RecoveryMetadataOwner>(); })(definition,{});
+    std::map<uint32_t,Borrow<aq::ShuffleQueryStageExec>> stages;
+    std::map<uint32_t,aq::MaterializationOutcome::Ptr> settled;
+    std::map<uint32_t,std::shared_ptr<const Materialization>> sources;
+    const auto remember=[&](const auto &progress) {
+        for(const auto &record:progress.submissions) {
+            auto stage=access.cast<const aq::ShuffleQueryStageExec>(record->stage());
+            check(bool(stage),"shared alias fixture bypassed Result admission");
+            stages[controller->registry()->binding_for(stage->shuffle()).producer_stage]=stage;
+        }
+    };
+    const auto complete=[&](uint32_t id) {
+        const auto binding=controller->registry()->binding_for(stages.at(id)->shuffle());
+        auto value=std::make_shared<Materialization>();value->generation=sources.count(id)?sources.at(id)->generation+1:1;
+        std::vector<ResultManifest> manifests;
+        for(const auto &stage:definition->plan().stages)if(stage.id==id)for(const auto &task:stage.tasks) {
+            ResultManifest manifest{{definition->query(),id,task.id,uint32_t(value->generation-1)},{}};
+            for(uint32_t bucket=0;bucket<binding.buckets;++bucket)manifest.outputs.push_back({bucket,"/tmp/shared-alias",1,10,binding.output_port});
+            value->blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));manifests.push_back(std::move(manifest));
+        }
+        value->statistics=summarize_stage(definition->plan(),definition->query(),definition->sha256(),id,manifests);
+        sources[id]=value;observer->completed(id,value);gate->completed(id,value);settled[id]=stages.at(id)->outcome();
+    };
+    std::map<uint32_t,std::set<uint32_t>> children;
+    for(const auto &stage:definition->plan().stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+        if(input.producer)children[input.producer->stage_id].insert(stage.id);
+    uint32_t shared=0,branch=0;
+    if(mixed) {
+        for(const auto &entry:children)if(entry.second.size()==2) {
+            shared=entry.first;
+            for(auto child:entry.second)if(child!=definition->plan().result_stage) {
+                const auto &stage=*std::find_if(definition->plan().stages.begin(),definition->plan().stages.end(),[&](const auto &stage) { return stage.id==child; });
+                std::set<uint32_t> parents;for(const auto &task:stage.tasks)for(const auto &input:task.inputs)if(input.producer)parents.insert(input.producer->stage_id);
+                if(parents==std::set<uint32_t>{shared})branch=child;
+            }
+        }
+        check(shared && branch,"mixed shared fixture needs its actual S and B(S) dependency edges");
+    }
+    bool invalidated=false;remember(controller->begin_final_plan_update(handler));
+    for(int turn=0;turn<16 && !controller->provisional_result_plan();++turn) {
+        if(mixed && !invalidated && stages.count(branch)) {
+            const auto healthy=stages.at(branch)->outcome();auto old=sources.at(shared);
+            auto retired=stages.at(shared);const auto before=ids->ids(access,*definition)->current_id();
+            observer->invalidated(old->statistics.selected.front(),"visible and hidden shared source lost");gate->invalidated(old->statistics.selected.front());
+            remember(controller->recover_invalidated_shuffles());
+            check(stages.at(branch)->outcome()==healthy && stages.at(shared)->outcome()!=retired->outcome() &&
+                ids->ids(access,*definition)->current_id()==before+1,"mixed recovery must renew only visible S and retain B's actual outcome");
+            invalidated=true;
+        }
+        for(const auto &entry:stages)if(!settled.count(entry.first) || settled.at(entry.first)!=entry.second->outcome())complete(entry.first);
+        remember(controller->advance_final_plan_update());
+        while(auto pending=controller->provisional_shuffle_plan()) {
+            const auto id=controller->registry()->binding_for(access.cast<const e::exchange::ShuffleExchangeLike>(pending)).producer_stage;
+            auto candidate=gate->prepare(access,controller,definition,id,1);
+            if(candidate)gate->finish(access,controller,definition,candidate->decision.snapshot,false);
+            const auto receipt=gate->take_result_admission();check(receipt && !*receipt,"shared alias intermediate must retain its original Task domain");
+            remember(controller->resolve_shuffle_admission(false));
+        }
+    }
+    check(controller->provisional_result_plan() && (!mixed || invalidated),"shared alias graph did not reach its actual terminal gate");
+    auto candidate=gate->prepare(access,controller,definition,definition->plan().result_stage,1);
+    if(candidate)gate->finish(access,controller,definition,candidate->decision.snapshot,false);
+    const auto receipt=gate->take_result_admission();check(receipt && !*receipt,"shared alias Result must consume its conservative receipt");
+    auto result=controller->resolve_result_admission(false,gate->result_fallback(access));
+    check(result.submissions.size()==1 && gate->result_submitted(access,controller,result.submissions[0]),"shared alias graph must submit one authenticated Result");
+    controller->handoff_result_read_recovery(result.submissions[0]);
+    auto value=aq::NativeMaterializationResult::from(c::qualify_native(aq::NativeMaterializationMapStats::create(0,{0})));
+    producer.success(value);result.submissions[0]->deliver_ready();
+    check(controller->advance_final_plan_update().result && controller->is_final_plan(),"shared alias Result must settle only from its original handler");
+    observer->close({});gate->close({});
+}
+
 struct CoalescedDriverFacts {
     size_t jobs=0, proposals=0, installed=0, results=0, submitted=0, rejected=0, closed=0;
     uint32_t result_stage=0;
@@ -1814,7 +2108,7 @@ private:
 
 void source_chained_result_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
         DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap,
-        const std::vector<std::pair<fs::path,std::string>> &loss_workers={},int loss_mode=0,bool coalesce_terminal=false,bool coalesce_intermediate=false,size_t hash_cuts=2,bool coalesce_earlier=false,bool partial_earlier=false,bool final_loss=false,bool sort_final=false) {
+        const std::vector<std::pair<fs::path,std::string>> &loss_workers={},int loss_mode=0,bool coalesce_terminal=false,bool coalesce_intermediate=false,size_t hash_cuts=2,bool coalesce_earlier=false,bool partial_earlier=false,bool final_loss=false,bool sort_final=false,bool hash_dag=false) {
     // Independent SQL coalescing/network AQE switches, the real Session API,
     // and Spark's SQL adaptive-disabled branch retain original Tasks when disabled.
     for(int mode=0;mode<(loss_workers.empty()?5:1);++mode) {
@@ -1845,10 +2139,27 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             test::query_outputs(query,{{"key",test::query_column(query,1,"key")},{"value",test::query_column(query,1,"value")}});
             auto logical=build_catalyst_query(*connection.get(),query,make_native_fixed_read_builder(access,{{"orders",fixed}}));
             auto attrs=logical->output();c::LogicalPlan::Ptr inner;std::optional<c::ExprId> inner_value;
+            c::LogicalPlan::Attributes dag_left,dag_right;
             check(!sort_final || partial_earlier,"Sort Final fixture requires its nested aggregate");
             check(hash_cuts>=2 && (!partial_earlier || (hash_cuts>=4 && coalesce_earlier)),"serial fixture needs its actual qualified Hash cuts");
             const auto repartitions=hash_cuts-1-size_t(partial_earlier);
-            for(size_t i=0;i<repartitions;++i) {
+            if(hash_dag) {
+                check(hash_cuts==5 && !partial_earlier && !sort_final,"DAG fixture needs its exact two-branch Hash shape");
+                auto right_query=test::scan_query_fixture("orders",fixed);
+                test::query_outputs(right_query,{{"key",test::query_column(right_query,1,"key")},{"value",test::query_column(right_query,1,"value")}});
+                auto right=build_catalyst_query(*connection.get(),right_query,make_native_fixed_read_builder(access,{{"orders",fixed}}));
+                const auto right_attrs=right->output();dag_left=attrs;dag_right=right_attrs;
+                right=make<c::Filter>(make<c::IsNotNull>(right_attrs[1]),right);
+                for(size_t i=0;i<2;++i) {
+                    const auto field=i?0:1;
+                    logical=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attrs[field]},logical,std::optional<int32_t>{});
+                    right=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{right_attrs[field]},right,std::optional<int32_t>{});
+                }
+                auto inputs=logical->output();const auto rhs=right->output();inputs.insert(inputs.end(),rhs.begin(),rhs.end());
+                auto condition=CatalystExpressionCompiler(*connection.get(),c::AttributeSeq(inputs)).bind_comparison(make<c::EqualTo>(attrs[0],right_attrs[0]));
+                logical=make<c::Join>(logical,right,make<c::Inner>(),std::optional<c::Expression::Ptr>(condition),c::JoinHint{c::HintInfo{c::SHUFFLE_HASH},{}});
+                attrs=logical->output();
+            } else for(size_t i=0;i<repartitions;++i) {
                 const auto field=(partial_earlier && i==0)?1:((repartitions-1-i)%2?0:1);
                 logical=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attrs[field]},logical,
                     (coalesce_earlier || (coalesce_intermediate && i==repartitions-1))?std::optional<int32_t>{}:std::optional<int32_t>(4));
@@ -1882,10 +2193,44 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             check(execution->query.stages.size()==hash_cuts+1,"serial Result must use one actual producer per Hash cut");
             if(hash_cuts==2 && coalesce_intermediate && mode==0 && loss_workers.empty())
                 for(int scenario=0;scenario<12;++scenario)source_intermediate_hash_boundaries(access,*execution,qe,scenario);
-            if(hash_cuts>2 && mode==0 && loss_workers.empty())
+            if(!hash_dag && hash_cuts>2 && mode==0 && loss_workers.empty())
                 for(int scenario=0;scenario<5;++scenario)source_deep_hash_boundaries(access,*execution,qe,hash_cuts,scenario);
             if(coalesce_earlier && mode==0 && loss_workers.empty())
                 for(int scenario=0;scenario<(partial_earlier?8:6);++scenario)source_serial_hash_boundaries(access,*execution,qe,hash_cuts,scenario,partial_earlier,sort_final);
+            if(hash_dag && mode==0 && loss_workers.empty()) {
+                for(int scenario=0;scenario<6;++scenario)source_hash_dag_boundaries(access,*execution,qe,scenario);
+                auto shared=shared_hash_dag_source(access,qe,dag_left,dag_right);
+                auto shared_execution=lower_native_rdd_execution(shared,{p::PlanId(401),0},p::SessionId(402),{},access.dispatcher());
+                check(shared_execution.query.stages.size()==5,"actual shared Hash cut must lower to one producer, not two equal copies");
+                for(int scenario=0;scenario<6;++scenario)source_hash_dag_boundaries(access,shared_execution,qe,scenario,shared);
+                conf->set_conf_string("spark.sql.exchange.reuse","false");
+                for(int shape:{1,2}) {
+                    auto nested=shared_hash_dag_source(access,qe,dag_left,dag_right,shape);
+                    auto lowered=lower_native_rdd_execution(nested,{p::PlanId(410+shape),0},p::SessionId(420+shape),{},access.dispatcher());
+                    check(lowered.query.stages.size()==size_t(shape==1?4:5),"nested shared graph must retain its unique lowered producer domains");
+                    source_shared_alias_boundaries(access,lowered,qe,nested,shape==2);
+                }
+                // Prepare genuinely independent equal cuts with the optional
+                // preparation reuse disabled; then enable only the source cache.
+                auto equivalent=logical->transform_down([&](const c::LogicalPlan::Ptr &node)->std::optional<c::LogicalPlan::Ptr> {
+                    auto filter=access.cast<const c::Filter>(node);
+                    if(filter && filter->condition()->fast_equals(*make<c::IsNotNull>(dag_right[1])))return filter->child();
+                    return std::nullopt;
+                });
+                auto equivalent_query=session->execute_plan(equivalent);auto independent=equivalent_query->to_rdd();
+                auto independent_execution=lower_native_rdd_execution(independent,{p::PlanId(431),0},p::SessionId(432),{},access.dispatcher());
+                check(independent_execution.query.stages.size()==6,"equivalent source cuts must retain distinct lowering-issued producers");
+                auto independent_request=PlanningRequestContext::capture(context,conf);
+                check(bool(session->make_source_hash_result_action(independent_execution,equivalent_query,independent_request)),
+                    "independent equivalent cuts must retain legal execution when source reuse is disabled");
+                conf->set_conf_string("spark.sql.exchange.reuse","true");
+                bool rejected=false;
+                try { (void)session->make_source_hash_result_action(independent_execution,equivalent_query,independent_request); }
+                catch(const e::UnsupportedQueryExecutionPath &error) {
+                    rejected=std::string(error.what()).find("equivalent independent Hash cuts")!=std::string::npos;
+                }
+                check(rejected,"source canonical reuse must not alias separately lowered native output authorities");
+            }
             facts->result_stage=execution->query.result_stage;
             for(const auto &stage:execution->query.stages)if(stage.id==facts->result_stage)result_tasks=stage.tasks.size();
             std::set<uint32_t> outer_producers;
@@ -1997,7 +2342,33 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                         return false;
                     };
                 std::vector<Loss> path;
-                if(!collect(task,path,0))return true;
+                if(hash_dag) {
+                    std::set<uint32_t> seen;
+                    const std::function<bool(const PlanTask &)> graph=[&](const PlanTask &reader) {
+                        std::set<uint32_t> parents;
+                        for(const auto &input:reader.inputs)if(input.producer)parents.insert(input.producer->stage_id);
+                        for(auto parent:parents) {
+                            if(seen.count(parent))continue;
+                            bool found=false;
+                            for(auto source=facts->generations.rbegin();source!=facts->generations.rend() && !found;++source) {
+                                if((*source)->statistics.stage_id!=parent)continue;
+                                for(const auto &manifest:(*source)->blocks.producers) {
+                                    for(const auto &file:manifest->outputs)if(file.rows && file.bytes && consumes(reader,*manifest,file)) {
+                                        const auto previous_seen=seen;const auto previous_size=path.size();
+                                        if(!graph(task_for(parent,manifest->identity.task_id))) {
+                                            seen=previous_seen;path.resize(previous_size);continue;
+                                        }
+                                        seen.insert(parent);path.emplace_back(manifest,file);found=true;break;
+                                    }
+                                    if(found)break;
+                                }
+                            }
+                            if(!found)return false;
+                        }
+                        return true;
+                    };
+                    if(!graph(task))return true;
+                } else if(!collect(task,path,0))return true;
                 check(path.size()==hash_cuts,"deep cascade must select one consumed block from every actual Hash producer");
                 for(const auto &loss:path)check(erase(*loss.first,loss.second),"cannot remove the selected deep cascade payload");
                 injected.insert(consumer.attempt_id);failed_consumer=consumer.task_id;return true;
@@ -2023,7 +2394,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             return true; // An empty reducer has no payload to remove; try the next Task.
         };
         const auto suffix=loss_workers.empty()?std::to_string(mode):"loss-"+std::to_string(loss_mode);
-        test::RegisteredCoordinator coordinator(directory.path/("source-chain-result-"+std::to_string(hash_cuts)+"-"+(sort_final?"sorted-":"")+(final_loss?"final-loss-":"")+(partial_earlier?"partial-":"")+(coalesce_earlier?"earlier-":"")+std::string(coalesce_intermediate?"intermediate-":coalesce_terminal?"coalesced-":"conservative-")+suffix),workers,options,hooks);
+        test::RegisteredCoordinator coordinator(directory.path/("source-chain-result-"+std::to_string(hash_cuts)+"-"+(hash_dag?"dag-":"")+(sort_final?"sorted-":"")+(final_loss?"final-loss-":"")+(partial_earlier?"partial-":"")+(coalesce_earlier?"earlier-":"")+std::string(coalesce_intermediate?"intermediate-":coalesce_terminal?"coalesced-":"conservative-")+suffix),workers,options,hooks);
         std::future<bool> cancellation;
         struct StopCancellation {
             std::mutex &mutex;std::condition_variable &changed;bool &stop;
@@ -2044,7 +2415,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             check(failure && removed.size()==(exhaust?2U:1U) && facts->jobs==1 && facts->submitted==(before_result?0U:1U) &&
                 facts->results==(before_result?0U:1U) &&
                 facts->closed==1 && facts->error && !facts->final,"chained recovery failure must settle the original Result without resubmission");
-            if(coalesce_intermediate)check(facts->installations.size()==(before_result && partial_earlier?frontier:(coalesce_earlier?hash_cuts-1:1U))+(before_result?0U:1U),
+            if(coalesce_intermediate)check(facts->installations.size()==(hash_dag?0U:before_result && partial_earlier?frontier:(coalesce_earlier?hash_cuts-1:1U))+(before_result?0U:1U),
                 "recovery failure must preserve independently installed source versions without another Result submission");
             if(exhaust) {
                 size_t fetched=0;
@@ -2056,13 +2427,14 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             check(runtime_probe.expired(),"failed chained recovery retained its Session Runtime");continue;
         }
         auto result=action->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile);
-        const auto expected=std::string("SELECT key,")+(partial_earlier?"max(value)":"count(*)")+" FROM "+
+        const auto expected=hash_dag?"SELECT l.key,count(*) FROM "+source+" l JOIN "+source+" r ON l.key=r.key WHERE r.value IS NOT NULL GROUP BY l.key":
+            std::string("SELECT key,")+(partial_earlier?"max(value)":"count(*)")+" FROM "+
             (partial_earlier?"(SELECT key,count(*) AS value FROM "+source+" GROUP BY key)":source)+" GROUP BY key";
         check(oracle.query("SELECT * FROM ((SELECT * FROM read_parquet("+sql_string(result.artifact.string())+") EXCEPT ALL "+expected+") UNION ALL ("+expected+
             " EXCEPT ALL SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")))").rows==0,"chained Result differs from oracle");
         size_t selected=0;
         for(const auto &attempt:coordinator.attempts())selected+=attempt.identity.stage_id==facts->result_stage && attempt.state=="selected";
-        const bool middle_merged=coalesce_intermediate && (mode==0 || mode==3);
+        const bool middle_merged=!hash_dag && coalesce_intermediate && (mode==0 || mode==3);
         const bool merged=mode==3 || ((coalesce_terminal || coalesce_intermediate) && mode==0);
         check(facts->jobs==1 && selected==(merged?1U:result_tasks) && result_tasks>1,
             "chained Result must select source terminal boundaries within one native Job");
@@ -2086,16 +2458,21 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             }
         }
         if(mode<3)check(facts->proposals==(size_t(merged)+(middle_merged?(coalesce_earlier?hash_cuts-1:1U):0U)) && facts->installed==(size_t(merged)+(middle_merged?(coalesce_earlier?hash_cuts-1:1U):0U)) && facts->results==1 && facts->submitted==1 &&
-            facts->rejected==(merged?0U:(coalesce_intermediate && mode==2)?(coalesce_earlier?hash_cuts:2U):1U) && facts->closed==1 && facts->generations.size()==hash_cuts+(loss_workers.empty()?0U:loss_mode==7?hash_cuts:loss_mode==1?2U:1U) && facts->final && !facts->error,
+            facts->rejected==(hash_dag?(merged?3U:mode==2?4U:1U):(merged?0U:(coalesce_intermediate && mode==2)?(coalesce_earlier?hash_cuts:2U):1U)) && facts->closed==1 && facts->generations.size()==hash_cuts+(loss_workers.empty()?0U:loss_mode==7?hash_cuts:loss_mode==1?2U:1U) && facts->final && !facts->error,
             "chained source action must consume its receipt, submit one Result and publish actual native completion");
         if(!loss_workers.empty()) {
             check(removed.size()==(loss_mode==7?hash_cuts:loss_mode==1?2U:1U),"chained recovery did not remove the intended selected payloads");
             for(size_t index=0;index<removed.size();++index) {
                 const auto &lost=removed[index];
-                const auto consumer_stage=(loss_mode==1 || loss_mode==7) && index+1<removed.size()?removed[index+1].stage_id:loss_consumer;
+                std::set<uint32_t> consumers;
+                if(loss_mode==1 || loss_mode==7)for(size_t child=index+1;child<removed.size();++child) {
+                    const auto &actual=task_for(removed[child].stage_id,removed[child].task_id);
+                    for(const auto &input:actual.inputs)if(input.producer && input.producer->stage_id==lost.stage_id)consumers.insert(removed[child].stage_id);
+                }
+                if(consumers.empty())consumers.insert(loss_consumer);
                 bool fetched=false,repaired=false;uint64_t previous=0;size_t generations=0;
                 for(const auto &attempt:coordinator.attempts()) {
-                    fetched|=attempt.state=="fetch_failed" && attempt.identity.stage_id==consumer_stage;
+                    fetched|=attempt.state=="fetch_failed" && consumers.count(attempt.identity.stage_id);
                     repaired|=attempt.identity.stage_id==lost.stage_id && attempt.identity.task_id==lost.task_id &&
                         attempt.identity.attempt_id>lost.attempt_id && attempt.state=="selected";
                 }
@@ -2141,6 +2518,8 @@ void source_shuffle_recovery(const Directory &directory) {
     for(int mode=0;mode<7;++mode)
         source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,false,true,4,true,true,mode>=4,true);
     source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,7,false,true,6,true,true,false,true);
+    for(int mode=0;mode<8;++mode)
+        source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,false,true,5,false,false,false,false,true);
 }
 
 // Exercise the public application configuration, without a fixture service or
@@ -2367,6 +2746,7 @@ void run(const Directory &directory) {
     for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true);
     for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true,true);
     for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true,true,false,true);
+    source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,5,false,false,false,false,true);
     source_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
     source_chained_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
     // Separate real Stage -> handler -> Future -> publication executions.

@@ -10,6 +10,7 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include <algorithm>
 #include <set>
 #include <functional>
 
@@ -47,8 +48,9 @@ e::PlanningBorrow<const NativeShuffledPlanningRDD> source_final_reader(e::Planni
 // Certify actual lowering-issued Hash cuts across the real RDD graph. Local
 // source subtrees without a Shuffle retain their existing backend qualification.
 size_t source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr source,
-        const NativeRDDExecution &lowered,std::set<uint32_t> &producers,std::set<uint32_t> &exchanges) {
+        const NativeRDDExecution &lowered,std::set<uint32_t> &producers,std::set<uint32_t> &exchanges,bool exchange_reuse) {
     std::set<const NativeBatchPlanningRDD *> visited,active;
+    std::vector<e::SparkPlan::Ptr> canonical_cuts;
     const std::function<size_t(e::PlanningRDD::Ptr)> visit = [&](e::PlanningRDD::Ptr current) -> size_t {
         if (auto sql=access.cast<const e::SQLPlanningRDD>(current)) return visit(sql->sql_rdd());
         const auto native=access.cast<const NativeBatchPlanningRDD>(current);
@@ -63,6 +65,13 @@ size_t source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr sour
                 exchange->child()->fast_equals(*reader->parent()->region()),
                 "source Hash DAG requires its original ordinary Hash child");
             const auto binding=lowered.result_plan.source_shuffle(access,reader,lowered.query);
+            if (exchange_reuse) {
+                const auto canonical=exchange->canonicalized();
+                require(std::none_of(canonical_cuts.begin(),canonical_cuts.end(),[&](const auto &prior) {
+                    return prior->fast_equals(*canonical);
+                }),"equivalent independent Hash cuts require a lowering-issued shared producer before source cache reuse");
+                canonical_cuts.push_back(canonical);
+            }
             require(producers.insert(binding.producer_stage).second && exchanges.insert(binding.exchange_id).second,
                 "source Hash DAG has an ambiguous lowered Shuffle domain");
             cuts=1+visit(reader->parent());
@@ -230,7 +239,7 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_chaine
     require(partial && partial->phase_binding()->phase() == c::AggregateMode::Partial,
         "chained source Final requires its actual Partial producer");
     std::set<uint32_t> producers,exchanges;
-    const auto cuts=source_hash_graph(access,source,lowered,producers,exchanges);
+    const auto cuts=source_hash_graph(access,source,lowered,producers,exchanges,sql_conf()->exchange_reuse_enabled());
     require(cuts>=2 && lowered.query.stages.size()==cuts+1,"source Hash DAG requires one EP producer per actual Hash cut");
     for (const auto &stage:lowered.query.stages) {
         if (stage.id==lowered.query.result_stage)
