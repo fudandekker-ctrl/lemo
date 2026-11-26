@@ -978,8 +978,10 @@ NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
         }
         const auto encoded=quoted(in);
         std::istringstream header(encoded);field(header,"native_fragment");const auto format=number(header,88);
-        require(version==4 ? (format<=64 || (format>=66 && format<=83) || format==88) :
-            (format<=64 || format==66 || format==67 || format==88),"unsupported region computation format");
+        if (!(version==4 ? (format<=64 || (format>=66 && format<=83) || format==88) :
+                (format<=64 || format==66 || format==67 || format==88)))
+            require(false,"unsupported region computation format " + std::to_string(format) +
+                " in Region V" + std::to_string(version));
         require(format>=1 && format!=26 && format!=43 && format!=44 && format!=47 && format!=48,"nested region is forbidden");
         node.fragment=decode_native_task_fragment(encoded);
         field(in,"inputs");const auto inputs=number(in,128);
