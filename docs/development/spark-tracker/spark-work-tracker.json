@@ -2967,10 +2967,10 @@
       "source": "固定Spark4.0.1 TimezoneAwareExpressionResolver/TypeCoercionResolver全文和ExpressionResolver对应分派及generic方法。",
       "goal": "保两遍整序列、child身份比较、tags/时区环境和原native计算边界。",
       "acceptance": "源helper机制及真实父resolver/native Cast-struct接线；默认18/17规则策略和广域native配置资格另验收。",
-      "status": "方案成型",
-      "published": false,
+      "status": "待验收",
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码写入；未编译/测试/review。",
+      "delivery": "93126dbb5 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
       "next": "继续完整专用ExpressionResolver模块及默认source transformation provider；captured/native环境资格留原owner。",
       "note": "默认ApplyDefault尚未安装，明确拒绝；Cast时区字符串精确核对，不改变连接或虚构UTC。",
       "documents": [
