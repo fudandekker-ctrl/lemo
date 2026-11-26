@@ -340,7 +340,7 @@ struct GroupingSetsSpec {
     std::vector<std::vector<uint32_t>> grouping_functions;
     std::vector<ValueId> synthetic_null_outputs;
 };
-struct DistinctSpec { PhysicalKey keys; RegionRef comparison; std::optional<HashContract> hash; uint32_t buckets=1; };
+struct DistinctSpec { PhysicalKey keys; RegionRef comparison; std::optional<HashContract> hash; uint32_t buckets=1; bool full_outer_match_set=false; };
 struct OrderedDistinctSpec { PhysicalKey keys; SortKeys selection_order; RegionRef computation; std::optional<HashContract> hash; uint32_t buckets=1; };
 struct UnionAllSpec {};
 enum class SetMode { Intersect, Except };
@@ -391,6 +391,7 @@ struct WindowSpec {
     FrameExclusion exclusion = FrameExclusion::NoOthers;
     std::optional<HashContract> hash; // Selected complete partition groups; native Window owns local sorting.
     uint32_t buckets = 1;
+    bool full_outer_numbering = false; // Restricted complete build-row numbering for Full BNLJ.
 };
 // Candidate-only local ranking. The original Window and rank predicate remain
 // responsible for final results over their complete input domain.

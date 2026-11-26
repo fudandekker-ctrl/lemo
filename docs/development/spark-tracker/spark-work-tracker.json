@@ -42177,15 +42177,15 @@
           "原ALL准入/物理/窄RDD/Task复制缺口本轮补入，类型/通用Generate边界保留"
         ],
         "proposed": "已确认边界：先Right/Full SMJ，再集合ALL专用ReplicateRows消费者；不扩通用generator或类型族",
-        "approval": "用户明确同意两项公共描述/必要片段资格扩展，先Join后ALL；不编译、不测试",
+        "approval": "用户明确同意两项公共描述/必要片段资格扩展，先Join后ALL；不编译、不测试；后续Full BNLJ全局匹配归并最小方案经用户“做吧”授权实施，不编译、不测试",
         "runtime_validation": "前轮构建主动中断，零测试；当前不运行编译、测试或任何runner",
         "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure",
-        "implementation": "Right/Full SMJ的执行/QE/RDD/原生类型、双Sort及右序/Full无序；ALL复用源规则并增加限定ReplicateRowsExec/OneToOne/native streaming range及原生树证明；正式RDD→EP的Right/Full准入、ReplicateRows body/cutoff/鲜明值身份/GeneratorNode专用角色及master精确格式94编码一并接齐",
-        "default_enablement": "保持固定JoinSelection/Replace Operators顺序分支；Before接受已认证ALL键，After仅绑定属性的ReplicateRows Generate；普通Generate仍拒绝",
-        "duckdb_qualification": "2.0.0原生RIGHT/OUTER和streaming range/projected_input；SMJ格式92/93最低Task104，复制格式94最低Task105；唯一typed完整输入/RowLocal/精确参数及列绑定/checked count转换，原生SUM类型不重定义",
-        "remaining": "非等值BNLJ Full全局build匹配协调、通用Generator和更宽集合类型族未纳入；运行未验证",
-        "review": "隔离完整源码快照的独立静态复审覆盖消费者、协议、断言及owner；旧文档、Task104降级断言长度、RemoteTask空输入引用夹具问题已修，结论不替代编译或运行验证；main集成复审另发现正式EP旧SMJ/生成body消费者缺项，已补齐并增加未运行正式compile断言，两位独立agent在隔离完整集成快照复核后无剩余可操作finding；未编译/未测试",
-        "assertion_sources": "codec、真实Hash RDD、正式compile默认/可选关闭ALL消费者、协议/Region/base/Protobuf/指标封套及PG独立oracle断言均未运行"
+        "implementation": "Right/Full SMJ的执行/QE/RDD/原生类型、双Sort及右序/Full无序；ALL复用源规则并增加限定ReplicateRowsExec/OneToOne/native streaming range及原生树证明；正式RDD→EP的Right/Full准入、ReplicateRows body/cutoff/鲜明值身份/GeneratorNode专用角色及master精确格式94编码一并接齐；非等值Full BNLJ补实际BuildLeft/Right、编号producer共享、完整matched-ID集合、ANTI尾部Union及正式RDD→EP/Worker消费者",
+        "default_enablement": "保持固定JoinSelection/Replace Operators顺序分支；Before接受已认证ALL键，After仅绑定属性的ReplicateRows Generate；普通Generate仍拒绝；原Full BNLJ do_execute使用同backend组合PP，不调用旧planner或重新解析业务SQL",
+        "duckdb_qualification": "2.0.0原生RIGHT/OUTER和streaming range/projected_input；SMJ格式92/93最低Task104，复制格式94最低Task105；唯一typed完整输入/RowLocal/精确参数及列绑定/checked count转换，原生SUM类型不重定义；Full专用完整Window/Distinct格式95/96最低Task106，原生row_number函数/frame/输入透传与去NULL单BIGINT分组重证，ON非抛错/非volatile/consistent/无子查询门禁",
+        "remaining": "通用Generator和更宽集合类型族未纳入；非安全Full谓词继续拒绝；本轮全部运行验证未执行",
+        "review": "隔离完整源码快照的独立静态复审覆盖消费者、协议、断言及owner；旧文档、Task104降级断言长度、RemoteTask空输入引用夹具问题已修，结论不替代编译或运行验证；main集成复审另发现正式EP旧SMJ/生成body消费者缺项，已补齐并增加未运行正式compile断言，两位独立agent在隔离完整集成快照复核后无剩余可操作finding；未编译/未测试；Full BNLJ完整源码隔离静态复审发现新用例缺分类/资源登记及仍套旧Join拓扑/计数断言，已修为完整域单producer/fanout/声明Task发布核验，两位独立agent在完整隔离修订快照复审确认finding关闭且无新增可操作问题；产品码未见确认finding，不替代运行验证",
+        "assertion_sources": "codec、真实Hash RDD、正式compile默认/可选关闭ALL消费者、协议/Region/base/Protobuf/指标封套及PG独立oracle断言均未运行；Full BNLJ正式compile、两build方向RDD、codec身份/NULL/空/篡改、Task106封套及双Worker bag oracle场景源码已补，未运行"
       }
     }
   }

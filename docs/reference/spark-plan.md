@@ -1761,7 +1761,7 @@ LeftOuter 使用独立 **format72 / Task88**，原实现基线 current Task86、
 新增 `native_left_semi_sort_merge_join_rdd_execution` / `native_left_anti_sort_merge_join_rdd_execution` 沿双Worker、资源4/180秒，各定义9场景和基础重放：显式MERGE及无hint（禁自动广播）、单/复合键、残余ON、NULL/重复、空左右/双侧、Project/IS NULL、仅左输出/分区与完整三Stage域。codec将Inner/LEFT/Semi/Anti分别对照独立SQL行袋、实际NULLS FIRST键顺序、仅左schema、错标/键/排序拒绝；protocol增加76/77→90、旧Worker89及Region/结果/sparse/定义往返断言。**本批未编译、未运行这些用例**；无运行正确性、恢复/取消或性能证据，PG和DuckDB内核未改。
 
 
-Right/Full SMJ接续已写入执行/QE/RDD及原生证明：格式92/93分别最低Task104。沿实际双Hash Shuffle、完整键和成对reducer，双侧局部Sort保留；Right恢复右键输出顺序，Full拒绝输出Order，不把NULL扩展侧作为等价键。固定上游SortMergeJoinExec和OuterJoinSuite、DuckDB RIGHT/OUTER源码依据、协议/旧Worker拒绝、断言及未验证边界统一见[本轮消费者owner](catalyst-rules.md#optimizer-basic-sql-closure)。完整BNLJ Full的build匹配协调不在该扩展内；未编译或运行任何测试。
+Right/Full SMJ接续已写入执行/QE/RDD及原生证明：格式92/93分别最低Task104。沿实际双Hash Shuffle、完整键和成对reducer，双侧局部Sort保留；Right恢复右键输出顺序，Full拒绝输出Order，不把NULL扩展侧作为等价键。固定上游SortMergeJoinExec和OuterJoinSuite、DuckDB RIGHT/OUTER源码依据、协议/旧Worker拒绝、断言及未验证边界统一见[本轮消费者owner](catalyst-rules.md#optimizer-basic-sql-closure)。非等值BNLJ Full现按实际BuildLeft/Right补入编号共享、完整matched-ID集合及ANTI尾部Union，专用Window/Distinct描述与格式95/96最低Task106；安全谓词门禁及未验证边界见[消费者owner](catalyst-rules.md#optimizer-basic-sql-closure)。未编译或运行任何测试。
 
 ### 零业务列与私有 RowWitness 的 EP 槽
 

@@ -100,17 +100,27 @@
 
 | 机制 | 已有消费者及本轮实现 | 默认接入、DuckDB资格及剩余范围 |
 |---|---|---|
-| 普通Join | 原SHJ的Right BuildLeft与Full、限定BHJ/BNLJ完整build路径复用；[SMJ执行](../../modules/query/execution/src/joins/sort_merge_join_exec.cpp)、QE和RDD补Right/Full，沿实际双Hash Shuffle、完整同序键和配对reducer，不改JoinSelection分支 | [ordered_join_contract](../../modules/query/native_planning/src/fragment/fragment_partition.cpp)为RIGHT格式92、FULL格式93重证真实类型与双侧ASC NULLS FIRST局部Sort；Right重证右键输出顺序，Full拒绝声明输出有序。最低Task104，经Region/缓存/结果/sparse/Protobuf传播，旧Worker拒绝。非等值BNLJ Full的全局build匹配协调仍未纳入 |
+| 普通Join | 原SHJ的Right BuildLeft与Full、限定BHJ/BNLJ完整build路径复用；[SMJ执行](../../modules/query/execution/src/joins/sort_merge_join_exec.cpp)、QE和RDD补Right/Full，沿实际双Hash Shuffle、完整同序键和配对reducer，不改JoinSelection分支 | [ordered_join_contract](../../modules/query/native_planning/src/fragment/fragment_partition.cpp)为RIGHT格式92、FULL格式93重证真实类型与双侧ASC NULLS FIRST局部Sort；Right重证右键输出顺序，Full拒绝声明输出有序。最低Task104，经Region/缓存/结果/sparse/Protobuf传播，旧Worker拒绝。非等值BNLJ Full的消费者接续见下文，仅接已认证谓词域 |
 | DISTINCT集合及Union | Builder已有七种集合节点；UNION ALL、Distinct→Aggregate、INTERSECT/EXCEPT DISTINCT→NULL-safe semi/anti已有路径 | 不重写源集合规则；保持INTEGER/BIGINT结果tuple等现有资格，不据ALL接入扩大类型族 |
 | INTERSECT ALL／EXCEPT ALL | 复用[原Rewrite规则](../../modules/query/catalyst/src/optimizer/replace_operators.cpp)的Union标记、Count/Sum、全tuple分组、正值过滤及min/差值；Before接已认证集合键，After只接非outer的ReplicateRows Generate。[BasicOperators](../../modules/query/execution/src/spark_strategies.cpp)补[ReplicateRowsExec](../../modules/query/execution/include/lemo/execution/replicate_rows_exec.hpp)，连接实际同query父RDD和OneToOne依赖 | [原生Task](../../modules/query/spark_task/src/replicate_rows.cpp)固定0、倍率、1及payload，使用DuckDB原生流式range的projected_input携列，不逐副本重算。BIGINT/原生SUM HUGEINT倍率经checked BIGINT转换；0/负值生成0行。格式94／最低Task105由[独立原生树证明](../../modules/query/native_planning/src/fragment/fragment_replicate_rows.cpp)重证唯一typed来源、精确range函数身份、参数、槽和RowLocal；不开放通用Generate，不增加Stage/Worker数据字段或DuckDB补丁 |
 
 正式RDD→EP入口另核验Right/Full SMJ及集合复制的完整消费者：实际生成body与上层Project/Filter按OneToOne父域切分，复用现有GeneratorNode并使用专用`spark_replicate_rows`角色；master编码严格对应格式94，零业务列marker仍只属于Expand。集成复审发现并补齐该层旧白名单、body选择与编码校验；正式compile断言涵盖默认/可选清理关闭的Right/Full和ALL，均未运行。
 
-最低Worker资格取完整计算能力与指标封套能力的最大值；保留既有Task103指标封套，嵌套104/105并按实际计算能力派发，不能因带指标退回103。未知格式、混合能力、表输出及mapped-read封套继续拒绝。原producer、复制body和消费者沿现有Region组合，实际选中Shuffle输入、取消、Attempt发布及回收权威不变；未对失败恢复作运行验证。
+最低Worker资格取完整计算能力与指标封套能力的最大值；保留既有Task103指标封套，嵌套104/105/106并按实际计算能力派发，不能因带指标退回103。未知格式、混合能力、表输出及mapped-read封套继续拒绝。原producer、复制body和消费者沿现有Region组合，实际选中Shuffle输入、取消、Attempt发布及回收权威不变；未对失败恢复作运行验证。
 
 上游实读固定Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的SortMergeJoinExec、OuterJoinSuite、Optimizer.scala的RewriteExceptAll/RewriteIntersectAll、SetOperationSuite、generators.scala的ReplicateRows及GenerateExec：保留重复/NULL/空域、完整分组和倍率/payload先求值。DuckDB 2.0.0实读`src/function/table/range.cpp`、`physical_tableinout_function.cpp`、`plan_get.cpp`、`logical_get.cpp`，采用原生流式in/out及原生列引用；列表range的`2^32`限制不适用于此实现。保留DuckDB局部计算、内存/spill和native SUM返回类型，不迁JVM行循环。只认证源规则所需绑定属性payload，不迁通用generator表达式求值及terminate能力。
 
 本轮补充codec/RDD/正式PG入口断言源码，覆盖Join类型/排序/完整键及拒绝，复制倍率、NULL重复、空输入、格式篡改和旧Worker拒绝；没有运行这些断言。隔离完整快照的独立静态复审发现旧文档及协议断言夹具问题，均已修正；结论限于静态源码，不将接线记为运行贯通，B01–B04运行验收保持暂停。
+
+本次继续接入非等值 Full BNLJ，用户已确认沿原生等价语义实施。[Full 规划展开](../../modules/query/spark_task/src/full_outer_join.cpp)保留 JoinSelection 已选 BuildLeft/BuildRight：实际 build 经 Single Shuffle 后由专用 `FullOuterStageExec(NumberBuild)` 执行原生 `row_number() OVER ()`，每个行实例单独编号；业务和仅编号的 marker 分支复用同一已编号 producer。局部使用保 stream 的 LEFT/RIGHT Join，marker 经 Single Shuffle、去 NULL 和全局单 BIGINT 分组生成匹配集合；实际 build 按编号 ANTI，补 stream 的 typed NULL，最后 UNION ALL。逻辑列顺序、ExprId、元数据及 Full 双侧 nullable 保留，重复业务值不合并，空 stream 的尾部仍消费完整 build。
+
+正式默认调用链为原 Full BNLJ `do_execute` → 同 backend 的组合 PP → 原窄/Broadcast/Shuffle/Union RDD → application 的实际 body/cutoff → 既有 Window/Distinct EP → DuckDB Task；不调用旧 planner，也不重新解析业务 SQL。`WindowSpec.full_outer_numbering` 与 `DistinctSpec.full_outer_match_set` 是限定角色，master 编码必须分别精确对应格式95/96，唯一 typed 完整输入和 Single 域由[原生树证明](../../modules/query/native_planning/src/fragment/fragment_full_outer_join.cpp)重证，最低 Task106，经 Region/base/结果/sparse/Protobuf/指标封套传播。伪造函数、窗口 frame/partition/order、缺 NULL-marker 过滤、混合能力和旧 Worker 拒绝。
+
+编号 producer 只按实际 RDD 对象共享，是匹配身份正确性要求，不依赖可选等价复用开关；业务分支上层 Filter/Project 不截断 marker 全域。现有 Broadcast 声明复用仅放行该编号 producer，取消/Attempt 发布及回收仍归原 Shuffle/DAGScheduler；实际多消费者登记触发既有 `output_lost` 后代退休，避免编号重算与旧匹配集合混用，不新增状态权威、Stage 类型、Worker 行数据协议或 DuckDB 补丁。完整 build Gather 和编号/匹配集合物化是此机制成本，未测量性能。
+
+资格保持现有安全分解域：ON 的原生表达式必须 `!CanThrow()`、非 volatile、一致且无子查询；输入原有确定性/未缓存门禁保留。含可能抛错的 BIGINT 算术谓词继续拒绝，Rand 资格不扩大。源码依据实读固定 Spark `BroadcastNestedLoopJoinExec.scala::defaultJoin/getMatchedBroadcastRowsRDD/doExecute` 及 `OuterJoinSuite`：保留每个 build 行的全局匹配事实和一次性未匹配尾部，使用原生编号/去重/ANTI 替代 JVM bitmap/行循环；DuckDB 2.0.0 `physical_nested_loop_join.cpp`、`physical_blockwise_nl_join.cpp`、`outer_join_marker.cpp` 的局部匹配状态不能当作跨 Task 匹配归并。本项目已有旧原生 Full 分解可复用机制证据，旧入口固定右 build 与新路径保留实际 build 的差异见[算子合同](../design/planning/operators.md#非等值与任意条件-joindistinct-on)。未运行上游测试。
+
+新增断言源码：正式 compile 默认/可选关闭的专用95/96消费者、两 build 方向的实际 RDD 分支/身份、codec 空/NULL/重复行编号和匹配集合及篡改拒绝、Task106 全封套/旧 Worker 拒绝，以及注册的双 Worker 非等值 Full bag oracle 场景（多分区、重复文件/行、NULL、两侧空域、上层过滤、OR/区间、两 build 方向及重复执行）。预期来自固定 Spark 与独立 DuckDB FULL oracle，未编译、未运行。实现、默认接线、DuckDB资格仅为静态源码状态；两位独立agent在完整隔离快照静态审查发现新用例分类/资源登记及旧Join拓扑/计数断言遗漏，修正后复审确认关闭且无新增可操作问题；运行验收仍未执行，不据静态结论声称运行通过。
 
 ### 可选或专项能力
 

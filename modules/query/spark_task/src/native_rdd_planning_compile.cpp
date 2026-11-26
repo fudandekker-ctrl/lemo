@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "native_rdd_compile_internal.hpp"
@@ -189,10 +190,11 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             *selection.inputs[0].storage_schema==window->window_binding()->input_layout()->storage_schema(),
             "native Window requires its actual complete immediate parent computed cutoff");
     }
-    const auto expand_input = native_expand_input(rdd);
+    const auto full_input = native_full_outer_input(rdd);
+    const auto expand_input = full_input ? full_input : native_expand_input(rdd);
     const bool upper_expand = expand_input && expand_input != rdd.self();
     const auto expand_consumer = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(rdd.self());
-    const bool immediate_expand_cut = expand_consumer && has_local_expand(*expand_consumer->parent()) &&
+    const bool immediate_expand_cut = expand_consumer && (has_local_expand(*expand_consumer->parent()) || native_full_outer_input(*expand_consumer->parent())) &&
         selection.inputs.size() == 1 && selection.inputs[0].owner == expand_consumer->parent() &&
         selection.inputs[0].boundary == rdd.region()->children()[0] &&
         (selection.inputs[0].role == NativeRDDRegionInputRole::Boundary ||
@@ -624,6 +626,12 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
         const std::optional<Schema> &storage_schema) {
     const auto narrow = selection.root ? e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(selection.root) :
         e::PlanningBorrow<const NativeNarrowPlanningRDD>{};
+    if(narrow && e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(narrow->region()) && !selection.inputs.empty()) {
+        require(selection.inputs.size()==1 && selection.inputs[0].owner==narrow->parent() &&
+            selection.inputs[0].boundary==narrow->region()->children()[0] && selection.inputs[0].storage_schema &&
+            selection.inputs[0].role==NativeRDDRegionInputRole::Boundary,"Full BNLJ phase changed its complete parent cutoff");
+        return compile_native_full_outer_stage_body(*narrow,*selection.inputs[0].storage_schema,storage_schema);
+    }
     if (narrow && (e::CurrentAccess::get().cast<const e::ExpandExec>(narrow->region()) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(narrow->region())) && !selection.inputs.empty()) {
         require(selection.inputs.size() == 1 && selection.inputs[0].owner == narrow->parent() &&
             selection.inputs[0].boundary == narrow->region()->children()[0] && selection.inputs[0].storage_schema &&

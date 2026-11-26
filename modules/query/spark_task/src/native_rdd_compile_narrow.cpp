@@ -1,3 +1,4 @@
+#include "lemo/spark_task/full_outer_join.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "native_rdd_compile_internal.hpp"
 #include <duckdb/main/client_context.hpp>
@@ -29,6 +30,28 @@ namespace e = execution;
 namespace c = catalyst;
 namespace d = duckdb;
 using namespace native_rdd_compile_detail;
+NativeRDDCompiledRegion compile_native_full_outer_stage_body(const NativeNarrowPlanningRDD &rdd,const Schema &input_storage,
+        const std::optional<Schema> &output_storage) {
+    const auto actual=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(rdd.region());
+    require(actual && rdd.parent(),"Full BNLJ phase body lost its actual owner");
+    NativeNarrowPlanningRDD::validate_input(rdd.region(),rdd.parent(),{},{},rdd.services(),rdd.context());
+    auto input_layout=native_rdd_output_layout(rdd.parent(),input_storage);input_layout->validate(*rdd.parent(),input_storage);
+    NativeTaskSource source{1,"__native_full_bnlj_complete_input",input_storage};
+    auto session=rdd.planning_services()->open_compile_session();require(bool(session),"Full BNLJ phase compile session unavailable");
+    auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
+    NativeTaskRegionOptions options;options.binder=binder.get();options.allocate_index=[&]{return binder->GenerateTableIndex();};
+    NativeTaskInputBinding binding{actual->child(),[&](d::Connection &,const NativeTaskIndexAllocator &){
+        return compile_native_boundary_input(connection,actual->child()->output(),source,*binder,
+            NativeInputProjection::columns(input_layout->business_to_storage()));
+    }};
+    NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,rdd.region(),{binding},options);
+    auto layout=native_rdd_output_layout(rdd.self(),output_storage);const auto proof=retain_native_row_domains(plan.root,*binder);
+    layout->validate_native(rdd,*plan.root,proof);plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+    for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
+    auto checked=finalize_native_task_fragment(serialize_native_full_outer_stage_fragment(connection,plan,uint32_t(actual->phase())),{source},layout->storage_schema());
+    return {std::move(checked),1,{{0,1}},std::move(layout)};
+}
+
 NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD &rdd,
         const Schema &input_storage, const std::optional<Schema> &output_storage) {
     auto access = e::CurrentAccess::get();
@@ -133,6 +156,16 @@ NativeRDDCompiledRegion compose_expand_output(NativeRDDCompiledRegion producer, 
 
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &rdd, const std::optional<Schema> &storage_schema) {
     const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(rdd.self());
+    if(const auto full=native_full_outer_input(rdd)) {
+        if(full==rdd.self()) {
+            auto producer=compile_native_rdd_region(*narrow->parent());
+            auto body=compile_native_full_outer_stage_body(*narrow,producer.output_layout->storage_schema(),storage_schema);
+            return compose_expand_output(std::move(producer),std::move(body));
+        }
+        auto producer=compile_native_rdd_region(*narrow->parent());
+        NativeRDDRegionSelection selected{rdd.self(),{{rdd.region()->children()[0],narrow->parent(),producer.output_layout->storage_schema()}}};
+        return compose_expand_output(std::move(producer),compile_native_rdd_region(selected,storage_schema));
+    }
     if (narrow && has_local_expand(rdd)) {
         if (!rdd.get_num_partitions())
             return compile_native_rdd_region(NativeRDDRegionSelection{rdd.self(), {}}, storage_schema);
@@ -249,6 +282,48 @@ e::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const Nativ
         for (size_t i = 0; i < parts->size(); ++i)
             require(dependency->get_parents(int32_t(i)) == std::vector<int32_t>{int32_t(i)},
                 "Expand consumer changed its actual partition index");
+    }
+    return expand;
+}
+
+e::PlanningBorrow<const NativeNarrowPlanningRDD> native_full_outer_input(const NativeBatchPlanningRDD &root) {
+    auto access = e::CurrentAccess::get();
+    auto current = root.self();
+    std::vector<e::PlanningBorrow<const NativeNarrowPlanningRDD>> prefix;
+    e::PlanningBorrow<const NativeNarrowPlanningRDD> expand;
+    while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current)) {
+        if (access.cast<const e::joins::FullOuterStageExec>(narrow->region())) { expand = narrow; break; }
+        if (!::lemo::is_native_projection(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region())) return {};
+        prefix.push_back(narrow);
+        current = narrow->parent();
+    }
+    if (!expand) return {};
+    const auto parts = expand->partitions();
+    require(parts->size() == size_t(expand->get_num_partitions()), "Full BNLJ actual partition domain differs");
+    for (const auto &narrow : prefix) {
+        const auto node = narrow->region();
+        const auto parent = narrow->parent();
+        require((::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node)) &&
+            !narrow->sort_binding() && !narrow->limit_binding(),
+            "Full BNLJ prefix requires actual Project/Filter consumers");
+        for (const auto &expression : node->expressions())
+            require(expression && expression->deterministic(), "Full BNLJ requires deterministic Project/Filter consumers");
+        require(narrow->context() == expand->context() && narrow->services() == expand->services() &&
+            parent->context() == expand->context() && parent->services() == expand->services() &&
+            node->children().size() == 1 && node->children()[0]->fast_equals(*parent->region()) &&
+            same_attributes(node->children()[0]->output(), parent->region()->output()),
+            "Full BNLJ consumer lost its actual same-query physical input");
+        if (const auto filter = e::CurrentAccess::get().cast<const e::FilterExec>(node))
+            qualify_native_filter_nullability(*filter, *parent);
+        const auto deps = narrow->dependencies();
+        const auto dependency = deps->size() == 1 ?
+            std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()) : nullptr;
+        require(dependency && dependency->rdd() == parent->native_core() &&
+            *narrow->partitions() == *parts && *parent->partitions() == *parts,
+            "Full BNLJ consumer changed its actual one-to-one partition domain");
+        for (size_t i = 0; i < parts->size(); ++i)
+            require(dependency->get_parents(int32_t(i)) == std::vector<int32_t>{int32_t(i)},
+                "Full BNLJ consumer changed its actual partition index");
     }
     return expand;
 }

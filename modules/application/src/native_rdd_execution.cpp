@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
 #include "native_rdd_execution_internal.hpp"
 #include "native_rdd_graph_compiler.hpp"
@@ -568,7 +569,8 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         const bool window_body=window && region.root==window;
         const auto window_reader=window_body?window_hash_reader(window):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
         const bool window_after_cutoff=window && !window_body;
-        const auto expand_boundary = native_expand_input(*region.root);
+        const auto full_boundary = native_full_outer_input(*region.root);
+        const auto expand_boundary = full_boundary ? full_boundary : native_expand_input(*region.root);
         const bool expand_after_cutoff = expand_boundary && expand_boundary != region.root;
         const auto local_owner=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
         const auto local_mapping=local_owner && !find_native_partition_input(*region.root) && !window_after_cutoff?native_ordered_local_input_mapping(*local_owner):
@@ -577,6 +579,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         const auto expand=e::CurrentAccess::get().cast<const e::ExpandExec>(region.root->region());
         const auto replicate=e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(region.root->region());
         const bool generated_body=bool(expand) || bool(replicate);
+        const auto full_stage=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(region.root->region());
         const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary);
         const bool aggregate_body=aggregate && region.root==aggregate;
         const bool expanded_partial = aggregate_body && aggregate->phase_binding()->phase() == c::AggregateMode::Partial &&
@@ -610,7 +613,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             require(inserted.second || same_column(inserted.first->second,column),
                 "native input ExprId is ambiguous across actual producer outputs");
         };
-        if(!grouped && !united_body && !union_after_cutoff && !expand_after_cutoff && !generated_body)for(const auto parent_index:region.parents) {
+        if(!grouped && !united_body && !union_after_cutoff && !expand_after_cutoff && !generated_body && !full_stage)for(const auto parent_index:region.parents) {
             const auto &parent=outputs.at(parent_index);const auto &attributes=parent.layout->business_attributes();
             for(size_t i=0;i<attributes.size();++i) {
                 // AttributeSeq binds the first occurrence. The complete input
@@ -688,6 +691,13 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             // Two reads of the same dataset can contribute different rows to
             // one joined tuple. Do not inherit a single ValueId for both sides.
             value_references.resize(layout->business_attributes().size());
+        } else if (full_stage) {
+            if(full_stage->phase()==e::joins::FullOuterStage::NumberBuild) {
+                const auto &parent=outputs.at(region.parents.at(0));
+                require(parent.layout->owner()==e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root)->parent(),"Full BNLJ numbering lost its actual parent layout");
+                for(auto slot:parent.layout->business_to_storage())value_references.emplace_back(parent.output.columns.at(slot));
+                value_references.emplace_back();
+            } else value_references.resize(layout->business_attributes().size());
         } else if (generated_body) {
             // Every generated ordinal is a new value, including equal ExprIds.
             value_references.resize(layout->business_attributes().size());
@@ -955,11 +965,26 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             } else {
                 const auto &parent=outputs.at(region.parents.at(0));
                 if(shuffle) require(parent.schema==shuffle->input_schema(),"native Shuffle input schema drifted");
-                const auto domain=(window_reader || (window_body && window->window_binding()->hash_binding()))?p::ConsumptionDomain::CoPartitioned:(window_body || collect_final || tail_final || topk_final || (local_final_aggregate && aggregate->get_num_partitions()==1) || single_shuffle_final || (complete_aggregate && region.root->get_num_partitions()==1)) ? p::ConsumptionDomain::Complete : (final_aggregate || complete_aggregate) ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
+                const auto domain=(window_reader || (window_body && window->window_binding()->hash_binding()))?p::ConsumptionDomain::CoPartitioned:(full_stage || window_body || collect_final || tail_final || topk_final || (local_final_aggregate && aggregate->get_num_partitions()==1) || single_shuffle_final || (complete_aggregate && region.root->get_num_partitions()==1)) ? p::ConsumptionDomain::Complete : (final_aggregate || complete_aggregate) ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
                     p::ConsumptionDomain::Complete:p::ConsumptionDomain::CoPartitioned):p::ConsumptionDomain::PerPartition;
                 add_input(0,parent.ref,parent.output,parent.schema,domain);
             }
-            if (generated_body) {
+            if(full_stage) {
+                const auto body=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
+                require(body && region.root==region.boundary && region.steps.empty() && region.parents.size()==1 &&
+                    body->parent()==lineage.at(region.parents[0]).root && description.inputs.size()==1 &&
+                    body->get_num_partitions()==1,"Full BNLJ phase lost its complete actual parent");
+                const p::RegionRef expressions{session,p::RegionId(next_region++)};description.regions.push_back(expressions);
+                if(full_stage->phase()==e::joins::FullOuterStage::NumberBuild) {
+                    p::WindowSpec spec;spec.full_outer_numbering=true;spec.functions=expressions;spec.mode=p::WindowFrameMode::Rows;
+                    spec.start.kind=p::FrameBoundary::UnboundedPreceding;spec.end.kind=p::FrameBoundary::CurrentRow;
+                    request.kind=p::PhysicalNodeKind::Window;request.selected_node=std::make_shared<p::WindowNode>(description,std::move(spec));
+                } else {
+                    p::DistinctSpec spec;spec.full_outer_match_set=true;spec.comparison=expressions;spec.keys.push_back({description.inputs[0].producer,0,description.inputs[0].columns[0].value});
+                    request.kind=p::PhysicalNodeKind::Distinct;request.selected_node=std::make_shared<p::DistinctNode>(description,std::move(spec));
+                }
+                request.require_inline_inputs=true;
+            } else if (generated_body) {
                 const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
                 require(body && region.root == region.boundary && region.steps.empty() && region.parents.size() == 1 &&
                     body->parent() == lineage.at(region.parents[0]).root && description.inputs.size() == 1 &&
@@ -1378,13 +1403,18 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                 require(probe.partitions.size()==size_t(broadcast->get_num_partitions()) && !build.partitions.empty(),
                     "native broadcast changed its actual stream/build domain");
                 uint32_t exchange;
-                if(bucket==0) {
-                    require(build.exchanges.empty(),"native broadcast build has another output declaration");
+                if(bucket==0 && build.exchanges.empty()) {
                     exchange=next_exchange++;
                     build.exchanges.emplace_back(exchange,0,ExchangeKind::Broadcast,1,0);
                     for(auto &map:build.partitions)map.output_ports={{0,OutputLayout::Single,1,0,0}};
                     job_broadcasts.push_back({broadcast->declaration().parent(),exchange});
                 } else {
+                    if(bucket==0) {
+                        const auto numbered=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(
+                            lineage.at(region.parents[build_port]).root->region());
+                        require(numbered && numbered->phase()==e::joins::FullOuterStage::NumberBuild,
+                            "only an actual Full BNLJ numbered producer may share a broadcast declaration");
+                    }
                     require(build.exchanges.size()==1 && build.exchanges[0].kind==ExchangeKind::Broadcast,
                         "native broadcast build lost its declared Exchange");
                     exchange=build.exchanges[0].id;
@@ -1426,7 +1456,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                 selection->inputs.push_back({physical->children()[side],input,outputs.at(region.parents[side]).schema,
                     e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input)?NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary});
             }
-        } else if (generated_body) {
+        } else if (generated_body || full_stage) {
             const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
             selection = NativeRDDRegionSelection{region.root, {{region.root->region()->children()[0], body->parent(),
                 outputs.at(region.parents[0]).schema,
@@ -1476,6 +1506,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             selection=NativeRDDRegionSelection{region.root,{{region.root->region(),region.root,shuffle->input_schema()}}};
         }
         encodings.emplace(node_id,Encoding{region.root,request.kind,output_schema,request.selected_node,std::move(selection),layout,{},{}});
+        encodings.at(node_id).full_outer_stage=bool(full_stage);
         if (generated_body) encodings.at(node_id).expand = expand && expand->output().empty() ? ExpandEncoding::MarkerBody : ExpandEncoding::Body;
         if(keyed_sort_inputs.count((region.root ? &*region.root : nullptr)))encodings.at(node_id).keyed=KeyedEncoding::LocalSort;
         else if(keyed_readers.count((region.root ? &*region.root : nullptr)) || keyed_finals.count((region.root ? &*region.root : nullptr)))

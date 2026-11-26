@@ -595,6 +595,14 @@ NativeFragment serialize_native_partitioned_nested_loop_fragment(d::Connection &
     return result;
 }
 
+NativeFragment serialize_native_full_outer_stage_fragment(d::Connection &connection,NativeLogicalPlan &plan,uint32_t phase) {
+    auto result=serialize_fragment(connection,plan,{});
+    require(!result.state_codec && !result.composition && !result.values && !result.generators && !result.subqueries &&
+        !result.any_join && !result.set_operations && !result.join_keys && !result.topn && !result.range &&
+        result.window==(phase==1),"Full BNLJ phase has mixed native capabilities");
+    result.partitioning=full_outer_stage_contract(connection,*plan.root,phase);result.full_outer_stage=phase;return result;
+}
+
 NativeFragment serialize_native_replicate_rows_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
     auto result = serialize_fragment(connection, plan, {});
     require(result.generators && !result.state_codec && !result.composition && !result.window &&

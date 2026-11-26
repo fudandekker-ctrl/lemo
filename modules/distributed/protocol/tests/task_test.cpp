@@ -699,6 +699,36 @@ int main() {
                 rejects([&] { make_native_tail(tail, 3, true); });
             }
 
+            for(uint32_t phase:{1u,2u}) {
+                auto full=identity;full.format_version=94+phase;full.output_lineage.clear();
+                full.partitioning={NativePartitionScope::Single,{}};full.window=phase==1;
+                auto selected=task;selected.native_fragment=full;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{full.sources[0].port,{0}}};
+                require(required_task_protocol(selected)==106 && !task_protocol_compatible(selected,105) &&
+                    task_protocol_compatible(selected,106),"Full BNLJ phase admitted old Worker");
+                sparse_roundtrip(selected);result_port_roundtrip(selected);metric_roundtrip(selected,106);
+                for(bool cached:{false,true}) {
+                    auto bound=selected;
+                    if(cached){bound.computation_base=make_task_computation_base(full);bound.native_fragment.reset();}
+                    const auto wire=encode_task_spec(bound);
+                    require(encode_task_spec(decode_task_spec(wire))==wire &&
+                        encode_task_spec(make_task_spec_snapshot(bound))==wire &&
+                        encode_task_spec(protobuf::from_wire(protobuf::to_wire(bound)))==wire,
+                        "Full BNLJ phase changed through Task/base/snapshot/Protobuf");
+                }
+                const auto port=full.sources[0].port;
+                auto region=make_native_region_base({{{1,full,{{port,0,port,{}}}}},{{0,1}}},full.sources)->fragment();
+                require(native_task_protocol(region)==106,"Region hid Full BNLJ phase capability");
+                auto wrapped=selected;wrapped.native_fragment=region;result_port_roundtrip(wrapped);
+                auto old=encode_task_spec(selected);old.replace(0,std::string("LEMO_TASK 106").size(),"LEMO_TASK 105");
+                rejects([&]{decode_task_spec(old);});
+                auto bad=full;bad.partitioning.scope=NativePartitionScope::RowLocal;
+                rejects([&]{validate_native_task_fragment(bad);});
+                bad=full;bad.window=!full.window;rejects([&]{validate_native_task_fragment(bad);});
+                bad=full;bad.generators=true;rejects([&]{validate_native_task_fragment(bad);});
+                bad=full;bad.format_version=97;rejects([&]{validate_native_task_fragment(bad);});
+            }
+
             for (bool replicate : {false,true}) {
                 const uint32_t required = replicate ? 105u : 93u;
                 // Metadata-only fixture. spark_native_expand independently

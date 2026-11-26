@@ -265,6 +265,15 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             (void)range_input_scan(*root,*fragment.range_input,fragment.input_pipeline,fragment.input_limits,fragment.input_topk,fragment.input_sort);
             actual_partition=NativePartitionContract{NativePartitionScope::RowLocal,{}};
         }
+        if(fragment.full_outer_stage) {
+            require(!fragment.expand && !fragment.replicate_rows && !fragment.state_codec && !fragment.state_window &&
+                !fragment.composition && !fragment.values && !fragment.generators && !fragment.subqueries &&
+                !fragment.any_join && !fragment.set_operations && !fragment.join_keys && !fragment.topn &&
+                !fragment.range && !fragment.offset && !fragment.rank && !fragment.local_pipeline &&
+                !fragment.seeded_generator && !fragment.range_input && !fragment.collection_partitions &&
+                fragment.output_lineage.empty() && fragment.window==(fragment.full_outer_stage==1),"Full BNLJ phase mixed capabilities");
+            actual_partition=full_outer_stage_contract(connection,*root,fragment.full_outer_stage);
+        }
         if (fragment.replicate_rows) {
             require(fragment.generators && !fragment.expand && !fragment.state_codec && !fragment.state_window &&
                 !fragment.composition && !fragment.window && !fragment.values && !fragment.subqueries &&

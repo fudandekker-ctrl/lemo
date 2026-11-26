@@ -396,6 +396,9 @@ PG 首片范围和证据见[接入记录](frontend.md)。
 
 `execution/replicate_rows_exec.*`拥有集合ALL专用物理描述及typed backend调用；`spark_task/replicate_rows.cpp`拥有DuckDB流式range构图，复用原OneToOne RDD和Region计算组合。`native_planning/src/fragment/fragment_replicate_rows.cpp`只拥有格式94的原生树/函数身份/槽位证明，无Catalyst或master依赖；格式92/93的SMJ证明继续归fragment_partition，Task104/105纯结构与Worker资格归protocol；application的native_rdd_execution保留实际生成body/cutoff，plan校验专用spark_replicate_rows的鲜明值身份及非零business输出，master编码校验它与格式94严格对应。不新增模块依赖或Stage类型，当前仅静态实现，见[消费者owner](catalyst-rules.md#optimizer-basic-sql-closure)。
 
+`execution/joins/full_outer_stage_exec.*` 拥有 Full BNLJ 的两个限定完整输入描述，`spark_task/full_outer_join.cpp` 拥有实际 build 方向的组合 PP 与原生 Window/去NULL分组构图；`native_planning/src/fragment/fragment_full_outer_join.cpp` 独立重证格式95/96的原生树。application 按实际编号 RDD 共享 producer 并登记完整域，plan 的 Window/Distinct 专用角色与 master 精确编码对应，Task106资格归 protocol；计算/内存/spill 仍归 DuckDB，不新增模块依赖或 Stage 类型。状态及边界见[消费者owner](catalyst-rules.md#optimizer-basic-sql-closure)。
+
+
 `native_planning/physical.hpp` / `physical.cpp` 在既有 `lemo_duckdb_planning` 中定义独占会话、原生区域、字段绑定以及已准入算子族的 Draft 构建与编码入口；生产编译已接通 PhysicalPlan→RDD→Stage/Task。公共模型与纯属性合同归 `lemo_plan`；`master/planning/physical.cpp` 在 `lemo_master_planning` 中统一满足输入要求并产生 Prepared；通过后端类型库使用 DuckDB 类型值，不调用执行器。frontend 使用的 query_plan/query_protocol 继续无 DuckDB 依赖，具体编码边界见[类型设计](../design/types.md)。源码边界、当前实现与验证限制见[物理计划设计](../design/physical-plan.md)。
 
 PP 的 `NativeEvaluationDependency` 只表达须保持同一原生求值区域的生产者/消费者路径；由 native_planning 生成，plan 的 clone/替换与 master 的 Exchange 准备保留，master 的 region 选择在编码/派发前校验。入口只对专用可选证明拒绝重建保守候选；该证明不引入 DuckDB→master 依赖、Worker 字段或新的运行状态权威。合同见[闭合子查询](../design/planning/operators.md#闭合子查询的外层分区域执行)。

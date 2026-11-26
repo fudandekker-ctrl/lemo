@@ -522,7 +522,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         if (const auto join=plan_cast<const joins::BroadcastNestedLoopJoinExec>(node)) {
             const joins::NativeBroadcastJoinSides sides(join->build_side());
             const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->children()[sides.build_index]);
-            if(sides.supports(join->join_type()) && build) {
+            if((sides.supports(join->join_type()) || plan_cast<const c::FullOuter>(join->join_type())) && build) {
                 visit(join->children()[sides.stream_index]);visit(build->child());return;
             }
         }
