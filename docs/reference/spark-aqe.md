@@ -1453,7 +1453,7 @@ source_graph 版本的 required_source 随后读取上述认证闭包，供旧/�
 
 实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ASPE.scala:650–685 的实际 Stage 创建/currentStageId，以及 QueryStageExec.scala:209–220 的复用新身份与共享结果，AdaptiveQueryExecSuite.scala:520–536 的实际 Exchange reuse 断言；本项目 QueryStageIdGenerator 的 no-wrap 约束、原前缀预算实现及 NativeJob 版本元数据/退休身份校验。native 三个数字域是 C++ 安装边界适配，不声称 JVM 源已有此预算类；未读取覆盖全部整数极值的上游测试。
 
-源码已写入，待发布。按本 chat 约束未编译、未新增或修改测试、未执行测试或独立 review，无本批报告；身份末端、拒绝后再次提案、连续安装、保留 Result 和独立查询预算需后续集中验证。CollectMetrics 身份和 input-domain 限制仍是直接切换两条编译路径前的真实差异，不能以共用预算宣称完整切换。
+源码已以 `6323150e6` 发布远端 main。按本 chat 约束未编译、未新增或修改测试、未执行测试或独立 review，无本批报告；身份末端、拒绝后再次提案、连续安装、保留 Result 和独立查询预算需后续集中验证。CollectMetrics 身份和 input-domain 限制仍是直接切换两条编译路径前的真实差异，不能以共用预算宣称完整切换。
 
 ### 主干编译组件的独立交付记录
 
