@@ -160,7 +160,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 UnaryMinusResolver 与 ConditionalExpressionResolver 的完整源流程及父分派已写入，见[原 owner](../reference/catalyst-rules.md#single-pass-specialized-type-resolvers)。保专用有序列表、ANSI 快照和原 TypeCoercionResolver 两遍/时区流程；真实 provider/native binder 仍待装配，本包未编译/测试/review。
+2026-11-26 `032955593` 已发布 main：UnaryMinusResolver 与 ConditionalExpressionResolver 的完整源流程及父分派已写入，见[原 owner](../reference/catalyst-rules.md#single-pass-specialized-type-resolvers)。保专用有序列表、ANSI 快照和原 TypeCoercionResolver 两遍/时区流程；真实 provider/native binder 仍待装配，本包未编译/测试/review。
 
 2026-11-26 `93126dbb5` 已发布 main：TimezoneAwareExpressionResolver/TypeCoercionResolver 源流程及 ExpressionResolver/native Cast-struct 接线已写入，见[原 owner](../reference/catalyst-rules.md#single-pass-expression-type-flow)。保两遍有序转换、child 身份和 tags/环境边界；默认转换策略与广域 native 资格仍待闭合，本包未编译/测试/review。
 

@@ -2996,10 +2996,10 @@
       "source": "固定Spark4.0.1两个专用Resolver全文；TypeCoercionSuite和AnsiTypeCoercionSuite的If/CaseWhen相关片段只作源码依据。",
       "goal": "保两个专用列表、ANSI快照、原children解析与独立TypeCoercionResolver调用。",
       "acceptance": "两个helper和父级接线的源码交付；真实transformation/native binder与运行资格另验收。",
-      "status": "方案成型",
-      "published": false,
+      "status": "待验收",
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码写入；未编译/测试/独立review。",
+      "delivery": "032955593 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
       "next": "按完整模块继续真实transformation与native binder装配；随后其他专用表达式resolver。",
       "note": "不消费generic custom列表；缺真实provider/native binder明确拒绝，不伪造成功。",
       "documents": [
