@@ -315,6 +315,8 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                 task.id = partition.id;
                 task.inputs = std::move(partition.inputs);
                 task.input_ports = std::move(partition.input_ports);
+                for (const auto &port : task.input_ports)
+                    task.input_origins.emplace(port.port,ComputationInputOrigin{root.id,partition.id,port.port});
                 task.output_ports = std::move(partition.output_ports);
                 task.partition_id = partition.partition_id;
                 stage.partitions.push_back(std::move(task));
@@ -393,6 +395,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                             task.inputs.push_back(part.inputs.at(index));
                         }
                         task.input_ports.push_back(std::move(input));
+                        task.input_origins.emplace(binding.external,ComputationInputOrigin{record.id,part.id,port.port});
                     }
                     node.inputs.push_back(binding);
                 }
@@ -568,6 +571,11 @@ LoweringResult expand_execution_tasks(CompiledExecutionPlan compiled) {
             task.output_ports = std::move(partition.output_ports);
             task.partition_id = partition.partition_id;
             task.native_variant = partition.native_variant;
+            for (const auto &port : task.input_ports) {
+                const auto origin = partition.input_origins.find(port.port);
+                require(origin != partition.input_origins.end(),"final Task input lost its computation provenance");
+                result.input_origins.push_back({origin->second,stage.id,task.id,port.port,port.read_group});
+            }
             stage.tasks.push_back(std::move(task));
         }
         result.execution.stages.push_back(std::move(stage));

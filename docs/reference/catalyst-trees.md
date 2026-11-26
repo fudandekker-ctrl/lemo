@@ -21,6 +21,8 @@
 
 ## C++ 表达与适配边界
 
+`AnyTreeNode` 的树打印、节点编号、code/JSON 诊断的非模板实现及私有 `PlanStringBuffer` 位于 [tree_node.cpp](../../src/catalyst/trees/tree_node.cpp)，由原 `lemo_catalyst` 库提供符号；公开诊断声明和 `TreeNode<BaseType>` 模板保留在头文件；缓冲辅助类与 `<sstream>` 留在实现文件。仅修改这些诊断实现时无需修改公共头，构建可只重编译该实现并重新链接消费者；接口或模板发生变化时仍会触发依赖它的编译单元。此拆分不改变诊断格式、遍历顺序或规划对象生命周期，也不代表已测得完整构建的固定提速比例。
+
 节点继承 `PlanningHeapObject`，由统一规划 heap 管理；`TreeNode<BaseType>::Ptr` 是当前 owner 帧内的 `PlanningBorrow<const BaseType>`，不拥有节点，也不能作为跨帧持久字段。外部跨帧保存使用显式 Root，内部孩子、规划引用和闭包捕获使用可追踪 Member/Stored；具体寿命约束见[规划图合同](spark-aqe.md#planning-graph-api-proposal)。`TreeNode<BaseType>` 的普通孩子同属一个树族，`AnyTreeNode` 为跨树族诊断提供公共面。结构字段不可变，标签按 [TagCodec](../../include/lemo/catalyst/trees/planning_tags.hpp) 编码和追踪规划引用，无效规则缓存是受保护的元数据。`copy_with_children` 替代 Scala Product、反射构造和 `otherCopyArgs`；非 child 构造参数必须原样保留，不能把任意计划引用登记成普通孩子来扩大改写范围。
 
 固定 arity shape 从直接基类继承已有 Ptr/Children 树族，可组合 Expression 的多个规划 trait；不以中间 trait 类名重新实例化 TreeNode。If 的 TernaryLike + ConditionalExpression 组合由 `catalyst_conditional` 验证，普通树和规则叶子仍走同一 shape 实现。

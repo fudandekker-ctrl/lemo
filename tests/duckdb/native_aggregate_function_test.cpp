@@ -318,6 +318,11 @@ void run() {
         maximum=lemo::bind_native_max(con,integer);
         first=lemo::bind_native_first(con,integer,false);
         first_nonnull=lemo::bind_native_first(con,integer,true);
+        const auto boolean_first=lemo::bind_native_first(con,attr("predicate",d::LogicalType::BOOLEAN),false);
+        check(lemo::native_boolean_first(con,*boolean_first) && boolean_first->order_dependent(),
+            "predicate First uses the exact native NULL-preserving function without hiding order dependence");
+        check(!lemo::native_boolean_first(con,*first) && !lemo::native_boolean_first(con,*first_nonnull),
+            "predicate First qualification does not admit arbitrary types or ignore-NULL variants");
         boolean_max=lemo::bind_native_max(con,attr("condition",d::LogicalType::BOOLEAN));
         string_max=lemo::bind_native_max(con,attr("s",d::LogicalType::VARCHAR));
         string_first=lemo::bind_native_first(con,attr("s",d::LogicalType::VARCHAR),true);

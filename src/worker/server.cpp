@@ -1439,6 +1439,8 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             publication_result = std::move(result);
             publication_blocks = std::move(blocks);
         }, context_errors);
+        if (publication_result.metrics.size() < context->completed_native_metrics().size())
+            throw std::logic_error("native metric candidates changed after result preparation");
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled()) throw Cancelled();

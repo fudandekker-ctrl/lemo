@@ -78,6 +78,13 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
     const auto &type = join->join_type();
     const auto &hint = join->hint();
     const auto &left = join->left(), &right = join->right();
+    // A nullable mark has a complete candidate-pair predicate, including its
+    // correlation-domain guard. Existence and cardinality checks likewise use
+    // the complete build until their narrower distributed domains are proven.
+    if (access.cast<const c::NullableMarkJoin>(type) || access.cast<const c::ExistenceJoin>(type) ||
+            access.cast<const c::LeftSingle>(type))
+        return {c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access,
+            plan_later(left), plan_later(right), c::BuildRight, type, join->condition())};
     if (const auto keys = c::ExtractEquiJoinKeys::unapply(*join, defaults)) {
         using HashCaptures = std::tuple<SparkPlannerBackend::Ptr>;
         const auto hash_key_support = HashKeySupport::make(access, HashCaptures{provider},

@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include <duckdb/function/scalar/operator_functions.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/planner/expression_binder.hpp>

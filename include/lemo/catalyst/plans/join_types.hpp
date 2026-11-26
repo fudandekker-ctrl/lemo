@@ -63,7 +63,7 @@ private:
     friend class InnerLike;
     friend class LeftOuter; friend class RightOuter; friend class FullOuter;
     friend class LeftSemi; friend class LeftAnti; friend class LeftSingle;
-    friend class ExistenceJoin; friend class NaturalJoin; friend class UsingJoin;
+    friend class ExistenceJoin; friend class NullableMarkJoin; friend class NaturalJoin; friend class UsingJoin;
 };
 class InnerLike : public JoinType {
 public:
@@ -119,6 +119,24 @@ private:
     static GCArgs prepare(PlanningOwnerAccess &, AttributePtr);
 public:
     ExistenceJoin(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    AttributePtr exists() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+    std::string sql() const override;
+    std::string to_string() const override;
+protected:
+    bool same_parameters(const JoinType &) const override;
+    size_t parameter_hash() const override;
+private:
+    PlanningFields<cppgc::Member<const Attribute>> fields_;
+};
+// Native SQL IN value result; unlike ExistenceJoin its UNKNOWN is observable.
+class NullableMarkJoin final : public JoinType {
+private:
+    struct GCArgs { std::tuple<cppgc::Member<const Attribute>> fields; };
+    friend struct NodeFactory<NullableMarkJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &, AttributePtr);
+public:
+    NullableMarkJoin(PlanningOwnerAccess &, GCArgs &&) noexcept;
     AttributePtr exists() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
     void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
     std::string sql() const override;

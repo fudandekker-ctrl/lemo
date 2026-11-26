@@ -5,6 +5,7 @@
 #include <exception>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -60,6 +61,11 @@ struct NativeJobCompilation {
     // after terminal notification. No observer is stored in qualified RDD cores.
     std::function<std::unique_ptr<NativeResultActionObserver>(
         std::shared_ptr<const ExecutionPlanSnapshot>)> make_result_observer;
+    // Prepare local, already-authenticated metric files on the result pool;
+    // returned commit performs no engine work under the completion fence.
+    using MetricsPreparation = std::function<std::function<bool()>(const TaskSpec &, const ResultManifest &, bool)>;
+    std::function<MetricsPreparation()> make_metrics_completion;
+
 };
 
 // Metadata delivered after the existing publication fence has committed.
@@ -89,6 +95,7 @@ public:
         std::shared_ptr<const ExecutionPlanSnapshot> base_, next_;
         std::shared_ptr<const NativeJobCompilation> base_compilation_, next_compilation_;
         std::map<int32_t,const NativeCompiledStage *> definitions_;
+        std::set<int32_t> retired_stage_ids_;
         bool graph_ = false;
     };
     NativeJobExecution(std::shared_ptr<const NativeJobCompilation>,
@@ -98,6 +105,12 @@ public:
     ~NativeJobExecution();
     NativeJobExecution(const NativeJobExecution &) = delete;
     NativeJobExecution &operator=(const NativeJobExecution &) = delete;
+    // Serialized with the original DAG installation. Only uninstantiated source
+    // Stages can change; existing objects retain their input domain and parents.
+    // Graph replacements carry fresh, validated Stage metadata. Read-only
+    // revisions retain it. Listener/action ownership always stays with this Job.
+    void replace_unstarted_plan(const ValidatedAdaptivePlan &,
+        std::shared_ptr<const NativeJobCompilation> = {});
     void before_begin(std::shared_ptr<const ExecutionPlanSnapshot>, uint32_t stage,
         uint64_t next_round, const std::vector<uint32_t> &missing);
     PlanInstallation prepare_plan(const ValidatedAdaptivePlan &,
@@ -109,6 +122,7 @@ public:
     void published(const FileFingerprint &, bool remote) noexcept;
     // Call only after TaskSchedulerQuery::detach has fenced graph access.
     void close(std::exception_ptr error) noexcept;
+    std::function<bool()> prepare_task_metrics(const TaskSpec &, const ResultManifest &) const;
     std::shared_ptr<const scheduler::ActiveJob> job() const;
     std::exception_ptr action_failure() const;
 private:

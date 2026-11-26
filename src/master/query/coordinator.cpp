@@ -233,6 +233,36 @@ struct NetworkCoordinator::Impl {
             auto selected = std::make_shared<Selected>(
                 OutputTracker::prepare_selected(request.spec, std::move(output)));
             PreparedTaskResult prepared;
+            if (!result.metrics.empty()) {
+                if (!native_job) throw std::logic_error("Task metrics require the original native Job adapter");
+                auto local = result;
+                std::vector<fs::path> temporary_metrics;
+                struct CleanupMetrics {
+                    std::vector<fs::path> &paths;
+                    ~CleanupMetrics() {
+                        for (const auto &path : paths) { std::error_code error; fs::remove(path, error); }
+                        for (const auto &path : paths) {
+                            std::error_code error;
+                            fs::remove(path.parent_path(), error); // Only an empty, Task-owned directory.
+                            fs::remove(path.parent_path().parent_path(), error);
+                        }
+                    }
+                } cleanup{temporary_metrics};
+                for (size_t i = 0; i < local.metrics.size(); ++i) {
+                    auto &metric = local.metrics[i]; if (metric.path.empty()) continue;
+                    const auto key = remote_task_key(result.identity) + "-metric-" + std::to_string(i);
+                    if (metric.path != fs::path("/objects") / key) throw std::logic_error("foreign Task metric object key");
+                    auto path = job / "metric-input" / remote_task_key(result.identity) / (std::to_string(i) + ".parquet");
+                    fs::create_directories(path.parent_path()); temporary_metrics.push_back(path);
+                    NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).download(key, metric.bytes, path,
+                        [this] { check_cancelled(); });
+                    const auto actual = fingerprint_local_file(path, [this] { check_cancelled(); });
+                    if (actual.bytes != metric.bytes || actual.sha256 != metric.sha256) throw std::logic_error("Task metric state fingerprint differs");
+                    metric.path = std::move(path);
+                }
+                prepared.before_selected = native_job->prepare_task_metrics(request.spec, local);
+            }
+
             if (selected->has_compact_empty_buckets()) prepared.compact_receipt = selected->local;
             prepared.selected = [this, selected] {
                 outputs->selected(std::move(*selected));
@@ -692,6 +722,10 @@ struct NetworkCoordinator::Impl {
                 const AdaptivePlanState::CurrentMaterialization &current_sources,
                 std::shared_ptr<const NativeJobCompilation> compilation = {}) {
             std::optional<NativeJobExecution::PlanInstallation> job_installation;
+            check(!prepared.revision().native_job || bool(native_job), "adaptive candidate has no original native Job owner");
+            if (!compilation) compilation=prepared.revision().native_job;
+            else check(!prepared.revision().native_job || compilation==prepared.revision().native_job,
+                "adaptive candidate has conflicting native compilation witnesses");
             if (native_job) job_installation.emplace(native_job->prepare_plan(prepared.proof(), std::move(compilation)));
             adaptive_state->commit_revision(std::move(prepared), [&](const auto &installation) {
                 const auto &decision = installation.revision();
@@ -702,9 +736,15 @@ struct NetworkCoordinator::Impl {
                     else outputs->replace_unstarted_tasks(next_plan->plan(), decision.revised_stages, &installation.proof());
                     if (job_installation) native_job->install_plan(std::move(*job_installation));
                 };
-                if (installation.proof().graph_replacement())
+                if (installation.proof().graph_replacement()) {
                     dag.replace_unstarted_graph(installation.proof(), decision.revised_stages, install_outputs);
-                else dag.replace_unstarted_tasks(next_plan, decision.revised_stages, install_outputs);
+                    checked_stages.clear();
+                    for (auto it=candidate_bases.begin();it!=candidate_bases.end();) {
+                        if(std::find(decision.retired_stages.begin(),decision.retired_stages.end(),it->first.first)!=decision.retired_stages.end())
+                            it=candidate_bases.erase(it);
+                        else ++it;
+                    }
+                } else dag.replace_unstarted_tasks(next_plan, decision.revised_stages, install_outputs);
                 for (auto stage : decision.revised_stages) checked_stages.erase(stage);
                 for (auto stage : decision.retired_stages) checked_stages.erase(stage);
                 active_plan.swap(next_plan);
@@ -722,7 +762,9 @@ struct NetworkCoordinator::Impl {
                 auto candidate = materialization_observer->prepare_source_revision(base, id, parallelism);
                 check(active_plan == base, "source controller changed installed EP during candidate preparation");
                 if (!candidate) return; // This query never falls through to native rule selection.
-                check(candidate->decision.consumer_stage == id, "source candidate targets a foreign consumer Stage");
+                check(candidate->decision.rule == AdaptiveRule::SourceReplan || candidate->decision.consumer_stage == id,
+                    "source read candidate targets a foreign consumer Stage");
+                const auto consumer = candidate->decision.consumer_stage;
                 if (!adaptive_state) adaptive_state.emplace(base);
                 const AdaptivePlanState::CurrentMaterialization selected = [&](uint32_t producer) {
                     return outputs->materialization_snapshot(producer);
@@ -753,8 +795,8 @@ struct NetworkCoordinator::Impl {
                         .field("plan_sha256", proposed->sha256())
                         .field("stages_after", uint64_t(proposed->plan().stages.size()))
                         .field("tasks_before", uint64_t(tasks_before))
-                        .field("tasks_after", uint64_t(std::any_of(plan().stages.begin(),plan().stages.end(),
-                            [&](const auto &stage) { return stage.id==id; }) ? find_stage(id).tasks.size() : 0));
+                        .field("consumer_stage", consumer)
+                        .field("tasks_after", uint64_t(find_stage(consumer).tasks.size()));
                     diagnostics->events.append(log_message(std::move(record)));
                 });
                 return;

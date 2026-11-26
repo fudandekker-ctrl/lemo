@@ -1,4 +1,20 @@
-p::OutputRef build_distributed_offset(d::LogicalOperator &op,p::DraftPhysicalPlan &draft,
+#include "physical_session_internal.hpp"
+#include <duckdb/main/connection.hpp>
+#include <duckdb/main/client_context.hpp>
+#include "lemo/native_planning/offset.hpp"
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/function/window_function.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/operator/logical_limit.hpp>
+#include <algorithm>
+#include <atomic>
+#include <limits>
+#include <mutex>
+#include <set>
+namespace lemo {
+using namespace native_physical;
+using namespace native_session_detail;
+p::OutputRef NativePlanningSession::Impl::build_distributed_offset(d::LogicalOperator &op,p::DraftPhysicalPlan &draft,
         const std::vector<uint32_t> &path) {
     const auto &limit=op.Cast<d::LogicalLimit>();
     const uint64_t skip=limit.offset_val.Type()==d::LimitNodeType::CONSTANT_VALUE?limit.offset_val.GetConstantValue():0;
@@ -78,3 +94,4 @@ p::OutputRef build_distributed_offset(d::LogicalOperator &op,p::DraftPhysicalPla
     semantic_order[result]=remap_order(order,result,columns);
     return result;
 }
+} // namespace lemo

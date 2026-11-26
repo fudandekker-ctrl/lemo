@@ -1,0 +1,41 @@
+#pragma once
+#include "lemo/spark_task/native_rdd_planning.hpp"
+#include "lemo/catalyst/expressions/sort_order.hpp"
+namespace lemo::execution::window { class WindowExec; }
+namespace lemo::native_rdd_compile_detail {
+namespace e = execution;
+namespace c = catalyst;
+namespace d = duckdb;
+using Correspondence = std::vector<NativeRDDTaskInput>;
+enum class NativeRegionLineage { None, LocalSort, HashShuffle, FinalAggregate };
+void require(bool value,const char *message);
+bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right);
+bool same_native_output_slot(const NativeBatchPlanningRDD &owner, size_t left, size_t right);
+void qualify_native_filter_nullability(const e::FilterExec &filter, const NativeBatchPlanningRDD &parent);
+void qualify_take_ordered_final_output(const NativeTakeOrderedPlanningRDD &rdd);
+bool same_key_reference(const c::Attribute &reference, const c::Attribute &input);
+bool inputless_empty_chain(const NativeBatchPlanningRDD &root);
+NativeBatchPlanningRDD::Ptr local_owner(const NativeBatchPlanningRDD &rdd);
+void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD> &rdd, const e::SparkPlan::Ptr &node,
+        Correspondence &result, bool leaves_only);
+NativeRDDCompiledRegion compile_union_identity(const NativeUnionPlanningRDD &rdd,std::optional<size_t> branch,
+        const std::optional<Schema> &storage_schema);
+const NativeCoalescedPlanningRDD *find_native_coalesced_input(const NativeBatchPlanningRDD &root);
+const NativeUnionPlanningRDD *find_native_union_input(const NativeBatchPlanningRDD &root);
+const NativeWindowPlanningRDD *find_native_window_input(const NativeBatchPlanningRDD &root);
+bool has_local_expand(const NativeBatchPlanningRDD &root);
+NativeRDDCompiledRegion compose_expand_output(NativeRDDCompiledRegion producer, NativeRDDCompiledRegion consumer);
+NativeRDDCompiledRegion compile_take_ordered_phase(const NativeTakeOrderedPlanningRDD &rdd,const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema);
+NativeRDDCompiledRegion compile_take_ordered_shuffle(const NativeShuffledPlanningRDD &rdd,const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema);
+NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitPlanningRDD &rdd,const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema);
+e::PlanningBorrow<const NativeShuffledPlanningRDD> final_hash_input(const NativeAggregatePlanningRDD &aggregate);
+NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage);
+NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregatePlanningRDD &rdd,
+        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage);
+void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Attributes &input);
+void metadata(const e::window::WindowExec &node);
+} // namespace lemo::native_rdd_compile_detail

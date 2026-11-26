@@ -1,4 +1,9 @@
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/collect_metrics_exec.hpp"
+#include "lemo/execution/metrics_completion.hpp"
+#include "lemo/spark_task/metrics.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/protocol/task.hpp"
 #include "lemo/execution/range_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
@@ -225,7 +230,16 @@ void actual_lineage(const Directory &directory) {
             check(part && part->index()==int32_t(i) && source->source_partitions()[i]->partition().id==70+i*9,
                 "source split IDs were incorrectly used as Spark partition indices");
         }
-        rejects([&]{physical->bind_rdd_backend(backend);},"execution started");
+        physical->bind_rdd_backend(backend);
+        check(physical->execute()==rdd && splits.value()==1,"same backend confirmation replayed an executed subtree");
+        auto conflicting=test::native_rdd::backend(services);
+        rejects([&]{physical->bind_rdd_backend(conflicting);},"execution started");
+        auto sibling=planned(fixed,Counter::create());sibling->bind_rdd_backend(conflicting);
+        auto mixed=test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{physical,sibling});
+        rejects([&]{mixed->bind_rdd_backend(backend);},"conflicting RDD backend");
+        rejects([&]{mixed->rdd_backend();},"backend unavailable");
+        check(physical->rdd_backend()==backend && sibling->rdd_backend()==conflicting,
+            "a failed whole-tree confirmation partially changed existing bindings");
         const auto before=trace->compilations.load();
         core=test::native_rdd::export_core<NativeNarrowRDD>(rdd);
         check(trace->compilations==before+1,"owner seals Narrow direct computation once");
@@ -441,6 +455,105 @@ void expand_source_domains(const Directory &directory) {
             "Expand direct attempts reentered the compiler or retained an input lease");
     }
 }
+void collect_metrics(const Directory &directory) {
+    auto services = Services::create(directory.path / "metrics");
+    e::AggregatingAccumulator::NativePtr accumulator;
+    std::shared_ptr<NativeNarrowRDD> core;
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto root = util::ThreadContext::bind_root();
+        auto backend = test::native_rdd::backend(services);
+        auto range = test::native_rdd::make<e::RangeExec>(test::native_rdd::make<c::Range>(0, 6, 1, 2));
+        auto session = services->open_compile_session();
+        auto &connection = session->connection();
+        auto count = bind_native_count_star(connection)->to_aggregate_expression();
+        auto sum = bind_native_sum(connection, range->output()[0])->to_aggregate_expression();
+        auto avg = bind_native_catalyst_aggregate(connection, "avg", {range->output()[0]})->to_aggregate_expression();
+        auto plan = test::native_rdd::make<e::CollectMetricsExec>("observed", e::CollectMetricsExec::Metrics{
+            test::native_rdd::make<c::Alias>(count, "n"), test::native_rdd::make<c::Alias>(sum, "sum"),
+            test::native_rdd::make<c::Alias>(avg, "avg"),
+            test::native_rdd::make<c::Alias>(test::native_rdd::make<c::IsNotNull>(avg), "present")}, range);
+        plan->bind_rdd_backend(backend);
+        accumulator = plan->accumulator();
+        check(accumulator == plan->accumulator() && accumulator->exclude_from_heartbeat() && !accumulator->count_failed_values(),
+            "metrics lost original identity or source completion-only policy");
+        auto empty = accumulator->value();
+        check(accumulator->is_zero() && empty->size() == 1 && empty->GetValue(0, 0).ToString() == "0" &&
+            empty->GetValue(1, 0).IsNull() && empty->GetValue(2, 0).IsNull() && !empty->GetValue(3, 0).GetValue<bool>(),
+            "empty metrics did not use native aggregate defaults");
+        auto all_null = std::dynamic_pointer_cast<e::AggregatingAccumulator>(accumulator->copy_and_reset());
+        d::DataChunk nulls; nulls.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::BIGINT});
+        nulls.SetCardinality(2);
+        nulls.SetValue(0, 0, d::Value(d::LogicalType::BIGINT)); nulls.SetValue(0, 1, d::Value(d::LogicalType::BIGINT));
+        all_null->add(nulls); auto null_value = all_null->value();
+        check(!all_null->is_zero() && null_value->GetValue(0, 0).ToString() == "2" && null_value->GetValue(1, 0).IsNull() &&
+            null_value->GetValue(2, 0).IsNull(), "all-NULL rows were confused with absent input");
+        auto constant = test::native_rdd::make<c::Alias>(test::native_rdd::make<c::Literal>(d::Value::BIGINT(7)), "literal");
+        auto literal_definition = compile_metrics_aggregation(connection, {constant}, {});
+        auto business_source = decode_native_task_fragment(literal_definition.update).sources.at(0);
+        business_source.identity = "unrelated-business-source";
+        register_native_fragment_source(connection, native_source_definition(business_source));
+        check(literal_definition == compile_metrics_aggregation(connection, {constant}, {}) &&
+            decode_native_task_fragment(literal_definition.update).sources.at(0).port == 1 &&
+            decode_native_task_fragment(literal_definition.merge).sources.at(0).port == 2 &&
+            decode_native_task_fragment(literal_definition.result).sources.at(0).port == 2,
+            "metric programs collided with each other or the enclosing source registry");
+        auto literal = e::AggregatingAccumulator::create_native(make_metrics_aggregate_kernel(std::move(literal_definition),
+            NativePlanningServicesAttachment::from(c::qualify_native(services))));
+        d::DataChunk tuples; tuples.InitializeEmpty({}); tuples.SetCardinality(3); literal->add(tuples);
+        check(!literal->is_zero() && literal->value()->GetValue(0, 0).ToString() == "7",
+            "zero-column input lost observed tuples or literal result");
+        check(plan->output() == range->output() && plan->output_partitioning()->fast_equals(*range->output_partitioning()),
+            "metrics changed business output or partitioning");
+        auto ordering = plan->output_ordering(), original = range->output_ordering();
+        check(ordering.size() == original.size(), "metrics changed ordering width");
+        for (size_t i = 0; i < ordering.size(); ++i)
+            check(ordering[i]->fast_equals(*original[i]), "metrics changed business ordering");
+        auto cutoff = test::native_rdd::make<e::LocalLimitExec>(1, plan); cutoff->bind_rdd_backend(backend);
+        auto projected = test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{plan->output()[0]}, plan);
+        projected->bind_rdd_backend(backend);
+        rejects([&] { cutoff->execute(); }, "short-circuit consumer");
+        auto rdd = test::native_rdd::cast<NativeNarrowPlanningRDD>(projected->execute());
+        core = test::native_rdd::export_core<NativeNarrowRDD>(rdd);
+    });
+    heap.collect(); heap.close();
+    // Actual frozen native pipeline runs after planning ownership is gone.
+    Rows business;
+    for (int32_t p = 0; p < 2; ++p) {
+        auto task = std::make_shared<Context>(p, 2); TaskContextScope scope(task);
+        auto iterator = core->compute(*core->partitions()->at(p), *task);
+        const auto rows = drain(iterator); business.insert(business.end(), rows.begin(), rows.end());
+        check(accumulator->is_zero() == (p == 0), "Task-local state escaped before completion");
+        task->mark_task_completed(); iterator.reset();
+        for (const auto &candidate : task->completed_native_metrics()) {
+            auto update = accumulator->native_metric_update(candidate.definition, candidate.state);
+            accumulator->merge_node(*update);
+        }
+    }
+    std::sort(business.begin(), business.end());
+    check(business == Rows({"0", "1", "2", "3", "4", "5"}), "metrics changed original Range rows");
+    auto actual = accumulator->value();
+    check(actual->GetValue(0, 0).ToString() == "6" && actual->GetValue(1, 0).ToString() == "15" &&
+        actual->GetValue(2, 0).GetValue<double>() == 2.5 && actual->GetValue(3, 0).GetValue<bool>(),
+        "native metrics failed count/sum/avg or composed finalization");
+    auto copied = std::dynamic_pointer_cast<e::AggregatingAccumulator>(accumulator->copy());
+    auto blank = std::dynamic_pointer_cast<e::AggregatingAccumulator>(accumulator->copy_and_reset());
+    check(blank->is_zero() && !copied->is_zero(), "metric copy/reset state was aliased");
+    blank->set_state(*copied);
+    rejects([&] { blank->set_state(*accumulator); }, "empty target");
+    blank->reset(); check(!copied->is_zero(), "reset cleared copied source state");
+    copied->merge(*accumulator); copied->merge(*accumulator);
+    check(copied->value()->GetValue(0, 0).ToString() == "18", "merge became idempotent instead of appending");
+    const auto state = accumulator->exported_state();
+    auto prepared = accumulator->prepare_merge(accumulator->definition_identity(), {state});
+    accumulator->reset();
+    check(!e::AggregatingAccumulator::try_commit({prepared}) && accumulator->is_zero(), "stale metric preparation committed");
+    auto fresh = accumulator->prepare_merge(accumulator->definition_identity(), {state});
+    check(e::AggregatingAccumulator::try_commit({fresh}) && !e::AggregatingAccumulator::try_commit({fresh}) &&
+        accumulator->value()->GetValue(0, 0).ToString() == "6", "prepared state did not commit exactly once");
+    rejects([&] { accumulator->prepare_merge(std::string(64, 'f'), {state}); }, "definition mismatch");
+}
+
 void binding_and_empty(const Directory &directory) {
     auto services=Services::create(directory.path/"empty");auto trace=services->trace();
     e::PlanningHeapHost heap;
@@ -449,6 +562,26 @@ void binding_and_empty(const Directory &directory) {
     heap.invoke([&](e::PlanningOwnerAccess &access) {
         auto thread_root=util::ThreadContext::bind_root();
         auto backend=test::native_rdd::backend(services),other=test::native_rdd::backend(services);
+        {
+            d::DuckDB database(nullptr);
+            auto connection=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+            TableDefinition source({},{{7,"key",{TypeKind::Integer},true},{9,"value",{TypeKind::Integer},true}});source.empty_source=true;
+            auto child=planned(source,Counter::create());
+            auto subquery=test::native_rdd::make<e::SubqueryExec>("bounded-subquery-preparation",child,2);
+            check(!backend->subquery_ready(subquery),"a new source subquery has no completed result");
+            backend->prepare_subquery(subquery);backend->prepare_subquery(subquery);
+            rejects([&]{backend->collect_subquery_ready(subquery);},"not ready");
+            d::vector<d::LogicalType> types;for(const auto &attribute:child->output())types.push_back(attribute->data_type());
+            auto empty=std::make_shared<NativeLocalRelationData>(connection,types);
+            auto completed=test::native_rdd::make<e::CollectedSubqueryResult>(catalyst_local_relation_data(empty));
+            backend->install_subquery_result(subquery,completed);
+            check(backend->subquery_ready(subquery) && backend->collect_subquery_ready(subquery)==completed,
+                "same-query prepare publishes one immutable typed empty result");
+            check(!other->subquery_ready(subquery),"another backend cannot consume a foreign preparation");
+            rejects([&]{other->collect_subquery_ready(subquery);},"same-query");
+            rejects([&]{backend->install_subquery_result(subquery,completed);},"already published");
+        }
+
         TableDefinition empty({},{{7,"key",{},true},{9,"value",{},true}});empty.empty_source=true;
         auto splits=Counter::create();
         auto missing=planned(empty,splits);
@@ -509,7 +642,7 @@ void binding_and_empty(const Directory &directory) {
 }
 int main() {
     try {
-        Directory directory;actual_lineage(directory);expand_consumers(directory);expand_source_domains(directory);binding_and_empty(directory);
+        Directory directory;actual_lineage(directory);expand_consumers(directory);expand_source_domains(directory);collect_metrics(directory);binding_and_empty(directory);
         directory.success=true;std::cout<<"native Source/Narrow RDD contracts passed\n";return 0;
     } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

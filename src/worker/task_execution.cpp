@@ -1,3 +1,8 @@
+#include "lemo/rdd/task_context.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/executor/output_writer.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/async_log.hpp"
 #include "lemo/common/query_trace.h"
@@ -31,6 +36,15 @@ namespace lemo {
 namespace fs = std::filesystem;
 void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, PartitionWriteMode mode, std::vector<std::string> *hashes,
     std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &provided_context,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store,std::shared_ptr<BlockSinkFactory> result_store,const UploadIntent &upload_intent) {
+    if (!TaskContext::get()) {
+        auto context = std::make_shared<TaskContextImpl>(NativeExecutionIdentity{spec.identity.query_id,
+            spec.identity.stage_id, spec.identity.task_id, spec.identity.attempt_id}, NativeCancellationView{
+                [] { return false; }, [provided_executor] { if (provided_executor) provided_executor->check_stopped(); }});
+        TaskContextScope scope(context); TaskExecutionErrors errors;
+        context->run_task_with_listeners([&] { execute_task(spec, provided_executor, mode, hashes, runtime_inputs,
+            provided_context, consolidated, blocks, output_store, result_store, upload_intent); }, errors);
+        return;
+    }
     if((output_store || result_store) && !blocks)throw std::invalid_argument("managed output requires a receipt consumer");
     const bool trace = lemo_query_trace_enabled();
     using Clock = std::chrono::steady_clock;
@@ -158,6 +172,41 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                     .field("range_lock_ns", stats.range_lock_ns).field("range_read_ns", stats.range_read_ns);
                 log_task_field(record,spec.identity);emit_log(std::cout,std::move(record));
             });
+        }
+        if (const auto task = TaskContext::get()) {
+            auto candidates = task->seal_native_metric_candidates();
+            std::map<std::pair<int64_t, std::string>, size_t> expected;
+            for (const auto &binding : task_metrics_bindings(*task_native_fragment(spec))) ++expected[{binding.accumulator, binding.definition.identity}];
+            for (const auto &value : candidates) {
+                auto found = expected.find({value.accumulator, value.definition});
+                if (found == expected.end() || !found->second) throw std::logic_error("unexpected native metrics candidate");
+                --found->second;
+            }
+            for (auto &value : expected) while (value.second > 0) {
+                candidates.push_back({value.first.first, value.first.second, {}}); --value.second;
+            }
+            size_t ordinal = 0;
+            for (const auto &value : candidates) {
+                TaskMetricStateFile receipt; receipt.accumulator = value.accumulator; receipt.definition = value.definition;
+                receipt.zero = !value.state;
+                if (value.state && value.state->batch().ColumnCount()) {
+                    const auto &native = value.state->batch();
+                    const auto name = "metric_" + std::to_string(ordinal) + ".parquet";
+                    const auto types = native.GetTypes();
+                    auto schema = native_intermediate_schema(types);
+                    ParquetOutputWriter writer(executor, schema, {temporary / name});
+                    writer.set_file_metadata({{native_boundary_metadata_key, native_boundary_metadata(
+                        std::vector<duckdb::LogicalType>(types.begin(), types.end()))}});
+                    NativeBoundaryEncoder encoder;
+                    auto &storage = encoder.encode(const_cast<duckdb::DataChunk &>(native));
+                    writer.append(reinterpret_cast<duckdb_data_chunk>(&storage));
+                    const auto written = writer.finish();
+                    if (written.size() != 1 || written[0].rows != 1) throw std::logic_error("metric state writer must produce one native row");
+                    const auto digest = fingerprint_local_file(temporary / name);
+                    receipt.path = committed / name; receipt.bytes = digest.bytes; receipt.sha256 = digest.sha256;
+                }
+                manifest.metrics.push_back(std::move(receipt)); ++ordinal;
+            }
         }
         executor.check_stopped();
     }

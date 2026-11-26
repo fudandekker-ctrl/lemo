@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/range.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parser/parser.hpp>

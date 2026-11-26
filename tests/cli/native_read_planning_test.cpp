@@ -401,6 +401,74 @@ void contracts() {
     if (concurrent_failure) std::rethrow_exception(concurrent_failure);
     check(observed_owner && !util::ThreadContext::is_bound(),
         "multiple actual callers finish without leaking a main-thread binding");
+    // Complete application path, including source grouping extraction,
+    // requirements, native Partial/Shuffle/Final and EP validation.
+    for (bool filtered : {false,true}) {
+        auto grouped=query;auto &block=grouped.native_blocks[0];
+        const auto value=test::query_column(grouped,1,"value");
+        auto key=std::make_shared<BoundExpression>(BoundExpression{
+            ExpressionKind::IsNull,{TypeKind::Boolean},false,0,0,{},{},0,{value}});
+        block.aggregation=true;block.groups={key};
+        block.aggregates={{"count_star",{TypeKind::BigInt},{},false,filtered?block.filter:Expression{}}};
+        const auto count=test::aggregate_reference({TypeKind::BigInt},1,false);
+        block.having=comparison_expression(">",count,integer_expression(0));
+        test::query_outputs(grouped,{{"null_key",std::make_shared<BoundExpression>(*key)},{"rows",count}});
+        auto grouped_result=application.compile(grouped,{{"orders",fixed}},conf,configuration,
+            identity(),session_identity(),check_cancelled,block.output_schema);
+        check(grouped_result.query.validation && grouped_result.query.stages.size()>=2 &&
+            grouped_result.public_schema.fields.size()==2 && grouped_result.query.result_action_factory,
+            "computed nullable-input grouping, FILTER and HAVING reach validated native aggregate stages");
+    }
+    for (unsigned distinct_mode : {0U,1U,2U}) {
+        auto grouped=query;auto &block=grouped.native_blocks[0];
+        const auto key=test::query_column(grouped,1,"key"),value=test::query_column(grouped,1,"value");
+        auto null_key=std::make_shared<BoundExpression>(BoundExpression{
+            ExpressionKind::IsNull,{TypeKind::Boolean},false,0,0,{},{},0,{value}});
+        block.aggregation=true;block.groups={null_key};
+        block.aggregates.clear();
+        std::vector<BoundProjection> outputs{{"null_key",null_key}};
+        const std::vector<std::pair<std::string,DataType>> functions{{"count",{TypeKind::BigInt}},
+            {"sum",{TypeKind::Decimal,38,0}},{"avg",{TypeKind::Double}},
+            {"min",{TypeKind::BigInt}},{"max",{TypeKind::BigInt}}};
+        for (size_t i=0;i<functions.size();++i) {
+            const auto &function=functions[i];
+            const auto argument=distinct_mode==2 && i%2?key:value;
+            block.aggregates.push_back({function.first,function.second,{argument},distinct_mode!=0,block.filter});
+            outputs.push_back({function.first,test::aggregate_reference(function.second,uint32_t(i+1),i!=0)});
+        }
+        test::query_outputs(grouped,outputs);
+        auto planned=application.compile(grouped,{{"orders",fixed}},conf,configuration,
+            identity(),session_identity(),check_cancelled,block.output_schema);
+        check(planned.query.validation && planned.query.stages.size()>=2 && planned.public_schema.fields.size()==6,
+            "common aggregates and shared/multiple DISTINCT FILTER domains retain native states and public result types");
+    }
+    for (bool aggregate : {false,true}) {
+        auto input=query;auto &block=input.native_blocks[0];
+        const auto key=test::query_column(input,1,"key"),value=test::query_column(input,1,"value");
+        const auto computed=arithmetic_expression(ExpressionKind::Multiply,
+            arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),value);
+        block.filter=comparison_expression(">",computed,integer_expression(0));
+        if (aggregate) {
+            auto group=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Coalesce,{TypeKind::BigInt},false,
+                0,0,{},{},0,{value,integer_expression(0)}});
+            block.aggregation=true;block.groups={group};
+            block.aggregates={{"count",{TypeKind::BigInt},{computed},false,{}}};
+            const auto rows=test::aggregate_reference({TypeKind::BigInt},1,false);
+            block.having=comparison_expression(">",rows,integer_expression(0));
+            test::query_outputs(input,{{"key",group},{"rows",rows}});
+        } else {
+            auto condition=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::IsNull,{TypeKind::Boolean},false,
+                0,0,{},{},0,{value}});
+            auto branch=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Case,{TypeKind::BigInt},true,
+                0,0,{},{},0,{condition,integer_expression(0),computed}});
+            test::query_outputs(input,{{"result",branch}});
+        }
+        auto planned=application.compile(input,{{"orders",fixed}},conf,configuration,
+            identity(),session_identity(),check_cancelled,block.output_schema);
+        check(planned.query.validation && !planned.query.stages.empty() && planned.query.result_action_factory &&
+            planned.public_schema.fields.size()==size_t(aggregate?2:1),
+            "general arithmetic and conditional/grouped consumers reach the formal native application result");
+    }
     auto bad = query; bad.native_blocks[0].distinct = true;
     unsupported([&] { application.compile(bad, {{"orders",fixed}}, conf, configuration,
         identity(), session_identity(), check_cancelled); });

@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/aggregate_state_binding.hpp"
 #include "lemo/native_planning/state.hpp"
 #include <duckdb/main/database.hpp>

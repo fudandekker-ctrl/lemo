@@ -4,6 +4,7 @@
 namespace lemo::execution::adaptive { class AQEShuffleReadExec; }
 namespace lemo::native_aqe_detail { struct SourceObserverEnvelope; class SourceOwnerObserver; }
 namespace lemo {
+class NativeSourceReplanPrefix;
 // One execution's owner-local registry. It issues real native runtimes but never
 // constructs/publishes QueryStages; the source controller supplies its records.
 class NativeSourceShuffleStageRegistry final : public execution::PlanningHeapObject {
@@ -33,6 +34,24 @@ public:
     Ptr prepare_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
         std::shared_ptr<const ExecutionPlanSnapshot> proposed, std::vector<NativeShuffleQueryStageBinding>) const;
     void install_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, Ptr prepared) const;
+    // Compilation may inspect only this installed version and actual current
+    // source records. A pending Stage is a valid boundary, not a completed input.
+    void validate_replan_base(std::shared_ptr<const ExecutionPlanSnapshot>) const;
+    NativeShuffleQueryStageBinding replan_input(
+        execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>) const;
+    struct ReplanBinding {
+        NativeShuffleQueryStageBinding binding;
+        std::vector<execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>> aliases;
+        // Running/frozen domains may remain owned after leaving result lineage.
+        // Ownership does not make such a domain a required Result input.
+        bool required = true;
+    };
+    std::vector<ReplanBinding> replan_bindings(std::shared_ptr<const ExecutionPlanSnapshot>) const;
+    // Consume the original Coordinator's installed receipt for a sealed compiled
+    // suffix. This changes binding/dependency metadata only; runtimes, records,
+    // historical publications and the original output digest retain their owner.
+    void install_source_revision(const NativeSourceReplanPrefix &,
+        std::shared_ptr<const ExecutionPlanSnapshot> installed) const;
     // Construct a source-owned child substitution from an already issued
     // Exchange. This records exact derived identity; it never looks up a
     // caller-created clone by equality, canonical form or name.

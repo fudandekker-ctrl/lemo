@@ -46,6 +46,7 @@ lemo_label_tests(ut
   native_shuffle_host
   rdd_info_factory
   catalyst_query_ingress
+  catalyst_query_type_coercion
   native_fixed_source_contract
   native_fixed_scan_contract
   native_analyzer_settings
@@ -399,6 +400,7 @@ lemo_label_tests(it
   catalyst_operation_patterns
   catalyst_rewrite_distinct_aggregates
   catalyst_native_aggregate
+  native_fragment_shared
   native_aggregate_state_binding
   catalyst_array_item
   catalyst_cast
@@ -649,6 +651,7 @@ lemo_label_tests(plan
   native_shuffle_host
   rdd_info_factory
   catalyst_query_ingress
+  catalyst_query_type_coercion
   native_fixed_source_contract
   native_fixed_scan_contract
   native_analyzer_settings
@@ -845,6 +848,7 @@ lemo_label_tests(plan
   catalyst_operation_patterns
   catalyst_rewrite_distinct_aggregates
   catalyst_native_aggregate
+  native_fragment_shared
   native_aggregate_state_binding
   catalyst_equivalent_expressions
   catalyst_physical_aggregation

@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_type_coercion.hpp"
 #include "lemo/native_planning/catalyst_conversion_failure.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"

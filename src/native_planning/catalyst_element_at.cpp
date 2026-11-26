@@ -1,6 +1,7 @@
 // Source: Spark 4.0.1 ElementAt, 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Native: DuckDB 2.0.0 scalar/generic/invoke.cpp, scalar/list/list_extract.cpp,
 // MAP map_extract_value. DuckDB owns vector execution, equality and memory.
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_element_at.hpp"
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>

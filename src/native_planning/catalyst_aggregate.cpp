@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include <duckdb/function/aggregate/distributive_functions.hpp>
 #include <core_functions/aggregate/distributive_functions.hpp>
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
@@ -698,6 +699,12 @@ std::optional<bool> native_first_ignore_nulls(duckdb::Connection &connection, co
         if (qualified && actual->BindInfo()) qualified = actual->BindInfo()->Equals(*expected->BindInfo());
     });
     return qualified ? std::optional<bool>(ignore) : std::nullopt;
+}
+bool native_boolean_first(duckdb::Connection &connection,const catalyst::AggregateFunction &function) {
+    return function.children().size()==1 && function.data_type()==duckdb::LogicalType::BOOLEAN &&
+        function.children()[0]->data_type()==duckdb::LogicalType::BOOLEAN &&
+        !function.type_annotations() && !function.children()[0]->type_annotations() &&
+        native_first_ignore_nulls(connection,function)==std::optional<bool>(false);
 }
 bool native_metadata_only_aggregate(duckdb::Connection &connection, const catalyst::AggregateFunction &function) {
     const auto *native = dynamic_cast<const catalyst::NativeAggregateFunction *>(&function);

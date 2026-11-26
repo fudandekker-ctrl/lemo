@@ -1,4 +1,6 @@
+#include "lemo/spark_task/completed_subquery.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
+#include "lemo/spark_task/metrics.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/spark_task/aggregate.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -424,7 +426,8 @@ NativeLimitBounds take_ordered_bounds(const e::TakeOrderedAndProjectExec &node,N
 NativeCollectLimitBinding::GCArgs NativeCollectLimitBinding::prepare(e::PlanningOwnerAccess &access,
         e::PlanningBorrow<const e::CollectLimitExec> node, NativeCollectLimitScope scope,
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
-    auto actual = access.cast<const e::CollectLimitExec>(node->clone());
+    if (node->limit() >= 0) require_native_metrics_full_input(node->child());
+    auto actual = access.cast<const e::CollectLimitExec>(clone_native_region(node));
     const auto bounds = collect_bounds(*node, scope);
     auto layout = native_rdd_output_layout(parent);
     validate_prepared(*node, actual, scope, bounds.count, bounds.skip, layout, *parent);
@@ -478,7 +481,8 @@ void NativeCollectLimitBinding::validate_prepared(const e::CollectLimitExec &nod
 NativeTakeOrderedBinding::GCArgs NativeTakeOrderedBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::TakeOrderedAndProjectExec> node, NativeTakeOrderedScope scope,
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
-    auto actual = access.cast<const e::TakeOrderedAndProjectExec>(node->clone());
+    require_native_metrics_full_input(node->child());
+    auto actual = access.cast<const e::TakeOrderedAndProjectExec>(clone_native_region(node));
     const auto bounds = take_ordered_bounds(*node, scope);
     auto layout = native_rdd_output_layout(parent);
     auto orders = bind_take_ordered(connection, *node);
@@ -486,7 +490,7 @@ NativeTakeOrderedBinding::GCArgs NativeTakeOrderedBinding::prepare(e::PlanningOw
     validate_prepared(*node, actual, scope, bounds.count, bounds.skip, layout, orders, ordinals, *parent);
     if (scope == NativeTakeOrderedScope::Final) {
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(node->child()->output()));
-        for (const auto &project : node->project_list()) (void)compiler.compile(project);
+        for (const auto &project : node->project_list()) (void)compiler.compile(completed_native_subqueries(project));
     }
     auto stored_orders = c::FieldCodec<c::SortOrder::Ordering>::store(access, orders);
     return {{access.member(actual), scope, bounds.count, bounds.skip, access.member(layout), std::move(stored_orders), std::move(ordinals)}};
@@ -551,7 +555,8 @@ void NativeTakeOrderedBinding::revalidate(d::Connection &connection, const e::Ta
 
 NativeLimitBinding::GCArgs NativeLimitBinding::prepare(e::PlanningOwnerAccess &access,
         e::PlanningBorrow<const e::BaseLimitExec> node, e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
-    auto actual = access.cast<const e::BaseLimitExec>(node->clone());
+    if (node->limit() >= 0) require_native_metrics_full_input(node->child());
+    auto actual = access.cast<const e::BaseLimitExec>(clone_native_region(node));
     const auto global = access.cast<const e::GlobalLimitExec>(node);
     const auto scope = global ? NativeLimitScope::Global : NativeLimitScope::Local;
     const auto upper = node->limit(); const auto offset = global ? global->offset() : 0;
@@ -833,12 +838,12 @@ void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanni
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node,
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent, Schema schema) {
-    return prepare_actual(access, connection, access.cast<const e::aggregate::HashAggregateExec>(node->clone()), false, parent, std::move(schema));
+    return prepare_actual(access, connection, access.cast<const e::aggregate::HashAggregateExec>(clone_native_region(node)), false, parent, std::move(schema));
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::aggregate::SortAggregateExec> node,
         e::PlanningBorrow<const NativeBatchPlanningRDD> parent, Schema schema) {
-    return prepare_actual(access, connection, access.cast<const e::aggregate::SortAggregateExec>(node->clone()), true, parent, std::move(schema));
+    return prepare_actual(access, connection, access.cast<const e::aggregate::SortAggregateExec>(clone_native_region(node)), true, parent, std::move(schema));
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(e::PlanningOwnerAccess &access,
         d::Connection &connection, e::SparkPlan::Ptr actual, bool is_sort,
@@ -994,7 +999,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         const auto call=request.aggregate_expressions[i];
         const auto function=call ? access.cast<const c::NativeAggregateFunction>(call->aggregate_function()) :
             e::PlanningBorrow<const c::NativeAggregateFunction>{};
-        independent_or_representative &= function && (!function->order_dependent() || representatives[i]!=no_representative);
+        independent_or_representative &= function && (!function->order_dependent() || representatives[i]!=no_representative || native_boolean_first(connection,*function));
     }
     const bool regular_keys = !is_sort && !keys_only && !groups.empty() && !has_distinct && independent_or_representative;
     if (regular_keys && phase == c::AggregateMode::Partial) {
@@ -1065,7 +1070,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             } else distinct_role = NativeCountDistinctRole::FinalCount;
         }
         const auto function=access.cast<const c::NativeAggregateFunction>(expression->aggregate_function());
-        require(function && (!function->order_dependent() || mixed_two_distinct || rewritten_first ||
+        require(function && (!function->order_dependent() || native_boolean_first(connection,*function) || mixed_two_distinct || rewritten_first ||
             representatives[i]!=no_representative ||
             (phase == c::AggregateMode::Final && native_first_ignore_nulls(connection,*function).has_value())),"native aggregate RDD requires frozen order-independent native aggregate functions");
         const auto buffers=function->agg_buffer_attributes(), incoming=function->input_agg_buffer_attributes();
@@ -1129,7 +1134,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         for (size_t i=0;i<request.aggregate_expressions.size();++i) {
             const auto &call=request.aggregate_expressions[i];
             const auto function=access.cast<const c::NativeAggregateFunction>(call->aggregate_function());
-            require(function && (!function->order_dependent() || multi_distinct_upper || representatives[i]!=no_representative),
+            require(function && (!function->order_dependent() || native_boolean_first(connection,*function) || multi_distinct_upper || representatives[i]!=no_representative),
                 "native Final First lost its actual singleton or grouping-representative Partial proof");
         }
         if (!shuffle) {
@@ -1465,7 +1470,7 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
 
 NativeWindowBinding::GCArgs NativeWindowBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::window::WindowExec> node, e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
-    auto actual = access.cast<const e::window::WindowExec>(node->clone());
+    auto actual = access.cast<const e::window::WindowExec>(clone_native_region(node));
     auto layout = native_rdd_output_layout(parent);
     auto hash = window_parent_scope(*node, *parent);
     validate_prepared(*node, actual, layout, hash, *parent);

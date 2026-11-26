@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include <duckdb/common/types/data_chunk.hpp>
 
 namespace lemo {

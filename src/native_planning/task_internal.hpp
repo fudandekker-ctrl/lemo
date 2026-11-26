@@ -1,0 +1,18 @@
+#pragma once
+#include "lemo/native_planning/task.hpp"
+namespace lemo::native_task_detail {
+namespace d = duckdb;
+using RegionPlans = std::map<uint32_t, std::shared_ptr<NativeLogicalPlan>>;
+NativeFragmentSource native_source(const NativeTaskSource &source);
+bool wire_type_matches(const DataType &wire,const d::LogicalType &type);
+std::vector<NativeFragmentSource> task_sources(d::Connection &connection,const NativeTaskFragment &fragment);
+NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragment &fragment);
+d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connection,
+    const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata,
+    const NativeTaskOutputFactory &outputs = {}, const NativeTaskRegion *cached = nullptr,
+    std::optional<NativeRegionRecipeSelection> recipe = {});
+d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
+    const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
+    const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references = nullptr);
+void lower_map_joins(d::unique_ptr<d::LogicalOperator> &root);
+} // namespace lemo::native_task_detail

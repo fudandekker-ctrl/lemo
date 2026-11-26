@@ -1,0 +1,38 @@
+--- a/src/include/duckdb/execution/operator/aggregate/ungrouped_aggregate_state.hpp
++++ b/src/include/duckdb/execution/operator/aggregate/ungrouped_aggregate_state.hpp
+@@ -17,7 +17,7 @@
+ struct DistinctAggregateData;
+ struct LocalUngroupedAggregateState;
+ 
+-struct UngroupedAggregateState {
++struct DUCKDB_API UngroupedAggregateState {
+ 	explicit UngroupedAggregateState(const vector<unique_ptr<Expression>> &aggregate_expressions);
+ 	UngroupedAggregateState(const UngroupedAggregateState &global_state);
+ 	~UngroupedAggregateState();
+@@ -40,7 +40,7 @@
+ 	unique_array<idx_t> counts;
+ };
+ 
+-struct GlobalUngroupedAggregateState {
++struct DUCKDB_API GlobalUngroupedAggregateState {
+ public:
+ 	GlobalUngroupedAggregateState(Allocator &client_allocator, const vector<unique_ptr<Expression>> &aggregates)
+ 	    : client_allocator(client_allocator), allocator(client_allocator), state(aggregates) {
+@@ -64,7 +64,7 @@
+ 	void Finalize(DataChunk &result, idx_t column_offset = 0);
+ };
+ 
+-struct LocalUngroupedAggregateState {
++struct DUCKDB_API LocalUngroupedAggregateState {
+ public:
+ 	explicit LocalUngroupedAggregateState(GlobalUngroupedAggregateState &gstate);
+ 
+@@ -79,7 +79,7 @@
+ 	void Sink(DataChunk &payload_chunk, idx_t payload_idx, idx_t aggr_idx, idx_t count);
+ };
+ 
+-struct UngroupedAggregateExecuteState {
++struct DUCKDB_API UngroupedAggregateExecuteState {
+ public:
+ 	UngroupedAggregateExecuteState(ClientContext &context, const vector<unique_ptr<Expression>> &aggregates,
+ 	                               const vector<LogicalType> &child_types);

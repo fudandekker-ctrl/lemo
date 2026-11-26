@@ -68,6 +68,15 @@ Task::Accumulators Task::collect_accumulator_updates(bool task_failed) const {
     const auto internal_metrics = current_context->task_metrics();
     if (!internal_metrics) throw std::logic_error("Task context has no internal TaskMetrics");
     auto result = internal_metrics->non_zero_internal_accums();
+    if (!task_failed && current_context->is_completed()) {
+        for (const auto &metric : current_context->completed_native_metrics()) {
+            const auto original = util::AccumulatorContext::get(metric.accumulator);
+            // A late update after the query releases its original is no longer
+            // observable, matching driver-side accumulator cleanup.
+            if (original) result.push_back(original->native_metric_update(metric.definition, metric.state));
+        }
+    }
+
     const auto external_metrics = current_context->task_metrics();
     if (!external_metrics) throw std::logic_error("Task context has no external TaskMetrics");
     auto external = external_metrics->with_external_accums([&](const auto &values) {

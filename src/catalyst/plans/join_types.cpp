@@ -90,6 +90,16 @@ std::string ExistenceJoin::sql() const { throw std::logic_error("ExistenceJoin i
 std::string ExistenceJoin::to_string() const { return "ExistenceJoin(" + exists()->simple_string() + ')'; }
 bool ExistenceJoin::same_parameters(const JoinType &other) const { return exists()->fast_equals(*static_cast<const ExistenceJoin &>(other).exists()); }
 size_t ExistenceJoin::parameter_hash() const { return exists()->hash_code(); }
+NullableMarkJoin::GCArgs NullableMarkJoin::prepare(PlanningOwnerAccess &access, AttributePtr exists) {
+    if (!exists || exists->data_type() != duckdb::LogicalType::BOOLEAN || !exists->nullable()) throw std::invalid_argument("null NullableMarkJoin attribute");
+    return {{access.member(exists)}};
+}
+NullableMarkJoin::NullableMarkJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : JoinType(access), fields_(std::move(args.fields)) {}
+std::string NullableMarkJoin::sql() const { throw std::logic_error("NullableMarkJoin is an internal join type without SQL generation"); }
+std::string NullableMarkJoin::to_string() const { return "NullableMarkJoin(" + exists()->simple_string() + ')'; }
+bool NullableMarkJoin::same_parameters(const JoinType &other) const { return exists()->fast_equals(*static_cast<const NullableMarkJoin &>(other).exists()); }
+size_t NullableMarkJoin::parameter_hash() const { return exists()->hash_code(); }
 NaturalJoin::GCArgs NaturalJoin::prepare(PlanningOwnerAccess &access, Ptr type) {
     if (!type || !natural_supported(*type)) throw std::invalid_argument("Unsupported natural join type " + (type ? type->to_string() : "null"));
     return {{access.member(type)}};

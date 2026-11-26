@@ -11,24 +11,39 @@ struct NativeRDDExecution;
 struct NativeShuffleQueryStageBinding;
 struct NativeJobCaptures;
 class NativeShuffledPlanningRDD;
+using NativeRDDPath = std::vector<uint32_t>;
 // Non-retaining association minted by actual lowering. It proves which live
 // physical plan produced this validated EP, without rooting that graph in the
 // sealed artifact or creating another planning/selection authority.
 class NativeResultPlanBinding final {
 public:
+    struct ReadInput {
+        uint32_t stage = 0, task = 0, port = 0, original_partition = 0, exchange = 0;
+        std::optional<uint32_t> read_group;
+        uint32_t computation = 0, computation_port = 0;
+    };
     NativeResultPlanBinding() = default;
     bool matches(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::SparkPlan>, const CompiledQuery &) const;
     NativeShuffleQueryStageBinding source_shuffle(execution::PlanningOwnerAccess &,
         execution::PlanningBorrow<const NativeShuffledPlanningRDD>, const CompiledQuery &) const;
+    const std::vector<ReadInput> &source_read(execution::PlanningOwnerAccess &, const NativeRDDPath &,
+        execution::PlanningRDD::Ptr occurrence, const CompiledQuery &) const;
 private:
+    struct ReadBinding {
+        NativeRDDPath path;
+        execution::PlanningObjectIdentity occurrence;
+        std::shared_ptr<const std::vector<ReadInput>> inputs;
+    };
     struct ShuffleBinding {
         execution::PlanningObjectIdentity reader, exchange;
         int32_t shuffle;
         uint32_t id, producer, port, buckets;
     };
     std::vector<ShuffleBinding> shuffles_;
+    std::vector<ReadBinding> reads_;
     friend NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr,
-        physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &, execution::PlanningDispatcher, NativeJobCaptures *);
+        physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &, execution::PlanningDispatcher,
+        NativeJobCaptures *, const std::vector<NativeRDDPath> &);
     NativeResultPlanBinding(execution::PlanningObjectIdentity plan, std::shared_ptr<const ExecutionPlanValidation> validation)
         : plan_(std::move(plan)), validation_(std::move(validation)) {}
     execution::PlanningObjectIdentity plan_;
@@ -50,5 +65,6 @@ struct NativeRDDExecution {
 // this function neither resolves latest nor acquires a new pin or Task lease.
 NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr,
     physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &storage_output_schema = {},
-    execution::PlanningDispatcher planning_owner = {}, NativeJobCaptures *action_captures = nullptr);
+    execution::PlanningDispatcher planning_owner = {}, NativeJobCaptures *action_captures = nullptr,
+    const std::vector<NativeRDDPath> &source_read_paths = {});
 } // namespace lemo

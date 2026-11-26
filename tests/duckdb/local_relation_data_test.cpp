@@ -1,4 +1,5 @@
 #include "lemo/duckdb/local_relation_data.hpp"
+#include <duckdb.hpp>
 #include "lemo/duckdb/planning_connection.hpp"
 #include <duckdb/common/types/column/column_data_collection.hpp>
 #include <future>

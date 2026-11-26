@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/scan_preparation.hpp"
 #include "lemo/duckdb/types.hpp"
 #include <duckdb/main/relation/table_function_relation.hpp>
