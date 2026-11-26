@@ -386,6 +386,8 @@ public:
     Ptr right_input() const;
     execution::PlanningBorrow<const NativeShuffledPlanningRDD> left() const;
     execution::PlanningBorrow<const NativeShuffledPlanningRDD> right() const;
+    static bool matches_hash_input_key(Ptr, execution::PlanningBorrow<const NativeShuffledPlanningRDD>,
+        size_t, catalyst::Expression::Ptr);
     std::shared_ptr<NativeJoinRDD> typed_core() const;
     Ptr boundary_rdd() const override;
     execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override;

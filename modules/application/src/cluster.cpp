@@ -299,6 +299,7 @@ bool run_cluster_cli(int argc,char **argv) {
         PlanningEngine planning_engine = PlanningEngine::DuckDB;
         bool planning_engine_set = false;
         lemo::JoinStrategy strategy=lemo::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=true;
+        bool source_exchange_reuse=false;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
         uint64_t non_equi_broadcast_max_rows=lemo::NativePlanningOptions{}.non_equi_broadcast_max_rows;
         lemo::TableCatalog tables;std::map<std::string,std::string> catalog_tables,managed_namespaces;
@@ -368,6 +369,7 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--exchange-reuse") {
                 require(value=="on" || value=="off","--exchange-reuse requires on|off");
                 exchange_reuse=value=="on";
+                source_exchange_reuse=exchange_reuse;
             }
             else if(option=="--reuse-hash-partitioning") {
                 require(value=="on" || value=="off","--reuse-hash-partitioning requires on|off");
@@ -602,7 +604,7 @@ bool run_cluster_cli(int argc,char **argv) {
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const bool source_aqe_enabled = execution_options.aqe_enabled;
         const bool source_coalesce_enabled = execution_options.aqe_rules.coalesce;
-        const auto lower_with_scope = [read_manager,catalog_tables,managed_target,planning_runtime,spark_read_application,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,source_aqe_enabled,source_coalesce_enabled,reuse_hash_partitioning,exchange_reuse,state_aggregates](const lemo::NativeQuery &plan,uint32_t partitions,const std::string &principal,const lemo::PlanningCheck &check_cancelled,
+        const auto lower_with_scope = [read_manager,catalog_tables,managed_target,planning_runtime,spark_read_application,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,source_aqe_enabled,source_coalesce_enabled,source_exchange_reuse,reuse_hash_partitioning,exchange_reuse,state_aggregates](const lemo::NativeQuery &plan,uint32_t partitions,const std::string &principal,const lemo::PlanningCheck &check_cancelled,
             std::optional<lemo::MetadataIntegerEquality> delete_equality,
             const std::vector<std::string> &rewrite_files, bool master_scan, PlanningEngine engine, lemo::PlanningJobExecutor *jobs=nullptr) {
                 const auto scope=read_manager?read_manager->create():std::shared_ptr<lemo::MetadataReadScope>{};
@@ -633,7 +635,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     if (delete_equality || !rewrite_files.empty())
                         throw lemo::ClusterQueryError("0A000", "Spark planning engine is limited to read SELECT requests");
                     auto preparation = lemo::prepare_native_read_query(
-                        plan, partitions, native_options, source_aqe_enabled, source_coalesce_enabled);
+                        plan, partitions, native_options, source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse);
                     auto fixed_jobs = lemo::bind_metadata_read_jobs(jobs, read_manager.get(), fixed,
                         [&](const std::string &name) {
                             const auto dynamic = managed_target(name);

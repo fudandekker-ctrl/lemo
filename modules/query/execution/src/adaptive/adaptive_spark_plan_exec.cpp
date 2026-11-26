@@ -28,6 +28,7 @@
 #include "lemo/execution/adaptive/aqe_utils.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/execution/bucketing/coalesce_buckets_in_join.hpp"
 #include "lemo/execution/bucketing/disable_unnecessary_bucketed_scan.hpp"
 #include "lemo/execution/remove_redundant_projects.hpp"
@@ -606,8 +607,8 @@ AdaptiveSparkPlanExec::LogicalPtr AdaptiveSparkPlanExec::replace_with_query_stag
                 shuffle && access.cast<const exchange::ReusedExchangeExec>(shuffle->plan())) {
             occurrence = current->collect_first<SparkPlan::Ptr>([&](const auto &node) -> std::optional<SparkPlan::Ptr> {
                 auto project = access.cast<const ProjectExec>(node);
-                if (!project || project->child() != stage ||
-                        !access.cast<const c::RepartitionByExpression>(project->logical_link())) return {};
+                if (!project || project->child() != stage || !project->logical_link() ||
+                        !project->get_tag_value(reuse::ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE).value_or(false)) return {};
                 const auto input = stage->output();
                 const auto expressions = project->project_list();
                 if (input.size() != expressions.size()) return {};

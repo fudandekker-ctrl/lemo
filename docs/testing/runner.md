@@ -176,6 +176,8 @@ Spark 翻译版 AQE 使用 `--tests pg_resident --case spark-aqe`；`spark-aqe-o
 
 `--tests pg_resident --case spark-ordered-region` 只运行一条 PG 自连接聚合，检查 Spark 执行计划中有序 Inner Join Region 的 Task86 能力和 DuckDB 完整行袋。
 
+`--tests pg_resident --case spark-shared-shuffle` 显式启用 Spark Exchange 复用，检查自连接两个输入端口引用同一个 Hash Shuffle 生产 Stage，并核对 DuckDB 完整行袋。
+
 Source 候选图重新 lowering 与安装的聚焦选择为 `--tests native_aqe_source_graph`，使用同一 native AQE 可执行制品的独立场景，覆盖运行时空计算、独立关闭与新 Hash cut/旧 cut 退休；Job 元数据和回执边界由 `native_job` 补充。登记或单项通过不代表完整 AQE 恢复矩阵通过，状态归 [AQE 参考](../reference/spark-aqe.md)。
 
 `pg_aggregate_demand` 对有限消费、可失败参数的分区窗口显式核对 Stage 前能力拒绝，依据[单任务准入](../design/planning/compilation.md#stage-生成前的单任务检查)；同组无分区窗口、过滤、LIMIT/OFFSET、零需求及帧内错误继续对照原生结果，不能把本地 oracle 的执行资格等同于分布式准入。

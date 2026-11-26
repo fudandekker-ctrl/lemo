@@ -663,6 +663,28 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         } else if(topk_body && topk_final) {
             const auto &phase=*topk->phase_binding();const auto &input=phase.input_layout()->business_attributes();
             value_references=projected_references(phase.actual()->project_list(),input,passthrough_references(input,input_columns));
+        } else if (join_body && region.parents.at(0) == region.parents.at(1)) {
+            const auto &parent = outputs.at(region.parents[0]);
+            for (auto input : {join->left_input(), join->right_input()}) {
+                std::vector<e::SparkPlan::Ptr> steps;
+                for (auto leaf = input; auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf);
+                        leaf = narrow->parent()) steps.push_back(narrow->region());
+                auto current = parent.layout->business_attributes();
+                auto references = passthrough_references(current, input_columns);
+                for (auto step = steps.rbegin(); step != steps.rend(); ++step) {
+                    require((*step)->children().size() == 1 && same_attributes((*step)->children()[0]->output(), current),
+                        "native shared Join input lost its actual child attributes");
+                    if (auto project = ::lemo::native_project_view(*step))
+                        references = projected_references(project->project_list(), current, references);
+                    current = (*step)->output();
+                }
+                require(same_attributes(current, input->region()->output()) &&
+                    std::all_of(references.begin(), references.end(), [](const auto &value) { return bool(value); }),
+                    "native shared Join input requires direct producer columns");
+            }
+            // Two reads of the same dataset can contribute different rows to
+            // one joined tuple. Do not inherit a single ValueId for both sides.
+            value_references.resize(layout->business_attributes().size());
         } else if (expand) {
             // Every generated ordinal is a new value, including equal ExprIds.
             value_references.resize(layout->business_attributes().size());
