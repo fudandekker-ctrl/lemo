@@ -3564,7 +3564,7 @@
       "status": "方案成型",
       "published": true,
       "accepted": false,
-      "delivery": "5d27c295e 安装内核已发布main；候选输入边界和临时编译源码已写入，待发布。前缀/读取域合并、Job/registry/source回执未接通，完整包继续。未编译/测试/review，无报告。",
+      "delivery": "5d27c295e 安装内核及 5b2062ed6 候选输入边界/临时编译已发布main；前缀/读取域合并、Job/registry/source回执未接通，完整包继续。未编译/测试/review，无报告。",
       "next": "实现真实物化前缀替换和每个source读取域的Task重放、版本ID/退休域，以及Job/registry与source采用/安装回执；临时图不可直接执行，保旧gate直到完整交接。",
       "note": "固定Stage/父域是当前读区间安装限制，不是目标架构约束；用户已澄清该方向属于既定设计，不重复索要方向确认。纯读普通Hash完整后缀，保已物化/运行域与原状态权威；不扩Broadcast/Range runtime、PG前端、表提交或默认切换。不仅删除gate或只接EmptyRelation特例；公共安装合同随同完整版本证明和恢复交接实现。 安装内核已写入SourceReplan/退休证明、原DAG/输出/Shuffle切换、退休ID防复用、prepare改图后就绪重检；当前工厂不会提交该修订，完整包继续实现，未新增或执行测试。 候选输入编译模块：exact registry base/Stage/runtime/outcome/reader、位置Alias身份适配、单独保存read节点与PartitionSpecs，实际SQLPlanningRDD/native lowerer签发临时定义和cut对应；不导出dispatchable query，不派发或读取行。normalized布局资格不足明确拒绝，需后续input-domain lowering；未新增/执行测试。",
       "documents": [
@@ -30825,7 +30825,7 @@
         "status": "方案成型",
         "published": true,
         "accepted": false,
-        "delivery": "5d27c295e 安装内核已发布main；候选输入边界和临时编译源码已写入，待发布。前缀/读取域合并、Job/registry/source回执未接通，完整包继续。未编译/测试/review，无报告。",
+        "delivery": "5d27c295e 安装内核及 5b2062ed6 候选输入边界/临时编译已发布main；前缀/读取域合并、Job/registry/source回执未接通，完整包继续。未编译/测试/review，无报告。",
         "next": "实现真实物化前缀替换和每个source读取域的Task重放、版本ID/退休域，以及Job/registry与source采用/安装回执；临时图不可直接执行，保旧gate直到完整交接。",
         "note": "固定Stage/父域是当前读区间安装限制，不是目标架构约束；用户已澄清该方向属于既定设计，不重复索要方向确认。纯读普通Hash完整后缀，保已物化/运行域与原状态权威；不扩Broadcast/Range runtime、PG前端、表提交或默认切换。不仅删除gate或只接EmptyRelation特例；公共安装合同随同完整版本证明和恢复交接实现。 安装内核已写入SourceReplan/退休证明、原DAG/输出/Shuffle切换、退休ID防复用、prepare改图后就绪重检；当前工厂不会提交该修订，完整包继续实现，未新增或执行测试。 候选输入编译模块：exact registry base/Stage/runtime/outcome/reader、位置Alias身份适配、单独保存read节点与PartitionSpecs，实际SQLPlanningRDD/native lowerer签发临时定义和cut对应；不导出dispatchable query，不派发或读取行。normalized布局资格不足明确拒绝，需后续input-domain lowering；未新增/执行测试。",
         "documents": [

@@ -1375,7 +1375,7 @@ SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实�
 固定来源：实际核读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ShuffleExchangeExec.scala:213–227 的零 inputRDD 分区→Future.successful(null)，QueryStageExec.scala:224–234 的完成后 Option(stats)，以及 ShufflePartitionsUtilSuite.scala:268–283 的非空 maps 全零桶规格；并核本项目 query_stage_test 的 typed-null 完成断言、shuffle_partitions_util_test 的 None/全零/零长统计区别。采纳源完成/None 语义，native sparse summary 和数字 DTO 是既有边界适配。未核读上游全部用例，未运行 JVM suite。本包未新增测试、未编译/测试/review，无运行报告；零 map 单 Hash、混合空/非空分支、相关优化关闭、取消及 Result 读取生命周期仍须集中验收，T29 不关闭。
 
 <a id="native-source-replan-graph"></a>
-## Source 候选图重新降低与安装（安装内核已有源码，完整交接实现中）
+## Source 候选图重新降低与安装（内核与临时编译已有源码，完整交接实现中）
 
 2026-11-26 下一完整主干包，按既定完整 Spark AQE 迁移目标推进。固定 Stage/父域是当前读区间修订的实现限制，不能作为目标架构约束：下一不可变版本可以重新降低尚未启动的后缀，保已物化输出、已派发 Task 契约和原状态权威。此方向已明确，无需再次选择架构方向。当前先完成下面的执行版本安装内核源码；候选输入边界和临时编译亦已有源码；真实前缀/读取域合并、Job/registry 版本见证和 source 采用/回执仍未接通，不将这些组件存在作为完整能力。固定源仍为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。
 
@@ -1387,7 +1387,7 @@ StageOutputTracker/OutputTracker/MaterializationState 的对应入口预检 pend
 
 本内核的原生图替换是 ASPE 在物化后选择新 PP 并创建后续 Stage 的 C++ Coordinator 边界适配，未改变 Spark Stage 创建职责或修改运行中 Stage 的 parents。实读固定 DAGScheduler.scala:764–802 按真实依赖/可用 Shuffle 求 missing parent 的片段，以及已记载的 ASPE 完成/replan/create 源码；未核读全部上游新图恢复用例。按用户要求未新增测试、未编译/测试/review、未运行检查器，无运行报告；内核拒绝域、prepare 重入、零 Task、安装异常及与 Job/registry 的真实交接仍待集中验收。
 
-**候选输入边界与编译（2026-11-26 源码已写入，未验收）。** lemo_entry 的 native_source_replan.hpp/.cpp 提供外部 revision driver 持有的 NativeSourceReplanCompilation。registry 新增 validate_replan_base/replan_input：只认证已 claim、未关闭/未交接 Result 的 exact snapshot，以及实际登记的 Stage/runtime/outcome/reader；拒绝外来、退休和撤销见证。允许已登记但尚 pending 的 Stage 作为依赖边界，不把 pending 解释为物化完成。绑定仍取原始签发 Exchange 和真实 reader，不按 canonical equality 或名称寻找生产者。
+**候选输入边界与编译（2026-11-26 `5b2062ed6` 已发布 main，未验收）。** lemo_entry 的 native_source_replan.hpp/.cpp 提供外部 revision driver 持有的 NativeSourceReplanCompilation。registry 新增 validate_replan_base/replan_input：只认证已 claim、未关闭/未交接 Result 的 exact snapshot，以及实际登记的 Stage/runtime/outcome/reader；拒绝外来、退休和撤销见证。允许已登记但尚 pending 的 Stage 作为依赖边界，不把 pending 解释为物化完成。绑定仍取原始签发 Exchange 和真实 reader，不按 canonical equality 或名称寻找生产者。
 
 编译器同时保 source PP、原 Session/registry、normalized Task PP 和真实 SQLPlanningRDD 的显式 Roots；原 source 输入节点、normalized 节点、Stage/reader 身份及每次读取的完整 PartitionSpecs 独立记录。共享同一 Exchange 不会因此丢弃不同读取节点/规格。按源 ReusedExchange 的位置语义，用直接引用/Alias 保 source occurrence 的 ExprId、类型、metadata/qualifier；只允许保守 nullable 弱化，annotations 与最终 output 身份重新证明，不做名字解析。普通节点按真实 children 位置复制，QueryStage 只以已认证原 Exchange 为 Task 编译边界，不递归编译其历史 publication 来冒认当前输入；原 native lowerer 仍会构造其原始上游的编译期定义，因此输出明确为 baseline/provisional，尚未裁去这些计算。
 
