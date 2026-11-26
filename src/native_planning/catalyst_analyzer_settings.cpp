@@ -1,3 +1,4 @@
+#include "lemo/configuration/config_helpers.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -58,6 +59,17 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     // Uses the real host testing observation and original registered entries;
     // a missing runtime fails here, never by installing a fabricated runtime.
     result.rule_executor = c::planning_rule_executor_settings_from_sql_conf(access, conf_lease);
+    const auto subquery_flag=[&](const char *key,bool fallback) {
+        return internal::config::ConfigHelpers::to_boolean(
+            query_conf->get_conf_string(key,std::string(fallback?"true":"false")).value(),key);
+    };
+    result.subquery_validation.scalar_subquery_use_single_join=subquery_flag("spark.sql.optimizer.scalarSubqueryUseSingleJoin",true);
+    result.subquery_validation.decorrelate_inner_query_enabled=subquery_flag("spark.sql.optimizer.decorrelateInnerQuery.enabled",true);
+    result.subquery_validation.decorrelate_inner_query_enabled_for_exists_in=!subquery_flag("spark.sql.optimizer.decorrelateExistsSubqueryLegacyIncorrectCountHandling.enabled",false);
+    result.subquery_validation.decorrelate_set_ops_enabled=subquery_flag("spark.sql.optimizer.decorrelateSetOps.enabled",true);
+    result.subquery_validation.decorrelate_limit_enabled=subquery_flag("spark.sql.optimizer.decorrelateLimit.enabled",true);
+    result.subquery_validation.decorrelate_offset_enabled=subquery_flag("spark.sql.optimizer.decorrelateOffset.enabled",true);
+
     result.hint_error_handler = std::move(hint_error_handler);
     result.internal_function_registry = internal_registry;
     result.resolver_guard.case_sensitive_analysis = case_sensitive;

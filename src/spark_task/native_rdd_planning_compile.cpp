@@ -460,7 +460,7 @@ NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchPlannin
     std::vector<NativeTaskInputBinding> bindings{{scan,[&](d::Connection &target,const NativeTaskIndexAllocator &) {
         return compile_native_scan_input(target,*scan,source,*binder,mapping);
     }}};
-    NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
+    NativeTaskRegionOptions options;options.binder=binder.get();options.allocate_index=[&]{return binder->GenerateTableIndex();};
     NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,cutoff->children()[0],bindings,options);
     if(&rdd!=coalesced) {
         std::vector<NativeTaskInputBinding> grouped{{cutoff,[&](d::Connection &,const NativeTaskIndexAllocator &) {
@@ -502,7 +502,7 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
         plan.root = compile_native_expand_row_witness(connection, *actual, input(), unnest,
             projection, binder->GenerateTableIndex());
     } else {
-        NativeTaskRegionOptions options; options.allocate_index = [&] { return binder->GenerateTableIndex(); };
+        NativeTaskRegionOptions options;options.binder=binder.get(); options.allocate_index = [&] { return binder->GenerateTableIndex(); };
         NativeTaskInputBinding binding{actual->child(), [&](d::Connection &, const NativeTaskIndexAllocator &) { return input(); }};
         plan.root = compile_native_task_region(connection, rdd.region(), {binding}, options);
         layout = native_rdd_output_layout(rdd.self(), output_storage);
@@ -855,7 +855,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         auto session=selection.root->planning_services()->open_compile_session();
         require(bool(session), "OneRowRelation compile session unavailable");
         auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
-        NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
+        NativeTaskRegionOptions options;options.binder=binder.get();options.allocate_index=[&]{return binder->GenerateTableIndex();};
         NativeTaskInputBinding input{leaf,[](d::Connection &,const NativeTaskIndexAllocator &allocate) {
             // A zero-column projection retains the real DummyScan cardinality.
             // The existing row-domain lift supplies its private transport slot.
@@ -1243,7 +1243,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             return compile_native_range(target,*node,slice->index(),{seed,parameters,output});
         }});
     }
-    NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
+    NativeTaskRegionOptions options;options.binder=binder.get();options.allocate_index=[&]{return binder->GenerateTableIndex();};
     options.distinct_inputs = [&](const e::SparkPlan &node) {
         const auto found = std::find_if(allowed.begin(), allowed.end(), [&](const auto &entry) {
             return entry.boundary && &*entry.boundary == &node;
@@ -1306,7 +1306,15 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const auto broadcast_roles=broadcast?NativeBroadcastJoin{broadcast->sides().build_index+1,broadcast->sides().stream_index+1}:NativeBroadcastJoin{};
     const auto cartesian=dynamic_cast<const NativeCartesianPlanningRDD *>(&rdd);
     if(cartesian)require(selection.inputs.size()==2 && sources.size()==2,"Cartesian requires both authenticated map inputs");
-    auto fragment=candidate ? serialize_native_ordered_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
+    const auto semantic_join=e::CurrentAccess::get().cast<const e::joins::BaseJoinExec>(rdd.region());
+    const bool native_subquery=broadcast && semantic_join &&
+        (e::CurrentAccess::get().cast<const c::NullableMarkJoin>(semantic_join->join_type()) ||
+         e::CurrentAccess::get().cast<const c::ExistenceJoin>(semantic_join->join_type()) ||
+         e::CurrentAccess::get().cast<const c::LeftSingle>(semantic_join->join_type()) ||
+         (e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(rdd.region()) &&
+          e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(rdd.region())->is_null_aware_anti_join()));
+    auto fragment=native_subquery ? serialize_native_partitioned_subquery_fragment(connection,plan,
+        broadcast_roles.probe_port,{broadcast_roles.build_port}) : candidate ? serialize_native_ordered_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
         serialize_native_broadcast_fragment(connection,plan,broadcast_roles)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :

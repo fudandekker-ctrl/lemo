@@ -5,6 +5,7 @@
 #include "lemo/spark_task/unary.hpp"
 #include "lemo/spark_task/aggregate.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/execution/subquery_exec.hpp"
 namespace lemo {
 class NativePartitionCoalescer : public execution::PlanningHeapObject {
 public:
@@ -30,7 +31,9 @@ class NativeSparkPlanRDDBackend final : public execution::SparkPlanRDDBackend {
     friend struct catalyst::NodeFactory<NativeSparkPlanRDDBackend>;
     using Services = catalyst::QualifiedNative<NativePlanningServicesAttachment>;
     using RangeBindings = std::vector<cppgc::Member<const NativeRangeShuffleBinding>>;
-    using GCArgs = std::tuple<Services, cppgc::Member<const NativePartitionCoalescer>, RangeBindings>;
+    using SubqueryResults = std::vector<std::pair<cppgc::Member<const execution::CollectedSubqueryExec>,
+        cppgc::Member<const execution::CollectedSubqueryResult>>>;
+    using GCArgs = std::tuple<Services, cppgc::Member<const NativePartitionCoalescer>, RangeBindings, SubqueryResults>;
     struct Prepared { GCArgs args; };
     static Prepared prepare(execution::PlanningOwnerAccess &, NativePlanningServicesAttachment,
         execution::PlanningBorrow<const NativePartitionCoalescer> = {});
@@ -40,6 +43,12 @@ public:
     std::shared_ptr<SparkContext> spark_context() const override { return context(); }
     BatchRDDPtr completed_result_rdd(execution::SparkPlan::Ptr, execution::CollectedPlanResult::Ptr, int32_t) const override;
     void install_range_shuffle(NativeRangeShuffleBinding::Ptr) const;
+    void prepare_subquery(execution::PlanningBorrow<const execution::CollectedSubqueryExec>) const override;
+    execution::CollectedSubqueryResult::Ptr collect_subquery_ready(
+        execution::PlanningBorrow<const execution::CollectedSubqueryExec>) const override;
+    bool subquery_ready(execution::PlanningBorrow<const execution::CollectedSubqueryExec>) const;
+    void install_subquery_result(execution::PlanningBorrow<const execution::CollectedSubqueryExec>,
+        execution::CollectedSubqueryResult::Ptr) const;
     NativeRangeShuffleBinding::Ptr range_shuffle(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeExec>) const;
     BatchRDDPtr coalesce(execution::PlanningBorrow<const execution::CoalesceExec>, BatchRDDPtr) const override;
     BatchRDDPtr union_all(execution::PlanningBorrow<const execution::UnionExec>, std::vector<BatchRDDPtr>) const override;
@@ -78,6 +87,6 @@ private:
     execution::PlanningBorrow<const NativePartitionCoalescer> coalescer() const {
         return execution::CurrentAccess::get().local(fields_.get<1>());
     }
-    mutable catalyst::PlanningFields<Services, cppgc::Member<const NativePartitionCoalescer>, RangeBindings> fields_;
+    mutable catalyst::PlanningFields<Services, cppgc::Member<const NativePartitionCoalescer>, RangeBindings, SubqueryResults> fields_;
 };
 } // namespace lemo

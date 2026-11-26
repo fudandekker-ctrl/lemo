@@ -2,6 +2,7 @@
 #include "lemo/spark_task/aggregate.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include <functional>
+namespace duckdb { class Binder; }
 namespace lemo {
 // A boundary is selected by the Stage/Task owner, by physical object identity.
 // Its provider builds a fresh native input occurrence (scan/shuffle input), not
@@ -15,6 +16,7 @@ struct NativeTaskInputBinding {
 };
 struct NativeTaskRegionOptions {
     NativeTaskIndexAllocator allocate_index;
+    duckdb::Binder *binder = nullptr; // Borrowed only for native mandatory subquery lowering.
     std::function<NativeAggregateDistinctInput(const execution::SparkPlan &)> distinct_inputs;
 };
 // Lower a closed prepared physical region. This only builds a native tree; it

@@ -44,6 +44,7 @@ Join::Join(PlanningOwnerAccess &access,GCArgs &&args) noexcept
 LogicalPlan::Attributes Join::compute_output(const JoinType::Ptr &type,Attributes left,Attributes right) {
     if (!type) throw std::invalid_argument("null Join type");
     if (const auto existence=CurrentAccess::get().cast<const ExistenceJoin>(type)) { left.push_back(existence->exists());return left; }
+    if (const auto mark=CurrentAccess::get().cast<const NullableMarkJoin>(type)) { left.push_back(mark->exists());return left; }
     if (LeftExistence::unapply(type)) return left;
     if (is<RightOuter>(type) || is<FullOuter>(type)) for (auto &attribute : left) attribute=attribute->with_nullability(true);
     if (is<LeftOuter>(type) || is<LeftSingle>(type) || is<FullOuter>(type)) for (auto &attribute : right) attribute=attribute->with_nullability(true);
@@ -52,7 +53,7 @@ LogicalPlan::Attributes Join::compute_output(const JoinType::Ptr &type,Attribute
 }
 LogicalPlan::Attributes Join::metadata_output() const {
     auto result=left()->metadata_output();
-    if (LeftExistence::unapply(join_type())) return result;
+    if (LeftExistence::unapply(join_type()) || is<NullableMarkJoin>(join_type())) return result;
     const auto right_metadata=right()->metadata_output();
     result.insert(result.end(),right_metadata.begin(),right_metadata.end());
     return result;

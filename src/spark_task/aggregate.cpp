@@ -1,3 +1,4 @@
+#include "lemo/spark_task/completed_subquery.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/spark_task/aggregate.hpp"
 #include <duckdb/planner/expression/bound_conjunction_expression.hpp>
@@ -257,14 +258,14 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_aggregate_phase(d::Co
         } else {
             d::unique_ptr<d::Expression> call=std::move(restored);
             std::vector<d::unique_ptr<d::Expression>> arguments;
-            for (const auto &child:function->children()) arguments.push_back(compiler.compile(child));
+            for (const auto &child:function->children()) arguments.push_back(compiler.compile(completed_native_subqueries(child)));
             d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(call,[&](auto &reference,auto &node) {
                 require(reference.Index()<arguments.size() && reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()),
                     "Native aggregate function slot/type differs from compiled argument");
                 node=arguments[reference.Index()]->Copy();
             });
             if (aggregate->filter()) {
-                auto condition = compiler.compile(*aggregate->filter());
+                auto condition = compiler.compile(completed_native_subqueries(*aggregate->filter()));
                 auto &intrinsic = call->Cast<d::BoundAggregateExpression>().GetFilterMutable();
                 if (intrinsic) intrinsic = d::make_uniq<d::BoundConjunctionExpression>(
                     d::ExpressionType::CONJUNCTION_AND,std::move(condition),std::move(intrinsic));
@@ -305,7 +306,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_aggregate_phase(d::Co
         d::vector<d::unique_ptr<d::Expression>> expressions;
         const auto result_bindings=root->GetColumnBindings();
         for (const auto &result:request.result_expressions)
-            expressions.push_back(rebase(result_compiler.compile(result),result_bindings));
+            expressions.push_back(rebase(result_compiler.compile(completed_native_subqueries(result)),result_bindings));
         auto results=d::make_uniq<d::LogicalProjection>(indexes.results,std::move(expressions));
         results->children.push_back(std::move(root)); root=std::move(results);
     }

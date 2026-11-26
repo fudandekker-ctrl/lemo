@@ -64,6 +64,7 @@ SparkPlan::Attributes BroadcastNestedLoopJoinExec::output() const {
     else if (access.cast<const c::RightOuter>(type)) { append(left()->output(), true); append(right()->output()); }
     else if (access.cast<const c::FullOuter>(type)) { append(left()->output(), true); append(right()->output(), true); }
     else if (auto exists = access.cast<const c::ExistenceJoin>(type)) { append(left()->output()); result.push_back(exists->exists()); }
+    else if (auto mark = access.cast<const c::NullableMarkJoin>(type)) { append(left()->output()); result.push_back(mark->exists()); }
     else if (c::LeftExistence::unapply(join_type())) append(left()->output());
     else throw std::invalid_argument("BroadcastNestedLoopJoin should not take " + join_type()->to_string() + " as the JoinType");
     return result;

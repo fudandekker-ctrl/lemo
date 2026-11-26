@@ -226,7 +226,16 @@ void actual_lineage(const Directory &directory) {
             check(part && part->index()==int32_t(i) && source->source_partitions()[i]->partition().id==70+i*9,
                 "source split IDs were incorrectly used as Spark partition indices");
         }
-        rejects([&]{physical->bind_rdd_backend(backend);},"execution started");
+        physical->bind_rdd_backend(backend);
+        check(physical->execute()==rdd && splits.value()==1,"same backend confirmation replayed an executed subtree");
+        auto conflicting=test::native_rdd::backend(services);
+        rejects([&]{physical->bind_rdd_backend(conflicting);},"execution started");
+        auto sibling=planned(fixed,Counter::create());sibling->bind_rdd_backend(conflicting);
+        auto mixed=test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{physical,sibling});
+        rejects([&]{mixed->bind_rdd_backend(backend);},"conflicting RDD backend");
+        rejects([&]{mixed->rdd_backend();},"backend unavailable");
+        check(physical->rdd_backend()==backend && sibling->rdd_backend()==conflicting,
+            "a failed whole-tree confirmation partially changed existing bindings");
         const auto before=trace->compilations.load();
         core=test::native_rdd::export_core<NativeNarrowRDD>(rdd);
         check(trace->compilations==before+1,"owner seals Narrow direct computation once");
@@ -548,6 +557,26 @@ void binding_and_empty(const Directory &directory) {
     heap.invoke([&](e::PlanningOwnerAccess &access) {
         auto thread_root=util::ThreadContext::bind_root();
         auto backend=test::native_rdd::backend(services),other=test::native_rdd::backend(services);
+        {
+            d::DuckDB database(nullptr);
+            auto connection=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+            TableDefinition source({},{{7,"key",{TypeKind::Integer},true},{9,"value",{TypeKind::Integer},true}});source.empty_source=true;
+            auto child=planned(source,Counter::create());
+            auto subquery=test::native_rdd::make<e::SubqueryExec>("bounded-subquery-preparation",child,2);
+            check(!backend->subquery_ready(subquery),"a new source subquery has no completed result");
+            backend->prepare_subquery(subquery);backend->prepare_subquery(subquery);
+            rejects([&]{backend->collect_subquery_ready(subquery);},"not ready");
+            d::vector<d::LogicalType> types;for(const auto &attribute:child->output())types.push_back(attribute->data_type());
+            auto empty=std::make_shared<NativeLocalRelationData>(connection,types);
+            auto completed=test::native_rdd::make<e::CollectedSubqueryResult>(catalyst_local_relation_data(empty));
+            backend->install_subquery_result(subquery,completed);
+            check(backend->subquery_ready(subquery) && backend->collect_subquery_ready(subquery)==completed,
+                "same-query prepare publishes one immutable typed empty result");
+            check(!other->subquery_ready(subquery),"another backend cannot consume a foreign preparation");
+            rejects([&]{other->collect_subquery_ready(subquery);},"same-query");
+            rejects([&]{backend->install_subquery_result(subquery,completed);},"already published");
+        }
+
         TableDefinition empty({},{{7,"key",{},true},{9,"value",{},true}});empty.empty_source=true;
         auto splits=Counter::create();
         auto missing=planned(empty,splits);

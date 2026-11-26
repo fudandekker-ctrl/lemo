@@ -65,6 +65,9 @@ bool native_multi_count_distinct_rewrite(const catalyst::Aggregate &);
 // Provider-owned fixed builtin identity, including the bound NULL policy.
 // A name-only or foreign aggregate definition cannot obtain this qualification.
 std::optional<bool> native_first_ignore_nulls(duckdb::Connection &, const catalyst::AggregateFunction &);
+// Exact BOOLEAN first(..., false), required by predicate-subquery wrappers.
+// Its native order dependence remains visible; this does not certify sorting.
+bool native_boolean_first(duckdb::Connection &,const catalyst::AggregateFunction &);
 // Exact source OptimizeMetadataOnlyQuery Min/Max/First/Last qualification.
 // Unknown native owners are not evidence; known restoration errors propagate.
 bool native_metadata_only_aggregate(duckdb::Connection &, const catalyst::AggregateFunction &);

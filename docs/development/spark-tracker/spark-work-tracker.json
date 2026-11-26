@@ -38929,7 +38929,7 @@
     "order": "Catalyst optimizer 相对路径字典序，文件内保持上游声明顺序；最后 SparkOptimizer.scala。此为迁移顺序，运行批次保持上游原顺序。",
     "cursor": {
       "unit": "43",
-      "state": "固定43单元源码核对已结束；本轮授权的41原生有序组合适配已实现并独立静态复审，未编译未运行；其它适配不自动启动"
+      "state": "43文件源码核对已到末项；B01原生等价接缝实现与静态复核，运行验证未执行；不继续可选对象执行"
     },
     "policy": {
       "unit": "完整上游文件（所有规则对象、辅助函数和框架合同），已有实现复用；如需对象子队列须先固定范围，不以 SQL 场景拆分。",
@@ -38940,7 +38940,8 @@
       ],
       "rand": "保留已确认的资格门禁；不推进新的随机执行合同。",
       "verification": "不编译、不运行测试；静态源码对账与测试源码阅读不作为运行通过。",
-      "publication": "新增提交和推送仅按有效明确授权；上一轮 main 发布已完成。"
+      "publication": "新增提交和推送仅按有效明确授权；上一轮 main 发布已完成。",
+      "coverage_basis": "source.coverage只登记所选优化器文件实际规则/辅助/框架算法；source.prerequisites区分必要接口、规划结构、绑定与完整算法；gaps为空不代表依赖表达式及原生执行已全部完成。"
     },
     "units": [
       {
@@ -40261,12 +40262,12 @@
           }
         ],
         "source": {
-          "status": "本文件主体已核对并补齐，41的依赖算法不计入",
+          "status": "规则与框架主体已核对补齐；Object依赖主体及装配已在41完成",
           "coverage": [
             {
               "upstream": "Optimizer.scala:49::Optimizer",
               "local": "src/catalyst/optimizer/optimizer.cpp + default_batches.cpp",
-              "contract": "完整defaultBatches名称/策略/顺序、operator set及扩展hook、flatten一层、空批删除；fixedPoint/maxIterations；不可排除清单与过滤/日志；Once豁免；full/light plan integrity。Object Expressions的四个主体属41且尚缺，默认装配单列，不计为已翻译算法"
+              "contract": "完整defaultBatches名称/策略/顺序、operator set及扩展hook、flatten一层、空批删除；fixedPoint/maxIterations；不可排除清单与过滤/日志；Once豁免；full/light plan integrity。Object Expressions四主体归41，现已实现并接入原批次；本项只登记框架装配，不重复统计四个算法"
             },
             {
               "upstream": "Optimizer.scala:308::FinishAnalysis",
@@ -40509,11 +40510,11 @@
           ]
         },
         "default_enablement": {
-          "status": "源批次顺序已对照；Object Expressions仍未装入",
+          "status": "源批次顺序已核对；Object四规则已按41接入，执行资格另列",
           "evidence": [
-            "default_batches.cpp实际顺序及策略对照Optimizer.scala98-275",
-            "objects.scala四个规则主体尚未翻译，现有抛错/空批次不算算法；归41，不因装配缺口改变主迁移顺序",
-            "既有read profile拒绝对象执行域；Rand gate保留；JSON/CSV本轮排除"
+            "default_batches.cpp::object_expressions_optimization_batch真实构造EliminateMapObjects/CombineTypedFilters/ObjectSerializerPruning/ReassignLambdaVariableID，保持源顺序与FixedPoint",
+            "四规则主体覆盖以41为准；有序组合native consumer已接入，其它对象执行尚缺，read profile不因此放行对象域",
+            "Rand资格门禁保持；JSON/CSV排除；源码装配不构成默认完整链运行验收"
           ]
         },
         "runtime_validation": {
@@ -41087,7 +41088,32 @@
             "固定v2Commands.scala735-887及higherOrderFunctions.scala516-718 SHA核验和源码检查；本轮无编译/测试",
             "source-v6/manifest-v6独立静态复审29文件哈希一致、无可操作finding；新增fixture未调用bind_internal/hidden=true/unknown action/跨frame GC；不声称运行覆盖"
           ],
-          "implementation_change": "新增DML及三个高阶函数规则分支和必要永久结构/绑定，补typed配置与结构断言；既有受限布尔算法和NOT IN资格复用"
+          "implementation_change": "新增DML及三个高阶函数规则分支和必要永久结构/绑定，补typed配置与结构断言；既有受限布尔算法和NOT IN资格复用",
+          "prerequisites": [
+            {
+              "symbols": [
+                "Assignment",
+                "MergeAction五类型",
+                "UpdateTable",
+                "MergeIntoTable"
+              ],
+              "kind": "predicate_plan_structures",
+              "implemented": "规则所需谓词字段/树复制/身份/GC",
+              "not_implemented": "完整v2Commands分析/对齐/权限/写入机制与执行",
+              "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+            },
+            {
+              "symbols": [
+                "ArrayFilter",
+                "ArrayExists",
+                "MapFilter"
+              ],
+              "kind": "planning_nodes_and_lambda_binding",
+              "implemented": "形状/类型/NULL/flag/lambda绑定与复制GC",
+              "not_implemented": "原生函数执行；不能据节点存在宣称整个高阶函数算法迁移完成",
+              "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+            }
+          ]
         },
         "duckdb_adaptation": {
           "status": "原生执行缺口单列，保留拒绝",
@@ -41471,7 +41497,7 @@
           }
         ],
         "source": {
-          "status": "规则主体与类型选择已对账；缺计算者只保必要接口",
+          "status": "优化器规则主体已核对补齐；14种依赖表达式仅有类型接口",
           "coverage": [
             {
               "upstream": "expressions.scala:48::ConstantFolding",
@@ -41561,7 +41587,31 @@
             "额外SHA核验并读所需TryEval/Base64、日期/interval/ArraySetLike和ByteArray BinaryPredicate源码形状/条件；不搬JVM行循环",
             "38类型选择及二元形状合同已独立静态复审v7/v8；未执行"
           ],
-          "implementation_change": "补FoldablePropagation两已有节点allowlist；补PushFoldable/SupportedBinary已有Regex/DateAdd/DateSub和缺生产者的强类型role选择。不计14个role为表达式算法；不新增对应计算实现"
+          "implementation_change": "补FoldablePropagation两已有节点allowlist；补PushFoldable/SupportedBinary已有Regex/DateAdd/DateSub和缺生产者的强类型role选择。不计14个role为表达式算法；不新增对应计算实现",
+          "prerequisites": [
+            {
+              "symbols": [
+                "Base64",
+                "TryEval",
+                "GetDateField",
+                "LastDay",
+                "ExtractIntervalPart",
+                "ArraySetLike",
+                "AddMonths",
+                "DateAddInterval",
+                "DateDiff",
+                "DateAddYMInterval",
+                "TimestampAddYMInterval",
+                "TimeAdd",
+                "FindInSet",
+                "BinaryPredicate"
+              ],
+              "kind": "type_roles_only",
+              "implemented": "本规则的精确类型选择、所需参数/形状合同",
+              "not_implemented": "对应表达式算法、永久生产者/完整复制GC与native计算；不计为表达式翻译完成",
+              "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+            }
+          ]
         },
         "duckdb_adaptation": {
           "status": "必要类型接口与缺失计算实现明确分列",
@@ -41822,7 +41872,29 @@
             "新增tests/catalyst/optimizer_framework_test.cpp结构断言；未编译、未执行",
             "独立静态复审v1发现output临时范围问题，v2修正后关闭；未编译/运行"
           ],
-          "implementation_change": "新增四完整规则主体及全部helpers；补对象LambdaVariable/MapObjects/ExternalMapToCatalyst规划结构与Invoke所需类型接口；不可变OrderedFilterCallable；typed SQLConf与默认四规则批次；必要native consumer拒绝及结构断言"
+          "implementation_change": "新增四完整规则主体及全部helpers；补对象LambdaVariable/MapObjects/ExternalMapToCatalyst规划结构与Invoke所需类型接口；不可变OrderedFilterCallable；typed SQLConf与默认四规则批次；native invoke/CASE有序组合消费者及结构断言；未知provider/环境不符仍拒绝",
+          "prerequisites": [
+            {
+              "symbols": [
+                "LambdaVariable",
+                "MapObjects",
+                "ExternalMapToCatalyst"
+              ],
+              "kind": "object_planning_structures",
+              "implemented": "优化器所需字段、类型/NULL、结构身份、复制与GC",
+              "not_implemented": "对象accessor/collection转换与原生执行；JVM方式不搬入C++",
+              "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+            },
+            {
+              "symbols": [
+                "Invoke"
+              ],
+              "kind": "type_role_only",
+              "implemented": "IsNullCondition所需function_name身份接口",
+              "not_implemented": "完整Invoke节点/方法解析/原生执行",
+              "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+            }
+          ]
         },
         "duckdb_adaptation": {
           "status": "有序短路组合已接通DuckDB invoke/CASE；仅静态核查，未运行验证",
@@ -41898,7 +41970,7 @@
             {
               "upstream": "subquery.scala:56–452::RewritePredicateSubquery",
               "local": "src/catalyst/optimizer/rewrite_predicate_subquery.cpp",
-              "contract": "buildJoin/dedup/rewriteDomain/aggregate检测全部helpers；Filter EXISTS/NOT EXISTS/IN/NOT IN/一般表达式；Join左右引用分类与禁止双侧；PhysicalAggregation预提取；Unary First包裹；ExistenceJoin两种IN与Exists结构算法已有；补conflictingAttrs结构错误与双侧全部表达式参数"
+              "contract": "buildJoin/dedup/rewriteDomain/aggregate检测全部helpers；Filter EXISTS/NOT EXISTS/IN/NOT IN/一般表达式；Join左右引用分类与禁止双侧；PhysicalAggregation预提取；Unary First包裹；ExistenceJoin两种IN与Exists结构算法已有；补conflictingAttrs结构错误与双侧全部表达式参数；B01以明确NullableMarkJoin适配值位置IN三值语义，不把原非NULL门禁称为全域实现"
             },
             {
               "upstream": "subquery.scala:462–689::PullupCorrelatedPredicates",
@@ -41931,16 +42003,16 @@
           "implementation_change": "补5处源码异常合同：dedup冲突、Join双侧相关、legacy Limit、split/HAVING运行时错误、Aggregate/one-row internalError；规则主体与空输入辅助算法已有，不重译"
         },
         "duckdb_adaptation": {
-          "status": "复用已有原生计算/比较/聚合资格；未开放三值mark等缺执行域",
+          "status": "B01接入原生三值mark/Boolean量化、domain/First及SINGLE；正式读链限定资格，未运行",
           "gaps": [
-            "nullable IN在任意值上下文需要三值mark语义；现有非NULL证明门禁保留，不能以BOOLEAN ExistenceJoin代替UNKNOWN",
-            "nested NOT IN属性冲突仍有现有dedup资格拒绝；源展开算法已有，不算所有输入已可执行",
-            "空输入求值/First/比较/DomainJoin依赖真实native绑定；LeftSingle多行校验、复杂aggregate/native类型/附件域由消费者资格约束，未运行证明",
+            "nullable值位置IN/NOT IN改用NullableMarkJoin与原生单BOOLEAN量化；正式入口结果/错误/无残留计划尚未运行验证",
+            "nested self-reference使用真实输出身份dedup；新消费者完整build/typed空build接线仅静态核对",
+            "volatile/no-dedup、LIST等复杂相关类型、复杂aggregate/native类型/附件域仍受独立消费者门禁；分支可构造不代表正式执行资格",
             "SparkRuntimeException此窄分支适配为CorrelatedSubqueryOperatorError，保condition/SQLSTATE/参数及runtime_error类别；沿现有exact Native错误捕获，不增failure-kind/wire protocol，不复制完整JVM异常家族"
           ]
         },
         "default_enablement": {
-          "status": "已有Pullup Correlated Expressions、Operator Optimization、RewriteSubquery批次及OptimizeSubqueries递归消费者；本批保持原顺序/固定点",
+          "status": "已有Pullup Correlated Expressions、Operator Optimization、RewriteSubquery批次及OptimizeSubqueries递归消费者；本批保持原顺序/固定点；B01显式读入口/services/native消费者源码接入，运行资格另列",
           "evidence": [
             "default_batches.cpp、optimizer.cpp的OptimizeSubqueries、native_planning/catalyst_optimizer_settings.cpp原生constant evaluator/aggregate接口；资格未证明域仍拒绝"
           ]
@@ -41998,6 +42070,76 @@
           "reason": "用户禁止编译和运行测试；历史证据不自动外推"
         }
       }
-    ]
+    ],
+    "closure_review": {
+      "baseline_commit": "0f6a8f86a404e32196acd8958f37cfd18f4a99e2",
+      "scope": "状态一致性、必要接口归类、显式Spark基本读入口关键接缝；未重新独立审计43份全部算法",
+      "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure",
+      "resolved_stale_claims": [
+        "19 Object主体尚缺与默认未装入→同步41当前实现",
+        "41 consumer全部拒绝→已接invoke/CASE，保未知叶/环境门禁",
+        "catalyst-rules导言：生产入口/SQLConf仍全部未接→改为受限Spark入口已有与必要缺口分开",
+        "原NormalizeFloatingNumbers节“四组拒绝”与“复杂源递归未完成”→改为STRUCT原生资格及入口接缝",
+        "41旧“当前进入42”与consumer拒绝断言说明→统一末项游标及native恢复",
+        "原Optimizer框架节“七项未迁/46条”与会话仍未安装→清除旧计数并按当前真实规则、services及准入分列",
+        "UnwrapCast默认统一排除的旧状态→当前构造/部分numeric-temporal服务与各域资格分列"
+      ],
+      "basic_sql_packages": [
+        {
+          "id": "B01",
+          "name": "子查询完整降低链",
+          "status": "入口/services/分阶段准入/原生布尔量化与SINGLE/完整及typed空build/普通标量真实准备收集已接；限定域，独立静态复审完成，未编译未运行",
+          "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+        },
+        {
+          "id": "B02",
+          "name": "聚合及降低产物消费者闭合",
+          "status": "已有普通路径；限定域与完整组合需核对闭合，不整项标未实现",
+          "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+        },
+        {
+          "id": "B03",
+          "name": "表达式/类型绑定/准入闭包",
+          "status": "B01所需CASE/COALESCE及CaseWhen准入已接；其他表达式族仍按B03收口",
+          "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+        },
+        {
+          "id": "B04",
+          "name": "正式入口与批次组合证据",
+          "status": "已有接线；未运行验收",
+          "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+        }
+      ],
+      "optional_scope": [
+        "Bloom/runtime filter",
+        "CBO/metadata-only资格",
+        "对象执行",
+        "Python/Pandas/UDTF",
+        "流式/写入",
+        "完整日期/集合函数家族"
+      ],
+      "excluded": [
+        "JSON/CSV"
+      ],
+      "rand": "既有资格门禁不变",
+      "validation": "编译与测试限制仍有效；只静态核查，不执行documentation runner；解除须由用户明确授权",
+      "next": "B01正式入口0/1/>1、三值IN、COUNT/HAVING及失败/取消运行证据待用户解除禁令；B02/B03未由此全量关闭",
+      "review": {
+        "status": "独立静态复审v2完成，无剩余可操作文档finding",
+        "scope": "本次Optimizer状态修订/必要接口分类/B01–B04关键接缝；未重新独立审计43全文、Analyzer历史节或全仓",
+        "verification": "未编译、未执行测试或文档runner"
+      },
+      "b01_implementation": {
+        "mechanism": "现有描述→永久子查询/OuterReference→原Spark规则→完整BuildRight→DuckDB单BOOLEAN量化/LogicalDependentJoin→同Task Binder原生FlattenDependentJoins→既有partitioned_subquery片段",
+        "default_enablement": "显式Spark读入口源码已装配；未切换旧默认链，不使用另一planner兜底",
+        "duckdb_qualification": "真实native定义、状态和来源/域认证；计算型build及Coalesce(1)typed空域复用现有交接；volatile/复杂相关类型仍受原repeatability/type/probe门禁",
+        "runtime_validation": "未编译、未运行测试或documentation runner；新增断言与已有COUNT/HAVING断言均不算通过",
+        "review": "固定完整源码快照独立静态复审完成；作用域及准备后同backend接续finding已修正并复核，无剩余可操作finding；未重新审计全部Worker/Shuffle/类型域，不代表运行通过",
+        "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure",
+        "scalar_preparation": "正式入口真实SubqueryExec/CollectLimit(2)→原lowering准备Job→owner外执行→实际artifact原生批次→owner发布不可变完成结果；ScalarSubquery保留0/1/>1及21000，外侧零行不省略准备；新增进程内validation/result Stage凭据，无新Worker协议/阶段类型",
+        "lexical_scope": "表达式/派生/集合分支按真实block parent传递祖先身份；非LATERAL派生禁止同层捕获",
+        "backend_binding": "已启动节点仅可幂等确认已安装的同一backend；首次/冲突绑定仍拒绝，整树原子校验保留，准备后to_rdd与新增wrapper可接续"
+      }
+    }
   }
 }

@@ -4,6 +4,7 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/spark_task/region.hpp"
+#include <duckdb/planner/subquery/flatten_dependent_join.hpp>
 #include "lemo/spark_task/metrics.hpp"
 #include "lemo/native_planning/metrics.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
@@ -99,8 +100,9 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
             require(e::exchange::ValidateRequirements::validate_node(*node),"Native broadcast hash join has unmet physical requirements");
             auto left=compile(broadcast->left());auto right=compile(broadcast->right());
             std::optional<NativeJoinIndexes> join_indexes;
-            if(broadcast->is_null_aware_anti_join() || c::CurrentAccess::get().cast<const c::ExistenceJoin>(broadcast->join_type())) {
-                const auto mark=allocate();const auto projection=allocate();join_indexes=NativeJoinIndexes{mark,projection};
+            if(broadcast->is_null_aware_anti_join() || c::CurrentAccess::get().cast<const c::LeftSingle>(broadcast->join_type()) || c::CurrentAccess::get().cast<const c::ExistenceJoin>(broadcast->join_type())) {
+                const auto mark=allocate();const auto projection=allocate();const auto payload=allocate();const auto row_identity=allocate();
+                join_indexes=NativeJoinIndexes{mark,projection,payload,row_identity};
             }
             auto native=compile_native_broadcast_hash_join(connection,*broadcast,std::move(left),std::move(right),join_indexes);
             validate_layout(*node,*native);return native;
@@ -108,7 +110,14 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         if (const auto broadcast=c::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(node)) {
             require(e::exchange::ValidateRequirements::validate_node(*node),"Native broadcast join has unmet physical requirements");
             auto left=compile(broadcast->left());auto right=compile(broadcast->right());
-            auto native=compile_native_broadcast_nested_loop_join(connection,*broadcast,std::move(left),std::move(right));
+            std::optional<NativeJoinIndexes> join_indexes;
+            if(c::CurrentAccess::get().cast<const c::LeftSingle>(broadcast->join_type()) ||
+                    c::CurrentAccess::get().cast<const c::ExistenceJoin>(broadcast->join_type()) ||
+                    c::CurrentAccess::get().cast<const c::NullableMarkJoin>(broadcast->join_type())) {
+                const auto mark=allocate();const auto projection=allocate();const auto payload=allocate();const auto row_identity=allocate();
+                join_indexes=NativeJoinIndexes{mark,projection,payload,row_identity};
+            }
+            auto native=compile_native_broadcast_nested_loop_join(connection,*broadcast,std::move(left),std::move(right),join_indexes);
             validate_layout(*node,*native);return native;
         }
         if (const auto cartesian=c::CurrentAccess::get().cast<const e::joins::CartesianProductExec>(node)) {
@@ -123,8 +132,9 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
             auto left=compile(node->children()[0]);auto right=compile(node->children()[1]);
             const auto &join=static_cast<const e::joins::ShuffledJoin &>(*node);
             std::optional<NativeJoinIndexes> join_indexes;
-            if(c::CurrentAccess::get().cast<const c::ExistenceJoin>(join.join_type())) {
-                const auto mark=allocate();const auto projection=allocate();join_indexes=NativeJoinIndexes{mark,projection};
+            if(c::CurrentAccess::get().cast<const c::LeftSingle>(join.join_type()) || c::CurrentAccess::get().cast<const c::ExistenceJoin>(join.join_type())) {
+                const auto mark=allocate();const auto projection=allocate();const auto payload=allocate();const auto row_identity=allocate();
+                join_indexes=NativeJoinIndexes{mark,projection,payload,row_identity};
             }
             auto native=compile_native_shuffled_join(connection,join,std::move(left),std::move(right),join_indexes);
             validate_layout(*node,*native);return native;
@@ -188,6 +198,16 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         validate_layout(*node,*native);return native;
     };
     auto result=compile(root);
+    const auto has_dependent=[](const auto &self,const d::LogicalOperator &node)->bool {
+        if(node.type==d::LogicalOperatorType::LOGICAL_DEPENDENT_JOIN)return true;
+        for(const auto &child:node.children)if(self(self,*child))return true;
+        return false;
+    };
+    if(has_dependent(has_dependent,*result)) {
+        require(options.binder,"native dependent Join requires the same Task index-owning binder");
+        result=d::FlattenDependentJoins::DecorrelateIndependent(*options.binder,std::move(result));
+        require(!has_dependent(has_dependent,*result),"native dependent Join survived its mandatory lowering");
+    }
     require(used_inputs.size()==boundaries.size(),"Native Task region has unused input boundary bindings");
     // Like the native binder's SELECT projection, capture the requested output
     // order before local join reordering. A raw join/filter/order root can expose

@@ -1,3 +1,4 @@
+#include "lemo/spark_task/completed_subquery.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/spark_task/metrics.hpp"
 #include "lemo/execution/expand_exec.hpp"
@@ -489,7 +490,7 @@ NativeTakeOrderedBinding::GCArgs NativeTakeOrderedBinding::prepare(e::PlanningOw
     validate_prepared(*node, actual, scope, bounds.count, bounds.skip, layout, orders, ordinals, *parent);
     if (scope == NativeTakeOrderedScope::Final) {
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(node->child()->output()));
-        for (const auto &project : node->project_list()) (void)compiler.compile(project);
+        for (const auto &project : node->project_list()) (void)compiler.compile(completed_native_subqueries(project));
     }
     auto stored_orders = c::FieldCodec<c::SortOrder::Ordering>::store(access, orders);
     return {{access.member(actual), scope, bounds.count, bounds.skip, access.member(layout), std::move(stored_orders), std::move(ordinals)}};
@@ -998,7 +999,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         const auto call=request.aggregate_expressions[i];
         const auto function=call ? access.cast<const c::NativeAggregateFunction>(call->aggregate_function()) :
             e::PlanningBorrow<const c::NativeAggregateFunction>{};
-        independent_or_representative &= function && (!function->order_dependent() || representatives[i]!=no_representative);
+        independent_or_representative &= function && (!function->order_dependent() || representatives[i]!=no_representative || native_boolean_first(connection,*function));
     }
     const bool regular_keys = !is_sort && !keys_only && !groups.empty() && !has_distinct && independent_or_representative;
     if (regular_keys && phase == c::AggregateMode::Partial) {
@@ -1069,7 +1070,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             } else distinct_role = NativeCountDistinctRole::FinalCount;
         }
         const auto function=access.cast<const c::NativeAggregateFunction>(expression->aggregate_function());
-        require(function && (!function->order_dependent() || mixed_two_distinct || rewritten_first ||
+        require(function && (!function->order_dependent() || native_boolean_first(connection,*function) || mixed_two_distinct || rewritten_first ||
             representatives[i]!=no_representative ||
             (phase == c::AggregateMode::Final && native_first_ignore_nulls(connection,*function).has_value())),"native aggregate RDD requires frozen order-independent native aggregate functions");
         const auto buffers=function->agg_buffer_attributes(), incoming=function->input_agg_buffer_attributes();
@@ -1133,7 +1134,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         for (size_t i=0;i<request.aggregate_expressions.size();++i) {
             const auto &call=request.aggregate_expressions[i];
             const auto function=access.cast<const c::NativeAggregateFunction>(call->aggregate_function());
-            require(function && (!function->order_dependent() || multi_distinct_upper || representatives[i]!=no_representative),
+            require(function && (!function->order_dependent() || native_boolean_first(connection,*function) || multi_distinct_upper || representatives[i]!=no_representative),
                 "native Final First lost its actual singleton or grouping-representative Partial proof");
         }
         if (!shuffle) {
