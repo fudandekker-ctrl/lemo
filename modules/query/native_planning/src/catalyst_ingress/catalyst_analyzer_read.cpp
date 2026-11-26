@@ -296,8 +296,11 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
             "native read DATE arithmetic requires prepared DATE/day operands");
     } else if (exact<c::SortOrder>(*expression)) {
         const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression);
-        if ((!exact<c::AttributeReference>(*order->child()) && !c::is_bound_bigint_column_offset(*order->child())) || !order->same_order_expressions().empty())
-            unsupported("native read Sort requires direct attributes or bound BIGINT column offsets");
+        const auto key=order->child();
+        const bool materializable=key->resolved() && key->deterministic() && !key->throwable();
+        if ((!exact<c::AttributeReference>(*key) && !c::is_bound_bigint_column_offset(*key) && !materializable) ||
+                !order->same_order_expressions().empty())
+            unsupported("native read Sort requires direct attributes or qualified computed key slots");
         const auto rebound=compiler.bind_order(order);
         require(order->binding_matches_input() && rebound->native_binding() &&
             *rebound->native_binding()==*order->native_binding(),

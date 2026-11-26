@@ -143,19 +143,30 @@ SparkPlan::Ptr materialize_sort_keys(const SparkPlan::Ptr &plan) {
         const auto topk = access.cast<const TakeOrderedAndProjectExec>(node);
         if (!sort && !topk) return {};
         auto order = sort ? sort->sort_order() : topk->sort_order();
-        bool needed = false;
-        for (const auto &key : order) needed |= c::is_bound_bigint_column_offset(*key->child());
-        if (!needed) return {};
+        const auto requires_slot = [&](const auto &key) {
+            const auto expression = key->child();
+            if (access.cast<const c::AttributeReference>(expression)) return false;
+            // Keep the installed arithmetic profile. New expression families
+            // must be safe to evaluate before comparison: Spark's comparator
+            // may skip later keys, and TopK may compare only a subset of rows.
+            return c::is_bound_bigint_column_offset(*expression) ||
+                (expression->resolved() && expression->deterministic() && !expression->throwable());
+        };
+        if (!std::any_of(order.begin(), order.end(), requires_slot)) return {};
         const auto child = sort ? sort->child() : topk->child();
         ProjectExec::NamedList projects;
         for (const auto &attribute : child->output()) projects.push_back(attribute);
         for (auto &key : order) {
-            if (!c::is_bound_bigint_column_offset(*key->child())) continue;
-            if (!key->same_order_expressions().empty())
-                throw UnsupportedNativePreparation("native arithmetic sort keys require ordinary ordering");
+            if (!requires_slot(key)) continue;
+            // Evaluation remains in the native Project/compiler. Materializing
+            // a slot does not grant an unresolved or volatile expression native
+            // eligibility, and must not evaluate equivalent-order annotations.
+            if (!key->child()->resolved() || !key->child()->deterministic())
+                throw UnsupportedNativePreparation("native computed sort keys require resolved deterministic expressions");
             auto slot = c::NodeFactory<c::Alias>::make(access, key->child(), "__native_sort_key");
             projects.push_back(slot);
-            key = c::NodeFactory<c::SortOrder>::make(access, slot->to_attribute(), key->direction(), key->null_ordering());
+            key = c::NodeFactory<c::SortOrder>::make(access, slot->to_attribute(), key->direction(), key->null_ordering(),
+                key->same_order_expressions(), key->native_binding());
         }
         auto input = c::NodeFactory<ProjectExec>::make(access, projects, child);
         if (const auto logical = child->logical_link())
