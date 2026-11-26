@@ -2730,9 +2730,9 @@
       "goal": "保原分支顺序、目录唯一权威、TABLE Lateral作用域与分区索引传播。",
       "acceptance": "源码分支/永久描述写入；实际loader/provider与PG/Worker另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码写入；未编译/测试/review。",
+      "delivery": "33a71796a已推送main；仅源码发布，未编译/测试/review。",
       "next": "继续源 SessionCatalog永久装载依赖、生产registry/analyze provider、UDTF native Task及Analyzer资格。",
       "note": "persistent table默认明确拒绝未实现loader，不伪装函数不存在；无运行验收。",
       "documents": [

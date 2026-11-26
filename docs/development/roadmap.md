@@ -160,7 +160,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 ResolveFunctions 整组命令/TVF/TABLE/Generator 分支及必要 Star、命令结果描述依赖已按固定源码写入，见[原 owner](../reference/catalyst-rules.md#resolve-functions-tvf-routing)。保原目录权威、配置与作用域，永久函数 loader/生产 provider/UDTF Task 仍未闭合；本轮只写代码，未编译/测试/review。
+2026-11-26 ResolveFunctions 整组命令/TVF/TABLE/Generator 分支及必要 Star、命令结果描述依赖已按固定源码写入并以 `33a71796a` 推送 main，见[原 owner](../reference/catalyst-rules.md#resolve-functions-tvf-routing)。保原目录权威、配置与作用域，永久函数 loader/生产 provider/UDTF Task 仍未闭合；本轮只写代码，未编译/测试/review。
 
 2026-11-26 未解析 TVF/输出别名节点及多态 UDTF 元数据解析分支已按固定源写入并以 `f939b8c48` 推送 main；ResolveSubquery/ExtractGenerator 接入源 TVF case，ResolveFunctions 接别名 Project 与确定 schema 的 PythonUDTF 构造，见[原 owner](../reference/catalyst-rules.md#unresolved-tvf-analysis)。完整 TVF 查找与 TABLE Lateral scope/分区索引传播仍未闭合；本轮只写代码，未编译/测试/review。
 
