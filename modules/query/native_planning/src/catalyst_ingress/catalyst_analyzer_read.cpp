@@ -278,6 +278,11 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         if(!contains_planning_subquery(expression) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
             compile_in_scope(expression);
+    } else if (access.cast<const c::GetDateField>(expression)) {
+        require(expression->resolved(),"native read date field requires prepared DATE input");
+        if(!contains_planning_subquery(expression) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
+            compile_in_scope(expression);
     } else if (exact<c::DateAdd>(*expression) || exact<c::DateSub>(*expression)) {
         require(expression->resolved() && !expression->check_input_data_types().is_failure(),
             "native read DATE arithmetic requires prepared DATE/day operands");

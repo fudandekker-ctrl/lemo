@@ -1057,6 +1057,52 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                 throw std::invalid_argument("native unary math argument differs from bound input");
             node = child->Copy();
         });
+    } else if (auto field = access.cast<const c::GetDateField>(expression)) {
+        const auto input_type=field->child()->data_type();
+        if(!field->resolved() || input_type!=d::LogicalType::DATE || input_type.HasAlias() ||
+            input_type.HasExtensionInfo() || field->child()->type_annotations())
+            throw std::invalid_argument("date field native execution requires prepared DATE input");
+        const char *name=nullptr;
+        switch(field->kind()) {
+        case c::DateFieldKind::Year:name="year";break;
+        case c::DateFieldKind::YearOfWeek:name="isoyear";break;
+        case c::DateFieldKind::Quarter:name="quarter";break;
+        case c::DateFieldKind::Month:name="month";break;
+        case c::DateFieldKind::DayOfMonth:name="day";break;
+        case c::DateFieldKind::DayOfYear:name="dayofyear";break;
+        case c::DateFieldKind::DayOfWeek:name="dayofweek";break;
+        case c::DateFieldKind::WeekDay:name="isodow";break;
+        case c::DateFieldKind::WeekOfYear:name="week";break;
+        case c::DateFieldKind::MonthName:name="monthname";break;
+        case c::DateFieldKind::DayName:name="dayname";break;
+        }
+        if(!name)throw std::invalid_argument("date field native kind is not supported");
+        auto input=compile_child(field->child());
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE,0));
+        auto value=bind_native_scalar(connection_,"main",name,std::move(arguments));
+        const bool text=field->kind()==c::DateFieldKind::MonthName || field->kind()==c::DateFieldKind::DayName;
+        if(text) {
+            if(value->GetReturnType()!=d::LogicalType::VARCHAR)throw std::logic_error("date name native result differs from VARCHAR");
+            // Native fixed English calendar names; the source requests their
+            // three-letter abbreviations. Infinity/NULL propagation stays native.
+            d::vector<d::unique_ptr<d::Expression>> prefix;
+            prefix.push_back(std::move(value));
+            prefix.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(3)));
+            value=bind_native_scalar(connection_,"main","left",std::move(prefix));
+        } else {
+            if(value->GetReturnType()!=d::LogicalType::BIGINT)throw std::logic_error("date field native result differs from BIGINT");
+            if(field->kind()==c::DateFieldKind::DayOfWeek || field->kind()==c::DateFieldKind::WeekDay) {
+                d::vector<d::unique_ptr<d::Expression>> shifted;
+                shifted.push_back(std::move(value));
+                shifted.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+                value=bind_native_binary_intrinsic(connection_,field->kind()==c::DateFieldKind::DayOfWeek?
+                    c::BinaryArithmeticKind::Add:c::BinaryArithmeticKind::Subtract,std::move(shifted));
+            }
+            value=bind_native_cast(connection_,std::move(value),d::LogicalType::INTEGER);
+        }
+        if(value->GetReturnType()!=field->data_type())throw std::logic_error("date field public result type changed");
+        result=bind_native_lambda_invoke(connection_,std::move(input),std::move(value));
     } else if (auto date = access.cast<const c::DateAdd>(expression)) {
         if (!date->resolved()) throw std::invalid_argument("DateAdd requires DATE and prepared day count");
         result = bind_native_date_days(connection_, false, compile_child(date->start_date()), compile_child(date->days()));
