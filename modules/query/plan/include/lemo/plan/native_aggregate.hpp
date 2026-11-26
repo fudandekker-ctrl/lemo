@@ -4,13 +4,19 @@
 #include <string>
 
 namespace lemo {
+// Source RegrCount is replaced by Count over its numeric pair before this
+// native contract. The other regression functions retain native kernels.
+inline bool native_regression_aggregate(const std::string &name) {
+    return name=="regr_avgx" || name=="regr_avgy" || name=="regr_slope" || name=="regr_intercept" ||
+        name=="regr_r2" || name=="regr_sxx" || name=="regr_syy" || name=="regr_sxy";
+}
 // Names and arity only: native Binder owns argument and result typing.
 inline void native_aggregate_contract(const std::string &name, size_t arguments, bool distinct) {
     if(name=="count_star") {
         if(arguments || distinct)throw std::invalid_argument("native count_star arguments/distinct");
         return;
     }
-    const bool pair=name=="covar_samp" || name=="covar_pop" || name=="corr" || name=="regr_avgx" || name=="regr_avgy";
+    const bool pair=name=="covar_samp" || name=="covar_pop" || name=="corr" || native_regression_aggregate(name);
     const bool single=name=="count" || name=="sum" || name=="avg" || name=="min" || name=="max" ||
         name=="stddev_samp" || name=="stddev_pop" || name=="var_samp" || name=="var_pop" ||
         name=="bool_and" || name=="bool_or";

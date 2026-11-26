@@ -68,6 +68,12 @@ std::optional<bool> native_first_ignore_nulls(duckdb::Connection &, const cataly
 std::optional<bool> native_last_ignore_nulls(duckdb::Connection &, const catalyst::AggregateFunction &);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_last(
     duckdb::Connection &, catalyst::Expression::Ptr, bool ignore_nulls = false);
+// Private Count(y,x,...) definition: its COUNTSTAR filter refers to every
+// argument slot. Window consumers evaluate those occurrences once beforehand.
+bool native_tuple_count(const catalyst::AggregateFunction &);
+// Fixed regression states have source-defined merge semantics. Keep their
+// native floating-point order-dependence metadata; this is not a sort proof.
+bool native_regression_combinable(duckdb::Connection &, const catalyst::AggregateFunction &);
 // Exact BOOLEAN first(..., false), required by predicate-subquery wrappers.
 // Its native order dependence remains visible; this does not certify sorting.
 bool native_boolean_first(duckdb::Connection &,const catalyst::AggregateFunction &);

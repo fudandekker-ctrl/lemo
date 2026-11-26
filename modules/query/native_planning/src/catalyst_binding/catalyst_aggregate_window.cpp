@@ -171,13 +171,15 @@ c::PlanningBorrow<const c::NativeAggregateFunction> qualify_native_basic_window_
     // restore, including paired statistics. Private binding authentication and
     // native argument/result typing remain mandatory below; a name alone does
     // not qualify a callable or add another aggregate implementation.
-    if(name=="first" || name=="any_value" || name=="last")
+    if(native_tuple_count(*function))native_window_contract("count_star",0,false);
+    else if(name=="first" || name=="any_value" || name=="last")
         native_window_contract(name,function->children().size(),false);
     else native_aggregate_contract(name,function->children().size(),false);
     return function;
 }
 d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d::Connection &connection,
-        const c::WindowExpression &expression,const c::AttributeSeq &input) {
+        const c::WindowExpression &expression,const c::AttributeSeq &input,
+        const std::vector<d::unique_ptr<d::Expression>> *prepared_arguments) {
     auto access=c::CurrentAccess::get();
     if(access.cast<const c::RankingWindowFunction>(expression.window_function()))
         return compile_native_ranking_window_expression(connection,expression,input);
@@ -195,10 +197,21 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d
     const bool last=function->definition()->name()=="last";
     const auto last_policy=last?native_last_ignore_nulls(connection,*function):std::optional<bool>{};
     if(last && !last_policy)throw std::invalid_argument("native Window Last requires its fixed builtin definition and NULL policy");
+    const bool tuple_count=native_tuple_count(*function);
     auto bound=restore_native_aggregate_function(connection,*function,false);
     CatalystExpressionCompiler compiler(connection,input);
     std::vector<d::unique_ptr<d::Expression>> arguments;
-    for(auto child:function->children())arguments.push_back(compiler.compile(child));
+    if(prepared_arguments) {
+        if(!tuple_count || prepared_arguments->size()!=function->children().size())
+            throw std::invalid_argument("native Window prepared argument layout differs from its tuple Count");
+        for(size_t i=0;i<prepared_arguments->size();++i) {
+            const auto &argument=(*prepared_arguments)[i];
+            if(!argument || argument->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
+                !argument->GetReturnType().EqualsIncludingCollation(function->children()[i]->data_type()))
+                throw std::invalid_argument("native Window tuple Count requires its exact prepared column slots");
+            arguments.push_back(argument->Copy());
+        }
+    } else for(auto child:function->children())arguments.push_back(compiler.compile(child));
     d::unique_ptr<d::Expression> root=std::move(bound);
     d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(root,[&](auto &reference,auto &value) {
         if(reference.Index()>=arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
@@ -206,7 +219,7 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d
         value=arguments[reference.Index()]->Copy();
     });
     auto &call=root->Cast<d::BoundAggregateExpression>();
-    if((call.GetFilter() && !last_policy) || call.IsDistinct() || call.GetOrderBys())
+    if((call.GetFilter() && !last_policy && !tuple_count) || call.IsDistinct() || call.GetOrderBys())
         throw std::invalid_argument("native Window aggregate has an unsupported intrinsic modifier");
     // The intrinsic aggregate FILTER is a binding/state description only.
     // LastValue owns the row-local NULL policy and reads the input once, even
@@ -216,6 +229,7 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d
         d::make_uniq<d::BoundWindowExpression>(call.GetReturnType(),d::make_uniq<d::BoundAggregateFunction>(call.Function()),
             nullptr,std::move(call.BindInfoMutable()));
     result->GetChildrenMutable()=std::move(call.GetChildrenMutable());
+    if(tuple_count)result->FilterMutable()=std::move(call.GetFilterMutable());
     for(auto partition:spec->partition_spec()) {
         auto key=prepare_native_grouping_key(connection,compiler.compile(partition));result->PartitionsMutable().push_back(std::move(key.key));
     }

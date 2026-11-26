@@ -1007,14 +1007,15 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             if (same_key_reference(*request.grouping_expressions[key]->to_attribute(),*source->region()->output()[source_key]))
                 representatives[i]=uint32_t(key);
     }
-    bool independent_or_representative=true;
+    bool combinable_or_representative=true;
     for (size_t i=0;i<request.aggregate_expressions.size();++i) {
         const auto call=request.aggregate_expressions[i];
         const auto function=call ? access.cast<const c::NativeAggregateFunction>(call->aggregate_function()) :
             e::PlanningBorrow<const c::NativeAggregateFunction>{};
-        independent_or_representative &= function && (!function->order_dependent() || representatives[i]!=no_representative || native_boolean_first(connection,*function));
+        combinable_or_representative &= function && (!function->order_dependent() || representatives[i]!=no_representative || native_boolean_first(connection,*function) ||
+            native_regression_combinable(connection,*function));
     }
-    const bool regular_keys = !is_sort && !keys_only && !groups.empty() && !has_distinct && independent_or_representative;
+    const bool regular_keys = !is_sort && !keys_only && !groups.empty() && !has_distinct && combinable_or_representative;
     if (regular_keys && phase == c::AggregateMode::Partial) {
         distinct_role = NativeCountDistinctRole::LocalKeys;
     } else if (regular_keys && (phase == c::AggregateMode::PartialMerge || phase == c::AggregateMode::Final)) {
@@ -1083,9 +1084,9 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             } else distinct_role = NativeCountDistinctRole::FinalCount;
         }
         const auto function=access.cast<const c::NativeAggregateFunction>(expression->aggregate_function());
-        require(function && (!function->order_dependent() || native_boolean_first(connection,*function) || mixed_two_distinct || rewritten_first ||
+        require(function && (!function->order_dependent() || native_boolean_first(connection,*function) || native_regression_combinable(connection,*function) || mixed_two_distinct || rewritten_first ||
             representatives[i]!=no_representative ||
-            (phase == c::AggregateMode::Final && native_first_ignore_nulls(connection,*function).has_value())),"native aggregate RDD requires frozen order-independent native aggregate functions");
+            (phase == c::AggregateMode::Final && native_first_ignore_nulls(connection,*function).has_value())),"native aggregate RDD requires frozen functions with certified native state merges");
         const auto buffers=function->agg_buffer_attributes(), incoming=function->input_agg_buffer_attributes();
         require(buffers.size()==1 && incoming.size()==1,"native aggregate RDD requires one native state per function");
         auto state=qualify_native_aggregate_state(connection,*function);
@@ -1147,8 +1148,8 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         for (size_t i=0;i<request.aggregate_expressions.size();++i) {
             const auto &call=request.aggregate_expressions[i];
             const auto function=access.cast<const c::NativeAggregateFunction>(call->aggregate_function());
-            require(function && (!function->order_dependent() || native_boolean_first(connection,*function) || multi_distinct_upper || representatives[i]!=no_representative),
-                "native Final First lost its actual singleton or grouping-representative Partial proof");
+            require(function && (!function->order_dependent() || native_boolean_first(connection,*function) || native_regression_combinable(connection,*function) || multi_distinct_upper || representatives[i]!=no_representative),
+                "native Final lost its certified merge or actual singleton/grouping-representative Partial proof");
         }
         if (!shuffle) {
             validate_local_final_domain(parent, partial, distinct_role, request.grouping_expressions);

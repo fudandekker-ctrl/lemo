@@ -168,9 +168,10 @@ public:
         for (const auto &call:request.aggregate_expressions) {
             const auto function=call?access.cast<const c::NativeAggregateFunction>(call->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>();
             if (!call || (!mixed && call->mode()!=mode) || !function || (function->order_dependent() && !mixed_two_distinct &&
-                     !native_first_ignore_nulls(*connection,*function).has_value()) ||
+                     !native_first_ignore_nulls(*connection,*function).has_value() &&
+                     !native_regression_combinable(*connection,*function)) ||
                     (mode!=c::AggregateMode::Partial && mode!=c::AggregateMode::PartialMerge && mode!=c::AggregateMode::Final))
-                throw e::UnsupportedQueryExecutionPath("native read aggregation requires certified order-independent batch phases");
+                throw e::UnsupportedQueryExecutionPath("native read aggregation requires batch phases with certified native state merges");
         }
         for (const auto &call : request.aggregate_expressions)
             if (call->is_distinct() && call->filter())

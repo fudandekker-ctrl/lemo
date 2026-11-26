@@ -1,6 +1,8 @@
 #include <duckdb/main/connection.hpp>
 #include <duckdb/function/aggregate/distributive_functions.hpp>
 #include <core_functions/aggregate/distributive_functions.hpp>
+#include <core_functions/aggregate/regression_functions.hpp>
+#include "lemo/plan/native_aggregate.hpp"
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -39,6 +41,27 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
     d::vector<d::unique_ptr<d::Expression>> arguments;
     for (size_t index = 0; index < types.size(); ++index)
         arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[index].native_type, index));
+    if (native_regression_aggregate(name)) {
+        if(arguments.size()!=2)throw std::invalid_argument("native regression aggregate requires its (y, x) pair");
+        for(const auto &type:types)
+            if(!type.native_type.IsNumeric())
+                throw std::invalid_argument("native regression aggregate requires prepared numeric operands");
+        // Bind the pinned native callable directly; a same-name catalog UDAF
+        // cannot substitute another NULL-pair, state or finalization contract.
+        auto builtin=name=="regr_avgx"?d::RegrAvgxFun::GetFunction():
+            name=="regr_avgy"?d::RegrAvgyFun::GetFunction():
+            name=="regr_slope"?d::RegrSlopeFun::GetFunction():
+            name=="regr_intercept"?d::RegrInterceptFun::GetFunction():
+            name=="regr_r2"?d::RegrR2Fun::GetFunction():
+            name=="regr_sxx"?d::RegrSXXFun::GetFunction():
+            name=="regr_syy"?d::RegrSYYFun::GetFunction():d::RegrSXYFun::GetFunction();
+        builtin.SetName(name);
+        d::unique_ptr<d::BoundAggregateExpression> result;
+        connection.context->RunFunctionInTransaction([&] {
+            result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
+        });
+        return result;
+    }
     if (name == "count" && arguments.size() > 1) {
         // Spark Count.scala counts a row only when every argument is present.
         // Keep the argument tuple for DISTINCT extraction. Match the existing
@@ -349,6 +372,25 @@ NativeCountRole native_count_role(const catalyst::AggregateFunction &function) {
     if (role == NativeCountRole::Star && native->children().empty()) return role;
     return NativeCountRole::None;
 }
+bool native_tuple_count(const c::AggregateFunction &function) {
+    const auto *native=dynamic_cast<const c::NativeAggregateFunction *>(&function);
+    if(!native || !native->binding_matches_input() || native->children().size()<2)return false;
+    const auto definition=c::CurrentAccess::get().cast<const Definition>(native->definition());
+    return definition && definition->name()=="count" && definition->count_role()==NativeCountRole::Star;
+}
+bool native_regression_combinable(d::Connection &connection,const c::AggregateFunction &function) {
+    const auto *native=dynamic_cast<const c::NativeAggregateFunction *>(&function);
+    if(!native || !native->binding_matches_input() || native->children().size()!=2)return false;
+    const auto definition=c::CurrentAccess::get().cast<const Definition>(native->definition());
+    if(!definition || !native_regression_aggregate(definition->name()))return false;
+    // Restoration rebinds the exact pinned regression callable, not a name
+    // lookup. Source linearRegression.scala merges these partial states even
+    // though floating accumulation need not be bitwise order-independent.
+    const auto actual=definition->restore(connection,false);
+    (void)definition->restore(connection,true);
+    return !actual->GetFilter() && !actual->IsDistinct() && !actual->GetOrderBys() &&
+        actual->Function().HasStateCombineCallback() && actual->Function().HasGetStateTypeCallback();
+}
 std::optional<bool> native_first_ignore_nulls(duckdb::Connection &connection, const catalyst::AggregateFunction &function) {
     auto access = execution::CurrentAccess::get();
     const auto *native = dynamic_cast<const catalyst::NativeAggregateFunction *>(&function);
@@ -468,6 +510,15 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_co
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_catalyst_aggregate(
         duckdb::Connection &connection, const std::string &name, catalyst::Expression::Children children) {
+    if (name == "regr_count") {
+        // Fixed Spark linearRegression.scala: RegrCount.replacement is
+        // Count(Seq(y,x)), not the native 32-bit REGR_COUNT result kernel.
+        if(children.size()!=2)throw std::invalid_argument("native RegrCount requires its numeric (y, x) pair");
+        for(const auto &child:children)
+            if(!child || !child->resolved() || !child->data_type().IsNumeric())
+                throw std::invalid_argument("native RegrCount requires prepared numeric operands");
+        return bind_function(connection,std::move(children),"count",ResultPolicy::Count);
+    }
     if (name == "last") {
         if(children.empty() || children.size()>2)throw std::invalid_argument("native Last requires a value and optional Boolean literal NULL policy");
         bool ignore=false;

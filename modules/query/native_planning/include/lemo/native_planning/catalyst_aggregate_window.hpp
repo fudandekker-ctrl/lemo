@@ -33,8 +33,11 @@ bool native_basic_window_frame_supported(const catalyst::SpecifiedWindowFrame &,
 void apply_native_basic_window_frame(duckdb::Connection &, duckdb::BoundWindowExpression &, const catalyst::SpecifiedWindowFrame &);
 // Ordinary read profile: bound ranking, value and admitted native aggregates.
 // DuckDB owns frame calculation and aggregate state; no state transport.
+// Read validation may bind the argument shape directly. Actual tuple-Count
+// consumers supply references to their once-evaluated native projection slots.
 duckdb::unique_ptr<duckdb::BoundWindowExpression> compile_native_basic_window_expression(
-    duckdb::Connection &, const catalyst::WindowExpression &, const catalyst::AttributeSeq &);
+    duckdb::Connection &, const catalyst::WindowExpression &, const catalyst::AttributeSeq &,
+    const std::vector<duckdb::unique_ptr<duckdb::Expression>> *prepared_arguments = nullptr);
 // EP has one frame description. Reject heterogeneous frames before compilation.
 void validate_native_basic_window_frames(
     const std::vector<execution::PlanningBorrow<const catalyst::NamedExpression>> &);

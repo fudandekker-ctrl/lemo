@@ -276,7 +276,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         if (lambda_scope || !aggregate_scope || aggregate->mode()!=c::AggregateMode::Complete ||
                 !function || (function->order_dependent() &&
                  native_first_ignore_nulls(connection,*function) != std::optional<bool>(true) &&
-                 !native_boolean_first(connection,*function)))
+                 !native_boolean_first(connection,*function) && !native_regression_combinable(connection,*function)))
             unsupported("native read Aggregate requires qualified bound native functions");
         // DISTINCT is a logical instruction here. RewriteDistinctAggregates
         // and AggUtils own its relational lowering; the actual RDD producer
@@ -570,7 +570,7 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
             const auto last_policy=native_last_ignore_nulls(connection,*native);
             require(native->definition()->name()!="last" || last_policy.has_value(),
                 "native Window Last requires its fixed builtin definition and NULL policy");
-            require((!restored->GetFilter() || last_policy.has_value()) && !restored->IsDistinct() && !restored->GetOrderBys(),
+            require((!restored->GetFilter() || last_policy.has_value() || native_tuple_count(*native)) && !restored->IsDistinct() && !restored->GetOrderBys(),
                 "native Window aggregate has an unsupported intrinsic modifier");
             const auto frame=expression->window_spec()->frame_specification();
             const bool unspecified=bool(c::CurrentAccess::get().cast<const c::UnspecifiedFrame>(frame));

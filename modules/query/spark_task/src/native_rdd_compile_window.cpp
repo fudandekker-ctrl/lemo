@@ -28,6 +28,7 @@
 #include <numeric>
 #include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
@@ -151,21 +152,35 @@ d::unique_ptr<d::LogicalOperator> compile_native_window(d::Connection &connectio
     std::vector<e::PlanningBorrow<const c::WindowExpression>> ready;
     d::vector<d::unique_ptr<d::Expression>> values;
     std::vector<std::optional<size_t>> value_slots;
+    std::vector<std::vector<size_t>> aggregate_slots;
     for(size_t i=0;i<input.size();++i)values.push_back(d::make_uniq<d::BoundColumnRefExpression>(input[i]->data_type(),source_bindings[i]));
     CatalystExpressionCompiler input_compiler(connection,attributes);
-    bool navigation=false;
     for(const auto &named:node.window_expressions()) {
         const auto alias=e::CurrentAccess::get().cast<const c::Alias>(named);
         const auto expression=e::CurrentAccess::get().cast<const c::WindowExpression>(completed_native_subqueries(alias->child()));
         ready.push_back(expression);
         const auto function=e::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function());
-        if(!function){value_slots.push_back({});continue;}
-        navigation=true;value_slots.push_back(values.size());
-        auto value=input_compiler.compile(function->input());rebase(value,source_bindings);values.push_back(std::move(value));
+        aggregate_slots.emplace_back();
+        if(function) {
+            value_slots.push_back(values.size());
+            auto value=input_compiler.compile(function->input());rebase(value,source_bindings);values.push_back(std::move(value));
+        } else {
+            value_slots.push_back({});
+            const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
+            if(!aggregate || !native_tuple_count(*aggregate->aggregate_function()))continue;
+            // Source Window input projection evaluates every argument
+            // occurrence. The COUNTSTAR filter then reads these slots rather
+            // than short-circuiting or repeating observable user expressions.
+            for(const auto &argument:aggregate->aggregate_function()->children()) {
+                aggregate_slots.back().push_back(values.size());
+                auto value=input_compiler.compile(argument);rebase(value,source_bindings);values.push_back(std::move(value));
+            }
+        }
     }
-    if(navigation) {
+    const bool private_values=values.size()!=input.size();
+    if(private_values) {
         require(value_input_projection && zero_input_projection && *value_input_projection!=index &&
-            *zero_input_projection!=index && *value_input_projection!=*zero_input_projection,"Lead/Lag requires distinct owned native projection indexes");
+            *zero_input_projection!=index && *value_input_projection!=*zero_input_projection,"Window values require distinct owned native projection indexes");
         auto projected=d::make_uniq<d::LogicalProjection>(*value_input_projection,std::move(values));
         projected->children.push_back(std::move(child));projected->ResolveOperatorTypes();child=std::move(projected);
     }
@@ -177,7 +192,11 @@ d::unique_ptr<d::LogicalOperator> compile_native_window(d::Connection &connectio
     for(size_t i=0;i<ready.size();++i) {
         const auto &expression=ready[i];
         const auto function=e::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function());
-        d::unique_ptr<d::Expression> bound=compile_native_basic_window_expression(connection,*expression,attributes);
+        std::vector<d::unique_ptr<d::Expression>> prepared;
+        for(const auto slot:aggregate_slots[i])
+            prepared.push_back(d::make_uniq<d::BoundColumnRefExpression>(child->types.at(slot),child_bindings.at(slot)));
+        d::unique_ptr<d::Expression> bound=compile_native_basic_window_expression(connection,*expression,attributes,
+            prepared.empty()?nullptr:&prepared);
         if(function) {
             auto &kernel=bound->Cast<d::BoundWindowExpression>();
             kernel.GetChildrenMutable()[0]=d::make_uniq<d::BoundColumnRefExpression>(function->data_type(),child_bindings[*value_slots[i]]);
@@ -197,7 +216,7 @@ d::unique_ptr<d::LogicalOperator> compile_native_window(d::Connection &connectio
     }
     window->children.push_back(std::move(child));window->ResolveOperatorTypes();
     d::unique_ptr<d::LogicalOperator> body=std::move(window);
-    if(navigation) {
+    if(private_values) {
         const auto bindings=body->GetColumnBindings();d::vector<d::unique_ptr<d::Expression>> output;
         for(size_t i=0;i<input.size();++i)output.push_back(d::make_uniq<d::BoundColumnRefExpression>(input[i]->data_type(),bindings[i]));
         for(size_t i=0;i<ready.size();++i) {
@@ -214,10 +233,11 @@ d::unique_ptr<d::LogicalOperator> compile_native_window(d::Connection &connectio
         // The presence kernel distinguishes a NULL value in an existing row
         // from a missing row. Keep defaults behind CASE, outside Window's eager
         // argument evaluator. Input occurrences are each computed once above.
+        // This also hides private tuple-Count argument columns.
         auto projected=d::make_uniq<d::LogicalProjection>(*zero_input_projection,std::move(output));
         projected->children.push_back(std::move(body));projected->ResolveOperatorTypes();body=std::move(projected);
     }
-    if (input.empty() && !navigation) {
+    if (input.empty() && !private_values) {
         require(zero_input_projection && *zero_input_projection!=index,
             "zero-column Window requires its owning public projection index");
         // Row-domain retention will add a private witness to the zero-field
