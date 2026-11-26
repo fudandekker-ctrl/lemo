@@ -1069,3 +1069,5 @@ ColumnResolutionHelper 的 DataFrame plan ID 递归实现与零基/视图 ordina
 ViewResolver、来源/context 栈、Guard 当前 SQLConf 取值及 View/视图列/Validator 消费归 `lemo_catalyst_analysis`，沿原 Resolver/CTE/metadata 唯一实例。ViewSchemaMode 纯 metadata getter 仍归 plans 并显式接收配置开关，SQLConf 四配置归原 configuration；不新增 plans→analysis/configuration 链接，见[ViewResolver owner](catalyst-catalog.md#single-pass-view-resolver)。
 
 UnionResolver 的原分支 scope/mapping、两层 ExprId 去重与 pairwise widening 调度归 `lemo_catalyst_analysis`；ResolverSettings 的 wider/Cast typed closure 沿原 query 适配注入，实际类型/值计算仍归 DuckDB。原 Union.merge_child_outputs/metadata/nullable 合并留 plans，不反向链接 resolver，见[UnionResolver owner](catalyst-rules.md#union-resolver)。
+
+LimitExpressionResolver、Resolver 的 inline/列别名/Limit 分派及配套 Guard/Validator/Project Star 仍归 `lemo_catalyst_analysis`；native 工厂沿原 ConstantEvaluator 和 NativeInlineTableEvaluator 注入能力，analysis 不反向链接 native_planning，也不新增计算或物化权威，见[算子解析 owner](catalyst-rules.md#resolver-operator-dispatch)。

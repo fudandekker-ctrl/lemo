@@ -21,6 +21,7 @@
 #include "lemo/native_planning/catalyst_analyzer_read.hpp"
 #include "lemo/native_planning/catalyst_collation.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_inline_table.hpp"
 #include "lemo/native_planning/catalyst_type_coercion.hpp"
 #include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -94,6 +95,9 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
         const auto connection = std::get<0>(stored).get().get();
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).evaluate_for_folding(expression);
     });
+    result.single_pass_resolver.limit_evaluator = result.check_analysis.constant_evaluator;
+    const auto inline_tables = c::NodeFactory<NativeInlineTableEvaluator>::make(access, connection_lease);
+    result.single_pass_resolver.inline_tables = c::NodeFactory<c::EvaluateUnresolvedInlineTable>::make(access, inline_tables, inline_tables);
     result.update_fields_binder = decltype(result.update_fields_binder)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &stored, const c::PlanningBorrow<const c::UpdateFields> &expression) {
         const auto connection = std::get<0>(stored).get().get();

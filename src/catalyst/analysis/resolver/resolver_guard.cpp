@@ -19,6 +19,9 @@
 #include "lemo/catalyst/analysis/resolver/identifier_map.hpp"
 #include "lemo/catalyst/analysis/unresolved_alias.hpp"
 #include "lemo/catalyst/analysis/get_view_column_by_name_and_ordinal.hpp"
+#include "lemo/catalyst/analysis/unresolved_subquery_column_aliases.hpp"
+#include "lemo/catalyst/analysis/unresolved_inline_table.hpp"
+#include "lemo/catalyst/analysis/unresolved_star.hpp"
 #include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
@@ -106,6 +109,7 @@ bool ResolverGuard::check_operator(const LogicalPlan &plan) const {
     }
     if (const auto *node = dynamic_cast<const Filter *>(&plan))
         return check_operator(*node->child()) && check_expression(*node->condition());
+    if (const auto *node = dynamic_cast<const UnresolvedSubqueryColumnAliases *>(&plan)) return check_operator(*node->child());
     if (const auto *node = dynamic_cast<const SubqueryAlias *>(&plan)) return check_operator(*node->child());
     if (const auto *node = dynamic_cast<const GlobalLimit *>(&plan))
         return check_operator(*node->child()) && check_expression(*node->limit_expr());
@@ -114,6 +118,14 @@ bool ResolverGuard::check_operator(const LogicalPlan &plan) const {
     if (const auto *node = dynamic_cast<const Distinct *>(&plan)) return check_operator(*node->child());
     if (const auto *node = dynamic_cast<const View *>(&plan)) return check_operator(*node->child());
     if (dynamic_cast<const UnresolvedRelation *>(&plan)) return true;
+    if (const auto *node = dynamic_cast<const UnresolvedInlineTable *>(&plan)) {
+        for (const auto &row : node->rows()) for (const auto &expression : row) if (!check_expression(*expression)) return false;
+        return true;
+    }
+    if (const auto *node = dynamic_cast<const ResolvedInlineTable *>(&plan)) {
+        for (const auto &row : node->rows()) for (const auto &expression : row) if (!check_expression(*expression)) return false;
+        return true;
+    }
     if (const auto *node = dynamic_cast<const LocalRelation *>(&plan)) {
         for (const auto &attribute : node->output()) if (!check_expression(*attribute)) return false;
         return true;
@@ -137,6 +149,7 @@ bool ResolverGuard::check_expression(const Expression &expression) const {
         return true;
     }
     if (const auto *node = dynamic_cast<const Cast *>(&expression)) return check_expression(*node->child());
+    if (dynamic_cast<const UnresolvedStar *>(&expression)) return true;
     if (const auto *node = dynamic_cast<const UnresolvedAlias *>(&expression)) return check_expression(*node->child());
     if (const auto *node = dynamic_cast<const UnresolvedAttribute *>(&expression)) {
         if (node->name_parts().empty()) throw std::out_of_range("UnresolvedAttribute nameParts.head");

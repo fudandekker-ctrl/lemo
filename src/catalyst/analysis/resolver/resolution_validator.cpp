@@ -21,6 +21,7 @@
 #include "lemo/catalyst/extended_analysis_exception.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/view.hpp"
+#include "lemo/catalyst/analysis/resolved_inline_table.hpp"
 #include "lemo/catalyst/analysis/get_view_column_by_name_and_ordinal.hpp"
 #include "lemo/catalyst/util/pretty_expression.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
@@ -67,6 +68,7 @@ void ResolutionValidator::validate(const LogicalPlan::Ptr &p) const {
     else if (const auto n=CurrentAccess::get().cast<const GlobalLimit>(p)) validate_global_limit(*n);
     else if (const auto n=CurrentAccess::get().cast<const LocalLimit>(p)) validate_local_limit(*n);
     else if (const auto n=CurrentAccess::get().cast<const Distinct>(p)) validate_distinct(*n);
+    else if (const auto n=CurrentAccess::get().cast<const ResolvedInlineTable>(p)) validate_inline_table(*n);
     else if (const auto n=CurrentAccess::get().cast<const LocalRelation>(p)) validate_relation(*n);
     else if (const auto n=CurrentAccess::get().cast<const OneRowRelation>(p)) validate_relation(*n);
     else if (const auto n=CurrentAccess::get().cast<const Union>(p)) validate_union(*n);
@@ -112,6 +114,10 @@ void ResolutionValidator::validate_view(const View &view) const {
 void ResolutionValidator::validate_global_limit(const GlobalLimit &p) const { validate(p.child());expression_validator()->validate(p.limit_expr()); }
 void ResolutionValidator::validate_local_limit(const LocalLimit &p) const { validate(p.child());expression_validator()->validate(p.limit_expr()); }
 void ResolutionValidator::validate_distinct(const Distinct &p) const { validate(p.child()); }
+void ResolutionValidator::validate_inline_table(const ResolvedInlineTable &table) const {
+    for (const auto &row : table.rows()) for (const auto &expression : row) expression_validator()->validate(expression);
+    handle_operator_output(table);
+}
 void ResolutionValidator::validate_relation(const LogicalPlan &p) const { handle_operator_output(p); }
 void ResolutionValidator::validate_union(const Union &p) const {
     for (const auto &child:p.children()) validate(child);

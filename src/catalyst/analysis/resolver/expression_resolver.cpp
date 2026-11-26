@@ -22,20 +22,23 @@
 #include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/get_view_column_by_name_and_ordinal.hpp"
+#include "lemo/catalyst/analysis/unresolved_star.hpp"
 #include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/lambda_function.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 namespace lemo::catalyst {
-ExpressionResolver::GCArgs ExpressionResolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const NameScopeStack> scopes,PlanningBorrow<const FunctionResolution> functions,PlanningBorrow<const PlanLogger> logger,bool lca){
+ExpressionResolver::GCArgs ExpressionResolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const NameScopeStack> scopes,PlanningBorrow<const FunctionResolution> functions,PlanningBorrow<const PlanLogger> logger,bool lca,ConstantEvaluator evaluator){
     if(!scopes || !logger)throw std::invalid_argument("null ExpressionResolver dependency");
     auto assigner=NodeFactory<ExpressionIdAssigner>::make(access);
     auto aliases=NodeFactory<AliasResolver>::make(access,scopes,assigner);
-    return {{lca,false,Parents{},access.member(assigner),Contexts{},access.member(scopes),access.member(functions),access.member(logger),access.member(aliases)}};
+    auto limits=NodeFactory<LimitExpressionResolver>::make(access,evaluator);
+    return {{lca,false,Parents{},access.member(assigner),Contexts{},access.member(scopes),access.member(functions),access.member(logger),access.member(aliases),access.member(limits)}};
 }
 void ExpressionResolver::Trace(cppgc::Visitor *v)const{PlanningHeapObject::Trace(v);TreeNodeResolver<Expression,Expression>::Trace(v);fields_.Trace(v);}
 PlanningBorrow<const PlanLogger> ExpressionResolver::plan_logger()const{auto access=CurrentAccess::get();return access.local(fields_.get<7>());}
 PlanningBorrow<const AliasResolver> ExpressionResolver::alias_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<8>());}
+PlanningBorrow<const LimitExpressionResolver> ExpressionResolver::limit_expression_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<9>());}
 Expression::Ptr ExpressionResolver::resolve_expression_tree_in_operator(
     const Expression::Ptr &expression, const LogicalPlan::Ptr &parent) const {
     return resolve_expression_tree_in_operator_impl(expression, parent).first;
@@ -104,6 +107,8 @@ Expression::Ptr ExpressionResolver::resolve_named_expression(const Expression::P
         return alias_resolver()->resolve(local_self<ExpressionResolver>(),alias);
     if (auto attribute = CurrentAccess::get().cast<const UnresolvedAttribute>(expression))
         return resolve_attribute(attribute);
+    if (CurrentAccess::get().cast<const UnresolvedStar>(expression))
+        throw ExplicitlyUnsupportedResolverFeature("Star outside of Project list");
     if (auto attribute = CurrentAccess::get().cast<const AttributeReference>(expression))
         return handle_resolved_attribute_reference(attribute);
     if (CurrentAccess::get().cast<const UnresolvedNamedLambdaVariable>(expression))
@@ -147,6 +152,11 @@ ResolvedProjectList ExpressionResolver::resolve_project_list(
     auto context=[&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ExpressionResolutionContext>::make(planning_access); }();
     std::vector<LogicalPlan::Named> resolved;
     for (const auto &expression : expressions) {
+        if (const auto star = CurrentAccess::get().cast<const UnresolvedStar>(expression)) {
+            const auto expanded = resolve_star(*star);
+            resolved.insert(resolved.end(), expanded.begin(), expanded.end());
+            continue;
+        }
         auto result = resolve_expression_tree_in_operator_impl(expression, parent);
         context->merge(*result.second);
         auto named = CurrentAccess::get().cast<const NamedExpression>(result.first);
@@ -158,8 +168,7 @@ ResolvedProjectList ExpressionResolver::resolve_project_list(
 }
 Expression::Ptr ExpressionResolver::resolve_limit_expression(const Expression::Ptr &expression,
                                                              const LogicalPlan::Ptr &parent) const {
-    resolve_expression_tree_in_operator(expression, parent);
-    throw UnsupportedAnalysisPath("LimitExpressionResolver native evaluation/validation");
+    return limit_expression_resolver()->resolve(resolve_expression_tree_in_operator(expression, parent));
 }
 Expression::Ptr ExpressionResolver::resolve_expression_generically_with_type_coercion(
     const Expression::Ptr &expression) const {
@@ -167,6 +176,6 @@ Expression::Ptr ExpressionResolver::resolve_expression_generically_with_type_coe
     throw UnsupportedAnalysisPath("native type preparation in ExpressionResolver: " + with_children->node_name());
 }
 std::vector<PlanningBorrow<const NamedExpression>> ExpressionResolver::resolve_star(const UnresolvedStar &star) const {
-    return get_name_scopes()->top()->expand_star(star);
+    return CurrentOrigin::with_origin(star.origin(), [&] { return get_name_scopes()->top()->expand_star(star); });
 }
 } // namespace lemo::catalyst

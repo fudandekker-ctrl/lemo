@@ -20,6 +20,10 @@
 #include "lemo/catalyst/analysis/resolver/expression_resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/project_resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/view_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
+#include "lemo/catalyst/analysis/unresolved_subquery_column_aliases.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include "lemo/catalyst/analysis/resolver/metadata_resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/bridged_relation_metadata_provider.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
@@ -50,7 +54,7 @@ Resolver::BaseGCArgs Resolver::prepare_base(PlanningOwnerAccess &access,Planning
     PlanningBorrow<const RelationResolution> relations;
     if(catalog)relations=NodeFactory<RelationResolution>::make(access,catalog,settings.name_scope.name_comparator,settings.lookup_catalog);
     PlanningBorrow<const FunctionResolution> functions;
-    auto expressions=NodeFactory<ExpressionResolver>::make(access,scopes,functions,logger,settings.name_scope.lateral_column_alias_implicit_enabled);
+    auto expressions=NodeFactory<ExpressionResolver>::make(access,scopes,functions,logger,settings.name_scope.lateral_column_alias_implicit_enabled,settings.limit_evaluator);
     auto projects=NodeFactory<ProjectResolver>::make(access,scopes,expressions,settings.name_scope.lateral_column_alias_implicit_enabled);
     PlanningBorrow<const RelationMetadataProvider> metadata;
     if(relations)metadata=NodeFactory<MetadataResolver>::make(access,catalog,relations,metadata_extensions,settings.lookup_catalog);
@@ -100,6 +104,8 @@ LogicalPlan::Ptr Resolver::resolve(const LogicalPlan::Ptr &plan) const {
                     {{"sqlExpr", sql_expression(condition)}, {"filter", sql_expression(condition)},
                      {"type", "\"" + condition->data_type().ToString() + "\""}}, plan->origin(), "Filter is not BOOLEAN");
             result = [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Filter>::make(planning_access,condition, child); }();
+        } else if (auto columns = CurrentAccess::get().cast<const UnresolvedSubqueryColumnAliases>(plan)) {
+            result = resolve_subquery_column_aliases(columns);
         } else if (auto alias = CurrentAccess::get().cast<const SubqueryAlias>(plan)) {
             result = alias->make_copy({resolve(alias->child())});
             auto qualifier = alias->identifier().qualifier;
@@ -110,6 +116,16 @@ LogicalPlan::Ptr Resolver::resolve(const LogicalPlan::Ptr &plan) const {
         } else if (auto view = CurrentAccess::get().cast<const View>(plan)) {
             if (!get_view_resolver()) throw UnsupportedAnalysisPath("ViewResolver requires CatalogManager");
             result = get_view_resolver()->resolve(local_self<Resolver>(), view);
+        } else if (auto limit = CurrentAccess::get().cast<const GlobalLimit>(plan)) {
+            const auto child = resolve(limit->child());
+            const auto expression = get_expression_resolver()->resolve_limit_expression(limit->limit_expr(), plan);
+            auto access = CurrentAccess::get();
+            result = NodeFactory<GlobalLimit>::make(access, expression, child);
+        } else if (auto limit = CurrentAccess::get().cast<const LocalLimit>(plan)) {
+            const auto child = resolve(limit->child());
+            const auto expression = get_expression_resolver()->resolve_limit_expression(limit->limit_expr(), plan);
+            auto access = CurrentAccess::get();
+            result = NodeFactory<LocalLimit>::make(access, expression, child);
         } else if (auto distinct = CurrentAccess::get().cast<const Distinct>(plan)) {
             result = with_resolved_children(distinct, [&](const LogicalPlan::Ptr &child) { return resolve(child); });
         } else if (auto union_plan = CurrentAccess::get().cast<const Union>(plan)) {
@@ -117,13 +133,13 @@ LogicalPlan::Ptr Resolver::resolve(const LogicalPlan::Ptr &plan) const {
         } else if (auto definition = CurrentAccess::get().cast<const CTERelationDef>(plan)) {
             result = handle_leaf_operator([&] { auto planning_access = CurrentAccess::get(); return NodeFactory<CTERelationRef>::make(planning_access,definition->id(), true,
                 definition->output(), definition->is_streaming(), std::nullopt, false); }());
-        } else if (CurrentAccess::get().cast<const LocalRelation>(plan) || CurrentAccess::get().cast<const OneRowRelation>(plan)) {
+        } else if (auto table = CurrentAccess::get().cast<const UnresolvedInlineTable>(plan)) {
+            result = resolve_inline_table(table);
+        } else if (CurrentAccess::get().cast<const ResolvedInlineTable>(plan) || CurrentAccess::get().cast<const LocalRelation>(plan) || CurrentAccess::get().cast<const OneRowRelation>(plan)) {
             result = handle_leaf_operator(plan);
         } else {
             auto delegated = try_delegate_resolution_to_extension(plan);
-            if (!delegated) throw AnalysisException("UNSUPPORTED_SINGLE_PASS_ANALYZER_FEATURE", "0A000",
-                {{"feature", plan->node_name() + " operator resolution"}}, plan->origin(),
-                "Unsupported single-pass operator: " + plan->node_name());
+            if (!delegated) handle_unmatched_operator(plan);
             result = *delegated;
         }
         if (!result->children().empty() && !result->missing_input().empty()) throw_missing_attributes_error(result);
@@ -133,6 +149,47 @@ LogicalPlan::Ptr Resolver::resolve(const LogicalPlan::Ptr &plan) const {
         if (auto tag = plan->get_tag_value(LogicalPlan::plan_id_tag)) result->set_tag_value(LogicalPlan::plan_id_tag, *tag);
         return result;
     });
+}
+LogicalPlan::Ptr Resolver::resolve_subquery_column_aliases(const PlanningBorrow<const UnresolvedSubqueryColumnAliases> &aliases) const {
+    const auto child = resolve(aliases->child());
+    const auto output = get_name_scopes()->top()->output();
+    if (aliases->output_column_names().size() != output.size())
+        throw QueryCompilationErrors::alias_number_not_match_column_number_error(aliases->output_column_names().size(), output.size(), aliases->origin());
+    Project::ProjectList projected;
+    LogicalPlan::Attributes new_output;
+    auto access = CurrentAccess::get();
+    for (size_t index = 0; index < output.size(); ++index) {
+        const auto alias = NodeFactory<Alias>::make(access, output[index], aliases->output_column_names()[index]);
+        const auto mapped = expression_id_assigner()->map_expression(alias);
+        projected.push_back(mapped); new_output.push_back(mapped->to_attribute());
+    }
+    CurrentOrigin::with_origin(aliases->origin(), [&] { get_name_scopes()->overwrite_top(std::move(new_output)); });
+    return NodeFactory<Project>::make(access, std::move(projected), child);
+}
+LogicalPlan::Ptr Resolver::resolve_inline_table(const PlanningBorrow<const UnresolvedInlineTable> &table) const {
+    UnresolvedInlineTable::Rows rows;
+    const auto original_rows = table->rows();
+    for (const auto &row : original_rows) {
+        Expression::Children resolved;
+        for (const auto &expression : row)
+            resolved.push_back(get_expression_resolver()->resolve_expression_tree_in_operator(expression, table));
+        rows.push_back(std::move(resolved));
+    }
+    const auto native = settings().inline_tables;
+    if (!native) throw UnsupportedAnalysisPath("Resolver native inline table binding/evaluation is not configured");
+    auto access = CurrentAccess::get();
+    const auto with_expressions = NodeFactory<UnresolvedInlineTable>::make(access, table->names(), std::move(rows));
+    const auto result = native->evaluate_unresolved_inline_table(*with_expressions);
+    return CurrentOrigin::with_origin(table->origin(), [&] { return resolve(result); });
+}
+void Resolver::handle_unmatched_operator(const LogicalPlan::Ptr &plan) const {
+    // Fixed source's companion allowlist includes precisely this concrete V2
+    // node, not every NamedRelation or unknown/failed resolver path. Streaming
+    // relation classes are not in the current permanent node domain.
+    if (CurrentAccess::get().cast<const DataSourceV2Relation>(plan))
+        throw ExplicitlyUnsupportedResolverFeature("unsupported operator: org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation");
+    throw AnalysisException("UNSUPPORTED_SINGLE_PASS_ANALYZER_FEATURE", "0A000",
+        {{"feature", plan->node_name() + " operator resolution"}}, plan->origin(), "Unsupported single-pass operator: " + plan->node_name());
 }
 LogicalPlan::Ptr Resolver::resolve_with(const PlanningBorrow<const UnresolvedWith> &with) const {
     std::vector<LogicalPlan::Attributes> child_outputs;

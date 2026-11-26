@@ -2922,6 +2922,35 @@
       "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-SINGLE-PASS-OPERATOR-DISPATCH",
+      "title": "翻译Resolver剩余普通算子与完整Limit helper",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-SINGLE-PASS-OPERATOR-DISPATCH",
+      "source": "固定Spark4.0.1 Resolver inline/列别名/Limit/未匹配分派，LimitExpressionResolver全文，ExpressionResolver Project Star及Guard/Validator对应分支。",
+      "goal": "保child/表达式顺序、唯一scope/ID/evaluator及原控制流分类，不增计算或状态权威。",
+      "acceptance": "原Resolver全行为配套调用及完整Limit验证；真实native表达式/目录/PG组合另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/review。",
+      "next": "继续完整ExpressionResolver专用helper及原模块依赖；native输入和View捕获服务资格留原owner。",
+      "note": "复用原ConstantEvaluator/NativeInlineTableEvaluator；generic表达式仍拒绝，未声明任意Limit/VALUES SQL成功。",
+      "documents": [
+        "docs/reference/catalyst-rules.md#resolver-operator-dispatch"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

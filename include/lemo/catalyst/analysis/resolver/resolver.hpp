@@ -23,6 +23,8 @@
 #include "lemo/catalyst/analysis/resolver/plan_logger.hpp"
 #include "lemo/catalyst/analysis/resolver/union_resolver.hpp"
 #include "lemo/catalyst/catalog/lookup_catalog.hpp"
+#include "lemo/catalyst/analysis/resolve_inline_tables.hpp"
+#include "lemo/catalyst/expressions/constant_evaluation.hpp"
 namespace lemo::catalyst {
 class CatalogManager;
 class RelationResolution;
@@ -36,6 +38,7 @@ class ExpressionIdAssigner;
 class ProjectResolver;
 class ViewResolver;
 class AnalyzerBridgeState;
+class UnresolvedSubqueryColumnAliases;
 struct ResolverSettings {
     NameScopeSettings name_scope;
     PlanLoggerSettings plan_logger;
@@ -43,6 +46,8 @@ struct ResolverSettings {
     UnionResolver::FindWiderTypeForTwo union_wider_type;
     CastSupport::CastFactory union_cast;
     bool union_ansi_enabled = true;
+    ConstantEvaluator limit_evaluator;
+    PlanningBorrow<const EvaluateUnresolvedInlineTable> inline_tables;
 };
 class ResolverSettingsStored {
     friend struct FieldCodec<ResolverSettings>;
@@ -53,8 +58,10 @@ class ResolverSettingsStored {
     using S3 = typename FieldCodec<decltype(ResolverSettings::union_wider_type)>::Stored;
     using S4 = typename FieldCodec<decltype(ResolverSettings::union_cast)>::Stored;
     using S5 = typename FieldCodec<decltype(ResolverSettings::union_ansi_enabled)>::Stored;
-    using Fields = PlanningFields<S0, S1, S2, S3, S4, S5>;
-    explicit ResolverSettingsStored(std::tuple<S0, S1, S2, S3, S4, S5> &&values) noexcept : fields_(std::move(values)) {}
+    using S6 = typename FieldCodec<decltype(ResolverSettings::limit_evaluator)>::Stored;
+    using S7 = typename FieldCodec<decltype(ResolverSettings::inline_tables)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7>;
+    explicit ResolverSettingsStored(std::tuple<S0, S1, S2, S3, S4, S5, S6, S7> &&values) noexcept : fields_(std::move(values)) {}
 public:
     ResolverSettingsStored(ResolverSettingsStored &&) noexcept = default;
     ResolverSettingsStored(const ResolverSettingsStored &) = default;
@@ -76,7 +83,9 @@ template<> struct FieldCodec<ResolverSettings> {
             FieldCodec<decltype(ResolverSettings::lookup_catalog)>::store(access, std::move(value.lookup_catalog)),
             FieldCodec<decltype(ResolverSettings::union_wider_type)>::store(access, std::move(value.union_wider_type)),
             FieldCodec<decltype(ResolverSettings::union_cast)>::store(access, std::move(value.union_cast)),
-            FieldCodec<decltype(ResolverSettings::union_ansi_enabled)>::store(access, value.union_ansi_enabled)});
+            FieldCodec<decltype(ResolverSettings::union_ansi_enabled)>::store(access, value.union_ansi_enabled),
+            FieldCodec<decltype(ResolverSettings::limit_evaluator)>::store(access, std::move(value.limit_evaluator)),
+            FieldCodec<decltype(ResolverSettings::inline_tables)>::store(access, std::move(value.inline_tables))});
     }
 };
 template<> struct FieldRead<ResolverSettingsStored> {
@@ -88,7 +97,9 @@ template<> struct FieldRead<ResolverSettingsStored> {
             FieldRead<typename FieldCodec<decltype(ResolverSettings::lookup_catalog)>::Stored>::read(access, value.fields_.get<2>()),
             FieldRead<typename FieldCodec<decltype(ResolverSettings::union_wider_type)>::Stored>::read(access, value.fields_.get<3>()),
             FieldRead<typename FieldCodec<decltype(ResolverSettings::union_cast)>::Stored>::read(access, value.fields_.get<4>()),
-            FieldRead<typename FieldCodec<decltype(ResolverSettings::union_ansi_enabled)>::Stored>::read(access, value.fields_.get<5>())};
+            FieldRead<typename FieldCodec<decltype(ResolverSettings::union_ansi_enabled)>::Stored>::read(access, value.fields_.get<5>()),
+            FieldRead<typename FieldCodec<decltype(ResolverSettings::limit_evaluator)>::Stored>::read(access, value.fields_.get<6>()),
+            FieldRead<typename FieldCodec<decltype(ResolverSettings::inline_tables)>::Stored>::read(access, value.fields_.get<7>())};
     }
 };
 
@@ -122,6 +133,9 @@ public:
     PlanningBorrow<const ViewResolver> get_view_resolver()const;
     PlanningBorrow<const UnionResolver> get_union_resolver()const;
 private:
+    LogicalPlan::Ptr resolve_subquery_column_aliases(const PlanningBorrow<const UnresolvedSubqueryColumnAliases> &)const;
+    LogicalPlan::Ptr resolve_inline_table(const PlanningBorrow<const UnresolvedInlineTable> &)const;
+    [[noreturn]] void handle_unmatched_operator(const LogicalPlan::Ptr &)const;
     LogicalPlan::Ptr resolve_with(const PlanningBorrow<const UnresolvedWith> &)const;
     LogicalPlan::Ptr resolve_relation(const PlanningBorrow<const UnresolvedRelation> &)const;
     LogicalPlan::Ptr handle_leaf_operator(const LogicalPlan::Ptr &)const;
