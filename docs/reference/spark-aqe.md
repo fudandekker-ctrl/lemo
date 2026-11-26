@@ -1264,7 +1264,7 @@ SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实�
 <a id="native-hash-dag-stage-handoff"></a>
 ## 原 Stage 主体与 native Hash DAG 交接（源码已写入，待验收）
 
-2026-11-26 用户确认完整包后，沿固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实现。ASPE.createQueryStages:531–573 / createNonResultQueryStages:586–649 的 C++ 主体已存在：Exchange cache 快查先于孩子遍历；child Stage 均发布物化后才创建父 Stage；二次 canonical cache/复用；泛型父按 children 顺序组合 newStages；Result 仅在无新非结果 Stage 且 child 均就绪时创建，重复 action 创建新 Result。原 materialize/event/replan、稳定 Broadcast 优先提交、失败清理继续复用，本包补实际 native 消费者，不重写这些机制。
+2026-11-26 `9c11bb909` 已发布 main。用户确认完整包后，沿固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实现。ASPE.createQueryStages:531–573 / createNonResultQueryStages:586–649 的 C++ 主体已存在：Exchange cache 快查先于孩子遍历；child Stage 均发布物化后才创建父 Stage；二次 canonical cache/复用；泛型父按 children 顺序组合 newStages；Result 仅在无新非结果 Stage 且 child 均就绪时创建，重复 action 创建新 Result。原 materialize/event/replan、稳定 Broadcast 优先提交、失败清理继续复用，本包补实际 native 消费者，不重写这些机制。
 
 **入口与依赖身份。** NativeReadSession 保留既有 make_source_chained_hash_result_action 方法名，实际 source_hash_graph 已沿真实 NativeBatchPlanningRDD 的所有输入位置认证普通 Hash cuts，允许多个已有资格的分布式分支汇入 Join/聚合；按实际 RDD 身份去重共享 cut，主动拒绝循环、模糊 producer、未签发/非 Hash Exchange、外来 child 和多余 EP Stage。首域仍为原 grouped Final/Partial 及其已资格 Hash 输入图，不扩大本地算子、Broadcast/Range runtime 或表写入。bind_source_lineage 在同一次 owner frame 内复用实际 RDD 到 source PP 的映射，确保同一真实 cut 只签发一次 binding/derived Exchange；不以名字、canonical equality 或相等 clone 冒充 lowering 身份。这里的共享域是 lowering 实际复用同一 RDD/EP cut，不声称能合并两个分别签发的相等 native producer。
 

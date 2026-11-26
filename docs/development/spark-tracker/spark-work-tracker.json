@@ -3387,9 +3387,9 @@
       "goal": "真实Hash输入分支共用原source Stage创建与native依赖/准入/恢复，保共享身份、就绪顺序、健康兄弟和唯一输出权威。",
       "acceptance": "完整Hash DAG创建/准入/Result与失效重放；多ready sibling、保守域、FetchFailed/取消/迟到代及生命周期另行运行验收。",
       "status": "待验收",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码与原owner/模块参考已同步，待提交发布；未编译/测试/review。",
+      "delivery": "9c11bb909 已发布main：源码、原owner、模块参考及进度已同步；未编译/测试/review，无运行报告。",
       "next": "集中验收普通Hash分支/共享域、反序native gate及回执、分支失效/健康兄弟、Result前后恢复与GC；本包不自动运行。",
       "note": "用户已确认完整包；实际RDD/EP依赖图、兄弟准入队列及前缀保守回执、历史/Result父域与根前沿见证已写入。保持原ASPE与Coordinator/OutputTracker，联合Join候选整体拒绝，共享域第二中间合并在安装前拒绝；不扩非Hash runtime，无运行报告。",
       "documents": [
@@ -30471,9 +30471,9 @@
         "goal": "真实Hash输入分支共用原source Stage创建与native依赖/准入/恢复，保共享身份、就绪顺序、健康兄弟和唯一输出权威。",
         "acceptance": "完整Hash DAG创建/准入/Result与失效重放；多ready sibling、保守域、FetchFailed/取消/迟到代及生命周期另行运行验收。",
         "status": "待验收",
-        "published": false,
+        "published": true,
         "accepted": false,
-        "delivery": "源码与原owner/模块参考已同步，待提交发布；未编译/测试/review。",
+        "delivery": "9c11bb909 已发布main：源码、原owner、模块参考及进度已同步；未编译/测试/review，无运行报告。",
         "next": "集中验收普通Hash分支/共享域、反序native gate及回执、分支失效/健康兄弟、Result前后恢复与GC；本包不自动运行。",
         "note": "用户已确认完整包；实际RDD/EP依赖图、兄弟准入队列及前缀保守回执、历史/Result父域与根前沿见证已写入。保持原ASPE与Coordinator/OutputTracker，联合Join候选整体拒绝，共享域第二中间合并在安装前拒绝；不扩非Hash runtime，无运行报告。",
         "documents": [
