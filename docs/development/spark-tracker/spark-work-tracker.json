@@ -3183,10 +3183,10 @@
       "goal": "不重做前端绑定，将PG多元条件、固定NOT及不等/NULL-safe否定统一接永久二元谓词，保作用域/类型/叶序与翻译预算。",
       "acceptance": "Builder与Analyzer实际接线；真实PG、Worker、NULL/布尔测试、否定、宽/嵌套表达式与错误/开关边界另行验收。",
       "status": "待验收",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码已写入，待提交/发布；未编译/测试/独立review。",
-      "next": "发布完整源码包；后续授权批次更新旧n-ary拒绝断言并验收实际绑定后消费者。",
+      "delivery": "e76dd1977 已推送远端main；仅源码交付，未编译/测试/独立review。",
+      "next": "继续绑定后实际消费者；后续授权批次更新旧n-ary拒绝断言并验收布尔条件组合。",
       "note": "共用原scalar可见域；NOT和连接仅传调用方已有算术资格，比较真实native绑定。新增二元节点计原100000预算，不造n元类/解析器/前端规则/执行协议；叶子资格保持。没有修改或执行测试，不把既有二元报告扩为本包通过。",
       "documents": [
         "docs/reference/planning-kernel.md#bound-predicate-adaptation"
@@ -30062,10 +30062,10 @@
         "goal": "不重做前端绑定，将PG多元条件、固定NOT及不等/NULL-safe否定统一接永久二元谓词，保作用域/类型/叶序与翻译预算。",
         "acceptance": "Builder与Analyzer实际接线；真实PG、Worker、NULL/布尔测试、否定、宽/嵌套表达式与错误/开关边界另行验收。",
         "status": "待验收",
-        "published": false,
+        "published": true,
         "accepted": false,
-        "delivery": "源码已写入，待提交/发布；未编译/测试/独立review。",
-        "next": "发布完整源码包；后续授权批次更新旧n-ary拒绝断言并验收实际绑定后消费者。",
+        "delivery": "e76dd1977 已推送远端main；仅源码交付，未编译/测试/独立review。",
+        "next": "继续绑定后实际消费者；后续授权批次更新旧n-ary拒绝断言并验收布尔条件组合。",
         "note": "共用原scalar可见域；NOT和连接仅传调用方已有算术资格，比较真实native绑定。新增二元节点计原100000预算，不造n元类/解析器/前端规则/执行协议；叶子资格保持。没有修改或执行测试，不把既有二元报告扩为本包通过。",
         "documents": [
           "docs/reference/planning-kernel.md#bound-predicate-adaptation"
