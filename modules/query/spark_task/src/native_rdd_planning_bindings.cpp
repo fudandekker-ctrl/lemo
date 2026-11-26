@@ -1303,20 +1303,29 @@ void NativeAggregatePhaseBinding::revalidate_prepared(d::Connection &connection,
 
 
 namespace {
-void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Attributes &input) {
+void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Attributes &input,
+        bool allow_equivalent_attributes = false) {
     const c::AttributeSeq attributes(input);
     for (const auto &order : orders) {
-        require(bool(order) && order->same_order_expressions().empty(),
+        require(bool(order) && (allow_equivalent_attributes || order->same_order_expressions().empty()),
             "native Window requires ordinary direct ordering keys");
-        const auto reference=c::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
-        const auto ordinal=reference?attributes.index_of(reference->expr_id()):-1;
-        // FinishAnalysis removes SubqueryAlias without rewriting bound key qualifiers.
-        // Spark BindReferences resolves the actual ordinal by ExprId, not qualifier.
-        require(reference && ordinal>=0 && reference->data_type().EqualsIncludingCollation(input[size_t(ordinal)]->data_type()) &&
-            reference->metadata()==input[size_t(ordinal)]->metadata() &&
-            c::same_type_annotations(reference->type_annotations(),input[size_t(ordinal)]->type_annotations()) &&
-            (reference->nullable() || !input[size_t(ordinal)]->nullable()),
-            "native Window ordering lost its actual input attribute occurrence");
+        c::Expression::Children keys{order->child()};
+        const auto equivalents = order->same_order_expressions();
+        keys.insert(keys.end(), equivalents.begin(), equivalents.end());
+        for (const auto &key : keys) {
+            const auto reference=c::CurrentAccess::get().cast<const c::AttributeReference>(key);
+            const auto ordinal=reference?attributes.index_of(reference->expr_id()):-1;
+            // FinishAnalysis removes SubqueryAlias without rewriting bound key qualifiers.
+            // Spark BindReferences resolves the actual ordinal by ExprId, not qualifier.
+            require(reference && ordinal>=0 && reference->data_type().EqualsIncludingCollation(input[size_t(ordinal)]->data_type()) &&
+                reference->metadata()==input[size_t(ordinal)]->metadata() &&
+                c::same_type_annotations(reference->type_annotations(),input[size_t(ordinal)]->type_annotations()) &&
+                (reference->nullable() || !input[size_t(ordinal)]->nullable()),
+                "native Window ordering lost its actual input attribute occurrence");
+            require(reference->data_type().EqualsIncludingCollation(order->child()->data_type()) &&
+                c::same_type_annotations(reference->type_annotations(), order->child()->type_annotations()),
+                "native Window equivalent order attribute changed its comparison type");
+        }
     }
 }
 void metadata(const e::window::WindowExec &node) {
@@ -1348,7 +1357,9 @@ void metadata(const e::window::WindowExec &node) {
             "native Window partition requires its exact direct input attribute");
     }
     direct_orders(node.order_spec(),input);
-    direct_orders(node.output_ordering(),input);
+    // Keep the actual child's equivalent attribute metadata; only the primary
+    // key is evaluated by the native restoration of Window's declared order.
+    direct_orders(node.output_ordering(),input,true);
     for (const auto &named : node.window_expressions()) {
         const auto alias=c::CurrentAccess::get().cast<const c::Alias>(named);
         const auto expression=c::CurrentAccess::get().cast<const c::WindowExpression>(alias ? alias->child() : c::Expression::Ptr{});
