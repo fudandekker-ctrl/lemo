@@ -1467,6 +1467,18 @@ source_graph 版本的 required_source 随后读取上述认证闭包，供旧/�
 
 源码已以 `8b917d374` 发布，合并 main `28704e68e` 保留共享 Hash Shuffle 恢复；未新增或修改测试、未编译、未执行测试或独立 review，无本批运行报告。独立 NativeSourceReplanCompilation 的 CollectMetrics 门禁保留：该路径仍需成批使用上述视图并将指标配方/版本交接接通；本批只修正已有生产重连，不宣称两条 lowering 完成合流。后续集中验证须覆盖 AQE wrapper 对齐、collector 位于 Project/Join 下、换图接受/拒绝、普通 copy 独立性、空输入、失败/关闭和 GC 保活。
 
+### 候选编译器的指标视图、配方与安装后保活
+
+2026-11-26 基于 `7df8a9ab7`，NativeSourceReplanCompilation 的 CollectMetrics 旧拒绝分支已移除。归一化使用 with_native_input 保留原 source observation，在同一 Session/backend 下构造 Task 视图；compiler 通过显式 Roots 记录 source/normalized 两侧，在 compile、prefix/read replay/registry binding 的原输入复核入口核它们仍共享同一个 accumulator。源物理节点和指标表达式未被替换为另一个用户观测。实际 recipe 仍由原 native lowerer 与 capture_native_job_compilation 签发，Task 指标 ID/definition 仍指向真实登记的 sealed handle，不在 entry 复制状态或执行聚合。
+
+前缀产物必须独立于 compiler 的 PP Roots 保活新指标目标：存在指标 Task 时，原 completion adapter 与 fresh lowering 的目标持有工厂都必须存在；合并 Job metadata 以共享的不可变 factory 持有双方原生目标，返回原 adapter 的 preparation，不调用 fresh factory 创建第二账本。NativeJobExecution::prepare_plan 同样在原 graph 安装证明中保留 replacement 的目标持有工厂，并通过原 immutable compilation/atomic publication 生命周期交接；正在运行的 impl_->prepare_metrics、Attempt completed/Result output 去重、原选中输出与回滚/失败合同都不替换。MetricsCompletion 沿既有登记查找认证新 ID/definition；工厂保活只持既有 graph-free handles，不将 PP、Root 或任意行值带入 Task/NativeJob。共享 factory 节点避免逐版本深复制回调树，历史指标随原查询 owner 结束释放。
+
+merge_prefix 还在 typed validation 前按最终 EP 的真实 Task inputs 重算 historical_stages，保留恢复前缀可继续持有但不再参与 Result 的域；不将 source Job 父域当作行输入。最终普通规格重放和 registry 绑定仍沿原流程，mapper/split、特殊输入布局及两条生产/候选 lowering 的完整合流没有由本次自动完成。
+
+实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` CollectMetricsExec.scala 的原 observation、TaskCompletionListener/setState/merge/最终 collect，以及 AggregatingAccumulatorSuite.scala:56–88 的 copyAndReset、setState 和重复 merge 断言；本项目原 registered accumulator capture、MetricsCompletion 的原账本与动态 ID/definition 查找、NativeJob prepare/install 和 prefix typed 定义/历史域合同。采用源贡献及观测身份；native factory 保活是 C++ 资源生命周期适配，没有改变源重复成功 attempt 的 append 语义。未核读全部上游指标取消 suite。
+
+源码已写入，待发布；未编译、未执行测试或独立 review，无本批报告。现有 source_result_recovery_boundaries 仍有针对旧“CollectMetrics identity handoff”拒绝消息的断言，本批未改测试源码，该断言须在集中测试维护时改为验证共享 observation/recipe ID 与原 Stage ID 不变，不能把旧断言或旧通过报告当作新合同证据。还需验证 compiler 释放/GC 后目标保活、接受/拒绝/安装异常、连续版本及排队的旧 Task 指标回执；当前仅说明实现，T15/T29 仍开放。
+
 ### 主干编译组件的独立交付记录
 
 以下为主干各组件在对应提交时的交付记录，其中“尚未接通/未验收”描述当时的组件状态。当前生产 Source 主链和运行证据以本节上面的端到端记录为准；独立 NativeSourceReplanCompilation/prefix 编译 API 的细分能力和限制仍保留，不能把当前普通 Hash 主链验证外推为这些 API 全部验收。
@@ -1494,7 +1506,7 @@ Coordinator 对新 Stage 从候选 snapshot 取 TaskBase 并进行原 Worker 准
 
 normalized PP 经原 native profile/物理要求校验及同一 backend 绑定，沿原 execute→SQLPlanningRDD→lower_native_rdd_execution 实际生成 typed 定义/Job provenance；每个原 reader 再从本次 lowering 取签发 binding，保存原域与临时域的对应。源、normalized 和最终 output ExprId 均复核，编译完成再次核 registry/输入。此模块没有另起本地计算器、读取用户行或派发 Job；只暴露临时 snapshot、graph-free compiled Stage 元数据和 owner-local 规划视图，不暴露可直接派发的 CompiledQuery/ResultAction，也不产生 SourceAdaptiveRevision。
 
-**指标身份限制。** 候选中可见的 CollectMetricsExec 当前由临时编译器明确拒绝：Stage child 归一化会调用普通 make_copy 创建新懒注册 accumulator，而原 candidate 仍持有原观测身份。完整重规划包须成批交接这个身份后才能开放；不得借 native RDD snapshot 的 clone 适配推断候选归一化也已等价。已物化 QueryStage 内部历史观测不穿透重编。
+**该独立交付时的指标身份限制。** 当时可见的 CollectMetricsExec 由临时编译器明确拒绝（后续接线见上方当前段）：Stage child 归一化会调用普通 make_copy 创建新懒注册 accumulator，而原 candidate 仍持有原观测身份。完整重规划包须成批交接这个身份后才能开放；不得借 native RDD snapshot 的 clone 适配推断候选归一化也已等价。已物化 QueryStage 内部历史观测不穿透重编。
 
 **真实输入前缀合并与版本身份（2026-11-26 `9d22d986f` 已发布 main，未验收）。** native_source_replan_graph.cpp 的 merge_prefix 消费当前 base、原 Job metadata、已认证输入 cut 和执行 owner 提供的 frozen Stage 域，产出仍不可派发的 NativeSourceReplanPrefix。它同时遍历原 EP Task 依赖与原 source Job 父域，保留冻结域、输入 cut 及其恢复祖先；在临时结果反向遍历时遇到真实 cut 就停止，裁掉它的临时 producer 上游。cut 绑定逐项核真实 Stage/Exchange/port/shuffle、完整 schema 和 Hash 域，不按数字相等、SQL 文本或 canonical equality 猜测身份。尚 pending 的实际 source cut 可以作为依赖，不能由本模块宣称物化完成；live DAG 仍是尝试/冻结事实的最终核验者。
 

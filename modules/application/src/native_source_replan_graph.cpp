@@ -1,6 +1,7 @@
 #include "lemo/cli/native_source_replan.hpp"
 #include "lemo/plan/comparison.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
+#include "lemo/protocol/metrics.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include <algorithm>
 #include <functional>
@@ -243,12 +244,48 @@ std::unique_ptr<NativeSourceReplanPrefix> NativeSourceReplanCompilation::merge_p
     }
     for (const auto &entry : before) if (!prefix.count(entry.first) && entry.first != base_->plan().result_stage)
         result->retired_.push_back(entry.first);
+    // Source recovery ancestry can remain owned without being a Task input of
+    // the new Result. Encode that distinction before certifying this version.
+    const auto merged_stages=stage_index(merged);
+    std::set<uint32_t> required;
+    std::vector<uint32_t> pending_result{merged.result_stage};
+    while (!pending_result.empty()) {
+        const auto id=pending_result.back();pending_result.pop_back();
+        if (!required.insert(id).second) continue;
+        for (const auto &task : merged_stages.at(id)->tasks) for (const auto &input : task.inputs)
+            if (input.producer) pending_result.push_back(input.producer->stage_id);
+    }
+    merged.historical_stages.clear();
+    for (auto id : prefix) if (!required.count(id)) merged.historical_stages.push_back(id);
     std::shared_ptr<const ExecutionPlanValidation> validation;
     PlanValidationReuse reuse;
     validate_plan_reusing(merged,lowered_.query.validation,validation,reuse);
     result->definition_ = make_plan_snapshot_from_validation(std::move(merged),base_->query(),validation);
 
     auto job = std::make_shared<NativeJobCompilation>(installed_job);
+    bool has_metrics=false;
+    for (const auto &stage : result->definition_->plan().stages) {
+        has_metrics|=stage.native_fragment && !task_metrics_bindings(*stage.native_fragment).empty();
+        for (const auto &fragment : stage.native_variants) has_metrics|=!task_metrics_bindings(fragment).empty();
+    }
+    require(!has_metrics || (job->make_metrics_completion && lowered_.query.native_job->make_metrics_completion),
+        "source metric suffix requires the original completion adapter and compiled target ownership");
+    if (has_metrics && job->make_metrics_completion && lowered_.query.native_job->make_metrics_completion) {
+        // Retain newly compiled graph-free targets even if this compilation's
+        // PP roots are released. Do not instantiate a second completion ledger.
+        using MetricsFactory=std::function<NativeJobCompilation::MetricsPreparation()>;
+        const auto original=std::make_shared<const MetricsFactory>(job->make_metrics_completion);
+        const auto additional=std::make_shared<const MetricsFactory>(lowered_.query.native_job->make_metrics_completion);
+        job->make_metrics_completion=[original,additional] {
+            auto prepare=(*original)();
+            if (!prepare) return NativeJobCompilation::MetricsPreparation{};
+            return NativeJobCompilation::MetricsPreparation{
+                [prepare=std::move(prepare),additional](const TaskSpec &task,const ResultManifest &result,bool result_task) {
+                    (void)additional; // Own the new targets; the original ledger merges their receipts.
+                    return prepare(task,result,result_task);
+                }};
+        };
+    }
     job->definition = std::move(validation); job->stages.clear();
     for (const auto &entry : old_jobs) if (prefix.count(entry.second->execution_stage)) job->stages.push_back(*entry.second);
     for (const auto &entry : fresh_jobs) if (suffix.count(entry.second->execution_stage)) {

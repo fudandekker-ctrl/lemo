@@ -142,11 +142,15 @@ private:
     struct CacheProbe {
         execution::PlanningRoot<const execution::SparkPlan> key, stage;
     };
+    struct MetricObservation {
+        execution::PlanningRoot<const execution::SparkPlan> source, normalized;
+    };
     NativeSourceReplanCompilation(execution::PlanningOwnerAccess &, execution::QueryExecutionSession::Ptr,
         NativeSourceShuffleStageRegistry::Ptr, std::shared_ptr<const ExecutionPlanSnapshot>,
         execution::SparkPlan::Ptr, execution::SparkPlan::Ptr, execution::PlanningRDD::Ptr,
         NativeRDDExecution, std::vector<Input>, std::vector<Boundary>, std::vector<Exchange>,
-        execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext>, bool, std::vector<CacheProbe>);
+        execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext>, bool, std::vector<CacheProbe>,
+        std::vector<MetricObservation>);
     const execution::PlanningDispatcher owner_;
     const execution::PlanningRoot<const execution::QueryExecutionSession> session_;
     const execution::PlanningRoot<const NativeSourceShuffleStageRegistry> registry_;
@@ -160,5 +164,6 @@ private:
     const execution::PlanningRoot<const execution::adaptive::AdaptiveExecutionContext> source_context_;
     const bool reuse_enabled_;
     const std::vector<CacheProbe> cache_probes_;
+    const std::vector<MetricObservation> metrics_;
 };
 } // namespace lemo

@@ -1159,3 +1159,5 @@ Source 准入等待的队列屏障归 `lemo_spark_execution` 的 AdaptiveSparkPl
 `NativeSourceReplanIds` 归 `lemo_entry`，生产 revision driver 和 Prefix compiler 共同消费其按查询持有的数字身份预算实现；driver 不再拥有另一套窄整数计数器。预算只由外部 execution owner 持有，无规划图/回调/运行时状态，不进入 NativeJob 或 Task wire；source QueryStage ID 创建点不变，见[source 换图 owner](spark-aqe.md#native-source-replan-graph)。
 
 CollectMetrics 的 `with_native_input` 视图及 traced 原 observation 引用归 `lemo_spark_execution`；实际 RDD 输入来源认证仍归 spark_task backend，初次/source 换图 lineage 重连归 `lemo_entry`。普通 Spark copy 不共享该观测；封闭 RDD/Task 仍只接原 sealed native accumulator，不持规划图。三个实际对齐消费者与未验证范围归[source 观测身份 owner](spark-aqe.md#native-source-replan-graph)。
+
+候选编译器的 CollectMetrics 归一化与 source/Task observation Roots 复核归 `lemo_entry`；prefix Job metadata 和原 `lemo_master` NativeJob 安装保活仅共享既有指标 factory 的原生句柄，不重新创建运行中完成账本或导入规划图。prefix historical_stages 按最终 EP Task 可达性重算，source Job 父域认证不替代该字段。实现与未验证范围归[指标配方/寿命 owner](spark-aqe.md#native-source-replan-graph)。

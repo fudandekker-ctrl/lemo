@@ -60,14 +60,15 @@ NativeSourceReplanCompilation::NativeSourceReplanCompilation(e::PlanningOwnerAcc
         e::QueryExecutionSession::Ptr session, NativeSourceShuffleStageRegistry::Ptr registry,
         std::shared_ptr<const ExecutionPlanSnapshot> base,e::SparkPlan::Ptr candidate,e::SparkPlan::Ptr task_plan,
         e::PlanningRDD::Ptr rdd,NativeRDDExecution lowered,std::vector<Input> inputs,std::vector<Boundary> boundaries,
-        std::vector<Exchange> exchanges,a::AdaptiveExecutionContext::Ptr source_context,bool reuse_enabled,std::vector<CacheProbe> probes)
+        std::vector<Exchange> exchanges,a::AdaptiveExecutionContext::Ptr source_context,bool reuse_enabled,std::vector<CacheProbe> probes,
+        std::vector<MetricObservation> metrics)
     : owner_(access.dispatcher()),session_(access.export_root(session)),registry_(access.export_root(registry)),
       base_(std::move(base)),definition_(make_plan_snapshot_from_validation(
           static_cast<const ExecutionPlan &>(lowered.query),base_->query(),lowered.query.validation)),
       candidate_(access.export_root(candidate)),task_plan_(access.export_root(task_plan)),rdd_(access.export_root(rdd)),
       lowered_(std::move(lowered)),inputs_(std::move(inputs)),boundaries_(std::move(boundaries)),exchanges_(std::move(exchanges)),
       source_context_(source_context?access.export_root(source_context):e::PlanningRoot<const a::AdaptiveExecutionContext>{}),
-      reuse_enabled_(reuse_enabled),cache_probes_(std::move(probes)) {}
+      reuse_enabled_(reuse_enabled),cache_probes_(std::move(probes)),metrics_(std::move(metrics)) {}
 
 std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::compile(e::PlanningOwnerAccess &access,
         e::QueryExecutionSession::Ptr session,NativeSourceShuffleStageRegistry::Ptr registry,
@@ -88,6 +89,7 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     std::vector<Input> inputs;
     std::vector<Boundary> boundaries;
     std::vector<CacheProbe> probes;
+    std::vector<MetricObservation> metrics;
     std::map<const e::SparkPlan *,e::SparkPlan::Ptr> memo;
     std::map<const e::SparkPlan *,size_t> input_nodes;
     std::set<const e::SparkPlan *> visiting;
@@ -116,12 +118,6 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
             const auto binding=registry->replan_input(stage);
             result=boundary(node,stage,binding.reader->partition_specs(),false);
         } else {
-            // Production RDD/lineage adapters use with_native_input to retain
-            // the source observation. This independent compiler still needs
-            // that view and its metric recipe bound as one complete path;
-            // ordinary make_copy here must never mint a second accumulator.
-            if (access.cast<const e::CollectMetricsExec>(node))
-                throw e::UnsupportedQueryExecutionPath("source native replan CollectMetrics identity handoff is unavailable");
             if (access.cast<const a::QueryStageExec>(node))
                 throw e::UnsupportedQueryExecutionPath("source native replan currently lowers ordinary Hash Stage inputs");
             if (auto exchange=access.cast<const e::exchange::Exchange>(node)) {
@@ -152,7 +148,15 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                 for (auto child:node->children()) {
                     auto next=normalize(child);changed|=next!=child;children.push_back(next);
                 }
-                result=changed?node->make_copy(std::move(children)):node;
+                if (auto collector=access.cast<const e::CollectMetricsExec>(node)) {
+                    // Source and Task views share the real registered target.
+                    // Binding the original backend does not execute its child
+                    // or force its lazy accumulator before actual lowering.
+                    collector->bind_rdd_backend(backend);
+                    require(children.size()==1,"source metrics normalization lost its unary input");
+                    result=collector->with_native_input(children[0]);
+                    metrics.push_back({access.export_root(node),access.export_root(result)});
+                } else result=changed?node->make_copy(std::move(children)):node;
             }
         }
         visiting.erase(&*node);memo.emplace(&*node,result);return result;
@@ -224,7 +228,7 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     collect_exchanges(candidate);
     auto result=std::unique_ptr<NativeSourceReplanCompilation>(new NativeSourceReplanCompilation(access,session,registry,
         std::move(base),candidate,task_plan,rdd,std::move(lowered),std::move(inputs),std::move(boundaries),std::move(exchanges),
-        source_context,reuse_enabled,std::move(probes)));
+        source_context,reuse_enabled,std::move(probes),std::move(metrics)));
     result->validate_current_inputs(access);
     return result;
 }
@@ -267,6 +271,13 @@ void NativeSourceReplanCompilation::validate_current_inputs(e::PlanningOwnerAcce
     }
     const auto registry=access.borrow(registry_);
     registry->validate_replan_base(base_);
+    for (const auto &metric : metrics_) {
+        const auto source=access.cast<const e::CollectMetricsExec>(access.borrow(metric.source));
+        const auto normalized=access.cast<const e::CollectMetricsExec>(access.borrow(metric.normalized));
+        require(source && normalized && source->rdd_backend()==session->native_rdd_backend() &&
+            normalized->rdd_backend()==session->native_rdd_backend() && source->accumulator()==normalized->accumulator(),
+            "source metric recipe lost its actual observation/backend");
+    }
     for (size_t i=0;i<inputs_.size();++i) {
         const auto stage=access.cast<const a::ShuffleQueryStageExec>(access.borrow(boundaries_[i].stage));
         const auto binding=registry->replan_input(stage);
