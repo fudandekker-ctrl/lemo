@@ -162,7 +162,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 零 map Hash source 交接源码已写入：冻结空 Task 域与真实空选中摘要认证、source/standalone 共用 typed-null 完成，以及原 native 数字 DTO 适配；见[唯一 owner](../reference/spark-aqe.md#native-zero-map-shuffle)。保原 Stage/Attempt/输出权威和完整 reducer 区间安装门禁；未编译/测试/review，T29 待验收。
+2026-11-26 `65f6dde65` 已发布 main：零 map Hash source 交接源码已写入：冻结空 Task 域与真实空选中摘要认证、source/standalone 共用 typed-null 完成，以及原 native 数字 DTO 适配；见[唯一 owner](../reference/spark-aqe.md#native-zero-map-shuffle)。保原 Stage/Attempt/输出权威和完整 reducer 区间安装门禁；未编译/测试/review，T29 待验收。
 
 2026-11-26 `22bf012cd` 已发布 main：普通 Hash DAG 根结果交接源码已写入：application 显式入口以真实 RDD/EP 图准入，直接 Join 等已有 native 根无需附加 grouped Final；复用原 Stage/Result driver、保守拒绝与恢复见证，保留专用入口限制，见[原 owner](../reference/spark-aqe.md#native-hash-dag-stage-handoff)。不新增 Task/wire/调度权威，默认开关不变；未编译/测试/review，T29 待验收。
 

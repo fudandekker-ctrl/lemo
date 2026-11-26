@@ -1297,7 +1297,7 @@ SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实�
 <a id="native-zero-map-shuffle"></a>
 ## 零 map Hash Shuffle 的 source 交接（源码已写入，待验收）
 
-2026-11-26 后继 Hash DAG 包沿现有 source registry、standalone observer、原 Materialization 与 QueryStage 完成队列接通冻结零 mapper 域。此前 registry 构造要求 producer.tasks 非空；通用 authenticate_source 又要求从 mapper manifest 汇总出所有 Hash 桶。原 OutputTracker 已能完成空 TaskSet，但其真实空选中集合和空 bucket summary 会被上述适配拒绝，不是运行中丢失 mapper 的情形。
+2026-11-26 `65f6dde65` 已发布 main；后继 Hash DAG 包沿现有 source registry、standalone observer、原 Materialization 与 QueryStage 完成队列接通冻结零 mapper 域。此前 registry 构造要求 producer.tasks 非空；通用 authenticate_source 又要求从 mapper manifest 汇总出所有 Hash 桶。原 OutputTracker 已能完成空 TaskSet，但其真实空选中集合和空 bucket summary 会被上述适配拒绝，不是运行中丢失 mapper 的情形。
 
 现在仍先核同一 query/原计划 SHA/Stage、正 generation、冻结 Task 数、完整选中身份、manifest、summary 与原 Exchange/reader。只有实际 Stage.tasks 为空，完整选中集合与 summary 也都为空时，才无需 mapper 桶见证；非空 Stage 的缺 mapper、缺桶或不符摘要继续拒绝。registry 接受该真实零 Task 布局，保 Exchange、原 reducer 桶数及 reader 父域身份，既有 MapSizes 和 selected reader generation 持零 map 坐标，不构造 mapper、TaskIdentity、Attempt 或文件。
 
