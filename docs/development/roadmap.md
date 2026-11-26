@@ -162,6 +162,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 PG 已绑定 Cast 的分析/优化交接源码已写入：移除 Analyzer 独有的 BIGINT→INTEGER 准入表，复用原 native 类型级绑定和实际编译核验，保持过期事实与字段作用域拒绝；见[唯一 owner](../reference/catalyst-expressions.md#bound-cast-admission)。不新增类型推导或全局重绑阶段；未编译/测试/review。
+
 2026-11-26 `245cecd47` 已发布 main：key-only SortAggregate 阶段接缝已写入：真实排序包装/OneToOne/partition proof 共用原 Final 校验，区分 LocalKeys/GlobalKeys 与合并 Complete，完整多键顺序仍由原 native core→输出 Sort 承担；见[唯一 owner](../reference/spark-plan.md#native-key-only-sort-aggregate)。不改变默认 Hash→Sort 开关、不造假状态；本包未编译/测试/review。
 
 2026-11-26 `c2fe7cc1b` 已发布 main：DISTINCT→原 key-only 分组链已写入：原不可排除 Replace Operators 降低、两个 read check、Session/AggUtils→LocalKeys/GlobalKeys；公开结果裁剪仍保完整去重域，见[唯一 owner](../reference/spark-plan.md#native-key-only-distinct)。无假 COUNT 或新状态权威；Hash/Single 与整数键资格之外仍明确拒绝，本包未编译/测试/review。

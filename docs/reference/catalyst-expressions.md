@@ -163,6 +163,15 @@ Cast 现可额外保存不可变 `target_annotations`，对应 Spark Cast 的 da
 
 实际补读固定 Cast.scala 的 child/dataType 参数及 CastSuiteBase 的 struct/同结构改名主题；`catalyst_cast` 增加已声明/未知目标区别、错误附件拒绝、原生 STRUCT/TUPLE 转换、逻辑空名及输入改写后重绑。没有运行上游 JVM suite，也不声明任意目标注释已由引擎自动推导。
 
+<a id="bound-cast-admission"></a>
+### PG 绑定目标与分析后的 Cast 交接（源码已写入，未运行）
+
+实际调用链为 [绑定块适配](planning-kernel.md#bound-query-block-ingress)按 PG 给定的集合输出位置/目标类型构造 Cast → `CatalystExpressionCompiler.bind_cast` → `validate_native_analyzer_read_plan` → Optimizer Before/After 检查 → 原生 Project 编译。Analyzer 不再另设只允许 BIGINT→INTEGER 的转换表；与优化后准入一致，先要求 `binding_matches_input()`，再用当前连接的类型级绑定核对全部 `NativeCastBinding` 事实，并实际编译原表达式。普通 CAST/TRY_CAST 沿节点已有模式交接，目标类型和注释仍由原调用方声明，支持资格最终由原生 binder/compiler 与后端决定，不表示 PG 任意类型均可执行。
+
+`bind_cast` 的探针是 BoundReference，不求值真实孩子。已有字段身份/作用域递归检查仍执行，未绑定、当前源类型/目标/mode 不匹配或消费连接产生不同事实都直接失败，不通过改写或吞错把它们放行；相同类型的 ExprId/别名改写可保留原事实，类型变化必须由产生新表达式的原适配器/规则显式绑定。本包不新增全局重绑阶段，不装配名称/星号/View 解析，也不调用旧全局 Planner。
+
+本包实际核读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Cast.scala::checkInputDataTypes/resolved/canonicalized`、`CheckAnalysis.scala` 的表达式类型失败分支及 `CastSuiteBase.scala` 的 null cast/cast from int；保留节点事实及分析检查职责，转换资格/计算仍适配 DuckDB。另核读当前固定 DuckDB 2.0.0 源码 `planner/expression/bound_cast_expression.cpp::AddCastToTypeInternal/AddCastToType` 的上下文 cast 注册表选择，以及本项目 `bind_native_cast`/`bind_cast`/compile 消费者和已有 `tests/duckdb/cast_test.cpp` 的过期绑定、坏常量与 TRY 场景。未执行、增加或修改测试，未编译或独立 review；完整环境/扩展身份与真实 PG/多 Worker 转换行为仍未验收。
+
 ## NULL 检查谓词描述
 
 实际核读固定 predicates.scala 的 Predicate trait、nullExpressions.scala 的 IsNull/IsNotNull 定义及 NullExpressionsSuite 的 `testAllTypes` 和 `isnull and isnotnull` 测试。只迁移这两个节点及 trait 的规划描述，不把文件内其他表达式算作已移植。

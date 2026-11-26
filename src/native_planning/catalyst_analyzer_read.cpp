@@ -180,13 +180,15 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         // These are the real permanent classes emitted by the PG/native adapter.
     } else if (exact<c::Cast>(*expression)) {
         const auto cast = c::CurrentAccess::get().cast<const c::Cast>(expression);
-        require(cast->binding_matches_input() && !cast->is_try_cast() &&
-            cast->child()->data_type() == duckdb::LogicalType::BIGINT && cast->data_type() == duckdb::LogicalType::INTEGER &&
-            !cast->child()->type_annotations() && !cast->type_annotations(),
-            "native read output conversion requires bound BIGINT to INTEGER");
+        // PG has already selected the target (including positional set
+        // alignment). Qualify the actual native conversion rather than
+        // imposing a second coercion policy here. Copied facts may survive
+        // identity-only rewrites, but never a changed source/target/mode.
+        require(cast->binding_matches_input(), "native read Cast requires its analyzed native binding");
         const auto rebound = compiler.bind_cast(cast);
         require(rebound->native_binding() && cast->native_binding() &&
-            *rebound->native_binding() == *cast->native_binding(), "native read output conversion binding changed");
+            *rebound->native_binding() == *cast->native_binding(), "native read Cast binding changed");
+        (void)compiler.compile(cast);
     } else if (limit_bound_scope && exact<c::Add>(*expression)) {
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,

@@ -399,7 +399,7 @@ db5e1c7e全6文件独立固定源码快照审查确认上述fixture P2、未发�
 
 FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置和 field ID 接到当前 block 的 1-based occurrence；先核宽度与 native 类型，再包装原 SubqueryAlias。每个 block 返回前核公开输出的宽度、顺序、声明名称及 native 类型，名称仅用于公开合同校验，不用于列查找。child 的原始输入字段和聚合槽不进入父 scope；词法 parent 字段本身不授权捕获，outer/scalar-subquery marker 仍走未支持分支。PG 已完成 CTE/FROM 绑定，不引入 CTE 名称表、UnresolvedRelation、名称/星号/View 解析或前端规则补齐。
 
-集合边按位置读取 **PG 已给定的 block.output_schema 目标类型**。两分支分别生成真实 Project/Alias，必要时经原 CatalystExpressionCompiler.bind_cast 构造原生已绑定 Cast；不调用新的 C++ common-type 策略。固定源映射为 UnionAll→Union、UnionDistinct→Distinct(Union)、Intersect/Except 各自保 isAll；这些永久节点仍拥有首分支身份、Union NULL 性合并、Intersect/Except 输出事实。set 输出随后作为本 block 的 input occurrence 1 按 PG field ID 供 terminal 使用，公开 Alias 与内部集合字段身份分开。SELECT 自身 distinct 标记也保留成真实 Distinct，不静默丢弃；在 DISTINCT 后排序时，不为隐藏源列向其下方补字段而改变去重域。
+集合边按位置读取 **PG 已给定的 block.output_schema 目标类型**。两分支分别生成真实 Project/Alias，必要时经原 CatalystExpressionCompiler.bind_cast 构造原生已绑定 Cast；不调用新的 C++ common-type 策略。已绑定 Cast 的分析/优化/编译交接见[原生 Cast owner](catalyst-expressions.md#bound-cast-admission)。固定源映射为 UnionAll→Union、UnionDistinct→Distinct(Union)、Intersect/Except 各自保 isAll；这些永久节点仍拥有首分支身份、Union NULL 性合并、Intersect/Except 输出事实。set 输出随后作为本 block 的 input occurrence 1 按 PG field ID 供 terminal 使用，公开 Alias 与内部集合字段身份分开。SELECT 自身 distinct 标记也保留成真实 Distinct，不静默丢弃；在 DISTINCT 后排序时，不为隐藏源列向其下方补字段而改变去重域。
 
 每个子 block 的 terminal 在其内部完成，父块不会把自己的排序/切片下推进去；集合根也沿同一 Sort→Offset→Global/LocalLimit 入口准备。现有正 LIMIT/INTEGER 上界和已资格排序表达式政策保留，SELECT terminal 的 Join/Aggregate 等原拒绝组合未在本包放宽。原有原生 Sort 绑定、缺属性回写与输出投影仍由原 owner 管理，不以行数据 Gather 掩盖缺能力。
 

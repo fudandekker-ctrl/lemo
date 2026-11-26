@@ -3061,10 +3061,11 @@
       "published": true,
       "accepted": false,
       "delivery": "61b9a06e0 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
-      "next": "Distinct原规则及key-only主干接线已写入，继续Intersect/Except等实际后继模块与绑定后必要重绑，不扩名称解析。",
-      "note": "物化CTE/相关子查询有明确拒绝；Distinct/Intersect/Except未接完整read/backend；共享翻译entry预算，不共享运行状态；未更新或运行测试。",
+      "next": "发布本次Cast交接追加源码；随后按实际消费者继续绑定后必要降低及Intersect/Except后继模块，不扩名称解析或新增无依据全局重绑。",
+      "note": "绑定块源码61b9a06e0已发布；追加Cast分析准入已写入，沿PG目标复核真实native绑定与编译，不再限BIGINT到INTEGER。Distinct的key-only主干源码已写入，Intersect/Except仍未接完整read/backend；物化CTE/相关子查询明确拒绝。全部追加源码未编译/测试/独立review。",
       "documents": [
-        "docs/reference/planning-kernel.md#bound-query-block-ingress"
+        "docs/reference/planning-kernel.md#bound-query-block-ingress",
+        "docs/reference/catalyst-expressions.md#bound-cast-admission"
       ],
       "related_task_ids": [],
       "depends_on": [],
@@ -29875,10 +29876,11 @@
         "published": true,
         "accepted": false,
         "delivery": "61b9a06e0 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
-        "next": "Distinct原规则及key-only主干接线已写入，继续Intersect/Except等实际后继模块与绑定后必要重绑，不扩名称解析。",
-        "note": "物化CTE/相关子查询有明确拒绝；Distinct/Intersect/Except未接完整read/backend；共享翻译entry预算，不共享运行状态；未更新或运行测试。",
+        "next": "发布本次Cast交接追加源码；随后按实际消费者继续绑定后必要降低及Intersect/Except后继模块，不扩名称解析或新增无依据全局重绑。",
+        "note": "绑定块源码61b9a06e0已发布；追加Cast分析准入已写入，沿PG目标复核真实native绑定与编译，不再限BIGINT到INTEGER。Distinct的key-only主干源码已写入，Intersect/Except仍未接完整read/backend；物化CTE/相关子查询明确拒绝。全部追加源码未编译/测试/独立review。",
         "documents": [
-          "docs/reference/planning-kernel.md#bound-query-block-ingress"
+          "docs/reference/planning-kernel.md#bound-query-block-ingress",
+          "docs/reference/catalyst-expressions.md#bound-cast-admission"
         ],
         "related_task_ids": [],
         "depends_on": [],
