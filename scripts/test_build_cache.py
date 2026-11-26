@@ -796,6 +796,28 @@ class Contracts(unittest.TestCase):
                            if path.startswith('source/') and path.endswith('.hpp')}
         self.assertLessEqual(receipt_headers, exports)
 
+    def test_pinned_generation_preserves_native_exports_and_package_checksums(self):
+        import bootstrap_duckdb
+        import bootstrap_duckdb_cancel as adapter
+        from repository_downloads import archive
+        root = Path(__file__).resolve().parents[1]
+        source_archive = archive(root, 'v2.0.0-source.tar.gz', bootstrap_duckdb.SOURCE_SHA256)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'source'
+            adapter.extract(source_archive, source, 'duckdb-2.0.0/')
+            adapter.apply_base_patches(root, source, 'duckdb')
+            relative = 'extension/core_functions/include/core_functions/scalar/generic_functions.hpp'
+            generated = (source / relative).read_text()
+            for name in ('LemoUnscaledValueFun', 'LemoDecimalSumResultFun'):
+                body = generated.split('struct ' + name + ' {', 1)[1].split('};', 1)[0]
+                self.assertIn('DUCKDB_API static ScalarFunction GetFunction();', body)
+            ordinary = generated.split('struct StatsFun {', 1)[1].split('};', 1)[0]
+            self.assertNotIn('DUCKDB_API', ordinary)
+            for relative, expected in native_package.DUCKDB_SOURCE_HEADERS.items():
+                if isinstance(expected, dict):
+                    self.assertEqual(build_cache.sha(source / relative), expected['export'], relative)
+
+
     def test_core_builtin_headers_are_fixed_exports_and_sealed(self):
         import io
         import tarfile

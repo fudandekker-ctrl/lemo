@@ -162,11 +162,15 @@ DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../
 
 内置远端准备沿用该入口，按[共享依赖流程](#nightly-测试与显式归档)复用带补丁、工具链身份匹配的 DuckDB 安装，缺包时在自己的增量构建目录准备并发布；站点依赖目录保持只读，旧官方 DuckDB 不能作为当前内核。构建容器允许访问固定源码下载地址，所有下载仍核对摘要；不会写入站点依赖目录。
 
+原生 Decimal 工厂的导出通过 `0012` 的固定函数元数据与 `0015` 的生成器补丁共同生成，防止生成头覆盖导出声明。JSON 的两个既有工厂沿 `0013/0014` 使用 DuckDB 的 `DUCKDB_EXTENSION_API`，保留扩展隐藏可见性构建下的显式导出。补丁、生成声明与固定摘要共同校验；不通过手补已发布 SDK 或关闭摘要校验取得可链接制品。
+
 补丁、准备脚本、库、头文件、源码归档和 `cancel-build.json` 纳入内容回执；后者记录完整工具链身份，工具链变化隔离可写 CMake 构建树，同工具链的补丁变化保留增量对象；旧官方二进制依赖不能作为取消适配的合格制品。可用 `--cache-from` 复制下载归档，但不会修改来源安装。后续复用核对字节与配方，不仅检查 `v2.0.0` 版本字符串。动态 Avro/Iceberg 仍使用固定签名扩展，兼容性以实际加载与扫描回归为准，不能外推到任意同版本扩展。
 
 `typed_execution` 的文件丢失注入显式使用 direct Shuffle 与磁盘输出（仅该测试的环境配置），保证删除真实非空分区后验证生产任务重算；不依赖Worker默认的内存输出布局，也不取消删除成功或重算断言。
 
 ## resident 专项的夹具与公共检查
+
+Spark 翻译版 AQE 使用 `--tests pg_resident --case spark-aqe`；`spark-aqe-off` 与 `spark-aqe-coalesce-off` 分别关闭 master AQE 和 coalesce。三者复用 `spark-read` 的固定文件及正式 PG/master/双注册 Worker 夹具，对照独立 oracle 的 NULL/重复值行袋，在 live Portal 中核对原三 reducer 与选中 Task 域；启用场景还要求实际 source 安装事件。场景各自独立选择和报告，不将旧 `resident-aqe` 当作 Spark source 控制器验收。适用边界见 [AQE 参考](../reference/spark-aqe.md#pg-单-hash-source-aqe-入口)。
 
 `pg_aggregate_demand` 对有限消费、可失败参数的分区窗口显式核对 Stage 前能力拒绝，依据[单任务准入](../design/planning/compilation.md#stage-生成前的单任务检查)；同组无分区窗口、过滤、LIMIT/OFFSET、零需求及帧内错误继续对照原生结果，不能把本地 oracle 的执行资格等同于分布式准入。
 

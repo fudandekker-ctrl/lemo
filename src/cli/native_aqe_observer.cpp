@@ -80,6 +80,15 @@ public:
         reader_generation_ = NativeAQEShuffleReadGeneration::from_authenticated(source,maps,port,reducers_,lowering_mappers_);
         selected_source_ = source;
     }
+    void bind_source_alias(const ShufflePtr &exchange,const ShufflePtr &original) {
+        auto access = e::CurrentAccess::get();
+        require(revocable_ && !revoked_ && access.matches_identity(reader_key_,original),
+            "source runtime alias lacks its original lowering identity");
+        if (access.matches_identity(key_,exchange) ||
+                std::any_of(source_aliases_.begin(),source_aliases_.end(),
+                    [&](const auto &key) { return access.matches_identity(key,exchange); })) return;
+        source_aliases_.push_back(access.identity_key(exchange));
+    }
     bool revoked() const { return revoked_; }
     std::shared_ptr<const Materialization> selected_source() const { return selected_source_.lock(); }
     void remember_historical_source(const std::shared_ptr<const Materialization> &source) {
@@ -107,10 +116,14 @@ private:
         : key_(std::move(key)), reader_key_(std::move(reader_key)), signal_(aq::NativeMaterializationSignal::create()), mappers_(mappers), reducers_(reducers), lowering_mappers_(lowering_mappers), shuffle_id_(shuffle), revocable_(revocable) {}
     void check(const ShufflePtr &exchange) const {
         require(!revoked_, "native source Shuffle runtime has been invalidated or closed");
-        require(e::CurrentAccess::get().matches_identity(key_, exchange), "foreign native Shuffle runtime");
+        auto access = e::CurrentAccess::get();
+        require(access.matches_identity(key_,exchange) ||
+            std::any_of(source_aliases_.begin(),source_aliases_.end(),
+                [&](const auto &key) { return access.matches_identity(key,exchange); }), "foreign native Shuffle runtime");
     }
     const e::PlanningObjectIdentity key_;
     const e::PlanningObjectIdentity reader_key_;
+    std::vector<e::PlanningObjectIdentity> source_aliases_; // Registry-issued identities only; no graph ownership.
     const aq::NativeMaterializationSignal signal_;
     const int32_t mappers_, reducers_, lowering_mappers_, shuffle_id_;
     const bool revocable_;
@@ -230,9 +243,30 @@ void authenticate_source(const ExecutionPlanSnapshot &definition, const Binding 
             require(found != stats.port_partitions.end() && found->second.rows == entry.second.rows &&
                 found->second.stored_bytes == entry.second.stored_bytes, "native AQE source summary differs");
         }
-        for (uint32_t bucket=0; bucket<binding.buckets; ++bucket)
+        // A completed zero-map Stage has no manifests or bucket summaries.
+        // Its frozen empty Task set, not a missing mapper or a zero row count,
+        // proves the empty Shuffle. The exact summary comparison above still
+        // rejects fabricated bucket statistics for this domain.
+        if (!stage->tasks.empty()) for (uint32_t bucket=0; bucket<binding.buckets; ++bucket)
             require(computed.count({binding.output_port, bucket}) == 1, "native AQE missing Shuffle bucket");
 
+}
+struct SelectedShuffleStatistics {
+    c::BigInt bytes, rows;
+    aq::NativeMaterializationMapStats map_stats;
+};
+// Called only after authenticate_source proves complete selected output. Spark
+// completes a zero-map Shuffle with null MapStats, distinct from nonempty maps
+// whose output sizes are all zero. Native runtime row/byte facts remain known.
+SelectedShuffleStatistics selected_shuffle_statistics(const Binding &binding, const Materialization &source) {
+    if (source.statistics.selected.empty()) return {0,0,aq::NativeMaterializationMapStats::null()};
+    std::vector<uint64_t> bytes;
+    c::BigInt total = 0, rows = 0;
+    for (uint32_t bucket=0; bucket<binding.buckets; ++bucket) {
+        const auto &part = source.statistics.port_partitions.at({binding.output_port,bucket});
+        bytes.push_back(part.stored_bytes); total += part.stored_bytes; rows += part.rows;
+    }
+    return {std::move(total),std::move(rows),aq::NativeMaterializationMapStats::create(binding.shuffle_id,std::move(bytes))};
 }
 class ObserverState final : public e::PlanningHeapObject {
     using StageMember = cppgc::Member<const aq::ShuffleQueryStageExec>;
@@ -292,6 +326,14 @@ public:
             require(!value.invalidated && value.source == current && value.generation == current->generation,
                 "native AQE stale materialization view");
             auto stats = stage(binding.exchange_id)->map_stats();
+            if (!stats) {
+                require(value.submission->num_mappers(binding.exchange) == 0 && current->statistics.selected.empty(),
+                    "native AQE nonempty Shuffle has no MapStats");
+                // The numeric native-policy adapter needs the declared bucket
+                // domain. This DTO does not publish synthetic source MapStats.
+                return AdaptiveShuffleStatistics{std::move(current),port,
+                    std::make_shared<const std::vector<uint64_t>>(binding.buckets,0)};
+            }
             require(stats && stats->shuffle_id() == binding.shuffle_id && stats->bytes_by_partition_id().size() == binding.buckets,
                 "native AQE invalid typed MapStats");
             return AdaptiveShuffleStatistics{std::move(current), port,
@@ -376,22 +418,16 @@ private:
         require(source->generation > old.generation, "native AQE stale or foreign generation snapshot");
         if (old.generation != 0) fresh(runtime, binding);
         auto &value = runtime.entries.at(binding.exchange_id);
-        std::vector<uint64_t> bytes;
-        c::BigInt total_bytes = 0, rows = 0;
-        for (uint32_t bucket = 0; bucket < binding.buckets; ++bucket) {
-            const auto &part = source->statistics.port_partitions.at({binding.output_port, bucket});
-            bytes.push_back(part.stored_bytes); total_bytes += part.stored_bytes; rows += part.rows;
-        }
-        auto stats = aq::NativeMaterializationMapStats::create(binding.shuffle_id, std::move(bytes));
+        auto stats = selected_shuffle_statistics(binding,*source);
         const auto &definitions = runtime.definition->plan().stages;
         const auto producer = std::find_if(definitions.begin(), definitions.end(), [&](const auto &s) { return s.id == binding.producer_stage; });
         require(producer != definitions.end(), "native Shuffle producer layout disappeared");
         std::vector<uint32_t> map_tasks;
         for (const auto &task : producer->tasks) map_tasks.push_back(task.id);
         auto map_sizes = NativeShuffleMapSizes::create(*source, map_tasks, binding.output_port, static_cast<int32_t>(binding.buckets));
-        value.submission->statistics(std::move(total_bytes), std::move(rows), std::move(map_sizes));
-        value.producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats)));
-        aq::ShuffleQueryStageCompletion::success(*stage(binding.exchange_id), stats);
+        value.submission->statistics(std::move(stats.bytes), std::move(stats.rows), std::move(map_sizes));
+        value.producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats.map_stats)));
+        aq::ShuffleQueryStageCompletion::success(*stage(binding.exchange_id), stats.map_stats);
         value.source = source; value.generation = source->generation;
     }
     mutable c::PlanningFields<cppgc::Member<const Factory>, StageStorage,
@@ -517,9 +553,35 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
     using Maps = std::map<uint32_t, std::vector<uint32_t>>;
     using RetiredStages = std::vector<cppgc::Member<const aq::ShuffleQueryStageExec>>;
     using Readers = std::map<uint32_t,cppgc::Member<const e::PlanningRDD>>;
+    using Parents = std::map<uint32_t,std::set<uint32_t>>;
     using Snapshot = c::QualifiedNative<std::shared_ptr<const ExecutionPlanSnapshot>>;
-    using GCArgs = std::tuple<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages, Readers, Snapshot>;
+    using GCArgs = std::tuple<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages, Readers, Snapshot, Parents>;
     friend struct c::NodeFactory<State>;
+    // Immutable dependency evidence derived from the original EP, never a
+    // scheduling graph or another source of selected-output state.
+    static Parents dependency_graph(const ExecutionPlanSnapshot &definition,
+            const std::vector<NativeShuffleQueryStageBinding> &bindings) {
+        if (bindings.size()<2) return {}; // Preserve the original single-domain contract.
+        std::map<uint32_t,const NativeShuffleQueryStageBinding *> producers;
+        for (const auto &binding:bindings)
+            nd::require(producers.emplace(binding.producer_stage,&binding).second,
+                "source Hash DAG requires one authenticated output per producer Stage");
+        nd::require(definition.plan().stages.size()==bindings.size()+1,
+            "source Hash DAG has an unbound execution Stage");
+        Parents graph;
+        for (const auto &stage:definition.plan().stages) {
+            nd::require(stage.id==definition.plan().result_stage || producers.count(stage.id),
+                "source Hash DAG has a foreign producer Stage");
+            auto &parents=graph[stage.id];
+            for (const auto &task:stage.tasks)for (const auto &input:task.inputs)if (input.producer) {
+                const auto found=producers.find(input.producer->stage_id);
+                nd::require(found!=producers.end() && input.producer->port==found->second->output_port,
+                    "source Hash DAG edge has a foreign producer or output port");
+                parents.insert(found->second->exchange_id);
+            }
+        }
+        return graph;
+    }
     static GCArgs prepare(e::PlanningOwnerAccess &access, std::shared_ptr<const ExecutionPlanSnapshot> definition,
             const std::vector<NativeShuffleQueryStageBinding> &bindings) {
         nd::require(bool(definition), "source registry requires an actual execution definition");
@@ -528,7 +590,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
         for (const auto &binding : bindings) {
             const auto &stages = definition->plan().stages;
             auto stage = std::find_if(stages.begin(), stages.end(), [&](const auto &s) { return s.id == binding.producer_stage; });
-            nd::require(stage != stages.end() && !stage->tasks.empty() && stage->tasks.size() <= size_t(INT32_MAX) && binding.buckets <= uint32_t(INT32_MAX),
+            nd::require(stage != stages.end() && stage->tasks.size() <= size_t(INT32_MAX) && binding.buckets <= uint32_t(INT32_MAX),
                 "source Shuffle layout exceeds original Stage/Int domain");
             auto exchange = std::find_if(stage->exchanges.begin(), stage->exchanges.end(), [&](const auto &x) { return x.id == binding.exchange_id; });
             nd::require(exchange != stage->exchanges.end() && exchange->kind == ExchangeKind::Hash &&
@@ -545,7 +607,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
             }
             maps.emplace(binding.exchange_id, std::move(tasks));
         }
-        return {access.member(factory), definition->query(), definition->sha256(), std::move(maps), {}, {}, {}, {}, std::move(readers), c::qualify_native(definition)};
+        return {access.member(factory), definition->query(), definition->sha256(), std::move(maps), {}, {}, {}, {}, std::move(readers), c::qualify_native(definition), dependency_graph(*definition,bindings)};
     }
 public:
     State(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
@@ -623,7 +685,11 @@ public:
             historical_.get<0>().erase(b.exchange_id);
             found = fields_.get<4>().find(b.exchange_id);
         }
-        (void)std::get<0>(found->second).get()->shuffle_id(exchange); // Exact active source clone, never another equal clone.
+        // Only binding() can authenticate an original or registry-derived
+        // alias. Repeated actual cuts share this runtime/outcome even when
+        // optional canonical Exchange reuse is disabled.
+        std::get<0>(found->second).get()->bind_source_alias(exchange,b.exchange);
+        (void)std::get<0>(found->second).get()->shuffle_id(exchange);
         const auto source = fields_.get<8>().find(b.exchange_id);
         return {aq::NativeShuffleRuntime::make(std::get<0>(found->second)), access.local(std::get<1>(found->second)),
             source == fields_.get<8>().end() ? e::PlanningRDD::Ptr{} : access.local(source->second)};
@@ -646,11 +712,23 @@ public:
         // but before publication. Source onComplete must still reach its queue.
         if (stage->outcome()->ready()) record->deliver_ready();
     }
+    bool retired_publication(e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage) const {
+        auto access = e::CurrentAccess::get();
+        if (!stage || !stage->is_materialized() ||
+                std::none_of(fields_.get<7>().begin(),fields_.get<7>().end(),
+                    [&](const auto &retired) { return access.local(retired) == stage; })) return false;
+        const auto runtime = std::dynamic_pointer_cast<nd::Submission>(stage->runtime());
+        const auto reader = fields_.get<8>().find(binding(stage->shuffle()).exchange_id);
+        // The retired list was populated only from authenticated registrations.
+        // This is an old publication witness, never a selected-output entry.
+        return nd::Submission::is_issued(runtime) && runtime->revoked() && reader != fields_.get<8>().end() &&
+            stage->read_source() == access.local(reader->second);
+    }
     void preserve_historical_stage(e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage,e::SparkPlan::Ptr current) const {
         auto access = e::CurrentAccess::get();
         nd::require(!closed_ && !result_reads_ && current && bindings().size() >= 2 &&
             !access.cast<const aq::ResultQueryStageExec>(current) && stage && stage->is_materialized(),
-            "historical recovery requires a published upstream in the active Hash chain");
+            "historical recovery requires a published upstream in the active Hash DAG");
         const auto b = binding(stage->shuffle());
         const auto entry = fields_.get<4>().find(b.exchange_id);
         const auto records = fields_.get<5>().find(b.exchange_id);
@@ -660,31 +738,47 @@ public:
             stage->read_source() == access.local(fields_.get<8>().at(b.exchange_id)) &&
             std::any_of(records->second.begin(),records->second.end(),[&](const auto &record) { return access.local(record.first) == stage; }),
             "historical upstream is not the registry's exact revoked publication");
-        size_t visible=0,depth=0;bool hidden=false;std::set<uint32_t> seen;
-        const std::function<void(e::SparkPlan::Ptr,size_t)> visit = [&](e::SparkPlan::Ptr node,size_t level) {
+        size_t visible=0;bool hidden=false;
+        std::set<uint32_t> visiting;
+        std::set<const aq::MaterializationOutcome *> verified;
+        const std::function<std::set<uint32_t>(e::SparkPlan::Ptr,size_t)> visit =
+            [&](e::SparkPlan::Ptr node,size_t level) -> std::set<uint32_t> {
             if (auto read=access.cast<const aq::AQEShuffleReadExec>(node))
-                nd::require(admits_intermediate_read(read),"historical chain has an unadmitted read rewrite");
+                nd::require(admits_intermediate_read(read),"historical Hash DAG has an unadmitted read rewrite");
             if (auto parent=access.cast<const aq::ShuffleQueryStageExec>(node)) {
                 const auto domain=binding(parent->shuffle());
                 const auto runtime=fields_.get<4>().find(domain.exchange_id);
                 const auto registered=fields_.get<5>().find(domain.exchange_id);
                 const auto reader=fields_.get<8>().find(domain.exchange_id);
-                nd::require(seen.insert(domain.exchange_id).second && runtime!=fields_.get<4>().end() &&
-                    registered!=fields_.get<5>().end() && reader!=fields_.get<8>().end() &&
-                    parent->runtime()==std::get<0>(runtime->second).get() && parent->outcome()==access.local(std::get<1>(runtime->second)) &&
-                    parent->read_source()==access.local(reader->second) && (level==0 || parent->is_materialized()) &&
-                    std::any_of(registered->second.begin(),registered->second.end(),[&](const auto &record) { return access.local(record.first)==parent; }),
-                    "historical chain lost an actual registered source Stage");
-                hidden|=level>0 && parent==stage;depth=std::max(depth,level+1);
-                visit(parent->shuffle()->child(),level+1);return;
+                const bool current_publication = runtime!=fields_.get<4>().end() && registered!=fields_.get<5>().end() &&
+                    reader!=fields_.get<8>().end() && parent->runtime()==std::get<0>(runtime->second).get() &&
+                    parent->outcome()==access.local(std::get<1>(runtime->second)) && parent->read_source()==access.local(reader->second) &&
+                    (level==0 || parent->is_materialized()) &&
+                    std::any_of(registered->second.begin(),registered->second.end(),[&](const auto &record) { return access.local(record.first)==parent; });
+                nd::require(current_publication || (level>0 && retired_publication(parent)),
+                    "historical Hash DAG lost an actual registered source Stage");
+                hidden|=level>0 && domain.exchange_id==b.exchange_id && parent->outcome()==stage->outcome();
+                const auto publication = &*parent->outcome();
+                if (!verified.count(publication)) {
+                    nd::require(visiting.insert(domain.exchange_id).second,"historical Hash DAG contains a cycle");
+                    const auto parents=visit(parent->shuffle()->child(),level+1);
+                    nd::require(parents==fields_.get<10>().at(domain.producer_stage),
+                        "historical Hash DAG changed an authenticated dependency edge");
+                    visiting.erase(domain.exchange_id);verified.insert(publication);
+                }
+                return {domain.exchange_id};
             }
-            nd::require(!access.cast<const e::exchange::ShuffleExchangeLike>(node),"historical source chain has an unmaterialized Shuffle");
-            for(auto child:node->children())visit(child,level);
+            nd::require(!access.cast<const e::exchange::ShuffleExchangeLike>(node),"historical Hash DAG has an unmaterialized Shuffle");
+            std::set<uint32_t> parents;
+            for (auto child:node->children()) {
+                const auto branch=visit(child,level);parents.insert(branch.begin(),branch.end());
+            }
+            return parents;
         };
         current->foreach([&](const auto &node) {
-            if (auto outer=access.cast<const aq::ShuffleQueryStageExec>(node)) { ++visible;visit(outer,0); }
+            if (auto outer=access.cast<const aq::ShuffleQueryStageExec>(node)) { ++visible;(void)visit(outer,0); }
         });
-        nd::require(visible==1 && hidden && depth==seen.size(),"historical upstream is not hidden in one serial source chain");
+        nd::require(visible>0 && hidden,"historical upstream is not hidden in the authenticated source Hash DAG");
         historical_.get<0>().insert(b.exchange_id);
     }
     void install_shuffle_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
@@ -694,6 +788,8 @@ public:
         nd::require(!closed_ && !result_reads_ && exchange &&
             base == fields_.get<9>().get() && proposed && proposed->query() == base->query(),
             "intermediate admission requires its exact installed base and Exchange");
+        nd::require(dependency_graph(*proposed,bindings())==fields_.get<10>(),
+            "intermediate admission changed the authenticated source Hash DAG");
         const auto b = binding(exchange);
         nd::require(!coalesced_stages_.get<0>().count(b.producer_stage) && !fields_.get<4>().count(b.exchange_id) && !fields_.get<5>().count(b.exchange_id),
             "intermediate Shuffle must not be submitted before its receipt");
@@ -713,6 +809,10 @@ public:
         fields_.get<3>().at(b.exchange_id) = std::move(maps);
         fields_.get<9>() = c::qualify_native(std::move(proposed));
         coalesced_stages_.get<0>().emplace(b.producer_stage,input);
+    }
+    bool has_admitted_intermediate_input(uint32_t exchange_id) const {
+        return std::any_of(coalesced_stages_.get<0>().begin(),coalesced_stages_.get<0>().end(),
+            [&](const auto &entry) { return entry.second == exchange_id; });
     }
     bool admits_intermediate_read(e::PlanningBorrow<const aq::AQEShuffleReadExec> read) const {
         if (coalesced_stages_.get<0>().empty() || !read || closed_) return false;
@@ -737,15 +837,16 @@ public:
     }
     bool has_admitted_shuffle(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
         const auto b=binding(exchange);
-        // A submitted source cell also witnesses the conservative original EP.
+        // An issued cell witnesses the decision already consumed for this
+        // actual cut, including another occurrence in this creation traversal.
         // Retries cannot reopen optional admission for an attempted consumer.
-        return coalesced_stages_.get<0>().count(b.producer_stage) || fields_.get<5>().count(b.exchange_id);
+        return coalesced_stages_.get<0>().count(b.producer_stage) || fields_.get<4>().count(b.exchange_id);
     }
     e::SparkPlan::Ptr restore_admitted_shuffle(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange,
             e::SparkPlan::Ptr child) const {
         const auto consumer=binding(exchange).producer_stage;
         if (!coalesced_stages_.get<0>().count(consumer))
-            return fields_.get<5>().count(binding(exchange).exchange_id) ? e::SparkPlan::Ptr(exchange) : e::SparkPlan::Ptr{};
+            return fields_.get<4>().count(binding(exchange).exchange_id) ? e::SparkPlan::Ptr(exchange) : e::SparkPlan::Ptr{};
         auto access = e::CurrentAccess::get();
         const auto &stages = fields_.get<9>().get()->plan().stages;
         const auto &middle = *std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == consumer; });
@@ -789,13 +890,15 @@ public:
                 [&](auto id) { return historical_.get<0>().count(id); }),
             "native Result recovery requires current ordinary Hash read domains");
         std::set<uint32_t> sources;
-        size_t visible = 0, depth = 0;
-        const bool chained = values.size() > 1;
-        const std::function<void(e::SparkPlan::Ptr,size_t)> visit = [&](e::SparkPlan::Ptr node,size_t level) {
+        std::set<uint32_t> visiting;
+        std::set<const aq::MaterializationOutcome *> verified;
+        const bool multiple_domains = values.size() > 1;
+        const std::function<std::set<uint32_t>(e::SparkPlan::Ptr,size_t)> visit =
+            [&](e::SparkPlan::Ptr node,size_t level) -> std::set<uint32_t> {
             if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
-                nd::require(!chained || (level == 0 && access.local(admitted_result_) == record) ||
-                    (chained && level > 0 && admits_intermediate_read(read)),
-                    "chained coalesced Result read lacks its installed terminal receipt");
+                nd::require(!multiple_domains || (level == 0 && access.local(admitted_result_) == record) ||
+                    (multiple_domains && level > 0 && admits_intermediate_read(read)),
+                    "multi-domain coalesced Result read lacks its installed terminal receipt");
                 const auto stage = access.cast<const aq::ShuffleQueryStageExec>(read->child());
                 nd::require(bool(stage),"native Result read has no actual Shuffle Stage");
                 const auto b = binding(stage->shuffle());
@@ -815,39 +918,49 @@ public:
                 const auto b = binding(stage->shuffle());
                 const auto entry = fields_.get<4>().find(b.exchange_id);
                 const auto records = fields_.get<5>().find(b.exchange_id);
-                nd::require(stage->is_materialized() && entry != fields_.get<4>().end() && records != fields_.get<5>().end() &&
-                    stage->runtime() == std::get<0>(entry->second).get() && stage->outcome() == access.local(std::get<1>(entry->second)) &&
-                    std::any_of(records->second.begin(),records->second.end(),[&](const auto &registered) { return access.local(registered.first) == stage; }),
-                    "native Result handoff lost its actual current source publication");
                 const auto reader = fields_.get<8>().find(b.exchange_id);
-                nd::require(reader != fields_.get<8>().end() && stage->read_source() == access.local(reader->second),
-                    "native Result recovery requires the original lowered reader lineage");
-                if (historical_.get<0>().count(b.exchange_id)) {
-                    // The native DAG may reuse a healthy outer output without
-                    // repairing inner data yet. Its old source cell stays
-                    // quarantined; no read permission or statistics revive.
-                    nd::require(chained && level > 0 && fields_.get<6>().count(b.exchange_id) &&
-                        std::get<0>(entry->second).get()->revoked(),"historical read handoff escaped its serial upstream domain");
-                } else std::get<0>(entry->second).get()->assert_reader_current();
-                const bool fresh = sources.insert(b.exchange_id).second;
-                nd::require(!chained || fresh,"chained Result recovery cannot repeat a Shuffle domain");
-                if (level == 0) ++visible;
-                depth = std::max(depth,level + 1);
+                const bool current_publication = stage->is_materialized() && entry != fields_.get<4>().end() &&
+                    records != fields_.get<5>().end() && reader != fields_.get<8>().end() &&
+                    stage->runtime() == std::get<0>(entry->second).get() &&
+                    stage->outcome() == access.local(std::get<1>(entry->second)) &&
+                    stage->read_source() == access.local(reader->second) &&
+                    std::any_of(records->second.begin(),records->second.end(),[&](const auto &registered) { return access.local(registered.first) == stage; });
+                // A shared cut can have a new visible publication and an
+                // older one hidden by a healthy downstream Stage. Only the
+                // authenticated retired Stage witnesses that old edge.
+                const bool retired = multiple_domains && level > 0 && retired_publication(stage);
+                nd::require(current_publication || retired,"native Result handoff lost its actual source publication");
+                if (!retired) std::get<0>(entry->second).get()->assert_reader_current();
+                sources.insert(b.exchange_id);
+                const auto publication = &*stage->outcome();
+                const bool fresh = !verified.count(publication);
+                if (multiple_domains)nd::require(!visiting.count(b.exchange_id),"Result Hash DAG contains a cycle");
                 // QueryStage is a leaf in the ordinary PP traversal. Follow
                 // only its authenticated actual Shuffle child to discover
                 // historical upstream dependencies, without republishing or
                 // constructing Stages. The original native DAG owns retries.
-                if (fresh) visit(stage->shuffle()->child(),level + 1);
-                return;
+                if (fresh) {
+                    visiting.insert(b.exchange_id);
+                    auto parents=visit(stage->shuffle()->child(),level+1);
+                    if(multiple_domains)nd::require(parents==fields_.get<10>().at(b.producer_stage),
+                        "Result Hash DAG changed an authenticated dependency edge");
+                    visiting.erase(b.exchange_id);
+                    verified.insert(publication);
+                }
+                return {b.exchange_id};
             }
             nd::require(!access.cast<const e::exchange::ShuffleExchangeLike>(node),
                 "native Result recovery encountered an unmaterialized Shuffle");
-            for (auto child : node->children()) visit(child,level);
+            std::set<uint32_t> parents;
+            for (auto child:node->children()) {
+                const auto branch=visit(child,level);parents.insert(branch.begin(),branch.end());
+            }
+            return parents;
         };
-        visit(result->plan(),0);
+        const auto roots=visit(result->plan(),0);
         nd::require(sources.size() == values.size(),"native Result handoff omitted a registered source domain");
-        nd::require(!chained || (visible == 1 && depth == values.size()),
-            "chained Result recovery requires one complete serial Hash lineage");
+        if(multiple_domains)nd::require(roots==fields_.get<10>().at(fields_.get<9>().get()->plan().result_stage),
+            "Result Hash DAG changed its actual root dependency frontier");
         result_reads_ = true;
         admitted_result_ = nullptr;
     }
@@ -957,7 +1070,13 @@ public:
             if (records == fields_.get<5>().end() || records->second.empty()) return {};
             const auto stage = e::CurrentAccess::get().local(records->second.front().first);
             if (!stage->is_materialized()) return {}; // Reading statistics never publishes.
-            auto stats = stage->map_stats(); nd::require(bool(stats), "source Stage has no actual MapStats");
+            auto stats = stage->map_stats();
+            if (!stats) {
+                nd::require(stage->runtime()->num_mappers(stage->shuffle()) == 0 && source->statistics.selected.empty(),
+                    "nonempty source Stage has no actual MapStats");
+                return AdaptiveShuffleStatistics{std::move(source),port,
+                    std::make_shared<const std::vector<uint64_t>>(b.buckets,0)};
+            }
             return AdaptiveShuffleStatistics{std::move(source),port,std::make_shared<const std::vector<uint64_t>>(stats->bytes_by_partition_id())};
         }
         return {};
@@ -993,20 +1112,15 @@ private:
     mutable cppgc::Member<const aq::StageMaterializationSubmission> admitted_result_;
     void settle_source(const NativeShuffleQueryStageBinding &b,const std::shared_ptr<const Materialization> &source,
             const std::shared_ptr<nd::Submission> &submission,const aq::MaterializationProducerGuard &producer) const {
-        std::vector<uint64_t> bytes;c::BigInt total = 0,rows = 0;
-        for (uint32_t bucket = 0; bucket < b.buckets; ++bucket) {
-            const auto &part = source->statistics.port_partitions.at({b.output_port,bucket});
-            bytes.push_back(part.stored_bytes);total += part.stored_bytes;rows += part.rows;
-        }
-        auto stats = aq::NativeMaterializationMapStats::create(b.shuffle_id,std::move(bytes));
-        submission->statistics(std::move(total),std::move(rows),
+        auto stats = nd::selected_shuffle_statistics(b,*source);
+        submission->statistics(std::move(stats.bytes),std::move(stats.rows),
             NativeShuffleMapSizes::create(*source,fields_.get<3>().at(b.exchange_id),b.output_port,static_cast<int32_t>(b.buckets)));
         if (fields_.get<8>().count(b.exchange_id)) submission->select_reader_source(source,fields_.get<3>().at(b.exchange_id),b.output_port);
-        producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats)));
+        producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats.map_stats)));
     }
     mutable c::PlanningFields<std::set<uint32_t>> historical_{std::tuple<std::set<uint32_t>>{}};
     mutable c::PlanningFields<Derived> derived_{std::tuple<Derived>{}};
-    mutable c::PlanningFields<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages, Readers, Snapshot> fields_;
+    mutable c::PlanningFields<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages, Readers, Snapshot, Parents> fields_;
     mutable c::PlanningFields<std::map<uint32_t,uint32_t>> coalesced_stages_{std::tuple<std::map<uint32_t,uint32_t>>{}}; // Consumer -> signed input Exchange.
     mutable bool claimed_ = false, closed_ = false, result_reads_ = false;
 };
@@ -1017,6 +1131,9 @@ NativeSourceShuffleStageRegistry::GCArgs NativeSourceShuffleStageRegistry::prepa
 NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::create(e::PlanningOwnerAccess &access,
         std::shared_ptr<const ExecutionPlanSnapshot> definition, std::vector<NativeShuffleQueryStageBinding> bindings) {
     return c::NodeFactory<NativeSourceShuffleStageRegistry>::make(access,std::move(definition),std::move(bindings));
+}
+bool NativeSourceShuffleStageRegistry::has_admitted_intermediate_input(uint32_t exchange_id) const {
+    return e::CurrentAccess::get().local(state_)->has_admitted_intermediate_input(exchange_id);
 }
 void NativeSourceShuffleStageRegistry::install_shuffle_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
         std::shared_ptr<const ExecutionPlanSnapshot> proposed,e::SparkPlan::Ptr exchange) const {

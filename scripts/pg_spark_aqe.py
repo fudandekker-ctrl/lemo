@@ -1,0 +1,121 @@
+"""Spark source AQE through actual PG Portals, registered Workers and SQL oracle."""
+from collections import Counter
+import json
+import struct
+import time
+
+from plan_description import task_counts, source_stages
+from rpc_fixture import observe_queries
+from test_pg_custom_scan import packet
+
+
+def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, case):
+    assert len(source_files) == 3 and source_files[0] == source_files[2], source_files
+    enabled = case == 'spark-aqe'
+    scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
+    query('SET lemo.query_partitions=3')
+    evidence = []
+
+    def expected(sql):
+        return [[None if value is None else str(value) for value in row]
+                for row in db.execute(sql.replace('business.orders', scan)).fetchall()]
+
+    queries = [
+        'SELECT user_id,count(*) AS n FROM business.orders GROUP BY user_id',
+        'SELECT user_id,count(amount) AS nonnull_count,count(*) AS n '
+        'FROM business.orders GROUP BY user_id',
+        'SELECT amount,count(*) AS n FROM business.orders GROUP BY amount',
+        'SELECT user_id,count(*) AS n FROM business.orders '
+        'WHERE amount IS NULL GROUP BY user_id',
+        # Repeated execution gets a fresh controller and retains the fixed input bag.
+        'SELECT user_id,count(*) AS n FROM business.orders GROUP BY user_id',
+    ]
+    for index, sql in enumerate(queries):
+        reference = expected(sql)
+        assert len(reference) > 1, (sql, reference)
+        previous = set(observe_queries(endpoint))
+        statement = ('spark_aqe_' + str(index)).encode()
+        portal = statement + b'_portal'
+        parse = statement + b'\0' + sql.encode() + b'\0' + struct.pack('!H', 0)
+        bind = portal + b'\0' + statement + b'\0' + struct.pack('!HHH', 0, 0, 0)
+
+        def execute(limit):
+            return packet(b'E', portal + b'\0' + struct.pack('!I', limit))
+
+        client.socket.sendall(packet(b'P', parse) + packet(b'B', bind) + execute(1) + packet(b'H'))
+        first, errors, _, kind = client.read_until(b's')
+        assert not errors and kind == b's' and len(first) == 1, (sql, errors, kind, first)
+        observed = observe_queries(endpoint)
+        added = set(observed) - previous
+        assert len(added) == 1, added
+        query_id = next(iter(added))
+        observation = observed[query_id]
+        original = task_counts(observation.execution_plan)
+        sources = source_stages(observation.execution_plan)
+        assert 'Spark SQLExecutionRDD' in observation.execution_plan, observation.execution_plan
+        assert len(original) == 2 and len(sources) == 1, observation.execution_plan
+        producer = next(iter(sources))
+        consumer = next(iter(set(original) - sources))
+        assert original == {producer: 3, consumer: 3}, original
+        # The live Portal retains the result and its advisory published statistics.
+        # Statistics are observation only; they never authorize replay or revision.
+        selected = {}
+        stage = None
+        for line in observation.stage_statistics.splitlines():
+            if line.startswith('stage '):
+                stage = int(line.split()[1])
+                selected[stage] = []
+            elif line.startswith('selected '):
+                selected[stage].append(tuple(map(int, line.split()[1:])))
+        effective = {stage: len(attempts) for stage, attempts in selected.items()}
+        assert effective == {producer: 3, consumer: 1 if enabled else 3}, (sql, original, effective)
+        assert all(len({attempt[0] for attempt in attempts}) == len(attempts)
+                   for attempts in selected.values()), selected
+        # Only the actual source-controller installation branch emits this event.
+        deadline = time.monotonic() + 5
+        while True:
+            events = []
+            for line in observation.events.splitlines():
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if record.get('event') == 'adaptive_source_revision':
+                    events.append(record)
+            if events or not enabled or time.monotonic() >= deadline:
+                break
+            time.sleep(.02)
+            observation = observe_queries(endpoint)[query_id]
+        assert bool(events) == enabled, (sql, enabled, observation.events)
+        if enabled:
+            assert len(events) == 1 and events[0]['stage_id'] == consumer, events
+            assert events[0]['tasks_before'] == 3 and events[0]['tasks_after'] == 1, events
+        client.socket.sendall(execute(0) + packet(b'H'))
+        rest, errors, _, kind = client.read_until(b's')
+        assert not errors and kind == b'C', (sql, errors, kind)
+        assert Counter(map(tuple, first + rest)) == Counter(map(tuple, reference)), (sql, first + rest, reference)
+        client.socket.sendall(packet(b'C', b'P' + portal + b'\0') +
+                              packet(b'C', b'S' + statement + b'\0') + packet(b'S'))
+        _, errors, _, _ = client.read_until(b'Z')
+        assert not errors, errors
+        item = {'sql': sql, 'query_id': query_id, 'rows': len(reference),
+                'original_tasks': original, 'effective_tasks': effective,
+                'source_revision_events': events, 'selected': selected}
+        evidence.append(item)
+        print('SPARK_PG_AQE ' + json.dumps(item, sort_keys=True), flush=True)
+
+    # Plans outside this single Hash domain keep their original executable path.
+    for sql in [
+        'SELECT user_id,amount FROM business.orders',
+        'SELECT count(*) FROM business.orders',
+        'SELECT user_id,count(*) FROM business.orders WHERE user_id IS NULL AND amount IS NULL GROUP BY user_id',
+    ]:
+        actual = query(sql)
+        reference = expected(sql)
+        assert Counter(map(tuple, actual)) == Counter(map(tuple, reference)), (sql, actual, reference)
+    (root / 'spark-aqe-acceptance.json').write_text(json.dumps({
+        'case': case, 'planning_engine': 'spark', 'source_aqe_enabled': enabled,
+        'queries': evidence, 'scope': 'PG Portal -> native Spark source AQE -> registered Workers -> oracle bag',
+    }, indent=2) + '\n')
+    print('PASS Spark PG source AQE ' + case + ': complete NULL/duplicate bags, live Portal, '
+          'source revision provenance and selected Task domains', flush=True)

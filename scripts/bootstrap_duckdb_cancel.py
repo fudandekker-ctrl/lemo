@@ -30,7 +30,8 @@ BASE_PATCHES = {
                '0011-bit-length-blob.patch',
                '0012-native-decimal-sum-primitives.patch',
                '0013-export-json-transform-intrinsic.patch',
-               '0014-export-json-writer-intrinsic.patch'),
+               '0014-export-json-writer-intrinsic.patch',
+               '0015-generated-factory-exports.patch'),
     'httpfs': ('0001-request-cancellation.patch',),
 }
 
@@ -47,6 +48,9 @@ def apply_base_patches(root, source, component):
         subprocess.run(['patch', '--batch', '--forward', '-p1', '-i',
                         str((root / 'patches' / component / patch_file).resolve())],
                        cwd=source, check=True)
+    if component == 'duckdb':
+        # Generate declarations after applying the pinned metadata and generator patches.
+        subprocess.run([sys.executable, 'scripts/generate_functions.py'], cwd=source, check=True)
 
 
 def outputs(library):
@@ -139,10 +143,6 @@ def prepare(root, destination, library, jobs):
         extract(archive, stage / 'httpfs', 'duckdb-httpfs-' + HTTPFS_COMMIT + '/')
         for name in BASE_PATCHES:
             apply_base_patches(root, stage / name, name)
-            if name == 'duckdb':
-                # Generate native declarations and registration from the pinned metadata.
-                subprocess.run([sys.executable, 'scripts/generate_functions.py'],
-                               cwd=stage / name, check=True)
             target = work / name
             target.mkdir(parents=True, exist_ok=True)
             for source in (stage / name).rglob('*'):

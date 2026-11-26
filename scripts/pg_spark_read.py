@@ -100,6 +100,10 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         ('SELECT amount AS "Value",user_id AS "Key" FROM business.orders LIMIT 4 OFFSET 2',
          ['Value', 'Key'], False,
          'SELECT amount AS "Value",user_id AS "Key" FROM business.orders'),
+        ('SELECT amount FROM business.orders ORDER BY user_id LIMIT 2',
+         ['amount'], False,
+         'SELECT amount FROM business.orders WHERE user_id IS NOT DISTINCT FROM '
+         '(SELECT min(user_id) FROM business.orders)'),
     ]
     for index, (sql, labels, ordered, membership_sql) in enumerate(terminal_queries, 1):
         reference = db.execute(sql.replace('business.orders', scan)).fetchall()
@@ -109,12 +113,13 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         if ordered:
             assert observed == expected, ('terminal ordered sequence', sql, observed, expected)
         else:
-            # Without ORDER BY, any count-correct subbag is legal. Do not make
-            # the single-engine oracle's arbitrary first rows into a contract.
+            # Unordered slices and this fixture's tied minimum-key prefix
+            # permit any count-correct subbag of the independently eligible
+            # rows. The oracle's arbitrary tie order is not a SQL contract.
             available = db.execute(membership_sql.replace('business.orders', scan)).fetchall()
             available = Counter(tuple(None if value is None else str(value) for value in row)
                                 for row in available)
-            assert len(observed) == len(expected) == 4 and not Counter(map(tuple, observed)) - available, (
+            assert len(observed) == len(expected) and not Counter(map(tuple, observed)) - available, (
                 'terminal unordered row domain', sql, observed)
         assert description and struct.unpack('!H', description[:2])[0] == len(labels), description
         offset, actual_labels = 2, []
@@ -137,7 +142,7 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         evidence.append({'sql': sql, 'rows': len(observed), 'public_columns': len(labels),
                          'public_labels': actual_labels, 'tasks': counts, 'distributed_plan': physical,
                          'terminal': True, 'ordered_sequence': ordered,
-                         'slice_semantics': 'ordered' if ordered else 'unordered'})
+                         'slice_semantics': 'ordered' if ordered else ('tied-prefix' if 'ORDER BY' in sql else 'unordered')})
     # Original fixed-source occurrences and NULL/repeated rows remain unchanged.
     # row_number uses the full public payload as its key. Remaining ties are
     # identical rows, so a bag comparison never prescribes a tie-to-payload
@@ -146,6 +151,9 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
     rows_frame = ' ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW'
     range_frame = ' RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW'
     window_queries = [
+        ('derived-ranking',
+         'SELECT rank() OVER (ORDER BY user_id) FROM (SELECT user_id FROM business.orders) s',
+         ['rank']),
         ('default-row-number',
          'SELECT user_id,amount,row_number() OVER (' + full_window_order + ') AS rn FROM business.orders',
          ['user_id', 'amount', 'rn']),
@@ -296,7 +304,6 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         'SELECT count(1) FROM business.orders',
         'SELECT sum(amount) FROM business.orders',
         'SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id',
-        'SELECT amount FROM business.orders ORDER BY user_id LIMIT 2',
         'SELECT user_id,amount FROM business.orders ORDER BY user_id+amount LIMIT 2',
         'SELECT user_id,amount FROM business.orders ORDER BY user_id FETCH FIRST 2 ROWS WITH TIES',
     ]
@@ -315,7 +322,6 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         'SELECT rank() OVER (ORDER BY user_id+amount) FROM business.orders',
         'SELECT count(*),rank() OVER (ORDER BY user_id) FROM business.orders GROUP BY user_id',
         'SELECT rank() OVER (ORDER BY l.user_id) FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id',
-        'SELECT rank() OVER (ORDER BY user_id) FROM (SELECT user_id FROM business.orders) s',
         'SELECT DISTINCT user_id,rank() OVER (ORDER BY user_id) FROM business.orders',
         'SELECT user_id,rank() OVER (ORDER BY user_id) FROM business.orders ORDER BY user_id',
         'SELECT user_id,rank() OVER (ORDER BY user_id) FROM business.orders LIMIT 2',

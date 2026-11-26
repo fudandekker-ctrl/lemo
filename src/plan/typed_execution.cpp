@@ -954,7 +954,15 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         require(plan.partition_rule == PartitionRule::DuckDBHash, "native Stage requires DuckDB hash rule");
         using NativeLayout=std::pair<uint32_t,std::set<uint32_t>>;
         const auto preserves_bucket = [](const TaskView &task, const NativeLayout &layout) {
-            if (layout.second.size() != 1 || *layout.second.begin() >= layout.first) return false;
+            if (layout.second.empty() || *layout.second.rbegin()>=layout.first) return false;
+            if (layout.second.size()!=1) {
+                // Only unpublished nodes of the certified Sort/Final/Sort
+                // program may retain the exact installed reducer interval.
+                const auto interval=task.sort_read_interval;
+                return !task.publishes_output && interval && interval->first<interval->second &&
+                    interval->second<=layout.first && *layout.second.begin()==interval->first &&
+                    *layout.second.rbegin()+1==interval->second && layout.second.size()==interval->second-interval->first;
+            }
             // An unpublished computation has no independent Task coordinate.
             // Its proven input bucket can differ from the enclosing Task's partition.
             return !task.publishes_output ||

@@ -20,7 +20,7 @@ NativeLimitBounds native_limit_bounds(const execution::BaseLimitExec &);
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_project(duckdb::Connection &,
     const execution::ProjectExec &,duckdb::unique_ptr<duckdb::LogicalOperator>,duckdb::TableIndex);
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_scalar_eval(duckdb::Connection &,
-    const execution::python::EvalPythonExec &, duckdb::unique_ptr<duckdb::LogicalOperator>,
+    execution::PlanningBorrow<const execution::python::EvalPythonExec>, duckdb::unique_ptr<duckdb::LogicalOperator>,
     const std::function<duckdb::TableIndex()> &);
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_filter(duckdb::Connection &,
     const execution::FilterExec &,duckdb::unique_ptr<duckdb::LogicalOperator>);

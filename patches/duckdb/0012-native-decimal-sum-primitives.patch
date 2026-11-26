@@ -1,28 +1,3 @@
---- a/extension/core_functions/include/core_functions/scalar/generic_functions.hpp
-+++ b/extension/core_functions/include/core_functions/scalar/generic_functions.hpp
-@@ -225,4 +225,22 @@
- 	static ScalarFunction GetFunction();
- };
- 
-+struct LemoUnscaledValueFun {
-+    static constexpr const char *Name = "__lemo_unscaled_value_v1";
-+    static constexpr const char *Parameters = "value";
-+    static constexpr const char *Description = "Read a native decimal unscaled integer.";
-+    static constexpr const char *Example = "";
-+    static constexpr const char *Categories = "";
-+    DUCKDB_API static ScalarFunction GetFunction();
-+};
-+
-+struct LemoDecimalSumResultFun {
-+    static constexpr const char *Name = "__lemo_decimal_sum_result_v1";
-+    static constexpr const char *Parameters = "value,scale";
-+    static constexpr const char *Description = "Finalize a native decimal SUM with its original range check.";
-+    static constexpr const char *Example = "";
-+    static constexpr const char *Categories = "";
-+    DUCKDB_API static ScalarFunction GetFunction();
-+};
-+
- } // namespace duckdb
 --- a/extension/core_functions/function_list.cpp
 +++ b/extension/core_functions/function_list.cpp
 @@ -423,6 +423,8 @@
@@ -46,7 +21,7 @@
    type_functions.cpp
 --- a/extension/core_functions/scalar/generic/functions.json
 +++ b/extension/core_functions/scalar/generic/functions.json
-@@ -152,5 +152,21 @@
+@@ -152,5 +152,23 @@
          "description": "Casts all fields of type1 to type2",
          "example": "replace_type({duck: 3.141592653589793::DOUBLE}, NULL::DOUBLE, NULL::DECIMAL(15,2))",
          "type": "scalar_function"
@@ -54,6 +29,7 @@
 +    {
 +        "name": "__lemo_unscaled_value_v1",
 +        "struct": "LemoUnscaledValueFun",
++        "export": true,
 +        "parameters": "value",
 +        "description": "Read a native decimal unscaled integer.",
 +        "example": "",
@@ -62,6 +38,7 @@
 +    {
 +        "name": "__lemo_decimal_sum_result_v1",
 +        "struct": "LemoDecimalSumResultFun",
++        "export": true,
 +        "parameters": "value,scale",
 +        "description": "Finalize a native decimal SUM with its original range check.",
 +        "example": "",

@@ -1,8 +1,12 @@
 #include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
+#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/plan/shared_shuffle.hpp"
 #include <algorithm>
 #include <map>
 
@@ -40,13 +44,16 @@ public:
         const bool intermediate = stage != base->plan().result_stage;
         auto provisional = intermediate ? controller->provisional_shuffle_plan() : controller->provisional_result_plan();
         if (intermediate && !provisional) return {};
-        require(provisional && !pending_ && !receipt_,"source Result candidate is missing or already awaiting a receipt");
         auto before = intermediate ? controller->conservative_shuffle_plan() : controller->conservative_result_plan();
         if (intermediate) {
             auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(before);
-            require(exchange && controller->registry()->binding_for(exchange).producer_stage == stage,
-                "intermediate admission targets another Exchange");
+            require(bool(exchange),"intermediate admission has no actual Exchange");
+            // An independent native sibling may reach its submission fence
+            // while the source traversal is waiting for another Exchange.
+            // It must neither consume that receipt nor fail the whole Job.
+            if (controller->registry()->binding_for(exchange).producer_stage != stage) return {};
         }
+        require(provisional && !pending_ && !receipt_,"source Result candidate is missing or already awaiting a receipt");
         pending_shuffle_ = intermediate;
         auto original = intermediate ? native_adaptive_task_plan(access,before) : access.borrow(original_);
         if (!intermediate) {
@@ -91,6 +98,7 @@ public:
         if (!source_stage || !source_stage->is_materialized()) return reject();
         auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(source_stage->plan());
         const auto binding = controller->registry()->binding_for(exchange);
+        if (intermediate && controller->registry()->has_admitted_intermediate_input(binding.exchange_id)) return reject();
         auto source = sources_.find(binding.producer_stage);
         require(source != sources_.end(),"source coalescing lacks its actual completed materialization");
         const auto &specs = read->partition_specs();
@@ -128,7 +136,9 @@ public:
             }
             if (!access.cast<const a::ShuffleQueryStageExec>(node)) return reject();
         }
-        if (intermediate && consumer->native_fragment && consumer->native_fragment->partitioning.scope==NativePartitionScope::HashAggregate) {
+        const auto region=base->task_base(stage,0)->region();
+        const bool sort_region=region && coalescible_sort_final_region(*region);
+        if (intermediate && consumer->native_fragment && (consumer->native_fragment->partitioning.scope==NativePartitionScope::HashAggregate || sort_region)) {
             auto output=access.cast<const e::exchange::ShuffleExchangeLike>(before);
             auto node=output->child();
             while (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) {
@@ -136,13 +146,23 @@ public:
                 if (node->children().size()!=1) return reject();
                 node=node->children()[0];
             }
-            const auto final=access.cast<const e::aggregate::HashAggregateExec>(node);
-            if (!final || final->is_streaming() || final->grouping_expressions().empty() || final->aggregate_expressions().empty() ||
-                    final->child()!=source_stage) return reject();
+            auto final=access.cast<const e::aggregate::BaseAggregateExec<>>(node);
+            const auto sorted=access.cast<const e::aggregate::SortAggregateExec>(node);
+            if (!final || (!access.cast<const e::aggregate::HashAggregateExec>(node) && !(sort_region && sorted)) ||
+                    final->is_streaming() || final->grouping_expressions().empty() || final->aggregate_expressions().empty()) return reject();
+            if (sorted) {
+                const auto sort=access.cast<const e::SortExec>(final->child());
+                if (!sort || sort->global() || sort->child()!=source_stage ||
+                        !catalyst::SortOrder::ordering_satisfies(sort->output_ordering(),final->required_child_ordering().at(0))) return reject();
+                for (const auto &expression:sort->expressions()) if (!expression || !expression->deterministic()) return reject();
+            } else if (final->child()!=source_stage) return reject();
             for (const auto &expression:final->expressions()) if (!expression || !expression->deterministic()) return reject();
-            for (const auto &call:final->aggregate_expressions())
+            for (const auto &call:final->aggregate_expressions()) {
+                const auto function=call ? access.cast<const catalyst::NativeAggregateFunction>(call->aggregate_function()) :
+                    e::PlanningBorrow<const catalyst::NativeAggregateFunction>{};
                 if (!call || call->mode()!=catalyst::AggregateMode::Final || call->is_distinct() ||
-                        !call->deterministic() || call->aggregate_function()->order_dependent()) return reject();
+                        !call->deterministic() || !function || function->order_dependent()) return reject();
+            }
         }
         auto decision = coalesce_shuffle_reads_to_boundaries(base,stage,*source->second,boundaries,initial_);
         if (!decision) return reject();
@@ -189,7 +209,7 @@ public:
         result_submitted_ = true;
         sources_.clear(); // Native OutputTracker owns replacement materializations.
         // The registry authenticates either the single ordinary read domain
-        // or both serial domains with their independently admitted reads.
+        // or the authenticated Hash DAG with independently admitted reads.
         return true;
     }
     void close(std::exception_ptr) override {

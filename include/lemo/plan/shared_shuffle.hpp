@@ -6,6 +6,26 @@
 #include <tuple>
 
 namespace lemo {
+// Closed, single-key SortAggregate Final program. Constituent native codecs
+// revalidate the actual sorts, state and key lineage; this only recognizes the
+// supported composition, without granting output/Attempt ownership.
+inline bool coalescible_sort_final_region(const NativeTaskRegion &region) {
+    if (region.version!=3 || (region.nodes.size()!=3 && region.nodes.size()!=4) ||
+            region.outputs.size()!=1 || region.outputs[0].port!=0 || region.outputs[0].node!=region.nodes.size()) return false;
+    const size_t offset=region.nodes.size()-3;
+    for (size_t i=0;i<region.nodes.size();++i) {
+        const auto &node=region.nodes[i];const auto &fragment=node.fragment;
+        const uint32_t format=i==offset+1?54:66;
+        const auto scope=i==offset+1?NativePartitionScope::HashAggregate:NativePartitionScope::RowLocal;
+        if (!node.identity || node.shared || node.partition_id || node.computation_identity ||
+                (i<offset?(fragment.format_version!=21 && fragment.format_version!=28):fragment.format_version!=format) || fragment.partitioning.scope!=scope || fragment.sources.size()!=1 ||
+                fragment.output_lineage.empty() || node.inputs.size()!=1 || !node.inputs[0].nodes.empty() ||
+                node.inputs[0].port!=fragment.sources[0].port) return false;
+        const auto &input=node.inputs[0];
+        if (i ? (input.node!=i || input.external || input.read_group.has_value()) : (input.node || !input.external)) return false;
+    }
+    return region.nodes[offset+1].fragment.partitioning.keys.size()==1;
+}
 // Derived immutable layout evidence. This owns no selected Attempt or location.
 // Build once for a plan, not once for every reduce partition.
 class PlanShuffleDomains {

@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/plan/native_query.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
 #include "lemo/catalyst/catalog/supports_read.hpp"
 #include "lemo/catalyst/trees/planning_callable.hpp"
@@ -60,6 +61,10 @@ public:
 // Structural adaptation does not imply downstream Planner/backend qualification;
 // remaining shapes fail explicitly and the production default is not switched.
 catalyst::LogicalPlan::Ptr build_catalyst_query(duckdb::Connection &, const NativeQuery &, NativeQueryTable::ReadBuilder = {});
+// Bound VALUES and integer-series inputs require this explicit owner. A LocalRelation keeps
+// its immutable native collection alive beyond the translating stack frame.
+// Reuses constant evaluation only, with PG-selected schema and no name/type inference.
+catalyst::LogicalPlan::Ptr build_catalyst_query(NativePlanningConnection, const NativeQuery &, NativeQueryTable::ReadBuilder = {});
 // Native-semantics adaptation for GROUPING SETS ((key), ()) or single-key
 // ROLLUP/CUBE COUNT. Raw domains are bounded before any Cube expansion.
 // Uses existing ordinary aggregates and Union; never executes input rows.

@@ -56,6 +56,10 @@ struct NativeReadPlanningConfiguration {
     // Explicit single/serial Hash source mode for this compilation. The default native Result action stays
     // unchanged; unsupported source shapes reject without native fallback.
     bool source_coalesced_aqe = false;
+    // Production admission for the existing single terminal Hash domain only.
+    // Ineligible reads retain their ordinary Result action; explicit source
+    // mode above continues to reject unsupported shapes.
+    bool source_single_hash_aqe = false;
 };
 class NativeReadPlanningApplication final {
 public:

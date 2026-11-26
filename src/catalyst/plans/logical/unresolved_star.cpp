@@ -60,7 +60,7 @@ UnresolvedStarBase::Expanded UnresolvedStarBase::expand_star(const Attributes &o
         if (fields.size() > size_t(std::numeric_limits<int32_t>::max())) throw std::overflow_error("star STRUCT field count exceeds Int32");
         for (size_t i = 0; i < fields.size(); ++i) {
             const auto extract = NodeFactory<GetStructField>::make(access, normalized, int32_t(i));
-            expanded.push_back(NodeFactory<Alias>::make(access, extract, fields[i].first));
+            expanded.push_back(NodeFactory<Alias>::make(access, extract, fields[i].first.GetIdentifierName()));
         }
         return expanded;
     }

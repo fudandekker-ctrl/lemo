@@ -276,7 +276,7 @@ V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::rewrite_aggregate(PlanningBo
             else if (access.cast<const a::Min>(descriptor) || access.cast<const a::Max>(descriptor) || access.cast<const a::Sum>(descriptor)) {
                 Expr child = attribute;
                 if (access.cast<const a::Sum>(descriptor) && expression->data_type().id() == duckdb::LogicalTypeId::DECIMAL) {
-                    const auto original = function->children().at(0);
+                    const auto original = function->children()[0];
                     child = add_cast_if_needed(child, {original->data_type(), original->type_annotations()});
                 }
                 function = resolution->rebind(function, child);

@@ -23,6 +23,7 @@
 #include <duckdb/planner/operator/logical_materialized_cte.hpp>
 #include <duckdb/planner/planner.hpp>
 #include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/offset.hpp"
 #include "lemo/native_planning/scan_preparation.hpp"
 #include "lemo/native_planning/state.hpp"
 #include "lemo/common/log_record.hpp"

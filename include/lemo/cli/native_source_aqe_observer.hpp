@@ -36,17 +36,19 @@ public:
     // Consume an installed intermediate revision before creating its source cell.
     void install_shuffle_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
         std::shared_ptr<const ExecutionPlanSnapshot> proposed, execution::SparkPlan::Ptr exchange) const;
+    // A shared upstream keeps one installed intermediate read contract.
+    bool has_admitted_intermediate_input(uint32_t exchange_id) const;
     bool admits_intermediate_read(execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec>) const;
-    // Installed intervals or an already submitted conservative source domain
+    // Installed intervals or an already constructed conservative source domain
     // must survive recovery without reopening optional admission.
     bool has_admitted_shuffle(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;
     execution::SparkPlan::Ptr restore_admitted_shuffle(
         execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>, execution::SparkPlan::Ptr child) const;
-    // Qualify a revoked, published upstream cell hidden by the current serial
-    // downstream Stage. Native output selection/recomputation stays in the DAG.
+    // Qualify a revoked, published upstream cell hidden by the authenticated Hash DAG
+    // frontier. Native output selection/recomputation stays in the DAG.
     void preserve_historical_stage(execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>,
         execution::SparkPlan::Ptr current) const;
-    // Freeze one ordinary full-map domain or a complete serial Hash lineage after
+    // Freeze one ordinary full-map domain or an authenticated Hash DAG after
     // unique Result admission; coalesced reads require their installed domain.
     // Replacement native generations never republish the old source Future.
     void handoff_result_reads(execution::adaptive::StageMaterializationSubmission::Ptr) const;

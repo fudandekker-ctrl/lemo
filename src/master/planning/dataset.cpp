@@ -365,11 +365,13 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s) { return s.id == stage_id; });
     require(sink != plan.stages.end(), "unknown source coalescing consumer");
     const bool intermediate = stage_id != plan.result_stage;
+    const auto region=base->task_base(stage_id,0)->region();
+    const bool sort_final=intermediate && sink->native_variants.empty() && region && coalescible_sort_final_region(*region);
     if (sink->table_output || sink->shuffle_reads.size() != 1) return {};
     if (intermediate) {
         if (sink->exchanges.size() != 1 || sink->exchanges[0].kind != ExchangeKind::Hash || !sink->native_fragment) return {};
         const auto scope=sink->native_fragment->partitioning.scope;
-        if (scope!=NativePartitionScope::PartialAggregate && scope!=NativePartitionScope::RowLocal && scope!=NativePartitionScope::HashAggregate) return {};
+        if (scope!=NativePartitionScope::PartialAggregate && scope!=NativePartitionScope::RowLocal && scope!=NativePartitionScope::HashAggregate && !sort_final) return {};
         if (scope==NativePartitionScope::HashAggregate && (!sink->native_variants.empty() ||
                 sink->native_fragment->partitioning.keys.empty() ||
                 (sink->native_fragment->format_version!=2 && sink->native_fragment->format_version!=3))) return {};

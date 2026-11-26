@@ -144,16 +144,41 @@ struct State {
                 plan->resolve_result_admission(*receipt,revisions->result_fallback(access)));
         }
     }
+    std::unique_ptr<SourceAdaptiveRevision> prepare_source_revision(e::PlanningOwnerAccess &access,
+            std::shared_ptr<const ExecutionPlanSnapshot> base, uint32_t stage, uint32_t parallelism) {
+        auto plan = access.borrow(controller);
+        // The native submission fence can visit ready siblings in another
+        // order. Settle the source prefix conservatively, through real driver
+        // receipts, before exposing the requested sibling. Never hand a
+        // foreign consumer revision to this Coordinator fence or let a native
+        // producer run before its source Stage/submission is registered.
+        while (plan->has_pending_shuffle_admission(stage)) {
+            const auto before = plan->conservative_shuffle_plan();
+            auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(before);
+            const auto front = plan->registry()->binding_for(exchange).producer_stage;
+            if (front == stage) break;
+            auto candidate = revisions->prepare(access,plan,base,front,parallelism);
+            if (candidate) revisions->finish(access,plan,base,candidate->decision.snapshot,false);
+            resolve_admission(access);
+            if (before == plan->conservative_shuffle_plan())
+                throw std::logic_error("source sibling admission did not settle its actual prefix");
+        }
+        return revisions->prepare(access,plan,std::move(base),stage,parallelism);
+    }
     void resolve_disabled_admission(e::PlanningOwnerAccess &access) {
         auto plan = access.borrow(controller);
-        if (replanning_enabled || !revisions->needs_result_admission() ||
-                (!plan->provisional_result_plan() && !plan->provisional_shuffle_plan())) return;
-        auto stage = initial_definition->plan().result_stage;
-        if (auto shuffle = plan->provisional_shuffle_plan())
-            stage = plan->registry()->binding_for(access.cast<const e::exchange::ShuffleExchangeLike>(shuffle)).producer_stage;
-        auto candidate = revisions->prepare(access,plan,initial_definition,stage,1);
-        if (candidate) throw std::logic_error("disabled source adapter proposed an EP revision");
-        resolve_admission(access);
+        if (replanning_enabled || !revisions->needs_result_admission()) return;
+        while(plan->provisional_result_plan() || plan->provisional_shuffle_plan()) {
+            const auto before=plan->provisional_shuffle_plan()?plan->conservative_shuffle_plan():plan->conservative_result_plan();
+            auto stage=initial_definition->plan().result_stage;
+            if(auto shuffle=plan->provisional_shuffle_plan())
+                stage=plan->registry()->binding_for(access.cast<const e::exchange::ShuffleExchangeLike>(shuffle)).producer_stage;
+            auto candidate=revisions->prepare(access,plan,initial_definition,stage,1);
+            if(candidate)throw std::logic_error("disabled source adapter proposed an EP revision");
+            resolve_admission(access);
+            const auto after=plan->provisional_shuffle_plan()?plan->conservative_shuffle_plan():plan->conservative_result_plan();
+            if(before && before==after)throw std::logic_error("disabled source admission did not settle its actual front candidate");
+        }
     }
     template<class F> void owner_turn(F &&f) {
         input->owner.invoke([&](e::PlanningOwnerAccess &access) {
@@ -280,7 +305,7 @@ public:
     std::unique_ptr<SourceAdaptiveRevision> prepare_source_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, uint32_t stage, uint32_t parallelism) override {
         auto state = get(); std::unique_ptr<SourceAdaptiveRevision> result;
         state->owner_turn([&](e::PlanningOwnerAccess &access) {
-            result = state->revisions->prepare(access, access.borrow(state->controller), std::move(base), stage, parallelism);
+            result = state->prepare_source_revision(access,std::move(base),stage,parallelism);
             if (!result) state->resolve_admission(access);
         }); return result;
     }

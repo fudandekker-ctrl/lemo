@@ -721,9 +721,17 @@ struct NetworkCoordinator::Impl {
                         return admit_adaptive_candidate(revision, candidate_bases, admitted_computations);
                     });
                 const bool installed = prepared.has_value();
+                const auto tasks_before = find_stage(id).tasks.size();
                 if (prepared) install_adaptive_candidate(std::move(*prepared), candidate_bases, selected);
                 materialization_observer->finish_source_revision(base, proposed, installed);
                 check(active_plan == (installed ? proposed : base), "source outcome callback changed installed EP");
+                if (installed) capture_log([&] {
+                    LogRecord record("master", "aqe", "INFO", "adaptive_source_revision");
+                    record.context(query_context()).field("stage_id", id)
+                        .field("tasks_before", uint64_t(tasks_before))
+                        .field("tasks_after", uint64_t(find_stage(id).tasks.size()));
+                    diagnostics->events.append(log_message(std::move(record)));
+                });
                 return;
             }
             if(shuffle_policy && (!shuffle_policy->enabled || !shuffle_policy->coalesce ||

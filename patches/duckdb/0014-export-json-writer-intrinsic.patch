@@ -6,7 +6,7 @@
  	static ScalarFunctionSet GetObjectFunction();
 -	static ScalarFunctionSet GetToJSONFunction();
 +public:
-+	DUCKDB_API static ScalarFunctionSet GetToJSONFunction();
++	DUCKDB_EXTENSION_API static ScalarFunctionSet GetToJSONFunction();
 +private:
  	static ScalarFunctionSet GetArrayToJSONFunction();
  	static ScalarFunctionSet GetRowToJSONFunction();

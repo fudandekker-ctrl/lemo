@@ -126,7 +126,7 @@ static bool same_validation_node(const validation_detail::NodeView &a,const vali
     }
     auto other_task=b.tasks.begin();
     for(const auto &x:a.tasks) {const auto y=*other_task++;
-        if(x.id!=y.id || x.native_variant!=y.native_variant || x.partition_id!=y.partition_id || x.publishes_output!=y.publishes_output ||
+        if(x.id!=y.id || x.native_variant!=y.native_variant || x.partition_id!=y.partition_id || x.publishes_output!=y.publishes_output || x.sort_read_interval!=y.sort_read_interval ||
             x.inputs.size()!=y.inputs.size() || x.input_ports.size()!=y.input_ports.size() || x.output_ports.size()!=y.output_ports.size())return false;
         for(size_t j=0;j<x.inputs.size();++j) {const auto p=x.inputs[j],q=y.inputs[j];
             if(!Comparison::optional(p.producer,q.producer) || p.uri!=q.uri || p.empty!=q.empty ||

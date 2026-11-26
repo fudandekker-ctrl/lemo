@@ -644,7 +644,7 @@
       "risk": "R1",
       "title": "完整入口与分析接线",
       "status": "待讨论",
-      "next": "先列单块、派生表/多块、子查询/CTE 的真实入口支持域；选一个完整组合补 ingress、Analyzer 与结果身份。",
+      "next": "已绑定VALUES及固定整数Range域源码已接续；其余子查询、materialized共享执行与既定入口组合按真实消费者继续，整项未验收。",
       "acceptance": "不靠预置 analyzed/resolved 绕过分析；作用域、自连接/相关引用和错误条件正确。",
       "published": false,
       "delivery": "",
@@ -832,19 +832,23 @@
       "id": "T29",
       "risk": "R3",
       "title": "Stage 物化就绪门禁与创建顺序",
-      "status": "待讨论",
-      "next": "沿 Spark createNonResultQueryStages/createQueryStages 核阶段物化、Result 创建和事件交接的最小包。",
+      "status": "待验收",
+      "next": "CORE-AQE-HASH-DAG-STAGE-HANDOFF源码已写入；集中验收真实Hash DAG就绪/创建/准入与恢复，不因主体源码存在关闭T29。",
       "acceptance": "子阶段未就绪不越过门禁；Result/Shuffle 共用约定控制器/ID，失败取消沿原唯一权威。",
       "published": false,
       "delivery": "",
-      "note": "",
+      "note": "原createQueryStages/createNonResultQueryStages与materialize/event复用；native入口/多候选回执/图级历史及Result见证已实现源码，未编译/测试/review。",
       "package": "P6",
       "scope_note": "Stage物化就绪及Result创建顺序的独立门禁；不重复记录完整AQE控制器。",
       "record_type": "具体任务",
       "related_task_ids": [],
       "depends_on": [],
       "source_id": "T29",
-      "owner_line": "AQE完善"
+      "owner_line": "AQE完善",
+      "documents": [
+        "docs/reference/spark-aqe.md#native-hash-dag-stage-handoff"
+      ],
+      "updated": "2026-11-26"
     },
     {
       "id": "T30",
@@ -3366,6 +3370,180 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-AQE-HASH-DAG-STAGE-HANDOFF",
+      "title": "接通普通Hash DAG的source Stage准入与恢复交接",
+      "risk": "R1",
+      "package": "P6",
+      "epic": "EPIC-AQE",
+      "component": "AQE Stage生命周期",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-AQE-HASH-DAG-STAGE-HANDOFF",
+      "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e ASPE.createQueryStages/createNonResultQueryStages，DAGScheduler.getMissingParentStages及AQE异常/取消测试片段；当前native入口/单pending/串联恢复见证。",
+      "goal": "真实Hash输入分支共用原source Stage创建与native依赖/准入/恢复，保共享身份、就绪顺序、健康兄弟和唯一输出权威。",
+      "acceptance": "完整Hash DAG创建/准入/Result与失效重放；多ready sibling、保守域、FetchFailed/取消/迟到代及生命周期另行运行验收。",
+      "status": "待验收",
+      "published": true,
+      "accepted": false,
+      "delivery": "9c11bb909 主体及 22bf012cd 根结果入口补充均已发布main；源码、原owner、模块参考与进度同步。未编译/测试/review，无本批运行报告。",
+      "next": "集中验收直接Join根及原聚合根、AQE/reuse关闭、真实Hash分支/共享域与反序gate、Result前后FetchFailed/取消与GC；本包不自动运行。",
+      "note": "用户已确认完整包；实际RDD/EP依赖图、兄弟准入队列及前缀保守回执、历史/Result父域与根前沿见证已写入。保持原ASPE与Coordinator/OutputTracker，联合Join候选整体拒绝，共享域第二中间合并在安装前拒绝；不扩非Hash runtime，无运行报告。 以main 69e8c6b66整合：保留已发布准入/恢复实现，补独立canonical cut身份门禁与多分支/共享/恢复断言；本补充未编译运行，静态复审不替代运行验收。 根结果入口补充：共用实际SQLPlanningRDD/签发Hash cuts/EP Stage图证明；通用opt-in不再要求grouped Final，专用入口限制不变。原Result fallback/父域与根前沿/恢复权威继续复用，联合多读候选仍整体拒绝；直接Join根未运行验收。",
+      "documents": [
+        "docs/reference/spark-aqe.md#native-hash-dag-stage-handoff"
+      ],
+      "depends_on": [],
+      "related_task_ids": [
+        "T29",
+        "T15",
+        "T26"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-BOUND-VALUES-INPUT",
+      "title": "接通PG已绑定VALUES的字段身份与原生LocalRelation生命周期",
+      "risk": "R1",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "绑定后输入适配",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-BOUND-VALUES-INPUT",
+      "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e LocalRelation.scala、util/EvaluateUnresolvedInlineTable.scala、LocalTableScanExec.scala及ResolveInlineTablesSuite相关片段；既有NativeInlineTableEvaluator/native collection与LocalTable RDD。",
+      "goal": "将PG已定schema/rows/occurrence的VALUES沿原生集合交给永久LP与既有RDD/Task，保持身份、行袋及受控native owner。",
+      "acceptance": "绑定列类型/NULL、常量作用域/报错、重复行/输入引用身份、递归FROM/set、裸连接拒绝、集合生命周期及LocalTable Task交接；原能力域外不静默回退。",
+      "status": "待验收",
+      "published": true,
+      "accepted": false,
+      "delivery": "508b6b268 已发布main：受控owner/VALUES→LocalRelation源码、owner/模块参考与进度已同步；未编译/测试/review，无运行报告。",
+      "next": "集中验收VALUES→LocalRelation→LocalTable分片及组合消费者，确认类型/空域拒绝、owner退出和跨query身份；当前不运行。",
+      "note": "实际compile入口传既有受控Connection；同一evaluator供递归Builder，PG声明类型用原native Cast，空字段scope/foldable/native资格、实际NULL声明与immutable集合持有均接线。同一input描述的构造栈模板经原LocalRelation.new_instance共享数据并重新分配ExprId。不扩名称/类型推断、IntegerSeries/ProjectSet、Worker wire或调度；类型/标量覆盖留原策略。 实际cluster的叶子并行度供给由CORE-BOUND-INTEGER-RANGE接续，仍未运行验收。",
+      "documents": [
+        "docs/reference/planning-kernel.md#bound-values-input"
+      ],
+      "depends_on": [
+        "CORE-BOUND-QUERY-BLOCK-INGRESS"
+      ],
+      "related_task_ids": [
+        "T20",
+        "T25",
+        "T26"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-GENERAL-WINDOW-INPUT",
+      "title": "接通ranking Window真实child图的完整输入域证明",
+      "risk": "R1",
+      "package": "P6",
+      "epic": "EPIC-OPERATORS",
+      "component": "窗口输入与Task准入",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-GENERAL-WINDOW-INPUT",
+      "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e WindowExecBase:27–51、WindowExec:87–118、EnsureRequirements:64–82/182–214及DataFrameWindowFunctionsSuite相关片段；当前LP/QE/RDD/Region/EP多层固定源门禁。",
+      "goal": "已有ranking Window沿真实child及完整Single/Hash或已满足分布的Narrow域组合Join/聚合等主干，保持源属性准备、原生局部计算及唯一运行状态权威。",
+      "acceptance": "LP/PP/RDD/Region/Task同包认证真实child、字段/排序/分区/完整父域；已有分布满足时不加Shuffle，可选候选关闭/整体拒绝合法；原恢复/取消/生命周期边界另行集中验证。",
+      "status": "待讨论",
+      "published": false,
+      "accepted": false,
+      "delivery": "完整包方案及既有EP证明链已记录；普通retained-key路径先复用原output_lineage/桶与块覆盖，不预设新wire。产品代码未改，范围确认仍待回复。",
+      "next": "等待已发出的完整包范围确认；随后将输入域/键/layout与可选真实Shuffle见证分开，同步接线LP/QE/RDD/Region/EP。已有事实足够时复用协议，确有缺事实再版本化，不单独删guard。",
+      "note": "现有native_tuple_layout可沿普通Join/直接grouping/localSort实际output_lineage递归到Hash tuple与桶；恢复fragment重证lineage，末端保完整Narrow块覆盖。Window当前仍用hash_binding指针混合判断输入域种类与真实Shuffle；需同包解耦。未改生产代码/协议/门禁，未编译/测试/review；原确认请求待回复。",
+      "documents": [
+        "docs/reference/rdd-core.md#native-general-window-input"
+      ],
+      "depends_on": [
+        "CORE-BOUND-VALUES-INPUT"
+      ],
+      "related_task_ids": [
+        "T22",
+        "T23",
+        "T25",
+        "T26"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-BOUND-INTEGER-RANGE",
+      "title": "接通已绑定整数生成源的Range域与闭区间边界",
+      "risk": "R1",
+      "package": "P6",
+      "epic": "EPIC-OPERATORS",
+      "component": "绑定后输入与Range",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-BOUND-INTEGER-RANGE",
+      "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e Range:965–1037；PG17.4 int8.c generate_series_step_int8与execSRF strictNULL；DuckDB2.0.0 table/range.cpp、现有shared integer_series_cardinality及NativeQuery断言源码。",
+      "goal": "将PG已绑定固定整数序列的可用Range域接到原LP/RDD/Task，保持闭区间、空域、signed基数、字段身份及受控常量集合寿命。",
+      "acceptance": "正负/空/单值/不可达finish、int4/int8、INT64极端终点与stride、完整基数/错配拒绝、重复input身份及Range/LocalTable/Union消费者、优化关闭与原Job生命周期；源生成器其他资格保留不冒充完整GenerateExec。",
+      "status": "待验收",
+      "published": true,
+      "accepted": false,
+      "delivery": "d93685498 已发布main：整数源Range域、原生终点集合/Union与生产叶并行度供给源码已接线；owner/进度同步，未编译/测试/review。",
+      "next": "集中验收固定无ordinality的非零步长Range域；通用Generator按需错误、ordinality/ProjectSet等沿OPERATOR-GenerateExec后继模块，不在本包假完成。",
+      "note": "空scope经原native常量编译器求参数；strict NULL优先与方向/完整signed基数复用common helper。BigInt求实际last并用可表示的±1排他界；仅INT64终点用原LocalRelation/Union补真实末值，不物化整个序列、不改wire或执行权威。零步长无NULL为资格拒绝，尚不能承接LIMIT0按需错误；现有scalar外参数族仍明确拒绝。未编译/测试/新增测试/review，无运行报告。 cluster沿原native query预算供给Session叶子并行度，连接Range/LocalTable生产分片；不推测硬件或新增调度状态。",
+      "documents": [
+        "docs/reference/planning-kernel.md#bound-integer-range-input"
+      ],
+      "depends_on": [
+        "CORE-BOUND-VALUES-INPUT"
+      ],
+      "related_task_ids": [
+        "T20",
+        "T22",
+        "T26",
+        "OPERATOR-GenerateExec"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-AQE-ZERO-MAP-SHUFFLE",
+      "title": "接通冻结零map Hash Stage的source完成与统计交接",
+      "risk": "R1",
+      "package": "P6",
+      "epic": "EPIC-AQE",
+      "component": "AQE Stage生命周期",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-AQE-ZERO-MAP-SHUFFLE",
+      "source": "固定Spark4.0.1 ShuffleExchangeExec.scala:213–227，QueryStageExec.scala:224–234；ShufflePartitionsUtilSuite全零桶片段；本项目真实空TaskSet/物化与typed-null断言。",
+      "goal": "零mapper Stage沿真实完成与冻结域交接source AQE，保None统计与非空maps全零桶的区别，不新增完成权威。",
+      "acceptance": "真实零map单Hash及混合分支的Stage就绪/Result、优化关闭与取消/读取生命周期；缺mapper和伪摘要拒绝，集中运行另验。",
+      "status": "待验收",
+      "published": true,
+      "accepted": false,
+      "delivery": "65f6dde65 已发布main；源码、原owner/模块/进度同步。未编译/测试/review，无运行报告。",
+      "next": "集中验收零map单Hash/混合分支、相关优化关闭、取消/Result读取与缺桶拒绝；本包不自动运行。",
+      "note": "仅冻结零Task集且完整空选中/摘要时接纳；原非空map认证保持。source/standalone共用typed-null完成，numeric DTO保原桶域；原完整reducer区间安装与计算改写fresh lowering门禁保留。无新Stage/wire/输出权威；未改或运行测试。",
+      "documents": [
+        "docs/reference/spark-aqe.md#native-zero-map-shuffle"
+      ],
+      "depends_on": [
+        "CORE-AQE-HASH-DAG-STAGE-HANDOFF"
+      ],
+      "related_task_ids": [
+        "T29",
+        "T15"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [
@@ -5103,7 +5281,7 @@
         "risk": "R1",
         "title": "完整入口与分析接线",
         "status": "待讨论",
-        "next": "先列单块、派生表/多块、子查询/CTE 的真实入口支持域；选一个完整组合补 ingress、Analyzer 与结果身份。",
+        "next": "已绑定VALUES及固定整数Range域源码已接续；其余子查询、materialized共享执行与既定入口组合按真实消费者继续，整项未验收。",
         "acceptance": "不靠预置 analyzed/resolved 绕过分析；作用域、自连接/相关引用和错误条件正确。",
         "published": false,
         "delivery": "",
@@ -5221,12 +5399,12 @@
         "id": "T29",
         "risk": "R3",
         "title": "Stage 物化就绪门禁与创建顺序",
-        "status": "待讨论",
-        "next": "沿 Spark createNonResultQueryStages/createQueryStages 核阶段物化、Result 创建和事件交接的最小包。",
+        "status": "待验收",
+        "next": "CORE-AQE-HASH-DAG-STAGE-HANDOFF源码已写入；集中验收真实Hash DAG就绪/创建/准入与恢复，不因主体源码存在关闭T29。",
         "acceptance": "子阶段未就绪不越过门禁；Result/Shuffle 共用约定控制器/ID，失败取消沿原唯一权威。",
         "published": false,
         "delivery": "",
-        "note": "",
+        "note": "原createQueryStages/createNonResultQueryStages与materialize/event复用；native入口/多候选回执/图级历史及Result见证已实现源码，未编译/测试/review。",
         "package": "P6",
         "scope_note": "Stage物化就绪及Result创建顺序的独立门禁；不重复记录完整AQE控制器。",
         "record_type": "具体任务",
@@ -5238,7 +5416,10 @@
         "component": "AQE",
         "epic": "EPIC-AQE",
         "owner": "AQE完善",
-        "documents": []
+        "documents": [
+          "docs/reference/spark-aqe.md#native-hash-dag-stage-handoff"
+        ],
+        "updated": "2026-11-26"
       },
       {
         "id": "T30",
@@ -30411,6 +30592,180 @@
           "T25",
           "T26",
           "CORE-GENERAL-RANGE-INPUT"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-AQE-HASH-DAG-STAGE-HANDOFF",
+        "title": "接通普通Hash DAG的source Stage准入与恢复交接",
+        "risk": "R1",
+        "package": "P6",
+        "epic": "EPIC-AQE",
+        "component": "AQE Stage生命周期",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-AQE-HASH-DAG-STAGE-HANDOFF",
+        "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e ASPE.createQueryStages/createNonResultQueryStages，DAGScheduler.getMissingParentStages及AQE异常/取消测试片段；当前native入口/单pending/串联恢复见证。",
+        "goal": "真实Hash输入分支共用原source Stage创建与native依赖/准入/恢复，保共享身份、就绪顺序、健康兄弟和唯一输出权威。",
+        "acceptance": "完整Hash DAG创建/准入/Result与失效重放；多ready sibling、保守域、FetchFailed/取消/迟到代及生命周期另行运行验收。",
+        "status": "待验收",
+        "published": true,
+        "accepted": false,
+        "delivery": "9c11bb909 主体及 22bf012cd 根结果入口补充均已发布main；源码、原owner、模块参考与进度同步。未编译/测试/review，无本批运行报告。",
+        "next": "集中验收直接Join根及原聚合根、AQE/reuse关闭、真实Hash分支/共享域与反序gate、Result前后FetchFailed/取消与GC；本包不自动运行。",
+        "note": "用户已确认完整包；实际RDD/EP依赖图、兄弟准入队列及前缀保守回执、历史/Result父域与根前沿见证已写入。保持原ASPE与Coordinator/OutputTracker，联合Join候选整体拒绝，共享域第二中间合并在安装前拒绝；不扩非Hash runtime，无运行报告。 以main 69e8c6b66整合：保留已发布准入/恢复实现，补独立canonical cut身份门禁与多分支/共享/恢复断言；本补充未编译运行，静态复审不替代运行验收。 根结果入口补充：共用实际SQLPlanningRDD/签发Hash cuts/EP Stage图证明；通用opt-in不再要求grouped Final，专用入口限制不变。原Result fallback/父域与根前沿/恢复权威继续复用，联合多读候选仍整体拒绝；直接Join根未运行验收。",
+        "documents": [
+          "docs/reference/spark-aqe.md#native-hash-dag-stage-handoff"
+        ],
+        "depends_on": [],
+        "related_task_ids": [
+          "T29",
+          "T15",
+          "T26"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-BOUND-VALUES-INPUT",
+        "title": "接通PG已绑定VALUES的字段身份与原生LocalRelation生命周期",
+        "risk": "R1",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "绑定后输入适配",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-BOUND-VALUES-INPUT",
+        "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e LocalRelation.scala、util/EvaluateUnresolvedInlineTable.scala、LocalTableScanExec.scala及ResolveInlineTablesSuite相关片段；既有NativeInlineTableEvaluator/native collection与LocalTable RDD。",
+        "goal": "将PG已定schema/rows/occurrence的VALUES沿原生集合交给永久LP与既有RDD/Task，保持身份、行袋及受控native owner。",
+        "acceptance": "绑定列类型/NULL、常量作用域/报错、重复行/输入引用身份、递归FROM/set、裸连接拒绝、集合生命周期及LocalTable Task交接；原能力域外不静默回退。",
+        "status": "待验收",
+        "published": true,
+        "accepted": false,
+        "delivery": "508b6b268 已发布main：受控owner/VALUES→LocalRelation源码、owner/模块参考与进度已同步；未编译/测试/review，无运行报告。",
+        "next": "集中验收VALUES→LocalRelation→LocalTable分片及组合消费者，确认类型/空域拒绝、owner退出和跨query身份；当前不运行。",
+        "note": "实际compile入口传既有受控Connection；同一evaluator供递归Builder，PG声明类型用原native Cast，空字段scope/foldable/native资格、实际NULL声明与immutable集合持有均接线。同一input描述的构造栈模板经原LocalRelation.new_instance共享数据并重新分配ExprId。不扩名称/类型推断、IntegerSeries/ProjectSet、Worker wire或调度；类型/标量覆盖留原策略。 实际cluster的叶子并行度供给由CORE-BOUND-INTEGER-RANGE接续，仍未运行验收。",
+        "documents": [
+          "docs/reference/planning-kernel.md#bound-values-input"
+        ],
+        "depends_on": [
+          "CORE-BOUND-QUERY-BLOCK-INGRESS"
+        ],
+        "related_task_ids": [
+          "T20",
+          "T25",
+          "T26"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-GENERAL-WINDOW-INPUT",
+        "title": "接通ranking Window真实child图的完整输入域证明",
+        "risk": "R1",
+        "package": "P6",
+        "epic": "EPIC-OPERATORS",
+        "component": "窗口输入与Task准入",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-GENERAL-WINDOW-INPUT",
+        "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e WindowExecBase:27–51、WindowExec:87–118、EnsureRequirements:64–82/182–214及DataFrameWindowFunctionsSuite相关片段；当前LP/QE/RDD/Region/EP多层固定源门禁。",
+        "goal": "已有ranking Window沿真实child及完整Single/Hash或已满足分布的Narrow域组合Join/聚合等主干，保持源属性准备、原生局部计算及唯一运行状态权威。",
+        "acceptance": "LP/PP/RDD/Region/Task同包认证真实child、字段/排序/分区/完整父域；已有分布满足时不加Shuffle，可选候选关闭/整体拒绝合法；原恢复/取消/生命周期边界另行集中验证。",
+        "status": "待讨论",
+        "published": false,
+        "accepted": false,
+        "delivery": "完整包方案及既有EP证明链已记录；普通retained-key路径先复用原output_lineage/桶与块覆盖，不预设新wire。产品代码未改，范围确认仍待回复。",
+        "next": "等待已发出的完整包范围确认；随后将输入域/键/layout与可选真实Shuffle见证分开，同步接线LP/QE/RDD/Region/EP。已有事实足够时复用协议，确有缺事实再版本化，不单独删guard。",
+        "note": "现有native_tuple_layout可沿普通Join/直接grouping/localSort实际output_lineage递归到Hash tuple与桶；恢复fragment重证lineage，末端保完整Narrow块覆盖。Window当前仍用hash_binding指针混合判断输入域种类与真实Shuffle；需同包解耦。未改生产代码/协议/门禁，未编译/测试/review；原确认请求待回复。",
+        "documents": [
+          "docs/reference/rdd-core.md#native-general-window-input"
+        ],
+        "depends_on": [
+          "CORE-BOUND-VALUES-INPUT"
+        ],
+        "related_task_ids": [
+          "T22",
+          "T23",
+          "T25",
+          "T26"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-BOUND-INTEGER-RANGE",
+        "title": "接通已绑定整数生成源的Range域与闭区间边界",
+        "risk": "R1",
+        "package": "P6",
+        "epic": "EPIC-OPERATORS",
+        "component": "绑定后输入与Range",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-BOUND-INTEGER-RANGE",
+        "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e Range:965–1037；PG17.4 int8.c generate_series_step_int8与execSRF strictNULL；DuckDB2.0.0 table/range.cpp、现有shared integer_series_cardinality及NativeQuery断言源码。",
+        "goal": "将PG已绑定固定整数序列的可用Range域接到原LP/RDD/Task，保持闭区间、空域、signed基数、字段身份及受控常量集合寿命。",
+        "acceptance": "正负/空/单值/不可达finish、int4/int8、INT64极端终点与stride、完整基数/错配拒绝、重复input身份及Range/LocalTable/Union消费者、优化关闭与原Job生命周期；源生成器其他资格保留不冒充完整GenerateExec。",
+        "status": "待验收",
+        "published": true,
+        "accepted": false,
+        "delivery": "d93685498 已发布main：整数源Range域、原生终点集合/Union与生产叶并行度供给源码已接线；owner/进度同步，未编译/测试/review。",
+        "next": "集中验收固定无ordinality的非零步长Range域；通用Generator按需错误、ordinality/ProjectSet等沿OPERATOR-GenerateExec后继模块，不在本包假完成。",
+        "note": "空scope经原native常量编译器求参数；strict NULL优先与方向/完整signed基数复用common helper。BigInt求实际last并用可表示的±1排他界；仅INT64终点用原LocalRelation/Union补真实末值，不物化整个序列、不改wire或执行权威。零步长无NULL为资格拒绝，尚不能承接LIMIT0按需错误；现有scalar外参数族仍明确拒绝。未编译/测试/新增测试/review，无运行报告。 cluster沿原native query预算供给Session叶子并行度，连接Range/LocalTable生产分片；不推测硬件或新增调度状态。",
+        "documents": [
+          "docs/reference/planning-kernel.md#bound-integer-range-input"
+        ],
+        "depends_on": [
+          "CORE-BOUND-VALUES-INPUT"
+        ],
+        "related_task_ids": [
+          "T20",
+          "T22",
+          "T26",
+          "OPERATOR-GenerateExec"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-AQE-ZERO-MAP-SHUFFLE",
+        "title": "接通冻结零map Hash Stage的source完成与统计交接",
+        "risk": "R1",
+        "package": "P6",
+        "epic": "EPIC-AQE",
+        "component": "AQE Stage生命周期",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-AQE-ZERO-MAP-SHUFFLE",
+        "source": "固定Spark4.0.1 ShuffleExchangeExec.scala:213–227，QueryStageExec.scala:224–234；ShufflePartitionsUtilSuite全零桶片段；本项目真实空TaskSet/物化与typed-null断言。",
+        "goal": "零mapper Stage沿真实完成与冻结域交接source AQE，保None统计与非空maps全零桶的区别，不新增完成权威。",
+        "acceptance": "真实零map单Hash及混合分支的Stage就绪/Result、优化关闭与取消/读取生命周期；缺mapper和伪摘要拒绝，集中运行另验。",
+        "status": "待验收",
+        "published": true,
+        "accepted": false,
+        "delivery": "65f6dde65 已发布main；源码、原owner/模块/进度同步。未编译/测试/review，无运行报告。",
+        "next": "集中验收零map单Hash/混合分支、相关优化关闭、取消/Result读取与缺桶拒绝；本包不自动运行。",
+        "note": "仅冻结零Task集且完整空选中/摘要时接纳；原非空map认证保持。source/standalone共用typed-null完成，numeric DTO保原桶域；原完整reducer区间安装与计算改写fresh lowering门禁保留。无新Stage/wire/输出权威；未改或运行测试。",
+        "documents": [
+          "docs/reference/spark-aqe.md#native-zero-map-shuffle"
+        ],
+        "depends_on": [
+          "CORE-AQE-HASH-DAG-STAGE-HANDOFF"
+        ],
+        "related_task_ids": [
+          "T29",
+          "T15"
         ],
         "reports": [],
         "updated": "2026-11-26"
