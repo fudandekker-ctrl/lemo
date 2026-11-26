@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/master/task_scheduler.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/master/query_service.hpp"
@@ -709,7 +710,7 @@ int main() {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
-        }));
+        }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         std::cerr << "NATIVE_READ phase=provenance\n"; actual_native_owner_provenance();
         std::cerr << "NATIVE_READ phase=contracts\n"; contracts();
         std::cerr << "NATIVE_READ phase=default_batches\n"; default_batch_assembly();

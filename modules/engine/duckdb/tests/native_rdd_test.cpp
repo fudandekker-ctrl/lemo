@@ -1,6 +1,6 @@
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
-#include "lemo/execution/metrics_completion.hpp"
+#include "lemo/cli/metrics_completion.hpp"
 #include "lemo/spark_task/metrics.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/protocol/task.hpp"

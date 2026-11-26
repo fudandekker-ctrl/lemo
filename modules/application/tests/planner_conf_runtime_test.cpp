@@ -30,16 +30,16 @@ void install_environment_runtime() {
     lemo::install_native_planning_sql_conf_runtime(config::SystemProvider([](const std::string &key) {
         if(key!="spark.testing")throw std::runtime_error("unexpected native property key");
         return config::EnvProvider{}.get(key);
-    }));
+    }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
 }
 void runtime_contracts() {
     RestoreEnvironment restore_env("SPARK_TESTING"),restore_property("spark.testing");
     ::unsetenv("SPARK_TESTING");::unsetenv("spark.testing");
     check(!SQLConf::testing_mode(),"process has no invented SQLConf runtime before bootstrap");
-    rejects([] { lemo::install_native_planning_sql_conf_runtime(config::SystemProvider{}); },"Native JVM-system-property equivalent is not connected");
+    rejects([] { lemo::install_native_planning_sql_conf_runtime(config::SystemProvider{}, lemo::TaskSchedulerImpl::is_current_scheduler_thread); },"Native JVM-system-property equivalent is not connected");
     rejects([] { lemo::install_native_planning_sql_conf_runtime(config::SystemProvider([](const std::string &) -> std::optional<std::string> {
         throw std::runtime_error("actual process property failure");
-    })); },"actual process property failure");
+    }), lemo::TaskSchedulerImpl::is_current_scheduler_thread); },"actual process property failure");
     check(!SQLConf::testing_mode(),"failed required property binding does not publish a false runtime");
     install_environment_runtime();
     check(SQLConf::testing_mode()==false,"actual absent process flags yield native non-testing mode");
@@ -63,7 +63,7 @@ void runtime_contracts() {
     check(SQLConf::get()==fallback,"query activation exit restores fallback without installing identity session getter");
     rejects([] { lemo::install_native_planning_sql_conf_runtime(config::SystemProvider([](const std::string &) -> std::optional<std::string> {
         throw std::runtime_error("replacement property failure");
-    })); },"replacement property failure");
+    }), lemo::TaskSchedulerImpl::is_current_scheduler_thread); },"replacement property failure");
     check(SQLConf::testing_mode()==false && SQLConf::get()==fallback,"failed runtime replacement preserves the installed actual source");
 }
 }

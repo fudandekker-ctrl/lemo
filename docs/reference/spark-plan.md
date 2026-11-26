@@ -33,7 +33,7 @@
 
 实际核读固定 Spark 的 `basicPhysicalOperators.scala`（Project/Filter/Union/Coalesce/Range/Sample）、`LocalTableScanExec.scala`、`ExistingRDD.scala`、`EmptyRelationExec.scala`、`DataSourceScanExec.scala`、V2 `BatchScanExec.scala`、`limit.scala`、`ExpandExec.scala`、`SparkStrategies.scala` 及 `QueryExecution.scala`/`SparkPlan.scala` 的准备/执行交接。测试依据包括 DataFrameRangeSuite、ConvertToLocalRelationSuite、DataSourceV2Suite、TakeOrderedAndProjectSuite、PlannerSuite、InsertSortForLimitAndOffsetSuite、ResolveGroupingAnalyticsSuite 和 DataFrameSuite 的相关场景；没有执行上游测试，也未审完 V1/V2 reader、SPJ/runtime filter 或全部失败恢复分支。文件版本统一沿用[固定源码索引](spark-porting.md)，不以类名相同作为等价证据。
 
-本地取证入口为 [strategies](../../modules/query/execution/src/spark_strategies.cpp)、[QE 准入](../../modules/query/execution/src/query_execution.cpp)、[RDD backend](../../modules/query/spark_task/src/native_rdd.cpp)、[实际 RDD 与输入校验](../../modules/query/spark_task/src/native_rdd_planning.cpp)、[绑定及输出布局](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp)、[region 编译](../../modules/query/spark_task/src/native_rdd_planning_compile.cpp)、[Stage 交接](../../modules/application/src/native_rdd_execution.cpp) 和 [NativeQuery 入口](../../modules/query/native_planning/src/catalyst_query.cpp)。对应 `modules/engine/duckdb/tests/native_*_rdd_test.cpp`、`modules/query/execution/tests/query_execution_native_test.cpp` 与 `modules/application/tests/native_*_rdd_execution_test.cpp` 的断言仅是待运行验证材料，旧报告不认证新增组合。
+本地取证入口为 [strategies](../../modules/query/execution/src/spark_strategies.cpp)、[QE 准入](../../modules/query/execution/src/query_execution.cpp)、[RDD backend](../../modules/query/spark_task/src/native_rdd.cpp)、[实际 RDD 与输入校验](../../modules/query/spark_task/src/native_rdd_planning.cpp)、[绑定及输出布局](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp)、[region 编译](../../modules/query/spark_task/src/native_rdd_planning_compile.cpp)、[Stage 交接](../../modules/application/src/native_rdd_execution.cpp) 和 [NativeQuery 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)。对应 `modules/engine/duckdb/tests/native_*_rdd_test.cpp`、`modules/query/execution/tests/query_execution_native_test.cpp` 与 `modules/application/tests/native_*_rdd_execution_test.cpp` 的断言仅是待运行验证材料，旧报告不认证新增组合。
 
 ### 同根因工作的完整交付边界
 
@@ -584,7 +584,7 @@ SortAggregate 输出排序有明确后端差异：固定 Spark 4.0.1 `SortBasedA
 <a id="native-state-boundary-input"></a>
 ### Task 输入代理的原生状态身份
 
-[compile_native_boundary_input](../../modules/query/spark_task/src/input.cpp)沿现有输入签名，在注册metadata source前按实际永久PP输出和positional mapping恢复完整native类型。每列先验证实际native类型经原[native_boundary_storage_type](../../modules/query/native_planning/src/state.cpp)得到的carrier与wire schema相符，并保留NULL资格；重复映射必须具有相同完整native类型，private列另比较原serialized类型身份。不同函数/参数的state即使storage carrier相同也不能互换，不通过去alias、BLOB cast或函数显示名模拟状态。
+[compile_native_boundary_input](../../modules/query/spark_task/src/input.cpp)沿现有输入签名，在注册metadata source前按实际永久PP输出和positional mapping恢复完整native类型。每列先验证实际native类型经原[native_boundary_storage_type](../../modules/query/native_planning/src/fragment/state.cpp)得到的carrier与wire schema相符，并保留NULL资格；重复映射必须具有相同完整native类型，private列另比较原serialized类型身份。不同函数/参数的state即使storage carrier相同也不能互换，不通过去alias、BLOB cast或函数显示名模拟状态。
 
 含private/state列时mapping须覆盖完整source布局，允许重排/重复；缺列明确拒绝，storage schema不能推测未映射state的身份。普通Scan的局部/重复映射仍沿原入口。所有资格检查在register前完成，失败不发布半个source定义。公共API、Task协议和既有payload格式未变；原payload携带完整native types，finalize/task_sources按carrier复验，Worker仍由原NativeBoundaryDecoder校验完整metadata并交DuckDB combine/finalize，没有新row/value serde、计算器或IO权威。
 
@@ -646,7 +646,7 @@ Partitioning 本身不是 Expression：Hash/Range 按实际 Expression 身份进
 
 EP 使用既有 `GeneratorSpec(function="spark_expand", seed=PerSeedRow, partitioned_seed=true)`，输入为完整实际 parent 的 PerPartition cutoff。seed computation、82 body 和后继计算由现有窄依赖/Region 融合成同一个 Task，不新增 Stage、wire 字段、一般 UNNEST、物化、数据 serde 或状态权威。Range/Collection 的分片 recipe 保留在其原计算节点中，不能把来源 flags 塞入82。
 
-[fragment_expand.cpp](../../modules/query/native_planning/src/fragment_expand.cpp) 的 `format82 / Task93` 仍只证明一个 typed proxy 输入、ordinal-only 封口 Projection、按位置抽取 Projection、单一 LogicalUnnest、非空同类型 builtin list_value/struct_pack 投影组。三个 builtin 按 system/main 原定义核对并重绑私有 bind data；类型、字段索引、确定性及字段 `!CanThrow()` 在编译与 Worker 恢复两端重验。82 不承接 Range/Collection recipe、Sort/Limit、Join、聚合或混合能力本身；这些保留独立原生计算节点。旧 Worker92 仍拒绝82，包含既有 V4 recipe 的总 Region 按实际能力要求 Task99；见 [Task owner](protocols/task.md#native-expand)。
+[fragment_expand.cpp](../../modules/query/native_planning/src/fragment/fragment_expand.cpp) 的 `format82 / Task93` 仍只证明一个 typed proxy 输入、ordinal-only 封口 Projection、按位置抽取 Projection、单一 LogicalUnnest、非空同类型 builtin list_value/struct_pack 投影组。三个 builtin 按 system/main 原定义核对并重绑私有 bind data；类型、字段索引、确定性及字段 `!CanThrow()` 在编译与 Worker 恢复两端重验。82 不承接 Range/Collection recipe、Sort/Limit、Join、聚合或混合能力本身；这些保留独立原生计算节点。旧 Worker92 仍拒绝82，包含既有 V4 recipe 的总 Region 按实际能力要求 Task99；见 [Task owner](protocols/task.md#native-expand)。
 
 零分区 seed 保留零个 Expand Task；有分区零行仍保留原 Task，由原生 UNNEST 产生零行。非空组的零业务列输出不等于零行：内部82 producer 为每个组生成固定 BIGINT=1 的单字段 STRUCT，只承担行数、不创建 Catalyst Attribute/ExprId。Generator metadata 仅允许规范唯一非 NULL BIGINT RowWitness，不能混 Business/其它角色或继承 seed ValueId。随后普通零业务 Projection 调用 `retain_native_row_domains`，对其真实最终 root 颁发并校验 NativeRowDomainBinding；marker producer 不得冒领该证明。两个既有物理计算仍融合在同一 Task。
 
@@ -1607,7 +1607,7 @@ PG 绑定后的非空普通 GROUP BY（不含聚合函数）现也经[终端输�
 
 绑定后 Distinct（包括 PG UnionDistinct→Distinct(Union)）不再在两个 native read checker 中一概拒绝。Analyzer 及 Optimizer Before 只承认实际、非空、无 alias/annotation 的 INTEGER/BIGINT 输出属性元组，递归检查真实 child；Optimizer After 仍明确拒绝残留 Distinct。降低只由原默认 Replace Operators 中 **不可排除的 ReplaceDistinctWithAggregate** 执行：Distinct(child)→Aggregate(child.output,child.output,child)。未把该必要规则改成可选优化，也未提前在 adapter 运行一套不同的替代规则。
 
-[native_distinct_key_attributes/native_key_only_aggregate_input](../../modules/query/native_planning/src/catalyst_aggregate.cpp)分别认证键元组和 grouping-only 输出域。后者要求完整 grouping 是实际整数属性，结果不含 AggregateExpression、保持确定性且引用只来自这些键；允许重排、重复、别名、常量和已资格的结果表达式，也允许输出裁空，但不把未公开的 grouping 键删掉。原 ExprId/type/nullable 检查及每个实际 scalar 的编译/资格检查仍执行；通过这个形状 helper 不是任意函数或 native 类型的许可。两个 read checker 的“必须非空函数阶段”改为真实函数或真实 key-only 域，原 Expand/多 DISTINCT 资格照旧。
+[native_distinct_key_attributes/native_key_only_aggregate_input](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp)分别认证键元组和 grouping-only 输出域。后者要求完整 grouping 是实际整数属性，结果不含 AggregateExpression、保持确定性且引用只来自这些键；允许重排、重复、别名、常量和已资格的结果表达式，也允许输出裁空，但不把未公开的 grouping 键删掉。原 ExprId/type/nullable 检查及每个实际 scalar 的编译/资格检查仍执行；通过这个形状 helper 不是任意函数或 native 类型的许可。两个 read checker 的“必须非空函数阶段”改为真实函数或真实 key-only 域，原 Expand/多 DISTINCT 资格照旧。
 
 原 SparkStrategies.Aggregation→AggUtils.plan_aggregate_without_distinct 继续生成局部和全局请求，aggregate expression/buffer/state 都可为空。NativeReadPlannerBackend 使用原 HashAggregateExec、完整 required distribution 和原 native hash 资格，不注入假 COUNT。局部阶段必须发布完整 grouping tuple；全局阶段若原 result_expressions 是键的子集、别名、重排或空列表，内部 HashAggregate 仍发布全部键，再以普通 ProjectExec 返回原公开结果。这样 ColumnPruning 只裁结果，不能改变去重域；Project(empty) 继续走原零业务列行袋适配，而非把每组变成一次新全局聚合或丢掉行数。公开表达式若逃逸键域仍拒绝。
 

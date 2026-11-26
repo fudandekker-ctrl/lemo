@@ -1,4 +1,5 @@
 #include "../../../tests/registered_cluster_fixture.hpp"
+#include "lemo/master/task_scheduler.hpp"
 #include "../../../tests/native_sort_aggregate_fixture.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/worker/server.hpp"
@@ -241,7 +242,7 @@ int main() {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
-        }));
+        }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         auto binding=util::ThreadContext::bind_root();f::Directory directory;run(directory);directory.success=true;
         std::cout<<"Native SortAggregate enabled/disabled Partial/Final/Complete two-Worker bags and replay passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

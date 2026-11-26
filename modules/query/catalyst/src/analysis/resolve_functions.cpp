@@ -29,7 +29,7 @@
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
 #include "lemo/catalyst/plans/logical/resolved_function_plans.hpp"
-#include "lemo/sql/internal/connector/v1_function.hpp"
+#include "lemo/catalyst/catalog/functions/v1_function.hpp"
 #include <limits>
 namespace lemo::catalyst {
 namespace {

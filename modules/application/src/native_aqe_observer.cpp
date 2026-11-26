@@ -1,10 +1,13 @@
 #include "lemo/cli/native_aqe_observer.hpp"
+#include "native_rdd_graph_compiler.hpp"
 #include "lemo/cli/native_source_aqe_observer.hpp"
-#include "lemo/cli/native_source_replan.hpp"
+#include "lemo/master/native_job.hpp"
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
 #include "lemo/cli/native_shuffle_map_sizes.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/query_execution_errors.hpp"
+#include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/execution/adaptive/result_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
@@ -484,27 +487,13 @@ private:
 };
 } // namespace lemo::native_aqe_detail
 namespace lemo {
-struct NativeAQEControllerContext::Impl {
-    execution::PlanningRoot<const execution::adaptive::QueryStageIdGenerator> ids;
-    std::shared_ptr<const ExecutionPlanValidation> definition;
-};
-std::shared_ptr<const NativeAQEControllerContext> NativeAQEControllerContext::create(
-        execution::PlanningOwnerAccess &access, std::shared_ptr<const ExecutionPlanValidation> definition) {
-    if (!definition) throw std::invalid_argument("native controller requires its original lowering proof");
-    auto state = std::make_shared<Impl>();
-    state->ids = access.export_root(catalyst::NodeFactory<execution::adaptive::QueryStageIdGenerator>::make(access));
-    state->definition = std::move(definition);
-    return std::shared_ptr<const NativeAQEControllerContext>(new NativeAQEControllerContext(std::move(state)));
+NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr root,
+    physical::PlanIdentity identity, physical::SessionId session, const std::optional<Schema> &storage_output_schema,
+    execution::PlanningDispatcher owner, NativeJobCaptures *captures, const std::vector<NativeRDDPath> &source_read_paths) {
+    return NativeRDDGraphCompiler::lower(root, identity, session, storage_output_schema, std::move(owner),
+        captures, source_read_paths, make_native_shuffle_query_stage_observer);
 }
-int32_t NativeAQEControllerContext::next_id(execution::PlanningOwnerAccess &access) const {
-    return access.borrow(impl_->ids)->next_id();
-}
-execution::adaptive::QueryStageIdGenerator::Ptr NativeAQEControllerContext::ids(
-        execution::PlanningOwnerAccess &access, const ExecutionPlanSnapshot &definition) const {
-    if (!execution_plan_matches_validation(definition.plan(), impl_->definition))
-        throw std::invalid_argument("native controller belongs to a different lowered definition");
-    return access.borrow(impl_->ids); // Also verifies the actual planning heap.
-}
+
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(std::vector<NativeShuffleQueryStageBinding> bindings) {
     return make_native_shuffle_query_stage_observer(std::move(bindings), execution::CurrentAccess::get().dispatcher());
 }
@@ -546,6 +535,31 @@ namespace e = execution;
 namespace aq = execution::adaptive;
 namespace c = catalyst;
 namespace nd = native_aqe_detail;
+e::SparkPlan::Ptr native_adaptive_task_plan(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan) {
+    if (!plan) throw e::UnsupportedQueryExecutionPath("native AQE Task validation requires a physical plan");
+    if (auto read = access.cast<const aq::AQEShuffleReadExec>(plan)) {
+        auto stage = access.cast<const aq::ShuffleQueryStageExec>(read->child());
+        if (!stage) throw e::UnsupportedQueryExecutionPath("native AQE reader must reference its actual Shuffle Stage");
+        return native_adaptive_task_plan(access,stage->plan());
+    }
+    if (auto stage = access.cast<const aq::ShuffleQueryStageExec>(plan))
+        return native_adaptive_task_plan(access,stage->plan());
+    if (auto reused = access.cast<const e::exchange::ReusedExchangeExec>(plan)) {
+        const auto output = reused->output(), original = reused->child()->output();
+        if (output.size() == original.size() && std::equal(output.begin(), output.end(), original.begin(),
+                [](const auto &left, const auto &right) { return left->fast_equals(*right); }))
+            return native_adaptive_task_plan(access,reused->child());
+    }
+    e::SparkPlan::Children children;
+    bool changed = false;
+    for (auto child : plan->children()) {
+        auto native = native_adaptive_task_plan(access,child);
+        changed |= native != child; children.push_back(native);
+    }
+    // Do not copy Stage tags back into their original Exchange, or let
+    // structural equality discard the exact child replacement.
+    return changed ? plan->make_copy(std::move(children)) : plan;
+}
 struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
     using Derived = std::vector<std::pair<cppgc::Member<const e::exchange::ShuffleExchangeLike>,uint32_t>>;
     using RuntimeEntry = std::tuple<c::QualifiedNative<std::shared_ptr<nd::Submission>>, cppgc::Member<const aq::MaterializationOutcome>>;
@@ -745,9 +759,11 @@ public:
             "source registry installation receipt is stale");
         claimed_ = true;
     }
-    void bind_compiled_aliases(const NativeSourceReplanPrefix &prefix) const {
-        nd::require(!claimed_ && !closed_ && revision_base_ && revision_base_->get()==prefix.base() &&
-            fields_.get<9>().get()==prefix.definition(),"compiled aliases require their actual prepared registry version");
+    void bind_compiled_aliases(const std::shared_ptr<const ExecutionPlanSnapshot> &base,
+            const std::shared_ptr<const ExecutionPlanSnapshot> &definition,
+            const std::vector<ReplanBinding> &witnesses) const {
+        nd::require(!claimed_ && !closed_ && revision_base_ && revision_base_->get()==base &&
+            fields_.get<9>().get()==definition,"compiled aliases require their actual prepared registry version");
         auto access=e::CurrentAccess::get();
         const auto values=bindings();
         auto derived=derived_.get<0>();
@@ -757,7 +773,7 @@ public:
             const auto inserted=owners.emplace(&*access.local(alias.first),alias.second);
             nd::require(inserted.second || inserted.first->second==alias.second,"prepared registry has conflicting Exchange aliases");
         }
-        for (const auto &witness : prefix.registry_bindings(access)) {
+        for (const auto &witness : witnesses) {
             const auto &b=witness.binding;
             const auto found=std::find_if(values.begin(),values.end(),[&](const auto &value) { return value.exchange_id==b.exchange_id; });
             nd::require(found!=values.end() && found->exchange==b.exchange && found->reader==b.reader &&
@@ -832,18 +848,22 @@ public:
         }
         return result;
     }
-    void install_source_revision(const NativeSourceReplanPrefix &prefix,
+    void install_source_bindings(const std::shared_ptr<const ExecutionPlanSnapshot> &base,
+            const std::shared_ptr<const ExecutionPlanSnapshot> &definition,
+            const std::shared_ptr<const NativeJobCompilation> &job, bool read_specs_replayed,
+            const std::vector<uint32_t> &retained_stages,
+            const std::function<std::vector<ReplanBinding>(e::PlanningOwnerAccess &)> &bindings,
             const std::shared_ptr<const ExecutionPlanSnapshot> &installed) const {
-        validate_replan_base(prefix.base());
-        nd::require(installed && installed == prefix.definition() && prefix.read_specs_replayed() && prefix.native_job() &&
-            installed->query() == fields_.get<1>() && installed->plan().result_stage == prefix.base()->plan().result_stage,
+        validate_replan_base(base);
+        nd::require(installed && installed == definition && read_specs_replayed && job &&
+            installed->query() == fields_.get<1>() && installed->plan().result_stage == base->plan().result_stage,
             "source registry requires the exact installed compiled suffix receipt");
         auto access = e::CurrentAccess::get();
-        const auto next = prefix.registry_bindings(access);
+        const auto next = bindings(access);
         std::set<uint32_t> required;
-        auto parents = source_dependency_graph(*installed,*prefix.native_job(),next,required);
-        const std::set<uint32_t> retained(prefix.retained_stages().begin(),prefix.retained_stages().end());
-        const auto old = replan_bindings(prefix.base());
+        auto parents = source_dependency_graph(*installed,*job,next,required);
+        const std::set<uint32_t> retained(retained_stages.begin(),retained_stages.end());
+        const auto old = replan_bindings(base);
         std::map<uint32_t,const ReplanBinding *> previous;
         for (const auto &value : old) previous.emplace(value.binding.exchange_id,&value);
         std::map<uint32_t,const PlanStage *> stages;
@@ -1519,15 +1539,11 @@ NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::prepare_
     access.local(prepared->state_)->retain_from(access.local(state_),std::move(base),job);
     return prepared;
 }
-NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::prepare_revision(
-        const NativeSourceReplanPrefix &prefix) const {
-    auto access=e::CurrentAccess::get();
-    const auto witnesses=prefix.registry_bindings(access);
-    std::vector<NativeShuffleQueryStageBinding> bindings;
-    for (const auto &value : witnesses) bindings.push_back(value.binding);
-    auto prepared=prepare_version(prefix.base(),prefix.definition(),std::move(bindings),*prefix.native_job());
-    access.local(prepared->state_)->bind_compiled_aliases(prefix);
-    return prepared;
+void NativeSourceShuffleStageRegistry::bind_compiled_aliases(
+        const std::shared_ptr<const ExecutionPlanSnapshot> &base,
+        const std::shared_ptr<const ExecutionPlanSnapshot> &definition,
+        const std::vector<ReplanBinding> &witnesses) const {
+    e::CurrentAccess::get().local(state_)->bind_compiled_aliases(base, definition, witnesses);
 }
 void NativeSourceShuffleStageRegistry::install_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, Ptr prepared) const {
     auto access = e::CurrentAccess::get();
@@ -1542,9 +1558,15 @@ std::vector<NativeSourceShuffleStageRegistry::ReplanBinding> NativeSourceShuffle
         std::shared_ptr<const ExecutionPlanSnapshot> base) const {
     return e::CurrentAccess::get().local(state_)->replan_bindings(base);
 }
-void NativeSourceShuffleStageRegistry::install_source_revision(const NativeSourceReplanPrefix &prefix,
-        std::shared_ptr<const ExecutionPlanSnapshot> installed) const {
-    e::CurrentAccess::get().local(state_)->install_source_revision(prefix,installed);
+void NativeSourceShuffleStageRegistry::install_source_bindings(
+        const std::shared_ptr<const ExecutionPlanSnapshot> &base,
+        const std::shared_ptr<const ExecutionPlanSnapshot> &definition,
+        const std::shared_ptr<const NativeJobCompilation> &job, bool replayed,
+        const std::vector<uint32_t> &retained,
+        const std::function<std::vector<ReplanBinding>(e::PlanningOwnerAccess &)> &bindings,
+        const std::shared_ptr<const ExecutionPlanSnapshot> &installed) const {
+    e::CurrentAccess::get().local(state_)->install_source_bindings(
+        base, definition, job, replayed, retained, bindings, installed);
 }
 NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::replan_input(
         e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage) const {

@@ -1,0 +1,547 @@
+#include <duckdb/main/connection.hpp>
+#include <duckdb/function/aggregate/distributive_functions.hpp>
+#include <core_functions/aggregate/distributive_functions.hpp>
+#include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
+#include <duckdb/function/function_binder.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/function/aggregate/distributive_function_utils.hpp>
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include <duckdb/planner/expression/bound_conjunction_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
+#include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/common/serializer/binary_serializer.hpp>
+#include <duckdb/common/serializer/memory_stream.hpp>
+#include <type_traits>
+#include <algorithm>
+#include <limits>
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/constraint_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+namespace lemo {
+namespace {
+namespace d = duckdb; namespace c = catalyst;
+bool same_facts(const NativeAggregateProperties &a, const NativeAggregateProperties &b) {
+    if (!a.expression.type.EqualsIncludingCollation(b.expression.type) || a.argument_types.size() != b.argument_types.size() ||
+        a.expression.consistent != b.expression.consistent || a.expression.volatile_expression != b.expression.volatile_expression ||
+        a.expression.can_throw != b.expression.can_throw || a.stability != b.stability || a.declared_errors != b.declared_errors ||
+        a.order_dependency != b.order_dependency || a.distinct_dependency != b.distinct_dependency || a.has_combine != b.has_combine ||
+        a.distinct != b.distinct || a.has_filter != b.has_filter || a.has_order_by != b.has_order_by) return false;
+    for (size_t index = 0; index < a.argument_types.size(); ++index)
+        if (!a.argument_types[index].EqualsIncludingCollation(b.argument_types[index])) return false;
+    return true;
+}
+d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connection, const std::string &name, const std::vector<c::AnnotatedType> &types) {
+    d::vector<d::unique_ptr<d::Expression>> arguments;
+    for (size_t index = 0; index < types.size(); ++index)
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[index].native_type, index));
+    if (name == "count" && arguments.size() > 1) {
+        // Spark Count.scala counts a row only when every argument is present.
+        // Keep the argument tuple for DISTINCT extraction. Match the existing
+        // native v16 count-compatibility adapter: COUNTSTAR with an all-present
+        // FILTER, so an external FILTER retains native short-circuit/error scope.
+        d::unique_ptr<d::Expression> present;
+        for (auto &argument : arguments) {
+            auto test = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NOT_NULL,d::LogicalType::BOOLEAN);
+            test->GetChildrenMutable().push_back(std::move(argument));
+            if (present) present = d::make_uniq<d::BoundConjunctionExpression>(
+                d::ExpressionType::CONJUNCTION_AND,std::move(present),std::move(test));
+            else present = std::move(test);
+        }
+        arguments.clear();
+        return bind_native_aggregate(connection,"main","count_star",std::move(arguments),std::move(present));
+    }
+    return bind_native_aggregate(connection, "main", name, std::move(arguments));
+}
+void require_count_kernel(const d::BoundAggregateExpression &expression, NativeCountRole role) {
+    if (role == NativeCountRole::None) return;
+    const auto expected = role == NativeCountRole::Star ? d::CountStarFun::GetFunction() : d::CountFunctionBase::GetFunction();
+    if (!(expression.Function().GetCallbacks() == expected.GetCallbacks()) ||
+        !(expression.Function().GetProperties() == expected.GetProperties()))
+        throw std::invalid_argument("Native Count binding does not match the fixed builtin implementation");
+}
+// Bind the pinned intrinsic rather than accepting a same-name catalog UDAF.
+// A reduced decimal sum keeps the original physical input width, including
+// SMALLINT's int64 accumulator and INTEGER's hugeint accumulator.
+d::unique_ptr<d::BoundAggregateExpression> bind_sum_template(d::Connection &connection,
+        const std::vector<c::AnnotatedType> &types, const std::optional<d::LogicalType> &raw_type = {}) {
+    if (types.size() != 1) throw std::invalid_argument("native Sum requires one input");
+    d::vector<d::unique_ptr<d::Expression>> inputs;
+    d::unique_ptr<d::Expression> input = d::make_uniq<d::BoundReferenceExpression>(types[0].native_type, 0);
+    if (raw_type) {
+        if (types[0].native_type != d::LogicalType::BIGINT ||
+            (*raw_type != d::LogicalType::SMALLINT && *raw_type != d::LogicalType::INTEGER))
+            throw std::invalid_argument("invalid raw decimal Sum input layout");
+        input = d::BoundCastExpression::AddDefaultCastToType(std::move(input), *raw_type);
+    }
+    const auto physical = input->GetReturnType();
+    inputs.push_back(std::move(input));
+    d::unique_ptr<d::BoundAggregateExpression> result;
+    connection.context->RunFunctionInTransaction([&] {
+        auto functions = d::SumFun::GetFunctions();
+        auto builtin = *functions.GetFunctionByArguments(*connection.context, {physical});
+        builtin.SetName("sum");
+        result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(inputs));
+    });
+    return result;
+}
+bool same_sum_kernel(const d::BoundAggregateExpression &actual, const d::BoundAggregateExpression &expected) {
+    if (!(actual.Function().GetCallbacks() == expected.Function().GetCallbacks()) ||
+        !(actual.Function().GetProperties() == expected.Function().GetProperties()) ||
+        !actual.GetReturnType().EqualsIncludingCollation(expected.GetReturnType()) ||
+        actual.IsDistinct() || actual.GetFilter() || actual.GetOrderBys() ||
+        actual.GetChildren().size() != expected.GetChildren().size() ||
+        bool(actual.BindInfo()) != bool(expected.BindInfo())) return false;
+    for (size_t i = 0; i < actual.GetChildren().size(); ++i)
+        if (!actual.GetChildren()[i]->Equals(*expected.GetChildren()[i])) return false;
+    return !actual.BindInfo() || actual.BindInfo()->Equals(*expected.BindInfo());
+}
+class Definition final : public c::NativeAggregateDefinition {
+    using Fields = c::PlanningFields<std::string, c::QualifiedNative<std::vector<c::AnnotatedType>>, c::QualifiedNative<c::AnnotatedType>, bool, cppgc::Member<const c::Literal>, c::QualifiedNative<NativeAggregateProperties>, c::QualifiedNative<NativeExpressionSnapshot>, c::QualifiedNative<NativeExpressionSnapshot>, NativeCountRole, bool, std::optional<c::QualifiedNative<d::LogicalType>>>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<Definition>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, std::string name, std::vector<c::AnnotatedType> arguments,
+            c::AnnotatedType result, bool nullable, c::PlanningBorrow<const c::Literal> default_result,
+            NativeAggregateProperties facts, NativeExpressionSnapshot function, NativeExpressionSnapshot state, NativeCountRole count_role,
+            bool builtin_sum = false, std::optional<d::LogicalType> raw_sum_type = {}) {
+        auto stored_arguments = c::qualify_native(std::move(arguments));
+        auto stored_result = c::qualify_native(std::move(result));
+        auto stored_default = access.member(default_result);
+        auto stored_facts = c::qualify_native(std::move(facts));
+        auto stored_function = c::qualify_native(std::move(function));
+        auto stored_state = c::qualify_native(std::move(state));
+        std::optional<c::QualifiedNative<d::LogicalType>> stored_raw;
+        if (raw_sum_type) stored_raw.emplace(c::qualify_native(*raw_sum_type));
+        return {Fields(std::make_tuple(std::move(name), std::move(stored_arguments), std::move(stored_result), nullable,
+            stored_default, std::move(stored_facts), std::move(stored_function), std::move(stored_state), count_role, builtin_sum, std::move(stored_raw)))};
+    }
+public:
+    Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeAggregateDefinition(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { c::NativeAggregateDefinition::Trace(visitor); fields_.Trace(visitor); }
+    const std::vector<c::AnnotatedType> &argument_types() const override { return fields_.get<1>().get(); }
+    const c::AnnotatedType &result_type() const override { return fields_.get<2>().get(); }
+    const d::LogicalType &state_type() const override { return fields_.get<7>().get().properties.type; }
+    const std::string &name() const override { return fields_.get<0>(); }
+    bool nullable() const override { return fields_.get<3>(); }
+    c::PlanningBorrow<const c::Literal> default_result() const override { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<4>()); }
+    bool deterministic() const override { return fields_.get<5>().get().expression.consistent && !fields_.get<5>().get().expression.volatile_expression; }
+    bool throwable() const override { return fields_.get<5>().get().expression.can_throw; }
+    bool order_dependent() const override { return fields_.get<5>().get().order_dependency == d::AggregateOrderDependent::ORDER_DEPENDENT; }
+    bool duplicate_agnostic() const override { return fields_.get<5>().get().distinct_dependency == d::AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT; }
+    bool sort_order_irrelevant() const override {
+        // CountRole is only issued after fixed builtin callbacks and properties
+        // match. Do not infer the Spark family qualification from a display name
+        // or apply generic NOT_ORDER_DEPENDENT metadata to arbitrary aggregates.
+        return fields_.get<8>() != NativeCountRole::None &&
+            fields_.get<5>().get().order_dependency == d::AggregateOrderDependent::NOT_ORDER_DEPENDENT;
+    }
+    NativeCountRole count_role() const { return fields_.get<8>(); }
+    bool builtin_sum() const { return fields_.get<9>(); }
+    std::optional<d::LogicalType> raw_sum_type() const {
+        return fields_.get<10>() ? std::optional<d::LogicalType>(fields_.get<10>()->get()) : std::nullopt;
+    }
+    const NativeExpressionSnapshot &function_snapshot() const { return fields_.get<6>().get(); }
+    const NativeExpressionSnapshot &state_snapshot() const { return fields_.get<7>().get(); }
+    const NativeAggregateProperties &facts() const { return fields_.get<5>().get(); }
+    std::vector<c::TreePattern> node_patterns() const override {
+        if (fields_.get<8>() == NativeCountRole::Arguments ||
+            (fields_.get<8>() == NativeCountRole::Star && fields_.get<0>() == "count" && fields_.get<1>().get().size() > 1))
+            return {c::TreePattern::COUNT};
+        return builtin_sum() ? std::vector<c::TreePattern>{c::TreePattern::SUM} : std::vector<c::TreePattern>{};
+    }
+    bool equals(const c::NativeAggregateDefinition &other) const override {
+        const auto *native = dynamic_cast<const Definition *>(&other);
+        return native && builtin_sum() == native->builtin_sum() && raw_sum_type() == native->raw_sum_type() &&
+            fields_.get<8>() == native->fields_.get<8>() && fields_.get<1>().get() == native->fields_.get<1>().get() && fields_.get<2>().get() == native->fields_.get<2>().get() && fields_.get<3>() == native->fields_.get<3>() &&
+            bool(default_result()) == bool(native->default_result()) && (!default_result() || default_result()->fast_equals(*native->default_result())) && same_facts(fields_.get<5>().get(), native->fields_.get<5>().get()) &&
+            fields_.get<0>() == native->fields_.get<0>() && fields_.get<6>().get().build == native->fields_.get<6>().get().build && fields_.get<6>().get().version == native->fields_.get<6>().get().version &&
+            fields_.get<6>().get().dialect_compatibility_mode == native->fields_.get<6>().get().dialect_compatibility_mode && fields_.get<6>().get().payload == native->fields_.get<6>().get().payload &&
+            fields_.get<7>().get().payload == native->fields_.get<7>().get().payload;
+    }
+    size_t hash_code() const override { return std::hash<std::string>{}(fields_.get<6>().get().payload) ^ std::hash<std::string>{}(fields_.get<7>().get().payload) ^ std::hash<int>{}(static_cast<int>(fields_.get<8>())); }
+    d::unique_ptr<d::BoundAggregateExpression> restore(d::Connection &connection, bool state) const {
+        auto rebound = raw_sum_type() ? bind_sum_template(connection, argument_types(), raw_sum_type()) :
+            bind_template(connection, fields_.get<0>(), fields_.get<1>().get());
+        require_count_kernel(*rebound, fields_.get<8>());
+        if (builtin_sum()) {
+            const auto expected = bind_sum_template(connection, argument_types(), raw_sum_type());
+            if (!same_sum_kernel(*rebound, *expected))
+                throw std::invalid_argument("Native Sum binding no longer matches the fixed intrinsic");
+        }
+        const auto rebound_facts = native_aggregate_properties(*rebound);
+        const auto current = snapshot_native_expression(connection, *rebound);
+        if (!same_facts(fields_.get<5>().get(), rebound_facts) || current.payload != fields_.get<6>().get().payload ||
+            current.build != fields_.get<6>().get().build || current.dialect_compatibility_mode != fields_.get<6>().get().dialect_compatibility_mode)
+            throw std::invalid_argument("Native aggregate binding environment changed; rebind the planned aggregate");
+        if (raw_sum_type()) {
+            // Recreate from the same pinned intrinsic, including the physical
+            // input cast, instead of resolving a catalog overload on restore.
+            d::unique_ptr<d::BoundAggregateExpression> expression;
+            if (state) expression = export_native_aggregate_state(connection, std::move(rebound));
+            else expression = std::move(rebound);
+            const auto current_snapshot = snapshot_native_expression(connection, *expression);
+            const auto &expected_snapshot = state ? fields_.get<7>().get() : fields_.get<6>().get();
+            if (current_snapshot.payload != expected_snapshot.payload || current_snapshot.build != expected_snapshot.build ||
+                current_snapshot.dialect_compatibility_mode != expected_snapshot.dialect_compatibility_mode)
+                throw std::invalid_argument("Native raw Sum state definition changed; rebind");
+            return expression;
+        }
+        auto expression = restore_native_expression(connection, state ? fields_.get<7>().get() : fields_.get<6>().get());
+        if (expression->GetExpressionClass() != d::ExpressionClass::BOUND_AGGREGATE)
+            throw std::invalid_argument("Restored native aggregate definition is not an aggregate root");
+        return d::unique_ptr_cast<d::Expression, d::BoundAggregateExpression>(std::move(expression));
+    }
+private:
+    const Fields fields_;
+};
+// Exact compiler metadata identity. Length-prefixes and hex preserve binary
+// snapshots/values; this is never a row codec or a Task protocol representation.
+void identity_field(std::string &out,const std::string &value) {
+    out+=std::to_string(value.size());out+=':';out+=value;
+}
+std::string identity_hex(const std::string &bytes) {
+    static constexpr char digits[]="0123456789abcdef";
+    std::string out;out.reserve(bytes.size()*2);
+    for(unsigned char byte:bytes) {out+=digits[byte>>4];out+=digits[byte&15];}
+    return out;
+}
+template<class T> void identity_native(std::string &out,const T &value) {
+    d::MemoryStream stream;d::BinarySerializer::Serialize(value,stream);
+    identity_field(out,identity_hex(std::string(reinterpret_cast<const char *>(stream.GetData()),stream.GetPosition())));
+}
+void identity_number(std::string &out,int64_t value) { identity_field(out,std::to_string(value)); }
+void identity_metadata(std::string &,const c::Metadata &);
+void identity_metadata_value(std::string &out,const c::MetadataValue &entry) {
+    identity_number(out,int64_t(entry.value.index()));
+    std::visit([&](const auto &value) {
+        using T=std::decay_t<decltype(value)>;
+        if constexpr(std::is_same_v<T,std::monostate>) {}
+        else if constexpr(std::is_same_v<T,c::Metadata>) identity_metadata(out,value);
+        else if constexpr(std::is_same_v<T,bool>) identity_native(out,d::Value::BOOLEAN(value));
+        else if constexpr(std::is_same_v<T,int64_t>) identity_native(out,d::Value::BIGINT(value));
+        else if constexpr(std::is_same_v<T,double>) identity_native(out,d::Value::DOUBLE(value));
+        else if constexpr(std::is_same_v<T,std::string>) identity_field(out,identity_hex(value));
+        else {
+            identity_number(out,int64_t(value.size()));
+            for(const auto &item:value) {
+                typename T::value_type copy=item;
+                identity_metadata_value(out,c::MetadataValue{c::MetadataValue::Value(std::move(copy))});
+            }
+        }
+    },entry.value);
+}
+void identity_metadata(std::string &out,const c::Metadata &metadata) {
+    identity_number(out,int64_t(metadata.entries().size()));
+    for(const auto &entry:metadata.entries()) {identity_field(out,identity_hex(entry.first));identity_metadata_value(out,entry.second);}
+}
+void identity_annotations(std::string &out,const c::TypeAnnotationsPtr &annotations) {
+    identity_number(out,bool(annotations));if(!annotations)return;
+    identity_native(out,annotations->data_type());
+    identity_number(out,bool(annotations->contains_null()));
+    if(annotations->contains_null())identity_number(out,*annotations->contains_null());
+    identity_number(out,int64_t(annotations->fields().size()));
+    for(const auto &field:annotations->fields()) {
+        identity_field(out,identity_hex(field.name));identity_native(out,field.data_type);identity_number(out,field.nullable);
+        identity_metadata(out,field.metadata);identity_annotations(out,field.type_annotations);
+    }
+    identity_number(out,int64_t(annotations->children().size()));
+    for(const auto &child:annotations->children())identity_annotations(out,child);
+}
+void identity_properties(std::string &out,const NativeExpressionProperties &properties) {
+    identity_native(out,properties.type);identity_number(out,properties.foldable);identity_number(out,properties.consistent);
+    identity_number(out,properties.volatile_expression);identity_number(out,properties.can_throw);
+}
+void identity_snapshot(std::string &out,const NativeExpressionSnapshot &snapshot) {
+    identity_number(out,snapshot.version);identity_field(out,identity_hex(snapshot.build));
+    identity_number(out,snapshot.dialect_compatibility_mode);identity_properties(out,snapshot.properties);
+    identity_field(out,identity_hex(snapshot.payload));
+}
+std::string definition_identity(const Definition &definition) {
+    std::string out="native-aggregate-state-identity:1:";
+    identity_snapshot(out,definition.function_snapshot());identity_snapshot(out,definition.state_snapshot());
+    identity_field(out,identity_hex(definition.name()));identity_number(out,int64_t(definition.count_role()));
+    identity_number(out,int64_t(definition.argument_types().size()));
+    for(const auto &argument:definition.argument_types()) {identity_native(out,argument.native_type);identity_annotations(out,argument.annotations);}
+    identity_native(out,definition.result_type().native_type);identity_annotations(out,definition.result_type().annotations);
+    identity_number(out,definition.nullable());const auto value=definition.default_result();identity_number(out,bool(value));
+    if(value) {identity_native(out,value->value());identity_annotations(out,value->type_annotations());}
+    const auto &facts=definition.facts();identity_properties(out,facts.expression);
+    identity_number(out,int64_t(facts.argument_types.size()));for(const auto &type:facts.argument_types)identity_native(out,type);
+    identity_number(out,int64_t(facts.stability));identity_number(out,int64_t(facts.declared_errors));
+    identity_number(out,int64_t(facts.order_dependency));identity_number(out,int64_t(facts.distinct_dependency));
+    identity_number(out,facts.has_combine);identity_number(out,facts.distinct);identity_number(out,facts.has_filter);identity_number(out,facts.has_order_by);
+    return out;
+}
+enum class ResultPolicy { PreserveArgument, PreserveFirstOfTwo, Count, BoundType };
+c::PlanningBorrow<const c::NativeAggregateFunction> bind_function(d::Connection &connection, c::Expression::Children children,
+    const std::string &name, ResultPolicy policy, bool discover_default = false) {
+    auto access = execution::CurrentAccess::get();
+    std::vector<c::AnnotatedType> arguments;
+    std::vector<d::LogicalType> input_types;
+    for (const auto &child : children) {
+        if (!child || !child->resolved()) throw std::invalid_argument("Native aggregate binding requires resolved arguments");
+        arguments.emplace_back(child->data_type(), child->type_annotations()); input_types.push_back(child->data_type());
+    }
+    auto expression = bind_template(connection, name, arguments);
+    const bool decimal_sum_candidate = name == "sum" && policy == ResultPolicy::BoundType && arguments.size() == 1 &&
+        arguments[0].native_type.id() == d::LogicalTypeId::DECIMAL && !arguments[0].native_type.HasAlias() && !arguments[0].annotations;
+    const bool builtin_sum = decimal_sum_candidate && same_sum_kernel(*expression, *bind_sum_template(connection, arguments));
+    const auto facts = native_aggregate_properties(*expression);
+    NativeCountRole count_role = NativeCountRole::None;
+    if (policy == ResultPolicy::Count) {
+        count_role = children.size() == 1 ? NativeCountRole::Arguments : NativeCountRole::Star;
+        require_count_kernel(*expression, count_role);
+    }
+    c::TypeAnnotationsPtr annotations;
+    if (policy == ResultPolicy::PreserveArgument || policy == ResultPolicy::PreserveFirstOfTwo) {
+        const size_t expected = policy == ResultPolicy::PreserveArgument ? 1 : 2;
+        if (arguments.size() != expected || !facts.expression.type.EqualsIncludingCollation(arguments[0].native_type))
+            throw std::invalid_argument("Native value-preserving aggregate binding changed result type");
+        annotations = arguments[0].annotations;
+    }
+    const c::AnnotatedType result_type(facts.expression.type, annotations);
+    c::PlanningBorrow<const c::Literal> default_result;
+    if (policy == ResultPolicy::Count || discover_default) {
+        auto empty_value = evaluate_native_empty_aggregate(connection,*expression,input_types);
+        if (policy == ResultPolicy::Count && empty_value.IsNull())
+            throw std::invalid_argument("Native Count empty-input result unexpectedly NULL");
+        if (!empty_value.IsNull())
+            default_result = c::NodeFactory<c::Literal>::make(access,std::move(empty_value),annotations);
+    }
+    auto snapshot = snapshot_native_expression(connection, *expression);
+    auto state = export_native_aggregate_state(connection, std::move(expression));
+    auto state_snapshot = snapshot_native_expression(connection, *state);
+    auto definition = c::NodeFactory<Definition>::make(access, name, std::move(arguments), result_type, policy != ResultPolicy::Count,
+        std::move(default_result), facts, std::move(snapshot), std::move(state_snapshot), count_role, builtin_sum);
+    return c::NodeFactory<c::NativeAggregateFunction>::make(access, std::move(children), std::move(definition));
+}
+}
+std::string native_aggregate_definition_identity(d::Connection &connection,const c::NativeAggregateFunction &function) {
+    auto access = execution::CurrentAccess::get();
+    if(!function.binding_matches_input())throw std::invalid_argument("Native aggregate state arguments require rebinding");
+    const auto definition=access.cast<const Definition>(function.definition());
+    if(!definition)throw std::invalid_argument("Unported native aggregate state definition provider");
+    // The private semantic owner authenticates both snapshots and environment.
+    // A caller-supplied virtual metadata interface cannot mint this identity.
+    (void)definition->restore(connection,false);
+    (void)definition->restore(connection,true);
+    return definition_identity(*definition);
+}
+NativeCountRole native_count_role(const catalyst::AggregateFunction &function) {
+    const auto *native = dynamic_cast<const catalyst::NativeAggregateFunction *>(&function);
+    if (!native || !native->binding_matches_input()) return NativeCountRole::None;
+    const auto *definition = dynamic_cast<const Definition *>(&*native->definition());
+    if (!definition) return NativeCountRole::None;
+    const auto role = definition->count_role();
+    if (role == NativeCountRole::Arguments && native->children().size() == 1) return role;
+    if (role == NativeCountRole::Star && native->children().empty()) return role;
+    return NativeCountRole::None;
+}
+std::optional<bool> native_first_ignore_nulls(duckdb::Connection &connection, const catalyst::AggregateFunction &function) {
+    auto access = execution::CurrentAccess::get();
+    const auto *native = dynamic_cast<const catalyst::NativeAggregateFunction *>(&function);
+    if (!native || !native->binding_matches_input() || native->children().size()!=1) return {};
+    const auto *definition = dynamic_cast<const Definition *>(&*native->definition());
+    if (!definition || (definition->name()!="first" && definition->name()!="any_value")) return {};
+    const bool ignore = definition->name()=="any_value";
+    auto actual = definition->restore(connection,false);
+    bool qualified = false;
+    connection.context->RunFunctionInTransaction([&] {
+        auto functions = ignore ? duckdb::AnyValueFun::GetFunctions() : duckdb::FirstFun::GetFunctions();
+        const auto type = native->children()[0]->data_type();
+        auto builtin = functions.GetFunctionByArguments(*connection.context,{type});
+        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> children;
+        children.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,0));
+        auto expected = duckdb::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(children));
+        qualified = actual->Function().GetCallbacks()==expected->Function().GetCallbacks() &&
+            actual->Function().GetProperties()==expected->Function().GetProperties() &&
+            actual->GetReturnType().EqualsIncludingCollation(expected->GetReturnType()) &&
+            !actual->IsDistinct() && !actual->GetFilter() && !actual->GetOrderBys() &&
+            actual->GetChildren().size()==expected->GetChildren().size() &&
+            bool(actual->BindInfo())==bool(expected->BindInfo());
+        for (size_t index=0;qualified && index<actual->GetChildren().size();++index)
+            qualified = actual->GetChildren()[index]->Equals(*expected->GetChildren()[index]);
+        if (qualified && actual->BindInfo()) qualified = actual->BindInfo()->Equals(*expected->BindInfo());
+    });
+    return qualified ? std::optional<bool>(ignore) : std::nullopt;
+}
+bool native_boolean_first(duckdb::Connection &connection,const catalyst::AggregateFunction &function) {
+    return function.children().size()==1 && function.data_type()==duckdb::LogicalType::BOOLEAN &&
+        function.children()[0]->data_type()==duckdb::LogicalType::BOOLEAN &&
+        !function.type_annotations() && !function.children()[0]->type_annotations() &&
+        native_first_ignore_nulls(connection,function)==std::optional<bool>(false);
+}
+bool native_metadata_only_aggregate(duckdb::Connection &connection, const catalyst::AggregateFunction &function) {
+    const auto *native = dynamic_cast<const catalyst::NativeAggregateFunction *>(&function);
+    if (!native) return false;
+    const auto *definition = dynamic_cast<const Definition *>(&*native->definition());
+    if (!definition) return false;
+    // Only this private owner can authenticate the bound definition. Once
+    // identified, malformed snapshots/environment changes must not be hidden.
+    if (!native->binding_matches_input()) throw std::invalid_argument("metadata-only aggregate arguments require rebinding");
+    auto actual = definition->restore(connection, false);
+    if (native->children().size() != 1) return false;
+    if (native_first_ignore_nulls(connection, function).has_value()) return true;
+    bool qualified = false;
+    connection.context->RunFunctionInTransaction([&] {
+        auto matches = [&](duckdb::AggregateFunctionSet functions) {
+            const auto type = native->children()[0]->data_type();
+            auto builtin = functions.GetFunctionByArguments(*connection.context, {type});
+            duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> children;
+            children.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0));
+            auto expected = duckdb::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(children));
+            if (!(actual->Function().GetCallbacks() == expected->Function().GetCallbacks()) ||
+                    !(actual->Function().GetProperties() == expected->Function().GetProperties()) ||
+                    !actual->GetReturnType().EqualsIncludingCollation(expected->GetReturnType()) ||
+                    actual->IsDistinct() || actual->GetFilter() || actual->GetOrderBys() ||
+                    actual->GetChildren().size() != expected->GetChildren().size() ||
+                    bool(actual->BindInfo()) != bool(expected->BindInfo())) return false;
+            for (size_t index = 0; index < actual->GetChildren().size(); ++index) {
+                if (!actual->GetChildren()[index]->Equals(*expected->GetChildren()[index])) return false;
+            }
+            return !actual->BindInfo() || actual->BindInfo()->Equals(*expected->BindInfo());
+        };
+        qualified = matches(duckdb::MinFun::GetFunctions()) || matches(duckdb::MaxFun::GetFunctions()) ||
+            matches(duckdb::FirstFun::GetFunctions()) || matches(duckdb::LastFun::GetFunctions());
+    });
+    return qualified;
+}
+
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_min_by(duckdb::Connection &connection,
+    catalyst::Expression::Ptr value, catalyst::Expression::Ptr ordering) {
+    return bind_function(connection,{std::move(value),std::move(ordering)},"arg_min_null",ResultPolicy::PreserveFirstOfTwo);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_max(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
+    return bind_function(connection, {std::move(child)}, "max", ResultPolicy::PreserveArgument);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_first(duckdb::Connection &connection, catalyst::Expression::Ptr child, bool ignore_nulls) {
+    return bind_function(connection, {std::move(child)}, ignore_nulls ? "any_value" : "first", ResultPolicy::PreserveArgument);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
+    return bind_function(connection, {std::move(child)}, "count", ResultPolicy::Count);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &connection) {
+    return bind_function(connection, {}, "count_star", ResultPolicy::Count);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_catalyst_aggregate(
+        duckdb::Connection &connection, const std::string &name, catalyst::Expression::Children children) {
+    if (name == "count") {
+        if (children.empty()) throw std::invalid_argument("Native Count requires at least one argument");
+        return bind_function(connection,std::move(children),name,ResultPolicy::Count);
+    }
+    if (name == "count_star") {
+        if (!children.empty()) throw std::invalid_argument("Native CountStar cannot have arguments");
+        return bind_native_count_star(connection);
+    }
+    // PG already authenticates its builtin instruction. The native owner binds,
+    // snapshots and revalidates the actual definition, including state export.
+    // Do not infer support merely from the instruction name.
+    return bind_function(connection,std::move(children),name,
+        name == "min" || name == "max" ? ResultPolicy::PreserveArgument : ResultPolicy::BoundType,true);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
+    return bind_function(connection, {std::move(child)}, "sum", ResultPolicy::BoundType);
+}
+bool native_decimal_sum_qualified(d::Connection &connection, const c::AggregateFunction &function) {
+    auto access = c::CurrentAccess::get();
+    const auto *native = dynamic_cast<const c::NativeAggregateFunction *>(&function);
+    if (!native || !native->binding_matches_input() || native->children().size() != 1) return false;
+    const auto definition = access.cast<const Definition>(native->definition());
+    if (!definition || !definition->builtin_sum() || definition->raw_sum_type()) return false;
+    const auto input = native->children()[0];
+    const auto type = input->data_type();
+    if (type.HasAlias() || input->type_annotations() || type.id() != d::LogicalTypeId::DECIMAL ||
+        d::DecimalType::GetWidth(type) > 8 ||
+        !native->data_type().EqualsIncludingCollation(d::LogicalType::DECIMAL(38, d::DecimalType::GetScale(type))) ||
+        native->type_annotations()) return false;
+    // A once-qualified definition changing environment is a real bind error.
+    (void)definition->restore(connection, false);
+    return true;
+}
+c::PlanningBorrow<const c::NativeAggregateFunction> bind_native_unscaled_decimal_sum(d::Connection &connection,
+        const c::PlanningBorrow<const c::UnscaledValue> &input, const c::AggregateFunction &original) {
+    if (!native_decimal_sum_qualified(connection, original) || !input || !input->binding_matches_input() ||
+        original.children().size() != 1 || input->child() != original.children()[0])
+        throw std::invalid_argument("unscaled Sum requires its qualified original decimal input");
+    (void)restore_native_unscaled_value(connection, *input);
+    const auto precision = d::DecimalType::GetWidth(input->child()->data_type());
+    const auto raw = precision <= 4 ? d::LogicalType::SMALLINT : d::LogicalType::INTEGER;
+    std::vector<c::AnnotatedType> arguments{c::AnnotatedType(d::LogicalType::BIGINT)};
+    auto expression = bind_sum_template(connection, arguments, raw);
+    const auto facts = native_aggregate_properties(*expression);
+    const c::AnnotatedType result(expression->GetReturnType());
+    auto snapshot = snapshot_native_expression(connection, *expression);
+    auto state = export_native_aggregate_state(connection, std::move(expression));
+    auto state_snapshot = snapshot_native_expression(connection, *state);
+    auto access = c::CurrentAccess::get();
+    const auto definition = c::NodeFactory<Definition>::make(access, std::string("sum"), std::move(arguments), result, true,
+        c::PlanningBorrow<const c::Literal>{}, facts, std::move(snapshot), std::move(state_snapshot), NativeCountRole::None, true,
+        std::optional<d::LogicalType>(raw));
+    return c::NodeFactory<c::NativeAggregateFunction>::make(access, c::Expression::Children{input}, definition);
+}
+catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_grouping(duckdb::Connection &connection,
+    const catalyst::PlanningBorrow<const catalyst::Aggregate> &aggregate) {
+    auto access = execution::CurrentAccess::get();
+    namespace c = catalyst;
+    if (!aggregate || !aggregate->resolved()) throw std::invalid_argument("Native grouping preparation requires a resolved Aggregate");
+    struct Replacement { c::Expression::Ptr original, key, representative; };
+    std::vector<Replacement> replacements;
+    c::Expression::Children groups;
+    for (const auto &group : aggregate->grouping_expressions()) {
+        if (!group->deterministic()) throw std::invalid_argument("Native grouping preparation requires PullOutNondeterministic first");
+        c::Expression::Ptr underlying=group;
+        while (const auto alias=access.cast<const c::Alias>(underlying)) underlying=alias->child();
+        if (auto apply = access.cast<const c::ApplyFunctionExpression>(underlying)) {
+            if (is_native_grouping_callable(*apply->function())) { groups.push_back(group); continue; }
+        }
+        const auto found = std::find_if(replacements.begin(),replacements.end(),[&](const auto &item){
+            return item.original->semantic_equals(*group);
+        });
+        if (found != replacements.end()) { groups.push_back(found->key); continue; }
+        const auto callable = bind_native_grouping_callable(connection,c::AnnotatedType(group->data_type(),group->type_annotations()));
+        if (!callable) { groups.push_back(group); continue; }
+        auto key = c::NodeFactory<c::ApplyFunctionExpression>::make(access, *callable,c::Expression::Children{group});
+        c::Expression::Ptr representative = bind_native_first(connection,group,false)->to_aggregate_expression();
+        // A keyed group is nonempty. First's general empty-global contract
+        // remains nullable; only this group-reference result inherits its input.
+        if (!group->nullable()) representative = c::NodeFactory<c::KnownNotNull>::make(access, representative);
+        replacements.push_back({group,key,representative}); groups.push_back(key);
+    }
+    if (replacements.empty()) return aggregate;
+    std::function<c::Expression::Ptr(const c::Expression::Ptr &)> rewrite;
+    rewrite = [&](const c::Expression::Ptr &node) -> c::Expression::Ptr {
+        // Native BaseSelectBinder::TryBindGroup does not bind group references
+        // while inside an existing aggregate (including its FILTER arguments).
+        if (access.cast<const c::AggregateExpression>(node)) return node;
+        for (const auto &item : replacements)
+            if (node->semantic_equals(*item.original)) return item.representative;
+        return node->map_children([&](const auto &child){ return rewrite(child); });
+    };
+    c::Aggregate::AggregateList outputs;
+    for (const auto &output : aggregate->aggregate_expressions()) {
+        const auto expression = rewrite(output);
+        auto named = access.cast<const c::NamedExpression>(expression);
+        if (!named) named = c::NodeFactory<c::Alias>::make(access, expression,output->name(),output->expr_id(),output->qualifier(),output->metadata());
+        outputs.push_back(std::move(named));
+    }
+    return c::NodeFactory<c::Aggregate>::make(access, std::move(groups),std::move(outputs),aggregate->child(),aggregate->hint());
+}
+duckdb::unique_ptr<duckdb::BoundAggregateExpression> restore_native_aggregate_function(duckdb::Connection &connection,
+    const catalyst::NativeAggregateFunction &function, bool state) {
+    if (!function.binding_matches_input()) throw std::invalid_argument("Native aggregate arguments require rebinding");
+    const auto *definition = dynamic_cast<const Definition *>(&*function.definition());
+    if (!definition) throw std::invalid_argument("Unported native aggregate definition provider");
+    return definition->restore(connection, state);
+}
+duckdb::Value evaluate_native_aggregate_empty_result(duckdb::Connection &connection,
+    const catalyst::NativeAggregateFunction &function) {
+    auto bound = restore_native_aggregate_function(connection, function, false);
+    std::vector<duckdb::LogicalType> argument_types;
+    for (const auto &argument : function.children()) argument_types.push_back(argument->data_type());
+    return evaluate_native_empty_aggregate(connection, *bound, argument_types);
+}
+} // namespace lemo

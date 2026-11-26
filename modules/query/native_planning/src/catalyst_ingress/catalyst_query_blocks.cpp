@@ -1,0 +1,362 @@
+#include "catalyst_query_builder.hpp"
+#include <duckdb/main/connection.hpp>
+#include <unordered_set>
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include <algorithm>
+#include "lemo/catalyst/expressions/grouping.hpp"
+#include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/plan/native_subquery.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
+#include <duckdb/main/client_context.hpp>
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_inline_table.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/common/integer_series.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/duckdb/types.hpp"
+#include "lemo/catalyst/catalog/catalog_v2_util.hpp"
+#include "lemo/catalyst/analysis/resolve_references_in_sort.hpp"
+#include <map>
+#include <limits>
+#include <set>
+
+namespace lemo::catalyst_ingress_detail {
+
+c::LogicalPlan::Ptr Builder::build(const NativeQuery &query) {
+    validate_native_query(query);
+    require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
+    return align_public_result(query.native_blocks.at(query.native_root-1),build_block(query,query.native_root));
+}
+
+void Builder::consume_entries(size_t count) {
+    require(count<=100000-expanded_entries_,"Catalyst ingress expanded query entry budget");
+    expanded_entries_+=count;
+}
+
+c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
+    auto access = execution::CurrentAccess::get();
+    require(id && id<=query.native_blocks.size(),"Catalyst ingress query block ID is missing");
+    // Shared descriptors expand per occurrence, allocating independent IDs.
+    // Account for schema/LP entries and scalar visits together so a compact
+    // input DAG cannot expand unboundedly before the next admission check.
+    const auto &block=query.native_blocks[id-1];
+    query_=&query; block_id_=id;
+    size_t local_entries=1+block.output_schema.size()*3+block.joins.size();
+    for (const auto &input:block.inputs) local_entries+=input.schema.size()+1;
+    consume_entries(local_entries);
+    require(!block.materialized,"Catalyst ingress materialized query block requires its shared execution owner");
+    require(block.distinct_on.empty() && !block.project_set && !block.with_ties,
+        "Catalyst ingress relational shape is not yet supported");
+    if (block.kind!=NativeQueryKind::Select) return build_set(query,block);
+    // FROM occurrences remain independent; only an expression subquery
+    // receives the explicit lexical outer scope assembled below.
+    require(block.aggregation || (block.groups.empty() && block.aggregates.empty()),
+        "Catalyst ingress aggregate descriptors require an Aggregate scope");
+    if (!block.windows.empty()) {
+        require(!block.aggregation && block.inputs.size()==1 && block.order.empty() && !block.has_slice &&
+            !block.limit && !block.offset &&
+            (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 &&
+             block.joins[0].source==1 && !block.joins[0].condition)),
+            "Catalyst ingress Window requires one fixed nonaggregate input without terminal clauses");
+    }
+    require(!block.having || block.aggregation,
+        "Catalyst ingress HAVING requires the PG aggregate scope");
+    if (block.aggregation) require(!block.groups.empty() || !block.aggregates.empty(),
+        "Catalyst ingress Aggregate requires grouping keys or a bound native aggregate instruction");
+    if (block.having) require(block.grouping_sets.empty(),
+        "Catalyst ingress HAVING over grouping sets requires prepared nullable grouping outputs");
+    if (!block.grouping_sets.empty()) require(block.aggregation && !block.aggregates.empty() && block.groups.size() == 1 &&
+        block.groups[0] && block.groups[0]->kind==ExpressionKind::Column && block.groups[0]->children.empty() &&
+        block.grouping_sets == std::vector<std::vector<uint32_t>>{{0},{}},
+        "Catalyst ingress supports GROUPING SETS ((key), ()) COUNT only");
+    const auto *relations=bound_relations(query);require(relations,"Catalyst ingress fixed relations are missing");
+    std::map<uint32_t,const BoundRelation *> definitions;
+    for (const auto &relation:*relations) require(definitions.emplace(relation.id,&relation).second,"Catalyst ingress duplicate relation ID");
+    std::map<uint32_t,c::LogicalPlan::Ptr> inputs;
+    uint32_t occurrence=0;
+    for (const auto &input:block.inputs) {
+        ++occurrence;
+        c::LogicalPlan::Ptr child;
+        if (input.kind==NativeQueryInputKind::Values) {
+            child=values(input);
+        } else if (input.kind==NativeQueryInputKind::IntegerSeries) {
+            child=integer_series(input);
+        } else if (input.query) {
+            require(!input.source && input.query<id,"Catalyst ingress derived input must precede its owner");
+            // No name lookup or parent-scope reuse: the child allocates its
+            // own scan/output/aggregate identities, including repeated refs.
+            Builder nested(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
+            nested.outer_=outer_;
+            // Non-LATERAL FROM cannot capture this block's input fields,
+            // but ancestors remain reachable through their real parent IDs.
+            nested.outer_.push_back({this,block_id_,{}});
+            child=nested.build_block(query,input.query);
+        } else {
+            const auto found=definitions.find(input.source);require(found!=definitions.end(),"Catalyst ingress fixed source ID is missing");
+            const auto &relation=*found->second;require(input.schema==relation.definition.schema,"Catalyst ingress input schema disagrees with fixed source");
+            auto table=c::NodeFactory<NativeQueryTable>::make(access, relation, read_builder_);
+            child=c::DataSourceV2Relation::create(access, table);
+        }
+        c::LogicalPlan::Ptr plan=c::NodeFactory<c::SubqueryAlias>::make(access, input.alias,child);
+        const auto output=plan->output();require(output.size()==input.schema.size(),"Catalyst ingress input output size");
+        for (size_t i=0;i<output.size();++i) {
+            // Derived fields inherit the child's actual bound type. PG's
+            // schema still supplies positional IDs, names and scope only.
+            if (!input.query)
+                require(output[i]->data_type().EqualsIncludingCollation(decode_duckdb_type(input.schema[i].type)),
+                    "Catalyst ingress input type disagrees with its bound schema");
+            require(attributes_.emplace(std::make_pair(occurrence,input.schema[i].id),output[i]).second,
+                "Catalyst ingress duplicate source occurrence");
+        }
+        require(inputs.emplace(occurrence,std::move(plan)).second,"Catalyst ingress duplicate input occurrence");
+    }
+    c::LogicalPlan::Ptr root;
+    if (block.joins.empty()) {
+        require(inputs.size()<=1,"Catalyst ingress multiple inputs require an explicit join tree");
+        root=inputs.empty()?c::NodeFactory<c::OneRowRelation>::make(access):inputs.begin()->second;
+    } else {
+        std::map<uint32_t,c::LogicalPlan::Ptr> nodes;
+        std::map<uint32_t,std::set<uint32_t>> used;
+        for (size_t i=0;i<block.joins.size();++i) {
+            const auto &join=block.joins[i];const auto id=uint32_t(i+1);
+            if (join.source) {
+                const auto found=inputs.find(join.source);require(found!=inputs.end(),"Catalyst ingress join leaf input is missing");nodes[id]=found->second;used[id]={join.source};
+            } else {
+                require(join.left && join.right && join.left<id && join.right<id,"Catalyst ingress join tree is not postorder");
+                auto left=nodes.at(join.left),right=nodes.at(join.right);auto visible=left->output();const auto more=right->output();visible.insert(visible.end(),more.begin(),more.end());
+                auto sources=used.at(join.left);for (auto source:used.at(join.right)) require(sources.insert(source).second,"Catalyst ingress repeated join input");used[id]=std::move(sources);
+                std::optional<c::Expression::Ptr> condition;if (join.condition) { condition=scalar(join.condition,visible);require((*condition)->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress join condition is not BOOLEAN"); }
+                const char *kind=nullptr;switch(join.kind) { case NativeJoinKind::Inner:kind="inner";break;case NativeJoinKind::Left:kind="left";break;case NativeJoinKind::Right:kind="right";break;case NativeJoinKind::Full:kind="full";break; }
+                require(kind,"Catalyst ingress unknown join kind");nodes[id]=c::NodeFactory<c::Join>::make(access, left,right,c::JoinType::parse(kind),std::move(condition));
+            }
+        }
+        require(nodes.count(block.join_root) && used.at(block.join_root).size()==inputs.size(),"Catalyst ingress join root does not cover all inputs");root=nodes.at(block.join_root);
+    }
+    if (block.filter) { auto filter=scalar(block.filter,root->output());require(filter->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress filter is not BOOLEAN");root=c::NodeFactory<c::Filter>::make(access, filter,root); }
+    if (block.aggregation) root=aggregate(block,root);
+    if (block.having) {
+        // PG has already placed aggregate references in bound result slots.
+        // Only aggregate outputs are visible here, never its raw input fields.
+        auto condition=scalar(block.having,root->output());
+        require(condition->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress HAVING condition is not BOOLEAN");
+        root=c::NodeFactory<c::Filter>::make(access,std::move(condition),root);
+    }
+    if (!block.windows.empty()) root=window(block,root);
+    std::vector<execution::PlanningBorrow<const c::NamedExpression>> projections;
+    require(block.projections.size()==block.output_schema.size(),"Catalyst ingress output arity mismatch");
+    for (size_t i=0;i<block.projections.size();++i) {
+        const auto &projection=block.projections[i];
+        auto value=scalar(projection.expression,root->output());
+        require(projection.name==block.output_schema[i].name,"Catalyst ingress output name mismatch");
+        projections.push_back(c::NodeFactory<c::Alias>::make(access, value,projection.name));
+    }
+    auto project=c::NodeFactory<c::Project>::make(access, std::move(projections),root);
+    auto result=terminal(block,std::move(project));
+    if (block.aggregation && !block.aggregates.empty()) require(!used_aggregate_slots_.empty(),
+        "Catalyst ingress Aggregate requires a referenced aggregate slot in output, HAVING or ORDER BY");
+    return check_block_output(block,result);
+}
+
+c::LogicalPlan::Ptr Builder::check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const {
+    require(bool(plan),"Catalyst ingress query block produced no LP");
+    const auto output=plan->output();
+    require(output.size()==block.output_schema.size(),"Catalyst ingress query block output arity");
+    for (size_t i=0;i<output.size();++i)
+        require(output[i]->name()==block.output_schema[i].name,
+            "Catalyst ingress query block output name disagrees with its PG declaration");
+    return plan;
+}
+
+c::LogicalPlan::Ptr Builder::align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan) {
+    auto access=execution::CurrentAccess::get();
+    const auto output=plan->output();
+    c::Project::ProjectList projected;
+    bool changed=false;
+    for(size_t i=0;i<output.size();++i) {
+        c::Expression::Ptr value=output[i];
+        const auto target=decode_duckdb_type(block.output_schema[i].type);
+        if (value->data_type()==d::LogicalType::HUGEINT && target==d::LogicalType::DECIMAL(38,0)) {
+            // Existing PG export bridge, after the complete native query.
+            // Internal blocks and consumers must never acquire this cast.
+            value=CatalystExpressionCompiler(connection_,c::AttributeSeq(output)).bind_cast(
+                c::NodeFactory<c::Cast>::make(access,value,target));
+            changed=true;
+        }
+        require(value->data_type().EqualsIncludingCollation(target),
+            "Catalyst ingress expression type disagrees with PG output");
+        projected.push_back(c::NodeFactory<c::Alias>::make(access,value,block.output_schema[i].name));
+    }
+    return changed ? c::NodeFactory<c::Project>::make(access,std::move(projected),plan) : plan;
+}
+
+c::LogicalPlan::Ptr Builder::align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child) {
+    auto access=execution::CurrentAccess::get();
+    const auto output=child->output();
+    require(output.size()==block.output_schema.size(),"Catalyst ingress set branch width");
+    c::Project::ProjectList projected;
+    for (size_t i=0;i<output.size();++i) {
+        c::Expression::Ptr value=output[i];
+        const auto target=decode_duckdb_type(block.output_schema[i].type);
+        // PG has selected the common type. This is an explicit native Cast
+        // at that bound position, never a new C++ type promotion policy.
+        if (!value->data_type().EqualsIncludingCollation(target)) {
+            // A newly inferred opaque native result needs native common-
+            // type binding; PG's public descriptor cannot narrow a branch.
+            require(value->data_type()!=d::LogicalType::HUGEINT,
+                "Catalyst native HUGEINT set alignment requires common-type binding");
+            value=CatalystExpressionCompiler(connection_,c::AttributeSeq(output)).bind_cast(
+                c::NodeFactory<c::Cast>::make(access,value,target));
+        }
+        projected.push_back(c::NodeFactory<c::Alias>::make(access,value,block.output_schema[i].name));
+    }
+    return c::NodeFactory<c::Project>::make(access,std::move(projected),std::move(child));
+}
+
+c::LogicalPlan::Ptr Builder::build_set(const NativeQuery &query,const NativeQueryBlock &block) {
+    auto access=execution::CurrentAccess::get();
+    Builder left_builder(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_),right_builder(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
+    left_builder.outer_=outer_;right_builder.outer_=outer_;
+    left_builder.outer_.push_back({this,block_id_,{}});
+    right_builder.outer_.push_back({this,block_id_,{}});
+    auto left=align_set_branch(block,left_builder.build_block(query,block.left));
+    auto right=align_set_branch(block,right_builder.build_block(query,block.right));
+    c::LogicalPlan::Ptr result;
+    // Fixed Spark set-operation mapping. ALL is carried by the real nodes;
+    // unsupported execution remains a downstream qualification failure.
+    switch (block.kind) {
+    case NativeQueryKind::UnionAll: case NativeQueryKind::UnionDistinct:
+        result=c::NodeFactory<c::Union>::make(access,left,right);
+        if (block.kind==NativeQueryKind::UnionDistinct)
+            result=c::NodeFactory<c::Distinct>::make(access,result);
+        break;
+    case NativeQueryKind::IntersectAll: case NativeQueryKind::IntersectDistinct:
+        result=c::NodeFactory<c::Intersect>::make(access,left,right,block.kind==NativeQueryKind::IntersectAll);
+        break;
+    case NativeQueryKind::ExceptAll: case NativeQueryKind::ExceptDistinct:
+        result=c::NodeFactory<c::Except>::make(access,left,right,block.kind==NativeQueryKind::ExceptAll);
+        break;
+    case NativeQueryKind::Select: throw std::logic_error("SELECT reached set block builder");
+    }
+    require(bool(result),"Catalyst ingress unknown set block kind");
+    const auto output=result->output();
+    c::Project::ProjectList projected;
+    for (size_t i=0;i<output.size();++i) {
+        // The set's output is input occurrence 1 in the bound terminal
+        // expressions. Export by declared field ID and position only.
+        require(attributes_.emplace(std::make_pair(1u,block.output_schema[i].id),output[i]).second,
+            "Catalyst ingress duplicate set output field identity");
+        projected.push_back(c::NodeFactory<c::Alias>::make(access,output[i],block.output_schema[i].name));
+    }
+    auto project=c::NodeFactory<c::Project>::make(access,std::move(projected),result);
+    return check_block_output(block,terminal(block,std::move(project)));
+}
+
+c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project) {
+    auto access = execution::CurrentAccess::get();
+    c::LogicalPlan::Ptr result=project;
+    if (block.distinct) result=c::NodeFactory<c::Distinct>::make(access,result);
+    if(block.order.empty() && !block.has_slice)return result;
+    if(block.has_slice) {
+        const auto maximum=uint64_t(std::numeric_limits<int32_t>::max());
+        require(block.offset<=maximum,"Catalyst ingress terminal OFFSET exceeds INTEGER bounds");
+        if (block.limit) require(*block.limit<=maximum && block.offset<=maximum-*block.limit,
+            "Catalyst ingress terminal LIMIT plus OFFSET exceeds INTEGER bounds");
+    }
+    if(!block.order.empty()) {
+        const auto input=project->child()->output();const auto output=project->output();
+        c::SortOrder::Ordering order;
+        c::Project::ProjectList hidden_keys;
+        bool missing=false;
+        for(const auto &key:block.order) {
+            require(bool(key.expression),"Catalyst ingress ORDER BY requires an expression");
+            const auto &descriptor=key.expression;
+            const bool arithmetic=offset_descriptor(descriptor);
+            const auto expression=scalar(descriptor,input);
+            c::Expression::Ptr ordering;
+            // PG expands a sort target/alias back to its bound expression.
+            // Match its actual definition, never its label or ordinal. As in
+            // Spark alias resolution, comparison then uses Project output.
+            for(size_t i=0;i<project->project_list().size();++i) {
+                const auto alias=access.cast<const c::Alias>(project->project_list()[i]);
+                if(alias && alias->child()->semantic_equals(*expression)) { ordering=output[i];break; }
+            }
+            if(!ordering) {
+                // The already selected expression can be any admitted
+                // scalar, including an aggregate slot or a literal. Hidden
+                // keys retain their separate native qualification below.
+                if (!arithmetic && !access.cast<const c::AttributeReference>(expression)) {
+                    require(!block.distinct,"Catalyst ingress DISTINCT ordering must reference its selected bound expressions");
+                    for (const auto &hidden:hidden_keys) {
+                        const auto alias=access.cast<const c::Alias>(hidden);
+                        if (alias->child()->semantic_equals(*expression)) { ordering=hidden->to_attribute();break; }
+                    }
+                    if (!ordering) {
+                        consume_entries(1);
+                        auto hidden=c::NodeFactory<c::Alias>::make(access,expression,
+                            "__native_sort_"+std::to_string(hidden_keys.size()+1));
+                        ordering=hidden->to_attribute();hidden_keys.push_back(hidden);
+                    }
+                } else if(arithmetic) {
+                    const auto value=access.cast<const c::BinaryArithmetic>(expression);
+                    c::AttributePtr selected;
+                    for(size_t i=0;i<project->project_list().size();++i) {
+                        const auto alias=access.cast<const c::Alias>(project->project_list()[i]);
+                        const auto reference=alias?access.cast<const c::AttributeReference>(alias->child()):c::AttributePtr{};
+                        if(reference && reference->semantic_equals(*value->left())) { selected=output[i];break; }
+                    }
+                    ordering=selected?column_offset(descriptor,input,selected):expression;
+                    missing|=!selected;
+                } else { ordering=expression;missing=true; }
+            }
+            order.push_back(c::NodeFactory<c::SortOrder>::make(access, ordering,
+                key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
+                key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last()));
+        }
+        require(!block.distinct || !missing,
+            "Catalyst ingress DISTINCT ordering must reference its selected bound expressions");
+        if (!hidden_keys.empty()) {
+            const auto visible=project->project_list();
+        c::Project::ProjectList expanded;
+        for (const auto &column : visible) expanded.push_back(column);
+            expanded.insert(expanded.end(), hidden_keys.begin(), hidden_keys.end());
+            result=c::NodeFactory<c::Project>::make(access,std::move(expanded),project->child());
+        }
+        auto sort=c::NodeFactory<c::Sort>::make(access, std::move(order),true,result);
+        result=missing?c::ResolveReferencesInSort::apply_bound(sort):c::LogicalPlan::Ptr(sort);
+        const auto final_project=access.cast<const c::Project>(result);
+        const auto actual=final_project?access.cast<const c::Sort>(final_project->child()):access.cast<const c::Sort>(result);
+        require(bool(actual),"Catalyst ingress missing-attribute resolution lost Sort");
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(actual->child()->output()));
+        c::SortOrder::Ordering qualified;
+        for(const auto &key:actual->order())qualified.push_back(compiler.bind_order(key));
+        auto bound=c::NodeFactory<c::Sort>::make(access,std::move(qualified),true,actual->child(),actual->hint());
+        result=final_project?final_project->with_new_children({bound}):c::LogicalPlan::Ptr(bound);
+        if (!hidden_keys.empty())
+            result=c::NodeFactory<c::Project>::make(access,c::Project::ProjectList(output.begin(),output.end()),result);
+    }
+    if(!block.has_slice)return result;
+    // Spark AstBuilder.withQueryResultClauses: query Project, global Sort,
+    // Offset, then Limit.apply (GlobalLimit(LocalLimit(...))). The original
+    // strategy owns upper=limit+offset and its fallback threshold.
+    if(block.offset)result=c::NodeFactory<c::Offset>::make(access, c::NodeFactory<c::Literal>::make(access,
+        d::Value::INTEGER(int32_t(block.offset))),result);
+    if (block.limit)
+        result=c::Limit::apply(c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(int32_t(*block.limit))),result);
+    return result;
+}
+
+} // namespace lemo::catalyst_ingress_detail

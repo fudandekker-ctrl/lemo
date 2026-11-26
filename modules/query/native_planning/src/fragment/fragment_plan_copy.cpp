@@ -1,0 +1,240 @@
+#include "fragment_internal.hpp"
+#include <duckdb/main/connection.hpp>
+#include <duckdb/main/database.hpp>
+#include "lemo/native_planning/row_domain_binding.hpp"
+#include "../shared/row_domains.hpp"
+#include "builtin_identity.hpp"
+#include <duckdb/storage/statistics/numeric_stats.hpp>
+#include <duckdb/storage/statistics/base_statistics.hpp>
+#include <duckdb/planner/operator/logical_cteref.hpp>
+#include <duckdb/planner/operator/logical_column_data_get.hpp>
+#include <duckdb/planner/logical_operator_deep_copy.hpp>
+#include <limits>
+#include <iomanip>
+#include <sstream>
+#include <duckdb/parser/parser.hpp>
+#include <duckdb/planner/operator/logical_sample.hpp>
+#include <duckdb/planner/operator/logical_delim_get.hpp>
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/planner/operator/logical_expression_get.hpp>
+#include <duckdb/planner/operator/logical_filter.hpp>
+#include <duckdb/planner/operator/logical_unnest.hpp>
+#include <duckdb/planner/expression/bound_unnest_expression.hpp>
+#include "../shared/window_limit.hpp"
+#include "lemo/native_planning/state.hpp"
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/operator/logical_limit.hpp>
+#include "lemo/plan/native_aggregate.hpp"
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
+#include <duckdb/common/serializer/binary_deserializer.hpp>
+#include <duckdb/common/serializer/binary_serializer.hpp>
+#include <duckdb/common/serializer/memory_stream.hpp>
+#include <duckdb/function/table_function.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/main/client_context_state.hpp>
+#include <duckdb/execution/execution_context.hpp>
+#include <duckdb/optimizer/column_binding_replacer.hpp>
+#include <duckdb/parser/parsed_data/create_table_function_info.hpp>
+#include <duckdb/parser/statement/logical_plan_statement.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/planner/expression/window_range_info.hpp>
+#include <duckdb/parser/expression/constant_expression.hpp>
+#include <duckdb/parser/expression/cast_expression.hpp>
+#include <duckdb/planner/logical_operator_visitor.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
+#include <duckdb/planner/operator/logical_any_join.hpp>
+#include <duckdb/planner/operator/logical_set_operation.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/operator/logical_distinct.hpp>
+#include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
+#include <duckdb/function/function_binder.hpp>
+#include <duckdb/planner/operator/logical_top_n.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/function/aggregate_function.hpp>
+#include <duckdb/function/window_function.hpp>
+#include <duckdb/planner/planner.hpp>
+#include <map>
+#include <mutex>
+#include <set>
+#include <stdexcept>
+#include <functional>
+namespace lemo {
+namespace d = duckdb;
+using namespace native_fragment_detail;
+namespace native_fragment_detail {
+void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
+    const std::map<uint32_t, const NativeFragmentInput *> &inputs, std::set<uint32_t> &used,
+    d::ColumnBindingReplacer &replacer, std::map<d::TableIndex,uint32_t> *shared_references) {
+    if (op->type != d::LogicalOperatorType::LOGICAL_GET) {
+        for (auto &child : op->children) replace_sources(child, binder, inputs, used, replacer, shared_references);
+        return;
+    }
+    auto &get = op->Cast<d::LogicalGet>();
+    if(validate_if_integer_series(get)){for(auto &child:op->children)replace_sources(child,binder,inputs,used,replacer,shared_references);return;}
+    require(get.function.bind==bind_source && get.bind_data,"native replacement requires source proxy");
+    const auto &source = get.bind_data->Cast<SourceData>().source;
+    const auto found = inputs.find(source.port);
+    require(found != inputs.end(), "missing native fragment input");
+    const auto &input = *found->second;
+    check_source(input.source, source);
+    require(bool(input.query) != bool(input.logical), "native input requires one query or owned plan");
+    auto child_binder = d::Binder::CreateBinder(binder.context, &binder);
+    d::BoundStatement bound;
+    if (input.logical) {
+        auto copied = copy_native_logical_plan(*child_binder, *input.logical);
+        require(shared_references || copied.shared_references.empty(), "shared input outside execution region");
+        if (shared_references) shared_references->insert(copied.shared_references.begin(), copied.shared_references.end());
+        bound.plan = std::move(copied.root);
+        bound.types = input.logical->types;
+        bound.names = input.logical->names;
+    } else {
+        auto query = input.query->Copy();
+        bound = child_binder->Bind(*query);
+    }
+    require(same_types(std::vector<d::LogicalType>(bound.types.begin(), bound.types.end()), source.types),
+        "native fragment input type mismatch");
+    require(bound.names.size() == source.names.size(), "native fragment input field mapping mismatch");
+    for (size_t i = 0; i < source.names.size(); ++i)
+        require(bound.names[i].GetIdentifierName() == source.names[i], "native fragment input field mapping mismatch");
+    bound.plan->ResolveOperatorTypes();
+    const auto actual_bindings = bound.plan->GetColumnBindings();
+    const auto old_bindings = get.GetColumnBindings();
+    d::vector<d::unique_ptr<d::Expression>> expressions;
+    for (const auto &binding : old_bindings) {
+        const auto &column = get.GetColumnIds().at(binding.column_index.GetIndexUnsafe());
+        require(column.HasPrimaryIndex() && !column.IsVirtualColumn() && !column.HasChildren(),
+            "unsupported native source column");
+        const auto index = column.GetPrimaryIndex();
+        require(index < actual_bindings.size(), "native fragment input column mismatch");
+        expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(source.types[index], actual_bindings[index]));
+    }
+    auto projection = d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(), std::move(expressions));
+    projection->children.push_back(std::move(bound.plan));
+    projection->ResolveOperatorTypes();
+    require(same_types(std::vector<d::LogicalType>(projection->types.begin(), projection->types.end()),
+        std::vector<d::LogicalType>(get.types.begin(), get.types.end())), "native fragment projected schema mismatch");
+    replacer.AddReplacements(old_bindings, projection->GetColumnBindings());
+    used.insert(source.port);
+    op = std::move(projection);
+}
+}
+
+namespace native_fragment_detail {
+void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOperator> &root,
+    const std::map<uint32_t, const NativeFragmentInput *> &by_port, const std::vector<d::LogicalType> &types,
+    std::map<d::TableIndex,uint32_t> *shared_references) {
+    auto binder = d::Binder::CreateBinder(*connection.context);
+    d::LogicalPlanStatement statement(std::move(root));
+    auto bound = binder->Bind(static_cast<d::SQLStatement &>(statement));
+    root = std::move(bound.plan);
+    d::ColumnBindingReplacer replacer;
+    std::set<uint32_t> used;
+    replace_sources(root, *binder, by_port, used, replacer, shared_references);
+    require(used.size() == by_port.size(), "unused native fragment input");
+    replacer.VisitOperator(*root);
+    root->ResolveOperatorTypes();
+    d::Planner::VerifyPlan(*connection.context, root);
+    require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), types),
+        "native fragment rebuilt result type mismatch");
+}
+}
+
+NativeLogicalPlan copy_native_logical_plan(d::Binder &binder, NativeLogicalPlan &source) {
+    NativeLogicalPlan result;
+    // An unused aggregate index can legally overlap an imported child's active
+    // index. The pinned deep copier maps all three aggregate indices, including
+    // unused ones, and would overwrite that child's replacement. Give only
+    // conflicting unused slots fresh identities in a private copy first.
+    std::set<d::TableIndex> active;
+    d::idx_t next_index=0;
+    const auto remember=[&](d::TableIndex index) {
+        if(!index.IsValid())return;
+        require(index.index<std::numeric_limits<d::idx_t>::max()-1,"native copy table index exhausted");
+        next_index=std::max(next_index,index.index+1);
+    };
+    const auto collect=[&](const auto &self,d::LogicalOperator &op)->void {
+        for(const auto index:op.GetTableIndex())remember(index);
+        for(const auto &binding:op.GetColumnBindings()) {remember(binding.table_index);active.insert(binding.table_index);}
+        for(auto &child:op.children)self(self,*child);
+    };collect(collect,*source.root);
+    const auto unused=[&](d::LogicalOperator &op,const auto &visit) {
+        if(op.type!=d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)return;
+        auto &aggregate=op.Cast<d::LogicalAggregate>();
+        if(aggregate.groups.empty())visit(aggregate.group_index);
+        if(aggregate.expressions.empty())visit(aggregate.aggregate_index);
+        if(aggregate.grouping_functions.empty())visit(aggregate.groupings_index);
+    };
+    bool conflict=false;
+    const auto detect=[&](const auto &self,d::LogicalOperator &op)->void {
+        unused(op,[&](d::TableIndex &index){conflict|=index.IsValid() && active.count(index);});
+        for(auto &child:op.children)self(self,*child);
+    };detect(detect,*source.root);
+    d::unique_ptr<d::LogicalOperator> normalized;
+    if(conflict) {
+        normalized=source.root->Copy(binder.context);
+        const auto normalize=[&](const auto &self,d::LogicalOperator &op)->void {
+            unused(op,[&](d::TableIndex &index){if(index.IsValid() && active.count(index)) {
+                require(next_index<std::numeric_limits<d::idx_t>::max(),"native copy table index exhausted");
+                index=d::TableIndex(next_index++);
+            }});
+            for(auto &child:op.children)self(self,*child);
+        };normalize(normalize,*normalized);
+    }
+    d::LogicalOperatorDeepCopy copy(binder, nullptr);
+    result.root = copy.DeepCopy(conflict?normalized:source.root);
+    result.names = source.names; result.types = source.types;
+    if (source.shared_references.empty()) return result;
+    // DeepCopy remaps relation indexes and may restore projection maps with
+    // projections. Native CTERef occurrences retain traversal order.
+    const auto references = [](d::LogicalOperator &root) {
+        std::vector<d::LogicalCTERef *> refs;
+        const auto visit = [&](const auto &self, d::LogicalOperator &op) -> void {
+            if (op.type == d::LogicalOperatorType::LOGICAL_CTE_REF) refs.push_back(&op.Cast<d::LogicalCTERef>());
+            for (auto &child : op.children) self(self,*child);
+        };
+        visit(visit,root); return refs;
+    };
+    const auto before = references(*source.root), after = references(*result.root);
+    require(before.size() == after.size(), "native shared copy changed reference count");
+    for (size_t i = 0; i < before.size(); ++i) {
+        const auto found = source.shared_references.find(before[i]->table_index);
+        if (found != source.shared_references.end())
+            result.shared_references.emplace(after[i]->table_index, found->second);
+    }
+    require(result.shared_references.size() == source.shared_references.size(), "native shared copy lost reference");
+    return result;
+}
+
+NativeRowDomainBinding::NativeRowDomainBinding(d::LogicalOperator &root,bool zero)
+    : root_(&root),bindings_(root.GetColumnBindings()),types_(root.types),zero_(zero) {}
+
+void NativeRowDomainBinding::validate(d::LogicalOperator &root) const {
+    require(&root==root_ && root.GetColumnBindings()==bindings_ && root.types.size()==types_.size(),
+        "native row-domain proof belongs to another root/layout");
+    for(size_t i=0;i<types_.size();++i)
+        require(root.types[i].EqualsIncludingCollation(types_[i]),"native row-domain proof type changed");
+    require(!types_.empty(),"native row-domain proof has no private output");
+    if(zero_)require(types_.size()==1 && types_[0]==d::LogicalType::BIGINT,
+        "native zero-tuple carrier is not its canonical BIGINT slot");
+}
+
+NativeRowDomainBinding retain_native_row_domains(d::unique_ptr<d::LogicalOperator> &root,d::Binder &binder) {
+    require(bool(root),"native row-domain proof requires its actual root");
+    root->ResolveOperatorTypes();const bool zero=root->GetColumnBindings().empty();
+    detail::RowWitnesses witnesses;detail::retain_row_domains(root,binder,witnesses);
+    if(zero)require(root->GetColumnBindings().size()==1 && witnesses.count(root->GetColumnBindings()[0]),
+        "native zero-tuple root has no actual retained row witness");
+    NativeRowDomainBinding binding(*root,zero);binding.validate(*root);return binding;
+}
+
+
+} // namespace lemo

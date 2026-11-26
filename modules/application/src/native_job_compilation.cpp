@@ -1,7 +1,7 @@
 // Native adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // DAGScheduler.scala:516-542,646-735; Stage.scala:100-107; StageInfo.fromStage.
 #include "lemo/cli/native_job_compilation.hpp"
-#include "lemo/execution/metrics_completion.hpp"
+#include "lemo/cli/metrics_completion.hpp"
 #include "lemo/master/native_job.hpp"
 #include "lemo/plan/physical_nodes.hpp"
 #include "lemo/scheduler/native_stage_input.hpp"

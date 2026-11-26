@@ -4,3 +4,4 @@ lemo_module(lemo_plan modules/query/plan/src/source_inputs.cpp modules/query/pla
   modules/query/plan/src/physical_reuse.cpp modules/query/plan/src/physical_optimization.cpp)
 target_link_libraries(lemo_plan PUBLIC lemo_query_plan lemo_protocol)
 target_link_libraries(lemo_plan PUBLIC lemo_duckdb_types)
+target_link_libraries(lemo_plan PRIVATE lemo_storage_base)

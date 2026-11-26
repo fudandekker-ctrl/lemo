@@ -27,7 +27,7 @@ NativeExpressionSnapshot 是内部编译值，不是新 Task 线上格式，也�
 
 [prepare_native_grouping_key](../../modules/engine/duckdb/src/grouping.cpp) 在固定 DuckDB 上对原生表达式调用 ExpressionBinder::PushCollation，并用零行原生 hash dispatch 检查准备后各嵌套类型。返回完整原生键和 requires_representative；不执行用户表达式或数据，不生成自制 normalize/hash kernel。原有 native_grouping_type_supported 的比较绑定、类型资格及 INVALID_TYPE→不支持边界保留，键准备共用该实现；资格不等于表达式语义定义或分布证书。
 
-实际核读固定 DuckDB v2.0.0 `BindSelectNode` 分组正文：先复制原始表达式，再 PushCollation；需要 collation 时以准备后表达式分组，并额外绑定原生 first(original)，把选出值映射到该原值聚合。因而准备后的键不能直接替代用户选出的原始分组值。显式/默认 collation 和嵌套 collation 都需消费该事实；[prepare_native_aggregate_grouping](../../modules/query/native_planning/src/catalyst_aggregate.cpp)已在永久 Aggregate 上实现该适配：仅改写需要 collation 的 grouping，使用 ApplyFunctionExpression 承载原生键，以 first(original) 的 AggregateExpression 替换结果中的 group 使用，停止在已有 AggregateExpression 边界，保留其参数/FILTER；直接命中输出属性时重建同 name/ExprId/qualifier/metadata 的 Alias，外层表达式则保留原 Alias。重复等价键复用同一计算定义，已准备的 key 标记避免二次改写。输入要求已解析并先经 PullOutNondeterministic；原 child/hint 保留。该适配是后端必要语义准备，不是可选性能规则。默认 native Planner 在 Aggregation 提取 PhysicalAggregation 前调用后端 prepare_aggregate，随后仍沿原 AggUtils 批次拆分；不插入 Optimizer 批次。非 NULL 分组值以 KnownNotNull 包裹其代表值引用，依据是每个已产生的键组非空；普通 First 的空全局结果仍可为 NULL。仅处理普通 Aggregate；grouping sets 缺省键所需的 CASE(NULL key, NULL, representative) 尚未实现。
+实际核读固定 DuckDB v2.0.0 `BindSelectNode` 分组正文：先复制原始表达式，再 PushCollation；需要 collation 时以准备后表达式分组，并额外绑定原生 first(original)，把选出值映射到该原值聚合。因而准备后的键不能直接替代用户选出的原始分组值。显式/默认 collation 和嵌套 collation 都需消费该事实；[prepare_native_aggregate_grouping](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate.cpp)已在永久 Aggregate 上实现该适配：仅改写需要 collation 的 grouping，使用 ApplyFunctionExpression 承载原生键，以 first(original) 的 AggregateExpression 替换结果中的 group 使用，停止在已有 AggregateExpression 边界，保留其参数/FILTER；直接命中输出属性时重建同 name/ExprId/qualifier/metadata 的 Alias，外层表达式则保留原 Alias。重复等价键复用同一计算定义，已准备的 key 标记避免二次改写。输入要求已解析并先经 PullOutNondeterministic；原 child/hint 保留。该适配是后端必要语义准备，不是可选性能规则。默认 native Planner 在 Aggregation 提取 PhysicalAggregation 前调用后端 prepare_aggregate，随后仍沿原 AggUtils 批次拆分；不插入 Optimizer 批次。非 NULL 分组值以 KnownNotNull 包裹其代表值引用，依据是每个已产生的键组非空；普通 First 的空全局结果仍可为 NULL。仅处理普通 Aggregate；grouping sets 缺省键所需的 CASE(NULL key, NULL, representative) 尚未实现。
 
 生产消费者的新增接线状态为**仅源码，未编译、未运行、尚未验收**：在既有标量传输域内，默认 collation 对 plain VARCHAR 的键转换在 Project 中执行一次，Partial/Shuffle/Final 使用其实际输出；后继类型仍为 VARCHAR 时须沿 Project、分组输出和身份保持传输追溯原生 callable，并恢复校验当前绑定环境，不能再次按会话 collation 处理。Partial 的 First(false) 必须无 DISTINCT/FILTER，且参数是该实际准备键的原表达式；PartialMerge 与 Final 逐函数沿实际 producer 继承所依赖的当前分组槽，核对同一原函数、保留该 canonical key 和完整键/状态布局；单组 DISTINCT 的原两次 PartialMerge 也保留此证明。不增加阶段、Task wire 或状态值存储。此证明与 RewriteDistinctAggregates 的 gid=0 singleton First(true) 分开，不开放普通无证明 First。现有 native type/annotations/IO 门禁继续生效；显式带 collation 的业务输出/状态、嵌套键、DISTINCT 参数本身所需的转换、Expand 重写后 collation 业务键与 gid singleton 的等价关系、分组集扩展不由本批开放。
 
@@ -52,7 +52,7 @@ NativeExpressionSnapshot 是内部编译值，不是新 Task 线上格式，也�
 
 ### 永久表达式的局部原生编译
 
-[接口](../../modules/query/native_planning/include/lemo/native_planning/catalyst_expression.hpp)与[实现](../../modules/query/native_planning/src/catalyst_expression.cpp)归独立 `cspark_catalyst_duckdb`，仅链接永久表达式库和独立 DuckDB 语义库，CMake 禁止其反向依赖旧全局 planner、executor 或角色实现。源码位于 native_planning 适配目录，不消费旧全局关系规划器；include 所有者因此允许该适配目录引用 catalyst，树与纯 DuckDB 语义库的依赖方向不变。
+[接口](../../modules/query/native_planning/include/lemo/native_planning/catalyst_expression.hpp)与[实现](../../modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp)归独立 `cspark_catalyst_duckdb`，仅链接永久表达式库和独立 DuckDB 语义库，CMake 禁止其反向依赖旧全局 planner、executor 或角色实现。源码位于 native_planning 适配目录，不消费旧全局关系规划器；include 所有者因此允许该适配目录引用 catalyst，树与纯 DuckDB 语义库的依赖方向不变。
 
 CatalystExpressionCompiler 借用调用者的 DuckDB Connection，并持有固定 AttributeSeq 输入快照。compile 要求表达式已解析，先按 [BindReferences](catalyst-expressions.md#boundreference-与局部槽位绑定) 冻结槽位，再递归生成一棵 DuckDB 原生表达式。当前 Literal→BoundConstantExpression、BoundReference→BoundReferenceExpression、Alias→子表达式加原生别名、And/Or→BoundConjunctionExpression、IsNull/IsNotNull→BoundOperatorExpression、Coalesce→原生 OPERATOR_COALESCE，If/CaseWhen→BoundCaseExpression（缺省 ELSE 为同类型原生 NULL），GetStructField→局部绑定的 struct_extract_at，GetArrayStructFields→直接构造的原生 list_transform/lambda，ArrayTransform→[逐层捕获与索引适配的原生 list_transform/lambda](catalyst-expressions.md#array-transform-native)，GetMapValue→局部绑定的 map_extract_value，Empty2Null→原生单次求值 invoke/strlen/CASE，EqualTo/EqualNullSafe/LessThan/LessThanOrEqual/GreaterThan/GreaterThanOrEqual/Not→带原生 collation 准备的比较与原生 OPERATOR_NOT，Cast→经原生事实验收的 CAST/TRY_CAST，GetArrayItem→独立语义库的原生 invoke/lambda/CASE/list_extract 组合，详见[数组索引适配及限制](catalyst-expressions.md#普通数组索引的原生差距)。检查槽位范围、输入/声明类型及原生返回类型的一致性，不把类型不符修成隐式 Cast，不调用 SQL Parser 或全局关系 Planner。
 
@@ -196,7 +196,7 @@ for_each_chunk 使用独立 DuckDB scan state，回调只借用当前只读批�
 
 DuckDB ResultEquals 不适合作为计划等价：它会 GetRows，使用近似结果比较，并包含无序比较分支；本接口不复用该测试比较函数。原生列集合本身是 LocalRelation 数据边界的必要存储，不用于普通 Task 算子之间的强制物化；这不是新的通用 Task I/O、Shuffle 格式或跨实例 bind data 恢复协议。
 
-[duckdb_local_relation_data](../../modules/engine/duckdb/tests/local_relation_data_test.cpp)只链接独立语义库，用真实 DuckDB 生成批次、存储和比较，覆盖类型/列数拒绝、typed empty、零列 tuple、输入选择向量与批次释放、重复/顺序、近似浮点反例、NULL/NaN/正负零、字符串 collation、嵌套 struct/list/map/decimal、5001 行尾批次、四线程读取、回调失败及 owner 销毁。测试使用 SQL 生成夹具，生产实现不接收 SQL。正式 [LocalRelation/统计与 newInstance](catalyst-logical-plan.md#local-relation) 已接入永久规划库的只读数据合同；[catalyst_local_relation.cpp](../../modules/query/native_planning/src/catalyst_local_relation.cpp)归 cspark_catalyst_duckdb，单向组合规划库和原生数据服务并独立验证；本数据测试本身不证明其 LP 行为。[空关系传播的当前类型分支](catalyst-rules.md#propagate-empty)已另行接入；完整批次/Task 执行尚未接入，也未生成 wire 数据或真实 Shuffle/表输出。
+[duckdb_local_relation_data](../../modules/engine/duckdb/tests/local_relation_data_test.cpp)只链接独立语义库，用真实 DuckDB 生成批次、存储和比较，覆盖类型/列数拒绝、typed empty、零列 tuple、输入选择向量与批次释放、重复/顺序、近似浮点反例、NULL/NaN/正负零、字符串 collation、嵌套 struct/list/map/decimal、5001 行尾批次、四线程读取、回调失败及 owner 销毁。测试使用 SQL 生成夹具，生产实现不接收 SQL。正式 [LocalRelation/统计与 newInstance](catalyst-logical-plan.md#local-relation) 已接入永久规划库的只读数据合同；[catalyst_local_relation.cpp](../../modules/query/native_planning/src/catalyst_binding/catalyst_local_relation.cpp)归 cspark_catalyst_duckdb，单向组合规划库和原生数据服务并独立验证；本数据测试本身不证明其 LP 行为。[空关系传播的当前类型分支](catalyst-rules.md#propagate-empty)已另行接入；完整批次/Task 执行尚未接入，也未生成 wire 数据或真实 Shuffle/表输出。
 
 ## 来源、字段与执行片段
 
@@ -344,7 +344,7 @@ Worker 的 [native_plan.cpp](../../modules/engine/executor/src/native_plan.cpp) 
 <a id="catalyst-query-ingress"></a>
 ## PG owned描述直接进入永久Catalyst LP
 
-[build_catalyst_query](../../modules/query/native_planning/include/lemo/native_planning/catalyst_query.hpp)及[实现](../../modules/query/native_planning/src/catalyst_query.cpp)归独立backend adapter库cspark_catalyst_ingress：消费PG现有NativeQuery，直接返回catalyst::LogicalPlan::Ptr，不构造DuckDB全局LogicalOperator。默认生产入口保留旧链；显式coordinator --planning-engine spark已消费此入口并完成限定read真实PG/Worker验证，见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。PG前端不链接DuckDB/Catalyst，描述仍通过既有owned边界交给backend。
+[build_catalyst_query](../../modules/query/native_planning/include/lemo/native_planning/catalyst_query.hpp)及[实现](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)归独立backend adapter库cspark_catalyst_ingress：消费PG现有NativeQuery，直接返回catalyst::LogicalPlan::Ptr，不构造DuckDB全局LogicalOperator。默认生产入口保留旧链；显式coordinator --planning-engine spark已消费此入口并完成限定read真实PG/Worker验证，见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。PG前端不链接DuckDB/Catalyst，描述仍通过既有owned边界交给backend。
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`依据：已核读basicLogicalOperators.scala的Project/Filter/Join/SubqueryAlias合同、LogicalPlanSuite的真实节点遍历/流标记、DataSourceV2Relation.scala:43–65及Table.java:43–85。此处是PG适配，未移植Spark parser；AstBuilder的查询结果/关系包装入口仅作分层参照，不宣称已搬完整parser或其suite。复用已有永久节点及DuckDB类型/比较绑定，不另造operator树。
 
@@ -371,7 +371,7 @@ ReadBuilder新增测试覆盖同源多occurrence、fresh builder、原query变�
 
 实际输入仍是 PG 已绑定的 owned 表示。只读核对原 `plan_adapter.c`：BoolExpr 的 AND/OR 已保留全部 args，NOT 已映射为固定 Scalar("not")；BooleanTest 已映射 IsNull/IsNotNull 或固定 distinct_from/Not 组合。原 DTO validator 允许多元连接，沿既有 scalar contract 核固定操作名和 arity，不是待解析函数调用。本包不修改 PG、DTO/wire、名称查找或权限流程。
 
-[Builder::scalar_value](../../modules/query/native_planning/src/catalyst_query.cpp)对至少两个已绑定 BOOLEAN 参数按原顺序逐个适配，再复用既有 `PredicateHelper::build_balanced_predicate` 组成永久二元 And/Or；不扁平化跨不同操作的子树，不去重/排序叶子，不在 adapter 求值或化简。相邻成对构造避免为宽 BoolExpr 生成线性深度链；额外 n-2 个永久连接节点计入已有共享100000 entry预算，原 DTO 深度/每节点宽度检查保留。NOT 仅接受一个实际 BOOLEAN child；`<>` 为 Not(原生已绑定 EqualTo)，distinct_from 为 Not(原生已绑定 EqualNullSafe)，后两者新增的 Not 也计预算。BooleanTest 的双重 Not 保留给原优化器处理，不提前改写原表达式的求值结构。
+[Builder::scalar_value](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)对至少两个已绑定 BOOLEAN 参数按原顺序逐个适配，再复用既有 `PredicateHelper::build_balanced_predicate` 组成永久二元 And/Or；不扁平化跨不同操作的子树，不去重/排序叶子，不在 adapter 求值或化简。相邻成对构造避免为宽 BoolExpr 生成线性深度链；额外 n-2 个永久连接节点计入已有共享100000 entry预算，原 DTO 深度/每节点宽度检查保留。NOT 仅接受一个实际 BOOLEAN child；`<>` 为 Not(原生已绑定 EqualTo)，distinct_from 为 Not(原生已绑定 EqualNullSafe)，后两者新增的 Not 也计预算。BooleanTest 的双重 Not 保留给原优化器处理，不提前改写原表达式的求值结构。
 
 WHERE、Join ON、HAVING 与投影共用原 scalar 入口及各自 visible 输出；比较先按原生type-only Binder准备共同输入类型及显式Cast，再核验同型绑定，布尔孩子必须确为BOOLEAN。已认证算术在各真实scalar作用域的扩展归[B03](catalyst-rules.md#optimizer-basic-sql-closure)，原位置专用predicate_offsets参数已删除。原子节点和子查询/生成器/类型等未资格叶子仍明确拒绝。Analyzer 承接实际 Not 与 EqualNullSafe，并逐层核作用域、resolved、输入类型和当前原生比较事实；Optimizer Before/After、Task compiler 原本已有这些永久类，不增加绕过它们的执行通道。
 
@@ -385,7 +385,7 @@ WHERE、Join ON、HAVING 与投影共用原 scalar 入口及各自 visible 输�
 
 兼容实现已接入，产品构建、限定C++/真实PG验证和独立修订复审已完成。只接受单SELECT block/单Existing fixed input、原WHERE和最终public Project；row_number/rank/dense_rank零参数native BIGINT、global空partitionSpec、同一非空direct input attribute ORDER（完整ASC/DESC/NULL标志），UP→CURRENT ROW的ROWS或同形RANGE，无offset/expression/calendar/exclusion。其余函数/PARTITION/mixed spec、GROUPS/其他frame、Aggregate/group/HAVING/join/多block/subquery/DISTINCT/ProjectSet和terminal ORDER/LIMIT/OFFSET组合明确拒绝；未扩大前端、DTO、wire或执行阶段。
 
-[Builder::window](../../modules/query/native_planning/src/catalyst_query.cpp)在既有WHERE后构造原Window，保完整child（含隐藏ORDER字段），私有native binder绑定排名定义、actual内部Rank ORDER和canonical required ROWS；然后原最终Project按实际1-based slot属性裁列/重排/别名。Application在Session前已有OptimizerRead Before严格证明，因此不依赖稍后Analyzer补frame/order，不伪造analyzed标记。真正默认Analyzer/Optimizer/Planner/EnsureRequirements/RDD/EP仍按原路径运行，Single Shuffle/Sort由原准备拥有，不由adapter合成。
+[Builder::window](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)在既有WHERE后构造原Window，保完整child（含隐藏ORDER字段），私有native binder绑定排名定义、actual内部Rank ORDER和canonical required ROWS；然后原最终Project按实际1-based slot属性裁列/重排/别名。Application在Session前已有OptimizerRead Before严格证明，因此不依赖稍后Analyzer补frame/order，不伪造analyzed标记。真正默认Analyzer/Optimizer/Planner/EnsureRequirements/RDD/EP仍按原路径运行，Single Shuffle/Sort由原准备拥有，不由adapter合成。
 
 `window_slots_`独立保存actual Window Alias属性，引用必须空children/relation/column/qualifier、正1-based范围、同native类型且在当前visible域；不能在WHERE/Window ORDER输入引用尚未发布slot。每个call新Alias/ExprId，同slot重复引用保持common属性身份，每个public投影仍有独立Alias身份。PG已按equal(WindowFunc)去重，公开重复标签仍归原PG RowDescription/Portal，内部__pg_col_N唯一名约束不变；不凭label重绑定或合并值。原function OID/namespace/EXECUTE与relation ACL仍由现有PG前端检查。
 
@@ -415,7 +415,7 @@ db5e1c7e全6文件独立固定源码快照审查确认上述fixture P2、未发�
 <a id="bound-query-block-ingress"></a>
 ### PG 已绑定多查询块的结构与身份适配（源码已写入，未运行）
 
-[入口实现](../../modules/query/native_planning/src/catalyst_query.cpp)不再限制 native_blocks.size()==1/native_root==1。先执行原 validate_native_query，对已验证的 root、SELECT input.query 和 set left/right 边递归构造永久 LP；每次输入出现使用新的栈上 Builder，其 attributes、aggregate/window/grouping slots 互不共享。相同 query ID 被不同 occurrence 引用时分别展开，扫描和公开 Alias 都获得各自 ExprId，不以 query ID、名字或 schema 相等复用一次执行或字段身份。read builder 和既定连接服务仍来自原查询，未新增运行时/cache/物化权威。
+[入口实现](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)不再限制 native_blocks.size()==1/native_root==1。先执行原 validate_native_query，对已验证的 root、SELECT input.query 和 set left/right 边递归构造永久 LP；每次输入出现使用新的栈上 Builder，其 attributes、aggregate/window/grouping slots 互不共享。相同 query ID 被不同 occurrence 引用时分别展开，扫描和公开 Alias 都获得各自 ExprId，不以 query ID、名字或 schema 相等复用一次执行或字段身份。read builder 和既定连接服务仍来自原查询，未新增运行时/cache/物化权威。
 
 FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置和 field ID 接到当前 block 的 1-based occurrence；先核宽度与 native 类型，再包装原 SubqueryAlias。每个 block 返回前核公开输出的宽度、顺序、声明名称及 native 类型，名称仅用于公开合同校验，不用于列查找。child 的原始输入字段和聚合槽不进入父 scope；词法 parent 字段本身不授权捕获，outer/scalar-subquery marker 仍走未支持分支。PG 已完成 CTE/FROM 绑定，不引入 CTE 名称表、UnresolvedRelation、名称/星号/View 解析或前端规则补齐。
 
@@ -432,7 +432,7 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 <a id="bound-values-input"></a>
 ### PG 已绑定 VALUES 到原生 LocalRelation（源码已写入，未运行）
 
-2026-11-26 `508b6b268` 已发布 main。沿原 [catalyst_query](../../modules/query/native_planning/src/catalyst_query.cpp) 接入 NativeQueryInputKind::Values。真实入口 NativeReadPlanningApplication.compile 传入既有 NativePlanningConnection 受控连接，而非只传裸 Connection 引用；Builder 将同一 NativeInlineTableEvaluator 传入每次 FROM/集合递归。原裸引用重载继续支持不持物化数据的结构适配，遇 VALUES 明确要求实际 native owner，不创造借用连接或 custom-deleter owner。类型/身份验证、原 Analyzer/Optimizer Before/After 检查、QueryExecution 及实际 Task lowering 均保留。
+2026-11-26 `508b6b268` 已发布 main。沿原 [catalyst_query](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp) 接入 NativeQueryInputKind::Values。真实入口 NativeReadPlanningApplication.compile 传入既有 NativePlanningConnection 受控连接，而非只传裸 Connection 引用；Builder 将同一 NativeInlineTableEvaluator 传入每次 FROM/集合递归。原裸引用重载继续支持不持物化数据的结构适配，遇 VALUES 明确要求实际 native owner，不创造借用连接或 custom-deleter owner。类型/身份验证、原 Analyzer/Optimizer Before/After 检查、QueryExecution 及实际 Task lowering 均保留。
 
 每个 VALUES input occurrence 分配独立 AttributeReference/ExprId，按原 input.schema 字段顺序/类型/NULL 声明构造输出，经原 SubqueryAlias 进入当前 block 的 occurrence+field-ID 映射；共享 query block 重复出现时按原 LocalRelation.new_instance() 复用同一 immutable data、重新分配字段身份。模板仅在本次构造栈中按同一 input 描述地址共享，不跨查询、不过期重用 native source；不新增运行时缓存。行单元在空 visible scope 中沿既有 scalar 绑定，不能捕获前一个输入、聚合/Window 或外层字段。PG 已选择最终列类型；需要对齐时安装原 native-bound Cast，不调用 findCommonTypes/common_type，也不重新解析 VALUES SQL、列名或别名。要求 resolved/foldable/deterministic 及实际 native evaluable 事实，额外 Cast 计入原展开预算。未知数值分析提示、生成器/相关表达式及未资格标量留原拒绝域，本包不补全类型策略或旧全局 binder。
 
@@ -445,7 +445,7 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 <a id="bound-integer-range-input"></a>
 ### 已绑定整数序列到 Range 域（源码已写入，未运行）
 
-2026-11-26 `d93685498` 已发布 main。[Builder::integer_series](../../modules/query/native_planning/src/catalyst_query.cpp) 接入 NativeQueryInputKind::IntegerSeries 的 **固定参数、无 ordinality、可用非零步长** 到原 Range 主干。PG 已完成函数/OID、类型与 input schema 的选择；入口不再解析 generate_series 名称或调用旧全局 Binder。首域为现有描述允许的 INTEGER/BIGINT、现有 scalar adapter 能绑定且 native foldable/consistent 的参数；不把这个 Range 降低包算作通用 GenerateExec 完成。通用 outer/terminate/关联输入、ProjectSet/ordinality 与按需报错等仍归 [GenerateExec 原清单](spark-plan.md#operator-migration-register)，本包未改其运行协议。
+2026-11-26 `d93685498` 已发布 main。[Builder::integer_series](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp) 接入 NativeQueryInputKind::IntegerSeries 的 **固定参数、无 ordinality、可用非零步长** 到原 Range 主干。PG 已完成函数/OID、类型与 input schema 的选择；入口不再解析 generate_series 名称或调用旧全局 Binder。首域为现有描述允许的 INTEGER/BIGINT、现有 scalar adapter 能绑定且 native foldable/consistent 的参数；不把这个 Range 降低包算作通用 GenerateExec 完成。通用 outer/terminate/关联输入、ProjectSet/ordinality 与按需报错等仍归 [GenerateExec 原清单](spark-plan.md#operator-migration-register)，本包未改其运行协议。
 
 **身份、类型和参数。** 复用 VALUES 包接入的受控 NativePlanningConnection/NativeInlineTableEvaluator；每个 input occurrence 从独立 Range/Project 或 LocalRelation output 进入原 SubqueryAlias，再按 occurrence+PG field ID 供后续引用。参数在空 visible scope 经原 scalar/native constant compiler 绑定与求值，不捕获表字段、外层/聚合/Window 槽，也不生成整条 SQL。要求实际结果类型仍是 PG 已声明的 INTEGER/BIGINT；基数复用 common/integer_series.cpp 的 strict NULL 优先、方向判定和完整 signed row-index admission。NULL（包括另一个参数为零步长）或反向域产生真实 typed empty LocalRelation，不造一行 NULL；超出原 signed row-index 合同明确拒绝，不截断。INTEGER 输出通过原 native-bound Cast 和 Alias 对齐，Range 本身保持固定 Spark BIGINT 字段。
 
@@ -481,7 +481,7 @@ PG 把只有 GROUP BY 的块也标为 aggregation；非空既有 INTEGER/BIGINT 
 
 以下为此前限定输入域的历史证据；当前源码边界以上节为准。
 
-2026-11-24 [Builder::terminal](../../modules/query/native_planning/src/catalyst_query.cpp)已接入单个固定输入、非聚合/Join terminal的正LIMIT及可选非负OFFSET；产品构建已通过；五项C++/工程聚焦及正式PG spark-read通过，**d2bd3990独立固定快照审查未发现可操作问题**。有序首域要求每个ORDER BY是已出现在实际直接投影中的Column，可保重排、别名、同值多投影、多键独立ASC/DESC与NULL顺序。其构造从真实Project开始，按global Sort→Offset→原Limit::apply形成永久节点；无序正LIMIT沿同一helper省略Sort，不注入排序或强制TopK。原SpecialLimits选择、严格阈值与fallback不变，后续[TopK](rdd-core.md#native-take-ordered-rdd)/[CollectLimit](rdd-core.md#native-collect-limit-rdd)仍拥有各自执行域；LP构造不代表策略fallback的所有执行形状已经接通。
+2026-11-24 [Builder::terminal](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)已接入单个固定输入、非聚合/Join terminal的正LIMIT及可选非负OFFSET；产品构建已通过；五项C++/工程聚焦及正式PG spark-read通过，**d2bd3990独立固定快照审查未发现可操作问题**。有序首域要求每个ORDER BY是已出现在实际直接投影中的Column，可保重排、别名、同值多投影、多键独立ASC/DESC与NULL顺序。其构造从真实Project开始，按global Sort→Offset→原Limit::apply形成永久节点；无序正LIMIT沿同一helper省略Sort，不注入排序或强制TopK。原SpecialLimits选择、严格阈值与fallback不变，后续[TopK](rdd-core.md#native-take-ordered-rdd)/[CollectLimit](rdd-core.md#native-collect-limit-rdd)仍拥有各自执行域；LP构造不代表策略fallback的所有执行形状已经接通。
 
 2026-11-25 普通无LIMIT的ORDER BY支持已直接投影属性及单固定来源的隐藏直接列，不注入Offset或Limit，连接[固定单来源普通全局排序](rdd-core.md#native-fixed-source-global-sort)。当时有slice要求正LIMIT及原INTEGER范围；该限制已由[可选切片源码](#bound-terminal-output-scope)替代。新增ingress源码断言根节点、直接Project子节点及真实键身份，保留现有LIMIT与拒绝断言；本增量未编译、未运行测试，前述2026-11-24运行证据不覆盖该新增路径。
 
@@ -529,7 +529,7 @@ WHERE 与 Join ON 使用同一已认证 scalar/比较构造和实际字段作用
 
 ### 固定来源分片输入域
 
-[SourcePartitionDomain](../../modules/query/plan/include/lemo/plan/source_partitions.hpp)仅借用固定ranges和empty标志，不能保留该同步视图；拒绝vector临时值。分片、打包、完整覆盖校验原算法移至domain入口，原FixedSource四个API保留签名、默认参数和函数地址兼容。未分配SourceId/ValueId/Task port，不构造不完整FixedSource。私有[fixed_source](../../modules/query/native_planning/src/fixed_source.cpp)共享原query固定schema/snapshot四项检查及physical footer转换；原错误身份、顺序、重复文件occurrence、rowgroup覆盖/预算和file_row_number碰撞保护保持。它不发现latest、不打开新reader，不改变metadata read pin所有者。
+[SourcePartitionDomain](../../modules/query/plan/include/lemo/plan/source_partitions.hpp)仅借用固定ranges和empty标志，不能保留该同步视图；拒绝vector临时值。分片、打包、完整覆盖校验原算法移至domain入口，原FixedSource四个API保留签名、默认参数和函数地址兼容。未分配SourceId/ValueId/Task port，不构造不完整FixedSource。私有[fixed_source](../../modules/query/native_planning/src/fixed_source/fixed_source.cpp)共享原query固定schema/snapshot四项检查及physical footer转换；原错误身份、顺序、重复文件occurrence、rowgroup覆盖/预算和file_row_number碰撞保护保持。它不发现latest、不打开新reader，不改变metadata read pin所有者。
 
 本批native Analyzer能力检查和collation组件仍只到原生表达式绑定边界；实际Session/PG入口选择及SparkPlan→运行图尚待接入，不能以组件测试宣称生产切换。
 

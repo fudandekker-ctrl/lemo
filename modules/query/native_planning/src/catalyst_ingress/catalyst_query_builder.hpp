@@ -1,0 +1,70 @@
+#pragma once
+
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/native_planning/catalyst_inline_table.hpp"
+#include "lemo/native_planning/catalyst_query.hpp"
+#include <map>
+#include <set>
+#include <stdexcept>
+
+namespace lemo::catalyst_ingress_detail {
+namespace c = catalyst;
+namespace d = duckdb;
+
+inline void require(bool value, const char *message) {
+    if (!value) throw std::invalid_argument(message);
+}
+
+// Construction-local immutable VALUES templates. The descriptor address is
+// valid only during this build; no query/cache/execution handle is retained.
+using BoundValues = std::map<const NativeQueryInput *,execution::PlanningBorrow<const c::LocalRelation>>;
+class Builder : private c::PredicateHelper {
+public:
+    Builder(d::Connection &connection, NativeQueryTable::ReadBuilder read_builder,size_t &expanded_entries,BoundValues &bound_values,
+            execution::PlanningBorrow<const NativeInlineTableEvaluator> inline_values = {})
+        : connection_(connection), read_builder_(std::move(read_builder)),expanded_entries_(expanded_entries),
+          bound_values_(bound_values),inline_values_(inline_values) {}
+    c::LogicalPlan::Ptr build(const NativeQuery &query);
+private:
+    void consume_entries(size_t count);
+    c::LogicalPlan::Ptr build_block(const NativeQuery &query,uint32_t id);
+    c::LogicalPlan::Ptr values(const NativeQueryInput &input);
+    execution::PlanningBorrow<const c::LocalRelation> materialize_constants(
+            c::LogicalPlan::Attributes output,c::ResolvedInlineTable::Rows rows);
+    c::LogicalPlan::Ptr integer_series(const NativeQueryInput &input);
+    c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const;
+    c::LogicalPlan::Ptr align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan);
+    c::LogicalPlan::Ptr align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child);
+    c::LogicalPlan::Ptr build_set(const NativeQuery &query,const NativeQueryBlock &block);
+    bool offset_descriptor(const Expression &value) const;
+    c::Expression::Ptr column_offset(const Expression &descriptor,const c::LogicalPlan::Attributes &input,
+            c::AttributePtr replacement={});
+    c::LogicalPlan::Ptr terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project);
+    c::LogicalPlan::Ptr window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child);
+    c::LogicalPlan::Ptr aggregate(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child);
+    void coerce_comparison_inputs(c::Expression::Ptr &left, c::Expression::Ptr &right,
+            d::ExpressionType operation, const c::LogicalPlan::Attributes &visible);
+    bool same_group_descriptor(const Expression &left,const Expression &right);
+    c::Expression::Ptr scalar(const Expression &value,const c::LogicalPlan::Attributes &visible);
+    c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible);
+    struct OuterScope { const Builder *builder; uint32_t block; c::LogicalPlan::Attributes visible; };
+    std::vector<OuterScope> outer_;
+    c::LogicalPlan::Attributes quantified_output_;
+    const NativeQuery *query_=nullptr;
+    uint32_t block_id_=0;
+    d::Connection &connection_;
+    const NativeQueryTable::ReadBuilder read_builder_;
+    size_t &expanded_entries_; // Stack-local translation budget; never stored in the planning graph.
+    BoundValues &bound_values_; // Query-construction stack only; no materialization or output authority.
+    const execution::PlanningBorrow<const NativeInlineTableEvaluator> inline_values_; // Same owner frame only.
+    std::map<std::pair<uint32_t,uint32_t>,c::AttributePtr> attributes_;
+    // Construction-only binding of admitted group descriptors to Aggregate
+    // output identities; not a query-result cache or runtime state.
+    std::vector<std::pair<Expression,c::AttributePtr>> group_outputs_;
+    c::LogicalPlan::Attributes aggregate_slots_;
+    c::AttributePtr grouping_slot_;
+    c::LogicalPlan::Attributes window_slots_;
+    std::set<size_t> used_aggregate_slots_;
+};
+} // namespace lemo::catalyst_ingress_detail

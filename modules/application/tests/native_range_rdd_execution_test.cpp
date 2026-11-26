@@ -1,4 +1,5 @@
 #include <cctype>
+#include "lemo/master/task_scheduler.hpp"
 #include <cstdlib>
 #include <set>
 #include <algorithm>
@@ -915,7 +916,7 @@ int main() {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
-        }));
+        }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         auto binding=util::ThreadContext::bind_root();Directory directory;run(directory);directory.success=true;
         std::cout<<"Native Range natural slices/empty/default Session/Worker ordered replay passed\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}

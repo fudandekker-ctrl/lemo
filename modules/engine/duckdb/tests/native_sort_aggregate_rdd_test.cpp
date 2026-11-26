@@ -1,4 +1,5 @@
 #include "../../../../tests/native_sort_aggregate_fixture.hpp"
+#include "lemo/master/task_scheduler.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/duckdb/types.hpp"
@@ -332,7 +333,7 @@ int main() {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
-        }));
+        }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         auto root=util::ThreadContext::bind_root();f::Directory directory;
         DuckDBExecutor writer((directory.path/"writer").string());const auto file=directory.path/"input.parquet";
         writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT),(NULL,NULL),(1,20),(1,20),(2,NULL))t(key,value)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");

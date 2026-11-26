@@ -1,3 +1,4 @@
+#include "lemo/spark_task/scan.hpp"
 #include "native_rdd_compile_internal.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>

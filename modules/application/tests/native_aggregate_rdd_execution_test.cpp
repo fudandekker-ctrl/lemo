@@ -1,4 +1,5 @@
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/master/task_scheduler.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_analyzer_read.hpp"
@@ -1476,7 +1477,7 @@ int main() {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
-        }));
+        }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         auto binding=util::ThreadContext::bind_root();Directory directory;run(directory);directory.success=true;
         std::cout<<"Native Aggregate LP/default Session/two-Worker EP row bags and replay passed\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}

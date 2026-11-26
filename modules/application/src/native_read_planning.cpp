@@ -23,6 +23,7 @@
 #include "lemo/master/planning.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/fixed_input.hpp"
+#include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/rdd/thread_context.hpp"
@@ -51,6 +52,7 @@
 #include <set>
 #include <iostream>
 #include <sstream>
+#include <tuple>
 #if defined(__unix__) || defined(__APPLE__)
 #include <execinfo.h>
 #include <dlfcn.h>
@@ -577,6 +579,61 @@ util::CallSite capture_native_stack() {
 e::PlanningBorrow<const c::CatalogManager> make_bound_native_read_catalog(e::PlanningOwnerAccess &access) { return c::NodeFactory<BoundCatalogManager>::make(access); }
 NativeReadAnalysisDiagnostics::Ptr make_native_read_log_diagnostics(e::PlanningOwnerAccess &access) { return c::NodeFactory<LogDiagnostics>::make(access); }
 NativeSparkContext::NativeCallSiteCapture native_read_stack_call_site_capture() { return &capture_native_stack; }
+namespace {
+NativeReadPlanningApplication::Configure native_read_partition_configuration(
+    uint32_t partitions, const NativePlanningOptions &native_options) {
+    const auto count = static_cast<int32_t>(partitions);
+    const auto row_groups = native_options.source_row_group_splitting;
+    const auto packing = native_options.source_small_file_packing;
+    const auto target_bytes = native_options.source_partition_bytes;
+    const auto open_cost = native_options.source_file_open_cost_bytes;
+    return [count, row_groups, packing, target_bytes, open_cost, partitions](execution::PlanningOwnerAccess &access) {
+        NativeReadPlanningConfiguration configuration;
+        configuration.source_single_hash_aqe = true;
+        auto &options = configuration.session;
+        // This query's explicit native partition budget also
+        // supplies the Session-owned Range/LocalTable leaf policy.
+        options.planner.leaf_node_default_parallelism = count;
+        options.planner.join_selection.join_selection.num_shuffle_partitions = count;
+        options.preparations.requirements.num_shuffle_partitions = count;
+        options.preparations.requirements.default_num_shuffle_partitions = count;
+        options.preparations.adaptive_execution = false;
+        options.preparations.exchange_reuse = false;
+        options.preparations.subquery_reuse = false;
+        using Captures = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t>;
+        configuration.split = NativeFixedSplitProvider::make(access,
+            Captures(row_groups, packing, target_bytes, open_cost, partitions),
+            +[](execution::PlanningOwnerAccess &, const Captures &captures,
+                    physical::SourcePartitionDomain domain) {
+                auto result = std::get<0>(captures) ?
+                    physical::parquet_source_domain_partitions(domain, std::get<2>(captures)) :
+                    physical::fixed_source_domain_partitions(domain);
+                if (std::get<1>(captures)) result = physical::pack_source_domain_partitions(domain, std::move(result),
+                    std::get<2>(captures), std::get<3>(captures), std::get<4>(captures));
+                return result;
+            });
+        return configuration;
+    };
+}
+
+} // namespace
+
+NativeReadQueryPreparation prepare_native_read_query(
+    const NativeQuery &query, uint32_t partitions, const NativePlanningOptions &options,
+    bool aqe_enabled, bool coalesce_enabled) {
+    if (options.source_layout)
+        throw ClusterQueryError("0A000", "Spark read planning does not accept a source layout callback");
+    validate_native_query(query);
+    if (partitions == 0 || partitions > 4096)
+        throw std::invalid_argument("Spark read partition count must be 1..4096");
+    auto conf = sql::internal::SQLConf::create_native_safe();
+    conf->set_conf_string("spark.sql.adaptive.enabled", aqe_enabled ? "true" : "false");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", coalesce_enabled ? "true" : "false");
+    return {std::move(conf), native_read_partition_configuration(partitions, options),
+        physical::PlanIdentity{physical::PlanId(native_physical::compilation_identity()), 0},
+        physical::SessionId{native_physical::compilation_identity()}};
+}
+
 NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<NativePlanningRuntime> runtime,
         std::shared_ptr<NativeSparkContext> context)
     : planning_heap_(std::make_shared<e::PlanningHeapHost>()),

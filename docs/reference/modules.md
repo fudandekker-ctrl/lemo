@@ -16,9 +16,11 @@
 | 分布式运行 | `modules/distributed/` | 运行模型、任务协议、Master、Worker 及其客户端 |
 | 计算引擎适配 | `modules/engine/` | 类型、语义、原生片段、执行器和结果读取 |
 | 数据访问与元信息 | `modules/data/` | 存储访问、元信息客户端、已有目录/表/事务适配 |
-| 应用组装 | `modules/application/` | 原 entry 库及可执行程序；原桥接实现暂保原构建归属 |
+| 应用组装 | `modules/application/` | 可执行程序及管理命令；原生查询编译归 `lemo_query_compilation`，Spark 读查询装配归 `lemo_spark_read_application`，AQE 各阶段见下方构建依赖表，查询数据接入归 `lemo_query_data_adapter`。SQLConf 启动时由宿主传入调度线程探针，Master 调度器持有线程状态；编排层的结果执行适配仍调用 Master Coordinator |
 
 各 `.cmake` 文件由根工程通过 `include()` 加载，构建声明中的源码路径相对根工程解析；不能直接以子工程配置。根 CMake 保留依赖准备、加载顺序、跨模块依赖检查和测试注册；`cmake/Foundations.cmake`、`cmake/Frontend.cmake` 分别组装基础与前端选择并保留各自闭包检查。同一模块内客户端和服务实现保持独立链接入口，例如 [Worker 客户端](../../modules/distributed/worker/client.cmake)与[服务实现](../../modules/distributed/worker/server.cmake)。
+
+应用管理命令由可执行目标 `lemo` 编译，入口声明收在 `modules/application/src/admin_commands.hpp`。元信息管理命令通过元信息客户端访问服务，文件回执恢复复用 `lemo_query_data_adapter` 的持久交接接口，与集群写入共用同一锁和回执规则。 Spark 读规划的请求校验、SQLConf、编译身份、分区预算和固定来源拆分策略由 `native_read_planning.cpp` 组装，集群入口提供请求选项并接入元信息读取租约。 固定来源的目录解析、Iceberg 裁剪条件和重写文件筛选归 `fixed_sources.cpp`，集群入口提供目录配置和受管命名空间映射，并装配授权与租约回调。 规划子任务的固定快照绑定由 `metadata_read_scope.cpp` 组装，并复用独立的读取租约。 集群写入适配通过 `metadata_execution.cpp` 校验固定的 Iceberg 写入目标及覆盖、删除和重写约束，并装配准备、候选登记、提交和撤销回调；Master 负责选择 Attempt，元信息服务负责发布快照。
 
 独立 metadata 服务仍由 `services/catalog/CMakeLists.txt` 拥有，不与主工程跨工具链共享库对象。源码唯一归属检查扫描模块声明；runner 的源码指纹和 nightly 已准备制品校验均将 `modules/` 纳入构建输入。测试发现仍从原注册位置读取；后续迁移测试声明时须同步扩展发现规则，不能只移动 CMake 文本。
 
@@ -36,7 +38,7 @@ DPP 逻辑 `PartitionPruning/CleanupDynamicPruningFilters` 归 `lemo_spark_execu
 
 嵌套裁剪的 `SchemaPruning/SelectedField/ProjectionOverSchema` 纯表达式帮助归 `lemo_catalyst_expressions`，ScanOperation/LogicalRelation 的执行规则归 `lemo_spark_execution`；Subquery marker不引入反向依赖，见[嵌套裁剪 owner](spark-plan.md#nested-schema-pruning)。
 
-元信息查询优化规则归 `lemo_spark_execution`，具体 NativeMetadataOnlyQueryHost 归入口 `lemo_entry`（cli 路径），builtin 聚合资格 helper 仍归纯 native 适配；不让 native_planning 反向依赖 execution，见[元信息查询 owner](optimizer-framework.md#metadata-only-query)。
+元信息查询优化规则归 `lemo_spark_execution`，具体 NativeMetadataOnlyQueryHost 归 `lemo_spark_read_adapters`（cli 路径），builtin 聚合资格 helper 仍归纯 native 适配；不让 native_planning 反向依赖 execution，见[元信息查询 owner](optimizer-framework.md#metadata-only-query)。
 
 V2 connector predicate/scalar 描述与 typed V2ExpressionBuilder 归 Catalyst expressions；DataSourceUtils 的计划字段归一/分区拆分及 Strategy 委派归 execution，DPP 保同一公共 Predicate，见[转换 owner](catalyst-expressions.md#v2-expression-builder)。
 
@@ -62,7 +64,7 @@ InjectRuntimeFilter 与 RuntimeFilterBackend 规划绑定角色归 `lemo_catalys
 
 ScalarSubqueryReference 纯临时表达式归 expressions，MergeScalarSubqueries/聚合实现分类角色归 `lemo_catalyst_optimizer`；CTE 复用 plans，struct 绑定复用既有 native 服务，Session 注入及批次归 execution，无 optimizer → execution 反链，见[标量合并 owner](optimizer-framework.md#scalar-subquery-merging)。
 
-CollectMetricsExec、AggregatingAccumulator 的源生命周期和完成 adapter 归 `lemo_spark_execution`；Task103/metric receipt 的纯结构归 `lemo_protocol`（execution 新增此依赖），编译资格归 `lemo_spark_task`，DuckDB 状态和 runtime tap 归 `lemo_duckdb_planning`。后者依赖 `lemo_rdd` 的实际 TaskContext；关闭的 immutable batch owner 实现在 `lemo_duckdb_types`，RDD 仅持有 common 声明，不反向依赖 DuckDB。master 只调用 entry 注入的完成准备函数，不链接 execution 聚合实现，见[指标 owner](spark-aqe.md#collect-metrics-translation-design)。
+CollectMetricsExec、AggregatingAccumulator 的源生命周期归 `lemo_spark_execution`，Task 指标完成适配归应用侧 `lemo_metrics_completion`；Task103/metric receipt 的结构归 `lemo_protocol`，编译资格归 `lemo_spark_task`，DuckDB 状态和 runtime tap 归 `lemo_duckdb_planning`。后者依赖 `lemo_rdd` 的实际 TaskContext；关闭的 immutable batch owner 实现在 `lemo_duckdb_types`，RDD 仅持有 common 声明，不反向依赖 DuckDB。master 只调用 entry 注入的完成准备函数，不链接 execution 聚合实现，见[指标 owner](spark-aqe.md#collect-metrics-translation-design)。
 
 ## 查询执行源码导航
 
@@ -89,6 +91,8 @@ CollectMetricsExec、AggregatingAccumulator 的源生命周期和完成 adapter 
 
 ## 共享原生片段与完整规划的构建边界
 
+`modules/query/native_planning/src/` 按现有目标组织实现。完整查询规划在 `query/`，任务片段在 `fragment/`，Catalyst 绑定与入口分别在 `catalyst_binding/` 和 `catalyst_ingress/`，聚合状态绑定和固定来源分别在 `state_binding/` 和 `fixed_source/`。跨目标共用的实现头位于 `shared/`，由使用方显式相对包含；公共头继续使用 `lemo/native_planning/...`。 闭合区域的标量子查询证明和聚合证明分别位于 `query/physical_closed_scalar.cpp` 和 `query/physical_closed_aggregate.cpp`，区域装配仍由 `query/physical_closed.cpp` 负责。任务文件输入的 Parquet 绑定、范围校验和私有载体读取位于 `fragment/task_file_inputs.cpp`，任务图恢复仍由 `fragment/task.cpp` 负责。 片段来源注册与扫描回调、片段准入校验、计划复制与重绑定分别位于 `fragment_sources.cpp`、`fragment_admission.cpp`、`fragment_plan_copy.cpp`。 原生查询的固定来源注册和投影归 `query/query_sources.cpp`，分区覆盖字面量绑定和编码归 `query/query_partition_values.cpp`，DISTINCT 聚合准入归 `catalyst_binding/catalyst_distinct_qualification.cpp`，Catalyst 类型转换证明归 `catalyst_binding/catalyst_cast_proofs.cpp`，COUNT 分组集转换归 `catalyst_ingress/catalyst_grouping_sets.cpp`。 Catalyst 接入的共享构造状态由私有 `catalyst_query_builder.hpp` 持有。普通 SELECT 与集合查询共用的查询块装配、输出对齐、排序和分页归 `catalyst_query_blocks.cpp`；来源输入、窗口聚合槽位及标量表达式转换分别归对应实现。 分区执行与片段请求的校验分别在 `query/physical_partition_validation.cpp` 和 `query/physical_session_fragment_checks.cpp`；窗口排名与 NTILE、有界窗口、累计聚合状态分别由 `physical_session_window_rank.cpp`、`physical_session_window_bounded.cpp`、`physical_session_window_state.cpp` 实现。
+
 `lemo_native_fragment` 归现有 native_planning 域，拥有两条规划路径共用的原生片段编译/恢复、Task 封装与文件输入适配、状态/分布事实、Range/Offset/Rank 适配及引擎实例初始化。它公开依赖既有 `lemo_plan` 与 `lemo_duckdb_semantics`，不依赖完整规划桥、Spark Task、Catalyst 或入口实现。`lemo_spark_task` 消费该共享库；`lemo_duckdb_planning` 单向消费它，继续拥有完整查询绑定、分析、NativePlanningSession、物理区域构造、物理过滤证明和原生 AQE/Exchange 复用。持有 Catalyst 受管图引用的 `aggregate_state_binding.cpp` 单独归 `lemo_native_state_binding`，公开依赖 `lemo_catalyst_duckdb` 与 `lemo_native_fragment`；Spark Task 和完整规划侧共用该上层证书适配，纯原生共享层不反向依赖它。入口仍可组装两条规划路径，完整产品不会因拆库而省掉其实际需要的实现。
 
 共享 `fragment_compilation.hpp` 不声明全局查询规划；该声明归 `query_binding.hpp`，实现归 `query_binding.cpp`，沿用共享片段的同一版本和图校验。旧 `fragment.hpp` 保留兼容包含。共享 Runtime 的函数注册与私有绑定回调归 `runtime_functions.cpp`，不再从 query.cpp 取得初始化实现；原 Hash/比较事实归 `hash_contract.cpp`，不再从完整物理 builder 取得实现。函数名、校验顺序、格式字节、实例配置及状态所有权保持原合同。
@@ -111,7 +115,7 @@ CMake 检查纯原生共享层、证书适配与 Spark Task 都不能反向链�
 
 ## NativeRead Session 的编译单元
 
-`modules/application/src/native_read_session.cpp` 负责原 Session 组合、激活和协作者交接；Planner backend 的原生 key/aggregate 准入与构造实现位于 `modules/application/src/native_read_planner_backend.cpp`，经同目录私有头的工厂调用。两者仍归 `lemo_entry`，复用原 owner、GC 字段和构造顺序，不新增规划阶段或公开接口；按职责分开 include 与模板实例化，避免 Session 组合文件直接包含只为 backend 使用的原生编译器及聚合实现头。编译收益需在相同制品和构建条件下测量。
+`modules/application/src/native_read_session.cpp` 负责原 Session 组合、激活和协作者交接；Planner backend 的原生 key/aggregate 准入与构造实现位于 `modules/application/src/native_read_planner_backend.cpp`，经同目录私有头的工厂调用。两者仍归 `lemo_spark_read_application`，复用原 owner、GC 字段和构造顺序，不新增规划阶段或公开接口；按职责分开 include 与模板实例化，避免 Session 组合文件直接包含只为 backend 使用的原生编译器及聚合实现头。编译收益需在相同制品和构建条件下测量。
 
 ## Spark批扫描接缝
 
@@ -123,7 +127,7 @@ Catalyst connector/read角色及DataSourceV2ScanRelation沿现有lemo_catalyst_a
 
 `lemo_planning_owner` 单独拥有 `execution/planning_owner_executor.hpp/.cpp`，仅依赖标准库与 Threads；`lemo_spark_execution` 链接该基础库，保留原调用入口。目录名不赋予其依赖 Catalyst、RDD 或执行算子的权限，include 检查按这两个精确文件登记独立归属。
 
-`lemo_planning_heap` 的头与实现，以及独立通用 `execution/planning_member_view.hpp`，按精确文件归 `planning_heap`，仅允许依赖 `lemo_planning_owner` 及外部 standalone cppgc。它不通过 `lemo_spark_execution` 获得 owner，避免未来 Catalyst 树消费 heap 后形成反向库环。`lemo_entry` 公开链接该宿主：NativeRead 编译及其 AQE observer 共用同一 Control，observer 仅拿无关闭权的 dispatcher/native lease；宿主不反向依赖 entry 或 Catalyst。collector 配方、独立包与 ABI 的准备入口见[runner](../testing/runner.md)；该依赖与宿主接入不证明 TreeNode/LP/PP 全图迁移完成，具体边界与待验证范围归[规划 owner](spark-aqe.md#planning-owner-executor-decision)。
+`lemo_planning_heap` 的头与实现，以及独立通用 `execution/planning_member_view.hpp`，按精确文件归 `planning_heap`，仅允许依赖 `lemo_planning_owner` 及外部 standalone cppgc。它不通过 `lemo_spark_execution` 获得 owner，避免未来 Catalyst 树消费 heap 后形成反向库环。`lemo_spark_read_application` 公开链接该宿主：NativeRead 编译及其 AQE observer 共用同一 Control，observer 仅拿无关闭权的 dispatcher/native lease；宿主不反向依赖 entry 或 Catalyst。collector 配方、独立包与 ABI 的准备入口见[runner](../testing/runner.md)；该依赖与宿主接入不证明 TreeNode/LP/PP 全图迁移完成，具体边界与待验证范围归[规划 owner](spark-aqe.md#planning-owner-executor-decision)。
 
 ## 可选执行准备模块
 
@@ -175,7 +179,7 @@ Worker 服务通过 PRIVATE `lemo_rdd` 依赖复用原 TaskContext 监听器/TLS
 V2 connector 的可选统计值快照归原 Catalyst connector/read 描述；DataSourceV2Relation/ScanRelation 的统一转换仍在原 `lemo_catalyst_analysis`，只依赖已有 plans/expressions，固定来源 producer 归 `lemo_catalyst_ingress/fixed_scan.cpp`。不让通用 statistics 反向依赖引擎，不新增库/链接依赖或运行时统计权威；见[列统计交接](optimizer-statistics.md#catalyst-v2-source-statistics)。
 
 2026-10-29 新增独立的 `native_planning/` / `lemo_duckdb_planning`，
-普通 NativeQuery 编译组合由 `cli/query_planning.hpp/.cpp` 的 `compile_native_query` 提供，属于 lemo_entry；统一拥有策略注入、必要物理准备、RDD/Stage 展开、AQE/可选执行准备附件装配及既有编译回退。完整编译与分层构造的调用方直接包含 `cli/query_planning.hpp`；`cli/sql_execution.hpp/.cpp` 只提供来源解析和入口选项适配，不再转导编译或 master 规划接口。组合层向原生桥接注入独立优化库的 Join 选择回调。`cli/query_planning.hpp/.cpp` 的 `build_native_physical_query` 显式调用 `build_native_logical_query` 取得拥有会话和优化后树的 `NativeLogicalBuild`，再由 `build_native_physical_plan` 消费为 Draft PP，并拥有有限候选的编译及选中对象。底层 LP 便利入口也由组合层适配 `NativeJoinConstruction`，原生 `bind_native_logical_query` 只接收已接线的选择回调及键准备要求，不解释 JoinStrategy 或默认 build 侧。桥接提供 `join_order_statistics()` 的资格与估计事实，`optimizer/join_order.cpp` 拥有原等值边候选、代价公式和严格优胜比较。随后进入 master prepare/RDD/Stage，以回调编码片段。native bridge 只持有原生对象和编码，不调用角色服务。来源绑定只返回 NativeTaskSource。
+普通 NativeQuery 编译组合由 `cli/query_planning.hpp/.cpp` 的 `compile_native_query` 提供，属于 `lemo_query_compilation`；统一拥有策略注入、必要物理准备、RDD/Stage 展开、AQE/可选执行准备附件装配及既有编译回退。完整编译与分层构造的调用方直接包含 `cli/query_planning.hpp`；`cli/sql_execution.hpp/.cpp` 只提供来源解析和入口选项适配，不再转导编译或 master 规划接口。组合层向原生桥接注入独立优化库的 Join 选择回调。`cli/query_planning.hpp/.cpp` 的 `build_native_physical_query` 显式调用 `build_native_logical_query` 取得拥有会话和优化后树的 `NativeLogicalBuild`，再由 `build_native_physical_plan` 消费为 Draft PP，并拥有有限候选的编译及选中对象。底层 LP 便利入口也由组合层适配 `NativeJoinConstruction`，原生 `bind_native_logical_query` 只接收已接线的选择回调及键准备要求，不解释 JoinStrategy 或默认 build 侧。桥接提供 `join_order_statistics()` 的资格与估计事实，`optimizer/join_order.cpp` 拥有原等值边候选、代价公式和严格优胜比较。随后进入 master prepare/RDD/Stage，以回调编码片段。native bridge 只持有原生对象和编码，不调用角色服务。来源绑定只返回 NativeTaskSource。
 
 AQE 编译上下文按三方职责交接：`native_planning/adaptive.cpp` 识别原生 Join/RowLocal 区域资格、映射外部输入键，并返回持有查询局部 session/区域封装的重编码能力；`plan/physical_lowering.hpp::AdaptiveFragmentTemplate` 是不含 DuckDB 对象的编译期回调合同，不编码进 Task。`master/planning/adaptive_compilation.cpp` 按 Stage、lowering trace 和计算身份匹配唯一 Hash Join 请求，核对原样重编码后才登记模板；CLI 只注入桥接与广播策略回调并组合流水线，不解码或重组原生区域。可选规则关闭、候选不合格和重编码不一致仍保留原计划，运行时物化选择与安装围栏不变。
 
@@ -197,7 +201,7 @@ AQE 编译上下文按三方职责交接：`native_planning/adaptive.cpp` 识别
 `spark_task/unary.hpp`的`NativeLimitBounds`只归Task适配，绑定与kernel共用原slice规范化；EP的SliceSpec仍归plan/entry，不让Task反向依赖plan或新增计算/分布权威。
 
 `native_planning/row_domains.hpp` 是桥接模块的私有行域构造，保留零列行袋的内部载体；同owner的公开窄接口`native_planning/row_domain_binding.hpp`由`fragment.cpp`复用该构造并颁发同步借用root的native证明，`spark_task`不能相对路径包含私有实现。一次闭合求值标记由 PP 校验和 RDD 展开，不新增 Worker 协议或模块依赖，见[行域合同](../design/planning/compilation.md#零列空输入与一次求值的行域)。
-普通 PG/CLI 编译由 lemo_entry 统一走 owned Query→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生 bridge 不直接决定 Stage 或调用 master。物理节点模板包含同目录的 `physical_*.inc` 私有实现片段，编入同一个 `lemo_duckdb_planning`。物理计划合同与实现边界见[分布式物理计划设计](../design/physical-plan.md)。`state.cpp`、`distribution.cpp` 和 codec 归上述共享片段库，保留原生状态与分布合同检查，不构成另一条规划策略后备。
+普通 PG/CLI 编译由 `lemo_query_compilation` 统一走 owned Query→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生 bridge 不直接决定 Stage 或调用 master。物理节点模板包含同目录的 `physical_*.inc` 私有实现片段，编入同一个 `lemo_duckdb_planning`。物理计划合同与实现边界见[分布式物理计划设计](../design/physical-plan.md)。`state.cpp`、`distribution.cpp` 和 codec 归上述共享片段库，保留原生状态与分布合同检查，不构成另一条规划策略后备。
 `task.cpp` 的 `restore_native_task_plan` 仅供规划桥接重建代理输入图，不解析物理来源。原生 payload 的固定 I/O 类型和图归同一桥接库；`state.cpp` 只适配输入输出批次及文件级原生类型签名，不注册计算函数。Task 内私有输入的文件读取源由 `task.cpp` 组装，`worker/fragment_execution.cpp` 在消费 DuckDB 输出后引用标量列或调用无损编码，并向既有 Parquet Writer 传入不透明 footer 元数据；executor/Writer 继续核验公开 wire Schema，不解析状态签名，不增加模块依赖。
 
 格式 5 / Task v11 显式保留状态 codec；不放宽 RowLocal/Single，也不增加调度状态权威。
@@ -429,11 +433,29 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `lemo_query_protocol` | common | transport |
 | `lemo_query_plan` | query_protocol | transport、生成的 gRPC/Protobuf 编码 |
 | `lemo_frontend_runtime` | 公共 C ABI 不要求角色库 | cluster_client |
-| `lemo_entry` | master_planning、duckdb_planning | master、worker、transaction、metadata_client、physical_optimizer |
+| `lemo_query_compilation` | 应用契约头、master_planning、duckdb_planning、configuration | SQL 配置、物理优化和运行时过滤 |
+| `lemo_spark_read_application` | 读会话、Master 规划、DuckDB 规划、SQL 配置、Spark 执行模型、规划堆 | AQE 观察与自适应结果装配、RDD 编译和普通结果阶段 |
+| `lemo_planning_request_context` | 应用契约头、RDD、SQL 配置 | 规划请求作用域 |
+| `lemo_native_job_capture` | 应用契约头 | Master 规划、调度模型、Spark 任务编译 |
+| `lemo_aqe_shuffle_read` | 应用契约头、Master 规划、Spark 任务编译 | 通过已认证物化读取原 Shuffle 分区范围 |
+| `lemo_spark_read_adapters` | 应用契约头、Spark 执行模型、DuckDB 类型 | Catalyst 绑定、原生片段和 Spark 任务编译 |
+| `lemo_spark_read_session` | 应用契约头、Spark 执行模型、DuckDB 类型、SQL 配置 | 读规划协作者与端口绑定 |
+| `lemo_native_rdd_graph` | 应用契约头、Master 规划、Spark 任务编译 | 组装执行图，调用宿主提供的观察者工厂 |
+| `lemo_aqe_controller_context` | 应用契约头、Master 规划、Spark 执行模型 | 同一编译定义的 Stage ID 上下文 |
+| `lemo_native_result_stage` | 结果动作、读会话、请求上下文 | 普通结果 Stage 接入 Coordinator |
+| `lemo_native_rdd_regions` | 通过编排层消费 | Master 规划、Spark 任务编译、SQL 配置 |
+| `lemo_native_result_action` | 应用契约头、Master 规划、Spark 执行模型 | Master Coordinator、调度模型和物化失败转换 |
+| `lemo_native_aqe_observer` | 应用契约头、Master 规划、Spark 执行模型 | 认证物化、维护 Shuffle 绑定与观察者 |
+| `lemo_native_adaptive_plan` | AQE 观察者 | 自适应物理计划状态 |
+| `lemo_native_aqe_replanning` | 自适应物理计划、读会话 | 编译候选修订并重放读取约束 |
+| `lemo_native_adaptive_result` | 自适应计划、重规划、读会话、普通结果 Stage | 通过 Master Coordinator 提交并交付自适应结果 |
+| `lemo_metrics_completion` | 指标累加器和任务协议值 | 指标回执校验及完成合并 |
+| `lemo_materialization_failure` | 应用契约头、Catalyst 分析 | Master 契约、Worker 客户端、执行器和传输错误类型 |
+| `lemo_query_data_adapter` | 应用与 Master 契约头、plan、metadata_client | table、storage_base、duckdb_planning |
 | `lemo_master` | master_planning | result、worker_client、executor、storage_base |
 | `lemo_worker` | worker_client、executor | result、storage、duckdb_planning、cluster_client |
 
-公共头确实暴露的原生 DuckDB 类型和 gRPC 模板仍保留相应依赖；不以隐藏依赖为由改变接口。共享 `include/` 根目录仅提供 `lemo/...` 路径，不充当子模块访问权限；源码 include 规则继续检查归属。CMake 分别检查实际链接闭包和公开编译依赖闭包，公开检查跳过静态库的 `$<LINK_ONLY:...>`，实际链接检查仍遍历私有依赖，不能靠改成 `PRIVATE` 绕过角色隔离。
+公共头确实暴露的原生 DuckDB 类型和 gRPC 模板仍保留相应依赖；不以隐藏依赖为由改变接口。各模块的公共头保留 `lemo/...` 路径，由所属 CMake target 导出 include 目录。只需准备契约或声明的调用方可以依赖相应的头文件接口目标，例如 `lemo_master_headers`。独立 Catalog 构建也通过目标声明模块头目录。源码 include 规则继续检查归属。CMake 分别检查实际链接闭包和公开编译依赖闭包，公开检查跳过静态库的 `$<LINK_ONLY:...>`，实际链接检查仍遍历私有依赖，不能靠改成 `PRIVATE` 绕过角色隔离。
 
 生产 PG 模块与 lemo_frontend_runtime 负责前端接入。native_entry_options 传递物理构建选项，入口调用统一物理链的 compile_native_query；transaction/internal.hpp 维护现行内部表提交；transaction/file_publication.hpp 维护共享发布、确认核对及 Catalog 请求级 S3 回收。旧 Iceberg 日志恢复实现、append.hpp 和手写编码 API 已退役；原生 Iceberg TM 保持独立边界。
 
@@ -443,7 +465,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 
 `transaction/iceberg/service.cpp` 还拥有内表维护任务的后台执行和原生 GC 规划适配；SQLite store 拥有任务、候选代次、版本失效与删除围栏。固定依赖的无删除规划接缝由 `services/catalog/iceberg_gc_patch.py` 纳入来源及包身份校验，不增加执行引擎依赖。
 
-`cli/metadata_read_scope.hpp/.cpp` 属于 lemo_entry，拥有读取身份日志及 TM 收尾适配；`MetadataReadPlanningJobs` 为已固定单来源的采样 Job 组装独立现有 scope，不改变日志、pin 或 drain 权威，见[固定来源排序](rdd-core.md#native-fixed-source-global-sort)。Master 只持有通用 `ExecutionLifecycle` 附件并由 Registry 提供精确 Worker/query 的关闭观察，不包含元信息事务身份或链接 TM。`PreparedClusterWrite` 保留完整 `CompiledQuery`，附件不参与计划或 Task 编码。
+`cli/metadata_read_scope.hpp/.cpp` 属于 `lemo_query_data_adapter`，拥有读取身份日志及 TM 收尾适配；`MetadataReadPlanningJobs` 为已固定单来源的采样 Job 组装独立现有 scope，不改变日志、pin 或 drain 权威，见[固定来源排序](rdd-core.md#native-fixed-source-global-sort)。Master 只持有通用 `ExecutionLifecycle` 附件并由 Registry 提供精确 Worker/query 的关闭观察，不包含元信息事务身份或链接 TM。`PreparedClusterWrite` 保留完整 `CompiledQuery`，附件不参与计划或 Task 编码。
 
 主构建和独立构建共用的 common Schema、元信息客户端、文件指纹/不可变发布及 transport 源码分别在两套工具链编译，库对象不跨 C++ 标准库边界。源码归属检查只对这些明确列出的基础源码允许两个工具链构建，其他实现仍要求唯一构建归属。实际能力和验证限制见 [iceberg-cpp 接入](../guides/tables/internal.md)。
 
@@ -794,9 +816,9 @@ RewritePredicateSubquery 归 lemo_catalyst_optimizer；SubqueryExpression 的 Lo
 [物理准备三规则](spark-plan.md#physical-preparation-rules)：`execution/remove_redundant_projects.hpp/.cpp`、`replace_hash_with_sort_agg.hpp/.cpp`与`remove_redundant_sorts.hpp/.cpp`归`lemo_spark_execution`，只消费既有LP/PP属性和聚合描述；SortAggregateExec两字段copy留在其原类，不增加库或依赖边。计算/输出排序继续由既有`lemo_spark_task`原生区域负责；完整默认准备、未迁移节点族与生产交接见同一owner待办。
 
 
-[AQE阶段与统计桥](spark-aqe.md)：`catalyst/plans/logical/logical_query_stage.hpp`及`plans/query_plan.hpp`的QueryPlanNode视图归原Catalyst plans；`execution/adaptive/query_stage_exec.hpp/.cpp`、`logical_query_stage.hpp/.cpp`归`lemo_spark_execution`。只复用原plans/optimizer/RDD依赖，Catalyst不引用execution，execution不引用master/worker。QueryStage完成通知不接管既有DAGScheduler/OutputTracker/Materialization的round、Attempt、generation及输出有效性；具体Shuffle execution-local runtime/typed completion及入口observer已接入且限定验证通过，完整Spark事件owner/context仍未接线。`rdd/map_output_statistics.hpp`归`lemo_rdd`纯metadata；`cli/native_aqe_observer.hpp/.cpp`归`lemo_entry`，组合actual PP与既有master只读observer角色，master不反向引用Spark execution，execution不引用master；合同见[原生observer](spark-aqe.md#native-shuffle-query-stage-observer)。
+[AQE阶段与统计桥](spark-aqe.md)：`catalyst/plans/logical/logical_query_stage.hpp`及`plans/query_plan.hpp`的QueryPlanNode视图归原Catalyst plans；`execution/adaptive/query_stage_exec.hpp/.cpp`、`logical_query_stage.hpp/.cpp`归`lemo_spark_execution`。只复用原plans/optimizer/RDD依赖，Catalyst不引用execution，execution不引用master/worker。QueryStage完成通知不接管既有DAGScheduler/OutputTracker/Materialization的round、Attempt、generation及输出有效性；具体Shuffle execution-local runtime/typed completion及入口observer已接入且限定验证通过，完整Spark事件owner/context仍未接线。`rdd/map_output_statistics.hpp`归`lemo_rdd`纯metadata；`cli/native_aqe_observer.hpp/.cpp`归`lemo_spark_read_application`，组合actual PP与既有master只读observer角色，master不反向引用Spark execution，execution不引用master；合同见[原生observer](spark-aqe.md#native-shuffle-query-stage-observer)。
 
-首[NativeRDD AQE read-policy](spark-aqe.md#native-rdd-read-coalesce)的typed配置沿原lemo_sql_configuration；实际PP/RDD Origin到query内ExchangeId和冻结权限的组合归lemo_entry。AdaptiveShuffleReadPolicy/初始许可校验沿原lemo_master_planning，Coordinator仍归lemo_master；二者只消费plan纯值，不反向依赖Spark类。execution_plan_matches_validation归lemo_plan的opaque proof owner，只比较已有header/唯一Stage完整定义，不复制或序列化图，也不以缓存统计作身份。既有模块边保持，无新运行依赖、wire或状态权威。
+首[NativeRDD AQE read-policy](spark-aqe.md#native-rdd-read-coalesce)的typed配置沿原lemo_sql_configuration；实际PP/RDD Origin到query内ExchangeId和冻结权限的组合归 `lemo_native_rdd_graph`。AdaptiveShuffleReadPolicy/初始许可校验沿原lemo_master_planning，Coordinator仍归lemo_master；二者只消费plan纯值，不反向依赖Spark类。execution_plan_matches_validation归lemo_plan的opaque proof owner，只比较已有header/唯一Stage完整定义，不复制或序列化图，也不以缓存统计作身份。既有模块边保持，无新运行依赖、wire或状态权威。
 
 
 [主计划/子查询统一复用](spark-plan.md#reuse-exchange-and-subquery)：`execution/reuse/reuse_exchange_and_subquery.hpp/.cpp`与`execution/reused_subquery_exec.hpp/.cpp`归既有`lemo_spark_execution`。只使用本库Exchange/Subquery角色及原Catalyst树/规则；apply局部canonical表没有增加跨查询runtime状态或依赖边。原生子查询结果收集、默认preparations及AQE生命周期见该owner待办。
@@ -1001,9 +1023,9 @@ Native read Optimizer factory复用configuration::ConfigHelpers解析现显式�
 
 SparkPlanRDDBackend只在execution定义typed节点/RDD角色；具体NativeBatchRDD归spark_task，新增单向消费task_backend/NativeTaskIterator和executor/DuckDBExecutor纯引擎生命周期，仍禁止Worker/Master/Storage服务依赖。selected URI的pure phase wrapper归native_planning/fixed_input（lemo_catalyst_ingress），只复用plan/source_inputs元数据，不引入文件发现/reader。实际StorageScanSession lease由entry实现mandatory服务后注入。
 
-`cli/native_read_session.hpp/.cpp` 归 `lemo_entry`，只组合 [NativeReadSession角色](catalyst-catalog.md#nativereadsession-的真实角色组合)。公开头文件暴露纯execution值，PUBLIC依赖lemo_spark_execution；Task与ingress服务在实现中以PRIVATE依赖组合，不让execution/rdd反向依赖entry。`rdd/native_spark_context` 与 `inheritable_local_properties` 归lemo_rdd，沿原ThreadContext且无引擎/服务依赖；合同归 [Context属性owner](rdd-core.md#context-properties)。
+`cli/native_read_session.hpp/.cpp` 归 `lemo_spark_read_session`，只组合 [NativeReadSession角色](catalyst-catalog.md#nativereadsession-的真实角色组合)。公开头文件暴露纯execution值，PUBLIC依赖lemo_spark_execution；Task与ingress服务在实现中以PRIVATE依赖组合，不让execution/rdd反向依赖entry。`rdd/native_spark_context` 与 `inheritable_local_properties` 归lemo_rdd，沿原ThreadContext且无引擎/服务依赖；合同归 [Context属性owner](rdd-core.md#context-properties)。
 
-`cli/native_rdd_execution` 归lemo_entry，只消费真实SQLExecutionRDD与Source/Narrow/Sort/Shuffle/Inner-Join/Partial-Final-Aggregate依赖DAG并装配原master computation图；`spark_task/native_rdd`同一compile helper校验真实cutoff owner并绑定单/多输入Task信封，显式Source计算输出角色保持实际parent/full positional schema，聚合phase绑定实际buffer/state身份；自有port映射不依赖plan/entry/master。Hash家族与比较事实归`native_planning/NativeHashContract`，CLI只在EP组装时导出只读物理描述。SQLExecutionRDD的captured配置scope归纯execution；合同见 [真实RDD到EP](spark-plan.md#真实-sqlexecutionrdd--ep)。Planning/Task services分层保留Master编译与Worker计算边界。
+`cli/native_rdd_execution` 实现归 `lemo_native_rdd_graph`，只消费真实SQLExecutionRDD与Source/Narrow/Sort/Shuffle/Inner-Join/Partial-Final-Aggregate依赖DAG并装配原master computation图；`spark_task/native_rdd`同一compile helper校验真实cutoff owner并绑定单/多输入Task信封，显式Source计算输出角色保持实际parent/full positional schema，聚合phase绑定实际buffer/state身份；自有port映射不依赖plan/entry/master。Hash家族与比较事实归`native_planning/NativeHashContract`，CLI只在EP组装时导出只读物理描述。SQLExecutionRDD的captured配置scope归纯execution；合同见 [真实RDD到EP](spark-plan.md#真实-sqlexecutionrdd--ep)。Planning/Task services分层保留Master编译与Worker计算边界。
 
 `cli/native_read_planning` 归lemo_entry，应用级组合既有native runtime、真实Context/受限Catalog与Session/QE/RDD到EP；PRIVATE链接系统`${CMAKE_DL_LIBS}`仅支持实际stack诊断，不引入新引擎。`native_planning/compilation_identity.hpp`只公开原唯一allocator声明，原builder沿同一函数，不另建运行ID权威。合同归[应用级入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。
 
@@ -1011,7 +1033,7 @@ SparkPlanRDDBackend只在execution定义typed节点/RDD角色；具体NativeBatc
 
 `rdd/native_shuffle_host` 与native Context宿主均归lemo_rdd标准库核心；私有typed identity/weak dependency只描述原注册，不含引擎、codec、执行布局或输出权威。source optional driver hook与完整driver能力分开，见[声明host合同](rdd-core.md#native-context-的-shuffle-声明宿主)。
 
-Native Result Job（B）新增私有依赖 lemo_master→lemo_scheduler_core；scheduler/native_stage_input.hpp、Stage/StageInfo双输入归scheduler_core，仅依赖rdd。cli/native_job_compilation.{hpp,cpp}及native_rdd_execution的actual RDD→source描述捕获归entry；master/native_job.hpp与query/native_job.cpp及Coordinator/DAG接缝归master。头引用边界允许master消费scheduler，未增加scheduler→master/entry反向依赖；Source Stage写口只friend原query owner的NativeJobExecution，不新增调度/输出权威。纯C++编译附件随CompiledQuery/bind_execution传递，不改wire/version。当前实现待集中module与运行验证，合同归[调度owner](spark-scheduler.md#native-result-job-handoff)。
+Native Result Job（B）新增私有依赖 lemo_master→lemo_scheduler_core；scheduler/native_stage_input.hpp、Stage/StageInfo双输入归scheduler_core，仅依赖rdd。`cli/native_job_compilation.{hpp,cpp}` 的 actual RDD Job 附件捕获归 `lemo_native_job_capture`，RDD 图装配归 `lemo_native_rdd_graph`，观察者工厂由 `lemo_native_aqe_observer` 接入；master/native_job.hpp与query/native_job.cpp及Coordinator/DAG接缝归master。头引用边界允许master消费scheduler，未增加scheduler→master/entry反向依赖；Source Stage写口只friend原query owner的NativeJobExecution，不新增调度/输出权威。纯C++编译附件随CompiledQuery/bind_execution传递，不改wire/version。当前实现待集中module与运行验证，合同归[调度owner](spark-scheduler.md#native-result-job-handoff)。
 
 [通用 Range 输入](rdd-core.md#native-general-range-input)沿原 entry 的 lower/capture 导出构造期 NativeJobCaptures；仅保实际 RDD core 的 Shuffle/Broadcast 声明，用后随构造释放，不进入 sealed artifact。spark_task 保 Range binding，protocol/typed proof/native restore 保版本化 sample/map 和内部输入认证，master 只扩既有准备 Job 校验；无新模块依赖边或调度/物化权威。源码已写入，未运行 module/编译/测试。
 
@@ -1055,11 +1077,11 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 `execution/subquery_exec.hpp/.cpp`、`execution/adaptive/plan_adaptive_dynamic_pruning_filters.hpp/.cpp` 归原 `lemo_spark_execution`，沿既有 Session/SparkPlanRDDBackend 组合规划/完成结果适配；不链接原生引擎实现，不新增执行阶段、wire 或选中输出权威。默认阶段优化组及缺失生产 provider 见[唯一 owner](spark-aqe.md#adaptive-stage-optimizer-dpp)。
 
-`cli/native_source_aqe_observer.hpp` 及 `native_aqe_observer.cpp` 的显式 source registry/observer 归 `lemo_entry`，沿原 selected Materialization 认证、原 source Submission 队列和同一规划 owner；不在 execution/rdd 底层引入 master 或 entry 依赖。仅已有 typed_execution 测试目标新增 lemo_entry 以消费实际适配，合同与未安装边界见[同实例投递](spark-aqe.md#source-shuffle-stage-registry)。 零 map Hash 的冻结域认证、typed-null 完成及 native 数字 DTO 适配仍由该文件承担，见[零 map source 交接](spark-aqe.md#native-zero-map-shuffle)；无新依赖边或 wire，源码待验收。
+`cli/native_source_aqe_observer.hpp` 及 `native_aqe_observer.cpp` 的显式 source registry/observer 归 `lemo_native_aqe_observer`，沿原 selected Materialization 认证、原 source Submission 队列和同一规划 owner；不在 execution/rdd 底层引入 master 或 entry 依赖。仅已有 typed_execution 测试目标新增 lemo_spark_read_application 以消费实际适配，合同与未安装边界见[同实例投递](spark-aqe.md#source-shuffle-stage-registry)。 零 map Hash 的冻结域认证、typed-null 完成及 native 数字 DTO 适配仍由该文件承担，见[零 map source 交接](spark-aqe.md#native-zero-map-shuffle)；无新依赖边或 wire，源码待验收。
 
-`cli/native_adaptive_spark_plan.hpp/.cpp` 的 concrete controller/factory 归 `lemo_entry`，通过 managed services 适配 preprocessing/post-stage、广播和非 Shuffle 提交；完整默认规则和成本采用仍由 `lemo_spark_execution` 的 AdaptiveSparkPlanExec 拥有。execution 层仅增加提交钩子、同 action 的失效 Stage 退休和 context cache eviction，不反向依赖 entry。实际组合与恢复限制见[controller factory](spark-aqe.md#native-source-controller-factory)。
+`cli/native_adaptive_spark_plan.hpp/.cpp` 的 concrete controller/factory 归 `lemo_native_adaptive_plan`，通过 managed services 适配 preprocessing/post-stage、广播和非 Shuffle 提交；完整默认规则和成本采用仍由 `lemo_spark_execution` 的 AdaptiveSparkPlanExec 拥有。execution 层仅增加提交钩子、同 action 的失效 Stage 退休和 context cache eviction，不反向依赖 entry。实际组合与恢复限制见[controller factory](spark-aqe.md#native-source-controller-factory)。
 
-`cli/native_adaptive_result_action.hpp/.cpp` 归 `lemo_entry`，沿原 ResultActionFactory/Coordinator/execute_native_result_handler 组合非阻塞 source action 驱动。managed DriverServices 仅保留原 services 的 Member 和经签发的 native signal outbox；外部 action 持有 Root/ProducerGuard/候选适配器，不进入 native RDD 或 execution 底层。实际生命周期及未安装边界见[source Result driver](spark-aqe.md#native-source-result-driver)。
+`cli/native_adaptive_result_action.hpp/.cpp` 归 `lemo_native_adaptive_result`，沿原 ResultActionFactory/Coordinator/execute_native_result_handler 组合非阻塞 source action 驱动。managed DriverServices 仅保留原 services 的 Member 和经签发的 native signal outbox；外部 action 持有 Root/ProducerGuard/候选适配器，不进入 native RDD 或 execution 底层。实际生命周期及未安装边界见[source Result driver](spark-aqe.md#native-source-result-driver)。
 
 ## 命令执行与完成结果归属
 
@@ -1067,17 +1089,17 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 `execution/collected_plan_result`为完成结果描述，旧CollectedSubqueryResult是其兼容别名；`common/native_batch_iterator`只交接DuckDB原生批次。实际完成数据与切片、迭代器归`duckdb/local_relation_data`，沿既有lemo_catalyst_duckdb；`spark_task/completed_result`归lemo_spark_task，通过closed native data lease构造真实分区计算，不保存规划Root或添加row/value编码。入口适配`cli/native_plan_result`及外部命令文本适配沿lemo_entry；普通runJob收集与完整执行组合仍见[阶段owner](spark-plan.md)。
 
-普通非相关子查询准备沿 `cli/native_read_planning`（`lemo_entry`）驱动真实 SubqueryExec/CollectLimit 的既有 Job，owner 外执行并装配原生完成结果；`spark_task/native_rdd` 在 owner 内持有受管登记与完成结果，`spark_task/completed_subquery` 只将已完成执行表达式转换为原 Literal/InSet。`master/compiled_query` 的 `NativeSubqueryPreparation` 是绑定实际 validation/result Stage 的进程内凭据，由入口认证工厂签发；Master 只核对凭据并沿原准备 Job 生命周期执行，不依赖 execution 规划节点。不增加 Worker wire、阶段类型或模块依赖边；范围和运行证据见 [B01 owner](catalyst-rules.md#optimizer-basic-sql-closure)。
+普通非相关子查询准备沿 `cli/native_read_planning`（`lemo_spark_read_application`）驱动真实 SubqueryExec/CollectLimit 的既有 Job，owner 外执行并装配原生完成结果；`spark_task/native_rdd` 在 owner 内持有受管登记与完成结果，`spark_task/completed_subquery` 只将已完成执行表达式转换为原 Literal/InSet。`master/compiled_query` 的 `NativeSubqueryPreparation` 是绑定实际 validation/result Stage 的进程内凭据，由入口认证工厂签发；Master 只核对凭据并沿原准备 Job 生命周期执行，不依赖 execution 规划节点。不增加 Worker wire、阶段类型或模块依赖边；范围和运行证据见 [B01 owner](catalyst-rules.md#optimizer-basic-sql-closure)。
 
 `execution/metric/sql_metrics`、`datasources/basic_write_job_stats_tracker`归lemo_spark_execution，复用既有Accumulator和同一Context事件总线。SQLMetricMapLease剥离调用方shared_ptr控制块，只保留封闭工厂原生metric handle；Task使用注册副本，不直接更新driver状态。文件大小查询由只读provider供给，未安装provider明确拒绝，不建立第二套表提交或远端文件系统权威。本批新增源与测试已登记，运行验收另记。
 
-`cli/native_aqe_shuffle_read.hpp/.cpp` 归 `lemo_entry`，组合已有 planning/native Shuffle lineage 和 Master 已认证物化。native RDD 仅持原依赖及 graph-free 分区/选中输入 DTO，planning 视图持 Member；不把 master/entry 引入 spark_task/rdd 底层，不增加 Worker 数据路径或 wire。消费 Task lowering 与未验证范围见[PartitionSpec reader owner](spark-aqe.md#native-partition-spec-reader)。
+`cli/native_aqe_shuffle_read.hpp/.cpp` 归 `lemo_aqe_shuffle_read`，组合已有 planning/native Shuffle lineage 和 Master 已认证物化。native RDD 仅持原依赖及 graph-free 分区/选中输入 DTO，planning 视图持 Member；不把 master/entry 引入 spark_task/rdd 底层，不增加 Worker 数据路径或 wire。消费 Task lowering 与未验证范围见[PartitionSpec reader owner](spark-aqe.md#native-partition-spec-reader)。
 
-`cli/native_coalesced_revision.cpp` 归 `lemo_entry`，在 source PP/原 native reader 与现有 Master SourceAdaptiveRevision 之间适配普通完整 reducer 区间，并提供复用同一门控/精确原域校验的保守模式及[逐 Stage 普通 row-local、PartialAggregate 与普通 grouped Hash/Sort Final consumer](spark-aqe.md#native-intermediate-coalescing)的回执接线，以及多个中间域和末端的独立顺序准入；普通 Hash 分支图及兄弟回执交接见[Hash DAG 工作包](spark-aqe.md#native-hash-dag-stage-handoff)。`master/planning/dataset.cpp` 提供不选择策略的精确边界 Task 输入组装与同次候选必要的下游 mapper 输入域修正；`lemo_spark_execution` 保留可选 Result/中间 Shuffle 提交屏障，不反向依赖 entry/master。lowering 身份凭据和 installed/rejected 生命周期见[普通 coalesced 准入](spark-aqe.md#native-coalesced-revision)，串联链末端合并/保守入口见[两级 Hash Result](spark-aqe.md#native-chained-hash-result)，不新增 Worker wire、行 reader 或执行阶段。
+`cli/native_coalesced_revision.cpp` 归 `lemo_native_aqe_replanning`，在 source PP/原 native reader 与现有 Master SourceAdaptiveRevision 之间适配普通完整 reducer 区间，并提供复用同一门控/精确原域校验的保守模式及[逐 Stage 普通 row-local、PartialAggregate 与普通 grouped Hash/Sort Final consumer](spark-aqe.md#native-intermediate-coalescing)的回执接线，以及多个中间域和末端的独立顺序准入；普通 Hash 分支图及兄弟回执交接见[Hash DAG 工作包](spark-aqe.md#native-hash-dag-stage-handoff)。`master/planning/dataset.cpp` 提供不选择策略的精确边界 Task 输入组装与同次候选必要的下游 mapper 输入域修正；`lemo_spark_execution` 保留可选 Result/中间 Shuffle 提交屏障，不反向依赖 entry/master。lowering 身份凭据和 installed/rejected 生命周期见[普通 coalesced 准入](spark-aqe.md#native-coalesced-revision)，串联链末端合并/保守入口见[两级 Hash Result](spark-aqe.md#native-chained-hash-result)，不新增 Worker wire、行 reader 或执行阶段。
 
-`cli/native_adaptive_plan_services.cpp` 归 `lemo_entry`，提供实际 NativeReadSession 的显式单 Hash coalesced/普通 Hash DAG 末端 coalesced source 入口（保留 chained 方法名）、PlanAdaptiveSubqueries preprocessing 与 row Task post-stage 校验；application 的 Hash opt-in 配置沿既有 NativeReadConstruction 传递，共用 Session 入口按实际签发 reader/lowering 身份认证完整 Hash 图及冻结 Result，不再要求 grouped Final 根；显式单 Hash/legacy chained 方法保留专用形态，legacy chained 复用通用图校验，见[Hash DAG 根结果交接](spark-aqe.md#native-hash-dag-stage-handoff)；source reuse 开启时，独立 lowering cut 的 canonical 冲突在入口拒绝，真实共享 cut 仍按签发身份认证。source 默认并行度 hook 留在 `lemo_spark_execution`，实际容量由原 Coordinator/TaskSchedulerQuery 只读提供，entry 仅传整数快照，不向底层引入 master/entry 依赖。接口、原生/JVM 差异和未验证边界见[row AQE services](spark-aqe.md#native-row-aqe-services)及[两级 Hash Result](spark-aqe.md#native-chained-hash-result)。
+`cli/native_adaptive_plan_services.cpp` 归 `lemo_native_adaptive_result`，提供实际 NativeReadSession 的显式单 Hash coalesced/普通 Hash DAG 末端 coalesced source 入口（保留 chained 方法名）、PlanAdaptiveSubqueries preprocessing 与 row Task post-stage 校验；application 的 Hash opt-in 配置沿既有 NativeReadConstruction 传递，共用 Session 入口按实际签发 reader/lowering 身份认证完整 Hash 图及冻结 Result，不再要求 grouped Final 根；显式单 Hash/legacy chained 方法保留专用形态，legacy chained 复用通用图校验，见[Hash DAG 根结果交接](spark-aqe.md#native-hash-dag-stage-handoff)；source reuse 开启时，独立 lowering cut 的 canonical 冲突在入口拒绝，真实共享 cut 仍按签发身份认证。source 默认并行度 hook 留在 `lemo_spark_execution`，实际容量由原 Coordinator/TaskSchedulerQuery 只读提供，entry 仅传整数快照，不向底层引入 master/entry 依赖。接口、原生/JVM 差异和未验证边界见[row AQE services](spark-aqe.md#native-row-aqe-services)及[两级 Hash Result](spark-aqe.md#native-chained-hash-result)。
 
-普通 coalesced 与串联 Hash 末端 coalesced/保守 Result 的读取恢复沿原 entry driver/registry 与 source controller 接线：`lemo_spark_execution` 只维护 pending Result 的旧 outcome/cache/晚事件退休，不创建 native Attempt；`lemo_entry` 认证唯一 Result record，以 installed exact Result 见证限定末端合并，并递归认证普通 Hash DAG 各实际 Stage 的父域与根前沿或一个普通完整读域，再消费替换物化；提交前历史上游仅保留经认证的弱替换见证，在下游确需重建时沿原队列填充新 cell，不重写旧统计或 Future。实际补算、失败限制与选中输出仍归原 master DAG/OutputTracker/TaskScheduler；无新 wire、执行阶段、数据通道或输出账本。状态和未验证范围见[Result 读取恢复](spark-aqe.md#native-result-read-recovery)及[Hash DAG 后继源码](spark-aqe.md#native-hash-dag-stage-handoff)。
+普通 coalesced 与串联 Hash 末端 coalesced/保守 Result 的读取恢复沿原 entry driver/registry 与 source controller 接线：`lemo_spark_execution` 只维护 pending Result 的旧 outcome/cache/晚事件退休，不创建 native Attempt；`lemo_spark_read_application` 认证唯一 Result record，以 installed exact Result 见证限定末端合并，并递归认证普通 Hash DAG 各实际 Stage 的父域与根前沿或一个普通完整读域，再消费替换物化；提交前历史上游仅保留经认证的弱替换见证，在下游确需重建时沿原队列填充新 cell，不重写旧统计或 Future。实际补算、失败限制与选中输出仍归原 master DAG/OutputTracker/TaskScheduler；无新 wire、执行阶段、数据通道或输出账本。状态和未验证范围见[Result 读取恢复](spark-aqe.md#native-result-read-recovery)及[Hash DAG 后继源码](spark-aqe.md#native-hash-dag-stage-handoff)。
 
 ## SQL 共享缓存模块归属
 
@@ -1113,7 +1135,7 @@ PythonUDTFSelectedExpression 只含 Expression/alias，归表达式模块；Func
 TVF 未解析叶子/一元节点（`analysis/unresolved_table_valued_function.hpp`、`plans/logical/unresolved_table_valued_function.cpp`）归 `lemo_catalyst_plans`，沿用既有 UnresolvedPlanNode 基座，无目录/运行依赖。`expressions/unresolved_polymorphic_python_udtf.hpp` 的实现同归 plans：其 typed metadata callback 连接 plan-owned PythonUDTFAnalyzeResult；不会让 expressions target 反向依赖 plans。ResolveFunctions/ResolveSubquery/ExtractGenerator 在 analysis 单向消费。机制及未接边界归[TVF 分析 owner](catalyst-rules.md#unresolved-tvf-analysis)。
 
 
-`analysis/unresolved_generator.hpp` 为 expressions 依赖内的纯永久表达式描述；`analysis/unresolved_star.hpp` 的实现 `plans/logical/unresolved_star.cpp` 消费 LogicalPlan/schema，因此归 `lemo_catalyst_plans`。`plans/logical/resolved_function_plans.hpp/.cpp` 同归 plans；`sql/internal/connector/v1_function.hpp` 为复用 ExpressionInfo/UnboundFunction 的无运行依赖 metadata wrapper，供 plans 和 analysis 直接使用，不链接 sql/core 执行库。ResolveFunctions 与 CatalogV2Util.load_function/SessionCatalog.lookup_function/persistent table 路由归 analysis；新增 TVF 配置沿原 lemo_sql_configuration。所有者与未实现 loader 边界见[整组规则 owner](catalyst-rules.md#resolve-functions-tvf-routing)。
+`analysis/unresolved_generator.hpp` 为 expressions 依赖内的纯永久表达式描述；`analysis/unresolved_star.hpp` 的实现 `plans/logical/unresolved_star.cpp` 消费 LogicalPlan/schema，因此归 `lemo_catalyst_plans`。`plans/logical/resolved_function_plans.hpp/.cpp` 同归 plans；`sql/catalog/functions/v1_function.hpp` 为复用 ExpressionInfo/UnboundFunction 的无运行依赖 metadata wrapper，供 plans 和 analysis 直接使用，不链接 sql/core 执行库。ResolveFunctions 与 CatalogV2Util.load_function/SessionCatalog.lookup_function/persistent table 路由归 analysis；新增 TVF 配置沿原 lemo_sql_configuration。所有者与未实现 loader 边界见[整组规则 owner](catalyst-rules.md#resolve-functions-tvf-routing)。
 
 
 SQL routine 元数据包沿原 `lemo_catalyst_plans`：`catalog/function_resources.cpp`、`function_properties.cpp`、`user_defined_function.cpp` 与原 `sql_function.cpp` 成组登记；声明 header 在 catalog，PG ParserInterface 在 catalyst/parser，RoutineTypeRenderer 为调用期 native DDL 角色。JSON 读取只新增固定 DuckDB yyjson 源 header 的 PRIVATE include，链接继续沿原 expressions→DuckDB 公共依赖，不增加分析/角色库反向链接。CatalogFunction/资源均 owned native 值；parser 结果只在当前 owner 帧返回，不把 parser/renderer 留在声明或 PlanningSQLFunctionValue。流程与未安装 provider 边界见[目录 owner](catalyst-catalog.md#sql-function-catalog)。
@@ -1146,20 +1168,20 @@ DISTINCT/read grouping-only 资格归原 catalyst_aggregate.hpp/.cpp 并由 Anal
 
 `master/recovery/execution_context.cpp` 的 source-replan 候选证明及 `master/query/dag_scheduler.cpp`、`output_tracker.cpp`、`stage_outputs.cpp`、`materialization.cpp` 的未启动后缀安装内核仍归 `lemo_master`。退休域/graph 标记是 Master 内版本证据，不是新 Worker wire；DAG 持轮次/就绪，原 OutputTracker/Shuffle 持选中输出及注册，无第二状态权威。候选编译已有 provisional 模块，NativeJob/Coordinator 已有同版本安装交接；真实前缀合并已有编译期模块；普通 reducer 重放已有编译模块；mapper/split 域与源创建点第二次缓存选择仍待补齐；共用 compiler/prefix、prepared registry 与 source 回执已接入生产 driver，尚未验证，见[原 owner](spark-aqe.md#native-source-replan-graph)，不据内核接口存在宣称生产启用。
 
-`cli/native_source_replan.hpp/.cpp` 、`native_source_replan_graph.cpp` 与 `native_source_replan_reads.cpp` 归 `lemo_entry`，通过原 registry 认证实际 QueryStage 输入，以位置 Alias 保输出身份，复用原 SQLPlanningRDD/native lowerer 构造临时候选定义。原 PP/Session/reader 仅由外部编译对象的显式 Root 持有；native Stage 元数据/Task/RDD core 不获得受管图。输入 read specs、真实结构路径、normalized 节点与 RDD 身份单列；原 lowerer 按实际 Region 位置签发到最终 Task 输入的 source_read 证明；前缀合并器已裁临时 producer 上游，保冻结域/恢复祖先并分配新后缀 EP/Exchange/Job ID，输出验证过的 baseline 与 Job metadata。merge_prefix 返回前已按签发位置重放普通 reducer 规格，沿原 master/planning/dataset 的数值边界重放器更新 Task 与后续 mapper 域/typed definition；重放后也已生成最终 cut 的 canonical/source alias/reader Root 见证和 Result 依赖闭包标记；候选编译已从实际 AdaptiveExecutionContext 做 raw Exchange 前置缓存预探测，命中经 registry 认证后截断历史子树，并在原输入复核入口重核命中/未命中与 reuse 开关；仅外部 Roots 持观察，不写缓存或分配源 Stage ID。共用生产 driver 已消费 compiler/prefix、prepared registry 和安装回执；共享实际 Exchange 的 cut 见证按节点身份收集一次，各分支读取路径独立保留。仍须 mapper/split 输入域、源创建点第二次缓存选择与采用及集中验收；无新 Worker wire 或默认切换，见[唯一 owner](spark-aqe.md#native-source-replan-graph)。
+`cli/native_source_replan.hpp/.cpp` 、`native_source_replan_graph.cpp` 与 `native_source_replan_reads.cpp` 归 `lemo_native_aqe_replanning`，通过原 registry 认证实际 QueryStage 输入，以位置 Alias 保输出身份，复用原 SQLPlanningRDD/native lowerer 构造临时候选定义。原 PP/Session/reader 仅由外部编译对象的显式 Root 持有；native Stage 元数据/Task/RDD core 不获得受管图。输入 read specs、真实结构路径、normalized 节点与 RDD 身份单列；原 lowerer 按实际 Region 位置签发到最终 Task 输入的 source_read 证明；前缀合并器已裁临时 producer 上游，保冻结域/恢复祖先并分配新后缀 EP/Exchange/Job ID，输出验证过的 baseline 与 Job metadata。merge_prefix 返回前已按签发位置重放普通 reducer 规格，沿原 master/planning/dataset 的数值边界重放器更新 Task 与后续 mapper 域/typed definition；重放后也已生成最终 cut 的 canonical/source alias/reader Root 见证和 Result 依赖闭包标记；候选编译已从实际 AdaptiveExecutionContext 做 raw Exchange 前置缓存预探测，命中经 registry 认证后截断历史子树，并在原输入复核入口重核命中/未命中与 reuse 开关；仅外部 Roots 持观察，不写缓存或分配源 Stage ID。仍须 mapper/split 输入域、源创建点第二次缓存选择与采用、live 接线和 registry/安装回执；无新 Worker wire 或默认接线，见[唯一 owner](spark-aqe.md#native-source-replan-graph)。
 
 `plan/physical_lowering.hpp` 的 ComputationInputOrigin/PhysicalTaskInputTrace 是原编译器暂存元数据，仍归 `lemo_plan`；`master/planning/physical_regions.cpp` 及 multi-output 合成沿既有端口重排生成/传递，仍归 `lemo_master`。entry 消费它签发 exact lowering 的 source_read，不进入 Task wire/状态或反向引用 entry，见[原候选图 owner](spark-aqe.md#native-source-replan-graph)。
 
-`native_aqe_observer.cpp` 的 source registry 版本安装继续归 `lemo_entry`，消费私有 Prefix 的 typed snapshot、原 NativeJob 父域与实际 cut/alias/reader 见证；仅更新当前绑定与 Result required 闭包，原 State/output digest/runtime/outcome/registration/历史 cell 不替换。旧 Factory 以 Member 保活，未完成 cell 仍由原 observer close 收尾；新单桶 Hash 仅扩 source Factory，legacy coalesce 资格不变。无新下层依赖或 Worker wire；生产 driver 已接安装回执与 source 采用，运行验收仍未完成，见[唯一 owner](spark-aqe.md#native-source-replan-graph)。
+`native_aqe_observer.cpp` 的 source registry 版本安装归 `lemo_native_aqe_observer`。重规划侧从私有 Prefix 提供已安装的编译快照、原 NativeJob 父域与实际 cut/alias/reader 见证；仅更新当前绑定与 Result required 闭包，原 State/output digest/runtime/outcome/registration/历史 cell 不替换。旧 Factory 以 Member 保活，未完成 cell 仍由原 observer close 收尾；新单桶 Hash 仅扩 source Factory，legacy coalesce 资格不变。无新下层依赖或 Worker wire；live 回执/source 采用仍待接线，见[唯一 owner](spark-aqe.md#native-source-replan-graph)。
 
-Source 准入等待的队列屏障归 `lemo_spark_execution` 的 AdaptiveSparkPlanExec；具体 native 三类 pending 判定与回执后原队列续接归 `lemo_entry`。`lemo_master` 的 observer 只接收 source_revision_pending 数字 Stage 观察并在原 Coordinator 未启动 Stage 围栏继续准备；新图仍由原 DAG generation 重启，无新反向依赖、Worker wire、输出或 Attempt 权威。范围与未验证状态见[准入事件续接](spark-aqe.md#native-source-replan-graph)。
+Source 准入等待的队列屏障归 `lemo_spark_execution` 的 AdaptiveSparkPlanExec；具体 native 三类 pending 判定与回执后原队列续接归 `lemo_native_aqe_replanning`。`lemo_master` 的 observer 只接收 source_revision_pending 数字 Stage 观察并在原 Coordinator 未启动 Stage 围栏继续准备；新图仍由原 DAG generation 重启，无新反向依赖、Worker wire、输出或 Attempt 权威。范围与未验证状态见[准入事件续接](spark-aqe.md#native-source-replan-graph)。
 
 生产 source 换图的 `prepare_revision` 由 entry 消费最终 `NativeJobCompilation` 的只读父域/角色证据，复用 registry 现有依赖校验，独立于 EP Task 可达性维护 source required 闭包。driver 保留真实 Job 与 EP 双侧祖先；EP historical_stages wire 分类不变，零 Task 不伪造 Task 输入。没有新增模块依赖或受管 Job 字段，未验证范围归[source 换图 owner](spark-aqe.md#native-source-replan-graph)。
 
-`NativeSourceReplanIds` 归 `lemo_entry`，生产 revision driver 和 Prefix compiler 共同消费其按查询持有的数字身份预算实现；driver 不再拥有另一套窄整数计数器。预算只由外部 execution owner 持有，无规划图/回调/运行时状态，不进入 NativeJob 或 Task wire；source QueryStage ID 创建点不变，见[source 换图 owner](spark-aqe.md#native-source-replan-graph)。
+`NativeSourceReplanIds` 归 `lemo_native_aqe_replanning`，生产 revision driver 和 Prefix compiler 共同消费其按查询持有的数字身份预算实现；driver 不再拥有另一套窄整数计数器。预算只由外部 execution owner 持有，无规划图/回调/运行时状态，不进入 NativeJob 或 Task wire；source QueryStage ID 创建点不变，见[source 换图 owner](spark-aqe.md#native-source-replan-graph)。
 
-CollectMetrics 的 `with_native_input` 视图及 traced 原 observation 引用归 `lemo_spark_execution`；实际 RDD 输入来源认证仍归 spark_task backend，初次/source 换图 lineage 重连归 `lemo_entry`。普通 Spark copy 不共享该观测；封闭 RDD/Task 仍只接原 sealed native accumulator，不持规划图。三个实际对齐消费者与未验证范围归[source 观测身份 owner](spark-aqe.md#native-source-replan-graph)。
+CollectMetrics 的 `with_native_input` 视图及 traced 原 observation 引用归 `lemo_spark_execution`；实际 RDD 输入来源认证仍归 spark_task backend，初次/source 换图 lineage 重连归 `lemo_native_aqe_replanning`。普通 Spark copy 不共享该观测；封闭 RDD/Task 仍只接原 sealed native accumulator，不持规划图。三个实际对齐消费者与未验证范围归[source 观测身份 owner](spark-aqe.md#native-source-replan-graph)。
 
-候选编译器的 CollectMetrics 归一化与 source/Task observation Roots 复核归 `lemo_entry`；prefix Job metadata 和原 `lemo_master` NativeJob 安装保活仅共享既有指标 factory 的原生句柄，不重新创建运行中完成账本或导入规划图。prefix historical_stages 按最终 EP Task 可达性重算，source Job 父域认证不替代该字段。实现与未验证范围归[指标配方/寿命 owner](spark-aqe.md#native-source-replan-graph)。
+候选编译器的 CollectMetrics 归一化与 source/Task observation Roots 复核归 `lemo_native_aqe_replanning`；prefix Job metadata 和原 `lemo_master` NativeJob 安装保活仅共享既有指标 factory 的原生句柄，不重新创建运行中完成账本或导入规划图。prefix historical_stages 按最终 EP Task 可达性重算，source Job 父域认证不替代该字段。实现与未验证范围归[指标配方/寿命 owner](spark-aqe.md#native-source-replan-graph)。
 
 生产 SourceReplan 与候选 API 现共用 entry 的 NativeSourceReplanCompilation/prefix/read replay；sealed prefix 是 prepared registry 的公开输入，raw cut/Job 准备仅是私有实现。原 master observer 的 validate_source_revision 只转交 source 输入观察，Worker 准入后与采用回执处的复核不接管安装/选中输出。固定外部 PlanInput 对账迁入原合并器；无新反向依赖、Worker wire 或执行阶段，见[共用生产准备链](spark-aqe.md#native-source-replan-graph)。

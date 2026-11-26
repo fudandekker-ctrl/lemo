@@ -400,6 +400,25 @@ void NativeSourceReplanCompilation::bind_registry(execution::PlanningOwnerAccess
     require(cuts==prefix.bindings_.size(),"compiled source version has extra native cut witnesses");
     validate_current_inputs(access);
 }
+NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::prepare_revision(
+        const NativeSourceReplanPrefix &prefix) const {
+    auto access = execution::CurrentAccess::get();
+    const auto witnesses = prefix.registry_bindings(access);
+    std::vector<NativeShuffleQueryStageBinding> bindings;
+    for (const auto &value : witnesses) bindings.push_back(value.binding);
+    auto prepared = prepare_version(prefix.base(), prefix.definition(), std::move(bindings), *prefix.native_job());
+    prepared->bind_compiled_aliases(prefix.base(), prefix.definition(), witnesses);
+    return prepared;
+}
+
+void NativeSourceShuffleStageRegistry::install_source_revision(const NativeSourceReplanPrefix &prefix,
+        std::shared_ptr<const ExecutionPlanSnapshot> installed) const {
+    install_source_bindings(prefix.base(), prefix.definition(), prefix.native_job(), prefix.read_specs_replayed(),
+        prefix.retained_stages(), [&](execution::PlanningOwnerAccess &access) {
+            return prefix.registry_bindings(access);
+        }, installed);
+}
+
 std::vector<NativeSourceShuffleStageRegistry::ReplanBinding> NativeSourceReplanPrefix::registry_bindings(
         execution::PlanningOwnerAccess &access) const {
     owner_.assert_owner_thread();

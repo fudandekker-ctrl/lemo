@@ -1,5 +1,6 @@
 #include "lemo/execution/query_execution_errors.hpp"
 #include "native_rdd_execution_internal.hpp"
+#include "native_rdd_graph_compiler.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
@@ -33,6 +34,7 @@
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/plan/source_inputs.hpp"
+#include "lemo/plan/capacity.hpp"
 #include "lemo/rdd/dependency.hpp"
 #include <algorithm>
 #include <set>
@@ -45,11 +47,10 @@ namespace pc = p::compilation;
 namespace e = execution;
 namespace c = catalyst;
 using namespace native_rdd_execution_detail;
-namespace pc = physical::compilation;
-NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
+NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema,
         execution::PlanningDispatcher planning_owner, NativeJobCaptures *action_captures,
-        const std::vector<NativeRDDPath> &source_read_paths) {
+        const std::vector<NativeRDDPath> &source_read_paths, ObserverBuilder &build_observer) {
     auto access = e::CurrentAccess::get();
     if (planning_owner) planning_owner.assert_owner_thread();
     else planning_owner = access.dispatcher();
@@ -1660,7 +1661,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             b.shuffle_id,b.exchange_id,b.producer_stage,b.output_port,b.buckets});
     }
     if(!observer_bindings.empty())adaptive->materialization_observer=
-        make_native_shuffle_query_stage_observer(std::move(observer_bindings), planning_owner);
+        build_observer(std::move(observer_bindings), planning_owner);
     validate_adaptive_shuffle_read_policy(query,*adaptive->shuffle_read_policy);
     query.adaptive=std::move(adaptive);
     // Preserve the existing rejection/compilation order before publishing any

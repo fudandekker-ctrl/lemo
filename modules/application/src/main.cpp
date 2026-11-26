@@ -1,7 +1,8 @@
+#include "admin_commands.hpp"
+#include "lemo/master/task_scheduler.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/log_record.hpp"
 #include "lemo/cli/query_planning.hpp"
-#include "lemo/cli/internal_execution.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/master/planning.hpp"
@@ -20,8 +21,6 @@
 #include "lemo/table/table.hpp"
 #include "lemo/catalog/catalog_service.hpp"
 #include "lemo/table/scan.hpp"
-#include "lemo/cli/metadata_execution.hpp"
-#include "lemo/cli/open_table_execution.hpp"
 #include "lemo/storage/storage.hpp"
 #include "lemo/transaction/file_publication.hpp"
 #include "lemo/storage/s3_write.hpp"
@@ -84,7 +83,7 @@ int main(int argc, char **argv) {
         // Native process properties use exact environment keys. This is not a
         // JVM system-property loader or a default SQL Session/namespace.
         lemo::install_native_planning_sql_conf_runtime(lemo::internal::config::SystemProvider(
-            [](const std::string &key) { return lemo::internal::config::EnvProvider{}.get(key); }));
+            [](const std::string &key) { return lemo::internal::config::EnvProvider{}.get(key); }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         if (argc >= 2 && std::string(argv[1]) == "frontend") {
             if (argc < 3 || std::string(argv[2]) != "pg")
                 throw std::invalid_argument("usage: lemo frontend pg init|start|bootstrap|stop|status|bind [OPTIONS]; only pg is implemented");

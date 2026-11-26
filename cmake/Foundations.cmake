@@ -9,7 +9,7 @@ include(modules/query/catalyst/core.cmake)
 # Keep the same engine-free dependency contract in both configurations.
 set(lemo_foundation_targets lemo_configuration lemo_rdd lemo_sql_configuration
     lemo_planning_owner lemo_planning_heap lemo_catalyst)
-set(lemo_foundation_allowed ${lemo_foundation_targets} Threads::Threads cspark_cppgc)
+set(lemo_foundation_allowed ${lemo_foundation_targets} Threads::Threads cspark_cppgc lemo_common_headers)
 foreach(foundation IN LISTS lemo_foundation_targets)
   set(pending ${foundation})
   set(visited "")
