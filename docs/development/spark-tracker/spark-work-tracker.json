@@ -2951,6 +2951,35 @@
       "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-SINGLE-PASS-EXPRESSION-TYPE-FLOW",
+      "title": "翻译ExpressionResolver类型与时区依赖流程",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-SINGLE-PASS-EXPRESSION-TYPE-FLOW",
+      "source": "固定Spark4.0.1 TimezoneAwareExpressionResolver/TypeCoercionResolver全文和ExpressionResolver对应分派及generic方法。",
+      "goal": "保两遍整序列、child身份比较、tags/时区环境和原native计算边界。",
+      "acceptance": "源helper机制及真实父resolver/native Cast-struct接线；默认18/17规则策略和广域native配置资格另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/review。",
+      "next": "继续完整专用ExpressionResolver模块及默认source transformation provider；captured/native环境资格留原owner。",
+      "note": "默认ApplyDefault尚未安装，明确拒绝；Cast时区字符串精确核对，不改变连接或虚构UTC。",
+      "documents": [
+        "docs/reference/catalyst-rules.md#single-pass-expression-type-flow"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

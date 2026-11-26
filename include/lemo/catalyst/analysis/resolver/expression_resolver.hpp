@@ -23,16 +23,19 @@
 #include "lemo/catalyst/analysis/resolver/expression_id_assigner.hpp"
 #include "lemo/catalyst/analysis/resolver/name_scope.hpp"
 #include "lemo/catalyst/analysis/resolver/limit_expression_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/expression_type_settings.hpp"
 namespace lemo::catalyst {
 class Resolver;
 class FunctionResolution;
 class PlanLogger;
 class AliasResolver;
 class ExpressionResolver : public execution::PlanningHeapObject,public TreeNodeResolver<Expression,Expression>,public ProducesUnresolvedSubtree {
+    friend class TimezoneAwareExpressionResolver;
+    using StoredBinder = typename FieldCodec<TypeCoercionResolver::Transformation>::Stored;
     using Parents=std::vector<cppgc::Member<const LogicalPlan>>;
     using Contexts=std::vector<cppgc::Member<const ExpressionResolutionContext>>;
-    struct GCArgs{std::tuple<bool,bool,Parents,cppgc::Member<const ExpressionIdAssigner>,Contexts,cppgc::Member<const NameScopeStack>,cppgc::Member<const FunctionResolution>,cppgc::Member<const PlanLogger>,cppgc::Member<const AliasResolver>,cppgc::Member<const LimitExpressionResolver>> fields;};friend struct NodeFactory<ExpressionResolver>;
-    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const NameScopeStack>,PlanningBorrow<const FunctionResolution>,PlanningBorrow<const PlanLogger>,bool,ConstantEvaluator = {});
+    struct GCArgs{std::tuple<bool,bool,Parents,cppgc::Member<const ExpressionIdAssigner>,Contexts,cppgc::Member<const NameScopeStack>,cppgc::Member<const FunctionResolution>,cppgc::Member<const PlanLogger>,cppgc::Member<const AliasResolver>,cppgc::Member<const LimitExpressionResolver>,cppgc::Member<const TimezoneAwareExpressionResolver>,cppgc::Member<const TypeCoercionResolver>,StoredBinder> fields;};friend struct NodeFactory<ExpressionResolver>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const NameScopeStack>,PlanningBorrow<const FunctionResolution>,PlanningBorrow<const PlanLogger>,bool,ConstantEvaluator = {},ExpressionTypeSettings = {});
 public:
     ExpressionResolver(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *)const override;
@@ -51,6 +54,8 @@ public:
 private:
     using Context=PlanningBorrow<const ExpressionResolutionContext>;
     std::pair<Expression::Ptr,Context> resolve_expression_tree_in_operator_impl(const Expression::Ptr &,const LogicalPlan::Ptr &)const;
+    Expression::Ptr resolve_expression_generically(const Expression::Ptr &)const;
+    Expression::Ptr bind_native_expression(const Expression::Ptr &)const;
     Expression::Ptr resolve_named_expression(const Expression::Ptr &)const;
     Expression::Ptr resolve_attribute(const PlanningBorrow<const UnresolvedAttribute> &)const;
     Expression::Ptr handle_resolved_attribute_reference(const PlanningBorrow<const AttributeReference> &)const;
@@ -61,7 +66,9 @@ private:
     PlanningBorrow<const PlanLogger> plan_logger()const;
     PlanningBorrow<const AliasResolver> alias_resolver()const;
     PlanningBorrow<const LimitExpressionResolver> limit_expression_resolver()const;
+    PlanningBorrow<const TimezoneAwareExpressionResolver> timezone_resolver()const;
+    PlanningBorrow<const TypeCoercionResolver> type_coercion_resolver()const;
     Context current_context()const{auto access=CurrentAccess::get();return access.local(fields_.get<4>().back());}
-    mutable PlanningFields<bool,bool,Parents,cppgc::Member<const ExpressionIdAssigner>,Contexts,cppgc::Member<const NameScopeStack>,cppgc::Member<const FunctionResolution>,cppgc::Member<const PlanLogger>,cppgc::Member<const AliasResolver>,cppgc::Member<const LimitExpressionResolver>> fields_;
+    mutable PlanningFields<bool,bool,Parents,cppgc::Member<const ExpressionIdAssigner>,Contexts,cppgc::Member<const NameScopeStack>,cppgc::Member<const FunctionResolution>,cppgc::Member<const PlanLogger>,cppgc::Member<const AliasResolver>,cppgc::Member<const LimitExpressionResolver>,cppgc::Member<const TimezoneAwareExpressionResolver>,cppgc::Member<const TypeCoercionResolver>,StoredBinder> fields_;
 };
 } // namespace lemo::catalyst

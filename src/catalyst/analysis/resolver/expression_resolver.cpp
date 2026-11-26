@@ -25,20 +25,30 @@
 #include "lemo/catalyst/analysis/unresolved_star.hpp"
 #include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/time_zone_aware_expression.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/predicates.hpp"
+#include "lemo/catalyst/expressions/conditional_expression.hpp"
+#include "lemo/catalyst/expressions/runtime_replaceable.hpp"
 #include "lemo/catalyst/expressions/lambda_function.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 namespace lemo::catalyst {
-ExpressionResolver::GCArgs ExpressionResolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const NameScopeStack> scopes,PlanningBorrow<const FunctionResolution> functions,PlanningBorrow<const PlanLogger> logger,bool lca,ConstantEvaluator evaluator){
+ExpressionResolver::GCArgs ExpressionResolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const NameScopeStack> scopes,PlanningBorrow<const FunctionResolution> functions,PlanningBorrow<const PlanLogger> logger,bool lca,ConstantEvaluator evaluator,ExpressionTypeSettings types){
     if(!scopes || !logger)throw std::invalid_argument("null ExpressionResolver dependency");
     auto assigner=NodeFactory<ExpressionIdAssigner>::make(access);
     auto aliases=NodeFactory<AliasResolver>::make(access,scopes,assigner);
     auto limits=NodeFactory<LimitExpressionResolver>::make(access,evaluator);
-    return {{lca,false,Parents{},access.member(assigner),Contexts{},access.member(scopes),access.member(functions),access.member(logger),access.member(aliases),access.member(limits)}};
+    auto timezone=NodeFactory<TimezoneAwareExpressionResolver>::make(access,types.zone,types.bind_cast);
+    auto coercion=NodeFactory<TypeCoercionResolver>::make(access,timezone,types.transformations,types.apply_default,types.ansi_enabled);
+    return {{lca,false,Parents{},access.member(assigner),Contexts{},access.member(scopes),access.member(functions),access.member(logger),access.member(aliases),access.member(limits),access.member(timezone),access.member(coercion),FieldCodec<TypeCoercionResolver::Transformation>::store(access,types.bind_expression)}};
 }
 void ExpressionResolver::Trace(cppgc::Visitor *v)const{PlanningHeapObject::Trace(v);TreeNodeResolver<Expression,Expression>::Trace(v);fields_.Trace(v);}
 PlanningBorrow<const PlanLogger> ExpressionResolver::plan_logger()const{auto access=CurrentAccess::get();return access.local(fields_.get<7>());}
 PlanningBorrow<const AliasResolver> ExpressionResolver::alias_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<8>());}
 PlanningBorrow<const LimitExpressionResolver> ExpressionResolver::limit_expression_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<9>());}
+PlanningBorrow<const TimezoneAwareExpressionResolver> ExpressionResolver::timezone_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<10>());}
+PlanningBorrow<const TypeCoercionResolver> ExpressionResolver::type_coercion_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<11>());}
 Expression::Ptr ExpressionResolver::resolve_expression_tree_in_operator(
     const Expression::Ptr &expression, const LogicalPlan::Ptr &parent) const {
     return resolve_expression_tree_in_operator_impl(expression, parent).first;
@@ -82,8 +92,19 @@ Expression::Ptr ExpressionResolver::resolve(const Expression::Ptr &expression) c
         if (try_pop_single_pass_subtree_boundary(expression)) return expression;
         push_resolution_context();
         Expression::Ptr result;
-        if (CurrentAccess::get().cast<const NamedExpression>(expression)) result = resolve_named_expression(expression);
+        // Preserve source-specific dispatch ahead of the generic timezone role.
+        // Missing dedicated helpers must not become successful timezone-only resolution.
+        if (CurrentAccess::get().cast<const BinaryArithmetic>(expression))
+            throw UnsupportedAnalysisPath("single-pass BinaryArithmeticResolver is not configured");
+        else if (CurrentAccess::get().cast<const NamedExpression>(expression)) result = resolve_named_expression(expression);
         else if (CurrentAccess::get().cast<const Literal>(expression)) result = expression;
+        else if (dynamic_cast<const PredicateMarker *>(&*expression))
+            throw UnsupportedAnalysisPath("single-pass PredicateResolver is not configured");
+        else if (CurrentAccess::get().cast<const UnaryMinus>(expression))
+            throw UnsupportedAnalysisPath("single-pass UnaryMinusResolver is not configured");
+        else if (CurrentAccess::get().cast<const CreateNamedStruct>(expression)) result = resolve_expression_generically(expression);
+        else if (CurrentAccess::get().cast<const ConditionalExpression>(expression))
+            throw UnsupportedAnalysisPath("single-pass ConditionalExpressionResolver is not configured");
         else if (const auto view_column = CurrentAccess::get().cast<const GetViewColumnByNameAndOrdinal>(expression)) {
             const auto candidates = get_name_scopes()->top()->find_attributes_by_name(view_column->col_name());
             if (view_column->expected_num_candidates() < 0 || candidates.size() != static_cast<size_t>(view_column->expected_num_candidates()))
@@ -91,6 +112,10 @@ Expression::Ptr ExpressionResolver::resolve(const Expression::Ptr &expression) c
                     view_column->expected_num_candidates(), candidates, view_column->view_ddl());
             result = candidates.at(static_cast<size_t>(view_column->ordinal()));
         }
+        else if (CurrentAccess::get().cast<const RuntimeReplaceable>(expression))
+            result = resolve_expression_generically_with_type_coercion(expression);
+        else if (CurrentAccess::get().cast<const Cast>(expression) || dynamic_cast<const TimeZoneAwareExpression *>(&*expression))
+            result = timezone_resolver()->resolve(local_self<ExpressionResolver>(), expression);
         else result = resolve_expression_generically_with_type_coercion(expression);
         preserve_tags(expression, result);
         pop_resolution_context();
@@ -170,10 +195,26 @@ Expression::Ptr ExpressionResolver::resolve_limit_expression(const Expression::P
                                                              const LogicalPlan::Ptr &parent) const {
     return limit_expression_resolver()->resolve(resolve_expression_tree_in_operator(expression, parent));
 }
-Expression::Ptr ExpressionResolver::resolve_expression_generically_with_type_coercion(
-    const Expression::Ptr &expression) const {
-    auto with_children = with_resolved_children(expression, [&](const Expression::Ptr &child) { return resolve(child); });
-    throw UnsupportedAnalysisPath("native type preparation in ExpressionResolver: " + with_children->node_name());
+Expression::Ptr ExpressionResolver::bind_native_expression(const Expression::Ptr &expression) const {
+    auto access = CurrentAccess::get();
+    const auto binder = FieldRead<StoredBinder>::read(access, fields_.get<12>());
+    if (!binder) throw UnsupportedAnalysisPath("native expression binding in ExpressionResolver is not configured: " + expression->node_name());
+    const auto result = binder(expression);
+    if (!result) throw std::logic_error("native expression binder returned null expression");
+    (void)access.member(result);
+    if (typeid(*result) != typeid(*expression) || result->children().size() != expression->children().size())
+        throw std::logic_error("native expression binder changed the expression structure");
+    for (size_t index = 0; index < expression->children().size(); ++index)
+        if (!result->children()[index]->fast_equals(*expression->children()[index]))
+            throw std::logic_error("native expression binder changed a resolved child");
+    return result;
+}
+Expression::Ptr ExpressionResolver::resolve_expression_generically(const Expression::Ptr &expression) const {
+    return bind_native_expression(with_resolved_children(expression, [&](const Expression::Ptr &child) { return resolve(child); }));
+}
+Expression::Ptr ExpressionResolver::resolve_expression_generically_with_type_coercion(const Expression::Ptr &expression) const {
+    const auto resolved = with_resolved_children(expression, [&](const Expression::Ptr &child) { return resolve(child); });
+    return bind_native_expression(type_coercion_resolver()->resolve(resolved));
 }
 std::vector<PlanningBorrow<const NamedExpression>> ExpressionResolver::resolve_star(const UnresolvedStar &star) const {
     return CurrentOrigin::with_origin(star.origin(), [&] { return get_name_scopes()->top()->expand_star(star); });

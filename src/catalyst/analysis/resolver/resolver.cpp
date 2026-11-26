@@ -54,7 +54,7 @@ Resolver::BaseGCArgs Resolver::prepare_base(PlanningOwnerAccess &access,Planning
     PlanningBorrow<const RelationResolution> relations;
     if(catalog)relations=NodeFactory<RelationResolution>::make(access,catalog,settings.name_scope.name_comparator,settings.lookup_catalog);
     PlanningBorrow<const FunctionResolution> functions;
-    auto expressions=NodeFactory<ExpressionResolver>::make(access,scopes,functions,logger,settings.name_scope.lateral_column_alias_implicit_enabled,settings.limit_evaluator);
+    auto expressions=NodeFactory<ExpressionResolver>::make(access,scopes,functions,logger,settings.name_scope.lateral_column_alias_implicit_enabled,settings.limit_evaluator,settings.expression_types);
     auto projects=NodeFactory<ProjectResolver>::make(access,scopes,expressions,settings.name_scope.lateral_column_alias_implicit_enabled);
     PlanningBorrow<const RelationMetadataProvider> metadata;
     if(relations)metadata=NodeFactory<MetadataResolver>::make(access,catalog,relations,metadata_extensions,settings.lookup_catalog);

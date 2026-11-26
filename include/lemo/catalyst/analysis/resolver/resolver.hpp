@@ -25,6 +25,7 @@
 #include "lemo/catalyst/catalog/lookup_catalog.hpp"
 #include "lemo/catalyst/analysis/resolve_inline_tables.hpp"
 #include "lemo/catalyst/expressions/constant_evaluation.hpp"
+#include "lemo/catalyst/analysis/resolver/expression_type_settings.hpp"
 namespace lemo::catalyst {
 class CatalogManager;
 class RelationResolution;
@@ -48,6 +49,7 @@ struct ResolverSettings {
     bool union_ansi_enabled = true;
     ConstantEvaluator limit_evaluator;
     PlanningBorrow<const EvaluateUnresolvedInlineTable> inline_tables;
+    ExpressionTypeSettings expression_types;
 };
 class ResolverSettingsStored {
     friend struct FieldCodec<ResolverSettings>;
@@ -60,8 +62,9 @@ class ResolverSettingsStored {
     using S5 = typename FieldCodec<decltype(ResolverSettings::union_ansi_enabled)>::Stored;
     using S6 = typename FieldCodec<decltype(ResolverSettings::limit_evaluator)>::Stored;
     using S7 = typename FieldCodec<decltype(ResolverSettings::inline_tables)>::Stored;
-    using Fields = PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7>;
-    explicit ResolverSettingsStored(std::tuple<S0, S1, S2, S3, S4, S5, S6, S7> &&values) noexcept : fields_(std::move(values)) {}
+    using S8 = typename FieldCodec<decltype(ResolverSettings::expression_types)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8>;
+    explicit ResolverSettingsStored(std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8> &&values) noexcept : fields_(std::move(values)) {}
 public:
     ResolverSettingsStored(ResolverSettingsStored &&) noexcept = default;
     ResolverSettingsStored(const ResolverSettingsStored &) = default;
@@ -85,7 +88,8 @@ template<> struct FieldCodec<ResolverSettings> {
             FieldCodec<decltype(ResolverSettings::union_cast)>::store(access, std::move(value.union_cast)),
             FieldCodec<decltype(ResolverSettings::union_ansi_enabled)>::store(access, value.union_ansi_enabled),
             FieldCodec<decltype(ResolverSettings::limit_evaluator)>::store(access, std::move(value.limit_evaluator)),
-            FieldCodec<decltype(ResolverSettings::inline_tables)>::store(access, std::move(value.inline_tables))});
+            FieldCodec<decltype(ResolverSettings::inline_tables)>::store(access, std::move(value.inline_tables)),
+            FieldCodec<decltype(ResolverSettings::expression_types)>::store(access, std::move(value.expression_types))});
     }
 };
 template<> struct FieldRead<ResolverSettingsStored> {
@@ -99,7 +103,8 @@ template<> struct FieldRead<ResolverSettingsStored> {
             FieldRead<typename FieldCodec<decltype(ResolverSettings::union_cast)>::Stored>::read(access, value.fields_.get<4>()),
             FieldRead<typename FieldCodec<decltype(ResolverSettings::union_ansi_enabled)>::Stored>::read(access, value.fields_.get<5>()),
             FieldRead<typename FieldCodec<decltype(ResolverSettings::limit_evaluator)>::Stored>::read(access, value.fields_.get<6>()),
-            FieldRead<typename FieldCodec<decltype(ResolverSettings::inline_tables)>::Stored>::read(access, value.fields_.get<7>())};
+            FieldRead<typename FieldCodec<decltype(ResolverSettings::inline_tables)>::Stored>::read(access, value.fields_.get<7>()),
+            FieldRead<typename FieldCodec<decltype(ResolverSettings::expression_types)>::Stored>::read(access, value.fields_.get<8>())};
     }
 };
 

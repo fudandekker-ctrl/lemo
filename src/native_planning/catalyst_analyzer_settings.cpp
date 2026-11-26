@@ -25,6 +25,7 @@
 #include "lemo/native_planning/catalyst_type_coercion.hpp"
 #include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/main/client_context.hpp>
 #include "lemo/catalyst/analysis/analyzer_resolution_services.hpp"
 #include "lemo/catalyst/analysis/function_resolution.hpp"
 #include "lemo/catalyst/analysis/relation_resolution.hpp"
@@ -62,6 +63,28 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     result.resolver_guard.case_sensitive_analysis = case_sensitive;
     result.single_pass_resolver.name_scope.name_comparator = names;
     result.single_pass_resolver.union_ansi_enabled = ansi;
+    result.single_pass_resolver.expression_types.ansi_enabled = ansi;
+    result.single_pass_resolver.expression_types.zone = decltype(result.single_pass_resolver.expression_types.zone)::make(access, std::tuple<>{},
+        [](c::PlanningOwnerAccess &, const std::tuple<> &) { return sql::internal::SQLConf::get()->session_local_time_zone(); });
+    result.single_pass_resolver.expression_types.bind_cast = decltype(result.single_pass_resolver.expression_types.bind_cast)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::Cast> &cast, const std::string &zone) {
+            const auto connection = std::get<0>(stored).get().get();
+            duckdb::Value native_zone;
+            connection->context->RunFunctionInTransaction([&] {
+                if (!connection->context->TryGetCurrentSetting(duckdb::Identifier("TimeZone"), native_zone))
+                    throw c::UnsupportedAnalysisPath("single-pass native session TimeZone is unavailable");
+            });
+            if (native_zone.IsNull() || native_zone.GetValue<std::string>() != zone)
+                throw c::UnsupportedAnalysisPath("single-pass SQLConf and native Cast TimeZone are not qualified together");
+            return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_cast(cast);
+        });
+    result.single_pass_resolver.expression_types.bind_expression = decltype(result.single_pass_resolver.expression_types.bind_expression)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+            const auto connection = std::get<0>(stored).get().get();
+            if (const auto structure = c::CurrentAccess::get().cast<const c::CreateNamedStruct>(expression))
+                return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_named_struct(structure);
+            throw c::UnsupportedAnalysisPath("single-pass native expression binding is not qualified: " + expression->node_name());
+        });
     result.hints.resolver = names;
     result.check_analysis.name_comparator = names;
     result.check_analysis.grouping_type_check = decltype(result.check_analysis.grouping_type_check)::make(access, captures,

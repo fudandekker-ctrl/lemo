@@ -1071,3 +1071,5 @@ ViewResolver、来源/context 栈、Guard 当前 SQLConf 取值及 View/视图�
 UnionResolver 的原分支 scope/mapping、两层 ExprId 去重与 pairwise widening 调度归 `lemo_catalyst_analysis`；ResolverSettings 的 wider/Cast typed closure 沿原 query 适配注入，实际类型/值计算仍归 DuckDB。原 Union.merge_child_outputs/metadata/nullable 合并留 plans，不反向链接 resolver，见[UnionResolver owner](catalyst-rules.md#union-resolver)。
 
 LimitExpressionResolver、Resolver 的 inline/列别名/Limit 分派及配套 Guard/Validator/Project Star 仍归 `lemo_catalyst_analysis`；native 工厂沿原 ConstantEvaluator 和 NativeInlineTableEvaluator 注入能力，analysis 不反向链接 native_planning，也不新增计算或物化权威，见[算子解析 owner](catalyst-rules.md#resolver-operator-dispatch)。
+
+TimezoneAwareExpressionResolver、TypeCoercionResolver 及 ExpressionTypeSettings 沿原 `lemo_catalyst_analysis`，只组织源 children/两遍 transformation/timezone 流程。native 工厂继续由原 CatalystExpressionCompiler/连接环境提供 Cast 与 struct 绑定，actual Cast 与内核留既有 owner，见[类型/时区流程](catalyst-rules.md#single-pass-expression-type-flow)。
