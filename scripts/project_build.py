@@ -9,7 +9,7 @@ from build_cache import sha
 
 
 def signature(root, command):
-    inputs = [name for name in ('CMakeLists.txt', 'cmake', 'services/catalog/CMakeLists.txt',
+    inputs = [name for name in ('CMakeLists.txt', 'cmake', 'modules', 'services/catalog/CMakeLists.txt',
                                 'services/catalog/arrow-package') if (Path(root) / name).exists()]
     value = {'command': list(map(str, command)), 'cmake_sources': fingerprint(root, inputs),
              'environment': {key: os.environ.get(key, '') for key in (

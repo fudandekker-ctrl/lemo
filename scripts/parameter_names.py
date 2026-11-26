@@ -76,7 +76,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Generate/check the C/C++ spelling table')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
-    target = Path(__file__).resolve().parents[1] / 'include/lemo/common/parameter_names.h'
+    target = Path(__file__).resolve().parents[1] / 'modules/foundation/common/include/lemo/common/parameter_names.h'
     if args.check:
         if target.read_text() != header():
             parser.error('parameter_names.h differs from parameter_names.json')

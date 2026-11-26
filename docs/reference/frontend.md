@@ -4,10 +4,10 @@
 
 ```text
 psql / libpq → 常驻 PG 17.4
-  → src/frontend/pg/resident.c（PG hook、FDW、权限与能力门禁）
-  → src/frontend/pg/plan_adapter.c（PG Query 的作用域、身份、参数与方言导出）
-  → src/frontend/pg_adapter.cpp（窄 C ABI、原生 Query 值及 Analyzer 交接）
-  → src/frontend/pg_gateway.cpp（异步传输、固定上下文刷新、Portal 消费）
+  → modules/frontend/postgres/src/pg/resident.c（PG hook、FDW、权限与能力门禁）
+  → modules/frontend/postgres/src/pg/plan_adapter.c（PG Query 的作用域、身份、参数与方言导出）
+  → modules/frontend/postgres/src/pg_adapter.cpp（窄 C ABI、原生 Query 值及 Analyzer 交接）
+  → modules/frontend/postgres/src/pg_gateway.cpp（异步传输、固定上下文刷新、Portal 消费）
   → master 固定 DuckDB Binder/Planner/Optimizer → Stage / Worker
   → master 有界结果批次 → pg/runtime.c → PG Datum / 原生协议
 ```

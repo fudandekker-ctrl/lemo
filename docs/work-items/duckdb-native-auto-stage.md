@@ -52,13 +52,13 @@ DuckDB 固定 2.0.0，源归档 SHA-256
   采用原生 codec 复制、类型解析及输出绑定，而非自定义节点克隆。
 - `src/planner/binder/statement/bind_logical_plan.cpp` 的 GetMaxTableIndex / Bind：
   使用公开 Binder 入口推进全局表索引，避免新代理与既有绑定冲突。
-- `src/optimizer/column_binding_replacer.cpp` 的 AddReplacements、VisitOperator、VisitReplace：
+- `modules/query/optimizer/src/column_binding_replacer.cpp` 的 AddReplacements、VisitOperator、VisitReplace：
   使用原生绑定替换，列顺序不变时保留投影映射。
 - `src/planner/binder/query_node/plan_select_node.cpp` 的 CreatePlan(BoundSelectNode)：
   正常 SELECT 使用原生 LogicalProjection 固定 select_list；切出片段也明确固定出口。
-- `src/execution/physical_plan/plan_filter.cpp`、`src/execution/physical_plan_generator.cpp`：
+- `modules/query/execution/src/physical_plan/plan_filter.cpp`、`modules/query/execution/src/physical_plan_generator.cpp`：
   检查类型解析、ColumnBindingResolver 和 Filter 投影路径。
-  另读 `src/optimizer/remove_unused_columns.cpp` 的 VisitOperator 和投影处理，未审计整个优化器。
+  另读 `modules/query/optimizer/src/remove_unused_columns.cpp` 的 VisitOperator 和投影处理，未审计整个优化器。
 - `test/sql/execution/column_binding_resolver.test`、
   `test/sql/binder/alias_qualification_select_projection.test`：两侧条件、字段作用域和别名投影测试。
 

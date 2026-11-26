@@ -14,7 +14,7 @@
 
 - `extension/core_functions/aggregate/distributive/sum.cpp`，`DecimalSumOperation::Finalize`：检查最终值是否严格位于 ±10^38 内，溢出抛 OutOfRangeException。无需在输出再把 DECIMAL 转字符串检查。
 - `src/function/cast/decimal_cast.cpp`，`DecimalScaleUpCheckOperator`、`TemplatedDecimalScaleUp`：根据源/目标 precision/scale 选择有检查或已证明安全的转换。
-- `src/optimizer/filter_pushdown.cpp`：矛盾过滤可产生 LogicalEmptyResult，任务内不强迫已裁剪子树执行。
+- `modules/query/optimizer/src/filter_pushdown.cpp`：矛盾过滤可产生 LogicalEmptyResult，任务内不强迫已裁剪子树执行。
 - `test/sql/aggregate/aggregates/test_sum_decimal_overflow.test`：正负、窗口、导入聚合状态溢出以及最大有效值；`test/sql/cast/decimal_constexpr_limits.test`：宽度 18/19/28/38、正负和舍入边界。
 - 匹配 C++ 头文件中的 UnifiedVectorFormat/ValidityMask：按选中行检查非空约束，支持 dictionary selection，不以底层未选中 NULL 拒绝输出。
 

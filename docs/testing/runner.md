@@ -586,3 +586,7 @@ Task 成功元信息的聚焦入口为 `task_result_metadata`（真实注册/通
 `task_definition` 同时覆盖 Broadcast 元信息包的精确恢复、位置与内容身份区分、空块/重复出现、坏覆盖、首发合并、旧能力和 miss/额度回退，以及真实 Worker 输入读取、规范重放、注册替换和重启；已安装能力下删除 Broadcast 生产输出的 DAG 补算核对结果42。
 
 `task_definition` 聚焦 Stage 公共定义：真实注册查询开关及缓存拒绝、已安装定义能力下删除选中输出的 DAG 重算并核对结果42、真实 Worker 完整/引用规范重放、身份/绑定拒绝、同地址重启与注册替换；受控 gRPC peer 断言首发合并、引用 miss 回退、未知后 Busy/回退、大信封保留完整请求域、等待取消与异期限及实际 TaskSet 期限事件；私有缓存夹具断言持有者计费和迟到装载拒绝。恢复与公平策略沿 `master_control_recovery`、`network_concurrent_recovery`、`network_managed_recovery`、`master_dispatch_pipeline`、`master_scheduler_events` 补验。夹具不证明真实多机容量或端到端加速。
+
+### 模块构建输入
+
+主工程库声明位于 `modules/`，由根工程按现有选择加载；正式准备和测试入口不变。普通构建回执的源码指纹、远端原生测试的源码身份以及 nightly 已准备制品校验均包含该目录。修改、新增或删除模块声明会使不匹配的准备记录失效；执行阶段仍不隐式编译。测试注册暂保原位置，模块目录不另建测试发现入口。构建归属及独立 metadata 工具链边界见[模块参考](../reference/modules.md#模块构建声明的组织)。

@@ -98,7 +98,7 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 
 ## Master 来源与连接
 
-入口 `lemo master`；均在启动时校验。源码：[cluster.cpp](../../src/cli/cluster.cpp)。来源名称/角色可重复；端点和目录无隐式跨服务合并。
+入口 `lemo master`；均在启动时校验。源码：[cluster.cpp](../../modules/application/src/cluster.cpp)。来源名称/角色可重复；端点和目录无隐式跨服务合并。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -135,7 +135,7 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 | `--iceberg-partition-pruning` | `query_iceberg_partition_pruning_enabled` | on/off；默认 on | 固定 Iceberg 分区裁剪 |
 | `--iceberg-join-partition-pruning` | `query_iceberg_join_partition_pruning_enabled` | on/off；默认 on | Join 驱动裁剪 |
 
-`--native-optimizer-rule` 当前接受以下 12 个名称；默认和关闭后的行为由[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)维护，注册见 [optimizer.cpp](../../src/native_planning/optimizer.cpp)。
+`--native-optimizer-rule` 当前接受以下 12 个名称；默认和关闭后的行为由[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)维护，注册见 [optimizer.cpp](../../modules/query/native_planning/src/optimizer.cpp)。
 
 ```text
 filter-pushdown  unused-columns  join-order  build-side-probe-side
@@ -143,11 +143,11 @@ top-n  in-clause  grouping-sets  runtime-filter
 distributed-grouping-sets  closed-input-pushdown  distributed-topn  window-group-limit
 ```
 
-`--aqe-rule` 当前仅接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`；注册见 [adaptive_options.hpp](../../include/lemo/master/adaptive_options.hpp)。
+`--aqe-rule` 当前仅接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`；注册见 [adaptive_options.hpp](../../modules/distributed/master/include/lemo/master/adaptive_options.hpp)。
 
 ## Master 任务与结果
 
-高级启动配置。Task 接纳期限从等待接纳计算，执行期限从实际运行计算；消费者租约属于结果生命周期，不是 SQL statement_timeout。来源：[NetworkOptions](../../include/lemo/master/scheduling.hpp)、[消费选项](../../include/lemo/master/query_service.hpp)。
+高级启动配置。Task 接纳期限从等待接纳计算，执行期限从实际运行计算；消费者租约属于结果生命周期，不是 SQL statement_timeout。来源：[NetworkOptions](../../modules/distributed/master/include/lemo/master/scheduling.hpp)、[消费选项](../../modules/distributed/master/include/lemo/master/query_service.hpp)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -162,7 +162,7 @@ distributed-grouping-sets  closed-input-pushdown  distributed-topn  window-group
 
 ## Master 自动文件整理
 
-高级启动配置；Metadata 模式下自动发现候选。资源比例按现有调度合同计算，不改变表提交权威。来源：[AutoRewriteConfig](../../src/cli/cluster.cpp)、[改写限制](../../include/lemo/catalog/metadata_client.hpp)。
+高级启动配置；Metadata 模式下自动发现候选。资源比例按现有调度合同计算，不改变表提交权威。来源：[AutoRewriteConfig](../../modules/application/src/cluster.cpp)、[改写限制](../../modules/data/metadata/include/lemo/catalog/metadata_client.hpp)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -185,7 +185,7 @@ distributed-grouping-sets  closed-input-pushdown  distributed-topn  window-group
 
 ## Worker 资源
 
-常用环境配置。线程、引擎内存和 spill 是整个 shared 实例预算；槽位是接纳并发。Linux 进程内存准入另有可见 cgroup 约束。已有在线配置的恢复优先关系见[资源管理](../guides/deployment/worker.md#资源策略与在线管理)。源码：[worker.cpp](../../src/worker/worker.cpp)、[memory_admission.hpp](../../src/worker/memory_admission.hpp)、[registration.cpp](../../src/worker/registration.cpp)。
+常用环境配置。线程、引擎内存和 spill 是整个 shared 实例预算；槽位是接纳并发。Linux 进程内存准入另有可见 cgroup 约束。已有在线配置的恢复优先关系见[资源管理](../guides/deployment/worker.md#资源策略与在线管理)。源码：[worker.cpp](../../modules/distributed/worker/src/worker.cpp)、[memory_admission.hpp](../../modules/distributed/worker/src/memory_admission.hpp)、[registration.cpp](../../modules/distributed/worker/src/registration.cpp)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -209,7 +209,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## Worker Shuffle 与缓存
 
-高级环境配置；按 Worker 启动固定。子缓存预算不等于额外独立引擎预算；0 的效果逐项列出。来源：[server.cpp](../../src/worker/server.cpp)、[worker.cpp](../../src/worker/worker.cpp)、[定义缓存](../../src/worker/task_definition_cache.hpp)。
+高级环境配置；按 Worker 启动固定。子缓存预算不等于额外独立引擎预算；0 的效果逐项列出。来源：[server.cpp](../../modules/distributed/worker/src/server.cpp)、[worker.cpp](../../modules/distributed/worker/src/worker.cpp)、[定义缓存](../../modules/distributed/worker/src/task_definition_cache.hpp)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -245,7 +245,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 | `LEMO_GRPC_PYTHON` | `rpc_python_module_directory` | 按环境定位；发行启动器设置 generated | Python 生成协议模块路径，集成项 |
 | `LEMO_HUDI_BRIDGE` | `storage_hudi_bridge_path` | 构建提供的路径 | Hudi bridge 入口，集成项 |
 
-读取依据：[Master 查询服务](../../src/master/query/query_service.cpp)、[广播描述预算](../../src/master/query/broadcast_description.hpp)、[RPC 缓存](../../src/transport/rpc_pool.cpp)、[PG gateway](../../src/frontend/pg_gateway.cpp)、[C trace helper](../../include/lemo/common/query_trace.h)。trace 和遥测有采集成本；诊断文件不成为执行/恢复状态权威。
+读取依据：[Master 查询服务](../../modules/distributed/master/src/query/query_service.cpp)、[广播描述预算](../../modules/distributed/master/src/query/broadcast_description.hpp)、[RPC 缓存](../../modules/foundation/transport/src/rpc_pool.cpp)、[PG gateway](../../modules/frontend/postgres/src/pg_gateway.cpp)、[C trace helper](../../modules/foundation/common/include/lemo/common/query_trace.h)。trace 和遥测有采集成本；诊断文件不成为执行/恢复状态权威。
 
 ## 存储设置
 
@@ -271,7 +271,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## Metadata 环境设置
 
-高级/诊断设置。warehouse 与既有目录绑定，不可通过改环境变量静默迁移已有表。来源：[warehouse.cpp](../../src/transaction/iceberg/warehouse.cpp)、[service.cpp](../../src/transaction/iceberg/service.cpp)、[validated_files.cpp](../../src/transaction/iceberg/validated_files.cpp)。
+高级/诊断设置。warehouse 与既有目录绑定，不可通过改环境变量静默迁移已有表。来源：[warehouse.cpp](../../modules/data/transaction/src/iceberg/warehouse.cpp)、[service.cpp](../../modules/data/transaction/src/iceberg/service.cpp)、[validated_files.cpp](../../modules/data/transaction/src/iceberg/validated_files.cpp)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -285,7 +285,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## Shuffle 实验设置
 
-实验环境项；默认不进入这两条原生路径。源码：[fragment_execution.cpp](../../src/worker/fragment_execution.cpp)、[output_writer.cpp](../../src/executor/output_writer.cpp)。
+实验环境项；默认不进入这两条原生路径。源码：[fragment_execution.cpp](../../modules/distributed/worker/src/fragment_execution.cpp)、[output_writer.cpp](../../modules/engine/executor/src/output_writer.cpp)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -297,7 +297,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## PG 会话参数
 
-当前注册 11 个 `lemo.*` GUC。可写项按 PG 权限/事务机制应用；标为状态的项不可经普通 SET 修改。源码：[resident.c](../../src/frontend/pg/resident.c)、[ddl.c](../../src/frontend/pg/ddl.c)。规范 GUC 加 `lemo.` 前缀；左侧旧名已移除。
+当前注册 11 个 `lemo.*` GUC。可写项按 PG 权限/事务机制应用；标为状态的项不可经普通 SET 修改。源码：[resident.c](../../modules/frontend/postgres/src/pg/resident.c)、[ddl.c](../../modules/frontend/postgres/src/pg/ddl.c)。规范 GUC 加 `lemo.` 前缀；左侧旧名已移除。
 
 | 旧名称（已移除） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -386,4 +386,4 @@ Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保�
 
 新增或修改参数时，同一改动更新当前名称、目标/别名状态、用途、类型、单位、默认值、合法范围/特殊值、实际入口、生效范围/时点、权限和兼容冲突行为。类型由表中的枚举/范围及语义确定：目录/URI/身份是字符串，预算和次数是十进制整数，Console 秒制当前允许有限正数；不得据后缀推断当前解析器支持单位字符串。
 
-当前入口事实以源码为准：Master/Worker CLI 在 [cluster.cpp](../../src/cli/cluster.cpp)，实例字段在 [start_role.py](../../scripts/start_role.py)，PG 在 [resident.c](../../src/frontend/pg/resident.c)/[ddl.c](../../src/frontend/pg/ddl.c)，环境兼容在 [environment.hpp](../../include/lemo/common/environment.hpp)。具体机制和限制继续链接其 owner；映射唯一来源为 [parameter_names.json](../../scripts/parameter_names.json)，C/C++ 头由 [parameter_names.py](../../scripts/parameter_names.py) 生成，身份测试检查两者一致。本文是当前接口参考和迁移说明，不是运行/生产容量证明。
+当前入口事实以源码为准：Master/Worker CLI 在 [cluster.cpp](../../modules/application/src/cluster.cpp)，实例字段在 [start_role.py](../../scripts/start_role.py)，PG 在 [resident.c](../../modules/frontend/postgres/src/pg/resident.c)/[ddl.c](../../modules/frontend/postgres/src/pg/ddl.c)，环境兼容在 [environment.hpp](../../modules/foundation/common/include/lemo/common/environment.hpp)。具体机制和限制继续链接其 owner；映射唯一来源为 [parameter_names.json](../../scripts/parameter_names.json)，C/C++ 头由 [parameter_names.py](../../scripts/parameter_names.py) 生成，身份测试检查两者一致。本文是当前接口参考和迁移说明，不是运行/生产容量证明。

@@ -2,7 +2,7 @@
 
 > 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](../design/README.md)为准，不据本文旧实现另定架构。
 
-整图隔离迁移中的 [fixed Scan provider](../../src/native_planning/fixed_scan.cpp)使用显式 owner 参数与 `NativeFixedSplitProvider` typed closure；默认分片和显式空策略拒绝仍分开。NativeFixedInput、Scan、Batch 与 InputPartition 是同一真实规划图内的 managed 实例，原固定目录仅从纯值 TableCatalog 创建内部原生 payload，Scan/partition 以 Member 保留同一个 input。范围只派生一次，策略结果仍先完整覆盖验证再发布 partition，失败不缓存；成功缓存仍归 BatchScanExec。此处不更改分片算法、reader 或 Task wire；规划外消费者继续从既有 `native_fixed_uri_input` 导出纯值 artifact，不跨 GC 持有规划 Borrow。源码尚未构建或运行，不能把历史扫描结果当作该存储迁移的验证。
+整图隔离迁移中的 [fixed Scan provider](../../modules/query/native_planning/src/fixed_scan.cpp)使用显式 owner 参数与 `NativeFixedSplitProvider` typed closure；默认分片和显式空策略拒绝仍分开。NativeFixedInput、Scan、Batch 与 InputPartition 是同一真实规划图内的 managed 实例，原固定目录仅从纯值 TableCatalog 创建内部原生 payload，Scan/partition 以 Member 保留同一个 input。范围只派生一次，策略结果仍先完整覆盖验证再发布 partition，失败不缓存；成功缓存仍归 BatchScanExec。此处不更改分片算法、reader 或 Task wire；规划外消费者继续从既有 `native_fixed_uri_input` 导出纯值 artifact，不跨 GC 持有规划 Borrow。源码尚未构建或运行，不能把历史扫描结果当作该存储迁移的验证。
 
 ## 数据流与接口
 
@@ -121,13 +121,13 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 
 | 边界 | 已读取源码与结论 |
 |---|---|
-| PG 绑定 | [plan_adapter.c](../../src/frontend/pg/plan_adapter.c) 的 `get_bindings` 对无缓存来源去重后调用 `lemo_pg_read_sources`，随后验证映射；有缓存种子则复核描述。[resident.c](../../src/frontend/pg/resident.c) 的来源读取和映射 DDL 也使用 read_context，本地 Context 最后释放 |
-| 执行刷新 | [pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 `Session::refresh` 逐来源匹配 Schema、替换 snapshot；`execute` 随后提交。[cluster.cpp](../../src/cli/cluster.cpp) 的 read_context 回调逐名称调用 resolve，lower 又按固定 revision 解析；没有跨来源原子获取 |
-| 规划匹配 | [query.cpp](../../src/native_planning/query.cpp) 的 `compile_native_query` 来源绑定 核对版本身份；[SourceSnapshot](../../include/lemo/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含事务身份或释放能力 |
-| 普通/内部来源 | [scan.cpp](../../src/table/scan.cpp) 的 `ScanPlanner::plan` 仅 load+plan；[internal.cpp](../../src/table/internal.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
-| 独立 Iceberg pin | [service.cpp](../../src/transaction/iceberg/service.cpp) 先 begin_read_transaction，再取得固定描述。默认调用 PlanFiles，Master 规划按[只读事务协议](metadata-service.md#单表只读事务协议)自行枚举固定 manifest。[sqlite_store.cpp](../../src/catalog/iceberg/sqlite_store.cpp) 以 Catalog/transaction ID 持久记录事务与私有 pin 映射，提交/回滚原子更新终态与保护，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
-| 管理入口 | [metadata_execution.cpp](../../src/cli/metadata_execution.cpp) 提供 begin-read/commit-read/abort-read 事务管理调用；另提供 cancel-read 获取取消围栏；自动收尾由入口读取作用域承担 |
-| resident 退出 | [metadata_read_scope.cpp](../../src/cli/metadata_read_scope.cpp) 在获取前持久登记事务身份，以通用生命周期附件跟随编译与执行；本地退出且 Registry 确认所有精确 Worker 关闭后才结束 TM 事务。恢复不以 Registry 空或成员丢失作为退出证据；详细合同与验证边界统一见[可恢复读取作用域](../design/managed-tables.md#可恢复读取作用域) |
+| PG 绑定 | [plan_adapter.c](../../modules/frontend/postgres/src/pg/plan_adapter.c) 的 `get_bindings` 对无缓存来源去重后调用 `lemo_pg_read_sources`，随后验证映射；有缓存种子则复核描述。[resident.c](../../modules/frontend/postgres/src/pg/resident.c) 的来源读取和映射 DDL 也使用 read_context，本地 Context 最后释放 |
+| 执行刷新 | [pg_gateway.cpp](../../modules/frontend/postgres/src/pg_gateway.cpp) 的 `Session::refresh` 逐来源匹配 Schema、替换 snapshot；`execute` 随后提交。[cluster.cpp](../../modules/application/src/cluster.cpp) 的 read_context 回调逐名称调用 resolve，lower 又按固定 revision 解析；没有跨来源原子获取 |
+| 规划匹配 | [query.cpp](../../modules/query/native_planning/src/query.cpp) 的 `compile_native_query` 来源绑定 核对版本身份；[SourceSnapshot](../../modules/foundation/common/include/lemo/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含事务身份或释放能力 |
+| 普通/内部来源 | [scan.cpp](../../modules/data/table/src/scan.cpp) 的 `ScanPlanner::plan` 仅 load+plan；[internal.cpp](../../modules/data/table/src/internal.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
+| 独立 Iceberg pin | [service.cpp](../../modules/data/transaction/src/iceberg/service.cpp) 先 begin_read_transaction，再取得固定描述。默认调用 PlanFiles，Master 规划按[只读事务协议](metadata-service.md#单表只读事务协议)自行枚举固定 manifest。[sqlite_store.cpp](../../modules/data/metadata/src/iceberg/sqlite_store.cpp) 以 Catalog/transaction ID 持久记录事务与私有 pin 映射，提交/回滚原子更新终态与保护，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
+| 管理入口 | [metadata_execution.cpp](../../modules/application/src/metadata_execution.cpp) 提供 begin-read/commit-read/abort-read 事务管理调用；另提供 cancel-read 获取取消围栏；自动收尾由入口读取作用域承担 |
+| resident 退出 | [metadata_read_scope.cpp](../../modules/application/src/metadata_read_scope.cpp) 在获取前持久登记事务身份，以通用生命周期附件跟随编译与执行；本地退出且 Registry 确认所有精确 Worker 关闭后才结束 TM 事务。恢复不以 Registry 空或成员丢失作为退出证据；详细合同与验证边界统一见[可恢复读取作用域](../design/managed-tables.md#可恢复读取作用域) |
 
 服务在事务登记后仍可能因 describe/PlanFiles 失败或回复丢失而无法返回。作用域保留每次已申请身份，规划失败使用持久取消围栏阻止迟到 Begin；结束回复丢失按原身份重放。未登记作用域的旧活跃事务保持保护。未审计 Hudi cleaner 或任意远程 Catalog 保留机制，不据此宣称通用来源自动回收。
 
@@ -152,7 +152,7 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 <a id="remote-parquet-column-statistics"></a>
 ## 远端 Parquet 列统计
 
-远端精确文件注册在已有 Schema、行数/字节和 row-group 读取后，复用 `src/table/parquet.cpp` 中本地与远端共用的 `footer_columns` 的列统计解码与保守合并。采集器接收 FileIO 返回的字符串位置，不把 HDFS/S3 URI 当本地路径规范化；身份、配置、连接及取消仍归原适配层。不新增协议、执行阶段、Metastore 或业务数据扫描。
+远端精确文件注册在已有 Schema、行数/字节和 row-group 读取后，复用 `modules/data/table/src/parquet.cpp` 中本地与远端共用的 `footer_columns` 的列统计解码与保守合并。采集器接收 FileIO 返回的字符串位置，不把 HDFS/S3 URI 当本地路径规范化；身份、配置、连接及取消仍归原适配层。不新增协议、执行阶段、Metastore 或业务数据扫描。
 
 列块预算为每来源默认 10000，`discover_object_parquet_table` 的 `max_entries` 可取 `0..10000`，零跳过列统计，仍取得既有基础元数据与 row group。每个唯一文件只采集一次、只扣一次预算；重复 occurrence 的行数、字节和 NULL 数按袋累加，不能累加 NDV。全部 occurrence 指向同一不可变文件时保留该文件的 NDV 证据。预算耗尽、不完整或非法统计不把部分范围作为完整来源事实；缺统计、不支持类型及无限 DATE 等继续保持未知，不能伪造零值。
 
@@ -190,9 +190,9 @@ frontend 获取编译所需 Schema、固定来源引用和规划属性，不要�
 
 ## 永久 Scan 到原 Task 输入的交接
 
-[固定Scan provider](planning-kernel.md#native-read-analyzer-与固定-scan-的查询装配)保留不可变目录和原分片策略。新增[append_fixed_source_inputs](../../include/lemo/plan/source_inputs.hpp)原样提取Stage lowering的source_input：沿原输入向量offset追加、保留文件occurrence/URI、slice优先于fixed.rows、parquet_read_schema及typed empty，完整分片校验仍由调用方原owner负责。它不分配port或Task/Stage身份，不发现文件。旧physical_stages也调用同一helper，不复制第二套装配。异常仍沿原range.at/部分追加且未发布port的行为传播，失败编译不能发布Task。
+[固定Scan provider](planning-kernel.md#native-read-analyzer-与固定-scan-的查询装配)保留不可变目录和原分片策略。新增[append_fixed_source_inputs](../../modules/query/plan/include/lemo/plan/source_inputs.hpp)原样提取Stage lowering的source_input：沿原输入向量offset追加、保留文件occurrence/URI、slice优先于fixed.rows、parquet_read_schema及typed empty，完整分片校验仍由调用方原owner负责。它不分配port或Task/Stage身份，不发现文件。旧physical_stages也调用同一helper，不复制第二套装配。异常仍沿原range.at/部分追加且未发布port的行为传播，失败编译不能发布Task。
 
-[spark_native_scan](../../tests/duckdb/spark_scan_test.cpp)使用真实NativeFixedInputPartition到PlanInput，再消费生产StorageScanSession URI解析及原Task restore执行；支持的行组/packing/重复/empty/重放/取消仅是组件合同验证，未将RDD<DataChunk>当PhysicalRDDGraph别名，未接生产SparkPlan.execute或新调度路径。实际报告见[迁移路线图](../development/roadmap.md#spark-trunk-priority)。
+[spark_native_scan](../../modules/engine/duckdb/tests/spark_scan_test.cpp)使用真实NativeFixedInputPartition到PlanInput，再消费生产StorageScanSession URI解析及原Task restore执行；支持的行组/packing/重复/empty/重放/取消仅是组件合同验证，未将RDD<DataChunk>当PhysicalRDDGraph别名，未接生产SparkPlan.execute或新调度路径。实际报告见[迁移路线图](../development/roadmap.md#spark-trunk-priority)。
 
-规划图迁移分支已完整适配原spark_native_scan注册夹具：Scan/Table元数据以QualifiedNative PlanSchema持有、Boundary/BatchScanExec及真实NativeQueryTable/InputPartition走NodeFactory/Member，fixed/rowgroup/packing三split显式捕获原mode；纯native TaskComputation/文件范围/StorageScanSession继续沿原角色。原34处check、10处rejects及全部字符串预期保留，包含真实文件重复、行组/packing、快照/端口、Worker重放与取消/连接释放；未改数据路径或生产支持域。复现入口见[原注册夹具](../../tests/duckdb/spark_scan_test.cpp)；未执行新增独立审查，所述局部场景不构成完整生产链、数据布局或跨机恢复的验收。
+规划图迁移分支已完整适配原spark_native_scan注册夹具：Scan/Table元数据以QualifiedNative PlanSchema持有、Boundary/BatchScanExec及真实NativeQueryTable/InputPartition走NodeFactory/Member，fixed/rowgroup/packing三split显式捕获原mode；纯native TaskComputation/文件范围/StorageScanSession继续沿原角色。原34处check、10处rejects及全部字符串预期保留，包含真实文件重复、行组/packing、快照/端口、Worker重放与取消/连接释放；未改数据路径或生产支持域。复现入口见[原注册夹具](../../modules/engine/duckdb/tests/spark_scan_test.cpp)；未执行新增独立审查，所述局部场景不构成完整生产链、数据布局或跨机恢复的验收。
 

@@ -1,6 +1,6 @@
 # 分布式执行计划与编码格式
 
-本文描述当前执行图与版本兼容；职责见[分布式执行设计](../../design/distributed-execution.md)，查询失败处理见[指南](../../guides/recovery.md)。定义为 [plan.hpp](../../../include/lemo/plan/plan.hpp)，校验为 [plan.cpp](../../../src/plan/plan.cpp)，构造与 lowering 归 `src/master/planning/`。
+本文描述当前执行图与版本兼容；职责见[分布式执行设计](../../design/distributed-execution.md)，查询失败处理见[指南](../../guides/recovery.md)。定义为 [plan.hpp](../../../modules/query/plan/include/lemo/plan/plan.hpp)，校验为 [plan.cpp](../../../modules/query/plan/src/plan.cpp)，构造与 lowering 归 `modules/distributed/master/src/planning/`。
 
 ## 原生规划与类型化执行图
 
@@ -57,7 +57,7 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 ## 保存字段与校验边界
 
-[保存 codec](../../../src/plan/plan_codec.cpp)以 `CSPARK_EXECUTION_PLAN VERSION` 开头，依次保存 query、DuckDBHash 分区规则、结果 Stage、策略说明、固定 snapshots、result_port 和 Stage 集合。Stage 必须携带 native_plan。
+[保存 codec](../../../modules/query/plan/src/plan_codec.cpp)以 `CSPARK_EXECUTION_PLAN VERSION` 开头，依次保存 query、DuckDBHash 分区规则、结果 Stage、策略说明、固定 snapshots、result_port 和 Stage 集合。Stage 必须携带 native_plan。
 
 Task 保存 task ID、原生变体/逻辑分区身份和精确输入集合。输入按 producer（Stage/Task/partition/port）、empty 或 uri 编码，始终保存 range 标志；输入端口包含 kind、Exchange、输入索引及 read_group 标志。读取种类接受 Source(0)、Narrow(1)、Shuffle(2)、Broadcast(3)、Gather(4)、PartitionPairs(9)、MapRange(10)；旧 skew 读取编号 5..8 废弃、不复用，内存校验和解码均拒绝。PartitionPairs 要求图格式26的实际 Inner Join 资格，逐桶核对不交叠左子集与每组右侧完整覆盖；MapRange 仅允许广播/MapPipeline 的 probe，保持完整且不重复的块覆盖，不继承原 Hash/顺序属性。TableOutput 和 Range 读取继续由原生图合同校验。
 

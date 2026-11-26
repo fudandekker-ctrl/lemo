@@ -33,8 +33,8 @@ range/table/object组合取能力最大值，旧Worker25派发前拒绝，详见
 仍由既有文件Exchange/选中块证明与BroadcastInputCache复用完整Parquet块，每个Task仍由DuckDB本地构造Join。
 不宣称跨Task共享DuckDB哈希表，也不声称迁入Spark完整Join/AQE实现。
 项目源码依据：typed_execution.cpp已有Broadcast全块与Narrow唯一覆盖、OutputTracker.complete完整物化和Worker既有广播缓存。
-固定DuckDB2.0.0实际检查`src/common/types/hash.cpp::FloatingPointEqualityTransform`与
-`src/common/vector_operations/vector_hash.cpp`；前者统一正负零与NaN，后者按物理类型Hash。
+固定DuckDB2.0.0实际检查`modules/foundation/common/src/types/hash.cpp::FloatingPointEqualityTransform`与
+`modules/foundation/common/src/vector_operations/vector_hash.cpp`；前者统一正负零与NaN，后者按物理类型Hash。
 `test/optimizer/joins/join_on_doubles.test`和`join_on_floats.test`包含NaN/负NaN、正负零左右反向及外连接匹配。
 实际图准入和serialize/restore身份校验由native规划负责。
 

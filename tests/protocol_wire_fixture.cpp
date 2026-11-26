@@ -4,8 +4,8 @@
 #include <sstream>
 #include <iomanip>
 // Test-only conversion between saved/local fixture formats and generated messages.
-#include "../src/protocol/worker_wire.hpp"
-#include "../src/plan/query_wire.hpp"
+#include "../modules/distributed/protocol/src/worker_wire.hpp"
+#include "../modules/query/plan/src/query_wire.hpp"
 #include "lemo/plan/statement.hpp"
 #include <transport.pb.h>
 #include <iostream>

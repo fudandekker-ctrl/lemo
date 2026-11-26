@@ -29,7 +29,7 @@ LIMIT/OFFSET消费展开后的行。空seed不初始化，NULL参数先使生成
 `test/fuzzer/sqlsmith/generate_series_overflow.test`的scalar LIST容量限制说明它不适合作为流式替代。
 此前已核PG17.4 `src/test/regress/sql/tsrf.sql`及`planner.c::make_sort_input_target`：
 未被DISTINCT/ORDER引用的SRF可推迟到选seed/排序后，被引用时应先展开。
-本项目旧`tests/master/project_set_demand_test.cpp`检查emptyseed、NULL、unusedCOUNT、seed错误先行、LIMIT0/1；
+本项目旧`modules/distributed/master/tests/project_set_demand_test.cpp`检查emptyseed、NULL、unusedCOUNT、seed错误先行、LIMIT0/1；
 `test_pg_resident.py`原integer-series/grouping-series范围作为迁移清单，不照搬旧物化实现。
 
 ## 本批验证范围
@@ -45,7 +45,7 @@ generic/custom缓存参数、Describe INTEGER/BIGINT与ordinality、原函数ACL
 固定DuckDB2.0.0 `src/planner/binder/tableref/bind_table_function.cpp`支持
 TABLE_PARAMETER_FUNCTION与bind_operator：Binder先绑定完整seed SubqueryExpression，
 私有工厂从input_plan接官方generate_series LogicalGet，再以Projection(bind_index)保持公共Binder列身份。
-`src/execution/physical_plan/plan_get.cpp`和`src/execution/operator/projection/physical_tableinout_function.cpp`
+`modules/query/execution/src/physical_plan/plan_get.cpp`和`modules/query/execution/src/operator/projection/physical_tableinout_function.cpp`
 保留三参数与projected_input透传列的官方执行路径；后者逐seed重复透传字段。
 本项目`worker/local_plan.cpp`已有同GET+null binddata机制，本批复用官方projected_input保留seed。
 私有TABLE函数仅注册于编译连接，bind_operator立即消除，最终payload只有官方GET/Projection；
@@ -87,4 +87,4 @@ TABLE_PARAMETER_FUNCTION与bind_operator：Binder先绑定完整seed SubqueryExp
 
 在已物化 seed 上用原生 HUGEINT 整数算术按元素位置拆为最多八个连续子区间，各子区间仍由 DuckDB v2.0.0 的同一个 generate_series 实现执行。原 seed 只构建一次，投影携带原输入字段、seed 身份和已消费位置；每 seed ordinality 加位置偏移，全局 ordinality 则按 seed/元素位置调用已有分布式编号。NULL、零步长、空方向与超出 BIGINT 编号域的参数交给原生 slice 0，其他切片为空。只准入原生规范参数/投影布局，不修改 seeded_generator 的完整输入和逐 seed 编号证明。
 
-本次补充实际读取固定 DuckDB v2.0.0 的 `src/function/table/range.cpp::GenerateRangeParameters`、`src/execution/operator/projection/physical_tableinout_function.cpp::Execute/GetOperatorState` 与 `src/planner/operator/logical_get.cpp::GetColumnBindings`：保留 inclusive 区间、原生参数错误和携带投影逐 seed 重置编号的语义。沿用已有 Spark RangeExec 元素位置拆分方向，不声称迁移 Spark 的运行时或恢复机制。验证见 `20261104T063045Z-34923e95` 的 pg_distributed_generators：16个场景通过，包含表达式 seed、逐 seed 投影、连续 ordinality、正/负方向、极值、空/NULL 与双 Worker。全局窗口/类型身份的后续修复不改变该序列制品路径；未证明的布局与前端参数形态仍保留原准入。
+本次补充实际读取固定 DuckDB v2.0.0 的 `src/function/table/range.cpp::GenerateRangeParameters`、`modules/query/execution/src/operator/projection/physical_tableinout_function.cpp::Execute/GetOperatorState` 与 `src/planner/operator/logical_get.cpp::GetColumnBindings`：保留 inclusive 区间、原生参数错误和携带投影逐 seed 重置编号的语义。沿用已有 Spark RangeExec 元素位置拆分方向，不声称迁移 Spark 的运行时或恢复机制。验证见 `20261104T063045Z-34923e95` 的 pg_distributed_generators：16个场景通过，包含表达式 seed、逐 seed 投影、连续 ordinality、正/负方向、极值、空/NULL 与双 Worker。全局窗口/类型身份的后续修复不改变该序列制品路径；未证明的布局与前端参数形态仍保留原准入。

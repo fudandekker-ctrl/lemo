@@ -34,7 +34,7 @@ output 必须换成新目录。首次环境预检：系统 Python 过旧，改�
 
 ### Q9：条件标量生产者
 
-调用链：PG 导出计划 → `src/frontend/pg_operator_graph.cpp::fallible_subgraph` 把 AVG 等非 COUNT/MIN/MAX 聚合标为可能失败 → `attach_params` 检测 CASE 条件消费并拒绝。当前公共标量守卫只延迟基数检查，不延迟整个 RHS，见[契约](../reference/sql-foundations.md#deferred-scalar-v58)。
+调用链：PG 导出计划 → `modules/frontend/postgres/src/pg_operator_graph.cpp::fallible_subgraph` 把 AVG 等非 COUNT/MIN/MAX 聚合标为可能失败 → `attach_params` 检测 CASE 条件消费并拒绝。当前公共标量守卫只延迟基数检查，不延迟整个 RHS，见[契约](../reference/sql-foundations.md#deferred-scalar-v58)。
 
 最小正确方向是先定义非关联标量 RHS 的需求域：只有被需求的分支才执行生产者，保留零行 NULL、单行值、多行错误，以及聚合/转换错误边界。按既定职责，adapter 交接绑定和消费边界，master 负责关系降低与调度，Worker 负责局部短路；不能只删除门禁或把任意 SUM/AVG 宣称安全。跨 Stage 需求传播涉及执行机制，应先形成契约并讨论；可先调查 Q9 固定 DECIMAL 输入是否存在可证明安全的窄化子集，但尚无证明。
 
@@ -209,11 +209,11 @@ output 必须换成新目录。首次环境预检：系统 Python 过旧，改�
 
 ### 调用链与触发
 
-`src/frontend/pg/plan_adapter.c::decorrelate_scalar` 先调用既有转换，剩余 SubLink 统一进入 `decorrelate_domain`（3576–3580）。`decorrelate_quantified` 只处理 RHS 真正含外层引用的 ANY/ALL，因此本例的非关联 IN 会保留下来。
+`modules/frontend/postgres/src/pg/plan_adapter.c::decorrelate_scalar` 先调用既有转换，剩余 SubLink 统一进入 `decorrelate_domain`（3576–3580）。`decorrelate_quantified` 只处理 RHS 真正含外层引用的 ANY/ALL，因此本例的非关联 IN 会保留下来。
 
 `decorrelate_domain` 最初收集 RHS 的外层引用（3050），但随后无论 RHS 是否关联，都把比较左值加入 refs（3058）；非关联 `item.i_manufact_id IN (SELECT i_manufact_id FROM item ...)` 因这个左值而获得非空参数集合。3065 复制 `context->domain_input` 的完整外层来源并清除 `jointree->quals`，3066 按参数字段分组，3100 附加 domain 计算结果，3103–3106 再 LEFT JOIN 回原外层，按 TRUE/UNKNOWN 计数恢复三值逻辑。
 
-这不是 SQL 语义上真需要遍历的连接空间。为了取得 item 字段的参数集合，却先计算了 `store_sales × date_dim × customer_address × item`。原始 BoundPlan 中即可看到无谓词 NestedLoopJoin→Aggregate；`src/worker/local_plan.cpp:1268` 按该计划直接绑定 DuckDB LogicalCrossProduct，没有在这里遗失谓词。
+这不是 SQL 语义上真需要遍历的连接空间。为了取得 item 字段的参数集合，却先计算了 `store_sales × date_dim × customer_address × item`。原始 BoundPlan 中即可看到无谓词 NestedLoopJoin→Aggregate；`modules/distributed/worker/src/local_plan.cpp:1268` 按该计划直接绑定 DuckDB LogicalCrossProduct，没有在这里遗失谓词。
 
 ### 规模和慢任务
 

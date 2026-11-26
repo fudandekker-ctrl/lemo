@@ -10,7 +10,7 @@
 | SourceBinding | 来源名称、Schema、可选固定 SourceSnapshot | 可执行查询、物理文件清单、优化或调度决策 |
 | StatementPlan | 一个 NativeQuery 及单个可选 SourceBinding INSERT 目标 | 嵌套 INSERT、PG 本地执行授权 |
 
-实现入口为 [NativeQuery](../../../include/lemo/plan/native_query.hpp)、[来源绑定](../../../include/lemo/plan/source_binding.hpp)和 [Statement](../../../include/lemo/plan/statement.hpp)。权限和来源刷新由 [frontend–master](frontend-master.md)合同维护。
+实现入口为 [NativeQuery](../../../modules/query/plan/include/lemo/plan/native_query.hpp)、[来源绑定](../../../modules/query/plan/include/lemo/plan/source_binding.hpp)和 [Statement](../../../modules/query/plan/include/lemo/plan/statement.hpp)。权限和来源刷新由 [frontend–master](frontend-master.md)合同维护。
 
 ## 查询编码
 

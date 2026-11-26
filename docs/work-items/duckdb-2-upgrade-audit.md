@@ -13,7 +13,7 @@
 
 ## 已检查的项目调用链
 
-`Worker LocalPlan → src/worker/local_plan.cpp` 构造 DuckDB 原生逻辑算子和表达式，交给 `DuckDBPlan::bind`；`src/executor/native_plan.cpp` 解析类型后通过 `LogicalPlanStatement` 提交，驱动 pending task，并逐批 Fetch。`src/executor/executor.cpp` 另保留 SQL/C API 兼容入口。`src/executor/output_writer.cpp` 使用 DuckDB Vector Hash 和输出回调；结果消费还涉及 `src/executor/result_stream.cpp`。
+`Worker LocalPlan → modules/distributed/worker/src/local_plan.cpp` 构造 DuckDB 原生逻辑算子和表达式，交给 `DuckDBPlan::bind`；`modules/engine/executor/src/native_plan.cpp` 解析类型后通过 `LogicalPlanStatement` 提交，驱动 pending task，并逐批 Fetch。`modules/engine/executor/src/executor.cpp` 另保留 SQL/C API 兼容入口。`modules/engine/executor/src/output_writer.cpp` 使用 DuckDB Vector Hash 和输出回调；结果消费还涉及 `modules/engine/executor/src/result_stream.cpp`。
 
 相关约束来自 [总体设计](../design/README.md)、[模块归属](../reference/modules.md)、[Worker 部署说明](../guides/deployment/worker.md)及[测试选择规则](../testing/README.md)。PG 不链接 DuckDB；master 继续拥有分布式计划和调度，Worker 内部适配不改变公共协议。
 
@@ -62,7 +62,7 @@
 
 | 剩余主题 | 检查到的实现/测试 | 采用、差异及验证边界 |
 |---|---|---|
-| aggregate state | `src/execution/operator/aggregate/physical_ungrouped_aggregate.cpp` 的状态初始化、Sink、Finalize；`function/aggregate_state.hpp`；`test/api/test_aggregate_state_bind_data.cpp` | 使用 BoundAggregateFunction、携带 bind data 的 AggregateStateInput、批量指针初始化、通用 update 回调及 AggregateFinalizeInputData（原生建立 finalize local state）。保留逐帧 arena、异常析构及变长结果复制，不将原生状态跨 Task 传输。 |
+| aggregate state | `modules/query/execution/src/operator/aggregate/physical_ungrouped_aggregate.cpp` 的状态初始化、Sink、Finalize；`function/aggregate_state.hpp`；`test/api/test_aggregate_state_bind_data.cpp` | 使用 BoundAggregateFunction、携带 bind data 的 AggregateStateInput、批量指针初始化、通用 update 回调及 AggregateFinalizeInputData（原生建立 finalize local state）。保留逐帧 arena、异常析构及变长结果复制，不将原生状态跨 Task 传输。 |
 | 原生表达式/窗口 | `planner/expression/bound_{function,aggregate,window,comparison,columnref}_expression.hpp` 及对应实现；`function/function_binder.cpp` 的 ResolveFunction/BindWindowFunction；`function/window/window_value_function.cpp` | 使用正式访问器、TableIndex/ProjectionIndex；比较由 Create 构造函数表达式。LocalPlan 先完整组装窗口参数/帧，返回逻辑树前通过 LogicalOperatorVisitor 与 catalog 绑定非聚合窗口，采用原生绑定回调、参数转换及 bind data。LAG/LEAD 的 offset/default 改为原生 children；保留已采用的 PG 求值/帧边界。 |
 | UNION | `execution/operator/set/physical_union.cpp::BuildPipelines`；`test/sql/setops/union_all_preserve_insertion_order.test_slow` | 新版先分配分支 batch index 再构建分支，区别于旧少行故障。仍保留局部无隐含顺序覆盖，使用 LocalUserSettings::IsSet/SetUserSetting/ClearSetting 精确恢复，避免顺带改变全局设置。项目 native_plan 测试检查三类嵌套、NULL/重复、显式排序、大数据多批、迟发错误、取消及其他连接隔离，已通过聚焦验证。未据源码断言所有 UNION 缺陷均解决。 |
 | Mark Join | `execution/nested_loop_join/nested_loop_join_mark.cpp::Perform`、`operator/join/physical_nested_loop_join.cpp`；`test/sql/join/mark/hash_nested_operator_semantics.test` | 新 nested-loop Mark 明确仅接受单条件，不再是旧版逐条件 OR 实现。保留无等值键时私有公共等值键，仍使用原生 Hash Mark 计算完整 AND，不改变公共比较或分布键。项目 pg_compound_exists 已通过。 |

@@ -10,7 +10,7 @@
 - 接通投影、NULL、同型比较、CASE/COALESCE、COUNT/DISTINCT、分组/分组集、集合、Join键、窗口排序及全局排序的已有链路。相等/排序/Hash沿固定DuckDB原生实现；master保持既有完整键域和Exchange契约。
 - 不开放一般PG文本列↔UUID CAST、UUID生成函数、PG UUID MIN/MAX新重载、Iceberg/Hudi读写或其他未登记接口。Iceberg写桥与Hudi dispatch显式拒绝UUID；内部表业务写入未由本切片专项证明，不凭通用Writer已支持推断全入口验收。
 
-固定DuckDB1.4.3的`src/common/types.cpp::GetInternalType`将UUID映射INT128；`src/common/types/uuid.cpp::BaseUUID`处理文本/128位/字节转换。PG17.4的`src/backend/utils/adt/uuid.c`负责uuid输入、输出、send/recv及比较。两个引擎的内部内存布局不直接互传；UUID零值、最高位两侧、全1、重复与NULL均需验证。采用的总契约见[标准设计](../design/README.md#type-computation-contract)。
+固定DuckDB1.4.3的`modules/foundation/common/src/types.cpp::GetInternalType`将UUID映射INT128；`modules/foundation/common/src/types/uuid.cpp::BaseUUID`处理文本/128位/字节转换。PG17.4的`src/backend/utils/adt/uuid.c`负责uuid输入、输出、send/recv及比较。两个引擎的内部内存布局不直接互传；UUID零值、最高位两侧、全1、重复与NULL均需验证。采用的总契约见[标准设计](../design/README.md#type-computation-contract)。
 
 ## 验证选择
 

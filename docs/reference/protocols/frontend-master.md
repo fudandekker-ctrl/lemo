@@ -43,7 +43,7 @@ frontend 每次 Bind 刷新固定读取上下文并导出当前 Portal 参数。
 
 缓存签名核对块拓扑、Join kind、分组、排序方向/NULL 顺序、切片形状和结果 Schema；不比较当前参数数值，允许 NULL 参数模板重绑定。参数类型与规范值仍沿现有 PG 映射，见[类型与参数参考](../frontend.md#类型字面值与-portal-参数)。
 
-外连接的 ON/WHERE 和 NULL 扩展继续交固定 DuckDB 2.0.0 Binder/Optimizer 处理。收敛入口时核对了固定源码归档中的 `src/optimizer/pushdown/pushdown_left_join.cpp`、`src/optimizer/empty_result_pullup.cpp` 与 `test/sql/join/left_outer/test_left_join_filter_pushdown.test`：不可满足的 LEFT 条件可将右侧替换为 NULL dummy，不能据此丢失保留侧输入。master 继续使用既有完整来源单 Task 兜底，外连接声明改从当前查询块读取；不重写 DuckDB 关系优化规则，也不改变 Attempt 或恢复权威。本轮仅完成源码核对和测试迁移，未编译或运行本项目及上游测试。上游实现见 [DuckDB 2.0.0 LEFT pushdown](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/pushdown/pushdown_left_join.cpp)。
+外连接的 ON/WHERE 和 NULL 扩展继续交固定 DuckDB 2.0.0 Binder/Optimizer 处理。收敛入口时核对了固定源码归档中的 `modules/query/optimizer/src/pushdown/pushdown_left_join.cpp`、`modules/query/optimizer/src/empty_result_pullup.cpp` 与 `test/sql/join/left_outer/test_left_join_filter_pushdown.test`：不可满足的 LEFT 条件可将右侧替换为 NULL dummy，不能据此丢失保留侧输入。master 继续使用既有完整来源单 Task 兜底，外连接声明改从当前查询块读取；不重写 DuckDB 关系优化规则，也不改变 Attempt 或恢复权威。本轮仅完成源码核对和测试迁移，未编译或运行本项目及上游测试。上游实现见 [DuckDB 2.0.0 LEFT pushdown](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/pushdown/pushdown_left_join.cpp)。
 
 ### 原生带作用域查询组合信封
 

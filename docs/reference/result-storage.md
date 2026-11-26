@@ -40,7 +40,7 @@ Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知�
 
 ## 原生私有载体与公开结果类型
 
-Task/Shuffle的[native boundary adapter](spark-plan.md#native-state-boundary-input)可以把HUGEINT中间列存为UUID carrier，并用完整native metadata恢复；这不等于公开结果已有相同恢复合同。当前[ParquetResultStream](../../src/executor/result_stream.cpp)按ResultDescriptor Schema直接read_parquet并核对类型，QueryService从选中末端stage输出取得result_schema，未按native IO metadata把UUID恢复为HUGEINT。不能将native RDD编译旁路的public_schema当作客户端实际消费的类型。
+Task/Shuffle的[native boundary adapter](spark-plan.md#native-state-boundary-input)可以把HUGEINT中间列存为UUID carrier，并用完整native metadata恢复；这不等于公开结果已有相同恢复合同。当前[ParquetResultStream](../../modules/engine/executor/src/result_stream.cpp)按ResultDescriptor Schema直接read_parquet并核对类型，QueryService从选中末端stage输出取得result_schema，未按native IO metadata把UUID恢复为HUGEINT。不能将native RDD编译旁路的public_schema当作客户端实际消费的类型。
 
 受限Spark聚合后继因此须在最终公开输出资格处拒绝需要private carrier转换的类型，中间state仍沿原codec；不能偷偷cast SUM或把UUID作为整数结果交付。HUGEINT完整公开结果支持留本owner后续：应由原ResultDescriptor/stream扩展明确native逻辑类型、载体、metadata复验与错误/取消交接，核对PG Describe/结果类型及恢复；必要公共协议变化另行讨论。该待办尚未实现，不扩展为现有旧链全部SUM行为结论，也不因本地batch state测试关闭。
 

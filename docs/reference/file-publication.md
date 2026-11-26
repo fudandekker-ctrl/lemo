@@ -12,7 +12,7 @@
 
 ## 本地不可覆盖发布
 
-`publish_local_file(source, destination)`（`include/lemo/storage/immutable_file.hpp`）接受已关闭、内容稳定的本地源文件，以及规范化绝对目标路径。调用者须先在Catalog登记目标URI。实现将内容复制到目标目录内独占创建的临时文件，设为只读并fsync，然后以linkat原子发布；任何既存目标（普通文件、目录、符号链接）均返回冲突，不覆盖。复制而非直接链接源文件，避免后续源文件修改影响已发布对象。成功返回路径和字节数。
+`publish_local_file(source, destination)`（`modules/data/storage/include/lemo/storage/immutable_file.hpp`）接受已关闭、内容稳定的本地源文件，以及规范化绝对目标路径。调用者须先在Catalog登记目标URI。实现将内容复制到目标目录内独占创建的临时文件，设为只读并fsync，然后以linkat原子发布；任何既存目标（普通文件、目录、符号链接）均返回冲突，不覆盖。复制而非直接链接源文件，避免后续源文件修改影响已发布对象。成功返回路径和字节数。
 
 发布后清理临时名字或同步目录失败时抛出`PublicationUncertain`，目标可能已经可见，调用者必须保留并核对。重复调用不会把EEXIST解释为成功；后续恢复需持久凭据和内容验证。普通异常会清理本次临时名字；进程崩溃可能留下`.cspark-publish-*`，不能仅按前缀删除共享目录中的文件。
 

@@ -67,9 +67,9 @@ NativeQuery 和 Catalog 值是接入/交接描述，不作为另一套 DuckDB LP
 
 普通标量在边界保留同名逻辑类型。特殊内部值按 `LogicalType → native_boundary_storage_type → encode_duckdb_storage_type → DataType` 生成存储 Schema；HUGEINT/UHUGEINT 使用 UUID 16 字节载体，受限 STRUCT 递归映射，合格 AggregateState 使用已证明的原生标量/结构布局。此映射是可逆 I/O 适配，不向计算计划引入 UUID 业务运算，也不新增公共类型支持。
 
-2026-11-25 对 `edb8d5a90` 的静态核查：真实 RDD 边界由 [NativeRDDOutputLayout](../../src/spark_task/native_rdd_planning_bindings.cpp) 生成；[Task 协议](../../src/protocol/task.cpp)编码字段 ID、名称、kind/参数、内部结构及 nullable；[state.cpp](../../src/native_planning/state.cpp)保存并校验原始类型、边界版本与构建身份。特殊值缺少已验证文件元数据或类型不符时拒绝解码。普通标量编码要求完整类型精确往返，不能静默丢弃 collation/alias。
+2026-11-25 对 `edb8d5a90` 的静态核查：真实 RDD 边界由 [NativeRDDOutputLayout](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp) 生成；[Task 协议](../../modules/distributed/protocol/src/task.cpp)编码字段 ID、名称、kind/参数、内部结构及 nullable；[state.cpp](../../modules/query/native_planning/src/state.cpp)保存并校验原始类型、边界版本与构建身份。特殊值缺少已验证文件元数据或类型不符时拒绝解码。普通标量编码要求完整类型精确往返，不能静默丢弃 collation/alias。
 
-[Worker 普通输出与原生路由](../../src/worker/fragment_execution.cpp)对特殊值采用存储适配后 Hash；分布式路由不要求与单机 Hash Join 的内部桶号相同，但所有参与同一分布合同的生产者必须对等价值一致分桶。[Hash 合同复用](../../src/plan/physical_properties.cpp)比较引擎版本、算法、桶映射、完整键类型及比较语义。[Range Writer](../../src/worker/duckdb_shuffle_writer.cpp)先按原始输入路由，再转换存储载体，不能按 UUID 业务顺序替代宽整数数值顺序。上述是已读路径，不代表所有模式和恢复组合已运行验证；剩余证据见[类型交接待办](#type-boundary-followups)。
+[Worker 普通输出与原生路由](../../modules/distributed/worker/src/fragment_execution.cpp)对特殊值采用存储适配后 Hash；分布式路由不要求与单机 Hash Join 的内部桶号相同，但所有参与同一分布合同的生产者必须对等价值一致分桶。[Hash 合同复用](../../modules/query/plan/src/physical_properties.cpp)比较引擎版本、算法、桶映射、完整键类型及比较语义。[Range Writer](../../modules/distributed/worker/src/duckdb_shuffle_writer.cpp)先按原始输入路由，再转换存储载体，不能按 UUID 业务顺序替代宽整数数值顺序。上述是已读路径，不代表所有模式和恢复组合已运行验证；剩余证据见[类型交接待办](#type-boundary-followups)。
 
 ### 与 Spark 类型的对应边界
 
@@ -186,7 +186,7 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 | TYPE-PUBLIC-EXTENSION / 未实现目标 / 目标与原则明确、具体范围待核 | 第4节列出表示约束；内部宽值/STRUCT已有适配反证，不能归结为DuckDB不支持。历史Parquet探针不是固定2.0.0全路径验证 | 原编号保留，按Spark方言目标核实类型映射、Parquet精度和类型身份，保留公共类型扩展选型及INTERVAL候选但不预定首包；具体缺口确认后形成独立实现范围，无损表示/公共Schema/前端边界/操作准入及版本由执行者调查，共用机制关联基础能力 |
 | DIALECT-PG-TYPES / 证据缺口 / 待核实 | 已有PG类型映射和兼容例外，不等于全部PG类型与计算语义兼容；本项未新增产品验证结论 | 归PG方言，核实类型、numeric精度、OID/typmod、参数/CAST、Describe/Portal和实际返回，区分既有DuckDB基准与PG例外，明确保留或迁移范围；保留原成果，确认缺口另列实现或补证任务 |
 
-已有 [state_codec_contracts](../../tests/native_planning/state_codec_contracts.hpp) 断言覆盖宽整数极值/NULL往返、原始身份错配和缺元数据拒绝，以及NULL STRUCT隐藏子字段Hash一致性；读取断言不是本次运行证据。取得上述最终行为与必要验证后在本owner更新或移除活动项，能力页只保留导航。
+已有 [state_codec_contracts](../../modules/query/native_planning/tests/state_codec_contracts.hpp) 断言覆盖宽整数极值/NULL往返、原始身份错配和缺元数据拒绝，以及NULL STRUCT隐藏子字段Hash一致性；读取断言不是本次运行证据。取得上述最终行为与必要验证后在本owner更新或移除活动项，能力页只保留导航。
 
 ## 函数扩展的前置契约（目标，尚未实现）
 

@@ -214,7 +214,7 @@ class RemoteScheduler(unittest.TestCase):
                 source = json.loads((ROOT/reuse['source_manifest']).read_text())
                 # Runtime, fixture and build sources must match the tested artifact.
                 for name, checksum in source.items():
-                    if name.startswith(('src/','include/','tests/master/','patches/','cmake/')) or name=='CMakeLists.txt':
+                    if name.startswith(('src/','include/','modules/','patches/','cmake/')) or name=='CMakeLists.txt':
                         self.assertEqual(hashlib.sha256((ROOT/name).read_bytes()).hexdigest(),checksum,'artifact drift: '+name)
                 self.assertIn('Result: passed',(ROOT/reuse['native_log']).read_text())
                 def hashes(text):

@@ -69,13 +69,13 @@ Portal 补丁 SHA-256 `91a68f1e30f181c9ed79daed43070490e97a7814e06442fb98b35b105
   NOT_IMPLEMENTED；也核对 `Planner::Optimize` 的调用位置。
 - `src/main/client_context.cpp::CreatePreparedStatementInternal`：规划 rebind 仅在注册 state
   显式请求时进行，否则重新抛出；`ClientContext::BindStatement` 区分可恢复绑定错误与 database-fatal。
-- `src/common/exception.cpp::ExceptionTypeToString` 与 `NotImplementedException`：使用显式
+- `modules/foundation/common/src/exception.cpp::ExceptionTypeToString` 与 `NotImplementedException`：使用显式
   异常类型，不通过错误消息猜测 unsupported。
 - `test/api/test_bind_statement.cpp`：结果/参数 Schema、不中断 live streaming result、失败后
   enclosing transaction 仍可使用，以及 autocommit 错误隔离用例。
 - `test/sql/aggregate/group/test_group_by.test`：未分组且非 aggregate 列、nested aggregate 的拒绝用例。
 
-另核对 `ClientContext::RunFunctionInTransactionInternal` 与 `src/common/error_data.cpp::ErrorData::Throw`：
+另核对 `ClientContext::RunFunctionInTransactionInternal` 与 `modules/foundation/common/src/error_data.cpp::ErrorData::Throw`：
 事务包装器重抛通用 Exception，并在 ErrorData 中保留 BINDER 等结构化类别；测试按该类别验证，
 不要求保留 BinderException 的 C++ 动态类型。
 采用阶段诊断和明确错误分类；cspark 没有复制上游自动 rebind 或新增 fallback。

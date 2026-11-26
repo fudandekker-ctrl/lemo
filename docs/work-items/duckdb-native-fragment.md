@@ -8,8 +8,8 @@
 ## 实际实现
 
 - 新增 `cspark_duckdb_planning`，源码
-  [fragment.cpp](../../src/native_planning/fragment.cpp)，入口
-  [fragment.hpp](../../include/lemo/native_planning/fragment.hpp)。无生产调用方，
+  [fragment.cpp](../../modules/query/native_planning/src/fragment.cpp)，入口
+  [fragment.hpp](../../modules/query/native_planning/include/lemo/native_planning/fragment.hpp)。无生产调用方，
   与 PG、master、Worker、Catalog、存储和 executor 实现库隔离。
 - `plan_native_query` 接受原生 SQLStatement，调用 Planner::CreatePlan / Optimize，
   保留原生 ColumnBinding，不走 ExtractPlan 或 ColumnBindingResolver。
@@ -45,7 +45,7 @@ NativeFragment 为内部同制品实验值：版本、结果签名及有限大�
 |---|---|
 | `src/planner/planner.cpp::CreatePlan/Optimize` | 沿原生绑定/去关联/优化入口，不在 master 另做这些变换；切在位置绑定前 |
 | `src/planner/binder/statement/bind_logical_plan.cpp` | 沿原生 max table index 初始化机制，为接收输入分配不冲突身份 |
-| `src/optimizer/column_binding_replacer.cpp::AddReplacements/VisitOperator` | 输出宽度与顺序不变时替换引用，不写一套表达式遍历重映射器 |
+| `modules/query/optimizer/src/column_binding_replacer.cpp::AddReplacements/VisitOperator` | 输出宽度与顺序不变时替换引用，不写一套表达式遍历重映射器 |
 | `src/planner/operator/logical_get.cpp::GetColumnBindings/ResolveTypes/Serialize/Deserialize` | 保留 column_ids/projection_ids 的输出语义；自定义 source codec 防止重读 latest 或持有进程指针 |
 | `src/function/table_function.cpp` 和相关头 | 注册 metadata-only scan，未知基数，无过滤/类型/复杂表达式下推能力声明 |
 | `test/api/test_plan_serialization.cpp::test_helper` | 采用原生规划、优化、序列化的执行顺序；本项目另加不同实例与原上下文销毁场景 |
@@ -59,7 +59,7 @@ Spark 调度、AQE、网络故障及聚合状态机制未在本片重新审计�
 ## 测试选择
 
 入口统一为 runner；先执行 `--list`，新增测试后再次核对注册。
-原 `native_fragment` 中独立的编解码合同现迁入 [fragment_codec_test.cpp](../../tests/native_planning/fragment_codec_test.cpp)，注册为 `native_fragment_codec`，标签 core/plan、TIMEOUT 30。旧直接 Stage 断言已退役；历史运行结果中的原入口名称不表示新入口已通过。
+原 `native_fragment` 中独立的编解码合同现迁入 [fragment_codec_test.cpp](../../modules/query/native_planning/tests/fragment_codec_test.cpp)，注册为 `native_fragment_codec`，标签 core/plan、TIMEOUT 30。旧直接 Stage 断言已退役；历史运行结果中的原入口名称不表示新入口已通过。
 
 | 入口 | 选择理由 |
 |---|---|

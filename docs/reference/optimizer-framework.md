@@ -2,7 +2,7 @@
 
 Spark目标链的迁移目标及任务取舍见[优化器迁移原则](../design/planning/spark-framework.md#optimizer-migration-goal)，规则必须消费已绑定的目标方言事实；[看板](../development/spark-tracker/index.html)中的 `EPIC-OPTIMIZER` 跟踪完整优化器目标，不仅跟踪语义保护修补。下文兼容生产链的入口与证据不自动证明目标链已接入或验收。
 
-正常查询使用 PG-owned NativeQuery → 固定 DuckDB Binder/Planner/Optimizer → lemo 分布式 PhysicalPlan → RDD → Stage/Task。源码入口为 [query.cpp](../../src/native_planning/query.cpp)、[optimizer.cpp](../../src/native_planning/optimizer.cpp) 和 [编译组合](../../src/cli/query_planning.cpp)。职责与配置见[规划复用设计](planning-kernel.md)及[集群配置](../guides/deployment/cluster.md)。
+正常查询使用 PG-owned NativeQuery → 固定 DuckDB Binder/Planner/Optimizer → lemo 分布式 PhysicalPlan → RDD → Stage/Task。源码入口为 [query.cpp](../../modules/query/native_planning/src/query.cpp)、[optimizer.cpp](../../modules/query/native_planning/src/optimizer.cpp) 和 [编译组合](../../modules/application/src/query_planning.cpp)。职责与配置见[规划复用设计](planning-kernel.md)及[集群配置](../guides/deployment/cluster.md)。
 
 旧 BoundPlan 关系优化器、手写语义降低、成本估计/反馈模型以及专属测试库已删除。本页原有实现清单和验收结论属于已退役实现，不能作为 NativeQuery 的能力证明。当时的固定上游阅读范围见[原生接入源码依据](../work-items/native-planning-completion.md)；当前支持范围见[能力矩阵](../development/capabilities.md)，运行验收须读取实际报告。
 
@@ -11,7 +11,7 @@ Join 请求策略和旧便利入口默认值由 `cli/query_planning.cpp` 适配�
 必要物理属性准备与 RDD 展开由 master 负责；独立优化库在原生桥接构造 Join 时提供实现选择，已有 Exchange 复用在必要准备后由独立优化库选择代表引用，分别见[数据描述设计](../design/data-description.md)与[master 设计](../design/master.md)。实际输出统计由 StageStatistics 的 `port_partitions` 按 `(port, partition)` 唯一存储；port 0 不再另存一份。统计文本仍对 port 0 输出 `partition` 行、其他端口输出 `port ... partition` 行。普通 SQL 的分支/兼容输入 coalesce 已沿显式[物理读取修订](../design/planning/adaptive.md#单输入-shuffle-coalesce-的物理读取修订)接入；旧 Join AQE 辅助路线及未接入生产的 inspector 已删除，运行时广播/skew 通过新的[有界物理前沿](../design/planning/adaptive.md#物化输入上的物理-join-修订)接入；现行 Shuffle coalesce 的选中输出、generation 与摘要核验继续保留。旧 optimizer-feedback 模型已删除，服务、恢复与证据脚本不再读取或复制其文件；当前计划通过内存观测接口或 EXPLAIN 查看，AQE 行为由所选输出统计、实际 Task 域及结果核对，不依赖内部阶段 trace 或服务端计划文件，不提供预计与实际逻辑节点的自动关联。
 ## 独立 PP 优化模块
 
-`lemo_physical_optimizer` 的公开入口为 `optimizer/physical.hpp`，只链接 `lemo_plan`。`src/optimizer/broadcast.cpp` 拥有 `select_broadcast_join`、`select_equi_join`、`select_non_equi_join` 和只读诊断 `log_physical_join_choices`；`src/optimizer/exchange_reuse.cpp` 拥有 `select_physical_exchange_reuse`；`hash_partitioning.cpp` 和 `window_group_limit.cpp` 分别拥有 Hash 利用与局部排名选择，`join_order.cpp` 拥有等值边优先的有限 Query 候选、既有代价公式及严格优胜比较。保留 `lemo::physical` 名字空间、原选择顺序、大小阈值、开关、诊断及拒绝行为，不增加总开关或动态插件 ABI。
+`lemo_physical_optimizer` 的公开入口为 `optimizer/physical.hpp`，只链接 `lemo_plan`。`modules/query/optimizer/src/broadcast.cpp` 拥有 `select_broadcast_join`、`select_equi_join`、`select_non_equi_join` 和只读诊断 `log_physical_join_choices`；`modules/query/optimizer/src/exchange_reuse.cpp` 拥有 `select_physical_exchange_reuse`；`hash_partitioning.cpp` 和 `window_group_limit.cpp` 分别拥有 Hash 利用与局部排名选择，`join_order.cpp` 拥有等值边优先的有限 Query 候选、既有代价公式及严格优胜比较。保留 `lemo::physical` 名字空间、原选择顺序、大小阈值、开关、诊断及拒绝行为，不增加总开关或动态插件 ABI。
 
 查询规划组合层 `cli/query_planning.cpp` 显式调用优化库，并统一组织物理准备、RDD/Stage 展开及编译附件装配。必需的 `prepare_physical_plan`、RDD/Stage 展开不依赖优化库；基础 plan 与原生桥接也不能反向链接它。`BroadcastSelection` 等已有计划诊断值继续归 plan。`validate_physical_exchange_reuse_analysis` / `validate_physical_exchange_reuse` 归 `plan/physical_reuse.cpp`：选择时和展开前均按原条件验证，关闭选择不关闭合同校验。原生计算等价分析及同步 proof verifier 继续归 native_planning。
 
@@ -203,7 +203,7 @@ Spark **v4.0.1** 的 Analyzer 先生成 Expand 和普通 Aggregate。SparkStrate
 
 `closed-input-pushdown` 默认开启：有限求值闭合域内，仅 Filter/Projection 候选可沿既有普通 PP 提前物化；整个候选子树须通过 `closed_input(..., false)` 的类型、ColumnBinding、CTE 所有权及非易变、不会抛错证明。证明不继承父级 LIMIT 的完整输入假设。可能抛错的 CAST、聚合最终化、标量基数守卫及 LIMIT 留在原闭合域；不开启聚合状态传输或共享等价中间结果。关闭此开关保留原来仅来源/既有共享输入外置的有限域计划，仍执行完整的分布准备和校验。
 
-源码参照为固定 DuckDB v2.0.0 的 `src/optimizer/pushdown/pushdown_projection.cpp`：检查易变性及 `CanThrow`，保留求值屏障并按 ColumnBinding 精确重绑；同时阅读 `test/sql/filter/test_throwing_filter_pushdown.test` 中已过滤坏值、有限读取与真正到达坏值的反例。lemo 适配的是已有物理域的安全输入切分，不复制内核过滤改写，也不改变任务调度、恢复或内核算子。未执行上述上游测试。
+源码参照为固定 DuckDB v2.0.0 的 `modules/query/optimizer/src/pushdown/pushdown_projection.cpp`：检查易变性及 `CanThrow`，保留求值屏障并按 ColumnBinding 精确重绑；同时阅读 `test/sql/filter/test_throwing_filter_pushdown.test` 中已过滤坏值、有限读取与真正到达坏值的反例。lemo 适配的是已有物理域的安全输入切分，不复制内核过滤改写，也不改变任务调度、恢复或内核算子。未执行上述上游测试。
 
 ## 计划派生结果的复用
 
@@ -271,16 +271,16 @@ Worker 恢复真实输入后，先将已选比较 Join 包装为 `LogicalMapJoin
 <a id="runtime-filter-subquery-partition-pruning"></a>
 ### 子查询约束的日期广播裁剪
 
-Q58 的三个销售分支用嵌套标量子查询和 `IN` 求目标周。基线 `5073c84d` 在物理规划阶段把普通 Join 封入无流输入的 `ClosedSubquery`；修复后，已有分布式构造支持的 ComparisonJoin 在封闭子查询子节点输出处分界。原样执行随后暴露另一层缺口：三个业务广播来自完整 `date_dim`，不是目标周的 `date_sk` 键域；仅放宽[来源谓词识别](../../src/native_planning/filter_proof.cpp)会得到错误的裁剪依据。
+Q58 的三个销售分支用嵌套标量子查询和 `IN` 求目标周。基线 `5073c84d` 在物理规划阶段把普通 Join 封入无流输入的 `ClosedSubquery`；修复后，已有分布式构造支持的 ComparisonJoin 在封闭子查询子节点输出处分界。原样执行随后暴露另一层缺口：三个业务广播来自完整 `date_dim`，不是目标周的 `date_sk` 键域；仅放宽[来源谓词识别](../../modules/query/native_planning/src/filter_proof.cpp)会得到错误的裁剪依据。
 
-当前[原生逻辑改写](../../src/native_planning/physical.cpp)仅在 RightSemi 的普通等值键直接属于下层纯 Inner Join 的一个输入、输出列编号和类型保持一致时，把半连接移到该输入上；生产侧标量子查询仍由原计划求值。过滤后的日期维表输出成为事实表业务 Join 的实际 Broadcast build，[选择器](../../src/optimizer/runtime_filter.cpp)将已选完整 RightSemi 输出视为候选键域。受管文件裁剪沿现有可选准备读取选中输出；AQE 修订后逐项重核目标计算、来源文件、生产 Schema 和原业务 Broadcast exchange 的完整覆盖，失配或版本失效则扫描原文件。编译与修订重核共用[完整广播消费判定](../../include/lemo/plan/broadcast_coverage.hpp)，不能把来自相同 Stage 的另一条广播误认作业务 Join 的键域。固定 Spark 4.0.1 `PartitionPruning.scala`/`PlanDynamicPruningFilters.scala` 提供“过滤侧完整域、可复用广播或独立子查询、无收益则放弃”的依据；本项目只复用业务侧真实过滤输出，不复制子查询或增加业务 Stage。DuckDB 2.0.0 `filter_pushdown.cpp`/`pushdown_semi_anti_join.cpp` 的过滤下推发生在 Join 重排前，尚不处理重排后出现的 RightSemi；本项目补此窄范围重排。上游源码已静态阅读，未运行上游测试。
+当前[原生逻辑改写](../../modules/query/native_planning/src/physical.cpp)仅在 RightSemi 的普通等值键直接属于下层纯 Inner Join 的一个输入、输出列编号和类型保持一致时，把半连接移到该输入上；生产侧标量子查询仍由原计划求值。过滤后的日期维表输出成为事实表业务 Join 的实际 Broadcast build，[选择器](../../modules/query/optimizer/src/runtime_filter.cpp)将已选完整 RightSemi 输出视为候选键域。受管文件裁剪沿现有可选准备读取选中输出；AQE 修订后逐项重核目标计算、来源文件、生产 Schema 和原业务 Broadcast exchange 的完整覆盖，失配或版本失效则扫描原文件。编译与修订重核共用[完整广播消费判定](../../modules/query/plan/include/lemo/plan/broadcast_coverage.hpp)，不能把来自相同 Stage 的另一条广播误认作业务 Join 的键域。固定 Spark 4.0.1 `PartitionPruning.scala`/`PlanDynamicPruningFilters.scala` 提供“过滤侧完整域、可复用广播或独立子查询、无收益则放弃”的依据；本项目只复用业务侧真实过滤输出，不复制子查询或增加业务 Stage。DuckDB 2.0.0 `filter_pushdown.cpp`/`pushdown_semi_anti_join.cpp` 的过滤下推发生在 Join 重排前，尚不处理重排后出现的 RightSemi；本项目补此窄范围重排。上游源码已静态阅读，未运行上游测试。
 
 验收以原样 Q58、同一快照和资源对照开关核对三表实际打开文件及有序结果；空域、NULL、标量子查询错误和广播版本失效属于本机制的失败边界，未经相应验证前不能外推为完整覆盖。
 
 <a id="runtime-filter-shared-aggregate-partition-pruning"></a>
 ### 共享周聚合的日期分区裁剪
 
-**未实现目标，已接受待实施。** Q59 的两个分支分别用月份条件筛选周，随后消费同一个 `wss` 聚合。当前 [Runtime Filter 选择器](../../src/optimizer/runtime_filter.cpp) 在聚合和共享求值路径停止追踪，原样 Q59 记录 `candidates=0`、`installed=0`。本地开关对照均打开 151 个分区、181 个文件，100 行与 DuckDB 同序一致。复现用统一 runner 的 `pg_iceberg_master_scan`，设置 `LEMO_MASTER_SCAN_DAILY_QUERY=q59`。
+**未实现目标，已接受待实施。** Q59 的两个分支分别用月份条件筛选周，随后消费同一个 `wss` 聚合。当前 [Runtime Filter 选择器](../../modules/query/optimizer/src/runtime_filter.cpp) 在聚合和共享求值路径停止追踪，原样 Q59 记录 `candidates=0`、`installed=0`。本地开关对照均打开 151 个分区、181 个文件，100 行与 DuckDB 同序一致。复现用统一 runner 的 `pg_iceberg_master_scan`，设置 `LEMO_MASTER_SCAN_DAILY_QUERY=q59`。
 
 Spark 4.0.1 本地对照使用同一批 75,500 行销售数据，按 `ss_sold_date_sk` 重写为 151 个 Parquet 日期分区，并显式保留该键的 BIGINT 类型。原样 Q59 在 DPP 关闭、DPP 开启及 DPP+AQE 开启时均返回相同的 100 行；前两组销售 Scan 均读取 151/151 个分区和文件，AQE 最终计划中的两个销售 Scan 也只有 `IS NOT NULL` 分区条件，没有动态裁剪表达式。Spark 将共享聚合展开为两个销售分支，常规 DPP 未从下游月份条件推导出完整日期键域。因此本目标是超出该对照中 Spark 常规 DPP 的跨聚合约束推导，不能当作既有 DPP 规则的遗漏来修。该对照重写了物理文件布局，不用于比较 Spark 与 lemo 的文件数或耗时。
 

@@ -36,7 +36,7 @@ cspark 采用分工，不引入 Spark JVM 或假设其文件提交等于内部 C
 ## 最终验收与证据复用
 
 - 首轮主构建无过滤、串行完整回归 67/68，622.79 秒。唯一失败 hudi_distributed，原因是新入口用 0 号 Dataset，违反非零身份约定；不是 Java/bootstrap 故障。原日志 `runs/output-contract-full-regression.log` 及失败目录 `runs/hudi-distributed-8u7bs224/` 保留。
-- 完整回归结束后，仅将 `src/cli/open_table_execution.cpp` 的 hudi-dispatch 分支中 Dataset ID 及引用从 0/1/2 改成 1/2/3。数据图形状、计算、分区、协议及其他入口不变；差异见本地 `runs/output-contract-hudi-fix.diff`，修复前入口差异保留在 `runs/output-contract-full-hudi-entry.patch`。
+- 完整回归结束后，仅将 `modules/application/src/open_table_execution.cpp` 的 hudi-dispatch 分支中 Dataset ID 及引用从 0/1/2 改成 1/2/3。数据图形状、计算、分区、协议及其他入口不变；差异见本地 `runs/output-contract-hudi-fix.diff`，修复前入口差异保留在 `runs/output-contract-full-hudi-entry.patch`。
 - 修复后 hudi_distributed 完整受影响场景 1/1，58.71 秒，包含正常原生写、重复提交、Worker/Java 故障与恢复；日志 `runs/output-contract-hudi-acceptance.log`。复用首轮其余 67 项证据，不宣称单轮 68/68 全绿，不重复全仓或已覆盖 quick。
 - 独立元信息构建无待编译项，完整验收 2/2，0.94 秒；日志 `runs/output-contract-metadata-acceptance.log`。主构建及修复构建成功，无新增编译警告。
 - 模块边界 204 个源码/头文件、Python 语法、205 个本地文档链接和差异格式检查通过；主注册 68 项、独立注册 2 项，包含 Hudi/S3/PG/console 与完整拆分网络矩阵。
