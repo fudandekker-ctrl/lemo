@@ -94,7 +94,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | GenerateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/GenerateExec.scala:59 | UnaryExecNode, CodegenSupport | **已有底座，算子主链未接**；Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。 确认缺口：新BasicOperators/native region没有通用GenerateExec lowering；Expand的UNNEST只覆盖自己的list展开，不能当成通用generator。 本轮仅ALL集合所需ReplicateRowsExec/窄RDD/原生流式range及格式94消费者已写入，未编译/未测试，见[消费者接续](catalyst-rules.md#optimizer-basic-sql-closure)。旧链generator受固定integer_series_get资格限制。已绑定固定参数的非零步长/无ordinality序列另沿[Range域adapter](planning-kernel.md#bound-integer-range-input)接线，尚未运行，不代表通用GenerateExec已接。 待核：分别核通用generator的outer/terminate/关联输入和现native table函数；保留旧链已支持series，不据无类名抹除。；OPERATOR-GenerateExec |
 | LocalTableScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/LocalTableScanExec.scala:34 | LeafExecNode, StreamSourceAwareSparkPlan, InputRDDCodegen | LP/PP、原生 collection 扫描、自然 min(N,P) 分片、P/F/Limit 与当前新增 TopK/local Sort 消费接线存在。 registered-consumers-r5 的限定 native_local_table_rdd_execution 通过；另 source49935ea 的集合 Stage 失败单独保留，不能合并快照结论。 确认缺口：既有最新验收在 parallel collection Stage standalone RDD domain 校验失败；当前源码与该制品间修补是否解决此触发尚未证明；非空零业务列/streaming 仍拒绝。 待核：集合证明修补后的原触发复验、每片/空片重放及新的 TopK/local Sort 制品证据未对齐。；OPERATOR-LocalTableScanExec |
 | MultiResultExec | sql/core/src/main/scala/org/apache/spark/sql/execution/MultiResultExec.scala:24 | SparkPlan | **定义已翻译，执行未实现**；直接继承 SparkPlan，仅保存有序 children；output 为末 child 的完整输出或空列表，保留重复槽及身份；复制/替换保持节点类型。do_execute 明确拒绝，未接 SQL scripting 或生产策略；见[定义边界](#multi-result-definition)。；OPERATOR-MultiResultExec |
-| SortExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SortExec.scala:40 | UnaryExecNode, BlockingOperatorWithCodegen | 节点、排序/分布要求和 native sort binding/Task 真实接通；局部排序及已汇合 Single 上的全局排序有实现。 确认缺口：native backend 明确拒绝未汇合的 global Sort；Range Shuffle 未安装。 待核：LocalTable/Range 新分片排序路径仅见源码，未对齐当前版本的网络验收；不据旧单 Task 排序报告判全局排序完成。；OPERATOR-SortExec |
+| SortExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SortExec.scala:40 | UnaryExecNode, BlockingOperatorWithCodegen | 节点、排序/分布要求和 native sort binding/Task 真实接通；局部排序及已汇合 Single 上的全局排序有实现。 确认缺口：native backend 明确拒绝未汇合的 global Sort；Range Shuffle 未安装。 待核：LocalTable/Range 新分片排序路径仅见源码，未对齐当前版本的网络验收；不据旧单 Task 排序报告判全局排序完成。；[BlockingOperatorWithCodegen 抽象](#blocking-codegen-definition)已补，本节点尚未组合该角色。；OPERATOR-SortExec |
 | SparkScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkScriptTransformationExec.scala:38 | BaseScriptTransformationExec | **定义已翻译，执行/helper mock**；四字段及真实 unary 基类、producedAttributes/outputPartitioning 合同保留，不启动脚本或安装 serde/进程，见[定义边界](#script-transformation-definition)。；OPERATOR-SparkScriptTransformationExec |
 | PlanLater | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala:59 | LeafExecNode | 固定源的逻辑计划持有、physical leaf/output、不可执行占位合同已翻译；SparkStrategy 生成，SparkPlanner.collect_placeholders 与 QueryPlanner 真实递归替换消费。 确认缺口：未确认独立缺口，等价/范围仍待核 待核：原生默认全策略覆盖另归各算子，不属于 PlanLater 占位本身的完成条件。；OPERATOR-PlanLater |
 | SubqueryAdaptiveBroadcastExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SubqueryAdaptiveBroadcastExec.scala:35 | BaseSubqueryExec, UnaryExecNode | DPP 中间节点的 name/indices/onlyInBroadcast/buildPlan/buildKeys/child、copy/canonical 与 owned 字段已经翻译。 确认缺口：DPP规划规则已接[阶段优化组](spark-aqe.md#adaptive-stage-optimizer-dpp)，后继广播键收集和生产provider仍未接通；中间节点自身 doExecute 拒绝与固定 Spark 一致，不算该节点的缺陷。 待核：必须区分中间描述、具体 SubqueryBroadcastExec 收集器及 InSubqueryExec 原生结果状态；本次未证明整个 DPP。；OPERATOR-SubqueryAdaptiveBroadcastExec |
@@ -255,7 +255,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | BinaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala:639 | SparkPlan, BinaryLike |
 | StreamSourceAwareSparkPlan | sql/core/src/main/scala/org/apache/spark/sql/execution/StreamSourceAwareSparkPlan.scala:29 | SparkPlan |
 | CodegenSupport | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:48 | SparkPlan；[接口与默认合同已翻译](#codegen-support-definition)，生成代码 helper mock；已由随后 SampleExec 定义组合，其他节点待逐个补齐 |
-| BlockingOperatorWithCodegen | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:429 | CodegenSupport |
+| BlockingOperatorWithCodegen | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:429 | CodegenSupport；[抽象与四项默认合同已翻译](#blocking-codegen-definition)，具体 Sort/Aggregate 角色组合待逐个补 |
 | InputRDDCodegen | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:453 | CodegenSupport；[抽象/单输入默认合同已翻译](#input-rdd-codegen-definition)，doProduce mock；具体 PP 待逐个组合 |
 | QueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:47 | LeafExecNode |
 | ExchangeQueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:166 | QueryStageExec |
@@ -2665,3 +2665,17 @@ doProduce 明确 mock，在 CodegenContext 状态、输入 iterator 变量、Bou
 
 <a id="input-adapter-rendering-gap"></a>
 InputAdapter 后续定义仍有确认的祖先接口缺口：源覆盖 public generateTreeString（含 prefix/addSuffix/indent），并转发 child、重置 prefix/addSuffix。当前 AnyTreeNode 的 native generate_tree_string 为 private、非虚且无 prefix/indent 参数，tree_string 与递归直接调用它，不能承接这个 override；改 simpleString 或忽略 adapter 一行不能当作等价迁移。本次不修改 TreeNode 公共渲染合同、不把 InputAdapter 标为完成，需先按祖先合同范围讨论；V2 继承待决也未实施。
+
+
+<a id="blocking-codegen-definition"></a>
+### BlockingOperatorWithCodegen（抽象与默认合同完成）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` WholeStageCodegenExec.scala:429–448 的完整 trait；核读 WholeStageCodegenSuite 的 HashAggregate、SortAggregate、Sort 加入 whole-stage 的结构/结果用例，作为源角色位置证据，不将其当作 native 运行证明。上游用例未运行；本次没有移植 JVM 代码生成或排序/聚合内核。
+
+[BlockingOperatorWithCodegen](../../modules/query/execution/include/lemo/execution/blocking_operator_with_codegen.hpp)真实继承 CodegenSupport，完整保留 needCopyResult=false、needStopCheck=false、limitNotReachedChecks=Nil 和 protected canCheckLimitNotReached=true 四个可覆写默认值，不增加字段/构造参数，也不按 child arity 或角色改写这些返回值。对缺少 CodegenSupport 的 child，blocking 默认值仍不执行父 trait 的 cast/委托；没有 parent 时也可读取这些常量，不替它创建一个 parent。
+
+`BlockingOperatorWithCodegenNode<Base>` 为 native 组合工具，不计作额外 PP。Base 保留具体源 leaf/unary 等家族并要求唯一 SparkPlan 根、不含重复 CodegenSupport 链；固定子 trait 的 private friend 只允许调用封闭父构造，未改变 CodegenSupport 的 public 接口、字段或布局。parent 继续是原 CodegenSupport 的同一 Member，由组合树根 Trace；copy 冷态 null、排除 case key 的合同不变，没有新增缓存、缓冲区或状态权威。
+
+blocking 向上游提供 Nil checks/false stop，使上游完整消费输入；它自己的输出循环仍通过 canCheck=true 使用继承的 limitNotReachedCond，从实际 downstream parent 读取限制，不能误用本节点的 Nil 而跳过下游 limit。自身 needCopyResult=false 不传播 child 的复制要求，符合源先缓冲再产出的控制合同；这不证明 native 缓冲、排序或聚合的执行已验证，真实局部计算和 spill 仍归 DuckDB。
+
+[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增真实继承/同一根身份、null parent/non-codegen child 下的四默认值、需要复制的孩子、实际 producer→blocking→downstream 控制链（上游不限流、自身输出仍读下游 limits）及 clone/parent 冷态断言。仅定义夹具，doProduce/execute 明确拒绝，无虚构 RDD/Buffer；C++ 断言未编译/未运行。生成代码入口沿 CodegenSupport 的明确 mock/抽象接口，具体 Sort/Aggregate 等 PP 尚未组合本角色，四个自定义 PP 未替换，InputAdapter 树渲染与 V2 继承待决也未实施。

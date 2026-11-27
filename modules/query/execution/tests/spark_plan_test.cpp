@@ -1,5 +1,6 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/codegen_support.hpp"
+#include "lemo/execution/blocking_operator_with_codegen.hpp"
 #include "lemo/execution/input_rdd_codegen.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include <cmath>
@@ -1296,6 +1297,73 @@ void codegen_support_definition() {
     leaf->attach({}); check(!leaf->attached(), "protected mutable parent can reset to null without changing the plan");
 }
 
+class BlockingDefinitionProbe final : public e::BlockingOperatorWithCodegenNode<e::UnaryExecNode> {
+    using Shape = e::BlockingOperatorWithCodegenNode<e::UnaryExecNode>;
+    using GCArgs = GCBase;
+    friend struct c::NodeFactory<BlockingDefinitionProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Ptr child) { return e::UnaryExecNode::prepare_base(access, child); }
+public:
+    BlockingDefinitionProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args)) {}
+    Attributes output() const override { return child()->output(); }
+    std::string node_name() const override { return "BlockingDefinitionProbe"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    InputRDDs input_rdds() const override { return {}; }
+    bool may_check_limit() const { return can_check_limit_not_reached(); }
+    e::CodegenSupport::Ptr parent_role() const { return parent(); }
+    void attach_parent(e::CodegenSupport::Ptr value) const { set_parent(value); }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override {
+        if (children.size() != 1) throw std::invalid_argument("blocking fixture requires one child");
+        return make<BlockingDefinitionProbe>(children[0]);
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        if (!expressions.empty()) throw std::invalid_argument("blocking fixture has no expression fields");
+        return copy_with_children({child()});
+    }
+    bool same_parameters(const e::SparkPlan &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    std::string do_produce(Context &) const override { throw std::logic_error("blocking definition fixture does not generate code"); }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("blocking definition fixture does not execute"); }
+};
+void blocking_codegen_definition() {
+    using Role = e::BlockingOperatorWithCodegen;
+    using Fixture = BlockingDefinitionProbe;
+    static_assert(std::is_base_of_v<e::CodegenSupport, Role> && std::is_abstract_v<Role> && !std::is_default_constructible_v<Role>);
+    static_assert(std::is_convertible_v<const Fixture *, const e::SparkPlan *> && std::is_convertible_v<const Fixture *, const e::PlanningHeapObject *>);
+    auto plain = make<Probe>("non-codegen blocking child");
+    auto blocking = make<Fixture>(plain); auto access = e::CurrentAccess::get();
+    auto role = access.cast<const Role>(blocking); auto codegen = access.cast<const e::CodegenSupport>(blocking);
+    check(role && codegen && access.same_identity(role, codegen) && access.same_identity(role, blocking) && !blocking->parent_role(),
+        "actual source blocking trait extends CodegenSupport with one root/parent chain and null initial parent");
+    check(!role->need_copy_result() && !role->need_stop_check() && role->limit_not_reached_checks().empty() && blocking->may_check_limit() &&
+        role->should_stop_check_code() == "// shouldStop check is eliminated",
+        "four blocking defaults do not read a missing parent, cast/inspect non-codegen child or allocate a buffer");
+    auto upstream = make<CodegenDefinitionProbe>();
+    blocking = cast<Fixture>(blocking->with_new_children({upstream}));
+    role = access.cast<const Role>(blocking); codegen = access.cast<const e::CodegenSupport>(blocking);
+    const std::vector<std::string> checks{"downstream_limit", "downstream_limit"};
+    auto downstream = make<CodegenDefinitionProbe>(e::SparkPlan::Children{}, e::SparkPlan::Attributes{}, true,
+        std::optional<std::vector<std::string>>(checks));
+    blocking->attach_parent(access.cast<const e::CodegenSupport>(downstream));
+    const auto before = downstream->check_reads();
+    check(role->limit_not_reached_checks().empty() && downstream->check_reads() == before,
+        "blocking operator hides downstream limits from its upstream operators without consulting the parent");
+    check(role->limit_not_reached_cond() == "downstream_limit && downstream_limit &&" && downstream->check_reads() == before + 2,
+        "blocking node's own output loop remains eligible and reads actual downstream checks; it does not use its own Nil override");
+    upstream->attach(codegen);
+    check(!upstream->need_stop_check() && upstream->limit_not_reached_cond().empty() && downstream->check_reads() == before + 2,
+        "upstream producer sees false stop/Nil limits and consumes all input before blocking output, without parent-limit leakage");
+    auto requiring_copy = make<e::SampleExec>(0.0, 1.0, true, int64_t(3), upstream);
+    check(requiring_copy->need_copy_result() && !make<Fixture>(requiring_copy)->need_copy_result(),
+        "blocking copy override remains false even when actual child CodegenSupport requires copying");
+    auto copied = cast<Fixture>(blocking->clone());
+    check(copied && !copied->parent_role() && copied->fast_equals(*blocking) && copied->hash_code() == blocking->hash_code(),
+        "copy retains original concrete family/child while inherited non-case parent state resets null");
+}
+
 // Nominal default-interface fixture only. A null return below tests the
 // source List construction shape; it is not a fake or executable RDD.
 class InputRDDDefinitionProbe final : public e::InputRDDCodegenNode<e::LeafExecNode> {
@@ -1582,6 +1650,7 @@ void script_io_schema_definition() {
         schema.input_row_format_map().apply("TOK_TABLEROWFORMATFIELD") == "|", "physical schema owns its input snapshot and is not an alias of the mutable native logical descriptor");
 }
 void run() {
+    blocking_codegen_definition();
     input_rdd_codegen_definition();
     sample_definition();
     script_transformation_definition();
