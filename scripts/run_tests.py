@@ -404,7 +404,7 @@ class Runner:
         self.root, self.args = Path(root).resolve(), args
         built_in_remote = (args.tpcds_cspark_once or args.tpcds_trace or
                            (args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')))
-        if built_in_remote and (args.prepare_only or args.deploy_only or args.list) and not getattr(args, 'build_jobs_explicit', False):
+        if built_in_remote and (args.nightly_check_tests or args.prepare_only or args.deploy_only or args.list) and not getattr(args, 'build_jobs_explicit', False):
             from nightly_remote import site_config, build_parallelism
             args.build_jobs = build_parallelism(site_config(args.nightly_site))
         if built_in_remote and not getattr(args, 'build_type_explicit', False):

@@ -436,7 +436,21 @@ class Deployment:
                     log_error=str(error)
                 self.docker('rm','-f',name)
                 outcomes.append({'name':name,'removed':True,'log_error':log_error})
-            except Exception as error:outcomes.append({'name':name,'error':str(error)})
+            except ValueError as error:
+                outcomes.append({'name':name,'error':str(error)})
+            except Exception as error:
+                # A previous removal may have succeeded despite a lost reply.
+                # Only a successful exact-name inventory proves absence; SSH or
+                # Docker failures must retain the reservation for a later retry.
+                try:
+                    names = self.docker('ps', '-a', '--filter', 'name=^/' + name + '$',
+                                        '--format', '{{.Names}}').splitlines()
+                    if not names:
+                        outcomes.append({'name':name,'removed':True,'already_absent':True})
+                        continue
+                except Exception:
+                    pass
+                outcomes.append({'name':name,'error':str(error)})
         write(self.directory/'cleanup.json',outcomes)
         return all(v.get('removed') for v in outcomes)
 

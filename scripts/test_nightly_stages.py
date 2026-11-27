@@ -98,6 +98,35 @@ class StageContracts(unittest.TestCase):
             deployment.execute.assert_not_called()
             self.assertEqual(read(directory / 'deployment.json')['status'], 'released')
 
+    def test_failed_cleanup_hands_off_reservation_for_retry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            directory = self.installed(root)
+            args = parser().parse_args(['--nightly', '--nightly-deployment', str(directory), '--cleanup-deployment'])
+            deployment, lease = Mock(), Mock()
+            deployment.cleanup.side_effect = [False, True]
+            with patch.object(stages, 'Deployment', return_value=deployment), \
+                 patch.object(stages, 'ResourceLease', return_value=lease), \
+                 patch.object(stages, 'read_container', side_effect=AssertionError('cleanup handles absent containers')):
+                with self.assertRaisesRegex(RuntimeError, 'could not be cleaned'):
+                    stages.test_deployment(root, args)
+                self.assertEqual(read(directory / 'deployment.json')['status'], 'cleanup-failed')
+                lease.close.assert_called_once_with(handoff=True)
+                stages.test_deployment(root, args)
+            self.assertEqual(read(directory / 'deployment.json')['status'], 'released')
+            deployment.execute.assert_not_called()
+
+    def test_cleanup_accepts_confirmed_absence_but_not_inspection_failure(self):
+        from nightly_remote import Deployment
+        with tempfile.TemporaryDirectory() as temp:
+            deployment = object.__new__(Deployment)
+            deployment.directory, deployment.run_id = Path(temp), 'fixture'
+            deployment.owned = ['cspark-nightly-fixture-control']
+            deployment.docker = Mock(side_effect=[RuntimeError('inspect failed'), ''])
+            self.assertTrue(deployment.cleanup())
+            deployment.docker = Mock(side_effect=[RuntimeError('inspect failed'), RuntimeError('inventory failed')])
+            self.assertFalse(deployment.cleanup())
+
     def test_no_separate_precheck_or_implicit_test_installation(self):
         from run_tests import Runner, EnvironmentError
         root = Path(__file__).resolve().parents[1]
@@ -118,10 +147,17 @@ class StageContracts(unittest.TestCase):
             root = Path(temp).resolve()
             write(root / 'release-manifest.json', {'files': {'bin/lemo': 'a' * 64}})
             write(root / 'prepared-artifacts.json', {'spark_jar_sha256': 'b' * 64})
+            write(root / 'source-manifest.json', {'scripts/nightly/cspark_client.py': 'c' * 64,
+                  'modules/frontend/postgres/runtime/pg_frontend.py': 'd' * 64})
             remote = Mock()
             stages.verify_package(remote, root, '/package')
             self.assertIn('a' * 64 + '  /package/release/bin/lemo\n', remote.run.call_args.kwargs['input'])
             self.assertIn('b' * 64 + '  /package/full-runner.jar\n', remote.run.call_args.kwargs['input'])
+            self.assertIn('c' * 64 + '  /package/source/scripts/nightly/cspark_client.py\n', remote.run.call_args.kwargs['input'])
+            self.assertIn('d' * 64 + '  /package/source/modules/frontend/postgres/runtime/pg_frontend.py\n', remote.run.call_args.kwargs['input'])
+            remote.run.side_effect = RuntimeError('checksum failed')
+            with self.assertRaisesRegex(RuntimeError, 'checksum failed'):
+                stages.verify_package(remote, root, '/package')
 
 
 class HandoffProcesses(unittest.TestCase):

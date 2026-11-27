@@ -109,6 +109,12 @@ def workload_config(root, site, directory, run_id, package, args, facts):
             config['runtime_filter'] = args.trace_runtime_filter
         if args.trace_shuffle_parquet:
             config['parquet_experiment'] = args.trace_shuffle_parquet
+        config['nightly']['procedure'] = [
+            'selected SF10 SQL trace once on cspark; no Spark workload or nightly archive',
+            'fixed read-only data and SQL pins; installed package; startup excluded from SQL timing',
+            'AQE on' if not args.trace_runtime_filter else 'AQE off; runtime-filter=' + args.trace_runtime_filter,
+            'DuckDB oracle skipped; result comparison not verified' if args.trace_skip_oracle else
+            'DuckDB 2.0.0 same-file oracle; exact numeric and duplicate-sensitive comparison']
     config['nightly']['resources']['allocation'] = site['_allocation']
     package_config = read(package / 'nightly-config.json')
     config['nightly']['environment']['images'] = dict(site['images'],
@@ -130,6 +136,10 @@ def verify_package(remote, package, base):
     release = read(package / 'release-manifest.json')['files']
     expected = {base + '/release/' + relative_file(name): checksum for name, checksum in release.items()}
     expected[base + '/full-runner.jar'] = read(package / 'prepared-artifacts.json')['spark_jar_sha256']
+    source = read(package / 'source-manifest.json')
+    expected.update({base + '/source/' + relative_file(name): checksum for name, checksum in source.items()
+                     if name.startswith('scripts/') or
+                     (name.startswith('modules/') and name.endswith(('.py', '.json')))})
     # Verify the actual deployed bytes once, inside installation.
     remote.run(['sha256sum', '-c', '-'],
                input=''.join(checksum + '  ' + name + '\n' for name, checksum in expected.items()), timeout=600)
@@ -233,7 +243,8 @@ def test_deployment(root, args):
         raise ValueError('deployment must belong to this checkout runs/nightly')
     with deployment_lock(directory):
         saved = read(directory / 'deployment.json')
-        if saved.get('root') != str(root) or saved.get('status') != 'installed':
+        cleanup_retry = args.cleanup_deployment and saved.get('status') == 'cleanup-failed'
+        if saved.get('root') != str(root) or (saved.get('status') != 'installed' and not cleanup_retry):
             raise ValueError('deployment belongs to another checkout or has already been consumed')
         site, run_id = saved['site'], saved['run_id']
         if not re.fullmatch(r'[a-zA-Z0-9_-]+', run_id) or directory.name != run_id:
@@ -282,8 +293,10 @@ def test_deployment(root, args):
                 write(directory / 'deployment.json', saved)
                 progress.update('执行测试；不编译、不部署、不单独预检')
                 for name in deployment.owned:
+                    if args.cleanup_deployment:
+                        continue  # cleanup verifies ownership and tolerates already removed containers.
                     info = read_container(deployment, name)
-                    if not args.cleanup_deployment and not info['State']['Running']:
+                    if not info['State']['Running']:
                         raise RuntimeError('deployed service is no longer running: ' + name)
                 if args.cleanup_deployment:
                     saved['status'] = 'released'
@@ -309,7 +322,10 @@ def test_deployment(root, args):
                         saved['status'] = 'cleanup-failed'
                         progress.update('测试已结束，但容器清理失败；详见 cleanup.json', terminal=True)
                     write(directory / 'deployment.json', saved)
-                lease.close()
+                if acquired and not saved.get('cleanup_ok'):
+                    lease.close(handoff=True)
+                else:
+                    lease.close()
         if config.get('mode') == 'cspark-trace' and not args.cleanup_deployment:
             from tpcds_trace import render_trace
             render_trace(directory)
