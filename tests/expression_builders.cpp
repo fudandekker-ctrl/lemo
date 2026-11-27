@@ -151,10 +151,7 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
         require(numeric(args[0]->type),"ABS requires numeric input");result=scalar_signature(contract.native_name,args).result;
     }else if(contract.family==ScalarFamily::NumericIntegral || contract.family==ScalarFamily::NumericSign){
         require(numeric(args[0]->type),"numeric scalar requires numeric input");
-        if(contract.family==ScalarFamily::NumericSign) {
-            // Existing LocalPlan SIGN result ABI is an explicit compatibility cast.
-            result=args[0]->type;if(result.kind==TypeKind::Decimal)result.scale=0;
-        } else result=scalar_signature(contract.native_name,args).result;
+        result=scalar_signature(contract.native_name,args).result;
     }else if(contract.family==ScalarFamily::Modulo){
         for(const auto &arg:args)require(numeric(arg->type) && arg->type.kind!=TypeKind::Float && arg->type.kind!=TypeKind::Double,"MOD requires integer or DECIMAL");
         result=common_numeric_type(args[0]->type,args[1]->type);for(auto &arg:args)arg=cast_expression(arg,result);

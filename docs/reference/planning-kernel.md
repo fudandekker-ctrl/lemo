@@ -1400,6 +1400,32 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+<a id="bound-sign"></a>
+#### SIGN：标准 Signum 与 PG TINYINT 声明边界
+
+LP-BOUND-43 将既有 `sign` scalar 接到标准 Signum 与 unary-math provider，
+FUNC_ALIAS 保留 sign 显示名，计算身份仍为 Signum/native sign。固定 Spark
+4.0.1 `mathExpressions.scala::Signum`、MathExpressionsSuite 的 signum 与
+interval 主题是节点依据；固定 DuckDB 2.0.0 `numeric.cpp::SignFun/SignOperator`
+及 `test_pg_math.test` 是原生依据。numeric overload 返回 TINYINT，DECIMAL
+由原生 binder 转换；±0、NaN 返回 0，NULL 传播，非零按符号返回 ±1。
+不采用 Spark DOUBLE/JDK signum 值域；INTERVAL 无原生 overload，仍拒绝。
+
+固定 PostgreSQL REL_17_4 `pg_proc.dat` 的 sign 原有 float8/numeric 返回值
+由既有 native preparation 观察真实类型后改写。PG 无 TINYINT OID，
+`plan_adapter.c::native_apply_expression` 已保留显式 SMALLINT RelabelType。
+本次只允许 sign 的 SMALLINT 内层描述匹配真实 TINYINT，仍要求外层 Cast
+落实 PG 边界；缺少转换的最终 SMALLINT 输出与其它类型不匹配继续拒绝。
+不修改协议、PG preparation、函数内核或 PP。
+
+条件/比较共同类型探测先认证 Signum 的冻结 provider，再返回其计算类型槽；
+不编译真实子查询/aggregate 输入，也不把函数结果当 INTEGER_LITERAL。
+测试 helper 的 NumericSign 改用真实 native signature，显式转换独立保留。
+新增 ABI/codec/analysis、别名 clone、多 numeric 类型、NULL/NaN/Infinity/零、
+原生 SQL 对照、动态列与现有 compiler、CASE/COALESCE/LEAST/GREATEST/IN、
+SUM/HUGEINT 子查询、声明边界和参数/文本拒绝断言源码。依用户要求未编译、
+未运行测试或真实 PG/PP；完整类型/函数和运行资格继续归 LP-BOUND-07/10。
+
 <a id="bound-ceil"></a>
 #### CEIL/CEILING：标准 Ceil 与显示别名
 
@@ -1740,6 +1766,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-43 | 已接线；SIGN 标准 Signum，运行未验 | 原生 TINYINT 与 PG 显式 SMALLINT 边界，混合消费者用认证类型槽 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；父范围仍归 LP-BOUND-07/10 |
 | LP-BOUND-42 | 已接线；CEIL/CEILING 标准 Ceil，运行未验 | 原生类型/转换与通用 NUMERIC 占位适配，别名经 tag 保留；最终输出仍严格校验 | 双入口 ABI/codec/analysis/别名/多类型/特殊值/动态与宽 SUM 子查询断言源码已补；完整函数/类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-41 | 已接线；FLOOR 标准节点与原生结果，运行未验 | 保浮点/Decimal native 结果和真实输入；仅识别 FLOOR 通用 NUMERIC 占位，显式 Cast/最终输出仍独立校验 | ABI/codec/analysis/多类型/NULL/非有限/动态/混合与宽 SUM 子查询断言源码已补；其它数学函数/完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-40 | 已接线；CHR codepoint 标准节点入口，运行未验 | 原生 INTEGER overload、字面量转换资格与显式 Cast；保 VARCHAR 计算类型，普通宽列不窄化 | ABI/codec/analysis/Unicode/NUL/NULL/错误/动态/字面量与子查询组合断言源码已补；完整类型、输出与运行仍归 LP-BOUND-07/10 |

@@ -6,6 +6,7 @@
 #include <duckdb/common/error_data.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/native_planning/catalyst_string_unary.hpp"
+#include "lemo/native_planning/catalyst_math.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
@@ -134,6 +135,10 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
     }
     if (const auto *literal = dynamic_cast<const c::Literal *>(&*expression)) {
         return d::make_uniq<d::BoundConstantExpression>(literal->value());
+    }
+    if(const auto *sign=dynamic_cast<const c::Signum *>(&*expression)) {
+        (void)restore_native_unary_math(connection,*sign);
+        return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
     if(const auto *ascii=dynamic_cast<const c::Ascii *>(&*expression)) {
         // Qualify only the immutable definition over a type slot. Its real

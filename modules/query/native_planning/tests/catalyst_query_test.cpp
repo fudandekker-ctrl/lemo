@@ -2719,6 +2719,83 @@ void ceil_lp_ingress(d::Connection &connection) {
         rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{TypeKind::Double})));},"numeric input family");
     }
 }
+void sign_lp_ingress(d::Connection &connection) {
+    const auto text=[](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        return std::make_shared<const BoundExpression>(literal);
+    };
+    const auto call=[](std::vector<Expression> args,DataType type=DataType{TypeKind::TinyInt}) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,type,true};value.name="sign";value.children=std::move(args);
+        return std::make_shared<const BoundExpression>(value);
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {Expression input;std::string sql;};
+    const std::vector<Case> cases{
+        {integer_expression(INT64_MIN),"'-9223372036854775808'::BIGINT"},
+        {cast_expression(integer_expression(7),{TypeKind::Integer}),"7::INTEGER"},
+        {cast_expression(text("-1.25"),{TypeKind::Decimal,9,2}),"-1.25::DECIMAL(9,2)"},
+        {cast_expression(text("3.75"),{TypeKind::Float}),"3.75::FLOAT"},
+        {cast_expression(text("-0.0"),{TypeKind::Double}),"'-0.0'::DOUBLE"},
+        {cast_expression(text("NaN"),{TypeKind::Double}),"'NaN'::DOUBLE"},
+        {cast_expression(text("Infinity"),{TypeKind::Double}),"'Infinity'::DOUBLE"},
+        {cast_expression(text("-Infinity"),{TypeKind::Double}),"'-Infinity'::DOUBLE"},
+        {null_expression({TypeKind::Double}),"NULL::DOUBLE"}};
+    for(const auto &item:cases) {
+        auto reference=connection.Query("SELECT sign("+item.sql+")");check(!reference->HasError(),"SIGN independent SQL oracle binds");
+        const auto chunk=reference->Fetch();const auto plan=admitted_scalar_query(connection,query_for(call({item.input})));
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);const auto sign=planning_cast<const c::Signum>(value_of(plan));
+        check(sign && sign->binding_matches_input() && sign->data_type()==d::LogicalType::TINYINT && sign->child()->data_type()==decode_duckdb_type(item.input->type),
+            "SIGN keeps standard Signum, original input and native TINYINT rather than Spark DOUBLE");
+        check(sign->pretty_name()=="sign" && sign->func_name()=="signum" && planning_cast<const c::Signum>(sign->clone())->pretty_name()=="sign","SIGN display alias survives binding and clone");
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(sign),expected=chunk->GetValue(0,0);
+        check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.ToString()==expected.ToString()),"SIGN values, NaN, zero, infinities and NULL follow native SQL");
+    }
+    const auto provisional=call({integer_expression(-7)},{TypeKind::SmallInt});
+    const auto declared=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(provisional,{TypeKind::SmallInt})))));
+    check(declared && planning_cast<const c::Signum>(declared->child()) && declared->child()->data_type()==d::LogicalType::TINYINT && declared->data_type()==d::LogicalType::SMALLINT,
+        "SIGN explicit PG SMALLINT boundary cannot overwrite inner native TINYINT");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(provisional));},"expression type disagrees with PG output");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(7)},{TypeKind::Integer})));},"scalar type disagrees with PG descriptor");
+    auto query=test::scan_query_fixture("sign_source",TableDefinition({},{{1,"d",{TypeKind::Double},true},{2,"b",{TypeKind::BigInt},true}}));
+    const auto sign_call=call({test::query_column(query,1,"d")}),wide=test::query_column(query,1,"b");
+    test::query_outputs(query,{{"v",sign_call}});const auto plan=admitted_scalar_query(connection,query);
+    const auto sign=planning_cast<const c::Signum>(value_of(plan));check(sign && sign->references().size()==1 && !sign->foldable(),"SIGN retains its dynamic column");
+    check(CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(sign)->GetReturnType()==d::LogicalType::TINYINT,"SIGN reuses existing compiler");
+    for(const auto *consumer:{"coalesce","case","least","greatest","in"}) {
+        auto composite=query;BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};value.name=consumer;value.children={sign_call,wide};
+        if(value.name=="coalesce"){value.kind=ExpressionKind::Coalesce;value.name.clear();}
+        if(value.name=="case") {
+            value.kind=ExpressionKind::Case;value.name.clear();
+            value.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},"",1}),sign_call,wide};
+        }
+        if(value.name=="in")value.type={TypeKind::Boolean};
+        test::query_outputs(composite,{{"v",std::make_shared<const BoundExpression>(value)}});
+        const auto composite_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(composite)));
+        validate_native_optimizer_read_plan(connection,composite_plan,c::OptimizerReadPhase::After);
+        check(value_of(composite_plan)->data_type()==decode_duckdb_type(value.type),"SIGN computational TINYINT participates in mixed consumers");
+    }
+    const DataType numeric{TypeKind::Decimal,38,0};
+    BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
+    BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
+    BoundExpression coalesce{ExpressionKind::Coalesce,{TypeKind::BigInt},true};coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
+    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
+    child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::BigInt},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
+    subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    check(value_of(subquery_plan)->data_type()==d::LogicalType::BIGINT && value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){
+        const auto sign=planning_cast<const c::Signum>(node);return sign && sign->child()->data_type()==d::LogicalType::HUGEINT;
+    }),"SIGN common-type probe authenticates metadata without compiling its real SUM scalar-subquery input");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1),integer_expression(2)})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")})));},"numeric input family");
+}
 void chr_lp_ingress(d::Connection &connection) {
     const auto number=[](int64_t value,DataType type=DataType{TypeKind::Integer}) -> Expression {
         BoundExpression literal{ExpressionKind::Integer,type,false};literal.integer=value;
@@ -4218,7 +4295,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

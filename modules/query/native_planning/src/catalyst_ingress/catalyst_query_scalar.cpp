@@ -107,7 +107,11 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
         const bool provisional_rounding_decimal=value->kind==ExpressionKind::Scalar &&
             (value->name=="floor" || value->name=="ceil" || value->name=="ceiling") &&
             declared==d::LogicalType::DECIMAL(38,0) && result->data_type().id()==d::LogicalTypeId::DECIMAL;
-        require(wide_integer_result || provisional_rounding_decimal || result->data_type().EqualsIncludingCollation(declared),
+        // PG has no TINYINT OID. Native preparation retains a separate
+        // explicit SMALLINT Cast around SIGN; never change its inner kernel type.
+        const bool provisional_sign_smallint=value->kind==ExpressionKind::Scalar && value->name=="sign" &&
+            declared==d::LogicalType::SMALLINT && result->data_type()==d::LogicalType::TINYINT;
+        require(wide_integer_result || provisional_rounding_decimal || provisional_sign_smallint || result->data_type().EqualsIncludingCollation(declared),
             "Catalyst ingress scalar type disagrees with PG descriptor");
     }
     return result;
@@ -530,6 +534,12 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
     if(value->kind==ExpressionKind::Scalar && (value->name=="ceil" || value->name=="ceiling")) {
         require(value->children.size()==1,"Catalyst ingress CEIL/CEILING arity");
         const auto node=c::NodeFactory<c::Ceil>::make(access,scalar(value->children[0],visible));
+        node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
+        return bind_native_unary_math(connection_,node);
+    }
+    if(value->kind==ExpressionKind::Scalar && value->name=="sign") {
+        require(value->children.size()==1,"Catalyst ingress SIGN arity");
+        const auto node=c::NodeFactory<c::Signum>::make(access,scalar(value->children[0],visible));
         node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
         return bind_native_unary_math(connection_,node);
     }
