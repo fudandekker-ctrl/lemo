@@ -4,6 +4,7 @@
 #include "lemo/execution/append_columns_with_object_exec.hpp"
 #include "lemo/execution/map_partitions_exec.hpp"
 #include "lemo/execution/co_group_exec.hpp"
+#include "lemo/execution/map_groups_exec.hpp"
 #include "lemo/execution/object_consumer_exec.hpp"
 #include "lemo/execution/datasources/v2/supports_v1_write.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
@@ -1062,6 +1063,114 @@ void co_group_definition() {
     check(function->to_string() == "<function3>" && !function->apply(std::any(int32_t(1)), {}, {}) && function_state->updates() == 1,
         "signature-only null handles retain key/left/right/IterableOnce domains without constructing data iterators");
 }
+class MapGroupsFunctionProbe final : public e::MapGroupsFunction2 {
+    using GCArgs = std::tuple<cppgc::Member<const State>>;
+    friend struct c::NodeFactory<MapGroupsFunctionProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, State::Ptr state) { return {access.member(state)}; }
+public:
+    MapGroupsFunctionProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : MapGroupsFunction2(access), fields_(std::move(args)) {}
+    Result apply(const std::any &, IteratorPtr values) const override {
+        ++c::CurrentAccess::get().local(fields_.get<0>())->updates();
+        return values;
+    }
+    void Trace(cppgc::Visitor *visitor) const override { MapGroupsFunction2::Trace(visitor); fields_.Trace(visitor); }
+private:
+    c::PlanningFields<cppgc::Member<const State>> fields_;
+};
+class StatefulMapGroupsFunctionProbe final : public e::StatefulMapGroupsFunction3 {
+    using GCArgs = std::tuple<cppgc::Member<const State>>;
+    friend struct c::NodeFactory<StatefulMapGroupsFunctionProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, State::Ptr state) { return {access.member(state)}; }
+public:
+    StatefulMapGroupsFunctionProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : StatefulMapGroupsFunction3(access), fields_(std::move(args)) {}
+    Result apply(const std::any &, IteratorPtr values, StatePtr) const override {
+        ++c::CurrentAccess::get().local(fields_.get<0>())->updates();
+        return values;
+    }
+    void Trace(cppgc::Visitor *visitor) const override { StatefulMapGroupsFunction3::Trace(visitor); fields_.Trace(visitor); }
+private:
+    c::PlanningFields<cppgc::Member<const State>> fields_;
+};
+void map_groups_definition() {
+    using Map = e::MapGroupsExec;
+    using Attributes = e::SparkPlan::Attributes;
+    using Ordering = c::SortOrder::Ordering;
+    using Timeout = lemo::sql::streaming::GroupStateTimeout;
+    static_assert(std::is_base_of_v<e::UnaryExecNode, Map> && std::is_base_of_v<e::ObjectProducerExec, Map>);
+    static_assert(!std::is_base_of_v<e::ObjectConsumerExec, Map> && std::is_convertible_v<const Map *, const e::SparkPlan *>);
+    static_assert(std::is_same_v<decltype(std::declval<const e::MapGroupsFunction2 &>().apply(std::declval<const std::any &>(),
+        std::declval<e::MapGroupsFunction2::IteratorPtr>())), e::MapGroupsFunction2::Result>);
+    static_assert(std::is_same_v<e::StatefulMapGroupsFunction3::StatePtr, std::shared_ptr<c::LogicalGroupState<std::any>>>);
+    static_assert(!c::PlanningFieldTraits<e::StatefulMapGroupsFunction3::StatePtr>::allowed);
+    auto conf = lemo::sql::internal::SQLConf::create_native_safe();
+    lemo::sql::internal::SQLConf::ExistingScope scope(conf);
+    conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "false");
+    auto state = make<State>(); auto function = make<MapGroupsFunctionProbe>(state);
+    auto key = make<c::AttributeReference>("group", duckdb::LogicalType::INTEGER);
+    auto value = make<c::AttributeReference>("value", duckdb::LogicalType::VARCHAR);
+    auto unused = make<c::AttributeReference>("unused", duckdb::LogicalType::BOOLEAN);
+    auto output = make<c::AttributeReference>("object", duckdb::LogicalType::BIGINT, false);
+    auto sort = make<c::SortOrder>(value, c::SortDirection::descending());
+    auto child = make<e::SortExec>(Ordering{sort}, false, make<e::CoalesceExec>(1,
+        make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{key, value, unused}))));
+    auto plan = make<Map>(function, key, value, Attributes{key, key}, Attributes{value}, Ordering{sort, sort}, output, child);
+    check(plan->func() == function && plan->key_deserializer() == key && plan->value_deserializer() == value &&
+        plan->grouping_attributes() == Attributes{key, key} && plan->data_attributes() == Attributes{value} &&
+        plan->data_order() == Ordering{sort, sort} && plan->output_obj_attr() == output && plan->child() == child,
+        "MapGroups retains eight fields without collapsing repeated attributes/order or deserializers");
+    check(plan->output() == Attributes{output} && plan->produced_attributes() == c::AttributeSet(output) &&
+        plan->references() == c::AttributeSet(key).added(value) && !plan->references().contains(*unused) &&
+        plan->expressions().size() == 8 && bool(cast<c::SinglePartition>(plan->output_partitioning())) &&
+        plan->output_ordering().empty() && plan->metrics().empty(), "MapGroups uses raw field references, producer output and child partitioning, but default empty ordering/metrics");
+    auto distribution = cast<c::ClusteredDistribution>(plan->required_child_distribution()[0]);
+    auto order = plan->required_child_ordering()[0];
+    check(distribution && distribution->clustering().size() == 2 && !distribution->require_all_cluster_keys() &&
+        !distribution->required_num_partitions() && order.size() == 4 && order[0]->child() == key && order[1]->child() == key &&
+        order[0]->direction().is_ascending() && order[0]->null_ordering().is_nulls_first() && order[2] == sort && order[3] == sort,
+        "group keys ASC NULLS FIRST prefix the exact data order; distribution is Clustered without fixed partition count");
+    const auto hash = plan->hash_code();
+    conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "true");
+    check(cast<c::ClusteredDistribution>(plan->required_child_distribution()[0])->require_all_cluster_keys() && plan->hash_code() == hash,
+        "distribution reads SQLConf on access without creating a new case field");
+    auto copied = cast<Map>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == hash && copied->func() == function, "clone retains function identity and all raw fields");
+    auto regrouped = make<Map>(function, key, value, Attributes{key}, Attributes{key, value}, plan->data_order(), output, child);
+    auto changed_function = make<Map>(make<MapGroupsFunctionProbe>(state), key, value, plan->grouping_attributes(), plan->data_attributes(), plan->data_order(), output, child);
+    check(!regrouped->fast_equals(*plan) && !changed_function->fast_equals(*plan), "flat expressions do not erase grouping/data boundaries or function identity");
+    auto replacement = make<Probe>("map-replacement");
+    auto replaced = cast<Map>(plan->with_new_children({replacement}));
+    check(replaced && replaced->child() == replacement && replaced->func() == function && bool(cast<c::UnknownPartitioning>(replaced->output_partitioning())), "child copy updates partitioning without changing object fields");
+    auto changed = cast<Map>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == output ? c::Expression::Ptr(unused) : expression;
+    }));
+    check(changed && changed->output() == Attributes{unused} && changed->data_order() == plan->data_order(), "typed output rewrite rebuilds only the requested field");
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr { return expression == key ? c::Expression::Ptr(c::Literal::true_literal()) : expression; }); });
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr { return expression == sort ? c::Expression::Ptr(value) : expression; }); });
+    auto empty = make<Map>(function, key, value, Attributes{}, Attributes{}, Ordering{}, output, replacement);
+    check(empty->required_child_ordering()[0].empty(), "empty grouping is retained at construction");
+    rejects([&] { empty->required_child_distribution(); });
+    bool unsupported = false;
+    try { empty->execute(); } catch (const std::logic_error &error) { unsupported = std::string(error.what()) == "MapGroupsExec execution is not implemented (definition-only translation)"; }
+    check(unsupported && state->updates() == 0 && replacement->state()->rows() == 0, "execution mock does not execute child or group/callback computation");
+    auto no_timeout = Timeout::no_timeout(); auto processing = Timeout::processing_time_timeout(); auto event = Timeout::event_time_timeout();
+    check(no_timeout == Timeout::no_timeout() && processing == Timeout::processing_time_timeout() && event == Timeout::event_time_timeout() &&
+        no_timeout != processing && processing != event && bool(cast<c::NoTimeout>(no_timeout)) && bool(cast<c::ProcessingTimeTimeout>(processing)) &&
+        bool(cast<c::EventTimeTimeout>(event)), "three source timeout case-object identities remain separate and owner-local");
+    auto stateful = make<StatefulMapGroupsFunctionProbe>(state);
+    // Source checks metadata presence, not the type/value of that metadata entry.
+    auto marked = key->with_metadata(c::MetadataBuilder().put("spark.watermarkDelayMs", false).build());
+    auto marked_child = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{unused, marked}));
+    auto batch = Map::apply(stateful, key, value, Attributes{key}, Attributes{value}, Ordering{}, output, event, marked_child);
+    auto adapted = cast<e::BatchMapGroupsFunction2>(batch->func());
+    check(adapted && adapted->func() == stateful && adapted->timeout_conf() == event && adapted->watermark_present(), "batch companion captures function, timeout and eager metadata-presence snapshot");
+    auto batch_replaced = cast<Map>(batch->with_new_children({replacement}));
+    check(batch_replaced->func() == batch->func() && cast<e::BatchMapGroupsFunction2>(batch_replaced->func())->watermark_present(), "case-class copy retains closure snapshot even when replacement child has no watermark");
+    auto unmarked = Map::apply(stateful, key, value, Attributes{key}, Attributes{value}, Ordering{}, output, {}, replacement);
+    check(!cast<e::BatchMapGroupsFunction2>(unmarked->func())->watermark_present() && !cast<e::BatchMapGroupsFunction2>(unmarked->func())->timeout_conf(), "companion keeps nullable timeout and false presence without executing state validation");
+    bool state_mock = false;
+    try { adapted->apply(std::any(int32_t(1)), {}); } catch (const std::logic_error &error) { state_mock = std::string(error.what()) == "MapGroupsExec batch GroupState creation is not implemented (definition-only translation)"; }
+    check(state_mock && state->updates() == 0 && function->to_string() == "<function2>" && stateful->to_string() == "<function3>", "state mock fails at callback invocation before calling user function or inventing state/clock data");
+}
 void run() {
     multi_result_definition();
     explain_only_definition();
@@ -1075,6 +1184,7 @@ void run() {
     append_columns_with_object_definition();
     map_partitions_definition();
     co_group_definition();
+    map_groups_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");

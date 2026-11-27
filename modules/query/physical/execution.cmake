@@ -83,6 +83,7 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/append_columns_with_object_exec.cpp
   modules/query/execution/src/map_partitions_exec.cpp
   modules/query/execution/src/co_group_exec.cpp
+  modules/query/execution/src/map_groups_exec.cpp
   modules/query/execution/src/datasources/v2/create_index_exec.cpp
   modules/query/execution/src/datasources/v2/delete_from_table_exec.cpp
   modules/query/execution/src/datasources/v2/alter_table_exec.cpp
