@@ -72,8 +72,18 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
     const bool bound_slot=value->kind==ExpressionKind::Column ||
         (value->kind==ExpressionKind::Scalar && (value->name=="__cspark_native_aggregate" ||
             (value->name=="__cspark_native_window" && aggregate_window_slots_.count(size_t(value->integer)))));
-    if (!bound_slot)
-        require(result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),"Catalyst ingress scalar type disagrees with PG descriptor");
+    if (!bound_slot) {
+        const auto declared = decode_duckdb_type(value->type);
+        // PG describes an integer SUM consumer as NUMERIC. Preserve the
+        // native wide integer through arithmetic; the public result boundary
+        // already converts HUGEINT to the declared DECIMAL(38,0).
+        const bool wide_integer_arithmetic = result->data_type() == d::LogicalType::HUGEINT &&
+            declared == d::LogicalType::DECIMAL(38,0) &&
+            (value->kind == ExpressionKind::Add || value->kind == ExpressionKind::Subtract ||
+             value->kind == ExpressionKind::Multiply);
+        require(wide_integer_arithmetic || result->data_type().EqualsIncludingCollation(declared),
+            "Catalyst ingress scalar type disagrees with PG descriptor");
+    }
     return result;
 }
 
@@ -225,6 +235,22 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
                 right=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,right,d::LogicalType::INTEGER));
             if (value->kind==ExpressionKind::Add) return c::NodeFactory<c::DateAdd>::make(access,left,right);
             return c::NodeFactory<c::DateSub>::make(access,left,right);
+        }
+        if (value->kind != ExpressionKind::Divide && value->type == DataType{TypeKind::Decimal,38,0}) {
+            // Freeze exact integral widening before binding. A Cast around
+            // the literal would be folded later, invalidating the frozen
+            // arithmetic definition's proof of the original operand.
+            const auto widen = [&](c::Expression::Ptr &operand, const c::Expression::Ptr &other) {
+                const auto literal = access.cast<const c::Literal>(operand);
+                if (other->data_type() == d::LogicalType::HUGEINT && literal &&
+                        literal->data_type().IsIntegral() && literal->data_type() != d::LogicalType::HUGEINT &&
+                        !literal->type_annotations()) {
+                    operand = c::NodeFactory<c::Literal>::make(access,
+                        literal->value().DefaultCastAs(d::LogicalType::HUGEINT));
+                }
+            };
+            widen(left, right);
+            widen(right, left);
         }
         execution::PlanningBorrow<const c::BinaryArithmetic> raw;
         if (value->kind==ExpressionKind::Add) raw=c::NodeFactory<c::Add>::make(access,left,right);

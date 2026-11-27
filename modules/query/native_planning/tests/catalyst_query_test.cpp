@@ -1448,6 +1448,26 @@ void duckdb_aggregate_output_types(d::Connection &connection) {
     for (const auto &name:{"min","max"})
         verify(name,{TypeKind::Decimal,7,2},{TypeKind::Decimal,38,2},d::LogicalType::DECIMAL(7,2));
     verify("sum",{TypeKind::BigInt},{TypeKind::Decimal,38,0},d::LogicalType::HUGEINT);
+
+    const DataType numeric{TypeKind::Decimal,38,0};
+    auto arithmetic_query=test::scan_query_fixture("numeric_aggregate",TableDefinition({},{{1,"v",{TypeKind::BigInt},true}}));
+    auto &block=arithmetic_query.native_blocks[0];
+    block.aggregation=true;
+    block.aggregates={{"sum",numeric,{test::query_column(arithmetic_query,1,"v")},false,{}}};
+    BoundExpression add{ExpressionKind::Add,numeric,true};
+    add.children={test::aggregate_reference(numeric,1),integer_expression(1)};
+    test::query_outputs(arithmetic_query,{{"total",std::make_shared<const BoundExpression>(add)}});
+    const auto public_result=planning_cast<const c::Project>(build_catalyst_query(connection,arithmetic_query));
+    const auto native_result=planning_cast<const c::Project>(public_result->child());
+    const auto native_add=planning_cast<const c::Add>(planning_cast<const c::Alias>(native_result->project_list()[0])->child());
+    check(native_add && native_add->binding_matches_input() && planning_cast<const c::Literal>(native_add->right()) &&
+        native_add->right()->data_type()==d::LogicalType::HUGEINT && native_add->data_type()==d::LogicalType::HUGEINT &&
+        public_result->output()[0]->data_type()==d::LogicalType::DECIMAL(38,0),
+        "integer SUM arithmetic freezes its widened literal and keeps native HUGEINT until the public result");
+    add.type={TypeKind::Decimal,37,0};
+    test::query_outputs(arithmetic_query,{{"total",std::make_shared<const BoundExpression>(add)}});
+    rejects([&]{build_catalyst_query(connection,arithmetic_query);},"scalar type disagrees with PG descriptor");
+
 }
 // Preserve heterogeneous operands exactly as the PG producer does. The older
 // comparison_expression fixture already inserts casts and cannot expose this
