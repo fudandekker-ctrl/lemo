@@ -25,6 +25,44 @@
 #include <optional>
 
 namespace lemo::catalyst {
+// Fixed Spark MapFromEntries captures map builder policies at plan construction.
+class MapFromEntries final : public InputTypesExpression<UnaryExpression> {
+    using Shape = InputTypesExpression<UnaryExpression>;
+    using Fields = PlanningFields<bool, bool>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    friend struct NodeFactory<MapFromEntries>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr child, std::optional<bool> last_win = {}, std::optional<bool> normalize_keys = {});
+public:
+    MapFromEntries(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    bool last_win() const { return fields_.get<0>(); }
+    bool normalize_keys() const { return fields_.get<1>(); }
+    InputTypes input_types() const override { return {NativeInputType::array()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    bool nullable() const override;
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "MapFromEntries"; }
+    std::string pretty_name() const override { return "map_from_entries"; }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string code_arguments() const override { return child()->as_code() + ", " + (last_win() ? "true" : "false") + ", " + (normalize_keys() ? "true" : "false"); }
+    JsonFields json_fields() const override { return {{"child", child()->to_json()}, {"lastWin", last_win() ? "true" : "false"}, {"normalizeKeys", normalize_keys() ? "true" : "false"}}; }
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    bool same_parameters(const Expression &other) const override {
+        const auto &map = static_cast<const MapFromEntries &>(other);
+        return last_win() == map.last_win() && normalize_keys() == map.normalize_keys();
+    }
+    size_t parameter_hash() const override { return size_t(last_win()) | (size_t(normalize_keys()) << 1); }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<MapFromEntries>::make(access, children.at(0), last_win(), normalize_keys());
+    }
+private:
+    const Fields fields_;
+};
 // Fixed Spark collectionOperations.scala; prepared native MAP arguments.
 class MapEntries final : public InputTypesExpression<UnaryExpression> {
     using Shape = InputTypesExpression<UnaryExpression>;

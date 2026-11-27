@@ -1,0 +1,491 @@
+--- a/extension/core_functions/scalar/map/CMakeLists.txt
++++ b/extension/core_functions/scalar/map/CMakeLists.txt
+@@ -6,0 +7 @@
++  map_from_entries_spark.cpp
+--- a/extension/core_functions/scalar/map/functions.json
++++ b/extension/core_functions/scalar/map/functions.json
+@@ -38,0 +39,7 @@
++        "name": "map_from_entries_spark",
++        "parameters": "entries,last_win,normalize_keys",
++        "description": "Construct a MAP with frozen source duplicate and floating key policies.",
++        "example": "map_from_entries_spark([{k: 1, v: 2}], false, true)",
++        "type": "scalar_function"
++    },
++    {
+--- a/extension/core_functions/scalar/map/map_concat.cpp
++++ b/extension/core_functions/scalar/map/map_concat.cpp
+@@ -168 +168,5 @@
+-		} else if (map != expected) {
++		} else if (MapType::KeyType(map).EqualsIncludingCollation(MapType::KeyType(expected)) &&
++                   MapType::ValueType(map).EqualsIncludingCollation(MapType::ValueType(expected))) {
++            if (MapType::GetKeyPolicy(map) == MapKeyPolicy::SparkLegacyFloat)
++                expected = LogicalType::MAP(MapType::KeyType(expected), MapType::ValueType(expected), MapKeyPolicy::SparkLegacyFloat);
++        } else if (map != expected) {
+--- /dev/null
++++ b/extension/core_functions/scalar/map/map_from_entries_spark.cpp
+@@ -0,0 +1,211 @@
++// Fixed Spark 4.0.1 MapFromEntries / ArrayBasedMapBuilder semantics.
++#include "core_functions/scalar/map_functions.hpp"
++#include "duckdb/common/owning_string_map.hpp"
++#include "duckdb/common/numeric_utils.hpp"
++#include "duckdb/common/type_visitor.hpp"
++#include "duckdb/common/vector/struct_vector.hpp"
++#include "duckdb/common/vector/map_vector.hpp"
++#include "duckdb/common/serializer/serializer.hpp"
++#include "duckdb/common/serializer/deserializer.hpp"
++#include "duckdb/execution/expression_executor.hpp"
++#include "duckdb/function/create_sort_key.hpp"
++#include "duckdb/main/client_context.hpp"
++#include "duckdb/planner/expression/bound_cast_expression.hpp"
++#include "duckdb/planner/expression/bound_reference_expression.hpp"
++#include "duckdb/planner/expression/bound_function_expression.hpp"
++#include "duckdb/planner/expression_iterator.hpp"
++#include "duckdb/planner/expression_binder.hpp"
++#include <cmath>
++#include <cstring>
++namespace duckdb {
++namespace {
++void CheckMapKeyFrame(Expression &expression, const LogicalType &type) {
++    if (expression.GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) return;
++    if (expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
++        auto &ref = expression.Cast<BoundReferenceExpression>();
++        if (ref.Index() != 0 || !ref.GetReturnType().EqualsIncludingCollation(type))
++            throw InvalidInputException("Map construction key frame changed");
++        return;
++    }
++    ExpressionIterator::EnumerateChildren(expression, [&](unique_ptr<Expression> &child) { CheckMapKeyFrame(*child, type); });
++}
++struct SparkMapBindData final : FunctionData {
++    SparkMapBindData(LogicalType input_p, LogicalType output_p, unique_ptr<Expression> key_p, bool last_p, bool normalize_p)
++        : input(std::move(input_p)), output(std::move(output_p)), key(std::move(key_p)), last_win(last_p), normalize(normalize_p) {
++        if (input.id() != LogicalTypeId::LIST || output.id() != LogicalTypeId::MAP || !key || key->IsVolatile())
++            throw InvalidInputException("Invalid native Spark MAP binding");
++        const auto &entry = ListType::GetChildType(input);
++        if (!StructType::IsStruct(entry) || StructType::GetChildCount(entry) != 2 ||
++            !StructType::GetChildType(entry, 0).EqualsIncludingCollation(MapType::KeyType(output)) ||
++            !StructType::GetChildType(entry, 1).EqualsIncludingCollation(MapType::ValueType(output)))
++            throw InvalidInputException("Native Spark MAP entry types changed");
++        const auto id = MapType::KeyType(output).id();
++        const auto expected = !normalize && (id == LogicalTypeId::FLOAT || id == LogicalTypeId::DOUBLE) ?
++            MapKeyPolicy::SparkLegacyFloat : MapKeyPolicy::Native;
++        if (MapType::GetKeyPolicy(output) != expected) throw InvalidInputException("Native Spark MAP key policy changed");
++        CheckMapKeyFrame(*key, MapType::KeyType(output));
++    }
++    LogicalType input, output;
++    unique_ptr<Expression> key;
++    bool last_win, normalize;
++    unique_ptr<FunctionData> Copy() const override {
++        return make_uniq<SparkMapBindData>(input, output, key->Copy(), last_win, normalize);
++    }
++    bool Equals(const FunctionData &other_p) const override {
++        auto &other = other_p.Cast<SparkMapBindData>();
++        return input.EqualsIncludingCollation(other.input) && output.EqualsIncludingCollation(other.output) &&
++            last_win == other.last_win && normalize == other.normalize && Expression::Equals(key, other.key);
++    }
++    static void Serialize(Serializer &s, optional_ptr<FunctionData> data, const BoundScalarFunction &) {
++        auto &d = data->Cast<SparkMapBindData>();
++        s.WriteProperty(100, "input", d.input); s.WriteProperty(101, "output", d.output);
++        s.WriteProperty(102, "key", d.key); s.WriteProperty(103, "last_win", d.last_win); s.WriteProperty(104, "normalize", d.normalize);
++    }
++    static unique_ptr<FunctionData> Deserialize(Deserializer &s, BoundScalarFunction &f) {
++        auto input = s.ReadProperty<LogicalType>(100, "input"); auto output = s.ReadProperty<LogicalType>(101, "output");
++        auto key = s.ReadProperty<unique_ptr<Expression>>(102, "key");
++        const auto last = s.ReadProperty<bool>(103, "last_win"), normalize = s.ReadProperty<bool>(104, "normalize");
++        auto result = make_uniq<SparkMapBindData>(std::move(input), std::move(output), std::move(key), last, normalize);
++        f.SetReturnType(result->output); return result;
++    }
++};
++unique_ptr<FunctionData> SparkMapBind(BindScalarFunctionInput &input) {
++    auto &args = input.GetArguments(); auto &f = input.GetBoundFunction(); auto &context = input.GetClientContext();
++    if (args.size() != 3) throw BinderException("Spark MAP construction requires entries and two constant policies");
++    const auto last = input.GetConstant(1), normalize = input.GetConstant(2);
++    if (last.IsNull() || normalize.IsNull() || last.type() != LogicalType::BOOLEAN || normalize.type() != LogicalType::BOOLEAN)
++        throw BinderException("Spark MAP policies must be non-NULL BOOLEAN constants");
++    args[0] = BoundCastExpression::AddArrayCastToList(context, std::move(args[0]));
++    const auto type = args[0]->GetReturnType();
++    if (type.id() != LogicalTypeId::LIST || !type.IsComplete()) throw BinderException("Spark MAP requires prepared entries");
++    const auto &entry = ListType::GetChildType(type);
++    if (!StructType::IsStruct(entry) || StructType::GetChildCount(entry) != 2) throw BinderException("Spark MAP requires pairs");
++    const auto key_type = StructType::GetChildType(entry, 0), value_type = StructType::GetChildType(entry, 1);
++    if (TypeVisitor::Contains(key_type, [](const LogicalType &part) {
++        return part.id() == LogicalTypeId::MAP || part.id() == LogicalTypeId::VARIANT || part.id() == LogicalTypeId::UNION;
++    })) throw BinderException("Spark MAP key type is unsupported");
++    unique_ptr<Expression> key = make_uniq<BoundReferenceExpression>(key_type, 0);
++    ExpressionBinder::PushCollation(context, key, key_type);
++    TypeVisitor::VisitReplace(key->GetReturnType(), [](const LogicalType &part) {
++        Vector empty(part, idx_t(0)), result(LogicalType::BLOB, idx_t(0));
++        CreateSortKeyHelpers::CreateSortKey(empty, 0, {OrderType::ASCENDING, OrderByNullType::NULLS_LAST}, result); return part;
++    });
++    const auto policy = !normalize.GetValue<bool>() && (key_type.id() == LogicalTypeId::FLOAT || key_type.id() == LogicalTypeId::DOUBLE) ?
++        MapKeyPolicy::SparkLegacyFloat : MapKeyPolicy::Native;
++    auto output = LogicalType::MAP(key_type, value_type, policy); f.SetReturnType(output);
++    return make_uniq<SparkMapBindData>(type, output, std::move(key), last.GetValue<bool>(), normalize.GetValue<bool>());
++}
++void SparkMapExecute(DataChunk &args, ExpressionState &state, Vector &result) {
++    auto &context = state.GetContext(); auto &allocator = BufferAllocator::Get(context);
++    auto &info = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<SparkMapBindData>();
++    if (args.ColumnCount() != 3 || !args.data[0].GetType().EqualsIncludingCollation(info.input) ||
++        !result.GetType().EqualsIncludingCollation(info.output)) throw InvalidInputException("Spark MAP argument layout changed");
++    for (idx_t i = 1; i < 3; ++i) {
++        if (args.data[i].GetType() != LogicalType::BOOLEAN || args.data[i].GetVectorType() != VectorType::CONSTANT_VECTOR ||
++            ConstantVector::IsNull(args.data[i]) || *ConstantVector::GetData<bool>(args.data[i]) != (i == 1 ? info.last_win : info.normalize))
++            throw InvalidInputException("Spark MAP constant policy changed");
++    }
++    UnifiedVectorFormat lists, entry_format;
++    args.data[0].ToUnifiedFormat(lists);
++    const auto &child = ListVector::GetChild(args.data[0]); child.ToUnifiedFormat(entry_format);
++    const auto child_size = ListVector::GetListSize(args.data[0]);
++    if (child_size > NumericLimits<sel_t>::Maximum()) throw OutOfRangeException("Spark MAP child selection exceeds native limits");
++    result.SetVectorType(VectorType::FLAT_VECTOR); FlatVector::SetSize(result, args.size());
++    FlatVector::ValidityMutable(result).SetAllValid(args.size());
++    ListVector::SetListSize(result, 0); auto rows = FlatVector::GetDataMutable<list_entry_t>(result);
++    DataChunk key_input, prepared; key_input.InitializeEmpty({MapType::KeyType(info.output)});
++    prepared.Initialize(allocator, {info.key->GetReturnType()}); ExpressionExecutor executor(context, *info.key);
++    SelectionVector slice(STANDARD_VECTOR_SIZE), first_sel(STANDARD_VECTOR_SIZE), last_sel(STANDARD_VECTOR_SIZE);
++    const auto output_entry = ListType::GetChildType(info.output);
++    for (idx_t row = 0; row < args.size(); ++row) {
++        context.InterruptCheck(); const auto start = ListVector::GetListSize(result); rows[row] = list_entry_t(start, 0);
++        const auto r = lists.sel->get_index(row);
++        if (!lists.validity.RowIsValid(r)) { FlatVector::SetNull(result, row, true); continue; }
++        const auto entry = UnifiedVectorFormat::GetData<list_entry_t>(lists)[r];
++        if (entry.offset > child_size || entry.length > child_size - entry.offset) throw InvalidInputException("Spark MAP entry bounds changed");
++        bool null_entry = false;
++        // Source checks every entry for NULL before any key validation.
++        for (idx_t i = 0; i < entry.length; ++i) {
++            if ((i & 16383) == 0) context.InterruptCheck();
++            if (!entry_format.validity.RowIsValid(entry_format.sel->get_index(entry.offset + i))) { null_entry = true; break; }
++        }
++        if (null_entry) { FlatVector::SetNull(result, row, true); continue; }
++        OwningStringMap<idx_t> index(allocator);
++        vector<sel_t> first, last;
++        optional_idx positive_zero, negative_zero;
++        for (idx_t offset = 0; offset < entry.length;) {
++            context.InterruptCheck(); const auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, entry.length - offset);
++            for (idx_t i = 0; i < count; ++i) slice.set_index(i, NumericCast<sel_t>(entry.offset + offset + i));
++            Vector chunk(child, slice, count); chunk.Flatten();
++            auto &fields = StructVector::GetEntries(chunk); auto &keys = fields[0];
++            key_input.data[0].Reference(keys); key_input.SetChildCardinality(count); prepared.Reset(); executor.Execute(key_input, prepared);
++            Vector encoded(LogicalType::BLOB, count);
++            CreateSortKeyHelpers::CreateSortKey(prepared.data[0], count, {OrderType::ASCENDING, OrderByNullType::NULLS_LAST}, encoded);
++            UnifiedVectorFormat k, b; keys.ToUnifiedFormat(k); encoded.ToUnifiedFormat(b);
++            for (idx_t i = 0; i < count; ++i) {
++                const auto ki = k.sel->get_index(i);
++                if (!k.validity.RowIsValid(ki)) throw InvalidInputException("NULL_MAP_KEY: Cannot use NULL as map key");
++                optional_idx *zero = nullptr;
++                if (!info.normalize && keys.GetType().id() == LogicalTypeId::FLOAT) {
++                    const auto v = UnifiedVectorFormat::GetData<float>(k)[ki];
++                    if (v == 0) zero = std::signbit(v) ? &negative_zero : &positive_zero;
++                } else if (!info.normalize && keys.GetType().id() == LogicalTypeId::DOUBLE) {
++                    const auto v = UnifiedVectorFormat::GetData<double>(k)[ki];
++                    if (v == 0) zero = std::signbit(v) ? &negative_zero : &positive_zero;
++                }
++                idx_t position; bool fresh;
++                if (zero) { fresh = !zero->IsValid(); position = fresh ? first.size() : zero->GetIndex(); if (fresh) *zero = position; }
++                else {
++                    const auto key = UnifiedVectorFormat::GetData<string_t>(b)[b.sel->get_index(i)];
++                    auto inserted = index.emplace(make_pair(key, first.size())); fresh = inserted.second; position = inserted.first->second;
++                }
++                const auto source = slice.get_index(i);
++                if (fresh) {
++                    if (first.size() >= 2147483632ULL) throw OutOfRangeException("Spark MAP exceeds source size limit");
++                    first.push_back(source); last.push_back(source);
++                } else {
++                    if (!info.last_win) throw InvalidInputException("DUPLICATED_MAP_KEY: Duplicate map key");
++                    last[position] = source;
++                }
++            }
++            offset += count;
++        }
++        // Copy only winning values, never each overwritten duplicate value.
++        for (idx_t offset = 0; offset < first.size();) {
++            context.InterruptCheck(); const auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, first.size() - offset);
++            for (idx_t i = 0; i < count; ++i) { first_sel.set_index(i, first[offset + i]); last_sel.set_index(i, last[offset + i]); }
++            Vector a(child, first_sel, count), b(child, last_sel, count); a.Flatten(); b.Flatten();
++            Vector pairs(output_entry, count); auto &out = StructVector::GetEntries(pairs);
++            out[0].Reference(StructVector::GetEntries(a)[0]); out[1].Reference(StructVector::GetEntries(b)[1]);
++            // Capacity constructors do not set native vector cardinality.
++            pairs.BufferMutable().SetVectorSizeOnly(count);
++            ListVector::Append(result, pairs, count); offset += count;
++        }
++        rows[row].length = first.size();
++    }
++    if (info.normalize) {
++        auto &keys = MapVector::GetKeys(result); const auto id = keys.GetType().id();
++        if (id == LogicalTypeId::FLOAT || id == LogicalTypeId::DOUBLE) {
++            keys.Flatten(); const auto count = ListVector::GetListSize(result);
++            for (idx_t i = 0; i < count; ++i) {
++                if ((i & 16383) == 0) context.InterruptCheck();
++                if (id == LogicalTypeId::FLOAT) {
++                    auto &v = FlatVector::GetDataMutable<float>(keys)[i];
++                    if (v == 0) v = 0.0f; else if (std::isnan(v)) { uint32_t bits = 0x7fc00000U; std::memcpy(&v, &bits, sizeof(v)); }
++                } else {
++                    auto &v = FlatVector::GetDataMutable<double>(keys)[i];
++                    if (v == 0) v = 0.0; else if (std::isnan(v)) { uint64_t bits = 0x7ff8000000000000ULL; std::memcpy(&v, &bits, sizeof(v)); }
++                }
++            }
++        }
++    }
++}
++} // namespace
++ScalarFunction MapFromEntriesSparkFun::GetFunction() {
++    ScalarFunction f({}, LogicalType::ANY, SparkMapExecute, SparkMapBind);
++    f.GetSignature().AddParameter("entries", LogicalType::LIST(LogicalType::ANY)).AddParameter("last_win", LogicalType::BOOLEAN)
++        .AddParameter("normalize_keys", LogicalType::BOOLEAN);
++    f.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING); f.SetFallible();
++    f.SetSerializeCallback(SparkMapBindData::Serialize); f.SetDeserializeCallback(SparkMapBindData::Deserialize); return f;
++}
++} // namespace duckdb
+--- a/src/common/arrow/arrow_converter.cpp
++++ b/src/common/arrow/arrow_converter.cpp
+@@ -351,0 +352,6 @@
++        if (MapType::GetKeyPolicy(type) == MapKeyPolicy::SparkLegacyFloat) {
++            ArrowSchemaMetadata metadata(child.metadata);
++            metadata.AddOption("duckdb:map_key_policy", "spark_legacy_float");
++            root_holder.metadata_info.push_back(metadata.SerializeMetadata());
++            child.metadata = root_holder.metadata_info.back().get();
++        }
+--- a/src/common/logical_type_info.cpp
++++ b/src/common/logical_type_info.cpp
+@@ -184 +184 @@
+-	return child_type == other.child_type;
++	return child_type == other.child_type && map_key_policy == other.map_key_policy;
+--- a/src/common/types/value.cpp
++++ b/src/common/types/value.cpp
+@@ -825 +825 @@
+-void MapKeyCheck(value_set_t &unique_keys, const Value &key) {
++void MapKeyCheck(map_key_set_t &unique_keys, const Value &key) {
+@@ -838 +838,5 @@
+-Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLINT
++Value Value::MAP(const LogicalType &child_or_map_type, vector<Value> values) { // NOLINT
++    const auto &child_type = child_or_map_type.id() == LogicalTypeId::MAP ?
++        ListType::GetChildType(child_or_map_type) : child_or_map_type;
++    const auto map_type = child_or_map_type.id() == LogicalTypeId::MAP ? child_or_map_type :
++        LogicalType::MAP(StructType::GetChildType(child_type, 0), StructType::GetChildType(child_type, 1));
+@@ -841 +845 @@
+-	value_set_t unique_keys;
++	map_key_set_t unique_keys(0, ValueHashFunction{}, MapKeyEquality(MapType::GetKeyPolicy(map_type)));
+@@ -855,3 +859 @@
+-	auto &key_type = StructType::GetChildType(child_type, 0);
+-	auto &value_type = StructType::GetChildType(child_type, 1);
+-	return Value::MAP(key_type, value_type, std::move(map_keys), std::move(map_values));
++	return Value::MAP(map_type, std::move(map_keys), std::move(map_values));
+@@ -860,0 +863,7 @@
++    return MAP(LogicalType::MAP(key_type, value_type), std::move(keys), std::move(values));
++}
++
++Value Value::MAP(const LogicalType &map_type, vector<Value> keys, vector<Value> values) {
++    if (map_type.id() != LogicalTypeId::MAP) throw InvalidTypeException(map_type, "Expected MAP value type");
++    const auto &key_type = MapType::KeyType(map_type);
++    const auto &value_type = MapType::ValueType(map_type);
+@@ -864,3 +873,3 @@
+-	result.type_ = LogicalType::MAP(key_type, value_type);
+-	result.is_null = false;
+-	value_set_t unique_keys;
++	result.type_ = map_type;
++	result.is_null = false;
++	map_key_set_t unique_keys(0, ValueHashFunction{}, MapKeyEquality(MapType::GetKeyPolicy(map_type)));
+--- a/src/common/types.cpp
++++ b/src/common/types.cpp
+@@ -234,0 +235,13 @@
++    if (type_info->type == LogicalTypeInfoType::LIST_TYPE_INFO) {
++        const auto &info = type_info->Cast<ListTypeInfo>();
++        if (info.map_key_policy > uint8_t(MapKeyPolicy::SparkLegacyFloat) ||
++            (id != LogicalTypeId::MAP && info.map_key_policy != 0))
++            throw InvalidInputException("Invalid MAP key policy on native type");
++        if (info.map_key_policy != 0) {
++            if (info.child_type.id() != LogicalTypeId::STRUCT || StructType::GetChildCount(info.child_type) != 2)
++                throw InvalidInputException("Invalid legacy floating MAP shape");
++            const auto key = StructType::GetChildType(info.child_type, 0).id();
++            if (key != LogicalTypeId::FLOAT && key != LogicalTypeId::DOUBLE)
++                throw InvalidInputException("Legacy floating MAP policy requires FLOAT/DOUBLE keys");
++        }
++    }
+@@ -1702 +1715 @@
+-		return LogicalType::MAP(children[0].second, children[1].second);
++		return LogicalType::MAP(children[0].second, children[1].second, MapType::GetKeyPolicy(type));
+@@ -1731,0 +1745,4 @@
++    return MAP(child_p, MapKeyPolicy::Native);
++}
++
++LogicalType LogicalType::MAP(const LogicalType &child_p, MapKeyPolicy policy) {
+@@ -1749 +1766,7 @@
+-	auto info = make_uniq<ListTypeInfo>(child);
++	if (policy != MapKeyPolicy::Native && policy != MapKeyPolicy::SparkLegacyFloat)
++        throw InvalidTypeException(child, "Unknown MAP key policy");
++    if (policy == MapKeyPolicy::SparkLegacyFloat &&
++        children[0].second.id() != LogicalTypeId::FLOAT && children[0].second.id() != LogicalTypeId::DOUBLE)
++        throw InvalidTypeException(child, "Legacy floating MAP policy requires FLOAT/DOUBLE keys");
++    auto info = make_uniq<ListTypeInfo>(child);
++    info->map_key_policy = uint8_t(policy);
+@@ -1757,0 +1781,18 @@
++}
++
++LogicalType LogicalType::MAP(LogicalType key, LogicalType value, MapKeyPolicy policy) {
++    child_list_t<LogicalType> children;
++    children.emplace_back("key", std::move(key)); children.emplace_back("value", std::move(value));
++    return MAP(LogicalType::STRUCT(std::move(children)), policy);
++}
++
++MapKeyPolicy MapType::GetKeyPolicy(const LogicalType &type) {
++    D_ASSERT(type.id() == LogicalTypeId::MAP);
++    if (!type.HasParameters()) return MapKeyPolicy::Native;
++    const auto policy = type.GetTypeInfo().Cast<ListTypeInfo>().map_key_policy;
++    if (policy > uint8_t(MapKeyPolicy::SparkLegacyFloat))
++        throw InvalidTypeException(type, "Unknown MAP key policy");
++    if (policy == uint8_t(MapKeyPolicy::SparkLegacyFloat) &&
++        KeyType(type).id() != LogicalTypeId::FLOAT && KeyType(type).id() != LogicalTypeId::DOUBLE)
++        throw InvalidTypeException(type, "Legacy floating MAP policy requires FLOAT/DOUBLE keys");
++    return MapKeyPolicy(policy);
+@@ -1912 +1953 @@
+-		return LogicalType::MAP(key_type, value_type);
++		return LogicalType::MAP(key_type, value_type, MapType::GetKeyPolicy(type));
+--- a/src/common/vector/list_vector.cpp
++++ b/src/common/vector/list_vector.cpp
+@@ -260 +260 @@
+-		return Value::MAP(ListType::GetChildType(type), std::move(children));
++		return Value::MAP(type, std::move(children));
+--- a/src/common/vector/map_vector.cpp
++++ b/src/common/vector/map_vector.cpp
+@@ -44 +44 @@
+-		value_set_t unique_keys;
++		map_key_set_t unique_keys(0, ValueHashFunction{}, MapKeyEquality(MapType::GetKeyPolicy(map.GetType())));
+--- a/src/function/combine_types_rules.cpp
++++ b/src/function/combine_types_rules.cpp
+@@ -174 +174,8 @@
+-	result = LogicalType::MAP(new_child);
++	auto policy = MapKeyPolicy::Native;
++    if (MapType::GetKeyPolicy(left) == MapKeyPolicy::SparkLegacyFloat ||
++        MapType::GetKeyPolicy(right) == MapKeyPolicy::SparkLegacyFloat) {
++        const auto key = StructType::GetChildType(new_child, 0).id();
++        if (key != LogicalTypeId::FLOAT && key != LogicalTypeId::DOUBLE) return false;
++        policy = MapKeyPolicy::SparkLegacyFloat;
++    }
++    result = LogicalType::MAP(new_child, policy);
+--- a/src/function/function_binder.cpp
++++ b/src/function/function_binder.cpp
+@@ -1299,0 +1300,31 @@
++// Resolving MAP(K,V) must not insert a cast that forgets the actual MAP
++// key domain. Return templates have no source container; their bind callback
++// remains responsible for choosing the output domain.
++static LogicalType CarryMapKeyPolicies(const LogicalType &target, const LogicalType &source) {
++    if (!TypeVisitor::Contains(source, [](const LogicalType &part) {
++        return part.id() == LogicalTypeId::MAP && MapType::GetKeyPolicy(part) == MapKeyPolicy::SparkLegacyFloat;
++    })) return target;
++    if (target.id() == LogicalTypeId::MAP && source.id() == LogicalTypeId::MAP) {
++        auto key = CarryMapKeyPolicies(MapType::KeyType(target), MapType::KeyType(source));
++        auto value = CarryMapKeyPolicies(MapType::ValueType(target), MapType::ValueType(source));
++        return LogicalType::MAP(std::move(key), std::move(value), MapType::GetKeyPolicy(source));
++    }
++    const bool target_list = target.id() == LogicalTypeId::LIST || target.id() == LogicalTypeId::ARRAY;
++    const bool source_list = source.id() == LogicalTypeId::LIST || source.id() == LogicalTypeId::ARRAY;
++    if (target_list && source_list) {
++        const auto &a = target.id() == LogicalTypeId::LIST ? ListType::GetChildType(target) : ArrayType::GetChildType(target);
++        const auto &b = source.id() == LogicalTypeId::LIST ? ListType::GetChildType(source) : ArrayType::GetChildType(source);
++        auto child = CarryMapKeyPolicies(a, b);
++        return target.id() == LogicalTypeId::LIST ? LogicalType::LIST(std::move(child)) :
++            LogicalType::ARRAY(std::move(child), ArrayType::GetSize(target));
++    }
++    if (StructType::IsStruct(target) && StructType::IsStruct(source) &&
++        StructType::GetChildCount(target) == StructType::GetChildCount(source)) {
++        auto children = StructType::GetChildTypes(target);
++        for (idx_t i = 0; i < children.size(); ++i)
++            children[i].second = CarryMapKeyPolicies(children[i].second, StructType::GetChildType(source, i));
++        return target.id() == LogicalTypeId::TUPLE ? LogicalType::TUPLE(std::move(children)) : LogicalType::STRUCT(std::move(children));
++    }
++    return target;
++}
++
+@@ -1303,0 +1335 @@
++	vector<bool> templated_arguments(bound_function.GetArguments().size(), false);
+@@ -1310,0 +1343 @@
++			templated_arguments[i] = true;
+@@ -1326,0 +1360,4 @@
++    for (idx_t i = 0; i < templated_arguments.size(); ++i) {
++        if (templated_arguments[i]) bound_function.GetArguments()[i] = CarryMapKeyPolicies(
++            bound_function.GetArguments()[i], ExpressionBinder::GetExpressionReturnType(*children[i]));
++    }
+--- a/src/function/table/arrow/arrow_duck_schema.cpp
++++ b/src/function/table/arrow/arrow_duck_schema.cpp
+@@ -307 +307,5 @@
+-		auto map_type = LogicalType::MAP(key_type->GetDuckType(), value_type->GetDuckType());
++		const auto policy_text = ArrowSchemaMetadata(schema.metadata).GetOption("duckdb:map_key_policy");
++        if (!policy_text.empty() && policy_text != "spark_legacy_float")
++            throw InvalidInputException("Unknown Arrow MAP key policy");
++        const auto policy = policy_text.empty() ? MapKeyPolicy::Native : MapKeyPolicy::SparkLegacyFloat;
++        auto map_type = LogicalType::MAP(key_type->GetDuckType(true), value_type->GetDuckType(true), policy);
+@@ -375 +379 @@
+-		return LogicalType::MAP(StructType::GetChildType(struct_type, 0), StructType::GetChildType(struct_type, 1));
++		return LogicalType::MAP(StructType::GetChildType(struct_type, 0), StructType::GetChildType(struct_type, 1), MapType::GetKeyPolicy(type));
+--- a/src/include/duckdb/common/logical_type_info.hpp
++++ b/src/include/duckdb/common/logical_type_info.hpp
+@@ -58,0 +59,2 @@
++	// Meaningful only on MAP; byte storage keeps the serialized field explicit.
++	uint8_t map_key_policy = 0;
+--- a/src/include/duckdb/common/type_visitor.hpp
++++ b/src/include/duckdb/common/type_visitor.hpp
+@@ -103 +103 @@
+-		return LogicalType::MAP(std::move(key_type), std::move(value_type));
++		return LogicalType::MAP(std::move(key_type), std::move(value_type), MapType::GetKeyPolicy(type));
+--- a/src/include/duckdb/common/types/value.hpp
++++ b/src/include/duckdb/common/types/value.hpp
+@@ -193,0 +194 @@
++	DUCKDB_API static Value MAP(const LogicalType &map_type, vector<Value> keys, vector<Value> values);
+--- a/src/include/duckdb/common/types/value_map.hpp
++++ b/src/include/duckdb/common/types/value_map.hpp
+@@ -13,0 +14 @@
++#include <cmath>
+@@ -28,0 +30,21 @@
++// MAP uniqueness uses its frozen type policy. Ordinary MAP equality stays
++// unchanged; only the legacy top-level floating-key domain splits signed zero.
++struct MapKeyEquality {
++    explicit MapKeyEquality(MapKeyPolicy policy_p = MapKeyPolicy::Native) : policy(policy_p) {}
++    MapKeyPolicy policy;
++    bool operator()(const Value &a, const Value &b) const {
++        if (policy == MapKeyPolicy::SparkLegacyFloat && !a.IsNull() && !b.IsNull() && a.type() == b.type()) {
++            if (a.type().id() == LogicalTypeId::FLOAT) {
++                const auto x = a.GetValue<float>(), y = b.GetValue<float>();
++                if (x == 0 && y == 0) return std::signbit(x) == std::signbit(y);
++            } else if (a.type().id() == LogicalTypeId::DOUBLE) {
++                const auto x = a.GetValue<double>(), y = b.GetValue<double>();
++                if (x == 0 && y == 0) return std::signbit(x) == std::signbit(y);
++            }
++        }
++        return Value::NotDistinctFrom(a, b);
++    }
++};
++// Equal keys retain the existing hash. Two distinct zeros may share a bucket.
++using map_key_set_t = unordered_set<Value, ValueHashFunction, MapKeyEquality>;
++
+--- a/src/include/duckdb/common/types.hpp
++++ b/src/include/duckdb/common/types.hpp
+@@ -357,0 +358,4 @@
++// Native MAP uniqueness is unchanged by default. The legacy Spark domain
++// additionally permits +0 and -0 as distinct top-level floating keys.
++enum class MapKeyPolicy : uint8_t { Native = 0, SparkLegacyFloat = 1 };
++
+@@ -570 +574,3 @@
+-	DUCKDB_API static LogicalType MAP(LogicalType key, LogicalType value);             // NOLINT
++	DUCKDB_API static LogicalType MAP(LogicalType key, LogicalType value);
++	DUCKDB_API static LogicalType MAP(const LogicalType &child, MapKeyPolicy policy);
++	DUCKDB_API static LogicalType MAP(LogicalType key, LogicalType value, MapKeyPolicy policy);             // NOLINT
+@@ -661,0 +668 @@
++	DUCKDB_API static MapKeyPolicy GetKeyPolicy(const LogicalType &type);
+--- a/src/include/duckdb/main/extension_entries.hpp
++++ b/src/include/duckdb/main/extension_entries.hpp
+@@ -686,0 +687 @@
++    {"map_from_entries_spark", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+--- a/src/include/duckdb/storage/serialization/types.json
++++ b/src/include/duckdb/storage/serialization/types.json
+@@ -110,0 +111,6 @@
++      },
++      {
++        "id": 201,
++        "name": "map_key_policy",
++        "type": "uint8_t",
++        "default": "0"
+--- a/src/storage/serialization/serialize_types.cpp
++++ b/src/storage/serialization/serialize_types.cpp
+@@ -166,0 +167 @@
++	serializer.WritePropertyWithDefault<uint8_t>(201, "map_key_policy", map_key_policy, 0);
+@@ -171,0 +173 @@
++	deserializer.ReadPropertyWithExplicitDefault<uint8_t>(201, "map_key_policy", result->map_key_policy, 0);

@@ -361,7 +361,7 @@ p::OutputRef NativePlanningSession::Impl::relational(d::LogicalOperator &op, con
             for (const auto &key : aggregate_spec.groups) {
                 const auto &native_type = op.children.front()->types[key.ordinal];
                 if (!native_join_hash_type(native_type, true) &&
-                    !(native_value_codec_type(native_type) && !native_type.IsAggregateState())) unavailable("group hash type: " + native_type.ToString());
+                    !(native_routing_value_type(native_type) && !native_type.IsAggregateState())) unavailable("group hash type: " + native_type.ToString());
                 const auto &column = draft.plan().output(key.output).columns[key.ordinal];
                 contract.key_types.push_back(column.type);
                 contract.comparisons.push_back(column.comparison);

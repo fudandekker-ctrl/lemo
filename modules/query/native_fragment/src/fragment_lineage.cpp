@@ -219,7 +219,7 @@ std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::Co
         if(group.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF) return {};
         const auto &ref=group.Cast<d::BoundColumnRefExpression>();
         if(ref.Depth() || (!native_join_hash_type(ref.GetReturnType(),true) &&
-            !(composite_aggregate && native_value_codec_type(ref.GetReturnType()) && !ref.GetReturnType().IsAggregateState()))) return {};
+            !(composite_aggregate && native_routing_value_type(ref.GetReturnType()) && !ref.GetReturnType().IsAggregateState()))) return {};
         return retained_source_key(*node.children.front(),ref.Binding(),false,true,false,composite_aggregate);
     }
     return source_key(node,binding);

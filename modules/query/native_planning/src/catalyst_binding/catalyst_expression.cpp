@@ -1593,6 +1593,14 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         arguments.push_back(std::move(keys));
         arguments.push_back(std::move(values));
         result = bind_native_scalar(connection_, "main", "map", std::move(arguments));
+    } else if (auto entries = access.cast<const c::MapFromEntries>(expression)) {
+        if (!entries->resolved() || !entries->check_input_data_types().is_success())
+            throw std::invalid_argument("MapFromEntries requires prepared entry pairs");
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(compile_child(entries->child()));
+        arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(entries->last_win())));
+        arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(entries->normalize_keys())));
+        result = bind_native_scalar(connection_, "main", "map_from_entries_spark", std::move(arguments));
     } else if (auto entries = access.cast<const c::MapEntries>(expression)) {
         if (!entries->resolved() || !entries->check_input_data_types().is_success())
             throw std::invalid_argument("MapEntries requires a prepared MAP");

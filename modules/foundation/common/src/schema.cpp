@@ -25,6 +25,12 @@ DataType widened_integer_type(DataType type) {
 namespace {
 void check_storage_tree(const DataType &type, unsigned depth, size_t &nodes) {
     if (depth > 32 || ++nodes > 10000) throw std::invalid_argument("storage type tree limit");
+    if (type.kind == TypeKind::InternalList) {
+        if (type.precision || type.scale || type.children.size() != 1 || !type.child_names.empty())
+            throw std::invalid_argument("invalid internal LIST storage");
+        check_storage_tree(type.children[0], depth + 1, nodes);
+        return;
+    }
     if (type.kind != TypeKind::InternalStruct) {
         if (!type.children.empty() || !type.child_names.empty()) throw std::invalid_argument("scalar storage has children");
         return;
@@ -42,6 +48,12 @@ void check_storage_tree(const DataType &type, unsigned depth, size_t &nodes) {
     }
 }
 void write_children(std::ostream &out, const DataType &type) {
+    if (type.kind == TypeKind::InternalList) {
+        const auto &child = type.children.at(0);
+        out << ' ' << unsigned(child.kind) << ' ' << child.precision << ' ' << child.scale;
+        write_children(out, child);
+        return;
+    }
     if (type.kind != TypeKind::InternalStruct) return;
     out << ' ' << type.children.size();
     for (size_t i = 0; i < type.children.size(); ++i) {
@@ -60,6 +72,14 @@ uint32_t storage_number(std::istream &in, uint32_t maximum) {
 }
 void read_children(std::istream &in, DataType &type, unsigned depth, size_t &nodes) {
     if (depth > 32 || ++nodes > 10000) throw std::invalid_argument("storage type tree limit");
+    if (type.kind == TypeKind::InternalList) {
+        DataType child;
+        child.kind = static_cast<TypeKind>(storage_number(in, unsigned(TypeKind::InternalList)));
+        child.precision = storage_number(in, 38); child.scale = storage_number(in, 38);
+        read_children(in, child, depth + 1, nodes);
+        type.children.push_back(std::move(child));
+        return;
+    }
     if (type.kind != TypeKind::InternalStruct) return;
     const auto count = storage_number(in, 10000);
     if (!count || count > 10000 - nodes) throw std::invalid_argument("storage type field limit");
@@ -68,14 +88,14 @@ void read_children(std::istream &in, DataType &type, unsigned depth, size_t &nod
         in >> std::ws;
         if (in.peek() != '"' || !(in >> std::quoted(name))) throw std::invalid_argument("invalid storage field name");
         DataType child;
-        child.kind = static_cast<TypeKind>(storage_number(in, unsigned(TypeKind::InternalStruct)));
+        child.kind = static_cast<TypeKind>(storage_number(in, unsigned(TypeKind::InternalList)));
         child.precision = storage_number(in, 38); child.scale = storage_number(in, 38);
         read_children(in, child, depth + 1, nodes);
         type.child_names.push_back(std::move(name)); type.children.push_back(std::move(child));
     }
 }
 }
-bool internal_storage_type(const DataType &type) { return type.kind == TypeKind::InternalStruct; }
+bool internal_storage_type(const DataType &type) { return type.kind == TypeKind::InternalStruct || type.kind == TypeKind::InternalList; }
 std::string storage_type_suffix(const DataType &type) {
     size_t nodes = 0; check_storage_tree(type, 0, nodes);
     std::ostringstream out; write_children(out, type); return out.str();
@@ -88,6 +108,7 @@ void read_storage_type_suffix(std::istream &in, DataType &type) {
 }
 std::string type_sql(const DataType &type) {
     size_t nodes = 0; check_storage_tree(type, 0, nodes);
+    if (type.kind == TypeKind::InternalList) return type_sql(type.children.at(0)) + "[]";
     if (type.kind == TypeKind::InternalStruct) {
         std::string result = "STRUCT(";
         for (size_t i = 0; i < type.children.size(); ++i) {
@@ -141,7 +162,7 @@ void validate_storage_schema(const Schema &schema) {
 void validate_schema(const Schema &schema) {
     validate_storage_schema(schema);
     for (const auto &field : schema)
-        if (internal_storage_type(field.type)) throw std::invalid_argument("internal STRUCT is not a public schema type");
+        if (internal_storage_type(field.type)) throw std::invalid_argument("internal storage is not a public schema type");
 }
 const ColumnField &find_column(const Schema &schema, const std::string &name) {
     for (const auto &column : schema) if (column.name == name) return column;

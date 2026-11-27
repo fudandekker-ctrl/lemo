@@ -7,6 +7,10 @@
 #include <duckdb/common/serializer/memory_stream.hpp>
 #include <duckdb/common/vector/flat_vector.hpp>
 #include <duckdb/common/vector/struct_vector.hpp>
+#include <duckdb/common/vector/list_vector.hpp>
+#include <duckdb/common/vector/map_vector.hpp>
+#include <duckdb/common/vector/array_vector.hpp>
+#include <duckdb/common/type_visitor.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
@@ -17,6 +21,7 @@
 #include <duckdb/common/hugeint.hpp>
 #include <duckdb/common/uhugeint.hpp>
 #include <duckdb/common/constants.hpp>
+#include <duckdb/common/limits.hpp>
 
 namespace lemo {
 namespace {
@@ -63,12 +68,30 @@ void copy_wide_boundary(const d::Vector &source, d::Vector &target, d::idx_t cou
         d::FlatVector::GetData<Source>(flat), count * sizeof(Source));
     d::FlatVector::ValidityMutable(target).Copy(d::FlatVector::Validity(flat), count);
 }
-bool struct_storage_type(const d::LogicalType &type, d::LogicalType &storage, unsigned depth = 0,
+bool nested_storage_type(const d::LogicalType &type, d::LogicalType &storage, unsigned depth = 0,
     size_t *nodes = nullptr) {
     size_t root_nodes = 0;
     if (!nodes) nodes = &root_nodes;
     if (depth > 32 || ++*nodes > 10000 || !type.IsComplete()) return false;
-    if (type.id() != d::LogicalTypeId::STRUCT) {
+    if (type.id() == d::LogicalTypeId::MAP || type.id() == d::LogicalTypeId::LIST || type.id() == d::LogicalTypeId::ARRAY) {
+        if (type.HasAlias() || type.HasExtensionInfo()) return false;
+        d::LogicalType child;
+        const auto &native_child = type.id() == d::LogicalTypeId::ARRAY ? d::ArrayType::GetChildType(type) : d::ListType::GetChildType(type);
+        if (!nested_storage_type(native_child, child, depth + 1, nodes)) return false;
+        storage = d::LogicalType::LIST(std::move(child));
+        return true;
+    }
+    if (!d::StructType::IsStruct(type)) {
+        if (type.id() == d::LogicalTypeId::SQLNULL) {
+            storage = d::LogicalType::BOOLEAN;
+            return true;
+        }
+        // Collation affects computation, not the raw UTF-8 Parquet payload.
+        // The full logical type is checked in the frozen file metadata.
+        if (type.id() == d::LogicalTypeId::VARCHAR && !type.HasAlias() && !type.HasExtensionInfo()) {
+            storage = d::LogicalType::VARCHAR;
+            return true;
+        }
         try {
             storage = native_boundary_storage_type(type);
             (void)encode_duckdb_type(storage);
@@ -76,12 +99,12 @@ bool struct_storage_type(const d::LogicalType &type, d::LogicalType &storage, un
         }
         catch (const UnsupportedTypeEncoding &) { return false; }
     }
-    const auto &fields = d::StructType::GetChildTypes(type);
+    const auto fields = d::TupleType::NamedChildren(type);
     if (fields.empty()) return false; // Parquet explicitly rejects empty STRUCT.
     d::child_list_t<d::LogicalType> children;
     for (const auto &field : fields) {
         d::LogicalType child;
-        if (!struct_storage_type(field.second, child, depth + 1, nodes)) return false;
+        if (!nested_storage_type(field.second, child, depth + 1, nodes)) return false;
         children.emplace_back(field.first, std::move(child));
     }
     storage = d::LogicalType::STRUCT(std::move(children));
@@ -92,25 +115,93 @@ bool struct_storage_type(const d::LogicalType &type, d::LogicalType &storage, un
 // views unless unsigned layout conversion or ancestor NULL masking requires copy.
 d::Vector adapt_struct_boundary(const d::Vector &source, const d::LogicalType &native,
     bool encode, d::idx_t count, const d::ValidityMask *ancestor = nullptr) {
+    auto flat = d::Vector::Ref(source);
+    flat.Flatten();
+    const auto &input = flat;
     auto target_type = native;
     if (encode) {
         // Nested state fields need the proven recursive storage mapping even
         // when that child STRUCT is not itself a canonical comparison key.
-        if (native.id() == d::LogicalTypeId::STRUCT)
-            require(struct_storage_type(native, target_type), "unproved STRUCT boundary storage");
-        else target_type = native_boundary_storage_type(native);
+        require(nested_storage_type(native, target_type), "unproved nested boundary storage");
     }
-    if (native.id() == d::LogicalTypeId::STRUCT) {
-        require(source.GetVectorType() == d::VectorType::FLAT_VECTOR ||
-            source.GetVectorType() == d::VectorType::CONSTANT_VECTOR, "unsupported STRUCT boundary vector representation");
+    if (native.id() == d::LogicalTypeId::SQLNULL) {
         d::UnifiedVectorFormat format;
-        source.ToUnifiedFormat(format);
+        input.ToUnifiedFormat(format);
+        for (d::idx_t row = 0; row < count; ++row)
+            require(!format.validity.RowIsValid(format.sel->get_index(row)), "non-NULL payload for NullType boundary");
+        return d::Vector(d::Value(target_type), d::count_t(count));
+    }
+    if (native.id() == d::LogicalTypeId::MAP || native.id() == d::LogicalTypeId::LIST) {
+        const auto child_count = d::ListVector::GetListSize(input);
+        auto child = adapt_struct_boundary(d::ListVector::GetChild(input), d::ListType::GetChildType(native), encode, child_count);
+        auto buffer = d::make_buffer<d::VectorListBuffer>(d::capacity_t(count), target_type, d::capacity_t(0));
+        buffer->GetChildMutable() = d::make_uniq<d::Vector>(std::move(child));
+        d::Vector result(target_type, std::move(buffer));
+        d::FlatVector::SetSize(result, count);
+        const auto rows = d::FlatVector::GetData<d::list_entry_t>(input);
+        auto output = d::FlatVector::GetDataMutable<d::list_entry_t>(result);
+        const auto &validity = d::FlatVector::Validity(input);
+        for (d::idx_t row = 0; row < count; ++row) {
+            const bool valid = validity.RowIsValid(row) && (!ancestor || ancestor->RowIsValid(row));
+            if (!valid) { d::FlatVector::SetNull(result, row, true); output[row] = d::list_entry_t(0, 0); continue; }
+            require(rows[row].offset <= child_count && rows[row].length <= child_count - rows[row].offset,
+                "nested boundary list outside child layout");
+            output[row] = rows[row];
+        }
+        if (!encode && native.id() == d::LogicalTypeId::MAP) d::MapVector::MapConversionVerify(result, count);
+        return result;
+    }
+    if (native.id() == d::LogicalTypeId::ARRAY) {
+        const auto size = d::ArrayType::GetSize(native);
+        require(!count || size <= d::NumericLimits<d::sel_t>::Maximum() / count, "nested ARRAY boundary selection limit");
+        const auto child_count = count * size;
+        if (encode) {
+            auto child = adapt_struct_boundary(d::ArrayVector::GetChild(input), d::ArrayType::GetChildType(native), true, child_count);
+            auto buffer = d::make_buffer<d::VectorListBuffer>(d::capacity_t(count), target_type, d::capacity_t(0));
+            buffer->GetChildMutable() = d::make_uniq<d::Vector>(std::move(child));
+            d::Vector result(target_type, std::move(buffer));
+            d::FlatVector::SetSize(result, count);
+            auto rows = d::FlatVector::GetDataMutable<d::list_entry_t>(result);
+            for (d::idx_t row = 0; row < count; ++row) {
+                rows[row] = d::list_entry_t(row * size, size);
+                if (!d::FlatVector::Validity(input).RowIsValid(row) || (ancestor && !ancestor->RowIsValid(row)))
+                    d::FlatVector::SetNull(result, row, true);
+            }
+            return result;
+        }
+        const auto &storage_child = d::ListVector::GetChild(input);
+        const auto storage_count = d::ListVector::GetListSize(input);
+        const auto rows = d::FlatVector::GetData<d::list_entry_t>(input);
+        // Parquet may omit NULL arrays' children. Rebuild fixed slots through
+        // native vector Copy, keeping absent slots NULL rather than reading offsets.
+        d::Vector selected(storage_child.GetType(), child_count);
+        d::FlatVector::SetSize(selected, child_count);
+        d::FlatVector::ValidityMutable(selected).SetAllInvalid(child_count);
+        for (d::idx_t row = 0; row < count; ++row) {
+            if (!d::FlatVector::Validity(input).RowIsValid(row)) continue;
+            require(rows[row].length == size && rows[row].offset <= storage_count && size <= storage_count - rows[row].offset,
+                "nested ARRAY boundary length changed");
+            d::VectorOperations::Copy(storage_child, selected, rows[row].offset + size, rows[row].offset, row * size);
+        }
+        auto child = adapt_struct_boundary(selected, d::ArrayType::GetChildType(native), false, child_count);
+        d::Vector result(target_type, d::make_buffer<d::VectorArrayBuffer>(d::make_uniq<d::Vector>(std::move(child)), size, d::capacity_t(count)));
+        // Children already have their exact size; only this owned container
+        // needs its cardinality set, without resizing borrowed child buffers.
+        result.BufferMutable().SetVectorSizeOnly(count);
+        d::FlatVector::ValidityMutable(result).Copy(d::FlatVector::Validity(input), count);
+        return result;
+    }
+    if (d::StructType::IsStruct(native)) {
+        require(input.GetVectorType() == d::VectorType::FLAT_VECTOR ||
+            input.GetVectorType() == d::VectorType::CONSTANT_VECTOR, "unsupported STRUCT boundary vector representation");
+        d::UnifiedVectorFormat format;
+        input.ToUnifiedFormat(format);
         d::ValidityMask validity(count);
         for (d::idx_t row = 0; row < count; ++row)
             if (!format.validity.RowIsValid(format.sel->get_index(row)) ||
                 (ancestor && !ancestor->RowIsValid(row))) validity.SetInvalid(row);
         const auto &fields = d::StructType::GetChildTypes(native);
-        const auto &inputs = d::StructVector::GetEntries(source);
+        const auto &inputs = d::StructVector::GetEntries(input);
         require(fields.size() == inputs.size(), "STRUCT boundary child count mismatch");
         // Construct the native container from the adapted child views. The
         // type/capacity constructor would allocate all payloads just to replace
@@ -120,19 +211,22 @@ d::Vector adapt_struct_boundary(const d::Vector &source, const d::LogicalType &n
             children.push_back(adapt_struct_boundary(inputs[i],fields[i].second,encode,count,
                 encode?&validity:nullptr));
         d::Vector result(target_type,d::make_buffer<d::VectorStructBuffer>(std::move(children),d::capacity_t(count)));
+        result.BufferMutable().SetVectorSizeOnly(count);
         d::FlatVector::ValidityMutable(result).Copy(validity, count);
         return result;
     }
     d::Vector result(target_type, nullptr);
     if (unsigned_wide_boundary(native)) {
         result.Initialize(d::VectorDataInitialization::UNINITIALIZED, count);
-        if (encode) copy_wide_boundary<d::uhugeint_t, d::hugeint_t>(source, result, count);
-        else copy_wide_boundary<d::hugeint_t, d::uhugeint_t>(source, result, count);
-    } else result.Reinterpret(source);
+        d::FlatVector::SetSize(result, count);
+        if (encode) copy_wide_boundary<d::uhugeint_t, d::hugeint_t>(input, result, count);
+        else copy_wide_boundary<d::hugeint_t, d::uhugeint_t>(input, result, count);
+    } else result.Reinterpret(input);
     if (ancestor && ancestor->CanHaveNull() && count) {
         // A new flat buffer also owns its validity; do not modify a shared leaf.
         if (!unsigned_wide_boundary(native)) {
             d::Vector copied(target_type, count);
+            d::FlatVector::SetSize(copied, count);
             d::VectorOperations::Copy(result, copied, count, 0, 0);
             result.Reference(copied);
         }
@@ -145,8 +239,11 @@ d::Vector adapt_struct_boundary(const d::Vector &source, const d::LogicalType &n
 
 }
 bool native_value_codec_type(const d::LogicalType &type) {
-    return type.IsAggregateState() || private_value_type(type);
+    return type.IsAggregateState() || private_value_type(type) || d::TypeVisitor::Contains(type, [](const d::LogicalType &part) {
+        return part.id() == d::LogicalTypeId::MAP || part.id() == d::LogicalTypeId::LIST || part.id() == d::LogicalTypeId::ARRAY;
+    });
 }
+bool native_routing_value_type(const d::LogicalType &type) { return private_value_type(type); }
 d::LogicalType native_boundary_storage_type(const d::LogicalType &type) {
     if (!native_value_codec_type(type)) return type;
     // Pinned DuckDB stores both HUGEINT and UUID as hugeint_t. UUID's
@@ -156,9 +253,10 @@ d::LogicalType native_boundary_storage_type(const d::LogicalType &type) {
         type.InternalType() == d::LogicalType(d::LogicalType::UUID).InternalType())
         return d::LogicalType::UUID;
     if (unsigned_wide_boundary(type)) return d::LogicalType::UUID;
-    if (type.id() == d::LogicalTypeId::STRUCT) {
+    if (d::StructType::IsStruct(type) || type.id() == d::LogicalTypeId::MAP ||
+        type.id() == d::LogicalTypeId::LIST || type.id() == d::LogicalTypeId::ARRAY) {
         d::LogicalType storage;
-        if (struct_storage_type(type, storage)) return storage;
+        if (nested_storage_type(type, storage)) return storage;
         throw UnsupportedTypeEncoding(type);
     }
     bool scalar = false;
@@ -319,7 +417,7 @@ void decode_boundary_into(d::DataChunk &input,const std::vector<d::LogicalType> 
         }
         require(verified,"native scalar value requires verified file metadata");
         require(input.data[column].GetType().EqualsIncludingCollation(storage_type),"native boundary scalar storage mismatch");
-        if(storage_type.id()==d::LogicalTypeId::STRUCT)
+        if(storage_type.id()==d::LogicalTypeId::STRUCT || storage_type.id()==d::LogicalTypeId::LIST)
             output.data[column].Reference(adapt_struct_boundary(input.data[column],type,false,input.size()));
         else if(unsigned_wide_boundary(type)) {
             output.data[column].Initialize(d::VectorDataInitialization::UNINITIALIZED,input.size());
@@ -339,7 +437,7 @@ d::DataChunk &NativeBoundaryEncoder::encode(d::DataChunk &input) {
         const auto &type=native_types_[column];
         require(type.EqualsIncludingCollation(input.data[column].GetType()),"native boundary type changed");
         if(!native_value_codec_type(type))output_.data[column].Reference(input.data[column]);
-        else if(storage_types_[column].id()==d::LogicalTypeId::STRUCT)
+        else if(storage_types_[column].id()==d::LogicalTypeId::STRUCT || storage_types_[column].id()==d::LogicalTypeId::LIST)
             output_.data[column].Reference(adapt_struct_boundary(input.data[column],type,true,input.size()));
         else if(unsigned_wide_boundary(type)) {
             output_.data[column].Initialize(d::VectorDataInitialization::UNINITIALIZED,input.size());

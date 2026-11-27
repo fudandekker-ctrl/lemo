@@ -247,7 +247,7 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
             const auto &type=group.GetReturnType();
             // Complex types are outside the public native source schema; collated text needs its normalized key.
             const auto id=type.id();
-            const bool supported=integral(type) || (native_value_codec_type(type) && !type.IsAggregateState()) || id==duckdb::LogicalTypeId::BOOLEAN || id==duckdb::LogicalTypeId::DECIMAL ||
+            const bool supported=integral(type) || (native_routing_value_type(type) && !type.IsAggregateState()) || id==duckdb::LogicalTypeId::BOOLEAN || id==duckdb::LogicalTypeId::DECIMAL ||
                 id==duckdb::LogicalTypeId::FLOAT || id==duckdb::LogicalTypeId::DOUBLE ||
                 (id==duckdb::LogicalTypeId::VARCHAR && duckdb::StringType::GetCollation(type).empty()) ||
                 id==duckdb::LogicalTypeId::DATE || id==duckdb::LogicalTypeId::TIMESTAMP || id==duckdb::LogicalTypeId::TIMESTAMP_TZ ||

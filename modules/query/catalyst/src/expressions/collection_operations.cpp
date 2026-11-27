@@ -96,6 +96,46 @@ TypeAnnotationsPtr map_part_annotations(const Expression::Ptr &child, const duck
     return TypeAnnotations::collection(result, true, annotations ? annotations->children().at(ordinal) : TypeAnnotationsPtr{});
 }
 }
+MapFromEntries::GCArgs MapFromEntries::prepare(PlanningOwnerAccess &access, Ptr child,
+        std::optional<bool> last_win, std::optional<bool> normalize_keys) {
+    const auto conf = sql::internal::SQLConf::get();
+    return {capture_origin(), UnaryLike<Expression>::prepare_children(access, {child}),
+        Fields(std::make_tuple(last_win.value_or(conf->map_key_dedup_policy() == "LAST_WIN"),
+            normalize_keys.value_or(!conf->legacy_disable_map_key_normalization())))};
+}
+TypeCheckResult MapFromEntries::check_input_data_types() const {
+    const auto type = child()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::LIST && type.id() != duckdb::LogicalTypeId::ARRAY)
+        return {TypeCheckResult::Kind::Failure, "MapFromEntries requires a prepared array of entry pairs", {}};
+    const auto entry = duckdb::ListType::GetChildType(set_array_type(type));
+    if (!duckdb::StructType::IsStruct(entry) || duckdb::StructType::GetChildCount(entry) != 2)
+        return {TypeCheckResult::Kind::Failure, "MapFromEntries requires exactly two entry fields", {}};
+    if (duckdb::TypeVisitor::Contains(duckdb::StructType::GetChildType(entry, 0), [](const duckdb::LogicalType &part) {
+        return part.id() == duckdb::LogicalTypeId::MAP || part.id() == duckdb::LogicalTypeId::UNION ||
+            part.id() == duckdb::LogicalTypeId::VARIANT;
+    })) return {TypeCheckResult::Kind::Failure, "MapFromEntries requires source-compatible map keys", {}};
+    return {};
+}
+duckdb::LogicalType MapFromEntries::data_type() const {
+    const auto check = check_input_data_types();
+    if (!check.is_success()) throw std::invalid_argument(check.message);
+    const auto entry = duckdb::ListType::GetChildType(set_array_type(child()->data_type()));
+    const auto key = duckdb::StructType::GetChildType(entry, 0);
+    const auto policy = !normalize_keys() && (key.id() == duckdb::LogicalTypeId::FLOAT || key.id() == duckdb::LogicalTypeId::DOUBLE)
+        ? duckdb::MapKeyPolicy::SparkLegacyFloat : duckdb::MapKeyPolicy::Native;
+    return duckdb::LogicalType::MAP(key, duckdb::StructType::GetChildType(entry, 1), policy);
+}
+TypeAnnotationsPtr MapFromEntries::type_annotations() const {
+    const auto facts = child()->type_annotations();
+    const auto entry = facts ? facts->children().at(0) : TypeAnnotationsPtr{};
+    return TypeAnnotations::map(data_type(), !entry || entry->fields().at(1).nullable,
+        entry ? entry->fields().at(0).type_annotations : TypeAnnotationsPtr{},
+        entry ? entry->fields().at(1).type_annotations : TypeAnnotationsPtr{});
+}
+bool MapFromEntries::nullable() const {
+    const auto facts = child()->type_annotations();
+    return child()->nullable() || !facts || facts->contains_null().value_or(true);
+}
 TypeCheckResult MapEntries::check_input_data_types() const {
     if (child()->data_type().id() != duckdb::LogicalTypeId::MAP)
         return {TypeCheckResult::Kind::Failure, "MapEntries requires a prepared MAP", {}};

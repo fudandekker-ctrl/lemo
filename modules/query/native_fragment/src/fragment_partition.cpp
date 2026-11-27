@@ -42,7 +42,7 @@ NativePartitionContract ordinary_aggregate_partition(d::LogicalOperator &root) {
         if (group->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
             group->Cast<d::BoundColumnRefExpression>().Depth()) return {};
         const auto &type = group->GetReturnType();
-        if (!native_join_hash_type(type, true) && !(native_value_codec_type(type) && !type.IsAggregateState())) return {};
+        if (!native_join_hash_type(type, true) && !(native_routing_value_type(type) && !type.IsAggregateState())) return {};
         const auto key = source_key(*op->children[0], group->Cast<d::BoundColumnRefExpression>().Binding());
         if (!key) return {};
         contract.keys.push_back(*key);
@@ -258,7 +258,7 @@ std::optional<NativePartitionContract> complete_export_contract(d::LogicalOperat
         if (group.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
             group.Cast<d::BoundColumnRefExpression>().Depth()) return {};
         const auto &type = group.GetReturnType();
-        if (!native_join_hash_type(type, true) && !(native_value_codec_type(type) && !type.IsAggregateState())) return {};
+        if (!native_join_hash_type(type, true) && !(native_routing_value_type(type) && !type.IsAggregateState())) return {};
         const auto key = source_key(*op->children[0], group.Cast<d::BoundColumnRefExpression>().Binding());
         if (!key) return {};
         contract.keys.push_back(*key);

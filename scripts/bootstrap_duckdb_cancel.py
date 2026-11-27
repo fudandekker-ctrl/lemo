@@ -41,7 +41,8 @@ BASE_PATCHES = {
                '0022-kurtosis-zero-variance-policy.patch',
                '0023-sample-variance-singleton-policy.patch',
                '0024-paired-statistics-singleton-policy.patch',
-               '0025-stable-list-set-operations.patch'),
+               '0025-stable-list-set-operations.patch',
+               '0026-map-key-policy-and-construction.patch'),
     'httpfs': ('0001-request-cancellation.patch',),
 }
 

@@ -94,7 +94,7 @@ std::vector<ScanKeyDomain> decode_scan_key_domains(const std::string &text) {
         ScanKeyDomain domain;
         domain.target_port=number(UINT32_MAX);domain.target_column=number(UINT32_MAX);domain.key_column=number(UINT32_MAX);
         for (uint64_t c=number(256);c;--c) {
-            ColumnField f;f.id=number(UINT32_MAX);f.name=quoted(in);f.type.kind=static_cast<TypeKind>(number(unsigned(TypeKind::InternalStruct)));
+            ColumnField f;f.id=number(UINT32_MAX);f.name=quoted(in);f.type.kind=static_cast<TypeKind>(number(unsigned(TypeKind::InternalList)));
             f.type.precision=number(38);f.type.scale=number(38);read_storage_type_suffix(in,f.type);f.nullable=number(1);domain.schema.push_back(std::move(f));
         }
         for (uint64_t b=number(64);b;--b) {

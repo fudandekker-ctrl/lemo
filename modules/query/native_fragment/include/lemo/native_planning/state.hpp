@@ -5,6 +5,9 @@
 namespace lemo {
 // Private Shuffle storage views of native columns; no per-value serde.
 bool native_value_codec_type(const duckdb::LogicalType &type);
+// Conservative private keys whose storage hashes preserve native equality.
+// Payload-only nested collections do not enter this domain.
+bool native_routing_value_type(const duckdb::LogicalType &type);
 // Proven scalar states use their underlying type; HUGEINT/UHUGEINT use UUID
 // as a lossless 16-byte I/O carrier (reference/batch copy respectively).
 // Supported STRUCTs recursively use native nested columns; unsupported layouts throw.

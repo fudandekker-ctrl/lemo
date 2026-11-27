@@ -7,7 +7,7 @@
 namespace lemo {
 // Stable engine-free ingress, protocol and persisted-schema representation.
 // Backend computational plans use duckdb::LogicalType (duckdb/types.hpp).
-enum class TypeKind { BigInt, Decimal, Boolean, Varchar, Date, Integer, Double, SmallInt, Float, Uuid, Blob, Timestamp, Time, TimestampTz, TinyInt, UTinyInt, USmallInt, UInteger, UBigInt, InternalStruct, Last = UBigInt };
+enum class TypeKind { BigInt, Decimal, Boolean, Varchar, Date, Integer, Double, SmallInt, Float, Uuid, Blob, Timestamp, Time, TimestampTz, TinyInt, UTinyInt, USmallInt, UInteger, UBigInt, InternalStruct, InternalList, Last = UBigInt };
 struct DataType {
     TypeKind kind = TypeKind::BigInt;
     uint32_t precision = 0;
@@ -16,7 +16,7 @@ struct DataType {
     std::vector<std::string> child_names = {};
     std::vector<DataType> children = {};
 };
-// Scalar wire text is unchanged; only InternalStruct adds a recursive suffix.
+// Scalar wire text is unchanged; internal nested storage adds a recursive suffix.
 std::string storage_type_suffix(const DataType &type);
 void read_storage_type_suffix(std::istream &in, DataType &type);
 bool internal_storage_type(const DataType &type);

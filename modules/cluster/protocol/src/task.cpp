@@ -130,7 +130,7 @@ Schema schema(std::istream &in, const char *name) {
         field(in, "column");
         const auto id = static_cast<uint32_t>(number(in, UINT32_MAX));
         const auto column_name = quoted(in);
-        const auto kind = static_cast<TypeKind>(number(in, static_cast<uint32_t>(TypeKind::InternalStruct)));
+        const auto kind = static_cast<TypeKind>(number(in, static_cast<uint32_t>(TypeKind::InternalList)));
         const auto precision = static_cast<uint32_t>(number(in, 38));
         const auto scale = static_cast<uint32_t>(number(in, 38));
         DataType type{kind, precision, scale};
@@ -1364,7 +1364,7 @@ static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
     }
     throw std::invalid_argument("native task fragment required");
 }
-uint32_t required_task_protocol(const TaskSpec &spec) {
+static uint32_t base_task_protocol(const TaskSpec &spec) {
     const auto *fragment=task_native_fragment(spec);
     const auto protocol=fragment?native_task_protocol(*fragment):0;
     if (protocol == 103) return 103;
@@ -1381,6 +1381,24 @@ uint32_t required_task_protocol(const TaskSpec &spec) {
         return port.inputs.size()>1 && std::any_of(port.inputs.begin(),port.inputs.end(),[&](auto i){return i<spec.inputs.size() && spec.inputs[i].empty;});
     }))return std::max(57u,ordinary_task_protocol(spec));
     return ordinary_task_protocol(spec);
+}
+namespace {
+bool list_storage_type(const DataType &type) {
+    if (type.kind == TypeKind::InternalList) return true;
+    return std::any_of(type.children.begin(), type.children.end(), list_storage_type);
+}
+bool list_storage_schema(const Schema &schema) {
+    return std::any_of(schema.begin(), schema.end(), [](const auto &field) { return list_storage_type(field.type); });
+}
+bool list_storage_task(const TaskSpec &spec) {
+    const auto *fragment = task_native_fragment(spec);
+    return fragment && (list_storage_schema(fragment->output_schema) ||
+        std::any_of(fragment->sources.begin(), fragment->sources.end(), [](const auto &source) { return list_storage_schema(source.schema); }));
+}
+}
+uint32_t required_task_protocol(const TaskSpec &spec) {
+    const auto base = base_task_protocol(spec);
+    return list_storage_task(spec) ? std::max(108u, base) : base;
 }
 bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol) {
     const auto *fragment = task_native_fragment(spec);
@@ -1402,7 +1420,7 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
     if(spec.table_output && !spec.table_output->upload_registry.empty()) {
         auto ordinary=spec;ordinary.table_output->upload_registry.clear();
         std::ostringstream wrapped;
-        wrapped << "LEMO_TASK " << required_task_protocol(spec) << "\nupload_registry "
+        wrapped << "LEMO_TASK " << base_task_protocol(spec) << "\nupload_registry "
                 << std::quoted(spec.table_output->upload_registry) << "\nordinary_task\n"
                 << encode_task_spec_impl(ordinary, include_computation, computation);
         return wrapped.str();
@@ -1449,14 +1467,16 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
         return wrapped.str();
     }
     std::ostringstream out;
-    out << "LEMO_TASK " << required_task_protocol(spec) << '\n'; identity(out, spec.identity);
+    out << "LEMO_TASK " << required_task_protocol(spec) << '\n';
+    if (list_storage_task(spec)) out << "storage_task_protocol " << base_task_protocol(spec) << '\n';
+    identity(out, spec.identity);
     out << "operation local_plan\n";
     out << "table_output " << bool(spec.table_output) << '\n';
     if (spec.table_output) {
         out << "table_port " << spec.table_output->port << '\n';
         schema(out,"table_schema",spec.table_output->schema);
     }
-    if(required_task_protocol(spec)>=57) {
+    if(base_task_protocol(spec)>=57) {
         out << "sparse_shuffle " << spec.sparse_shuffle << '\n';
         out << "computation_task_protocol " << ordinary_task_protocol(spec) << '\n';
     }
@@ -1503,7 +1523,8 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     require(base_size <= 16 * 1024 * 1024, "task base payload limit");
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "LEMO_TASK"); const auto wire_version = number(in, current_task_protocol);
+    field(in, "LEMO_TASK"); const auto transport_version = number(in, current_task_protocol);
+    auto wire_version = transport_version;
     if (wire_version == 103) {
         field(in, "metrics_definition"); const auto fragment = decode_native_task_fragment(quoted(in));
         require(!task_metrics_bindings(fragment).empty(), "Task103 requires native metric bindings");
@@ -1522,7 +1543,8 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         std::istringstream header(ordinary);
         field(header, "LEMO_TASK");
-        (void)number(header, 77);
+        const auto nested = number(header, current_task_protocol);
+        require(nested <= 77 || nested == 108, "unsupported UPDATE computation wrapper");
         auto spec=decode_task_spec_impl(ordinary,std::move(base));
         require(spec.table_output && !spec.table_output->schema.empty(), "missing UPDATE output contract");
         spec.table_output->schema.pop_back();
@@ -1536,8 +1558,8 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         std::istringstream header(ordinary);
         field(header, "LEMO_TASK");
-        const auto nested = number(header, 80);
-        require(wire_version == 79 ? nested == 78 : (nested == 76 || nested == 77 || nested == 80),
+        const auto nested = number(header, current_task_protocol);
+        require(wire_version == 79 ? nested == 78 : (nested == 76 || nested == 77 || nested == 80 || nested == 108),
                 "upload registry wrapped an incompatible Task");
         auto result=decode_task_spec_impl(ordinary,std::move(base));
         require(result.table_output && result.table_output->upload_registry.empty() && !registry.empty() &&
@@ -1550,7 +1572,8 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         field(in,"partition_source");const auto source=static_cast<uint32_t>(number(in,UINT32_MAX));
         field(in,"ordinary_task");in>>std::ws;
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
-        std::istringstream header(ordinary);field(header,"LEMO_TASK");(void)number(header,77);
+        std::istringstream header(ordinary);field(header,"LEMO_TASK");const auto nested=number(header,current_task_protocol);
+        require(nested<=77 || nested==108,"unsupported partition-source computation wrapper");
         auto result=decode_task_spec_impl(ordinary,std::move(base));
         require(result.table_output && source,"partitioned task requires a table output and source");
         result.table_output->identity_partition_source=source;
@@ -1561,12 +1584,12 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         for(size_t i=0;i<count;++i){field(in,"mapped");mappings.push_back(number(in,1)?schema(in,"read_schema"):Schema{});}
         field(in,"ordinary_task");in>>std::ws;const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         std::istringstream header(ordinary);field(header,"LEMO_TASK");const auto nested=number(header,current_task_protocol);
-        require(nested<=76 || nested==96 || nested==97 || nested==101 || nested==102,"unsupported mapped-read computation wrapper");
+        require(nested<=76 || nested==96 || nested==97 || nested==101 || nested==102 || nested==108,"unsupported mapped-read computation wrapper");
         auto result=decode_task_spec_impl(ordinary,std::move(base));require(result.inputs.size()==count,"read schema count mismatch");
         for(size_t i=0;i<count;++i)result.inputs[i].parquet_read_schema=std::move(mappings[i]);
         const auto *fragment=task_native_fragment(result);
         require(std::any_of(result.inputs.begin(),result.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();}) &&
-            (required_task_protocol(result)==77 || (fragment && (is_native_range_external(*fragment) || is_native_range_general(*fragment)))),"empty or unsupported read wrapper");
+            (base_task_protocol(result)==77 || (fragment && (is_native_range_external(*fragment) || is_native_range_general(*fragment)))),"empty or unsupported read wrapper");
         check_spec(result);return result;
     }
     in>>std::ws;
@@ -1575,8 +1598,8 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         require(!destination.empty(),"missing table destination");field(in,"ordinary_task");in >> std::ws;
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         std::istringstream header(ordinary);field(header,"LEMO_TASK");
-        const auto inner=number(header,76);header>>std::ws;
-        require(inner!=75 && (inner!=76 || header.peek()=='q'),"nested table destination wrapper");
+        const auto inner=number(header,current_task_protocol);header>>std::ws;
+        require((inner<=76 || inner==108) && inner!=75 && (inner!=76 || header.peek()=='q'),"nested table destination wrapper");
         auto result=decode_task_spec_impl(ordinary,std::move(base));
         require(bool(result.table_output),"table destination requires table intent");
         result.table_output->destination=destination;check_spec(result);return result;
@@ -1587,9 +1610,15 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         // A result wrapper contains exactly one ordinary task, never another wrapper.
         std::istringstream header(ordinary);field(header,"LEMO_TASK");const auto nested=number(header,current_task_protocol);
-        require(nested!=75 && (nested<=76 || nested==82 || nested==83 || nested==84 || nested==85 || nested==86 || nested==87 || nested==88 || nested==89 || nested==90 || nested==91 || nested==92 || nested==93 || nested==94 || nested==95 || nested==96 || nested==97 || nested==98 || nested==99 || nested==100 || nested==101 || nested==102 || nested==104 || nested==105 || nested==106 || nested==107),"nested or unsupported result wrapper");
+        require(nested!=75 && (nested<=76 || nested==82 || nested==83 || nested==84 || nested==85 || nested==86 || nested==87 || nested==88 || nested==89 || nested==90 || nested==91 || nested==92 || nested==93 || nested==94 || nested==95 || nested==96 || nested==97 || nested==98 || nested==99 || nested==100 || nested==101 || nested==102 || nested==104 || nested==105 || nested==106 || nested==107 || nested==108),"nested or unsupported result wrapper");
         auto result=decode_task_spec_impl(ordinary,std::move(base));
         result.result_port=port;check_spec(result);return result;
+    }
+    if (transport_version == 108) {
+        field(in, "storage_task_protocol"); wire_version = number(in, 107);
+        require(wire_version >= 6 && wire_version != 27 && wire_version != 75 && wire_version != 77 &&
+            wire_version != 78 && wire_version != 79 && wire_version != 80 && wire_version != 81 && wire_version != 103,
+            "nested storage Task requires an ordinary computation header");
     }
     auto version = wire_version; require(version >= 6 && version != 27, "retired task version; supported native fragment required");
     TaskSpec spec;
@@ -1783,7 +1812,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     end(in);
     check_spec(spec);
     require(version==ordinary_task_protocol(spec),"native input Task version mismatch");
-    require(wire_version==required_task_protocol(spec),"native wrapper Task version mismatch");
+    require(transport_version==required_task_protocol(spec),"native wrapper Task version mismatch");
     return spec;
 }
 
@@ -1801,7 +1830,7 @@ TaskTextParts task_text_parts(const TaskSpec &spec) {
         auto ordinary=spec;ordinary.table_output->upload_registry.clear();
         auto parts=task_text_parts(ordinary);
         std::ostringstream prefix;
-        prefix << "LEMO_TASK " << required_task_protocol(spec) << "\nupload_registry "
+        prefix << "LEMO_TASK " << base_task_protocol(spec) << "\nupload_registry "
                << std::quoted(spec.table_output->upload_registry) << "\nordinary_task\n" << parts.prefix;
         parts.prefix=prefix.str();return parts;
     }

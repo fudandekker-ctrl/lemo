@@ -7,6 +7,7 @@ duckdb::LogicalType decode_duckdb_type(const DataType &encoded) {
     type_sql(encoded);
     using T = duckdb::LogicalType;
     switch (encoded.kind) {
+    case TypeKind::InternalList: return T::LIST(decode_duckdb_type(encoded.children.at(0)));
     case TypeKind::InternalStruct: {
         duckdb::child_list_t<T> children;
         for (size_t i = 0; i < encoded.children.size(); ++i)
@@ -53,6 +54,12 @@ DataType encode_duckdb_type(const duckdb::LogicalType &type) {
 namespace {
 DataType encode_storage_type(const duckdb::LogicalType &type, unsigned depth, size_t &nodes) {
     if (depth > 32 || ++nodes > 10000) throw UnsupportedTypeEncoding(type);
+    if (type.id() == duckdb::LogicalTypeId::LIST) {
+        if (!type.IsComplete() || type.HasAlias() || type.HasExtensionInfo()) throw UnsupportedTypeEncoding(type);
+        DataType result{TypeKind::InternalList};
+        result.children.push_back(encode_storage_type(duckdb::ListType::GetChildType(type), depth + 1, nodes));
+        return result;
+    }
     if (type.id() != duckdb::LogicalTypeId::STRUCT) return encode_duckdb_type(type);
     if (!type.IsComplete() || type.HasAlias() || type.HasExtensionInfo()) throw UnsupportedTypeEncoding(type);
     DataType result{TypeKind::InternalStruct};
