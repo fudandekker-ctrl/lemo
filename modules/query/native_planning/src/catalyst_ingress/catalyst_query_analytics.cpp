@@ -36,6 +36,17 @@
 
 namespace lemo::catalyst_ingress_detail {
 
+namespace {
+bool is_native_aggregate(const std::string &name) {
+    static const std::set<std::string> functions{
+        "count", "count_star", "sum", "min", "max", "avg", "stddev_samp", "stddev_pop",
+        "var_samp", "var_pop", "bool_and", "bool_or", "covar_pop", "covar_samp", "corr",
+        "regr_count", "regr_slope", "regr_intercept", "regr_r2", "regr_avgx", "regr_avgy",
+        "regr_sxx", "regr_syy", "regr_sxy"};
+    return functions.count(name)!=0;
+}
+} // namespace
+
 c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
     auto access = execution::CurrentAccess::get();
     const auto input=child->output();
@@ -59,18 +70,16 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         return alias->to_attribute();
     };
     for (const auto &call:block.windows) {
-        const bool ranking=call.function=="row_number" || call.function=="rank" || call.function=="dense_rank";
-        const bool aggregate=call.function=="count_star" || call.function=="count" || call.function=="sum" ||
-            call.function=="avg" || call.function=="min" || call.function=="max";
-        require((ranking || aggregate) && !call.filter &&
-            (ranking?call.arguments.empty():
-                (call.function=="count_star"?call.arguments.empty():call.arguments.size()==1)),
-            "Catalyst ingress Window requires a canonical ranking or basic aggregate instruction");
-        require((call.frame_unit==NativeWindowFrameUnit::Rows || call.frame_unit==NativeWindowFrameUnit::Range) &&
+        const bool ranking=call.function=="row_number" || call.function=="rank" || call.function=="dense_rank" ||
+            call.function=="percent_rank" || call.function=="cume_dist";
+        const bool aggregate=is_native_aggregate(call.function);
+        require(aggregate || (ranking && call.arguments.empty() && !call.filter),
+            "Catalyst ingress Window requires a canonical ranking or native aggregate instruction");
+        require(ranking || ((call.frame_unit==NativeWindowFrameUnit::Rows || call.frame_unit==NativeWindowFrameUnit::Range) &&
             call.start==NativeWindowBoundary::UnboundedPreceding &&
             (call.end==NativeWindowBoundary::CurrentRow || (aggregate && call.end==NativeWindowBoundary::UnboundedFollowing)) &&
             call.exclusion==NativeWindowExclusion::NoOthers && !call.start_offset && !call.end_offset &&
-            !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar,
+            !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar),
             "Catalyst ingress Window requires a basic whole-partition or prefix frame without offsets or exclusion");
         // Resolve against the immediate child after Aggregate/HAVING. A
         // group descriptor or aggregate marker may name its actual output
@@ -109,21 +118,34 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             execution::PlanningBorrow<const c::RankingWindowFunction> raw;
             if(call.function=="row_number")raw=c::NodeFactory<c::RowNumber>::make(access);
             else if(call.function=="rank")raw=c::NodeFactory<c::Rank>::make(access,internal_order);
-            else raw=c::NodeFactory<c::DenseRank>::make(access,internal_order);
+            else if(call.function=="dense_rank")raw=c::NodeFactory<c::DenseRank>::make(access,internal_order);
+            else if(call.function=="percent_rank")raw=c::NodeFactory<c::PercentRank>::make(access,internal_order);
+            else raw=c::NodeFactory<c::CumeDist>::make(access);
             function=bind_native_ranking_window(connection_,raw);
             require(function->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
                 "Catalyst ingress ranking Window result type disagrees with PG descriptor");
         } else {
             c::Expression::Children arguments;
-            for(const auto &argument:call.arguments)arguments.push_back(extract_argument(scalar(argument,input)));
+            for(const auto &argument:call.arguments) {
+                const auto expression=scalar(argument,input);
+                // FILTER belongs to this call. Pulling its arguments below
+                // Window would evaluate them even for rejected input rows.
+                arguments.push_back(call.filter?expression:extract_argument(expression));
+            }
             const auto native=bind_native_catalyst_aggregate(connection_,call.function,std::move(arguments));
-            function=c::NodeFactory<c::AggregateExpression>::make(access,native,c::AggregateMode::Complete,false,std::optional<c::Expression::Ptr>{});
+            std::optional<c::Expression::Ptr> filter;
+            if(call.filter) {
+                filter=scalar(call.filter,input);
+                require((*filter)->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress Window FILTER must be BOOLEAN");
+            }
+            function=c::NodeFactory<c::AggregateExpression>::make(access,native,c::AggregateMode::Complete,false,std::move(filter));
         }
         // Only ranking has the PG prosupport ROWS/RANGE equivalence. For an
         // aggregate, retain RANGE peers; with no ORDER all rows are peers.
         const bool whole=aggregate && (call.end==NativeWindowBoundary::UnboundedFollowing ||
             (call.order.empty() && call.frame_unit==NativeWindowFrameUnit::Range));
-        const auto unit=ranking || whole || call.frame_unit==NativeWindowFrameUnit::Rows?c::RowFrame:c::RangeFrame;
+        const auto unit=call.function=="cume_dist"?c::RangeFrame:
+            (ranking || whole || call.frame_unit==NativeWindowFrameUnit::Rows?c::RowFrame:c::RangeFrame);
         c::Expression::Ptr end=whole?c::Expression::Ptr(c::NodeFactory<c::UnboundedFollowing>::make(access)):
             c::Expression::Ptr(c::NodeFactory<c::CurrentRow>::make(access));
         auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,unit,
@@ -186,13 +208,8 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
     // PG owns OID/namespace admission. This adapter accepts its canonical
     // aggregate instructions and keeps the full bound argument tuple and
     // FILTER until the Spark rewrite/strategy lowers them.
-    static const std::set<std::string> functions{
-        "count", "count_star", "sum", "min", "max", "avg", "stddev_samp", "stddev_pop",
-        "var_samp", "var_pop", "bool_and", "bool_or", "covar_pop", "covar_samp", "corr",
-        "regr_count", "regr_slope", "regr_intercept", "regr_r2", "regr_avgx", "regr_avgy",
-        "regr_sxx", "regr_syy", "regr_sxy"};
     for (const auto &call : block.aggregates) {
-        require(functions.count(call.function), "Catalyst ingress requires a canonical native aggregate instruction");
+        require(is_native_aggregate(call.function), "Catalyst ingress requires a canonical native aggregate instruction");
         c::Expression::Children arguments;
         for (const auto &argument : call.arguments) arguments.push_back(scalar(argument,input));
         const auto function = bind_native_catalyst_aggregate(connection_,call.function,std::move(arguments));

@@ -596,6 +596,34 @@ HAVING 沿 Aggregate 输出绑定；key-only 分组、未公开引用的聚合�
 多参数位序、普通分组零值、全局空输出与非法参数的结构断言源码。
 仅静态审查，不编译、不运行测试；下游执行和 AQE 未在本单元验证。
 
+<a id="bound-window-functions"></a>
+### Window 标准函数与聚合 FILTER
+
+PercentRank/CumeDist 复用已有标准节点与固定原生定义，输出 DOUBLE。
+PercentRank 用所需 ROWS 帧；CumeDist 用所需 RANGE 帧保完整 peer。
+PG 的五种排名函数不受用户 frame 影响，frontend 按 PG prosupport 在每个调用上
+归一化为无偏移/排除的载体，避免无 ORDER 默认完整帧使排名在描述入口被拒绝；
+同一 WindowClause 的普通聚合仍保原帧。LP 构造再按标准函数所需帧表示。
+
+Window 与 ordinary Aggregate 复用已有 24 名 canonical 注册，保统计、布尔及回归
+参数元组，仍由原生 Binder 决定函数与结果类型；不把该注册等同于 PG 所有 OID/类型可达。
+PG aggregate FILTER 用标准 AggregateExpression.filter 留在 Window 中，不把它改成
+输入 Filter，也不把其参数提取到更早的 Project，以保拒绝行的参数求值边界。
+本地已绑定 Window 接入不再经过 Spark SQL ExtractWindowExpressions 的 FILTER 语法拒绝，
+该原规则的未绑定 Project/SQL 路径保持原合同；不新增关系节点、provider 或执行算法。
+
+实读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+`windowExpressions.scala` PercentRank/CumeDist 所需帧、`Analyzer.scala::ExtractWindowExpressions`
+的 FILTER 拒绝与 `DataFrameWindowFunctionsSuite.scala` 分数排名/统计窗口断言。
+PG 17.4 / `REL_17_4` 的 `windowfuncs.c` 分数排名公式及 prosupport、`regress/sql/window.sql`
+的 FILTER、统计/布尔窗口语义已核读。DuckDB 2.0.0 `bind_window_expression.cpp` 的
+aggregate 绑定与独立 Filter 字段，以及本地 `bind_native_catalyst_aggregate`/排名定义与
+typed read 消费者已核读；不在 C++ 计算分数排名或聚合状态。
+
+`window_function_lp_ingress` 补标准节点/帧、24 名 canonical 聚合有/无 FILTER、完整参数
+及可溢出参数仍留在调用中的结构断言源码。未编译、未运行或验证 PP；剩余值导航、
+特殊 frame/FILTER 组合与 PG 表达式/类型全集继续保留在 LP-BOUND-07/09/10。
+
 <a id="bound-window-input-keys"></a>
 ### Window 的输入与键合同
 
@@ -619,8 +647,8 @@ RANGE 无 ORDER 则全分区同 peer，沿既有 whole-partition 表达。
 差异用标准常量组合表达，无新增 provider、协议或执行代码。
 
 `window_scope_lp_ingress` 及原分区入口断言源码覆盖上述字段/身份/恢复关系；仅静态审查，
-未编译、未运行。仍仅登记既有三种排名与基本聚合；完整 Window 函数、帧、FILTER、
-PG 目标身份及易变表达式共享合同继续按 LP-BOUND-07/09/10 补齐。
+未编译、未运行。分数排名及 canonical 聚合/FILTER 的后续接入见[函数合同](#bound-window-functions)；
+完整 Window 函数、帧、PG 目标身份及易变表达式共享合同继续按 LP-BOUND-07/09/10 补齐。
 
 <a id="bound-materialized-cte-lp"></a>
 ### Materialized CTE 的词法定义与引用
@@ -749,7 +777,7 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | Distinct | child；输出不变，去重整个输出元组 | 已承接；普通 DISTINCT 与 UNION DISTINCT 组合使用 |
 | Aggregate | groupingExpressions/aggregateExpressions/hint；输出为具名结果；组内表达式作用域与 BOOLEAN FILTER 分离；空 group 的 maxRows 为 1 | 已承接结构；函数/类型承接仍是有限集合 |
 | Expand | projections/output/child；输出显式给定，生成字段和 references 独立，不继承不成立的 child 约束 | 已承接；grouping analytics 降低产生，不由 PG 伪造展开行 |
-| Window | windowExpressions/partitionSpec/orderSpec/hint；输出 child + 具名窗口结果，producedAttributes 只含新窗口字段 | 输入/键已接线 LP-BOUND-17，计算键用子 Project，函数/帧完整差异仍待接 |
+| Window | windowExpressions/partitionSpec/orderSpec/hint；输出 child + 具名窗口结果，producedAttributes 只含新窗口字段 | 输入/键已接线 LP-BOUND-17，标准排名与 canonical 聚合/FILTER 接线见 LP-BOUND-18，完整函数/帧仍待接 |
 | Generate | generator/unrequiredChildIndex/outer/qualifier/generatorOutput/child；required child + generated，outer 时生成列 nullable，校验元素宽度 | 已承接关系节点；仅整数 series 单生成器接线 |
 | Sort | order/global/hint/child；输出不变；保方向、NULL 顺序、outputOrdering | 已承接；PG 终端 global Sort 接线 |
 | GlobalLimit | limitExpr/child；输出不变、全局上界 | 部分：节点已承接；本轮 native profile 接 PG int8，默认 Spark profile 仍 int4 |
@@ -826,7 +854,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | UNION/INTERSECT/EXCEPT、ALL | 按位置 Project 对齐后用标准集合节点；UNION DISTINCT 为 Distinct(Union) | 六种集合 kind 均使用标准节点；既有 native 返回桥的共同类型绑定已补齐六种 kind（LP-BOUND-14），普通列保 PG 共同类型；运行未验 |
 | GROUP BY / Aggref | Aggregate + AggregateExpression；保 DISTINCT、FILTER、全参数元组 | 已登记函数接线；有有限函数/类型门禁，不是所有 PG aggregate |
 | ROLLUP/CUBE/GROUPING SETS / GROUPING | 有序 grouping-set 描述 → GroupingSets 表达式 → 标准 Expand/Aggregate 降低；Grouping 位组合 | 本轮多键、重复/空集合、HAVING、多参数接入；共享求值和所有表达式组合尚未证明 |
-| windowClause / WindowFunc | 标准 Window；提取键并保公开 slot 身份 | LP-BOUND-17 补无 FROM/计算键/无 ORDER 排名；完整函数/帧及专属 provider 最小性仍归下节 |
+| windowClause / WindowFunc | 标准 Window；提取键并保公开 slot 身份 | LP-BOUND-17/18 补输入/键、分数排名与 canonical 聚合/FILTER；完整函数/帧及专属 provider 最小性仍归下节 |
 | DISTINCT | 标准 Distinct，去重公开结果元组 | 已接；不能把隐藏排序键加进 DISTINCT 域 |
 | DISTINCT ON | 标准 Window(RowNumber) → Filter(row=1) → Sort/公开 Project | 已接线（LP-BOUND-15），运行未验；无 ORDER 不承诺选哪行，键先物化、无关输出留选行之后；完整易变描述仍归 LP-BOUND-07/10 |
 | WITH TIES | 标准 Window(Rank/RowNumber) → Filter(rank≤offset+limit、row>offset) → Sort/公开 Project | 已接线（LP-BOUND-15），运行未验；LIMIT 0 单独处理，不以普通 Limit 截断 peer，int8 截止比较饱和防溢出 |
@@ -895,7 +923,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | BoundIntegerSeries | 标准 Range 终点排除、PG inclusive；参数 NULL、零步长/溢出及 ordinality 也不能靠 Range 名称推定等价；标准 Generate 可承载 provider Generator | 有具体差异依据；仅定义+接线，仍须对账标准组合可覆盖的范围，未证明此扩展对任意表函数成立 |
 | BoundValueWindow | 标准 Window 已存在；现有 First/Last 与 NthValue/LeadLag/NTile 可复用，后几者的 foldable-control 合同与 PG 动态控制不同 | 本轮统一 provider 类接了六函数，但“六函数都必须新类”未证明；先区分标准节点可覆盖子集与确需扩展的动态/NULL 控制，再决定收敛方式 |
 | BoundWindowFrame / BoundCalendarOffset | 标准 SpecifiedWindowFrame 有 ROWS/RANGE；PG GROUPS/EXCLUDE、动态偏移不同；月份/天/微秒不等同固定时长；普通帧/算术已有标准表达式 | 本轮保留完整描述；尚未证明所有新类/所有分支都是最小扩展，标准 ROWS/RANGE/interval 算术可复用部分需重新划界 |
-| Window 的 aggregate FILTER | AggregateExpression 已有 FILTER 字段；Spark ExtractWindowExpressions 拒绝该形状，PG 支持且不能先过滤 Window 输入行 | 属 PG 表达式准入差异，不需新增 Window 关系节点；本轮保留过滤与参数作用域，求值等价仍待证明 |
+| Window 的 aggregate FILTER | AggregateExpression 已有 FILTER 字段；Spark ExtractWindowExpressions 拒绝该形状，PG 支持且不能先过滤 Window 输入行 | 属 PG 表达式准入差异，无需新关系节点；LP-BOUND-18 用标准字段保 FILTER 与参数作用域，运行/全部表达式等价未验 |
 | PG int8 LIMIT/OFFSET | 标准三个关系节点均已有表达式字段；默认 Spark Analyzer int4，不等于 LP 只能容纳 int4 | 本轮 native Analyzer profile 是准入适配；不授权本次连带修改后继 EliminateLimits/PP，不把那些未接当成本目标缺口 |
 
 本节源证据：固定 Spark `windowExpressions.scala` / `Analyzer.ExtractWindowExpressions` /
@@ -921,6 +949,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 证据缺口；扩展最小性 | 三个本轮 provider 定义及 frame API 已写，但标准组合替代与精确必要子集未完成 | 按上节逐类核最小性，保留必要差异、收回不必要扩展，再作为独立算子单元发布 |
+| LP-BOUND-18 | 已接线；Window 函数表达，运行未验 | 标准 PercentRank/CumeDist 保 DOUBLE 和所需 ROWS/RANGE peer 帧；复用 ordinary Aggregate 的 24 名 canonical 注册及 AggregateExpression.FILTER，参数不提前越过 FILTER 求值 | 结构断言覆盖两种分数排名有序/无序、统计/布尔/回归聚合及 FILTER；PG OID/名称/类型白名单仍有 LP-BOUND-07，值导航与特殊帧归 LP-BOUND-09 |
 | LP-BOUND-17 | 已接线；Window 输入与键，运行未验 | OneRowRelation 可作 child；非恒定计算键用 Project 提取、确定性键复用，常量原样保留；无 ORDER 排名用内部常量顺序；不在入口编译完整 task-local Window | 结构断言含无 FROM/三种排名、计算键重复/方向/NULL、隐藏键恢复与无序聚合帧；函数/完整帧与易变描述仍归 LP-BOUND-07/09/10 |
 | LP-BOUND-16 | 已接线；materialized CTE，运行未验 | 复用现有 materialized 描述与标准 WithCTE/Def/Ref；仅扩 Def fence，按词法 owner 实例共享、各引用新身份；PG volatile 即使 NOT MATERIALIZED 也保共享 | 结构断言含双引用、重复 owner、祖先 owner、非物化对照，及内联/下推/复制/规范化 fence；递归和表达式全集分别保 LP-BOUND-06/07 |
 | LP-BOUND-15 | 已接线；DISTINCT ON/WITH TIES，运行未验 | 用标准 Window/Filter/Sort/Project 保分组首行与完整 peer；选行键物化复用，非键输出留末端；int8 计数用原生 BIGINT 排名比较 | 结构断言覆盖隐藏键/零列、排序/NULL、offset/zero/unbounded、普通 DISTINCT 及两者组合；一般计数表达式归 LP-BOUND-04，完整易变目标身份仍归 LP-BOUND-07/10 |

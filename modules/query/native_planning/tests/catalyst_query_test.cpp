@@ -1372,6 +1372,16 @@ void ranking_window_ingress(d::Connection &connection) {
         auto changed=query;change(changed);const auto plan=build_catalyst_query(connection,changed,provider);
         check(plan->resolved() && plan->output().size()==query.native_blocks[0].output_schema.size(),
             "standard Window grouping preserves declared output across valid specifications");
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto window=planning_cast<const c::Window>(node))for(const auto &named:window->window_expressions()) {
+                const auto alias=planning_cast<const c::Alias>(named);
+                const auto expression=planning_cast<const c::WindowExpression>(alias->child());
+                const auto ranking=planning_cast<const c::RankingWindowFunction>(expression->window_function());
+                const auto frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+                check(ranking && frame && ranking->accepts_frame(*frame),
+                    "ranking LP retains the standard function-required frame after ignoring user options");
+            }
+        });
     };
     // Mixed specifications use separate standard Window groups. Unordered
     // and constant ordering are valid PG LP inputs, independent of PP gates.
@@ -1384,11 +1394,11 @@ void ranking_window_ingress(d::Connection &connection) {
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].filter=comparison_expression("=",integer_expression(1),integer_expression(1));});
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].function="percent_rank";bad.native_blocks[0].windows[0].type={TypeKind::Double};});
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].type={TypeKind::Integer};});
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Groups;});
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].end=NativeWindowBoundary::UnboundedFollowing;});
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Ties;});
-    reject_query([](auto &bad){auto &call=bad.native_blocks[0].windows[0];call.end=NativeWindowBoundary::Following;call.end_offset=1;});
-    reject_query([](auto &bad){auto &call=bad.native_blocks[0].windows[0];call.end=NativeWindowBoundary::Following;call.end_expression=integer_expression(1);});
+    accept_spec([](auto &bad){bad.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Groups;});
+    accept_spec([](auto &bad){bad.native_blocks[0].windows[0].end=NativeWindowBoundary::UnboundedFollowing;});
+    accept_spec([](auto &bad){bad.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Ties;});
+    accept_spec([](auto &bad){auto &call=bad.native_blocks[0].windows[0];call.end=NativeWindowBoundary::Following;call.end_offset=1;});
+    accept_spec([](auto &bad){auto &call=bad.native_blocks[0].windows[0];call.end=NativeWindowBoundary::Following;call.end_expression=integer_expression(1);});
     reject_query([](auto &bad){test::query_outputs(bad,{{"bad",window_slot(4)}});});
     reject_query([](auto &bad){test::query_outputs(bad,{{"bad",window_slot(0)}});});
     for(unsigned field=0;field<4;++field)reject_query([&](auto &bad){
@@ -1492,6 +1502,69 @@ void window_terminal_ingress(d::Connection &connection) {
     bad=test::window_terminal_query(source,2);auto foreign=std::make_shared<BoundExpression>(*bad.native_blocks[0].order[0].expression);
     foreign->integer=2;bad.native_blocks[0].order[0].expression=foreign;
     rejects([&]{build_readable_query(connection,bad);},"native window reference scope/signature");
+}
+void window_function_lp_ingress(d::Connection &connection) {
+    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"x",{TypeKind::Double},true},
+        {63,"y",{TypeKind::Double},true},{95,"flag",{TypeKind::Boolean},true}});
+    const auto find_window=[](const c::LogicalPlan::Ptr &plan) {
+        execution::PlanningBorrow<const c::Window> result;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto window=planning_cast<const c::Window>(node))result=window;});return result;
+    };
+    for(const auto &name:{"percent_rank","cume_dist"})for(bool ordered:{false,true}) {
+        auto query=test::scan_query_fixture("fractional_window",source);query.native_query_version=19;
+        NativeQueryWindow call;call.function=name;call.type={TypeKind::Double};
+        if(ordered)call.order={{test::query_column(query,1,"k"),false,false}};
+        query.native_blocks[0].windows={call};auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type={TypeKind::Double};
+        test::query_outputs(query,{{"fraction",marker}});
+        const auto plan=build_catalyst_query(connection,query);const auto window=find_window(plan);
+        const auto alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
+        const auto expression=planning_cast<const c::WindowExpression>(alias->child());
+        const auto frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+        check(plan->resolved() && plan->output()[0]->data_type()==d::LogicalType::DOUBLE && frame &&
+            frame->frame_type()==(call.function=="cume_dist"?c::RangeFrame:c::RowFrame),
+            "fractional ranking retains standard function-required peer frame and native DOUBLE output");
+        check(call.function=="cume_dist"?bool(planning_cast<const c::CumeDist>(expression->window_function())):
+            bool(planning_cast<const c::PercentRank>(expression->window_function())),"fractional calls reuse standard ranking nodes");
+        query.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Ties;
+        check(build_catalyst_query(connection,query)->resolved(),"fractional ranking ignores a user frame exclusion as PG prosupport does");
+    }
+    for(const auto &name:{"count_star","count","sum","avg","min","max","stddev_samp","stddev_pop","var_samp","var_pop",
+            "bool_and","bool_or","covar_samp","covar_pop","corr","regr_count","regr_slope","regr_intercept","regr_r2",
+            "regr_avgx","regr_avgy","regr_sxx","regr_syy","regr_sxy"})for(bool filtered:{false,true}) {
+        auto query=test::scan_query_fixture("aggregate_window",source);query.native_query_version=19;
+        NativeQueryWindow call;call.function=name;
+        const bool count=call.function=="count" || call.function=="count_star" || call.function=="regr_count";
+        const bool boolean=call.function=="bool_and" || call.function=="bool_or";
+        const bool pair=call.function=="covar_samp" || call.function=="covar_pop" || call.function=="corr" || call.function.rfind("regr_",0)==0;
+        call.type={count?TypeKind::BigInt:boolean?TypeKind::Boolean:TypeKind::Double};
+        if(call.function!="count_star")call.arguments={test::query_column(query,1,boolean?"flag":"x")};
+        if(pair)call.arguments.push_back(test::query_column(query,1,"y"));
+        call.order={{test::query_column(query,1,"k"),false,false}};
+        if(filtered)call.filter=test::query_column(query,1,"flag");
+        query.native_blocks[0].windows={call};auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type=call.type;
+        test::query_outputs(query,{{"result",marker}});
+        const auto plan=build_catalyst_query(connection,query);const auto window=find_window(plan);
+        const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());
+        const auto aggregate=planning_cast<const c::AggregateExpression>(expression->window_function());
+        check(plan->resolved() && aggregate && bool(aggregate->filter())==filtered &&
+            aggregate->aggregate_function()->children().size()==call.arguments.size(),
+            "canonical aggregate Window retains its full argument tuple and per-call FILTER");
+        if(filtered)check((*aggregate->filter())->references().subset_of(window->child()->output_set()),"Window FILTER remains in its actual child scope");
+    }
+    auto filtered=test::scan_query_fixture("fallible_window_argument",source);filtered.native_query_version=19;
+    NativeQueryWindow call;call.function="count";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
+    call.arguments={arithmetic_expression(ExpressionKind::Add,test::query_column(filtered,1,"k"),integer_expression(INT64_MAX))};
+    call.filter=test::query_column(filtered,1,"flag");filtered.native_blocks[0].windows={call};
+    test::query_outputs(filtered,{{"n",window_slot(1)}});
+    const auto plan=build_catalyst_query(connection,filtered);size_t arguments=0;
+    plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+        for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &child) {
+            if(planning_cast<const c::Add>(child)) {++arguments;check(bool(planning_cast<const c::Window>(node)),
+                "fallible filtered arguments must stay inside Window rather than an earlier Project");}
+        });
+        check(!planning_cast<const c::Filter>(node),"aggregate FILTER must not remove rows from the Window input");
+    });
+    check(plan->resolved() && arguments==1,"filtered argument retains one call occurrence");
 }
 void window_scope_lp_ingress(d::Connection &connection) {
     NativeQuery source_free;source_free.native_query_version=19;source_free.native_root=1;source_free.relational=LogicalPlan{};
@@ -1655,7 +1728,8 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
     reject([](auto &bad){auto key=std::make_shared<BoundExpression>(*bad.native_blocks[0].windows[0].partitions[0]);key->name="payload";bad.native_blocks[0].windows[0].partitions[0]=key;},"native composition column signature");
     reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=window_slot(1);},"native window reference scope/signature");
     // Existing global restrictions remain independent of partition support.
-    reject([](auto &bad){bad.native_blocks[0].windows[0].end=NativeWindowBoundary::UnboundedFollowing;},"canonical unbounded-preceding/current-row frame");
+    auto ignored_frame=query;ignored_frame.native_blocks[0].windows[0].end=NativeWindowBoundary::UnboundedFollowing;
+    check(build_catalyst_query(connection,ignored_frame,provider)->resolved(),"partitioned ranking ignores user frame bounds");
     reject([](auto &bad){bad.native_blocks[0].windows[0].arguments={test::query_column(bad,1,"k")};},"native window argument count");
     auto sliced=query;sliced.native_blocks[0].has_slice=true;sliced.native_blocks[0].limit=2;
     check(build_catalyst_query(connection,sliced,provider)->resolved(),"standard Window retains a separate terminal Limit");
@@ -2146,7 +2220,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;
