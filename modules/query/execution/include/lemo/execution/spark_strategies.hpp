@@ -127,22 +127,26 @@ private:
 };
 // SparkStrategies.scala:665-691. Ordinary SQL windows and two-phase rank limits.
 class Window final : public SparkStrategy {
-    struct GCArgs {};
+    struct GCArgs { bool require_all; };
     struct Prepared { GCArgs args; };
     friend struct catalyst::NodeFactory<Window>;
-    static Prepared prepare(PlanningOwnerAccess &) { return {}; }
+    static Prepared prepare(PlanningOwnerAccess &, bool all = false) { return {{all}}; }
 public:
-    Window(PlanningOwnerAccess &access, GCArgs &&) noexcept : SparkStrategy(access) {}
+    Window(PlanningOwnerAccess &access, GCArgs &&args) noexcept : SparkStrategy(access), require_all_(args.require_all) {}
     Candidates apply(const catalyst::LogicalPlan::Ptr &) const override;
+private:
+    const bool require_all_;
 };
 class WindowGroupLimit final : public SparkStrategy {
-    struct GCArgs {};
+    struct GCArgs { bool require_all; };
     struct Prepared { GCArgs args; };
     friend struct catalyst::NodeFactory<WindowGroupLimit>;
-    static Prepared prepare(PlanningOwnerAccess &) { return {}; }
+    static Prepared prepare(PlanningOwnerAccess &, bool all = false) { return {{all}}; }
 public:
-    WindowGroupLimit(PlanningOwnerAccess &access, GCArgs &&) noexcept : SparkStrategy(access) {}
+    WindowGroupLimit(PlanningOwnerAccess &access, GCArgs &&args) noexcept : SparkStrategy(access), require_all_(args.require_all) {}
     Candidates apply(const catalyst::LogicalPlan::Ptr &) const override;
+private:
+    const bool require_all_;
 };
 // BasicOperators' currently migrated relational cases. Remaining source cases
 // are not silently converted to one native whole-query operator.

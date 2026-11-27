@@ -28,7 +28,7 @@ PlanningBorrow<const SortAggregateExec> make_sort_aggregate(
     std::vector<PlanningBorrow<const catalyst::AggregateExpression>>,
     SparkPlan::Attributes, int32_t,
     std::vector<PlanningBorrow<const catalyst::NamedExpression>>, SparkPlan::Ptr,
-    catalyst::AliasProjectionOptions);
+    catalyst::AliasProjectionOptions, bool);
 }
 // Scala trait linearization: Sort supplies the ordering-aware unary base;
 // hash variants use the default partition-only base. Both retain one tree
@@ -43,6 +43,7 @@ public:
     using AggregateList = std::vector<PlanningBorrow<const catalyst::AggregateExpression>>;
     virtual std::optional<Expressions> required_child_distribution_expressions() const = 0;
     virtual bool is_streaming() const = 0;
+    virtual bool require_all_cluster_keys_for_distribution() const { return false; }
     virtual std::optional<int32_t> num_shuffle_partitions() const = 0;
     virtual NamedList grouping_expressions() const = 0;
     virtual AggregateList aggregate_expressions() const = 0;
@@ -84,12 +85,12 @@ public:
                 "Expected to set the number of partitions before constructing required child distribution!");
             throw std::logic_error("Stateful streaming aggregate distribution is outside the batch Task backend");
         }
-        return {catalyst::NodeFactory<catalyst::ClusteredDistribution>::make(access, *expressions)};
+        return {catalyst::NodeFactory<catalyst::ClusteredDistribution>::make(access, *expressions, require_all_cluster_keys_for_distribution())};
     }
     PlanningBorrow<const SortAggregateExec> to_sort_aggregate() const {
         return detail::make_sort_aggregate(required_child_distribution_expressions(), is_streaming(),
             num_shuffle_partitions(), grouping_expressions(), aggregate_expressions(), aggregate_attributes(),
-            initial_input_buffer_offset(), result_expressions(), this->child(), this->alias_projection_options());
+            initial_input_buffer_offset(), result_expressions(), this->child(), this->alias_projection_options(), require_all_cluster_keys_for_distribution());
     }
     std::string verbose_string_with_operator_id(size_t max_fields = 25) const override {
         return "\n" + this->formatted_node_name() + '\n' + field("Input", as_expressions(this->child()->output()), max_fields) + '\n' +

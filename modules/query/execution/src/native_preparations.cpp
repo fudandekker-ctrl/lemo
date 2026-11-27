@@ -211,7 +211,7 @@ SparkPlan::Ptr materialize_window_partition_keys(const SparkPlan::Ptr &plan) {
         }
         auto input=c::NodeFactory<ProjectExec>::make(access,std::move(values),window_node->child());
         if(const auto logical=window_node->child()->logical_link())input->set_logical_link(logical);
-        auto prepared=c::NodeFactory<window::WindowExec>::make(access,std::move(windows),partitions,window_node->order_spec(),input);
+        auto prepared=c::NodeFactory<window::WindowExec>::make(access,std::move(windows),partitions,window_node->order_spec(),input,window_node->require_all_cluster_keys_for_distribution());
         prepared->copy_tags_from(*window_node);
         if(const auto logical=window_node->logical_link())prepared->set_logical_link(logical);
         ProjectExec::NamedList output;
@@ -613,7 +613,7 @@ SparkPlan::Ptr prepare_native_window_frames(const SparkPlan::Ptr &plan) {
             window::WindowExec::NamedList expressions;
             for(auto index:group.indices)expressions.push_back(rewritten[index]);
             result=c::NodeFactory<window::WindowExec>::make(access,std::move(expressions),
-                window_node->partition_spec(),window_node->order_spec(),result);
+                window_node->partition_spec(),window_node->order_spec(),result,window_node->require_all_cluster_keys_for_distribution());
         }
         ProjectExec::NamedList output;
         for(const auto &attribute:window_node->output())output.push_back(attribute);

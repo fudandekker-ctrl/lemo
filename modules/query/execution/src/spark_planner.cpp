@@ -26,12 +26,12 @@ namespace lemo::execution {
 SparkPlannerSettings::Stored SparkPlannerSettings::store(PlanningOwnerAccess &access, const SparkPlannerSettings &value) {
     return {JoinSelectionConfig::store(access, value.join_selection),
         catalyst::FieldCodec<catalyst::CollapseProjectOptions>::store(access, value.scan_projection),
-        value.leaf_node_default_parallelism, value.top_k_sort_fallback_threshold};
+        value.leaf_node_default_parallelism, value.top_k_sort_fallback_threshold, value.require_all_cluster_keys};
 }
 SparkPlannerSettings SparkPlannerSettings::read(PlanningOwnerAccess &access, const Stored &stored) {
     return {JoinSelectionConfig::read(access, std::get<0>(stored)),
         catalyst::FieldRead<catalyst::CollapseProjectOptionsStored>::read(access, std::get<1>(stored)),
-        std::get<2>(stored), std::get<3>(stored)};
+        std::get<2>(stored), std::get<3>(stored), std::get<4>(stored)};
 }
 SparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, SparkPlannerSettings settings,
         SparkPlannerBackend::Ptr backend, PlanningBorrow<const sql::ExperimentalMethods> experimental) {
@@ -53,7 +53,8 @@ SparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, 
         catalyst::NodeFactory<datasources::v2::DataSourceV2Strategy>::make(access, settings.scan_projection),
         catalyst::NodeFactory<SpecialLimits>::make(access, settings.top_k_sort_fallback_threshold),
         catalyst::NodeFactory<Aggregation>::make(access, backend),
-        catalyst::NodeFactory<Window>::make(access), catalyst::NodeFactory<WindowGroupLimit>::make(access),
+        catalyst::NodeFactory<Window>::make(access, settings.require_all_cluster_keys),
+        catalyst::NodeFactory<WindowGroupLimit>::make(access, settings.require_all_cluster_keys),
         catalyst::NodeFactory<JoinSelection>::make(access, settings.join_selection, backend),
         catalyst::NodeFactory<columnar::InMemoryScans>::make(access, settings.scan_projection),
         catalyst::NodeFactory<BasicOperators>::make(access, settings.leaf_node_default_parallelism)};

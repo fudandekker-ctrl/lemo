@@ -22,11 +22,11 @@ class WindowExec final : public WindowExecBase {
     using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
     using StoredOrdering = std::vector<cppgc::Member<const catalyst::SortOrder>>;
     using StoredNamed = std::vector<cppgc::Member<const catalyst::NamedExpression>>;
-    using Stored = std::tuple<StoredNamed, StoredExpressions, StoredOrdering>;
+    using Stored = std::tuple<StoredNamed, StoredExpressions, StoredOrdering, bool>;
     struct GCArgs { GCBase base; Stored fields; };
     struct Prepared { GCArgs args; };
     friend struct catalyst::NodeFactory<WindowExec>;
-    static Prepared prepare(PlanningOwnerAccess &, NamedList, Expressions, catalyst::SortOrder::Ordering, Ptr);
+    static Prepared prepare(PlanningOwnerAccess &, NamedList, Expressions, catalyst::SortOrder::Ordering, Ptr, bool = false);
 public:
     WindowExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
     void Trace(cppgc::Visitor *visitor) const override { WindowExecBase::Trace(visitor); fields_.Trace(visitor); }
@@ -42,6 +42,7 @@ public:
         auto access = catalyst::CurrentAccess::get();
         return catalyst::FieldRead<StoredOrdering>::read(access, std::get<2>(fields_.get<0>()));
     }
+    bool require_all_cluster_keys_for_distribution() const override { return std::get<3>(fields_.get<0>()); }
     std::string node_name() const override { return "Window"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25) + "," + child()->as_code(); }
