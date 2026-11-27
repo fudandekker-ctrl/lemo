@@ -1516,7 +1516,7 @@ to_rdd 先取得 executed_plan，再进入真实 session active scope，核实 S
 
 ### 真实 SQLExecutionRDD → EP
 
-[入口适配](../../modules/query/integration/include/lemo/cli/native_rdd_execution.hpp)只接实际 SQLExecutionRDD 与 final NativeDataSourceRDD/NativeNarrowRDD/NativeShuffledRDD/NativeJoinRDD；校验 wrapper 的公开 sql_rdd 与原依赖一致、同 Context/服务、真实窄依赖与已登记的typed宽依赖、连续完整父分区域、无 cache/已物化checkpoint，以及原固定分片全集覆盖。source mapping 当前必须为显式full-width identity；不猜裁剪重排。Source/Value/Computation IDs在本次编译显式分配，不转换RDD/ExprId。
+[入口适配](../../modules/query/integration/include/lemo/cli/detail/native_rdd_lowering.hpp)只接实际 SQLExecutionRDD 与 final NativeDataSourceRDD/NativeNarrowRDD/NativeShuffledRDD/NativeJoinRDD；校验 wrapper 的公开 sql_rdd 与原依赖一致、同 Context/服务、真实窄依赖与已登记的typed宽依赖、连续完整父分区域、无 cache/已物化checkpoint，以及原固定分片全集覆盖。source mapping 当前必须为显式full-width identity；不猜裁剪重排。Source/Value/Computation IDs在本次编译显式分配，不转换RDD/ExprId。
 
 入口沿真实RDD依赖DAG按Source、Shuffle与Join边界收集有序region，每个region内保留实际Filter/Project步骤与原父分区域；跨边界必须是同一个NativeShuffledRDD及其真实父，不把RDD ID/ExprId当编译ID。纯Scan用Source Spec，区域内Filter/Project用逐步LocalRegionSpec/PartitionLocal；无额外本地步骤的真实Shuffle reader用Exchange/Gather或Hash Spec。Source外部slot只声明原固定输入，Shuffle slot只声明实际producer输出，不贴假Source标签或在普通算子间添加物化。selected Spec按真实external output resolver校验后，共用原lower_execution_regions的selector/compiler/expander与正式validation；没有旧PP重新选择Exchange/Sort。
 

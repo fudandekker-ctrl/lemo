@@ -1,3 +1,4 @@
+#include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/cli/native_source_aqe_observer.hpp"
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/cli/native_aqe_shuffle_read.hpp"

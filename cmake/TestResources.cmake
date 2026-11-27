@@ -1,7 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND lemo_label_tests)
 lemo_label_tests(resource_1
-  query_compilation_api native_read_api task_contracts metadata_model query_preparation
+  query_compilation_api native_read_api native_read_result_api task_contracts metadata_model query_preparation
   native_materialization_failure
   catalyst_planning_deferred catalyst_managed_rules catalyst_planning_sql_conf planning_failure_record
   planning_collector planning_heap

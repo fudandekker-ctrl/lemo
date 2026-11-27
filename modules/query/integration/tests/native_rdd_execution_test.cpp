@@ -15,7 +15,7 @@
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/rdd/dependency.hpp"
-#include "lemo/cli/native_rdd_execution.hpp"
+#include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/master/execution_regions.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/plan/source_inputs.hpp"
@@ -54,6 +54,12 @@
 #include <iostream>
 #include <mutex>
 #include <type_traits>
+static_assert(std::is_aggregate_v<lemo::NativeRDDExecution> &&
+    std::is_aggregate_v<lemo::NativeReadCompilationResult>, "lowering products remain plain aggregate values");
+static_assert(std::is_convertible_v<lemo::NativeRDDExecution, lemo::NativeReadCompilationResult> &&
+    !std::is_convertible_v<lemo::NativeReadCompilationResult, lemo::NativeRDDExecution>,
+    "public compilation results cannot manufacture internal lowering proofs");
+
 namespace {
 using namespace lemo;
 namespace c = catalyst;

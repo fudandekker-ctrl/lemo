@@ -1,7 +1,7 @@
 #pragma once
 #include "lemo/plan/physical_lowering.hpp"
 #include "lemo/plan/capacity.hpp"
-#include "lemo/cli/native_rdd_execution.hpp"
+#include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/master/execution_regions.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 namespace lemo { class NativeCartesianPlanningRDD; class NativeJoinPlanningRDD; class NativeWindowPlanningRDD; }

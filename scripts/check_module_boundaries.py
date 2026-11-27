@@ -174,6 +174,10 @@ def main():
                 errors.append(f"{source.relative_to(ROOT)}: unknown module {source_owner}")
                 continue
             text = source.read_text()
+            if source_owner != "cli":
+                for name in includes(text):
+                    if include_target(source, name) == PUBLIC_HEADERS.get("lemo/cli/detail/native_rdd_lowering.hpp"):
+                        errors.append(f"{source.relative_to(ROOT)}: internal lowering contract belongs to query integration")
             if source_owner == "worker":
                 for name in includes(text):
                     if name in {"lemo/native_planning/query.hpp", "lemo/native_planning/query_binding.hpp",
@@ -230,6 +234,29 @@ def main():
                            or native_batch_api or metrics_receipt or metrics_tap or write_exception or query_wire_adapter)
                 if source_owner not in {"cli", "application"} and not allowed:
                     errors.append(f"{source.relative_to(ROOT)}: {source_owner} must not include {name}")
+    # Public compilation results may expose values, but never an RDD/PP graph
+    # or the internal lowering API through a transitive include. The configured
+    # read application still accepts advanced planning options; it must only
+    # hide lowering products/proofs, not those established configuration types.
+    result_forbidden = {"lemo/cli/detail/native_rdd_lowering.hpp", "lemo/execution/planning_rdd.hpp",
+                        "lemo/execution/spark_plan.hpp", "lemo/catalyst/plans/query_plan.hpp", "lemo/rdd/rdd.hpp"}
+    for entry, denied in (("native_read_result.hpp", result_forbidden),
+                          ("native_read_planning.hpp", {"lemo/cli/detail/native_rdd_lowering.hpp"})):
+        pending = [ROOT / MODULES["cli"] / "include/lemo/cli" / entry]
+        denied_paths = {PUBLIC_HEADERS[name] for name in denied if name in PUBLIC_HEADERS}
+        seen = set()
+        while pending:
+            source = pending.pop()
+            if source in seen:
+                continue
+            seen.add(source)
+            text = source.read_text()
+            for name in includes(text):
+                target = include_target(source, name)
+                if name in denied or target in denied_paths:
+                    errors.append(f"public {entry} reaches internal planning/lowering header: {source.relative_to(ROOT)}: {name}")
+                if target.is_relative_to(ROOT) and target.is_file():
+                    pending.append(target)
     # The production frontend's public plan closure cannot pull Stage/Task or
     # physical storage APIs back in through an indirect include.
     pending = [ROOT / "modules/query/plan/include/lemo/plan/native_query.hpp",

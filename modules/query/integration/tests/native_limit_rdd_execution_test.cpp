@@ -1,3 +1,4 @@
+#include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include <cstdlib>
 #include "lemo/master/task_scheduler.hpp"
 #include <unistd.h>

@@ -1,6 +1,6 @@
 #pragma once
 #include "lemo/cli/native_result_action.hpp"
-#include "lemo/cli/native_rdd_execution.hpp"
+#include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/cli/planning_request_context.hpp"
 #include "lemo/execution/query_execution.hpp"
 

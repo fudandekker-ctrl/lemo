@@ -785,6 +785,42 @@ class Contracts(unittest.TestCase):
                 self.assertEqual(boundaries.main(), 1)
             self.assertIn('duplicate public include spelling: lemo/protocol/result_batch.hpp', errors.getvalue())
             duplicate.unlink()
+            # Public results and the read application may not re-export the
+            # internal proof/entry, including via a value header's indirect edge.
+            result = root / 'modules/query/integration/include/lemo/cli/native_read_result.hpp'
+            original_result = result.read_text()
+            result.write_text(original_result + '\n#include <lemo/cli/detail/native_rdd_lowering.hpp>\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('public native_read_result.hpp reaches internal planning/lowering header', errors.getvalue())
+            self.assertIn('public native_read_planning.hpp reaches internal planning/lowering header', errors.getvalue())
+            result.write_text(original_result)
+            result.write_text(original_result + '\n#include "lowering_leak.inc"\n')
+            indirect = result.with_name('lowering_leak.inc')
+            indirect.write_text('#include "detail/native_rdd_lowering.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('public native_read_result.hpp reaches internal planning/lowering header', errors.getvalue())
+            self.assertIn('public native_read_planning.hpp reaches internal planning/lowering header', errors.getvalue())
+            result.write_text(original_result)
+            indirect.unlink()
+            schema = root / 'modules/query/catalyst/include/lemo/catalyst/plans/plan_schema.hpp'
+            original_schema = schema.read_text()
+            schema.write_text(original_schema + '\n#include "lemo/catalyst/plans/query_plan.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('public native_read_result.hpp reaches internal planning/lowering header', errors.getvalue())
+            schema.write_text(original_schema)
+            probe = root / 'modules/application/src/lowering_leak.inc'
+            probe.write_text('#include "lemo/cli/detail/native_rdd_lowering.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('internal lowering contract belongs to query integration', errors.getvalue())
+            probe.unlink()
             # Engine-free frontend closure must follow private relative .inc
             # edges too, not only public lemo/... header names.
             query = root / 'modules/query/plan/include/lemo/plan/native_query.hpp'

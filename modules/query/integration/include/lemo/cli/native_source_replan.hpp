@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/cli/native_rdd_execution.hpp"
+#include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/cli/native_source_aqe_observer.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/shuffle_partition_spec.hpp"

@@ -53,7 +53,7 @@ macro(lemo_register_engine_tests_part_018)
 # Included in the root source scope; original ordering/conditions are preserved.
 
   add_executable(native_sort_aggregate_rdd_test modules/engine/duckdb/tests/native_sort_aggregate_rdd_test.cpp)
-  target_link_libraries(native_sort_aggregate_rdd_test PRIVATE lemo_spark_read_application lemo_master lemo_spark_task lemo_catalyst_ingress lemo_table lemo_storage lemo_query_compilation lemo_native_aqe_observer)
+  target_link_libraries(native_sort_aggregate_rdd_test PRIVATE lemo_spark_read_application lemo_master lemo_spark_task lemo_catalyst_ingress lemo_table lemo_storage lemo_query_compilation lemo_native_rdd_lowering lemo_native_aqe_observer)
   add_test(NAME native_sort_aggregate_rdd COMMAND native_sort_aggregate_rdd_test)
   set_tests_properties(native_sort_aggregate_rdd PROPERTIES TIMEOUT 90)
 endmacro()

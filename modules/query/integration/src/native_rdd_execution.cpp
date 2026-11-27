@@ -1912,7 +1912,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         }
         result_binding.reads_.push_back({requested.path,requested.occurrence,issued->second});
     }
-    return {std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids),std::move(result_binding)};
+    return {{std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids)},std::move(result_binding)};
 }
 
 NativeShuffleQueryStageBinding NativeResultPlanBinding::source_shuffle(execution::PlanningOwnerAccess &access,

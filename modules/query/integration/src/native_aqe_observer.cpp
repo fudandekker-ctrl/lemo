@@ -1,5 +1,4 @@
 #include "lemo/cli/native_aqe_observer.hpp"
-#include "native_rdd_graph_compiler.hpp"
 #include "lemo/cli/native_source_aqe_observer.hpp"
 #include "lemo/master/native_job.hpp"
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
@@ -488,13 +487,6 @@ private:
 };
 } // namespace lemo::native_aqe_detail
 namespace lemo {
-NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr root,
-    physical::PlanIdentity identity, physical::SessionId session, const std::optional<Schema> &storage_output_schema,
-    execution::PlanningDispatcher owner, NativeJobCaptures *captures, const std::vector<NativeRDDPath> &source_read_paths) {
-    return NativeRDDGraphCompiler::lower(root, identity, session, storage_output_schema, std::move(owner),
-        captures, source_read_paths, make_native_shuffle_query_stage_observer);
-}
-
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(std::vector<NativeShuffleQueryStageBinding> bindings) {
     return make_native_shuffle_query_stage_observer(std::move(bindings), execution::CurrentAccess::get().dispatcher());
 }

@@ -6,7 +6,7 @@
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/native_planning/task.hpp"
-#include "lemo/cli/native_rdd_execution.hpp"
+#include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/rdd/dynamic_variable.hpp"
 #include "lemo/execution/native_preparations.hpp"

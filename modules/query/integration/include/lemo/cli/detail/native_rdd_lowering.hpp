@@ -1,11 +1,13 @@
 #pragma once
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/execution/planning_rdd.hpp"
-#include "lemo/master/compiled_query.hpp"
-#include "lemo/plan/physical_types.hpp"
-#include "lemo/catalyst/plans/query_plan.hpp"
-#include "lemo/rdd/rdd.hpp"
-namespace duckdb { class DataChunk; }
+#include "lemo/cli/native_read_result.hpp"
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
+
 namespace lemo {
 struct NativeRDDExecution;
 struct NativeShuffleQueryStageBinding;
@@ -47,13 +49,11 @@ private:
     execution::PlanningObjectIdentity plan_;
     std::shared_ptr<const ExecutionPlanValidation> validation_;
 };
-// Compiler/frontend metadata only. Storage Schema keeps unique slot labels;
-// public names, ExprIds and repeated ordinals remain independent of that wire.
-struct NativeRDDExecution {
-    CompiledQuery query;
-    physical::ResultContract result;
-    catalyst::PlanSchema public_schema;
-    std::vector<catalyst::ExprId> output_expr_ids;
+// Integration-only lowering product. The base is the public compilation value;
+// the proof stays with Result/AQE collaborators and is never exported to callers.
+// Value inheritance preserves the existing internal field access and copying;
+// there is no polymorphic ownership or second copy of the compiled query.
+struct NativeRDDExecution : NativeReadCompilationResult {
     NativeResultPlanBinding result_plan;
 };
 // Consume the owner-local SQLPlanningRDD and its native planning views; export
