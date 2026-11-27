@@ -4654,7 +4654,8 @@ void trunc_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("x")},dbl)));},"numeric input");
 }
 void date_extract_lp_ingress(d::Connection &connection) {
-    const DataType varchar{TypeKind::Varchar},date{TypeKind::Date},bigint{TypeKind::BigInt},dbl{TypeKind::Double};
+    const DataType varchar{TypeKind::Varchar},date{TypeKind::Date},bigint{TypeKind::BigInt},dbl{TypeKind::Double},
+        timestamp{TypeKind::Timestamp},time{TypeKind::Time};
     const auto text=[&](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;return std::make_shared<const BoundExpression>(literal);
     };
@@ -4669,6 +4670,15 @@ void date_extract_lp_ingress(d::Connection &connection) {
     const auto source=cast_expression(text("2024-02-03"),date);
     struct Case {Expression field,source;DataType type;std::string sql;std::optional<double> expected;};
     const std::vector<Case> cases{
+        {text("epoch"),cast_expression(text("1970-01-01 00:00:00.125"),timestamp),dbl,"date_part('epoch',TIMESTAMP '1970-01-01 00:00:00.125')",0.125},
+        {text("second"),cast_expression(text("2024-02-03 12:34:56.125"),timestamp),bigint,"date_part('second',TIMESTAMP '2024-02-03 12:34:56.125')",56},
+        {text("microseconds"),cast_expression(text("12:34:56.125"),time),bigint,"date_part('microseconds',TIME '12:34:56.125')",56125000},
+        {text("epoch"),cast_expression(text("00:00:00.125"),time),dbl,"date_part('epoch',TIME '00:00:00.125')",0.125},
+        {text("year"),cast_expression(text("infinity"),timestamp),bigint,"date_part('year','infinity'::TIMESTAMP)",{}},
+        {text("year"),null_expression(timestamp),dbl,"date_part('year',NULL::TIMESTAMP)",{}},
+        {text("not_a_field"),null_expression(time),dbl,"date_part('not_a_field',NULL::TIME)",{}},
+        {null_expression(varchar),cast_expression(text("bad"),timestamp),dbl,"date_part(NULL::VARCHAR,CAST('bad' AS TIMESTAMP))",{}},
+        {null_expression(varchar),cast_expression(text("bad"),time),dbl,"date_part(NULL::VARCHAR,CAST('bad' AS TIME))",{}},
         {text("year"),source,bigint,"date_part('year',DATE '2024-02-03')",2024},
         {text("MONTH"),source,bigint,"date_part('MONTH',DATE '2024-02-03')",2},
         {text("dow"),source,bigint,"date_part('dow',DATE '2024-02-03')",6},
@@ -4708,6 +4718,38 @@ void date_extract_lp_ingress(d::Connection &connection) {
     const auto *function=dynamic_cast<const d::BoundFunctionExpression *>(compiled.get());
     const auto *slot=function && function->GetChildren().size()==1?dynamic_cast<const d::BoundReferenceExpression *>(function->GetChildren()[0].get()):nullptr;
     check(slot && slot->Index()==0 && function->GetReturnType()==d::LogicalType::BIGINT,"DATE EXTRACT binds the actual source into the fixed unary position");
+    for(const auto &source_type:std::vector<DataType>{timestamp,time}) {
+        auto row=test::scan_query_fixture("temporal_extract",TableDefinition({},{{1,"t",source_type,true}}));
+        test::query_outputs(row,{{"v",call(text("epoch"),test::query_column(row,1,"t"),dbl)}});
+        const auto temporal=admitted_scalar_query(connection,decode_native_query(encode_native_query(row)));
+        const auto node=planning_cast<const c::Extract>(value_of(temporal));
+        const auto body=planning_cast<const c::ApplyFunctionExpression>(node->replacement());
+        check(body && body->function()->input_types()[0].native_type==decode_duckdb_type(source_type),
+            "temporal Extract definition retains its exact input type");
+        const auto fields=planning_cast<const c::Project>(temporal)->child()->output();
+        const auto native=CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(node);
+        const auto *kernel=dynamic_cast<const d::BoundFunctionExpression *>(native.get());
+        const auto *input=kernel && kernel->GetChildren().size()==1?dynamic_cast<const d::BoundReferenceExpression *>(kernel->GetChildren()[0].get()):nullptr;
+        check(input && input->Index()==0 && input->GetReturnType()==decode_duckdb_type(source_type) && native->GetReturnType()==d::LogicalType::DOUBLE,
+            "temporal Extract compiles the original TIME/TIMESTAMP slot without DATE conversion");
+        const auto wrong=body->with_new_children({planning_node<c::Literal>(d::Value(d::LogicalType::DATE))});
+        rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(wrong);},"require rebinding");
+        BoundExpression marker{ExpressionKind::Scalar,source_type,true};marker.name="__cspark_native_subquery";marker.integer=1;
+        BoundExpression member{ExpressionKind::Scalar,{TypeKind::Boolean},true};member.name="in";
+        member.children={call(text("epoch"),std::make_shared<const BoundExpression>(marker),dbl),cast_expression(text("0.125"),dbl)};
+        NativeQuery nested;nested.native_query_version=24;nested.native_root=2;nested.relational=LogicalPlan{};
+        NativeQueryBlock child;child.parent=2;child.output_schema={{1,"t",source_type,false}};
+        child.projections={{"t",cast_expression(text(source_type==timestamp?"1970-01-01 00:00:00.125":"00:00:00.125"),source_type)}};
+        NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+        root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(member)}};
+        nested.native_blocks={child,root};
+        const auto nested_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(nested)));
+        check(value_of(nested_plan)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),
+            "temporal Extract IN type probe keeps its real scalar subquery without compiling it");
+        const auto invalid_numeric=call(text("epoch"),test::query_column(row,1,"t"),{TypeKind::Decimal,38,0});
+        test::query_outputs(row,{{"v",invalid_numeric}});
+        rejects([&]{(void)build_catalyst_query(connection,row);},"native prepared result type");
+    }
     const auto changed_body=apply->with_new_children({planning_node<c::Literal>(d::Value(d::LogicalType::DATE))});
     const auto changed=extract->with_new_children({changed_body});const auto changed_value=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(changed);
     check(changed_value.IsNull() && changed_value.type()==d::LogicalType::BIGINT,"rewriting an already bound unary source to NULL preserves its bound BIGINT type");
@@ -4731,8 +4773,9 @@ void date_extract_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("not_a_field"),source,bigint)));},"specifier");
     auto bad_field=query;test::query_outputs(bad_field,{{"v",call(test::query_column(query,1,"f"),test::query_column(query,1,"d"),bigint)}});
     rejects([&]{(void)admitted_scalar_query(connection,bad_field);},"fixed VARCHAR field literal");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("year"),text("2024-02-03"),bigint)));},"plain DATE source");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("year"),null_expression({TypeKind::Timestamp}),bigint)));},"plain DATE source");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("year"),text("2024-02-03"),bigint)));},"plain DATE, TIMESTAMP or TIME source");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("year"),null_expression({TypeKind::TimestampTz}),bigint)));},"plain DATE, TIMESTAMP or TIME source");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("year"),cast_expression(text("12:34:56"),time),bigint)));},"not recognized");
     BoundExpression missing{ExpressionKind::Scalar,bigint,true};missing.name="date_extract";
     rejects([&]{(void)admitted_scalar_query(connection,query_for(std::make_shared<const BoundExpression>(missing)));},"arity");
 }

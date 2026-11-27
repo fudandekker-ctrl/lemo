@@ -701,8 +701,9 @@ duckdb::unique_ptr<duckdb::Expression> concat_ws_template(duckdb::Connection &co
 duckdb::unique_ptr<duckdb::Expression> bind_extract_arguments(duckdb::Connection &connection,
         const duckdb::Value &field,duckdb::unique_ptr<duckdb::Expression> source) {
     if(field.type().HasAlias() || field.type().HasExtensionInfo() || !field.type().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) || !source ||
-            !source->GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::DATE))
-        throw std::invalid_argument("Extract binding requires VARCHAR field and DATE source");
+            (source->GetReturnType()!=duckdb::LogicalType::DATE && source->GetReturnType()!=duckdb::LogicalType::TIMESTAMP &&
+                source->GetReturnType()!=duckdb::LogicalType::TIME) || source->GetReturnType().HasAlias() || source->GetReturnType().HasExtensionInfo())
+        throw std::invalid_argument("Extract binding requires VARCHAR field and plain DATE, TIMESTAMP or TIME source");
     duckdb::unique_ptr<duckdb::Expression> result;
     connection.context->RunFunctionInTransaction([&] {
         auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
@@ -724,15 +725,15 @@ duckdb::unique_ptr<duckdb::Expression> bind_extract_arguments(duckdb::Connection
         result=binder.BindScalarFunction(entry,std::move(args),error);if(!result)error.Throw();
     });return result;
 }
-duckdb::unique_ptr<duckdb::Expression> extract_template(duckdb::Connection &connection,const std::string &field) {
+duckdb::unique_ptr<duckdb::Expression> extract_template(duckdb::Connection &connection,const std::string &field,const duckdb::LogicalType &source_type) {
     auto result=bind_extract_arguments(connection,duckdb::Value(field),
-        duckdb::make_uniq<duckdb::BoundReferenceExpression>(duckdb::LogicalType::DATE,0));
+        duckdb::make_uniq<duckdb::BoundReferenceExpression>(source_type,0));
     const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(result.get());
     if(!function || function->BindInfo() || function->GetChildren().size()!=1 ||
             (result->GetReturnType()!=duckdb::LogicalType::BIGINT && result->GetReturnType()!=duckdb::LogicalType::DOUBLE))
         throw std::invalid_argument("Extract fixed field did not bind its native unary kernel");
     const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[0].get());
-    if(!slot || slot->Index()!=0 || slot->GetReturnType()!=duckdb::LogicalType::DATE)
+    if(!slot || slot->Index()!=0 || !slot->GetReturnType().EqualsIncludingCollation(source_type))
         throw std::invalid_argument("Extract native unary slot changed");
     return result;
 }
@@ -932,28 +933,29 @@ private:
 // DatePartBind erases the constant field and changes the unary kernel/name.
 // Rebind from the authenticated DatePart family instead of looking up that name.
 class ExtractDefinition final : public catalyst::NativeScalarFunction {
-    using Fields=catalyst::PlanningFields<std::string,catalyst::QualifiedNative<catalyst::AnnotatedType>,catalyst::QualifiedNative<NativeExpressionSnapshot>>;
+    using Fields=catalyst::PlanningFields<std::string,catalyst::QualifiedNative<catalyst::AnnotatedType>,catalyst::QualifiedNative<NativeExpressionSnapshot>,catalyst::QualifiedNative<catalyst::AnnotatedType>>;
     struct GCArgs { Fields fields; };
     friend struct catalyst::NodeFactory<ExtractDefinition>;
-    static GCArgs prepare(catalyst::PlanningOwnerAccess &,std::string field,NativeExpressionSnapshot snapshot) {
+    static GCArgs prepare(catalyst::PlanningOwnerAccess &,std::string field,catalyst::AnnotatedType source_type,NativeExpressionSnapshot snapshot) {
         auto result=catalyst::qualify_native(catalyst::AnnotatedType{snapshot.properties.type});
-        return {Fields(std::make_tuple(std::move(field),std::move(result),catalyst::qualify_native(std::move(snapshot))))};
+        return {Fields(std::make_tuple(std::move(field),std::move(result),catalyst::qualify_native(std::move(snapshot)),
+            catalyst::qualify_native(std::move(source_type))))};
     }
 public:
     ExtractDefinition(catalyst::PlanningOwnerAccess &access,GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access),fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { catalyst::NativeScalarFunction::Trace(v);fields_.Trace(v); }
-    std::vector<catalyst::AnnotatedType> input_types() const override { return {{duckdb::LogicalType::DATE}}; }
+    std::vector<catalyst::AnnotatedType> input_types() const override { return {fields_.get<3>().get()}; }
     const catalyst::AnnotatedType &result_type() const override { return fields_.get<1>().get(); }
     const std::string &debug_name() const override { return fields_.get<0>(); }
     bool deterministic() const override { return snapshot().properties.consistent && !snapshot().properties.volatile_expression; }
     bool throwable() const override { return snapshot().properties.can_throw; }
     bool equals(const catalyst::NativeScalarFunction &other) const override {
         const auto *node=dynamic_cast<const ExtractDefinition *>(&other);
-        return node && fields_.get<0>()==node->fields_.get<0>() && same_extract_snapshot(snapshot(),node->snapshot());
+        return node && fields_.get<0>()==node->fields_.get<0>() && input_types()==node->input_types() && same_extract_snapshot(snapshot(),node->snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(fields_.get<0>()) ^ std::hash<std::string>{}(snapshot().payload); }
     duckdb::unique_ptr<duckdb::Expression> restore(duckdb::Connection &connection) const {
-        auto current=extract_template(connection,fields_.get<0>());
+        auto current=extract_template(connection,fields_.get<0>(),fields_.get<3>().get().native_type);
         if(!same_extract_snapshot(snapshot(),snapshot_native_expression(connection,*current)))
             throw std::invalid_argument("Extract native binding environment changed");
         return current;
@@ -1467,12 +1469,13 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_trunc_function(duckdb::Con
 }
 catalyst::PlanningBorrow<const catalyst::Expression> bind_native_extract_replacement(duckdb::Connection &connection,
         const duckdb::Value &field,catalyst::PlanningBorrow<const catalyst::Expression> source) {
-    if(!source || !source->resolved() || !source->data_type().EqualsIncludingCollation(duckdb::LogicalType::DATE) || source->data_type().HasAlias() ||
+    if(!source || !source->resolved() || (source->data_type()!=duckdb::LogicalType::DATE && source->data_type()!=duckdb::LogicalType::TIMESTAMP &&
+                source->data_type()!=duckdb::LogicalType::TIME) || source->data_type().HasAlias() ||
             source->data_type().HasExtensionInfo() || source->type_annotations())
-        throw std::invalid_argument("Extract requires plain resolved DATE source");
+        throw std::invalid_argument("Extract requires plain resolved DATE, TIMESTAMP or TIME source");
     duckdb::unique_ptr<duckdb::Expression> probe;
     if(!field.IsNull() && source->foldable())probe=CatalystExpressionCompiler(connection,catalyst::AttributeSeq({})).compile(source);
-    else probe=duckdb::make_uniq<duckdb::BoundReferenceExpression>(duckdb::LogicalType::DATE,0);
+    else probe=duckdb::make_uniq<duckdb::BoundReferenceExpression>(source->data_type(),0);
     auto actual=bind_extract_arguments(connection,field,std::move(probe));
     auto access=execution::CurrentAccess::get();
     if(const auto *constant=dynamic_cast<const duckdb::BoundConstantExpression *>(actual.get())) {
@@ -1480,10 +1483,10 @@ catalyst::PlanningBorrow<const catalyst::Expression> bind_native_extract_replace
             throw std::invalid_argument("Extract native constant binding changed");
         return catalyst::NodeFactory<catalyst::Literal>::make(access,constant->GetValue());
     }
-    const auto name=field.GetValue<std::string>();auto fixed=extract_template(connection,name);
+    const auto name=field.GetValue<std::string>();auto fixed=extract_template(connection,name,source->data_type());
     if(!actual->GetReturnType().EqualsIncludingCollation(fixed->GetReturnType()))
         throw std::invalid_argument("Extract actual binding result type differs from its fixed field");
-    auto function=catalyst::NodeFactory<ExtractDefinition>::make(access,name,snapshot_native_expression(connection,*fixed));
+    auto function=catalyst::NodeFactory<ExtractDefinition>::make(access,name,catalyst::AnnotatedType(source->data_type()),snapshot_native_expression(connection,*fixed));
     return catalyst::NodeFactory<catalyst::ApplyFunctionExpression>::make(access,function,catalyst::Expression::Children{source});
 }
 bool is_native_extract_function(const catalyst::NativeScalarFunction &function) {

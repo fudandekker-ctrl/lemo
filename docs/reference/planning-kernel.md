@@ -969,13 +969,53 @@ function.cpp/.hpp、function_binder.cpp 与 cast_rules.cpp 提供类型/NULL/错
 子查询探针、generic read 拒绝及输入/arity/转换错误。未编译、未执行测试，完整输入/
 环境/组合与运行仍归 LP-BOUND-07/10，不能据有限接线关闭整个 SQL 表达式域。
 
+<a id="bound-temporal-extract"></a>
+### TIMESTAMP / TIME EXTRACT（LP-BOUND-80，源码已接，运行未验）
+
+本项将 LP-BOUND-76 的固定字段 Extract 扩展到当前公开的非时区 TIMESTAMP、TIME，
+继续以标准 RuntimeReplaceable 的 field/source 原参数和单 replacement 表达；没有
+新增 LP 类、协议、执行阶段或 PP。plain DATE 兼容路径保留，TIMESTAMPTZ、interval、
+TIME_NS/TIME_TZ 及其它非本公开域类型仍明确拒绝，不把它们隐式转成 DATE。
+
+私有 ExtractDefinition 增加实际输入 AnnotatedType，input_types、相等和恢复模板
+均保该类型。system.main.date_part 所选 overload 仍与固定 DatePartFun 的同参数
+选择比较 callbacks/properties/signature，DatePartBind 负责字段资格、抹去字段和
+改成一元 BIGINT/DOUBLE。恢复依字段+原输入类型重新绑定并校验快照，编译用实际
+TIME/TIMESTAMP 槽；改成不同类型必须重绑，不复用 DATE 的内核或类型探针。
+
+PG exporter 放行相同三个输入 OID。固定 PG 17.4 / REL_17_4 `gram.y` 把 SQL
+EXTRACT 标为 COERCE_SQL_SYNTAX；原 native_apply_expression 只回填 explicit-call
+FuncExpr 的原生结果类型。本项仅为已观测的 pg_catalog.extract SQL-syntax 调用补
+相同回填，原 funcid/ACL/依赖和显式/隐式 Cast 目的类型保持。结果仍经现有 native
+描述分析与 native_declared_boundary，不新增第二个 resolver 或 wire 字段。
+
+这保留 DuckDB 的实际输出类型：TIMESTAMP/TIME epoch 的 DOUBLE 小数不经过
+DECIMAL(38,0)；second 为原生 BIGINT，而非沿 PG NUMERIC 的带小数 second。
+新增时间输入要求 DTO 带原生分析后的结果类型，未准备的 provisional NUMERIC
+明确拒绝；历史 DATE 的独立 NUMERIC Cast 保留，不扩大这一兼容桥到分数结果。
+NULL field/可证 NULL 源仍由原生默认 NULL 裁剪成 DOUBLE NULL，NULL 字段不编译
+错误源；不改实际非 NULL 源的错误/字段校验或后续一元表达式改 NULL 的已绑定类型。
+
+核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+Extract.createExpr/DatePart 与 DateFunctionsSuite，固定 DuckDB 2.0.0 的
+DatePartFun、GetDateTypePartSpecifier、DatePartBind、秒/微秒/epoch 内核及
+`test_date_part.test` 的 TIME/TIMESTAMP、NULL/infinity 依据。遵从原生计算，
+不移植 Spark/PG 时间计算或增加时区状态权威。
+
+扩展 date_extract_lp_ingress 断言源码包含独立值/类型/SQL oracle、分数 epoch、
+秒/微秒、infinity/NULL 裁剪、原生行槽、错类型换子、IN 内实际标量子查询探针、
+未准备 NUMERIC 与时区/无效字段拒绝。PG ABI 断言保输入与 DOUBLE/签名，现有
+pg_native_query_scalars 场景新增非时区时间输入及 RowDescription 的 DOUBLE/BIGINT
+OID 检查。以上均未编译、未运行测试或真实 PG/LP/PP；完整时区/interval、环境/组合
+及执行验收仍归 LP-BOUND-07/10，父目标未关闭。
+
 <a id="bound-date-extract"></a>
 ### DATE EXTRACT / Extract 接线（LP-BOUND-76，源码已接，运行未验）
 
 PG 既有 date_extract 固定 VARCHAR 字段字面量+DATE 输入接标准 Extract；field/source
-保为原参数，唯一分析孩子为原生 replacement。仅接 plain DATE，拒绝特殊 annotations/
-alias/extension、动态字段及 TIMESTAMP 等原有入口外类型。不改 PG parser/描述版本，
-不扩 PP；全时间类型家族仍未闭合。
+保为原参数，唯一分析孩子为原生 replacement。本项初始仅接 plain DATE，拒绝特殊
+annotations/alias/extension 和动态字段；TIMESTAMP/TIME 后继见
+[LP-BOUND-80](#bound-temporal-extract)。不改 PG parser/描述版本，不扩 PP；时区/interval 等时间家族仍未闭合。
 
 原生 FunctionBinder 先核所选 system.main.date_part internal overload，与固定
 DatePartFun 通过相同实际参数类型选出的 overload 比较 callbacks/properties/signature，
@@ -986,7 +1026,7 @@ FoldConstantArgument 按其 TryEvaluateScalar 判断 NULL；失败仍留作执�
 映射/范围检查。未裁剪时交 DatePartBind 擦除固定字段，返回其原生一元 BIGINT/DOUBLE。
 
 专用私有 ExtractDefinition 保存字段和类型槽绑定快照。恢复从固定 DatePart 入口
-重新绑定，核单 DATE 槽/无 bind info/结果类型，再比较 build/dialect/payload 与原生
+重新绑定，核单实际输入槽/无 bind info/结果类型（非 DATE 扩展见 LP-BOUND-80），再比较 build/dialect/payload 与原生
 属性；直接使用该新绑定，不通过序列化后的 year 等名字再查一个可能变化的函数。
 这保留 DatePartBind 原生改绑机制，不复制日期计算；常量裁剪已在首次绑定决定，
 后续把已绑定一元源改写为 NULL 不改变其 BIGINT/DOUBLE 类型。nullable 沿 Apply
@@ -997,7 +1037,7 @@ compiler/两 read 支持 Extract 的 replacement，原参数仍不冒充分析�
 私有 Apply 认证，既有 ReplaceExpressions 剥掉 wrapper 后仍核同一资格；不开放
 同名 generic 函数。共同类型探针只认证/重建槽模板，不编译真实子查询。PG NUMERIC
 描述通过独立原生 Cast 桥接 DECIMAL(38,0)，DATE 域的原生数值字段为整值，计算本身
-保 BIGINT/DOUBLE；这不代表 TIMESTAMP 的分数结果或全 NUMERIC 域已完成。
+保 BIGINT/DOUBLE；TIMESTAMP/TIME 的分数结果与已准备原生类型回填见 LP-BOUND-80，全 NUMERIC 域仍未完成。
 
 SDK 独立包按同一固定归档/校验和导出 core_functions/scalar/date_functions.hpp，
 不改变引擎版本/二进制配方或修改旧只读 SDK。实际核读 Spark 4.0.1 固定提交
@@ -3083,9 +3123,10 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
 | LP-BOUND-05 | 未实现目标；来源描述，入口拒绝已静态核对 | 标准 Sample 字段/输出/校验已承接；实际业务 foreign-table 在固定 PG parse analysis 即拒绝 TABLESAMPLE，非当前静默忽略缺陷；adapter/DTO 仍无 method/args/repeatable | [逐项证据与拒绝边界](#bound-sample-admission)；新增具体诊断/嵌套/空消费者断言源码未运行；实际接线需保方法/表达式/种子，SYSTEM 不冒充行采样 |
 | LP-BOUND-06 | 部分接线+未实现目标；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；真实递归缺描述且入口明确拒绝，无自引用 WITH RECURSIVE 复用普通 CTE（LP-BOUND-58）；SEARCH/CYCLE 与完整相关/易变组合未闭合 | 先按固定 PG CTE 和 Spark Def/Ref/Loop 合同明确递归描述/作用域扩展及必要确认，再补 adapter/LP 接线与结构断言；不把节点定义当入口完成 |
-| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
+| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-80 | 已接线；非时区 TIMESTAMP/TIME Extract，运行未验 | 标准 Extract/private DatePart 保实际输入类型、NULL 裁剪和 BIGINT/DOUBLE；SQL-syntax PG 元数据回填保分数结果，不扩协议/PP | 独立值/类型/行槽/子查询/ABI/错误拒绝与 PG 输出 OID 断言源码已补，未运行；时区/interval、完整环境/组合及执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-79 | 已接线；直接 =ALL / <>ANY 的同类型 total 叶子，运行未验 | 标准 Boolean Project/ListQuery/InSubquery 保空集/NULL 与 owner 捕获；无转换叶子资格，不扩协议/PP | codec/前读/三值代数/独立 oracle/身份及拒绝断言源码已补，未运行；一般 owner/异型/嵌套及执行仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-78 | 已接线；MOD 标准 Remainder，运行未验 | 固定原生余数/类型协调、IEEE/除零冻结事实、实际 NULL 裁剪及非交换身份；不扩协议/PP | 四组设置/独立值/类型/极值/NULL/错误/行槽/改写/子查询与拒绝断言源码已补，未运行；DECIMAL fallback 旧快照拒绝及全类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-77 | 已接线；数值 TRUNC 专用 ApplyFunctionExpression，运行未验 | 固定原生数值内核/DECIMAL 冻结精度与 bind data、primitive 动态精度及 NULL 裁剪，provisional 类型交接；不冒充 TruncDate，不扩协议/PP | codec/独立值/极值/NULL/DECIMAL/行槽/冻结改写/子查询/拒绝断言源码已补，未运行；全类型/环境/执行仍归 LP-BOUND-07/10 |

@@ -569,7 +569,9 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
                 (f->funcid==F_SUBSTRING_TEXT_INT4_INT4 && list_length(f->args)==3)))))) &&
             (!strcmp(name,"repeat") || !strcmp(name,"lpad") || !strcmp(name,"rpad") || !strcmp(name,"extract") || !strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"concat_ws") || !strcmp(name,"lower") || !strcmp(name,"round") || !strcmp(name,"upper") || !strcmp(name,"length") || !strcmp(name,"char_length") || !strcmp(name,"octet_length") || !strcmp(name,"bit_length") || !strcmp(name,"ascii") || !strcmp(name,"chr") || !strcmp(name,"btrim") || !strcmp(name,"ltrim") || !strcmp(name,"rtrim") || !strcmp(name,"replace") || !strcmp(name,"strpos") || !strcmp(name,"reverse") || !strcmp(name,"left") || !strcmp(name,"right") || !strcmp(name,"floor") || !strcmp(name,"ceil") || !strcmp(name,"ceiling") || !strcmp(name,"trunc") || !strcmp(name,"sign") || !strcmp(name,"sqrt") || !strcmp(name,"cbrt") || !strcmp(name,"exp") || !strcmp(name,"ln") || !strcmp(name,"log") || !strcmp(name,"log10") || !strcmp(name,"pow") || !strcmp(name,"power") || !strcmp(name,"mod"))){
             if(!strcmp(name,"extract")){
-                if(list_length(f->args)!=2 || exprType(lsecond(f->args))!=DATEOID || !IsA(linitial(f->args),Const))lemo_pg_unsupported("DATE extraction requires fixed field literal and DATE input");
+                if(list_length(f->args)!=2 || !IsA(linitial(f->args),Const))lemo_pg_unsupported("EXTRACT requires fixed field literal");
+                Oid source=exprType(lsecond(f->args));
+                if(source!=DATEOID && source!=TIMESTAMPOID && source!=TIMEOID)lemo_pg_unsupported("EXTRACT requires DATE, TIMESTAMP or TIME input");
                 name="date_extract";
             }
             if((!strcmp(name,"lower") || !strcmp(name,"upper")) && !lc_ctype_is_c(f->inputcollid))lemo_pg_unsupported("LOWER requires C character classification");
@@ -1755,7 +1757,9 @@ static Node *native_apply_expression(Node *node,void *opaque){
     }else if(IsA(value,FuncExpr)){
         FuncExpr *function=(FuncExpr *)value;
         /* Explicit/implicit CAST forms keep their declared destination. */
-        if(function->funcformat==COERCE_EXPLICIT_CALL)
+        const bool extract_syntax=function->funcformat==COERCE_SQL_SYNTAX &&
+            get_func_namespace(function->funcid)==PG_CATALOG_NAMESPACE && !strcmp(get_func_name(function->funcid),"extract");
+        if(function->funcformat==COERCE_EXPLICIT_CALL || extract_syntax)
             function->funcresulttype=lemo_pg_output_type(observed->field.type);
     }else if(IsA(value,Aggref)){
         ((Aggref *)value)->aggtype=lemo_pg_output_type(observed->field.type);

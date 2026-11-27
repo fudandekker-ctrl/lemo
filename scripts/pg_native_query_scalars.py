@@ -12,6 +12,8 @@ def run_scalars(*, client, literal, native_expected, query):
     # only its DOUBLE quotient permits floating-point comparison tolerance.
     scalar_text="CASE WHEN amount IS NULL THEN NULL::TEXT ELSE ' AbCxy '::TEXT END"
     scalar_date="CASE WHEN amount IS NULL THEN NULL::DATE ELSE DATE '2024-02-29' END"
+    scalar_timestamp="CASE WHEN amount IS NULL THEN NULL::TIMESTAMP ELSE TIMESTAMP '1970-01-01 00:00:00.125' END"
+    scalar_time="CASE WHEN amount IS NULL THEN NULL::TIME ELSE TIME '00:00:00.125' END"
     scalar_decimal="CAST(amount AS NUMERIC(18,2)) / 4::NUMERIC(18,2)"
     scalar_from=' FROM business.native_values'
     native_scalar_cases=[
@@ -29,6 +31,8 @@ def run_scalars(*, client, literal, native_expected, query):
         ('SELECT user_id,amount IN (1::BIGINT,2::BIGINT,NULL::BIGINT) AS member,amount NOT IN (1::BIGINT,2::BIGINT,NULL::BIGINT) AS absent,amount IS DISTINCT FROM 1::BIGINT AS distinct_value'+scalar_from,'text'),
         ('SELECT user_id,NULLIF(amount,1::BIGINT) AS nullable,greatest(amount,2::BIGINT,NULL::BIGINT) AS biggest,least(amount,2::BIGINT,NULL::BIGINT) AS smallest'+scalar_from,'numeric'),
         ('SELECT user_id,CAST(EXTRACT(DAY FROM '+scalar_date+') AS BIGINT) AS day,CAST(EXTRACT(YEAR FROM '+scalar_date+') AS BIGINT) AS year'+scalar_from,'numeric'),
+        ('SELECT user_id,EXTRACT(EPOCH FROM '+scalar_timestamp+') AS epoch,EXTRACT(SECOND FROM '+scalar_timestamp+') AS second'+scalar_from,'temporal'),
+        ('SELECT user_id,EXTRACT(EPOCH FROM '+scalar_time+') AS epoch,EXTRACT(MICROSECONDS FROM '+scalar_time+') AS micros'+scalar_from,'temporal'),
         ('SELECT user_id,CASE WHEN amount IN (1::BIGINT,2::BIGINT) THEN upper(COALESCE('+scalar_text+",'empty')) ELSE lower(COALESCE("+scalar_text+",'fallback')) END AS chosen"+scalar_from,'text'),
         ('SELECT user_id,('+scalar_text+" LIKE '%bC%') AS matched,("+scalar_text+" NOT LIKE '%z%') AS unmatched"+scalar_from,'text')]
     def native_scalar_numeric_bag(rows):
@@ -49,8 +53,13 @@ def run_scalars(*, client, literal, native_expected, query):
             for _ in range(struct.unpack_from('!H',native_scalar_desc)[0]):
                 at=native_scalar_desc.index(b'\0',at)+1;oids.append(struct.unpack_from('!I',native_scalar_desc,at+6)[0]);at+=18
             assert oids[2]==701,oids
-        elif native_scalar_mode=='numeric':
+        elif native_scalar_mode in ('numeric','temporal'):
             assert native_scalar_numeric_bag(native_scalar_actual)==native_scalar_numeric_bag(native_scalar_expected.elements()),(native_scalar_sql,native_scalar_actual,native_scalar_expected)
+            if native_scalar_mode=='temporal':
+                at=2;oids=[]
+                for _ in range(struct.unpack_from('!H',native_scalar_desc)[0]):
+                    at=native_scalar_desc.index(b'\0',at)+1;oids.append(struct.unpack_from('!I',native_scalar_desc,at+6)[0]);at+=18
+                assert oids[1:]==[701,20],(native_scalar_sql,oids)
         else:
             assert Counter(map(tuple,native_scalar_actual))==native_scalar_expected,(native_scalar_sql,native_scalar_actual,native_scalar_expected)
     native_scalar_parameter="SELECT upper($1) AS upper_value,substring($1 FROM $2 FOR 2) AS sub,repeat($1,$3) AS repeated,amount*$2::BIGINT AS product,amount / NULLIF($3::BIGINT,0::BIGINT) AS quotient,NULLIF($1,'') AS nullable FROM business.native_values WHERE user_id=1"
@@ -71,4 +80,4 @@ def run_scalars(*, client, literal, native_expected, query):
     _,native_scalar_errors,_,_=client.query('SELECT amount*9223372036854775807::BIGINT FROM business.native_values WHERE amount>1')
     assert native_scalar_errors,native_scalar_errors
     assert query('SELECT count(*) FROM business.orders')==[['1000']]
-    print('PASS native public scalar families: 16 composed queries, NULL/three-valued membership, integer division, generic/custom parameter rebinding and overflow recovery',flush=True)
+    print('PASS native public scalar families:',len(native_scalar_cases),'composed queries, temporal EXTRACT result OIDs, NULL/three-valued membership, integer division, generic/custom parameter rebinding and overflow recovery',flush=True)

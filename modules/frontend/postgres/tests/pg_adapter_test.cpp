@@ -31,6 +31,19 @@ int main(){
             check(adapted.native_blocks[0].output_schema.empty() && adapted.native_blocks[0].projections.empty(),"zero-column ABI must not synthesize a public target");
         }
         {
+            LemoPgExpr field_name{LEMO_PG_TEXT,3,0,0,0,"epoch",nullptr};
+            LemoPgExpr source{LEMO_PG_NULL,11,0,0,0,nullptr,nullptr};const LemoPgExpr *args[]={&field_name,&source};
+            LemoPgExpr extract{LEMO_PG_SCALAR,6,0,0,2,"date_extract",args};LemoPgField field{1,6,0,0,1,"v"};
+            LemoPgOutput target{"v",&extract};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
+            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle timestamp(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(timestamp),error.message);
+            const std::string wire=lemo_pg_plan_wire(timestamp.get());source.type=12;
+            Handle time(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(time),error.message);
+            const auto decoded=decode_native_query(lemo_pg_plan_wire(time.get()));const auto value=decoded.native_blocks[0].projections[0].expression;
+            check(value->name=="date_extract" && value->type==DataType{TypeKind::Double} && value->children[1]->type==DataType{TypeKind::Time} &&
+                !lemo_pg_native_signature(wire.c_str(),time.get(),&error),"EXTRACT ABI retains native DOUBLE result and distinct temporal source signatures");
+        }
+        {
             LemoPgExpr text{LEMO_PG_TEXT,3,0,0,0,"a",nullptr},null{LEMO_PG_NULL,3,0,0,0,nullptr,nullptr};
             const LemoPgExpr *args[]={&text,&null};LemoPgExpr call{LEMO_PG_SCALAR,3,0,0,2,"concat",args};
             LemoPgField field{1,3,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};

@@ -609,14 +609,16 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         require((descriptor->kind==ExpressionKind::TextLiteral || descriptor->kind==ExpressionKind::Null) &&
             descriptor->type==DataType{TypeKind::Varchar},"Catalyst ingress DATE EXTRACT requires fixed VARCHAR field literal");
         auto field=scalar(descriptor,visible),source=scalar(value->children[1],visible);
-        require(source->data_type().EqualsIncludingCollation(d::LogicalType::DATE) && !source->type_annotations(),
-            "Catalyst ingress DATE EXTRACT requires plain DATE source");
+        require((source->data_type()==d::LogicalType::DATE || source->data_type()==d::LogicalType::TIMESTAMP || source->data_type()==d::LogicalType::TIME) &&
+            !source->data_type().HasAlias() && !source->data_type().HasExtensionInfo() && !source->type_annotations(),
+            "Catalyst ingress EXTRACT requires plain DATE, TIMESTAMP or TIME source");
         const auto literal=access.cast<const c::Literal>(field);
         auto replacement=bind_native_extract_replacement(connection_,literal->value(),source);consume_entries(2);
         c::Expression::Ptr result=c::NodeFactory<c::Extract>::make(access,field,source,replacement);
         const auto declared=decode_duckdb_type(value->type);
         if(!result->data_type().EqualsIncludingCollation(declared)) {
-            require(declared==d::LogicalType::DECIMAL(38,0),"Catalyst ingress DATE EXTRACT public result requires native type or PG NUMERIC");
+            require(source->data_type()==d::LogicalType::DATE && declared==d::LogicalType::DECIMAL(38,0),
+                "Catalyst ingress temporal EXTRACT requires its native prepared result type");
             consume_entries(1);result=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
                 c::NodeFactory<c::Cast>::make(access,result,declared));
         }
