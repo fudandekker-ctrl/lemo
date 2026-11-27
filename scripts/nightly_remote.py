@@ -1,7 +1,7 @@
 """Owned single-host deployment for the fixed nightly workload.
 
-All public operations are called by run_tests.py. Check mode never creates a
-container or a remote directory. Preparation builds but does not submit SQL.
+Public operations use build_package.py, install_deploy.py and run_tests.py.
+Each stage owns its internal checks; there is no standalone precheck stage.
 """
 from datetime import datetime, timezone
 import hashlib
@@ -37,7 +37,7 @@ def digest(path):
 
 
 def site_config(path=None):
-    site = read(path or os.environ.get('CSPARK_NIGHTLY_SITE', DEFAULT_SITE))
+    site = read(path or os.environ.get('LEMO_NIGHTLY_SITE') or os.environ.get('CSPARK_NIGHTLY_SITE', DEFAULT_SITE))
     site.setdefault('downloads_dir', site['remote_parent'] + '/cspark-downloads')
     if site.get('planning_engine', 'duckdb') not in ('spark', 'duckdb'):
         raise ValueError('planning_engine must be spark or duckdb')
@@ -348,7 +348,7 @@ def make_config(root,site,directory,run_id,source_sha,facts):
                   'query_manifest_sha256':digest(root/'scripts/tpcds/query-manifest.json'),
                   'tables':len(manifest['tables']),'rows':sum(t['rows'] for t in manifest['tables']),
                   'parquet_bytes':sum(t['parquet_bytes'] for t in manifest['tables'])},
-              'procedure':['snapshot current checkout including uncommitted source; verify prepared Release artifacts; build only when explicitly requested',
+              'procedure':['use the installed package snapshot including its recorded local changes; no build or deployment during tests',
                            'same read-only SF10 Parquet; repository SQL hashes verified',
                            'alternate engine first each round; R0 warmup, R1–R3 formal; no cache clearing',
                            'cspark PG request through full receipt vs Spark spark.sql.collect; startup excluded',
@@ -554,14 +554,16 @@ class Deployment:
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
         command=['python3','scripts/prepare_dev.py',
                  '--downloads-dir','/downloads',
-                 '--pg-source-archive','/pg-source.tar.bz2','--dependency-reuse','auto',
+                 '--pg-source-archive','/pg-source.tar.bz2','--dependency-reuse',config.get('dependency_reuse', 'auto'),
                  '--dependency-cache','/native-cache','--cppgc-dependency-cache','/cppgc-cache',
                  '--cache-from','/duckdb-cache',
                  '--cache-from','/grpc-cache','--cache-from','/deps',
-                 '--build-type','Release',
-                 '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout','14400']
+                 '--build-type',config.get('build_type', 'Release'),
+                 '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout',str(config.get('prepare_timeout', 14400))]
         if config.get('build_keep_going'):
             command += ['--build-keep-going']
+        if config.get('optimization'):
+            command += ['--optimization', config['optimization']]
         source = self.site.get('object_source', {})
         environment = source.get('environment', {})
         backend = environment.get('CSPARK_HDFS_READ_BACKEND', '')
@@ -591,11 +593,7 @@ class Deployment:
             command += ['--hdfs-writer-git-bundle','/hdfs-native.bundle']
 
         if getattr(self, 'progress', None):
-            self.progress.update('统一编译入口预检依赖及缓存；尚未启动编译')
-        preflight_directory = self.build_step(build, command, '--preflight-only')
-        preflight_report = json.loads(self.docker('exec', build, 'cat',
-                                                 '/work/source/' + preflight_directory + '/report.json'))
-        write(self.directory/'build-dependencies.json', preflight_report['dependency_preflight'])
+            self.progress.update('统一编译入口准备依赖及缓存；不执行独立预检')
         if getattr(self, 'progress', None):
             self.progress.update('统一编译入口准备依赖并增量构建；不执行 SQL')
 
@@ -604,7 +602,9 @@ class Deployment:
         (self.directory/'spark-compile.log').write_text(compiler_output)
         self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
         try:
-            self.build_step(build, [*command, '--phase'], 'all')
+            build_report = self.build_step(build, [*command, '--phase'], 'all')
+            report = json.loads(self.docker('exec', build, 'cat', '/work/source/' + build_report + '/report.json'))
+            write(self.directory/'build-dependencies.json', report.get('dependency_preflight', report.get('native_components', {})))
 
         finally:
             self.collect_compiler_cache(build)
@@ -658,7 +658,7 @@ class Deployment:
                              options=options, environment=native_env)
         instances = [('control', 'master', master_config, resources['control_cpus'],
                       resources['control_memory'], mounts)]
-        for index in range(2):
+        for index in range(len(resources['worker_cpus'])):
             name = f'worker{index}'
             worker_config = dict(master=master, listen=f'{host}:{site["ports"][name]}', advertise_host=host,
                                  state_directory=f'/work/worker/state{index}', slots=resources['slots'],
@@ -686,7 +686,7 @@ class Deployment:
                             cpus, memory, role_mounts, container_env, 1001)
                 for name, role, _, cpus, memory, role_mounts in instances]
 
-    def execute(self,config):
+    def install(self,config):
         self.trace = config.get('mode') == 'cspark-trace'
         s,r,b=self.site,self.site['resources'],self.base
         mounts=[(b,'/work',False),(s['dataset'],'/work/dataset',True)]
@@ -741,6 +741,16 @@ class Deployment:
             self.docker('exec','-d',sc,'sh','-c','exec '+shlex.join(submit)+' > '+b+'/logs/spark.log 2>&1')
             self.wait('spark.ready',180,[sc,sw])
             workload += [sc,sw]
+        self.runtime = {'workload': workload, 'mounts': mounts}
+        return self.runtime
+
+    def execute(self,config):
+        runtime = getattr(self, 'runtime', None)
+        if runtime is None:
+            raise ValueError('No installed deployment; run install_deploy.py first')
+        s,r,b=self.site,self.site['resources'],self.base
+        workload, mounts = runtime['workload'], runtime['mounts']
+        once=config.get('mode') in ('cspark-single-round', 'cspark-trace')
         for round_id in config['rounds']:
             for engine in (['cspark'] if once else ['cspark','spark'] if round_id%2==0 else ['spark','cspark']):
                 print('Nightly %s R%d'%(engine,round_id),flush=True)
@@ -866,16 +876,21 @@ class ResourceLease:
                 site['resources']['spark_worker_cpus']=fmt(remaining)
             return site
 
-    def close(self):
+    def close(self, handoff=False):
         if self.process is None:
             return
         if self.process.stdin:
+            if handoff:
+                self.process.stdin.write(b'handoff\n')
+                self.process.stdin.flush()
             self.process.stdin.close()
         try:
             self.process.wait(timeout=45)
         except subprocess.TimeoutExpired:
             self.process.terminate()
             self.process.wait(timeout=15)
+        if handoff and self.process.returncode:
+            raise RuntimeError('deployment resource handoff failed')
         if self.process.stdout:self.process.stdout.close()
         if self.process.stderr:self.process.stderr.close()
 
@@ -883,7 +898,7 @@ class ResourceLease:
 def prepared_input(root, path=None):
     pointer = Path(path) if path else root/'runs/nightly/prepared.json'
     if not pointer.exists():
-        raise ValueError('没有已登记的制品；执行阶段不会自动编译。请先运行 --nightly --prepare-only，再预检并运行；用户要求跑 nightly 已包含必要构建授权，无需再次确认。也可用 --nightly-prepared 指定已准备目录')
+        raise ValueError('没有已登记的制品；执行阶段不会自动编译。请先运行 --nightly --prepare-only，再安装部署并运行；用户要求跑 nightly 已包含必要构建授权，无需再次确认。也可用 --nightly-prepared 指定已准备目录')
     directory = pointer if pointer.is_dir() else Path(read(pointer)['directory'])
     if not directory.is_dir():
         raise ValueError('准备目录不存在；请先运行 --nightly --prepare-only，或指定有效的 --nightly-prepared 目录；执行阶段不会自动编译')
@@ -897,7 +912,7 @@ def prepared_input(root, path=None):
     actual_names = {str(p.relative_to(root)) for name in prefixes for p in (root/name).rglob('*') if p.is_file()}
     actual_names.add('CMakeLists.txt')
     if set(expected) != actual_names or any(digest(root/k)!=v for k,v in expected.items()):
-        raise ValueError('制品源码与当前构建输入不一致；请先运行 --nightly --prepare-only，再预检并运行；执行阶段不隐式重编译')
+        raise ValueError('制品源码与当前构建输入不一致；请先运行 --nightly --prepare-only，再安装部署并运行；执行阶段不隐式重编译')
     report_only = {'scripts/nightly_report.py', 'scripts/nightly_compare.py'}
     for name, checksum in manifest.items():
         if name.startswith('scripts/') and name not in report_only:
@@ -910,172 +925,37 @@ def prepared_input(root, path=None):
     return directory, state
 
 
-def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,build_jobs=None,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None,trace_skip_oracle=False,build_keep_going=False):
-    root=Path(root).resolve()
-    if trace_skip_oracle and not trace_queries:
-        raise ValueError('--trace-skip-oracle requires --tpcds-trace')
-    if parquet_experiment is not None and (not trace_queries or not parquet_diagnostics or parquet_experiment not in ('baseline','no-bloom','no-dictionary','no-statistics')):
-        raise ValueError('Parquet experiments require diagnostic trace artifacts')
-    if runtime_filter is not None and (not trace_queries or runtime_filter not in ('on','off')):
+def workflow(root=ROOT, *, downloads_dir=None, check_only=False, prepare_only=False,
+             build_jobs=None, site_path=None, prepared=None, deployed=None, cspark_once=False,
+             spark_baseline=None, trace_queries=None, shuffle_memory_bytes=None,
+             shuffle_disk_bytes=None, runtime_filter=None, exclusive=False,
+             parquet_diagnostics=False, parquet_experiment=None, trace_skip_oracle=False,
+             build_keep_going=False):
+    """Compatibility adapter; stage ownership lives only in nightly_stages.
+
+    New callers use build_package.py, install_deploy.py and run_tests.py. This
+    adapter never restores the former combined deployment/execution or precheck.
+    """
+    if check_only:
+        raise ValueError('No separate nightly precheck; use the three stage scripts')
+    if runtime_filter is not None and (not trace_queries or runtime_filter not in ('on', 'off')):
         raise ValueError('Runtime filter override requires trace mode and on/off')
-    budgets={key:value for key,value in (('memory',shuffle_memory_bytes),('disk',shuffle_disk_bytes)) if value is not None}
-    if budgets and (not trace_queries or any(not isinstance(v,int) or not 0<=v<=2**63-1 for v in budgets.values())):
-        raise ValueError('Shuffle output budget overrides require trace mode and unsigned INT64 budgets')
-    if cspark_once and not spark_baseline:
-        raise ValueError('cspark 单轮报告需要 --spark-baseline 指向已有完整 nightly 的 Spark 结果；不会重跑 Spark')
-    site=site_config(site_path)
-    build_jobs=build_parallelism(site, build_jobs)
-    if downloads_dir is not None:
-        value = str(downloads_dir)
-        if not re.fullmatch(r'/[A-Za-z0-9_./-]+', value) or '..' in Path(value).parts:
-            raise ValueError('downloads-dir must be an absolute remote host path')
-        site['downloads_dir'] = value
-    if trace_queries and site.get('object_source'):
-        site.pop('hdfs_dataset', None)
-    try:
-        selected = None if prepare_only else prepared_input(root, prepared)
-        if selected:
-            prepared_config=read(selected[0]/'nightly-config.json')
-            if bool(prepared_config.get('duckdb_parquet_diagnostics')) != parquet_diagnostics:
-                raise ValueError('Prepared DuckDB diagnostic mode differs; prepare/select a matching artifact')
-            if site.get('hdfs_dataset'):
-                release = read(selected[0]/'release-manifest.json')['files']
-                if 'third_party/hdfspp/sdk-receipt.json' not in release:
-                    raise ValueError('HDFS 数据源需要含 libhdfspp 的制品；请先运行 --nightly --prepare-only')
-            if not (trace_queries or cspark_once):
-                helper = 'scripts/nightly/FullRunner.scala'
-                if digest(root/helper) != read(selected[0]/'source-manifest.json').get(helper):
-                    raise ValueError('Spark 驱动已变化，请先运行 --nightly --prepare-only')
-        # Execution traces queue first: another valid lock owner may still be
-        # using the fixed ports. Read-only checks never acquire a host lock.
-        from nightly_readiness import verify
-        facts=verify(Remote(site), root, site, *selected) if check_only else None
-    except Exception as error:
-        failed = root/'runs/nightly'/('failed-'+uuid.uuid4().hex[:12])
-        failed.mkdir(parents=True, exist_ok=False)
-        with Progress(failed) as progress:
-            progress.update('预检失败：'+str(error))
-        raise
-    if check_only:return facts
-    run_id=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%Sz').lower()+'-'+uuid.uuid4().hex[:8]
-    directory=root/'runs/nightly'/run_id
-    directory.mkdir(parents=True,exist_ok=False)
-    deployment=Deployment(site,directory,run_id)
-    remote=deployment.remote
-    lease=ResourceLease(remote,site,root,run_id,prepare_only,cspark_once or bool(trace_queries),exclusive)
-    with Progress(directory) as progress:
-        deployment.progress = progress
-        try:
-            progress.update('动态申请远端资源：' + ('性能独占' if exclusive else '共享验证'))
-            site=lease.acquire(progress)
-            deployment.site=site
-            write(directory/'resource-allocation.json',site['_allocation'])
-            progress.update('准备环境并校验固定输入' if prepare_only else '快速核对已准备环境；不编译、不重扫数据')
-            from nightly_readiness import capture, require_unchanged, verify, publish
-            environment_stamp = None
-            if prepare_only:
-                # A prior successful byte verification can be reused while all
-                # file identities and configuration remain unchanged.
-                pointer = root/'runs/nightly/prepared.json'
-                try:
-                    previous = Path(read(pointer)['directory'])
-                    previous_state = read(previous/'state.json')
-                    facts = verify(remote, root, site, previous, previous_state, include_release=False)
-                    environment_stamp = read(previous/'ready-environment.json')['environment']
-                except (OSError, ValueError, KeyError, RuntimeError):
-                    environment_stamp = capture(remote, root, site)
-                    facts = preflight(site)
-                    require_unchanged(environment_stamp, capture(remote, root, site))
-                source_sha=snapshot(root,directory)
-            else:
-                # Execution consumes the prepared environment. It never scans
-                # SF10/JAR bytes again, compiles, or synchronizes a new snapshot.
-                facts=verify(remote, root, site, *selected)
-                old, _ = selected
-                shutil.copyfile(old/'source-manifest.json', directory/'source-manifest.json')
-                source_sha=read(old/'nightly-config.json')['source_sha256']
-            write(directory/'host-preflight.json',facts)
-            config=make_config(root,site,directory,run_id,source_sha,facts)
-            config['duckdb_parquet_diagnostics']=parquet_diagnostics
-            config['build_keep_going']=bool(prepare_only and build_keep_going)
-            if parquet_experiment is not None:config['parquet_experiment']=parquet_experiment
-            config['nightly']['resources']['allocation']=site['_allocation']
-            validate_config(config)
-            if cspark_once:
-                config.update(mode='cspark-single-round', engines=['cspark'], rounds=[0], spark_baseline=str(Path(spark_baseline).resolve()))
-                config['spark_baseline_allow_build_image_difference'] = site.get('spark_baseline_allow_build_image_difference', False)
-                config['spark_baseline_allow_cpu_affinity_difference'] = site.get('spark_baseline_allow_cpu_affinity_difference', False)
-            if trace_queries:
-                config.update(mode='cspark-trace', engines=['cspark'], rounds=[0], queries=trace_queries, trace=True)
-                config['nightly']['environment']['topology'] = 'single host, two cspark Workers'
-                config['shuffle_output_budgets']=budgets
-                if runtime_filter is not None:
-                    config['runtime_filter'] = runtime_filter
-                if trace_skip_oracle:
-                    config['trace_skip_oracle'] = True
-                config['nightly']['procedure'] = [
-                    'selected SF10 SQL trace once on cspark; no Spark workload or nightly archive',
-                    'fixed read-only data and SQL pins; prepared Release artifact; startup excluded from SQL timing',
-                    'AQE on' if runtime_filter is None else 'AQE off; runtime-filter='+runtime_filter,
-                    'DuckDB oracle skipped; result comparison not verified' if trace_skip_oracle else
-                    'DuckDB 2.0.0 same-file oracle; exact numeric and duplicate-sensitive comparison']
-            write(directory/'nightly-config.json',config)
-            if prepare_only:
-                progress.update('显式构建与打包；不执行 SQL')
-                deployment.prepare(root,config,build_jobs,facts)
-                publish(remote, root, site, directory, deployment.base, environment_stamp, facts)
-                progress.stop.set()
-                progress.thread.join()
-                progress.update('prepared')
-                write(directory/'state.json',{'status':'prepared','remote':deployment.base,'host':site['host'],'sql_executed':False})
-                write(root/'runs/nightly/prepared.json',{'directory':str(directory)})
-            else:
-                progress.update('核验并部署现成制品；不编译')
-                old, state = selected
-                if state.get('host') != site['host']:raise ValueError('制品属于不同主机')
-                base=state['remote']
-                remote.run(['mkdir',deployment.base])
-                remote.run(['mkdir',*[deployment.base+'/'+n for n in ('source','release','logs','results','results/telemetry','spark-results','oracle','classes','events','conf','worker','spark-local','spark-work')]])
-                deployment.prepared_base = base
-                # Sources and release are read-only mounts of the ready package.
-                # Only the tiny Spark driver JAR needs the per-run host pathname.
-                remote.run(['cp',base+'/full-runner.jar',deployment.base+'/full-runner.jar'])
-                remote.run(['chmod','777',deployment.base,*[deployment.base+'/'+n for n in ('results','results/telemetry','logs','worker')]])
-                run = {'run_id':run_id,'master_endpoint':site['host']+':'+str(site['ports']['master']),'manifest':read(root/'scripts/nightly/dataset.json'),'oracle_module_sha256':site['oracle_module_sha256'],
-                       'rounds':config['rounds'], 'queries':config['queries'], 'trace': bool(trace_queries)}
-                if site.get('hdfs_dataset'):
-                    run['spark_parquet_prefix'] = 'hdfs://'+facts['hdfs_rpc_endpoint']+urlsplit(site['hdfs_dataset']['prefix']).path
-                write(directory/'run.json',run)
-                remote.upload(directory/'run.json',deployment.base+'/run.json')
-                progress.update('执行选定 SQL trace，跳过 oracle' if trace_skip_oracle else
-                                '执行选定 SQL trace，随后 oracle；非 nightly' if trace_queries else '执行 cspark 99 SQL 单轮，随后 oracle；非完整 nightly' if cspark_once else '执行双引擎 99 SQL / R0–R3，随后 oracle 和报告')
-                if trace_queries:
-                    from nightly.resource_sampling import ResourceSampling
-                    with ResourceSampling(site, directory):
-                        deployment.execute(config)
-                else:
-                    deployment.execute(config)
-                progress.stop.set()
-                progress.thread.join()
-                if cspark_once or trace_queries:
-                    report=read(directory/'cspark-single-round.json')
-                    verified = ('oracle 未运行' if trace_skip_oracle else
-                                'oracle 相同 %d/%d' % (report['oracle_matched'], len(config['queries'])))
-                    progress.update('完成：cspark 成功 %d/%d，%s；非完整 nightly，未归档' %
-                                    (report['succeeded'], len(config['queries']), verified), terminal=True)
-                else:
-                    report=read(directory/'nightly.json')
-                    count=sum(q['cspark']['success'] for q in report['queries'])
-                    progress.update('完成：cspark 正式轮成功 %d/99；请查看最终结果，未归档'%count,terminal=True)
-        except BaseException as error:
-            progress.update('失败或中断：'+str(error))
-            raise
-        finally:
-            if not deployment.cleanup():
-                progress.update('已结束；清理异常，请查看 cleanup.json', terminal=True)
-            lease.close()
-    if trace_queries:
-        from tpcds_trace import render_trace
-        render_trace(directory)
-    print('Report: '+str(directory/'nightly.html'),flush=True)
-    return directory
+    from run_tests import parser
+    from nightly_stages import build_package, test_deployment
+    args = parser().parse_args([])
+    args.nightly = not (cspark_once or trace_queries)
+    args.tpcds_cspark_once, args.tpcds_trace = cspark_once, trace_queries
+    args.prepare_only = prepare_only
+    args.nightly_site = Path(site_path) if site_path else None
+    args.nightly_prepared = Path(prepared) if prepared else None
+    args.nightly_deployment = Path(deployed) if deployed else None
+    args.downloads_dir = Path(downloads_dir) if downloads_dir else None
+    args.spark_baseline = Path(spark_baseline) if spark_baseline else None
+    args.trace_shuffle_memory_bytes, args.trace_shuffle_disk_bytes = shuffle_memory_bytes, shuffle_disk_bytes
+    args.trace_runtime_filter, args.nightly_exclusive = runtime_filter, exclusive
+    args.duckdb_parquet_diagnostics, args.trace_shuffle_parquet = parquet_diagnostics, parquet_experiment
+    args.trace_skip_oracle, args.build_keep_going = trace_skip_oracle, build_keep_going
+    args.build_type, args.prepare_timeout = 'Release', 14400
+    if prepare_only:
+        args.build_jobs = build_parallelism(site_config(site_path), build_jobs)
+    return (build_package if prepare_only else test_deployment)(Path(root).resolve(), args)

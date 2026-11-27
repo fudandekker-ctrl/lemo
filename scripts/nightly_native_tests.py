@@ -30,7 +30,7 @@ def workspace_path(root, site):
 def signature(root, args, site):
     return {'version': 1, 'root': str(Path(root).resolve()), 'host': site['host'],
             'image': site['images']['build'], 'source_sha256': source_fingerprint(root),
-            'build_type': args.build_type, 'jobs': args.jobs,
+            'build_type': args.build_type, 'optimization': getattr(args, 'optimization', None), 'jobs': args.jobs,
             'options': {key: getattr(args, key) for key in ('debug_link_mode', 'compiler_cache', 'with_hdfspp', 'with_cppgc')},
             'site_inputs': {k: site.get(k) for k in ('downloads_dir', 'dependencies', 'grpc_archives',
                 'pg_archive', 'duckdb_root', 'grpc_prefix', 'grpc_install', 'hdfspp_root',
@@ -108,7 +108,7 @@ class NativeTests(Deployment):
             remote_head = self.remote.run(['git', '-C', workspace + '/source', 'rev-parse', 'HEAD'], check=False).strip()
             self.remote.run(['rm', '-f', workspace + '/native-tests-ready.json'])
             source_sha = snapshot(root, directory, previous=previous, include_bundle=head != remote_head)
-            self.remote.run(['mkdir', self.base + '/source'])
+            self.remote.run(['mkdir', '-p', self.base + '/source'])
             for name in ['source.tar.gz', 'source-manifest.json']:
                 self.remote.upload(directory / name, self.base + '/' + name)
             self.remote.run(['tar', '-xzf', self.base + '/source.tar.gz', '-C', self.base + '/source'])
@@ -135,6 +135,7 @@ class NativeTests(Deployment):
         if args.with_hdfspp: command += ['--with-hdfspp']
         if args.with_cppgc: command += ['--with-cppgc']
         if args.build_keep_going: command += ['--build-keep-going']
+        if getattr(args, 'optimization', None): command += ['--optimization', args.optimization]
         return build, command
 
     def phase(self, build, command, mode, output):

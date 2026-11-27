@@ -121,7 +121,7 @@ class NightlyReport(unittest.TestCase):
                 deployment.build_step.assert_called_once()
                 command = deployment.build_step.call_args.args[1]
                 self.assertEqual(command[:2], ['python3', 'scripts/prepare_dev.py'])
-                self.assertEqual(deployment.build_step.call_args.args[2], '--preflight-only')
+                self.assertEqual(deployment.build_step.call_args.args[2], 'all')
                 for option, expected in [('--dependency-reuse', 'auto'), ('--dependency-cache', '/native-cache'),
                                          ('--cppgc-dependency-cache', '/cppgc-cache'), ('--build-jobs', '4')]:
                     self.assertEqual(command[command.index(option) + 1], expected)
@@ -134,7 +134,7 @@ class NightlyReport(unittest.TestCase):
                 self.assertIn(('/shared/native', '/native-cache', False), mounts)
                 self.assertIn(('/shared/cppgc', '/cppgc-cache', False), mounts)
                 self.assertIn(('/remote/cspark-duckdb-packages-v1', '/duckdb-cache', True), mounts)
-                self.assertFalse(any('scala.tools.nsc.Main' in call.args for call in deployment.docker.call_args_list))
+                self.assertTrue(any('scala.tools.nsc.Main' in call.args for call in deployment.docker.call_args_list))
 
     def test_nightly_preflight_and_build_receive_the_same_preparation_arguments(self):
         from unittest.mock import Mock
@@ -155,38 +155,22 @@ class NightlyReport(unittest.TestCase):
             plan = {'status': 'ready', 'components': [], 'errors': []}
             deployment.docker = Mock(side_effect=lambda *args, **kwargs:
                 json.dumps({'dependency_preflight': plan}) if 'cat' in args else '')
-            deployment.build_step = Mock(side_effect=['runs/preflight', RuntimeError('stop before native build')])
+            deployment.build_step = Mock(side_effect=RuntimeError('stop before native build'))
             with self.assertRaisesRegex(RuntimeError, 'stop before native build'):
                 deployment.prepare(Path(temp), {'source_sha256': 'fixture'}, 4, {})
-            preflight, build = deployment.build_step.call_args_list
-            self.assertEqual(preflight.args[2], '--preflight-only')
+            deployment.build_step.assert_called_once()
+            build = deployment.build_step.call_args
             self.assertEqual(build.args[2], 'all')
-            self.assertEqual(build.args[1], [*preflight.args[1], '--phase'])
-            self.assertEqual(json.loads((Path(temp) / 'build-dependencies.json').read_text()), plan)
+            self.assertEqual(build.args[1][-1], '--phase')
+            self.assertNotIn('--preflight-only', build.args[1])
 
-    def test_admission_precedes_preflight_and_cleanup_precedes_release(self):
-        from unittest.mock import Mock, patch
+    def test_legacy_adapter_cannot_restore_an_independent_precheck(self):
+        from unittest.mock import patch
         from nightly_remote import workflow
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp);events=[]
-            site={'host':'fixture','remote_parent':'/fixture','_allocation':{'exclusive':False}}
-            lease=Mock()
-            lease.acquire.side_effect=lambda _: events.append('allocated') or site
-            lease.close.side_effect=lambda: events.append('released')
-            deployment=Mock()
-            deployment.cleanup.side_effect=lambda: events.append('cleanup') or True
-            def preflight(*_):
-                self.assertEqual(events,['allocated'])
-                events.append('preflight')
-                raise RuntimeError('fixture environment failure')
-            write(root/'nightly-config.json', {})
-            with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), patch('nightly_remote.Deployment',return_value=deployment), patch('nightly_remote.ResourceLease',return_value=lease), patch('nightly_readiness.verify',side_effect=preflight):
-                with self.assertRaisesRegex(RuntimeError,'fixture environment failure'):
-                    workflow(root,trace_queries=[72])
-            self.assertEqual(events,['allocated','preflight','cleanup','released'])
-            with patch('nightly_remote.site_config',return_value=site), patch('nightly_remote.prepared_input',return_value=(root,{})), patch('nightly_readiness.verify',return_value={'checked':True}), patch('nightly_remote.Remote'), patch('nightly_remote.ResourceLease') as admission:
-                self.assertEqual(workflow(root,trace_queries=[72],check_only=True),{'checked':True})
-                admission.assert_not_called()
+        with patch('nightly_stages.test_deployment') as execute:
+            with self.assertRaisesRegex(ValueError, 'No separate nightly precheck'):
+                workflow(check_only=True)
+            execute.assert_not_called()
 
     def fixture(self, root):
         directory = root / 'runs/example'
@@ -415,27 +399,16 @@ class NightlyReport(unittest.TestCase):
             with self.assertRaises(ValueError):Remote({'host':'fixture','user':'root','auth_file':str(auth)})
 
     def test_prepare_only_does_not_execute_or_archive(self):
-        import io
-        from unittest.mock import patch, MagicMock
-        import nightly_remote
+        from unittest.mock import patch
+        from nightly_remote import workflow
         with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp);root.mkdir(exist_ok=True)
-            _,config=self.fixture(root)
-            deployment=MagicMock()
-            deployment.base='/owned/fixture'
-            deployment.remote.prefix=[];deployment.remote.options=[]
-            deployment.remote.target='root@fixture';deployment.remote.environment={}
-            deployment.cleanup.return_value=True
-            lock=MagicMock();lock.stdout=io.BytesIO(b'LOCKED\n')
-            site={'host':'fixture','remote_parent':'/owned','_allocation':{'exclusive':False}}
-            lease=MagicMock();lease.acquire.return_value=site
-            with patch.object(nightly_remote,'site_config',return_value=site), patch.object(nightly_remote,'preflight',return_value={'time':'fixture'}), patch.object(nightly_remote,'snapshot',return_value='fixture'), patch.object(nightly_remote,'make_config',return_value=config), patch.object(nightly_remote,'Deployment',return_value=deployment), patch.object(nightly_remote,'ResourceLease',return_value=lease), patch('nightly_readiness.capture',return_value={}), patch('nightly_readiness.publish'):
-                directory=nightly_remote.workflow(root,prepare_only=True)
-            deployment.prepare.assert_called_once()
-            deployment.execute.assert_not_called()
-            deployment.cleanup.assert_called_once()
-            self.assertFalse((root/'docs').exists())
-            self.assertEqual(json.loads((directory/'state.json').read_text())['sql_executed'],False)
+            root = Path(temp).resolve()
+            with patch('nightly_stages.build_package', return_value=root) as build, \
+                 patch('nightly_stages.test_deployment') as execute:
+                self.assertEqual(workflow(root, prepare_only=True), root)
+            self.assertTrue(build.call_args.args[1].prepare_only)
+            execute.assert_not_called()
+            self.assertFalse((root / 'docs').exists())
 
     def test_snapshot_excludes_tracked_runtime_roots(self):
         import subprocess
@@ -501,7 +474,7 @@ class NightlyReport(unittest.TestCase):
         source=inspect.getsource(Deployment.prepare)
         self.assertIn("(base,'/snapshot',True)",source)
         self.assertIn("sync_script,'/snapshot','/build-cache'",source)
-        self.assertLess(source.index("'--preflight-only'"), source.index('scala.tools.nsc.Main'))
+        self.assertNotIn("'--preflight-only'", source)
         self.assertLess(source.index('scala.tools.nsc.Main'), source.index("self.build_step(build, [*command, '--phase'], 'all')"))
         self.assertIn("(self.site['pg_archive'],'/pg-source.tar.bz2',True)", source)
         self.assertIn("'--pg-source-archive','/pg-source.tar.bz2'", source)
@@ -681,7 +654,7 @@ class NightlyReport(unittest.TestCase):
         deployment.docker = Mock()
         deployment.wait = Mock(side_effect=RuntimeError('stop at PG readiness'))
         with self.assertRaisesRegex(RuntimeError, 'stop at PG readiness'):
-            deployment.execute({'mode': 'cspark-trace', 'shuffle_output_budgets': {'memory': 0}})
+            deployment.install({'mode': 'cspark-trace', 'shuffle_output_budgets': {'memory': 0}})
         deployment.docker.assert_called_once_with(
             'exec', '-d', '-e', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS=360000',
             '-e', 'LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT=baseline', '-e', 'LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES=0',
@@ -700,7 +673,7 @@ class NightlyReport(unittest.TestCase):
         deployment.base = '/remote/run'
         deployment.start_compute = Mock(side_effect=RuntimeError('stop before launch'))
         with self.assertRaisesRegex(RuntimeError, 'stop before launch'):
-            deployment.execute({'mode': 'cspark-trace'})
+            deployment.install({'mode': 'cspark-trace'})
         _, mounts, env, actual_source = deployment.start_compute.call_args.args
         self.assertEqual(actual_source, source)
         self.assertIn(('/pinned-extensions', '/extensions', True), mounts)
@@ -767,7 +740,7 @@ class NightlyReport(unittest.TestCase):
         from unittest.mock import patch
         import nightly_remote
         with tempfile.TemporaryDirectory() as temp, patch.object(nightly_remote,'preflight') as preflight, patch.object(nightly_remote.Deployment,'prepare') as prepare:
-            with self.assertRaisesRegex(ValueError,'不会自动编译'):
+            with self.assertRaisesRegex(ValueError,'install_deploy.py first'):
                 nightly_remote.workflow(Path(temp))
             prepare.assert_not_called()
             preflight.assert_not_called()

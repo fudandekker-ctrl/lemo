@@ -187,6 +187,18 @@ def serve(request):
             if gate_ready:
                 with registry(base) as records:
                     prune(records)
+                    if request.get('resume'):
+                        previous = next((r for r in records if r['run_id'] == request['run_id']), None)
+                        if (previous is None or not previous.get('handed_off')
+                                or identity(previous['pid']) == previous['process_identity']):
+                            raise RuntimeError('deployment lease is missing, active or not handed off')
+                        fields = ('host', 'remote_parent', 'exclusive', 'cpu_count', 'memory',
+                                  'disk', 'port_names', 'service_containers', 'build_key')
+                        if any(previous.get(key) != request.get(key) for key in fields):
+                            raise RuntimeError('deployment resource request differs')
+                        lease = dict(previous, pid=os.getpid(), process_identity=identity(os.getpid()), handed_off=False)
+                        records[records.index(previous)] = lease
+                        break
                     # Explicit performance runs also wait for other cspark
                     # test harnesses that do not participate in this registry.
                     foreign = foreign_containers(request) if request['exclusive'] else []
@@ -208,7 +220,13 @@ def serve(request):
             raise TimeoutError('remote resources unavailable within admission deadline')
         try:
             print(json.dumps({'allocated': lease}), flush=True)
-            sys.stdin.read()  # caller closes only after workload cleanup
+            instruction = sys.stdin.readline()
+            if instruction.strip() == 'handoff':
+                with registry(base) as records:
+                    current = next(r for r in records if r['run_id'] == lease['run_id'])
+                    if not containers(lease['run_id']):
+                        raise RuntimeError('cannot hand off an empty deployment')
+                    current['handed_off'] = True
         finally:
             with registry(base) as records:
                 if not containers(request['run_id']):

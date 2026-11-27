@@ -67,6 +67,7 @@ AUXILIARY = {
     'repository_downloads_python': ('tooling', 'test_repository_downloads_python.py'),
     'compiler_cache_remote': ('tooling', 'test_compiler_cache_remote.py'),
     'nightly_report': ('tooling', 'test_nightly_report.py'),
+    'nightly_stages': ('tooling', 'test_nightly_stages.py'),
     'fixture_cleanup': ('tooling', 'test_fixture_cleanup_contracts.py'),
     'documentation': ('tooling', 'test_documentation.py'),
     'native_query_oracle': ('tooling', 'test_native_query_oracle.py'),
@@ -303,6 +304,11 @@ def parser():
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
     result.add_argument('--nightly-exclusive', action='store_true', help='Request exclusive remote resources for performance measurement; default shared')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
+    result.add_argument('--nightly-deployment', type=Path, help='Installed environment returned by install_deploy.py; test without building or deploying')
+    result.add_argument('--nightly-site', type=Path, help='Site configuration shared by build/package and installation')
+    result.add_argument('--planning-engine', choices=['spark', 'duckdb'], help='Planning path installed in this environment')
+    result.add_argument('--worker-count', type=positive, help='Number of Workers to install; defaults to the site configuration')
+    result.add_argument('--cleanup-deployment', action='store_true', help='Release the selected installed environment without executing SQL')
     result.add_argument('--nightly-check-tests', nargs='+', metavar='TEST', help='Select remote native tests: prepare-only builds; execute-only runs; check-only validates readiness without compilation')
     result.add_argument('--duckdb-parquet-diagnostics', action='store_true', help='Prepare/use isolated timing-only DuckDB source build')
     result.add_argument('--retain-nightly', type=Path, help='Explicitly archive a reviewed nightly preview directory; does not execute tests')
@@ -318,6 +324,7 @@ def parser():
     modes.add_argument('--list', action='store_true', help='Read-only source selection; no preparation or execution')
     modes.add_argument('--check-only', action='store_true', help='Read-only dependency and prepared-build checks')
     modes.add_argument('--prepare-only', action='store_true', help='Prepare, build and validate registration without running tests')
+    modes.add_argument('--deploy-only', action='store_true', help='Install a nightly package, start services and leave the ready environment for testing')
     modes.add_argument('--environment-only', action='store_true', help='Prepare selected dependencies without configuring or building project targets')
     modes.add_argument('--build-only', action='store_true', help='Build selected targets using verified existing dependencies')
     modes.add_argument('--preflight-only', action='store_true', help='Validate all selected native inputs without preparing or compiling')
@@ -350,6 +357,7 @@ def parser():
     result.add_argument('--hdfspp-archive-cache', type=Path, help='Read-only pinned source archives for optional HDFS SDK')
     result.add_argument('--grpc-prefix', type=Path, help='Read-only gRPC install with matching build identity and artifact checksums')
     result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug', action=ExplicitBuildJobs)
+    result.add_argument('--optimization', choices=['O0', 'O1', 'O2', 'O3', 'Og', 'Os'], help='Main-project optimization; dependencies retain their pinned build recipes')
     result.add_argument('--prepare-timeout', type=positive, default=900, action=ExplicitBuildJobs, help='Per preparation command deadline in seconds; never changes CTest timeouts')
     result.add_argument('--report-dir', type=Path, help='New report directory inside this checkout')
     result.add_argument('--rerun-failed', type=Path, help='Rerun failed/not-run names from a prior report.json')
@@ -364,6 +372,16 @@ def parser():
     result.add_argument('--metadata-compiler')
     result.add_argument('--metadata-build-dir', type=Path, help='Checkout-owned service build directory; dependency packages stay independent')
     return result
+
+
+def optimization_arguments(args):
+    suffix = args.build_type.upper()
+    if getattr(args, 'optimization', None) is None:
+        # Do not leave an earlier explicit override in the incremental cache.
+        return ['-UCMAKE_CXX_FLAGS_' + suffix, '-UCMAKE_C_FLAGS_' + suffix]
+    extras = {'Debug': ' -g', 'Release': ' -DNDEBUG', 'RelWithDebInfo': ' -g -DNDEBUG'}[args.build_type]
+    return ['-DCMAKE_' + language + '_FLAGS_' + suffix + '=-' + args.optimization + extras
+            for language in ('C', 'CXX')]
 
 
 def console_ui_tool():
@@ -386,9 +404,13 @@ class Runner:
         self.root, self.args = Path(root).resolve(), args
         built_in_remote = (args.tpcds_cspark_once or args.tpcds_trace or
                            (args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')))
-        if built_in_remote and not getattr(args, 'build_jobs_explicit', False):
+        if built_in_remote and (args.prepare_only or args.deploy_only or args.list) and not getattr(args, 'build_jobs_explicit', False):
             from nightly_remote import site_config, build_parallelism
-            args.build_jobs = build_parallelism(site_config())
+            args.build_jobs = build_parallelism(site_config(args.nightly_site))
+        if built_in_remote and not getattr(args, 'build_type_explicit', False):
+            args.build_type = 'Release'
+        if built_in_remote and not getattr(args, 'prepare_timeout_explicit', False):
+            args.prepare_timeout = 14400
         if args.nightly_check_tests:
             from nightly_remote import site_config, cpu_list
             if not getattr(args, 'jobs_explicit', False):
@@ -563,7 +585,8 @@ class Runner:
                               '-DLEMO_SCRIPT_TESTS_ONLY=' + ('ON' if script_tests_only else 'OFF'),
                               '-DLEMO_FOUNDATION_TESTS_ONLY=' + ('ON' if foundation_tests_only else 'OFF'),
                               '-DLEMO_TEST_PARALLEL_JOBS=' + str(self.args.jobs),
-                              '-DCMAKE_BUILD_TYPE=' + self.args.build_type, *cache_arguments, *environment.cmake_arguments(features)]
+                              '-DCMAKE_BUILD_TYPE=' + self.args.build_type, *optimization_arguments(self.args),
+                              *cache_arguments, *environment.cmake_arguments(features)]
                 import project_build
                 requested_configuration = project_build.signature(self.root, configure)
                 if not project_build.matches(self.build, requested_configuration):
@@ -610,6 +633,7 @@ class Runner:
                     or saved.get('foundation_tests_only', False) != foundation_tests_only
                     or saved.get('source_sha256') != source_fingerprint(self.root) or saved.get('jobs') != self.args.jobs
                     or saved.get('build_type') != self.args.build_type
+                    or saved.get('optimization') != self.args.optimization
                     or ('metadata' in features and saved.get('metadata_configuration') != environment.metadata_configuration())
                     or any(saved.get('dependencies', {}).get(k) != v for k, v in desired.items())):
                 raise EnvironmentError('Prepared build/configuration is stale; use --prepare-only')
@@ -643,7 +667,7 @@ class Runner:
                 'artifacts_sha256': artifacts,
                 'compiler_cache': cache_launcher, 'debug_link_mode': self.args.debug_link_mode,
                 'source_sha256': source_fingerprint(self.root), 'jobs': self.args.jobs,
-                'build_type': self.args.build_type, 'script_tests_only': script_tests_only,
+                'build_type': self.args.build_type, 'optimization': self.args.optimization, 'script_tests_only': script_tests_only,
                 'foundation_tests_only': foundation_tests_only,
                 'metadata_configuration': environment.metadata_configuration() if 'metadata' in features else None,
                 'registration': registrations}, indent=2) + '\n')
@@ -745,15 +769,15 @@ class Runner:
             from nightly_native_tests import workflow
             return workflow(self.root, self.args, selection, features)
         if self.args.tpcds_trace or self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
-            from nightly_remote import workflow
-            # The built-in path owns its isolated remote build and evidence.
-            workflow(self.root, downloads_dir=self.args.downloads_dir, check_only=self.args.check_only, prepare_only=self.args.prepare_only,
-                     build_jobs=self.args.build_jobs, prepared=self.args.nightly_prepared,
-                     cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline, trace_queries=self.args.tpcds_trace,
-                     shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes, runtime_filter=self.args.trace_runtime_filter, exclusive=self.args.nightly_exclusive,
-                     parquet_diagnostics=self.args.duckdb_parquet_diagnostics, parquet_experiment=self.args.trace_shuffle_parquet,
-                     trace_skip_oracle=self.args.trace_skip_oracle,
-                     build_keep_going=self.args.build_keep_going)
+            from nightly_stages import build_package, install_deploy, test_deployment
+            if self.args.check_only:
+                raise EnvironmentError('No separate nightly precheck: build_package.py, install_deploy.py, then run_tests.py --nightly-deployment')
+            if not self.args.prepare_only and (self.args.optimization or self.args.build_type_explicit
+                    or self.args.build_jobs_explicit or self.args.build_keep_going
+                    or self.args.compiler_cache != 'auto' or self.args.dependency_reuse != 'auto'):
+                raise EnvironmentError('Build/optimization/cache options belong to build_package.py; installation and testing never compile')
+            stage = build_package if self.args.prepare_only else install_deploy if self.args.deploy_only else test_deployment
+            stage(self.root, self.args)
             return 0
         if 'console_ui' in selection['auxiliary']:
             self.report['console_ui_node']=console_ui_tool()
@@ -885,6 +909,17 @@ class Runner:
 
 
 def _main(args):
+    if args.cleanup_deployment and (not args.nightly_deployment or args.prepare_only or args.deploy_only):
+        print('--cleanup-deployment requires a deployed environment and cannot build or deploy', file=sys.stderr)
+        return 2
+    if (args.nightly_site or args.nightly_deployment or args.planning_engine or args.worker_count) and not (
+            args.nightly or args.tpcds_cspark_once or args.tpcds_trace):
+        print('nightly site/deployment/planning/worker options require a built-in SQL workflow', file=sys.stderr)
+        return 2
+    if args.deploy_only and (not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace)
+                             or args.nightly_check_tests or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
+        print('--deploy-only requires the built-in SQL deployment workflow', file=sys.stderr)
+        return 2
     if args.render_cspark_once:
         if not args.spark_baseline or args.nightly or args.tpcds_cspark_once or args.tpcds_trace or args.retain_nightly or args.tests or args.list or args.check_only or args.prepare_only or args.environment_only or args.build_only or args.execute_only:
             print('report rendering requires --spark-baseline and cannot execute tests or builds', file=sys.stderr)

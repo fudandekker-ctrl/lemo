@@ -30,7 +30,7 @@ def idle():
     while time.monotonic() < deadline:
         import shlex
         rows = [shlex.split(x) for x in command([BINARY, 'cluster-members', MASTER]).splitlines()[1:]]
-        if len(rows) == 2 and all(x[4] == 'alive' and x[-2:] == ['0', '0'] for x in rows):
+        if len(rows) == CONFIG.get('worker_count', 2) and all(x[4] == 'alive' and x[-2:] == ['0', '0'] for x in rows):
             return
         time.sleep(.5)
     raise RuntimeError('Workers did not become idle')

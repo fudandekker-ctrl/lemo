@@ -22,6 +22,7 @@ def main(argv=None):
     parser.add_argument('--build-keep-going', action='store_true', help='Continue independent main-project Ninja build edges after errors; failures still fail preparation')
     parser.add_argument('--duckdb-parquet-diagnostics', action='store_true')
     parser.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
+    parser.add_argument('--optimization', choices=['O0', 'O1', 'O2', 'O3', 'Og', 'Os'])
     parser.add_argument('--compiler-cache', choices=['auto', 'off', 'ccache'], default='auto')
     parser.add_argument('--dependency-reuse', choices=['auto', 'off'], default='auto')
     parser.add_argument('--duckdb-dependency-cache', type=Path)
@@ -62,6 +63,8 @@ def main(argv=None):
                '--prepare-timeout', str(args.prepare_timeout), '--debug-link-mode', args.debug_link_mode]
     if args.build_keep_going:
         command += ['--build-keep-going']
+    if args.optimization:
+        command += ['--optimization', args.optimization]
     if args.with_hdfs_writer:
         command += ['--with-hdfs-writer']
     if args.with_hdfspp:
