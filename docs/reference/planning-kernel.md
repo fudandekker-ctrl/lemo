@@ -1073,7 +1073,7 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | LocalLimit | limitExpr/child；输出不变、分区内上界 | 部分：同上；与 GlobalLimit 组合，非 PG 新算子 |
 | Offset | offsetExpr/child；输出不变；计数表达式独立 | 部分：节点存在且接 int8 值；PG DTO 未保存一般 limit/offset 表达式 |
 | Range | start/end/step/numSlices/output；BIGINT 身份列、终点排除、step 非零 | 已承接；不能直接等同 PG inclusive generate_series，仅既有合格字面量子集用该路径 |
-| Sample | lower/upper/withReplacement/seed/child；输出不变，参数界限校验 | 节点已存在；PG TABLESAMPLE 无接线，SYSTEM 块采样不能直接冒充行 Sample |
+| Sample | lower/upper/withReplacement/seed/child；输出不变，fraction 容差校验；replacement 时不继承 child 行上界 | 标准结构已承接；实际 PG foreign-table 入口明确拒绝 TABLESAMPLE，见 LP-BOUND-05；无 adapter 接线，SYSTEM 页采样不等于行 Sample |
 | OneRowRelation | 无字段输入、逻辑一行，支持无 FROM 的 Project/Aggregate | 已承接；无 FROM 接线存在 |
 | LocalRelation | 显式 output、不可变 native data；newInstance 分配新身份，数据宽度/类型校验 | 已承接；常量 VALUES 可物化，非可物化值不应被拒绝 |
 | ResolvedInlineTable（analysis/unresolved.scala） | rows/output；标准普通单元 foldable，保持显式输出列，不要求已执行物化 | 已接常量 VALUES 未物化路径；非恒定行使用标准 Project/Union 组合 |
@@ -1392,6 +1392,40 @@ textanycat/anytextcat 作为前端身份依据。native BOOLEAN 等文本转换�
 VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
+
+<a id="bound-sample-admission"></a>
+#### Sample：标准节点与 PG foreign-table 入口拒绝（仅静态核对）
+
+LP-BOUND-05 核对固定 Spark 4.0.1 `basicLogicalOperators.scala::Sample`：
+保 lowerBound/upperBound/withReplacement/seed/child、fraction 的 Double 差值与
+`RandomSampler.roundingEpsilon = 1e-6` 容差；有放回只要求非负，无放回要求约 [0,1]；输出字段原样保留，
+有放回时不能保 child 的 maxRows/maxRowsPerPartition。本地
+`basic_logical_operators.hpp::Sample` / `sample_expand.cpp::Sample` 已承接
+这些字段、构造校验、复制及上界；本项未改节点或 PP，不等同于入口接线。
+
+当前业务来源的实际入口还有更早的拒绝，不能报告为已发生“忽略 TABLESAMPLE”
+缺陷：`resident.c::lemo_source_ddl` 生成 `CREATE FOREIGN TABLE`，固定 PG
+17.4 `parse_clause.c::transformFromClauseItem` 对非 ordinary/matview/partitioned
+relation 的 RangeTableSample 抛 `ERRCODE_FEATURE_NOT_SUPPORTED` (0A000)，
+foreign metadata shell 不会到本项目 native DTO 构造。衍生查询、CTE 或
+WHERE FALSE/LIMIT 0 不绕过这条 parse-analysis 检查。未带 TABLESAMPLE 的
+业务来源行为不变；本项不改变纯 PG 本地查询准入，仍受已有 local_guard 约束。
+
+核读固定 PG `parsenodes.h::TableSampleClause`、`transformRangeTableSample`、
+`access/tablesample/bernoulli.c` / `system.c` 与 `regress/sql/tablesample.sql`：
+PG bound 节点有 handler OID、参数表达式和 optional REPEATABLE 表达式。
+BERNOULLI 的行选择及 SYSTEM 的整页选择分别按原生方法定义，不能仅把百分比
+改成 fraction 就声称后者等于 Spark 行 Sample。本项目 NativeQueryInput/ABI
+未携这些字段；要接实际采样需显式保留方法/参数/种子并核 DuckDB 对应域，
+不以去掉 PG 拒绝、丢字段或选一个固定种子代替接线。
+
+`extension-assessment` 增加两种方法、0/100%、REPEATABLE、派生、materialized
+CTE 和空消费者的断言源码，要求具体 foreign-table parse-analysis 诊断和
+0A000/无行；不只接受任意“不支持”。预期依据是上述固定 PG 分支和真实
+foreign-table 创建链，不以当前输出反推 expected。依用户要求未编译、
+未运行测试或真实 PG/PP；这些是入口边界断言，不能证明 Sample 执行完成。
+LP-BOUND-05 保持未接线，父目标继续推进。
+
 <a id="bound-substring"></a>
 #### SUBSTRING：标准三元节点与原生文本切片
 
@@ -1468,7 +1502,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-02 | 未实现目标；描述+adapter | ProjectSet 是单 optional generator，PG 多函数也明确拒绝 | 定义标准 Generate 所需的 zip/NULL padding 与层级合同，再补描述接线，不以多层笛卡尔 Generate 代替 |
 | LP-BOUND-03 | 部分接线；adapter/作用域 | v24 派生子查询/复合右树和嵌套捕获见 LP-BOUND-27，内部相关 VALUES 见 LP-BOUND-31；直接 VALUES/函数 lateral 标记仍拒绝 | 继续补同一标准 LateralJoin 的相关 VALUES/函数域、完整表达式及降低证据，不把当前接线写成全域执行完成 |
 | LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
-| LP-BOUND-05 | 未实现目标；来源描述 | Sample 节点存在，但 PG adapter/DTO 没有 TableSampleClause 的 method/args/repeatable 描述 | 先确认普通 Sample 可表达的 PG 方法；SYSTEM 等差异单独最小描述，先查准入不能静默忽略 |
+| LP-BOUND-05 | 未实现目标；来源描述，入口拒绝已静态核对 | 标准 Sample 字段/输出/校验已承接；实际业务 foreign-table 在固定 PG parse analysis 即拒绝 TABLESAMPLE，非当前静默忽略缺陷；adapter/DTO 仍无 method/args/repeatable | [逐项证据与拒绝边界](#bound-sample-admission)；新增具体诊断/嵌套/空消费者断言源码未运行；实际接线需保方法/表达式/种子，SYSTEM 不冒充行采样 |
 | LP-BOUND-06 | 证据缺口；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；递归与 SEARCH/CYCLE、完整外层引用/易变表达式组合尚未闭合 | 以固定 PG CTE 条件和 Spark Def/Ref/Loop 合同核完整定义/引用域；补必要结构断言 |
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |

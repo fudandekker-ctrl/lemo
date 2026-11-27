@@ -6710,6 +6710,14 @@ print(json.dumps(result))
                     ('lateral_series',"SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v) WHERE a.id<4"),
                     ('rows_from_zip',"SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN ROWS FROM(generate_series(1,2),generate_series(1,3)) s(x,y) WHERE a.id=0"),
                     ('unnest',"SELECT a.id,u.v FROM business.items a CROSS JOIN unnest(ARRAY[1,NULL,2]) u(v) WHERE a.id=0"),
+                    # Fixed PG 17.4 transformFromClauseItem rejects TABLESAMPLE on
+                    # the foreign-table metadata shells made by lemo_source_ddl.
+                    # Verify that specific boundary, not just any unsupported error.
+                    ('sample_bernoulli_zero',"SELECT id FROM business.items TABLESAMPLE BERNOULLI (0)"),
+                    ('sample_system_full_seed',"SELECT id FROM business.items TABLESAMPLE SYSTEM (100) REPEATABLE (1+2)"),
+                    ('sample_derived',"SELECT id FROM (SELECT id FROM business.items TABLESAMPLE BERNOULLI (50) REPEATABLE (0)) s"),
+                    ('sample_materialized_cte',"WITH s AS MATERIALIZED (SELECT id FROM business.items TABLESAMPLE SYSTEM (50)) SELECT id FROM s"),
+                    ('sample_empty_consumer',"SELECT id FROM business.items TABLESAMPLE BERNOULLI (0) WHERE FALSE LIMIT 0"),
                 ]
                 supported=[]
                 for sql,wanted in [
@@ -6722,6 +6730,8 @@ print(json.dumps(result))
                 for name,sql in probes:
                     rows,errors,_,_=client.query(sql)
                     assert not rows and errors and errors[0]['C']=='0A000',(name,sql,rows,errors)
+                    if name.startswith('sample_'):
+                        assert 'TABLESAMPLE clause can only be applied to tables and materialized views' in errors[0]['M'],(name,errors)
                     extension_evidence.append({'case':name,'sql':sql,'sqlstate':errors[0]['C'],'reason':errors[0]['M'],'no_rows':True})
                 assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='udf_calls'")==[[None]]
                 native_probes=[]
