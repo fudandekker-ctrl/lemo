@@ -206,6 +206,12 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
+    if(const auto *left=dynamic_cast<const c::Left *>(&*expression)) {
+        if(!left->binding_matches_input() || !is_native_left_function(*left->function()))
+            throw c::UnsupportedAnalysisPath("native conditional Left requires qualified provider");
+        (void)restore_native_scalar_function(connection,*left->function());
+        return d::make_uniq<d::BoundReferenceExpression>(type,0);
+    }
     if(const auto *chr=dynamic_cast<const c::Chr *>(&*expression)) {
         (void)restore_native_string_unary(connection,*chr);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);

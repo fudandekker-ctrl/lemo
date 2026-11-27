@@ -563,6 +563,45 @@ protected:
 private:
     const Fields fields_;
 };
+// Spark Left retains the two original parameters and RuntimeReplaceable shape.
+// Bound native replacement preserves DuckDB's negative-length semantics.
+class Left final : public ImplicitCastInputTypesExpression<BinaryLike<RuntimeReplaceable>> {
+    using Base = ImplicitCastInputTypesExpression<BinaryLike<RuntimeReplaceable>>;
+    using Fields = PlanningFields<cppgc::Member<const Expression>,cppgc::Member<const NativeScalarFunction>>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<RuntimeReplaceable>::PreparedChildren children; Fields fields; };
+    friend struct NodeFactory<Left>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr str, Ptr len, PlanningBorrow<const NativeScalarFunction> = {});
+public:
+    Left(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
+    Ptr replacement() const override { auto access=execution::CurrentAccess::get();return access.local(fields_.get<0>()); }
+    PlanningBorrow<const NativeScalarFunction> function() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<1>()); }
+    bool binding_matches_input() const;
+    InputTypes input_types() const override;
+    TypeCheckResult check_input_data_types() const override;
+    bool null_intolerant() const override { return true; }
+    bool deterministic() const override { return binding_matches_input() && function()->deterministic() && Expression::deterministic(); }
+    bool foldable() const override { return deterministic() && left()->foldable() && right()->foldable(); }
+    bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
+    std::string node_name() const override { return "Left"; }
+    std::string pretty_name() const override { return "left"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code()+","+right()->as_code(); }
+    JsonFields json_fields() const override { return {{"str",left()->to_json()},{"len",right()->to_json()}}; }
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
+protected:
+    Ptr copy_with_children(Children children) const override {
+        if(children.size()!=2)throw std::invalid_argument("Left arity");
+        auto access=execution::CurrentAccess::get();return NodeFactory<Left>::make(access,children[0],children[1],function());
+    }
+    bool same_parameters(const Expression &other) const override {
+        const auto &node=static_cast<const Left &>(other);
+        return bool(function())==bool(node.function()) && (!function() || function()->equals(*node.function()));
+    }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
+private:
+    const Fields fields_;
+};
 enum class CaseConversionKind { Upper, Lower };
 class NativeCaseConversionDefinition : public NativeScalarFunction {
 protected:

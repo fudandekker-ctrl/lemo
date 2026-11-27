@@ -73,6 +73,12 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_rpad_
 bool is_native_rpad_function(const catalyst::NativeScalarFunction &);
 duckdb::unique_ptr<duckdb::Expression> compile_native_rpad_function(duckdb::Connection &,
     const catalyst::NativeScalarFunction &, std::vector<duckdb::unique_ptr<duckdb::Expression>>);
+// Fixed native text LEFT: VARCHAR/BIGINT -> VARCHAR, including negative counts.
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_left_function(
+    duckdb::Connection &, std::vector<catalyst::AnnotatedType>);
+bool is_native_left_function(const catalyst::NativeScalarFunction &);
+duckdb::unique_ptr<duckdb::Expression> compile_native_left_function(duckdb::Connection &,
+    const catalyst::NativeScalarFunction &, std::vector<duckdb::unique_ptr<duckdb::Expression>>);
 // Precision-independent native ROUND. Only plain signed integral/FLOAT/DOUBLE
 // value types and INTEGER precision; no constant-dependent DECIMAL result.
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_round_function(

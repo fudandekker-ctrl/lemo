@@ -78,6 +78,11 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         if(!rpad->binding_matches_input() || !is_native_rpad_function(*rpad->function()))
             throw std::invalid_argument("StringRPad requires its qualified native definition");
         (void)restore_native_scalar_function(connection,*rpad->function());
+    } else if (kind == typeid(c::Left)) {
+        const auto left=access.cast<const c::Left>(expression);
+        if(!left->binding_matches_input() || !is_native_left_function(*left->function()))
+            throw std::invalid_argument("Left requires its qualified native definition");
+        (void)restore_native_scalar_function(connection,*left->function());
     } else if (kind == typeid(c::Substring)) {
         const auto substring=access.cast<const c::Substring>(expression);
         if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
@@ -85,7 +90,7 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         (void)restore_native_scalar_function(connection,*substring->function());
     } else if (kind == typeid(c::ApplyFunctionExpression)) {
         const auto function=access.cast<const c::ApplyFunctionExpression>(expression)->function();
-        if(!function || !is_native_like_function(*function))return false;
+        if(!function || (!is_native_like_function(*function) && !is_native_left_function(*function)))return false;
         (void)restore_native_scalar_function(connection,*function);
     } else if (kind == typeid(c::Upper) || kind == typeid(c::Lower)) {
         (void)restore_native_case_conversion(connection, *access.cast<const c::CaseConversionExpression>(expression));

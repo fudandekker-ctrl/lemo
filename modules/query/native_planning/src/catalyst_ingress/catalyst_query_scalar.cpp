@@ -557,6 +557,21 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         if(greatest)return bind_native_greatest(connection_,c::NodeFactory<c::Greatest>::make(access,children));
         return bind_native_least(connection_,c::NodeFactory<c::Least>::make(access,children));
     }
+    if(value->kind==ExpressionKind::Scalar && value->name=="left") {
+        require(value->children.size()==2,"Catalyst ingress LEFT arity");
+        auto str=scalar(value->children[0],visible),len=scalar(value->children[1],visible);
+        require(str->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !str->type_annotations(),
+            "Catalyst ingress LEFT requires plain VARCHAR input");
+        require(can_implicitly_cast_native_operand(connection_,len,d::LogicalType::BIGINT),
+            "Catalyst ingress LEFT length has no native implicit BIGINT binding");
+        if(!len->data_type().EqualsIncludingCollation(d::LogicalType::BIGINT)) {
+            consume_entries(1);len=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
+                c::NodeFactory<c::Cast>::make(access,len,d::LogicalType::BIGINT));
+        }
+        auto definition=bind_native_left_function(connection_,{{str->data_type(),str->type_annotations()},{len->data_type(),len->type_annotations()}});
+        consume_entries(1);
+        return c::NodeFactory<c::Left>::make(access,str,len,std::move(definition));
+    }
     if(value->kind==ExpressionKind::Scalar && value->name=="lpad") {
         require(value->children.size()==2 || value->children.size()==3,"Catalyst ingress LPAD arity");
         c::Expression::Children children;

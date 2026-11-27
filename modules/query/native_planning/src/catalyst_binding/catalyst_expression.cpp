@@ -700,6 +700,10 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         std::vector<d::unique_ptr<d::Expression>> arguments;
         for(const auto &child:rpad->children())arguments.push_back(compile_child(child));
         result=compile_native_rpad_function(connection_,*rpad->function(),std::move(arguments));
+    } else if (auto left = access.cast<const c::Left>(expression)) {
+        if(!left->binding_matches_input() || !is_native_left_function(*left->function()))
+            throw std::invalid_argument("Left requires its qualified native definition");
+        result=compile_child(left->replacement());
     } else if (auto substring = access.cast<const c::Substring>(expression)) {
         if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
             throw std::invalid_argument("Substring requires its qualified native definition");
@@ -719,6 +723,7 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         std::vector<d::unique_ptr<d::Expression>> arguments;
         for (const auto &child : apply->children()) arguments.push_back(compile_child(child));
         if(is_native_round_function(*apply->function()))result=compile_native_round_function(connection_,*apply->function(),std::move(arguments));
+        else if(is_native_left_function(*apply->function()))result=compile_native_left_function(connection_,*apply->function(),std::move(arguments));
         else {
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,
             [&](d::BoundReferenceExpression &reference,d::unique_ptr<d::Expression> &node) {
