@@ -23,6 +23,130 @@
 #include "lemo/catalyst/expressions/predicates.hpp"
 
 namespace lemo::catalyst {
+// Fixed Spark collectionOperations.scala / SQLOpenHashSet; prepared operand types.
+class ArrayDistinct final : public InputTypesExpression<UnaryExpression> {
+    using Shape = InputTypesExpression<UnaryExpression>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayDistinct>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child) {
+        return {capture_origin(), UnaryLike<Expression>::prepare_children(access, {child})};
+    }
+public:
+    ArrayDistinct(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::array()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    bool nullable() const override { return child()->nullable(); }
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayDistinct"; }
+    std::string pretty_name() const override { return "array_distinct"; }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string code_arguments() const override { return child()->as_code(); }
+    JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArrayDistinct>::make(access, children.at(0));
+    }
+};
+// Fixed Spark collectionOperations.scala / SQLOpenHashSet; prepared operand types.
+class ArrayUnion final : public InputTypesExpression<BinaryExpression> {
+    using Shape = InputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayUnion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr left, Ptr right) {
+        return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {left, right})};
+    }
+public:
+    ArrayUnion(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::array(), NativeInputType::array()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    bool nullable() const override { return left()->nullable() || right()->nullable(); }
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayUnion"; }
+    std::string pretty_name() const override { return "array_union"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + ", " + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArrayUnion>::make(access, children.at(0), children.at(1));
+    }
+};
+// Fixed Spark collectionOperations.scala / SQLOpenHashSet; prepared operand types.
+class ArrayIntersect final : public InputTypesExpression<BinaryExpression> {
+    using Shape = InputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayIntersect>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr left, Ptr right) {
+        return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {left, right})};
+    }
+public:
+    ArrayIntersect(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::array(), NativeInputType::array()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    bool nullable() const override { return left()->nullable() || right()->nullable(); }
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayIntersect"; }
+    std::string pretty_name() const override { return "array_intersect"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + ", " + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArrayIntersect>::make(access, children.at(0), children.at(1));
+    }
+};
+// Fixed Spark collectionOperations.scala / SQLOpenHashSet; prepared operand types.
+class ArrayExcept final : public InputTypesExpression<BinaryExpression> {
+    using Shape = InputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayExcept>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr left, Ptr right) {
+        return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {left, right})};
+    }
+public:
+    ArrayExcept(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::array(), NativeInputType::array()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    bool nullable() const override { return left()->nullable() || right()->nullable(); }
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayExcept"; }
+    std::string pretty_name() const override { return "array_except"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + ", " + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArrayExcept>::make(access, children.at(0), children.at(1));
+    }
+};
 // Fixed Spark ArrayJoin.eval; optional replacement is a real third child.
 class ArrayJoin final : public InputTypesExpression<Expression> {
     using Shape = InputTypesExpression<Expression>;

@@ -33,6 +33,38 @@ TypeCheckResult check_array_search(const duckdb::LogicalType &type, const duckdb
         })) return {TypeCheckResult::Kind::Failure, "array search requires orderable non-MAP element types", {}};
     return {};
 }
+duckdb::LogicalType set_array_type(const duckdb::LogicalType &type) {
+    if (type.id() == duckdb::LogicalTypeId::LIST) return type;
+    if (type.id() == duckdb::LogicalTypeId::ARRAY) return duckdb::LogicalType::LIST(duckdb::ArrayType::GetChildType(type));
+    throw std::invalid_argument("array set operation requires prepared arrays");
+}
+TypeCheckResult check_array_set(const duckdb::LogicalType &type, const duckdb::LogicalType *other = nullptr) {
+    const auto array = [](const duckdb::LogicalType &t) {
+        return t.id() == duckdb::LogicalTypeId::LIST || t.id() == duckdb::LogicalTypeId::ARRAY;
+    };
+    if (!array(type) || (other && !array(*other)))
+        return {TypeCheckResult::Kind::Failure, "array set operation requires prepared arrays", {}};
+    const auto output = set_array_type(type);
+    if (other && !output.EqualsIncludingCollation(set_array_type(*other)))
+        return {TypeCheckResult::Kind::Failure, "array set operation requires identical prepared element types", {}};
+    if (duckdb::TypeVisitor::Contains(duckdb::ListType::GetChildType(output), [](const duckdb::LogicalType &part) {
+        return part.id() == duckdb::LogicalTypeId::MAP || part.id() == duckdb::LogicalTypeId::UNION ||
+            part.id() == duckdb::LogicalTypeId::VARIANT;
+    })) return {TypeCheckResult::Kind::Failure, "array set operation requires source-orderable elements", {}};
+    return {};
+}
+TypeAnnotationsPtr set_array_annotations(const Expression::Ptr &left, const Expression::Ptr &right,
+        const duckdb::LogicalType &output, bool intersect) {
+    const auto l = left->type_annotations();
+    const auto r = right ? right->type_annotations() : TypeAnnotationsPtr{};
+    const bool ln = !l || l->contains_null().value_or(true), rn = !r || r->contains_null().value_or(true);
+    const auto element = duckdb::ListType::GetChildType(output);
+    const auto lf = l ? l->children().at(0) : TypeAnnotationsPtr{};
+    auto facts = lf;
+    if (right) facts = merge_common_type_annotations(element, {
+        AnnotatedType(element, lf), AnnotatedType(element, r ? r->children().at(0) : TypeAnnotationsPtr{})});
+    return TypeAnnotations::collection(output, right ? (intersect ? ln && rn : ln || rn) : ln, facts);
+}
 duckdb::LogicalType map_part_type(const Expression::Ptr &child, bool keys) {
     const auto type = child->data_type();
     if (type.id() != duckdb::LogicalTypeId::MAP) throw std::invalid_argument("MapKeys/MapValues requires MAP input");
@@ -44,6 +76,37 @@ TypeAnnotationsPtr map_part_annotations(const Expression::Ptr &child, const duck
     // independently of MAP key validity or valueContainsNull proofs.
     return TypeAnnotations::collection(result, true, annotations ? annotations->children().at(ordinal) : TypeAnnotationsPtr{});
 }
+}
+TypeCheckResult ArrayDistinct::check_input_data_types() const {
+    return check_array_set(child()->data_type());
+}
+duckdb::LogicalType ArrayDistinct::data_type() const { return set_array_type(child()->data_type()); }
+TypeAnnotationsPtr ArrayDistinct::type_annotations() const {
+    return set_array_annotations(child(), Ptr{}, data_type(), false);
+}
+TypeCheckResult ArrayUnion::check_input_data_types() const {
+    const auto right_type = right()->data_type();
+    return check_array_set(left()->data_type(), &right_type);
+}
+duckdb::LogicalType ArrayUnion::data_type() const { return set_array_type(left()->data_type()); }
+TypeAnnotationsPtr ArrayUnion::type_annotations() const {
+    return set_array_annotations(left(), right(), data_type(), false);
+}
+TypeCheckResult ArrayIntersect::check_input_data_types() const {
+    const auto right_type = right()->data_type();
+    return check_array_set(left()->data_type(), &right_type);
+}
+duckdb::LogicalType ArrayIntersect::data_type() const { return set_array_type(left()->data_type()); }
+TypeAnnotationsPtr ArrayIntersect::type_annotations() const {
+    return set_array_annotations(left(), right(), data_type(), true);
+}
+TypeCheckResult ArrayExcept::check_input_data_types() const {
+    const auto right_type = right()->data_type();
+    return check_array_set(left()->data_type(), &right_type);
+}
+duckdb::LogicalType ArrayExcept::data_type() const { return set_array_type(left()->data_type()); }
+TypeAnnotationsPtr ArrayExcept::type_annotations() const {
+    return set_array_annotations(left(), Ptr{}, data_type(), false);
 }
 ArrayJoin::Prepared ArrayJoin::prepare(PlanningOwnerAccess &access, Ptr array, Ptr delimiter, Ptr replacement) {
     if (!array || !delimiter) throw std::invalid_argument("ArrayJoin requires array and delimiter expressions");
