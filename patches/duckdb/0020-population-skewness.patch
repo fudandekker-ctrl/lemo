@@ -1,0 +1,98 @@
+--- a/extension/core_functions/aggregate/distributive/skew.cpp
++++ b/extension/core_functions/aggregate/distributive/skew.cpp
+@@ -3,6 +3,7 @@
+ #include "duckdb/common/vector_operations/vector_operations.hpp"
+ #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+ #include "duckdb/common/algorithm.hpp"
++#include <limits>
+ 
+ namespace duckdb {
+ 
+@@ -94,6 +95,32 @@
+ 	}
+ };
+ 
++// The population variant shares the exact native online moments, merge,
++// NULL skipping and exported state; only the final statistic differs.
++template <bool NULL_ON_ZERO>
++struct SkewnessPopOperation : SkewnessOperation {
++	template <class TARGET_TYPE, class STATE>
++	static void Finalize(STATE &state, TARGET_TYPE &target, AggregateFinalizeData &finalize_data) {
++		if (state.n == 0) {
++			finalize_data.ReturnNull();
++			return;
++		}
++		if (state.m2 <= 0) {
++			if (NULL_ON_ZERO) {
++				finalize_data.ReturnNull();
++			} else {
++				target = std::numeric_limits<TARGET_TYPE>::quiet_NaN();
++			}
++			return;
++		}
++		const double n = static_cast<double>(state.n);
++		target = std::sqrt(n) * (state.m3 / state.m2) / std::sqrt(state.m2);
++		if (!Value::DoubleIsFinite(target)) {
++			throw OutOfRangeException("SKEW_POP is out of range!");
++		}
++	}
++};
++
+ } // namespace
+ 
+ AggregateFunction SkewnessFun::GetFunction() {
+@@ -103,4 +130,20 @@
+ 	return fun;
+ }
+ 
++AggregateFunction SkewnessPopFun::GetFunction() {
++	auto fun = AggregateFunction::UnaryAggregate<SkewState, double, double, SkewnessPopOperation<true>>(
++	    LogicalType::DOUBLE, LogicalType::DOUBLE);
++	fun.GetSignature().GetParameter(0).SetName("x");
++	fun.SetFallible();
++	return fun;
++}
++
++AggregateFunction SkewnessPopNanFun::GetFunction() {
++	auto fun = AggregateFunction::UnaryAggregate<SkewState, double, double, SkewnessPopOperation<false>>(
++	    LogicalType::DOUBLE, LogicalType::DOUBLE);
++	fun.GetSignature().GetParameter(0).SetName("x");
++	fun.SetFallible();
++	return fun;
++}
++
+ } // namespace duckdb
+--- a/extension/core_functions/aggregate/distributive/functions.json
++++ b/extension/core_functions/aggregate/distributive/functions.json
+@@ -144,6 +144,20 @@
+         "type": "aggregate_function"
+     },
+     {
++        "name": "skewness_pop",
++        "parameters": "x",
++        "description": "Population skewness with NULL for zero variance.",
++        "example": "skewness_pop(A)",
++        "type": "aggregate_function"
++    },
++    {
++        "name": "skewness_pop_nan",
++        "parameters": "x",
++        "description": "Population skewness with NaN for zero variance.",
++        "example": "skewness_pop_nan(A)",
++        "type": "aggregate_function"
++    },
++    {
+         "name": "string_agg",
+         "parameters": "str,arg",
+         "description": "Concatenates the column string values with an optional separator.",
+--- a/src/include/duckdb/main/extension_entries.hpp
++++ b/src/include/duckdb/main/extension_entries.hpp
+@@ -808,6 +808,8 @@
+     {"sin", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"sinh", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"skewness", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
++    {"skewness_pop", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
++    {"skewness_pop_nan", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"sleep_ms", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"sql_auto_complete", "autocomplete", CatalogType::TABLE_FUNCTION_ENTRY},
+     {"sql_tokenize", "autocomplete", CatalogType::TABLE_FUNCTION_ENTRY},

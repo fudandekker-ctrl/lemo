@@ -958,7 +958,7 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 <a id="native-window-spec-grouping"></a>
 #### 同块不同 Window 规格分组
 
-源码起点为`4ee2e9f5399c33fd4fc32a65a2bde73db297a09f`；用户已确认Master侧可选routing_keys扩展。源码接入与运行验收分别登记：本包不编译、不测试或运行runner，不提交、不推送；完整隔离快照独立静态复审已完成，未发现剩余可操作问题；复审不代表运行通过。正式路径仍是NativeReadPlanningApplication::compile→Builder→Before→原Session/QE→RDD/EP/Task，不以其他planner或重新解析SQL作为后备。
+源码起点为`4ee2e9f5399c33fd4fc32a65a2bde73db297a09f`；用户已确认Master侧可选routing_keys扩展。源码接入与运行验收分别登记：本包尚未编译、测试或运行runner；完整隔离快照独立静态复审已完成，未发现剩余可操作问题；复审不代表运行通过。正式路径仍是NativeReadPlanningApplication::compile→Builder→Before→原Session/QE→RDD/EP/Task，不以其他planner或重新解析SQL作为后备。
 
 **入口与槽身份。** `catalyst_query_analytics.cpp::Builder::window`按有序PARTITION、完整ORDER（方向/NULL）和WindowFunctionType稳定分组，保首次规格及组内调用顺序。所有参数、键都只在原child可见域绑定，Alias/window_slots_按原描述顺序一次分配；A1/B1/A2可物理层叠为A1/A2→B1，最终Project恢复原child及原槽序，重复公开引用仍保不同Alias身份。同块Window结果不能用作另一个Window的参数或键。原直接键、六种普通聚合及三种ranking的函数/类型资格保持，未扩Python、Rand、GROUPS/EXCLUDE/偏移frame或计算键。
 
