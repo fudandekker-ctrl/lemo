@@ -90,6 +90,8 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/datasources/v2/overwrite_by_expression_exec_v1.cpp
   modules/query/execution/src/datasources/v2/data_source_v2_utils.cpp
   modules/query/execution/src/datasources/v2/atomic_replace_table_exec.cpp
+  modules/query/execution/src/datasources/v2/v2_create_table_as_select_base_exec.cpp
+  modules/query/execution/src/datasources/v2/create_table_as_select_exec.cpp
   modules/query/execution/src/datasources/v2/replace_table_exec.cpp
   modules/query/execution/src/append_columns_exec.cpp
   modules/query/execution/src/append_columns_with_object_exec.cpp

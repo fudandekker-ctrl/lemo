@@ -45,6 +45,7 @@
 #include "lemo/execution/datasources/v2/create_table_exec.hpp"
 #include "lemo/execution/datasources/v2/replace_table_exec.hpp"
 #include "lemo/execution/datasources/v2/atomic_replace_table_exec.hpp"
+#include "lemo/execution/datasources/v2/create_table_as_select_exec.hpp"
 #include "lemo/catalyst/current_user_context.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
@@ -2053,6 +2054,82 @@ void atomic_replace_table_definition(Borrow<Session> session) {
     check(make<Atomic>(session, capability, id, columns, partitioning, spec, false, invalidate)->metrics().empty(), "failed constructor does not poison later complete construction");
 }
 
+
+class CreateAsSelectBaseProbe final : public e::datasources::v2::V2CreateTableAsSelectBaseExec {
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; PreparedSession session; };
+    friend struct c::NodeFactory<CreateAsSelectBaseProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, e::QueryExecutionSession::Ptr session) { return {capture_origin(), prepare_children(access, {}), prepare_session(access, session)}; }
+public:
+    CreateAsSelectBaseProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : V2CreateTableAsSelectBaseExec(access, std::move(args.children), std::move(args.origin), args.session) {}
+    using V2CreateTableAsSelectBaseExec::get_v2_columns;
+    using V2CreateTableAsSelectBaseExec::write_to_table;
+    std::string node_name() const override { return "CreateAsSelectBaseProbe"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override { check(children.empty(), "probe leaf"); return make<CreateAsSelectBaseProbe>(session()); }
+    Ptr copy_with_expressions(Expressions expressions) const override { check(expressions.empty(), "probe expressions"); return copy_with_children({}); }
+    bool same_parameters(const e::SparkPlan &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    e::CollectedPlanResult::Ptr run() const override { throw std::logic_error("unused probe run"); }
+};
+void create_table_as_select_definition(Borrow<Session> session) {
+    using Create = e::datasources::v2::CreateTableAsSelectExec;
+    using Base = e::datasources::v2::V2CreateTableAsSelectBaseExec;
+    static_assert(std::is_base_of_v<Base, Create> && std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Base>);
+    auto access = c::CurrentAccess::get();
+    auto catalog = make<DefinitionTableCatalog>("ctas"); auto capability = access.cast<const c::TableCatalog>(catalog);
+    auto id = c::Identifier::of({"Mixed", ""}, "T");
+    auto logical = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("q", d::LogicalType::INTEGER)});
+    auto ref = make<c::connector::FieldReference>(std::vector<std::string>{"q"});
+    auto partition = make<c::connector::ApplyTransform>("identity", c::connector::Expression::Children{ref});
+    Create::Partitioning parts{partition, partition};
+    auto spec = make<c::TableSpec>(c::TableSpec::Properties{{"kept", "yes"}}, std::optional<std::string>("parquet"),
+        c::TableSpec::Properties{{"same", "table-option"}}, std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    c::TableSpec::Properties options{{"same", "write-option"}, {"", ""}};
+    c::CurrentUserContext::Scope alice(std::string("pg_alice"));
+    auto context_before = session->spark_context_calls;
+    auto plan = make<Create>(session, capability, id, parts, logical, spec, options, false);
+    check(plan->catalog() == capability && plan->ident()->equals(*id) && plan->partitioning() == parts && plan->query() == logical && plan->table_spec() == spec &&
+        plan->write_options() == options && !plan->if_not_exists() && plan->session() == session && plan->properties().at("owner") == "pg_alice" &&
+        plan->properties().at("option.same") == "table-option" && plan->write_options().at("same") == "write-option" && session->spark_context_calls == context_before,
+        "CreateTableAsSelect retains seven fields, separate write options and eager table properties; non-atomic node adds no context/metric eager calls");
+    check(plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() && plan->output().empty() && plan->produced_attributes().empty() &&
+        plan->references().empty() && plan->metrics().empty() && plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())),
+        "logical query remains an opaque case field of a physical leaf, with empty source output and conservative defaults");
+    auto empty_query = make<c::LocalRelation>(e::SparkPlan::Attributes{});
+    auto other_spec = make<c::TableSpec>(c::TableSpec::Properties{}, std::optional<std::string>("parquet"), c::TableSpec::Properties{},
+        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    check(!make<Create>(session, access.cast<const c::TableCatalog>(make<DefinitionTableCatalog>("ctas")), id, parts, logical, spec, options, false)->fast_equals(*plan) &&
+        !make<Create>(session, capability, c::Identifier::of({}, "T"), parts, logical, spec, options, false)->fast_equals(*plan) &&
+        !make<Create>(session, capability, id, Create::Partitioning{partition}, logical, spec, options, false)->fast_equals(*plan) &&
+        !make<Create>(session, capability, id, parts, empty_query, spec, options, false)->fast_equals(*plan) &&
+        !make<Create>(session, capability, id, parts, logical, other_spec, options, false)->fast_equals(*plan) &&
+        !make<Create>(session, capability, id, parts, logical, spec, c::TableSpec::Properties{}, false)->fast_equals(*plan), "catalog/identifier/partitions/query/TableSpec/writeOptions form independent source keys");
+    auto if_exists = make<Create>(session, capability, id, parts, logical, spec, options, true);
+    check(!if_exists->fast_equals(*plan), "ifNotExists is the seventh key, not a constructor-time catalog lookup");
+    {
+        c::CurrentUserContext::Scope bob(std::string("pg_bob")); auto copy = cast<Create>(plan->clone());
+        check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->session() == session && copy->query() == logical &&
+            copy->partitioning() == parts && copy->write_options() == options && copy->properties().at("owner") == "pg_bob" && plan->properties().at("owner") == "pg_alice",
+            "clone retains seven raw fields and actual Session while recomputing eager owner outside the case key");
+    }
+    size_t visits = 0; auto changed = cast<Create>(plan->map_expressions([&](const c::Expression::Ptr &value) { ++visits; return value; }));
+    check(changed && visits == 0 && changed->query() == logical, "metadata traversal does not rewrite logical query expressions as physical fields");
+    auto probe = make<CreateAsSelectBaseProbe>(session);
+    for (bool nullable : {false, true}) rejects<std::logic_error>([&] { probe->get_v2_columns(c::PlanSchema{}, nullable); });
+    for (bool overwrite : {false, true}) rejects<std::logic_error>([&] { probe->write_to_table(capability, {}, options, id, logical, overwrite); });
+    for (auto candidate : std::vector<e::SparkPlan::Ptr>{plan, if_exists}) {
+        bool mock = false;
+        try { candidate->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "CreateTableAsSelectExec execution is not implemented (definition-only translation)"; }
+        check(mock && catalog->calls == 0 && session->execute_plan_calls == 0 && session->spark_context_calls == context_before,
+            "run/helpers do not look up/create/load/drop tables, execute logical writes, fetch context or fake empty success under either flag");
+    }
+}
+
 class DiagnosticDefinitionProbe final : public lemo::sql::errors::DataTypeErrorsBase {
 public:
     DiagnosticDefinitionProbe() = default;
@@ -2132,6 +2209,7 @@ void contracts(){
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
+    create_table_as_select_definition(session);
     atomic_replace_table_definition(session);
     overwrite_by_expression_v1_definition(session);
     append_data_v1_definition(session);
