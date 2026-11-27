@@ -10,7 +10,7 @@ from rpc_fixture import observe_queries
 from test_pg_custom_scan import packet
 
 
-def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False):
+def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False):
     aggregates = 'count(*),count(r.amount)' if shared else 'count(*)'
     sql = (f'SELECT l.amount,{aggregates} FROM business.orders l JOIN business.orders r '
            'ON l.user_id=r.user_id ' + ('' if shared else 'WHERE r.amount IS NOT NULL ') +
@@ -33,6 +33,31 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     bind = portal + b'\0shared_graph\0' + struct.pack('!HHH', 0, 0, 0)
     client.socket.sendall(packet(b'P', parse) + packet(b'B', bind) +
                           packet(b'E', portal + b'\0' + struct.pack('!I', 0)) + packet(b'H'))
+    if cancel:
+        deadline = time.monotonic() + 20
+        log = root / 'coordinator.log'
+
+        def wait_for(predicate):
+            while not predicate():
+                assert time.monotonic() < deadline, log.read_text()
+                time.sleep(.02)
+
+        wait_for((root / 'aqe-install-ready').is_file)
+        try:
+            client.cancel()
+            wait_for(lambda: '"event":"query_cancel_requested"' in log.read_text())
+        finally:
+            (root / 'aqe-install-release').touch()
+        rows, errors, _, kind = client.read_until(b's')
+        assert not rows and kind == b'E' and [error['C'] for error in errors] == ['57014'], (rows, kind, errors)
+        client.socket.sendall(packet(b'S'))
+        assert not client.read_until(b'Z')[1]
+        wait_for(lambda: 'PG_SHARED_GRAPH_INSTALL_CANCELLED dispatch_past_gate=0 retries=0' in log.read_text())
+        assert '"event":"adaptive_source_revision"' not in log.read_text()
+        rows, errors, _, _ = client.query('SELECT 1')
+        assert rows == [['1']] and not errors
+        print('PASS PG cancelled before graph write: SQLSTATE 57014, no post-gate dispatch or retry, no result', flush=True)
+        return
     rows, errors, _, kind = client.read_until(b's')
     assert not errors and kind == b'C', (sql, errors, kind)
     assert Counter(map(tuple, rows)) == Counter(map(tuple, reference)), (sql, rows, reference)
@@ -85,6 +110,8 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
     enabled = case == 'spark-aqe'
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
+    if case == 'spark-shared-branches-install-cancel':
+        return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, cancel=True)
     if case == 'spark-shared-branches-install-abort':
         check_ordered_region(client, db, scan, endpoint, root, True, branches=True)
         assert 'PG_SHARED_GRAPH_INSTALL_ABORT rejected=1 original_tasks_selected=1 retries=0' in (root / 'coordinator.log').read_text()

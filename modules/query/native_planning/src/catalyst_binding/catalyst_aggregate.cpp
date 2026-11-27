@@ -18,6 +18,7 @@
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/planner/expression_binder.hpp>
+#include <duckdb/common/type_visitor.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
 #include <type_traits>
@@ -54,9 +55,23 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
     d::vector<d::unique_ptr<d::Expression>> arguments;
     for (size_t index = 0; index < types.size(); ++index)
         arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[index].native_type, index));
-    if (name == "collect_list") {
+    if (name == "collect_list" || name == "collect_set") {
         if (types.size() != 1 || !types[0].native_type.IsComplete())
-            throw std::invalid_argument("native CollectList requires one prepared value");
+            throw std::invalid_argument("native collection aggregate requires one prepared value");
+        if (name == "collect_set" && d::TypeVisitor::Contains(types[0].native_type, [](const d::LogicalType &type) {
+                if (type.id() == d::LogicalTypeId::SQLNULL) return false;
+                if (type.HasAlias() || type.id() == d::LogicalTypeId::MAP || type.id() == d::LogicalTypeId::UNION ||
+                    (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty())) return true;
+                switch (type.InternalType()) {
+                case d::PhysicalType::BOOL: case d::PhysicalType::INT8: case d::PhysicalType::INT16:
+                case d::PhysicalType::INT32: case d::PhysicalType::INT64: case d::PhysicalType::INT128:
+                case d::PhysicalType::UINT8: case d::PhysicalType::UINT16: case d::PhysicalType::UINT32:
+                case d::PhysicalType::UINT64: case d::PhysicalType::UINT128: case d::PhysicalType::FLOAT:
+                case d::PhysicalType::DOUBLE: case d::PhysicalType::VARCHAR: case d::PhysicalType::INTERVAL:
+                case d::PhysicalType::STRUCT: case d::PhysicalType::LIST: case d::PhysicalType::ARRAY: return false;
+                default: return true;
+                }
+            })) throw std::invalid_argument("native CollectSet requires builtin binary-stable non-MAP values");
         auto normalized = types[0].native_type;
         if (d::ExpressionBinder::ContainsNullType(normalized)) {
             // Native list segments need a physical leaf type. Use the same
@@ -72,10 +87,10 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
         });
         return result;
     }
-    if (name == "kurtosis_pop" || name == "product") {
+    if (name == "kurtosis_pop" || name == "product" || name == "skewness_pop" || name == "skewness_pop_nan") {
         if (types.size() != 1 || !types[0].native_type.IsNumeric())
             throw std::invalid_argument(name == "product" ? "native Product requires one prepared numeric value" :
-                "native population Kurtosis requires one prepared numeric value");
+                "native population moment aggregate requires one prepared numeric value");
         d::unique_ptr<d::BoundAggregateExpression> result;
         connection.context->RunFunctionInTransaction([&] {
             auto builtin = system_aggregate(*connection.context, name, {d::LogicalType::DOUBLE});
@@ -482,7 +497,7 @@ std::string definition_identity(const Definition &definition) {
     identity_number(out,facts.has_combine);identity_number(out,facts.distinct);identity_number(out,facts.has_filter);identity_number(out,facts.has_order_by);
     return out;
 }
-enum class ResultPolicy { PreserveArgument, PreserveFirstOfTwo, Count, BoundType, CollectList };
+enum class ResultPolicy { PreserveArgument, PreserveFirstOfTwo, Count, BoundType, CollectCollection };
 c::PlanningBorrow<const c::NativeAggregateFunction> bind_function(d::Connection &connection, c::Expression::Children children,
     const std::string &name, ResultPolicy policy, bool discover_default = false, bool last_ignore_nulls = false) {
     auto access = execution::CurrentAccess::get();
@@ -509,26 +524,26 @@ c::PlanningBorrow<const c::NativeAggregateFunction> bind_function(d::Connection 
             throw std::invalid_argument("Native value-preserving aggregate binding changed result type");
         annotations = arguments[0].annotations;
     }
-    if (policy == ResultPolicy::CollectList) {
+    if (policy == ResultPolicy::CollectCollection) {
         if (arguments.size() != 1 || facts.expression.type.id() != d::LogicalTypeId::LIST)
-            throw std::invalid_argument("native CollectList result is not its input collection type");
+            throw std::invalid_argument("native collection result is not its input collection type");
         auto element = arguments[0].native_type;
         if (d::ExpressionBinder::ContainsNullType(element)) element = d::ExpressionBinder::ExchangeNullType(element);
         if (!d::ListType::GetChildType(facts.expression.type).EqualsIncludingCollation(element))
-            throw std::invalid_argument("native CollectList changed a value-carrying input type");
+            throw std::invalid_argument("native collection changed a value-carrying input type");
         annotations = c::TypeAnnotations::collection(facts.expression.type, false,
             c::merge_common_type_annotations(element, {arguments[0]}));
     }
     const c::AnnotatedType result_type(facts.expression.type, annotations);
     c::PlanningBorrow<const c::Literal> default_result;
-    if (policy == ResultPolicy::Count || policy == ResultPolicy::CollectList || discover_default) {
+    if (policy == ResultPolicy::Count || policy == ResultPolicy::CollectCollection || discover_default) {
         auto empty_value = evaluate_native_empty_aggregate(connection,*expression,input_types);
         if (policy == ResultPolicy::Count && empty_value.IsNull())
             throw std::invalid_argument("Native Count empty-input result unexpectedly NULL");
-        if (policy == ResultPolicy::CollectList && (empty_value.IsNull() ||
+        if (policy == ResultPolicy::CollectCollection && (empty_value.IsNull() ||
                 !empty_value.type().EqualsIncludingCollation(facts.expression.type) ||
                 !d::ListValue::GetChildren(empty_value).empty()))
-            throw std::invalid_argument("native CollectList empty-input result is not an empty list");
+            throw std::invalid_argument("native collection empty-input result is not an empty list");
         if (!empty_value.IsNull())
             default_result = c::NodeFactory<c::Literal>::make(access,std::move(empty_value),annotations);
     }
@@ -536,7 +551,7 @@ c::PlanningBorrow<const c::NativeAggregateFunction> bind_function(d::Connection 
     auto state = export_native_aggregate_state(connection, std::move(expression));
     auto state_snapshot = snapshot_native_expression(connection, *state);
     auto definition = c::NodeFactory<Definition>::make(access, name, std::move(arguments), result_type,
-        policy != ResultPolicy::Count && policy != ResultPolicy::CollectList,
+        policy != ResultPolicy::Count && policy != ResultPolicy::CollectCollection,
         std::move(default_result), facts, std::move(snapshot), std::move(state_snapshot), count_role, builtin_sum, std::optional<d::LogicalType>{}, last_ignore_nulls);
     return c::NodeFactory<c::NativeAggregateFunction>::make(access, std::move(children), std::move(definition));
 }
@@ -590,7 +605,7 @@ bool native_statistical_combinable(d::Connection &connection,const c::AggregateF
     const auto &name=definition->name();
     const bool pair=name=="covar_pop" || name=="covar_samp" || name=="corr";
     const bool single=name=="sum" || name=="avg" || name=="stddev_pop" || name=="stddev_samp" ||
-        name=="var_pop" || name=="var_samp" || name=="kurtosis_pop" || name=="product";
+        name=="var_pop" || name=="var_samp" || name=="kurtosis_pop" || name=="skewness_pop" || name=="skewness_pop_nan" || name=="product";
     if((!pair && !single) || native->children().size()!=(pair?size_t(2):size_t(1)))return false;
     for(const auto &argument:definition->argument_types())if(!argument.native_type.IsNumeric())return false;
     // Source Sum/Average/Product/CentralMomentAgg/Covariance/PearsonCorrelation all
@@ -608,12 +623,12 @@ bool native_source_combinable_aggregate(d::Connection &connection,const c::Aggre
     if(!native || !native->binding_matches_input())return false;
     const auto definition=c::CurrentAccess::get().cast<const Definition>(native->definition());
     if(!definition)return false;
-    if (definition->name() == "collect_list") {
+    if (definition->name() == "collect_list" || definition->name() == "collect_set") {
         if (native->children().size() != 1) return false;
         // Authenticate the fixed non-NULL list kernel and its typed native
         // state, rather than treating an order-dependent UDAF as combinable.
         const auto actual = definition->restore(connection, false);
-        const auto expected = bind_template(connection, "collect_list", definition->argument_types());
+        const auto expected = bind_template(connection, definition->name(), definition->argument_types());
         if (!same_sum_kernel(*actual, *expected)) return false;
         (void)definition->restore(connection, true);
         return !actual->GetFilter() && !actual->IsDistinct() && !actual->GetOrderBys() &&
@@ -754,7 +769,10 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_co
     return bind_function(connection, {std::move(child)}, "count", ResultPolicy::Count);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_collect_list(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
-    return bind_function(connection, {std::move(child)}, "collect_list", ResultPolicy::CollectList);
+    return bind_function(connection, {std::move(child)}, "collect_list", ResultPolicy::CollectCollection);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_collect_set(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
+    return bind_function(connection, {std::move(child)}, "collect_set", ResultPolicy::CollectCollection);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_if(duckdb::Connection &connection, catalyst::Expression::Ptr predicate) {
     if (!predicate || !predicate->resolved() ||
@@ -774,9 +792,25 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_co
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_catalyst_aggregate(
         duckdb::Connection &connection, const std::string &name, catalyst::Expression::Children children) {
+    if (name == "skewness") {
+        if (children.empty() || children.size() > 2)
+            throw std::invalid_argument("native Skewness requires a value and optional Boolean literal zero-variance policy");
+        bool null_on_zero = true;
+        if (children.size() == 2) {
+            const auto literal = c::CurrentAccess::get().cast<const c::Literal>(children[1]);
+            if (!literal || literal->data_type() != d::LogicalType::BOOLEAN || literal->value().IsNull())
+                throw std::invalid_argument("native Skewness zero-variance policy requires a non-NULL Boolean literal");
+            null_on_zero = literal->value().GetValue<bool>();
+        }
+        return bind_native_skewness(connection, children[0], null_on_zero);
+    }
     if (name == "collect_list") {
         if (children.size() != 1) throw std::invalid_argument("native CollectList requires exactly one value");
         return bind_native_collect_list(connection, std::move(children[0]));
+    }
+    if (name == "collect_set") {
+        if (children.size() != 1) throw std::invalid_argument("native CollectSet requires exactly one value");
+        return bind_native_collect_set(connection, std::move(children[0]));
     }
     if (name == "count_if") {
         if (children.size() != 1) throw std::invalid_argument("native CountIf requires exactly one predicate");
@@ -840,6 +874,12 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_pr
     // Source Product has a nullable Double buffer and multiplies partial
     // buffers. Native optional-state export/combine owns NULL and IEEE values.
     return bind_function(connection,{std::move(child)},"product",ResultPolicy::BoundType);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_skewness(duckdb::Connection &connection, catalyst::Expression::Ptr child, bool null_on_divide_by_zero) {
+    // Spark Skewness is the uncorrected population third moment. Capture the
+    // bound zero-variance policy in the actual native function/state identity.
+    return bind_function(connection, {std::move(child)},
+        null_on_divide_by_zero ? "skewness_pop" : "skewness_pop_nan", ResultPolicy::BoundType);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_kurtosis(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
     // Fixed Spark Kurtosis evaluates n*M4/(M2*M2)-3: use the native

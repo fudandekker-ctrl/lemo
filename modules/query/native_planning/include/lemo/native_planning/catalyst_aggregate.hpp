@@ -10,7 +10,7 @@ std::string native_aggregate_definition_identity(
     duckdb::Connection &, const catalyst::NativeAggregateFunction &);
 // These builtins are type-driven. This is not a generic constant-dependent
 // UDAF binder. DuckDB retains all binding casts, derived keys and bind data.
-// Count, CollectList and generic aggregate default-result bindings evaluate a native empty-input
+// Count, collection and generic aggregate default-result bindings evaluate a native empty-input
 // plan: borrow an exclusive idle connection, outside an active query or
 // ClientContext transaction callback.
 // Native MinBy preserves NULL value arguments while ignoring NULL ordering.
@@ -21,6 +21,8 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_fi
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count(duckdb::Connection &, catalyst::Expression::Ptr);
 // Source CollectList: non-NULL elements and a non-NULL empty-list default.
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_collect_list(duckdb::Connection &, catalyst::Expression::Ptr);
+// Source CollectSet: unique non-NULL elements, including across state merges.
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_collect_set(duckdb::Connection &, catalyst::Expression::Ptr);
 // CountIf lowers to the existing nullable-input Count, retaining its zero default.
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_if(duckdb::Connection &, catalyst::Expression::Ptr);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &);
@@ -28,6 +30,7 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_su
 // Source Product; native Double multiplication, nullable state and merge semantics.
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_product(duckdb::Connection &, catalyst::Expression::Ptr);
 // Source population excess Kurtosis; fixed native NULL/error and rounding semantics.
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_skewness(duckdb::Connection &, catalyst::Expression::Ptr, bool null_on_divide_by_zero = true);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_kurtosis(duckdb::Connection &, catalyst::Expression::Ptr);
 // Bind an already admitted aggregate instruction through the native semantic
 // owner. Multi-argument COUNT retains its argument tuple and uses a native NULL
