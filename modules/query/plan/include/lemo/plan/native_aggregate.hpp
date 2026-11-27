@@ -10,6 +10,9 @@ inline bool native_regression_aggregate(const std::string &name) {
     return name=="regr_avgx" || name=="regr_avgy" || name=="regr_slope" || name=="regr_intercept" ||
         name=="regr_r2" || name=="regr_sxx" || name=="regr_syy" || name=="regr_sxy";
 }
+inline bool native_bitwise_aggregate(const std::string &name) {
+    return name=="bit_and" || name=="bit_or" || name=="bit_xor";
+}
 // Names and arity only: native Binder owns argument and result typing.
 inline void native_aggregate_contract(const std::string &name, size_t arguments, bool distinct) {
     if(name=="count_star") {
@@ -19,7 +22,7 @@ inline void native_aggregate_contract(const std::string &name, size_t arguments,
     const bool pair=name=="covar_samp" || name=="covar_pop" || name=="corr" || native_regression_aggregate(name);
     const bool single=name=="count" || name=="sum" || name=="avg" || name=="min" || name=="max" ||
         name=="stddev_samp" || name=="stddev_pop" || name=="var_samp" || name=="var_pop" ||
-        name=="bool_and" || name=="bool_or";
+        name=="bool_and" || name=="bool_or" || native_bitwise_aggregate(name);
     if((pair && arguments==2) || (single && arguments==1))return;
     throw std::invalid_argument("unsupported native aggregate name/arity");
 }

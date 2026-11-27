@@ -1030,7 +1030,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         const auto function=call ? access.cast<const c::NativeAggregateFunction>(call->aggregate_function()) :
             e::PlanningBorrow<const c::NativeAggregateFunction>{};
         combinable_or_representative &= function && (!function->order_dependent() || representatives[i]!=no_representative || native_boolean_first(connection,*function) ||
-            native_statistical_combinable(connection,*function));
+            native_source_combinable_aggregate(connection,*function));
     }
     // ReplaceHashWithSortAgg can replace only Partial while Final stays Hash
     // above the Shuffle. Both local algorithms publish the same complete
@@ -1107,7 +1107,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             } else distinct_role = NativeCountDistinctRole::FinalCount;
         }
         const auto function=access.cast<const c::NativeAggregateFunction>(expression->aggregate_function());
-        require(function && (!function->order_dependent() || native_boolean_first(connection,*function) || native_statistical_combinable(connection,*function) || mixed_two_distinct || rewritten_first ||
+        require(function && (!function->order_dependent() || native_boolean_first(connection,*function) || native_source_combinable_aggregate(connection,*function) || mixed_two_distinct || rewritten_first ||
             representatives[i]!=no_representative ||
             (phase == c::AggregateMode::Final && native_first_ignore_nulls(connection,*function).has_value())),"native aggregate RDD requires frozen functions with certified native state merges");
         const auto buffers=function->agg_buffer_attributes(), incoming=function->input_agg_buffer_attributes();
@@ -1171,7 +1171,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         for (size_t i=0;i<request.aggregate_expressions.size();++i) {
             const auto &call=request.aggregate_expressions[i];
             const auto function=access.cast<const c::NativeAggregateFunction>(call->aggregate_function());
-            require(function && (!function->order_dependent() || native_boolean_first(connection,*function) || native_statistical_combinable(connection,*function) || multi_distinct_upper || representatives[i]!=no_representative),
+            require(function && (!function->order_dependent() || native_boolean_first(connection,*function) || native_source_combinable_aggregate(connection,*function) || multi_distinct_upper || representatives[i]!=no_representative),
                 "native Final lost its certified merge or actual singleton/grouping-representative Partial proof");
         }
         if (!shuffle) {

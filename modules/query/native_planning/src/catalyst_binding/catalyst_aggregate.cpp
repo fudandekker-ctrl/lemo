@@ -42,6 +42,19 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
     d::vector<d::unique_ptr<d::Expression>> arguments;
     for (size_t index = 0; index < types.size(); ++index)
         arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[index].native_type, index));
+    if (native_bitwise_aggregate(name)) {
+        if(types.size()!=1 || !types[0].native_type.IsIntegral())
+            throw std::invalid_argument("native bit aggregate requires one prepared integral operand");
+        d::unique_ptr<d::BoundAggregateExpression> result;
+        connection.context->RunFunctionInTransaction([&] {
+            auto functions=name=="bit_and"?d::BitAndFun::GetFunctions():
+                name=="bit_or"?d::BitOrFun::GetFunctions():d::BitXorFun::GetFunctions();
+            auto builtin=*functions.GetFunctionByArguments(*connection.context,{types[0].native_type});
+            builtin.SetName(name);
+            result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
+        });
+        return result;
+    }
     if (native_regression_aggregate(name)) {
         if(arguments.size()!=2)throw std::invalid_argument("native regression aggregate requires its (y, x) pair");
         for(const auto &type:types)
@@ -194,8 +207,16 @@ public:
     bool deterministic() const override { return fields_.get<5>().get().expression.consistent && !fields_.get<5>().get().expression.volatile_expression; }
     bool throwable() const override { return fields_.get<5>().get().expression.can_throw; }
     bool order_dependent() const override { return fields_.get<5>().get().order_dependency == d::AggregateOrderDependent::ORDER_DEPENDENT; }
-    bool duplicate_agnostic() const override { return fields_.get<5>().get().distinct_dependency == d::AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT; }
+    bool duplicate_agnostic() const override {
+        // Spark EliminateDistinct distinguishes idempotent AND/OR from XOR.
+        // These names can only be issued by the fixed integral factory above.
+        if(native_bitwise_aggregate(name()))return name()!="bit_xor";
+        return fields_.get<5>().get().distinct_dependency == d::AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT;
+    }
     bool sort_order_irrelevant() const override {
+        // Fixed Spark EliminateSorts admits BitAggregate. Integral bitwise
+        // combination is exact; retain the native conservative property itself.
+        if(native_bitwise_aggregate(name()))return true;
         // CountRole is only issued after fixed builtin callbacks and properties
         // match. Do not infer the Spark family qualification from a display name
         // or apply generic NOT_ORDER_DEPENDENT metadata to arbitrary aggregates.
@@ -445,6 +466,20 @@ bool native_statistical_combinable(d::Connection &connection,const c::AggregateF
     (void)definition->restore(connection,true);
     return actual->Function().HasStateCombineCallback() && actual->Function().HasGetStateTypeCallback();
 }
+bool native_source_combinable_aggregate(d::Connection &connection,const c::AggregateFunction &function) {
+    if(native_statistical_combinable(connection,function))return true;
+    const auto *native=dynamic_cast<const c::NativeAggregateFunction *>(&function);
+    if(!native || !native->binding_matches_input() || native->children().size()!=1)return false;
+    const auto definition=c::CurrentAccess::get().cast<const Definition>(native->definition());
+    if(!definition || !native_bitwise_aggregate(definition->name()))return false;
+    // The private provider restores the same fixed integral factory and exact
+    // snapshot on every merge. Do not reinterpret ORDER_DEPENDENT as a veto on
+    // source-defined native states or as a reason to admit an arbitrary UDAF.
+    const auto actual=definition->restore(connection,false);
+    (void)definition->restore(connection,true);
+    return !actual->GetFilter() && !actual->IsDistinct() && !actual->GetOrderBys() &&
+        actual->Function().HasStateCombineCallback() && actual->Function().HasGetStateTypeCallback();
+}
 std::optional<bool> native_first_ignore_nulls(duckdb::Connection &connection, const catalyst::AggregateFunction &function) {
     auto access = execution::CurrentAccess::get();
     const auto *native = dynamic_cast<const catalyst::NativeAggregateFunction *>(&function);
@@ -598,7 +633,8 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_ca
     // snapshots and revalidates the actual definition, including state export.
     // Do not infer support merely from the instruction name.
     return bind_function(connection,std::move(children),name,
-        name == "min" || name == "max" ? ResultPolicy::PreserveArgument : ResultPolicy::BoundType,true);
+        name == "min" || name == "max" || native_bitwise_aggregate(name) ?
+            ResultPolicy::PreserveArgument : ResultPolicy::BoundType,true);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
     return bind_function(connection, {std::move(child)}, "sum", ResultPolicy::BoundType);
