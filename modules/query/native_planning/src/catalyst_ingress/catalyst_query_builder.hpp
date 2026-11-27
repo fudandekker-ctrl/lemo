@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/struct_field.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/native_planning/catalyst_inline_table.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
@@ -35,7 +36,8 @@ private:
     c::LogicalPlan::Ptr integer_series(const NativeQueryInput &input);
     c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const;
     c::LogicalPlan::Ptr align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan);
-    c::LogicalPlan::Ptr align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child);
+    c::LogicalPlan::Ptr align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child,
+            const std::vector<std::optional<c::AnnotatedType>> &native_targets);
     c::LogicalPlan::Ptr build_set(const NativeQuery &query,const NativeQueryBlock &block);
     bool offset_descriptor(const Expression &value) const;
     c::Expression::Ptr column_offset(const Expression &descriptor,const c::LogicalPlan::Attributes &input,

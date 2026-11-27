@@ -246,6 +246,50 @@ inline NativeQuery window_set_consumer_query(const TableDefinition &source,Nativ
     query.native_blocks={left,right,operation};query.native_root=3;return query;
 }
 
+// Existing native SUM return bridge, across positional UNION ALL. Ordinary
+// columns retain PG's common type; only actual HUGEINT/public NUMERIC slots
+// ask the native set-type binder. Profiles 4/5 keep internal nested consumers.
+inline NativeQuery union_native_bridge_query(const TableDefinition &source,unsigned profile) {
+    auto query=scan_query_fixture("union_bridge",source);query.native_query_version=20;
+    auto &block=query.native_blocks[0];
+    NativeQueryWindow sum;sum.function="sum";sum.type={TypeKind::Decimal,38,0};
+    sum.arguments={query_column(query,1,"value")};
+    if(profile!=9)sum.partitions={query_column(query,1,"grp")};
+    sum.end=NativeWindowBoundary::UnboundedFollowing;block.windows={sum};
+    BoundExpression marker{ExpressionKind::Scalar,sum.type,true};marker.name="__cspark_native_window";marker.integer=1;
+    query_outputs(query,{{"g",query_column(query,1,"grp")},{"w",std::make_shared<const BoundExpression>(marker)}});
+    auto left=block;left.parent=3;auto right=left;
+    right.filter=comparison_expression(">",query_column(query,1,"value"),integer_expression(profile==8?100000:15));
+    if(profile==1 || profile==2 || profile==3 || profile==6) {
+        auto &raw=profile==2?left:right;raw.windows.clear();
+        auto value=profile==3?null_expression({TypeKind::BigInt}):query_column(query,1,"value");
+        if(profile==6)value=cast_expression(value,{TypeKind::Decimal,38,0});
+        raw.projections.back().expression=value;raw.output_schema.back().type=value->type;raw.output_schema.back().nullable=value->nullable;
+    }
+    if(profile==10) { // Consistent provisional descriptors, invalid native/public return pair.
+        right.output_schema.back().type={TypeKind::BigInt};right.windows[0].type={TypeKind::BigInt};
+        auto value=*right.projections.back().expression;value.type={TypeKind::BigInt};
+        right.projections.back().expression=std::make_shared<const BoundExpression>(std::move(value));
+    }
+    NativeQueryBlock operation;operation.kind=NativeQueryKind::UnionAll;operation.left=1;operation.right=2;operation.output_schema=block.output_schema;
+    if(profile==7)operation.output_schema[0].type={TypeKind::Double};
+    query.native_blocks={left,right,operation};query.native_root=3;
+    if(profile==4) {
+        query.native_blocks[2].parent=5;
+        auto third=left;third.parent=5;query.native_blocks.push_back(third);
+        auto outer=operation;outer.left=3;outer.right=4;query.native_blocks.push_back(outer);query.native_root=5;
+    } else if(profile==5) {
+        query.native_blocks[2].parent=4;
+        NativeQueryBlock outer;outer.inputs={{0,3,"united",operation.output_schema}};
+        const auto group=bind_column(1,"united",operation.output_schema,"g"),value=bind_column(1,"united",operation.output_schema,"w");
+        outer.filter=comparison_expression(">",value,integer_expression(10));
+        outer.projections={{"w",value},{"g",group},{"again",value}};
+        outer.output_schema={{1,"w",sum.type,true},{2,"g",{TypeKind::BigInt},true},{3,"again",sum.type,true}};
+        query.native_blocks.push_back(outer);query.native_root=4;
+    }
+    return query;
+}
+
 // Existing derived-block contract; no SQL parsing or second planner.
 // 0 both Window; 1/8 one side; 2 complete Single; 3 composite tuple;
 // 4 unrelated Join key (real new Exchange); 5/10 empty runtime side;
