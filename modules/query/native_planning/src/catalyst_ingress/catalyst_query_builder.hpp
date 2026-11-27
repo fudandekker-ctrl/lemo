@@ -42,6 +42,7 @@ private:
     bool offset_descriptor(const Expression &value) const;
     c::Expression::Ptr column_offset(const Expression &descriptor,const c::LogicalPlan::Attributes &input,
             c::AttributePtr replacement={});
+    c::LogicalPlan::Ptr selection_terminal(const NativeQueryBlock &,execution::PlanningBorrow<const c::Project>);
     c::LogicalPlan::Ptr terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project);
     c::LogicalPlan::Ptr window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child);
     c::LogicalPlan::Ptr aggregate(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child);

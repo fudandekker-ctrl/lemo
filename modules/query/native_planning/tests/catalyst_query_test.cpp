@@ -373,7 +373,7 @@ void terminal_clauses(d::Connection &connection) {
     auto wrong=query;auto unknown=std::make_shared<BoundExpression>(*key);unknown->column_id=999;wrong.native_blocks[0].order={{unknown,false,false}};
     rejects([&]{build_catalyst_query(connection,wrong);},"column");
     auto ties=query;ties.native_query_version=23;ties.native_blocks[0].with_ties=true;
-    rejects([&]{build_catalyst_query(connection,ties);},"relational shape");
+    check(build_catalyst_query(connection,ties)->resolved(),"WITH TIES reaches standard selection nodes");
     auto aggregate=query;aggregate.native_blocks[0].aggregation=true;
     aggregate.native_blocks[0].aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
     aggregate.native_blocks[0].order.clear();test::query_outputs(aggregate,{{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
@@ -385,6 +385,95 @@ void terminal_clauses(d::Connection &connection) {
     const auto joined_limit=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,joined));
     check(joined_limit && joined_limit->exists([](const auto &node) { return bool(planning_cast<const c::Join>(node)); }),
         "bound terminal scope keeps LIMIT above the complete Join graph");
+}
+void selection_lp_ingress(d::Connection &connection) {
+    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}});
+    auto query=test::scan_query_fixture("selection_lp",source);query.native_query_version=19;
+    const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+    const auto payload=arithmetic_expression(ExpressionKind::Add,value,integer_expression(1));
+    auto &block=query.native_blocks[0];block.distinct_on={key};block.order={{key,false,false},{value,true,true}};
+    test::query_outputs(query,{{"payload",payload}});
+    const auto plan=build_catalyst_query(connection,query);
+    const auto public_project=planning_cast<const c::Project>(plan);
+    check(plan->resolved() && public_project && plan->output().size()==1,"DISTINCT ON exports only its declared output");
+    const auto alias=planning_cast<const c::Alias>(public_project->project_list()[0]);
+    check(alias && planning_cast<const c::Add>(alias->child()),"non-key payload remains in the final Project after selection");
+    size_t partitions=0,sorts=0;
+    plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+        if(const auto window=planning_cast<const c::Window>(node)) {
+            ++partitions;check(window->partition_spec().size()==1 && window->order_spec().size()==2,
+                "DISTINCT ON uses a standard partitioned first-row Window");
+            check(window->order_spec()[0]->null_ordering().is_nulls_first()==false && !window->order_spec()[1]->is_ascending() &&
+                window->order_spec()[1]->null_ordering().is_nulls_first(),"selection keeps direction and explicit NULL order");
+        }
+        if(const auto projected=planning_cast<const c::Project>(node))if(node!=plan)
+            for(const auto &expression:projected->expressions())expression->foreach([&](const c::Expression::Ptr &child) {
+                check(!planning_cast<const c::Add>(child),"unrelated payload is not evaluated before row selection");
+            });
+        if(planning_cast<const c::Sort>(node))++sorts;
+    });
+    check(partitions==1 && sorts==1,"partition selection restores public global ordering");
+    auto unordered=query;unordered.native_blocks[0].order.clear();
+    check(build_catalyst_query(connection,unordered)->resolved(),"unordered DISTINCT ON retains unspecified first representative");
+    auto selected=query;test::query_outputs(selected,{{"key",key}});
+    const auto selected_plan=planning_cast<const c::Project>(build_catalyst_query(connection,selected));
+    const auto selected_alias=planning_cast<const c::Alias>(selected_plan->project_list()[0]);
+    const auto selected_attribute=selected_alias?planning_cast<const c::AttributeReference>(selected_alias->child()):c::AttributePtr{};
+    check(bool(selected_attribute),"selected DISTINCT ON key reuses the materialized key identity");
+    auto ties=query;ties.native_query_version=23;auto &tied=ties.native_blocks[0];
+    tied.distinct_on.clear();tied.with_ties=true;tied.has_slice=true;tied.offset=2;tied.limit=3;
+    const auto tied_plan=build_catalyst_query(connection,ties);
+    size_t ranks=0,rows=0;bool lower=false,upper=false;
+    tied_plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+        for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &child) {
+            ranks+=bool(planning_cast<const c::Rank>(child));rows+=bool(planning_cast<const c::RowNumber>(child));
+            if(const auto comparison=planning_cast<const c::LessThanOrEqual>(child)) {
+                const auto bound=planning_cast<const c::Literal>(comparison->right());
+                if(bound && bound->value().type()==d::LogicalType::BIGINT)upper=bound->value().GetValue<int64_t>()==5;
+            }
+            if(const auto comparison=planning_cast<const c::GreaterThan>(child)) {
+                const auto bound=planning_cast<const c::Literal>(comparison->right());
+                if(bound && bound->value().type()==d::LogicalType::BIGINT)lower=bound->value().GetValue<int64_t>()==2;
+            }
+        });
+    });
+    check(tied_plan->resolved() && ranks==1 && rows==1 && lower && upper,
+        "WITH TIES uses global rank at offset+count and row-number lower bound");
+    auto zero=ties;zero.native_blocks[0].limit=0;
+    const auto empty=build_catalyst_query(connection,zero);
+    check(empty->max_rows()==std::optional<int64_t>(0) && !empty->exists([](const auto &node) {return bool(planning_cast<const c::Window>(node));}),
+        "zero WITH TIES count remains zero instead of admitting the first peer group");
+    auto unbounded=ties;unbounded.native_blocks[0].limit.reset();
+    const auto offset_only=build_catalyst_query(connection,unbounded);
+    check(offset_only->resolved(),"unbounded WITH TIES keeps its offset");
+    auto combined=ties;combined.native_blocks[0].distinct_on={key};
+    check(build_catalyst_query(connection,combined)->resolved(),"DISTINCT ON precedes global WITH TIES selection");
+    auto ordinary_distinct=ties;ordinary_distinct.native_blocks[0].distinct=true;
+    test::query_outputs(ordinary_distinct,{{"k",key},{"v",value}});
+    check(build_catalyst_query(connection,ordinary_distinct)->resolved(),"ordinary DISTINCT precedes WITH TIES on selected ordering keys");
+    auto hidden_distinct=ties;hidden_distinct.native_blocks[0].distinct=true;
+    rejects([&]{build_catalyst_query(connection,hidden_distinct);},"selected expressions");
+    auto zero_width=query;test::query_outputs(zero_width,{});
+    check(build_catalyst_query(connection,zero_width)->output().empty(),"DISTINCT ON hidden keys do not escape a zero-column output");
+    NativeQuery nested;nested.native_query_version=23;nested.native_root=2;nested.relational=LogicalPlan{};
+    NativeQueryBlock sub;sub.parent=2;sub.projections={{"x",integer_expression(17)}};sub.output_schema={{1,"x",{TypeKind::BigInt},false}};
+    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__cspark_native_subquery";marker.integer=1;
+    const auto scalar_key=std::make_shared<const BoundExpression>(marker);
+    NativeQueryBlock root;root.distinct=true;root.with_ties=true;root.has_slice=true;root.limit=1;
+    root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.projections={{"x",scalar_key}};
+    root.output_schema={{1,"x",{TypeKind::BigInt},true}};root.order={{scalar_key,false,false}};
+    nested.native_blocks={sub,root};
+    const auto subquery_order=build_catalyst_query(connection,nested);size_t scalar_keys=0;
+    subquery_order->foreach([&](const c::LogicalPlan::Ptr &node) {
+        for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &child) {
+            scalar_keys+=bool(planning_cast<const c::ScalarSubquery>(child));
+        });
+    });
+    check(subquery_order->resolved() && scalar_keys==1,"DISTINCT WITH TIES reuses the selected scalar-subquery occurrence");
+    auto wide=ties;wide.native_blocks[0].offset=uint64_t(INT64_MAX);wide.native_blocks[0].limit=uint64_t(INT64_MAX);
+    check(build_catalyst_query(connection,wide)->resolved(),"PG int8 selection bounds do not acquire Spark int4 execution gates or overflow");
+    auto no_order=ties;no_order.native_blocks[0].order.clear();
+    rejects([&]{build_catalyst_query(connection,no_order);},"WITH TIES");
 }
 void arithmetic_terminal_order(d::Connection &connection) {
     const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
@@ -1946,7 +2035,7 @@ int main(int argc,char **argv) {
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
-                {"terminal_clauses",terminal_clauses},{"arithmetic_terminal_order",arithmetic_terminal_order},
+                {"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},

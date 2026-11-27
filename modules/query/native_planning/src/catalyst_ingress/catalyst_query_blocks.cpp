@@ -59,7 +59,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
     for (const auto &input:block.inputs) local_entries+=input.schema.size()+1;
     consume_entries(local_entries);
     require(!block.materialized,"Catalyst ingress materialized query block requires its shared execution owner");
-    require(block.distinct_on.empty() && !block.project_set && !block.with_ties,
+    require(!block.project_set,
         "Catalyst ingress relational shape is not yet supported");
     if (block.kind!=NativeQueryKind::Select) return build_set(query,block);
     // FROM occurrences remain independent; only an expression subquery
@@ -289,8 +289,119 @@ c::LogicalPlan::Ptr Builder::build_set(const NativeQuery &query,const NativeQuer
     return check_block_output(block,terminal(block,std::move(project)));
 }
 
+// DISTINCT ON selects a first ordered representative. WITH TIES includes
+// the complete peer group at offset+count. Both use standard logical nodes.
+c::LogicalPlan::Ptr Builder::selection_terminal(const NativeQueryBlock &block,
+        execution::PlanningBorrow<const c::Project> project) {
+    auto access=execution::CurrentAccess::get();
+    const auto input=project->child()->output();
+    c::Project::ProjectList early(input.begin(),input.end());
+    c::Project::ProjectList final(project->project_list().begin(),project->project_list().end());
+    c::LogicalPlan::Ptr result=project->child();
+    if(block.distinct) result=c::NodeFactory<c::Distinct>::make(access,project);
+    std::vector<std::pair<Expression,c::Expression::Ptr>> keys;
+    const auto key_slot=[&](const Expression &descriptor)->c::Expression::Ptr {
+        for(const auto &key:keys)if(same_group_descriptor(descriptor,key.first))return key.second;
+        if(block.distinct) {
+            // Match the owned target before rebuilding it: scalar subqueries
+            // and volatile expressions carry occurrence identities that need
+            // not be semantically equal after a second LP construction.
+            for(size_t i=0;i<block.projections.size();++i)if(same_group_descriptor(descriptor,block.projections[i].expression)) {
+                auto field=project->project_list()[i]->to_attribute();keys.emplace_back(descriptor,field);return field;
+            }
+        }
+        const auto value=scalar(descriptor,input);
+        if(block.distinct) {
+            for(const auto &named:project->project_list()) {
+                const auto alias=access.cast<const c::Alias>(named);
+                if(alias && alias->child()->semantic_equals(*value)) {
+                    auto field=alias->to_attribute();keys.emplace_back(descriptor,field);return field;
+                }
+            }
+            throw std::invalid_argument("Catalyst DISTINCT ordering requires selected expressions");
+        }
+        consume_entries(1);
+        const auto alias=c::NodeFactory<c::Alias>::make(access,value,
+            "__native_selection_key_"+std::to_string(keys.size()));
+        early.push_back(alias);keys.emplace_back(descriptor,alias->to_attribute());
+        return alias->to_attribute();
+    };
+    c::Expression::Children partitions;
+    for(const auto &key:block.distinct_on)partitions.push_back(key_slot(key));
+    c::SortOrder::Ordering orders;
+    for(const auto &key:block.order)orders.push_back(c::NodeFactory<c::SortOrder>::make(access,key_slot(key.expression),
+        key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
+        key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last()));
+    if(!block.distinct) {
+        result=c::NodeFactory<c::Project>::make(access,std::move(early),result);
+        // Public values unrelated to selection stay above filtering/slicing.
+        // Reuse a selected key's materialized identity in the final Project.
+        for(size_t i=0;i<final.size();++i) {
+            const auto alias=access.cast<const c::Alias>(final[i]);
+            if(!alias)continue;
+            for(const auto &key:keys) {
+                const bool same=i<block.projections.size()?same_group_descriptor(block.projections[i].expression,key.first):
+                    alias->child()->semantic_equals(*scalar(key.first,input));
+                if(same) {final[i]=access.cast<const c::NamedExpression>(alias->with_new_children({key.second}));break;}
+            }
+        }
+    } else {
+        const auto output=project->output();final.assign(output.begin(),output.end());
+    }
+    CatalystExpressionCompiler key_compiler(connection_,c::AttributeSeq(result->output()));
+    for(auto &order:orders)order=key_compiler.bind_order(order);
+    const auto add_window=[&](bool row_number,const c::Expression::Children &partition)->c::AttributePtr {
+        consume_entries(7+orders.size()+partition.size());
+        auto window_orders=orders;
+        if(window_orders.empty())window_orders.push_back(key_compiler.bind_order(c::NodeFactory<c::SortOrder>::make(access,
+            c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(0)),
+            c::SortDirection::ascending(),c::NullOrdering::nulls_first())));
+        c::Expression::Ptr function;
+        if(row_number)function=bind_native_ranking_window(connection_,c::NodeFactory<c::RowNumber>::make(access));
+        else {
+            c::Expression::Children children;for(const auto &order:window_orders)children.push_back(order->child());
+            function=bind_native_ranking_window(connection_,c::NodeFactory<c::Rank>::make(access,std::move(children)));
+        }
+        const auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,
+            c::NodeFactory<c::UnboundedPreceding>::make(access),c::NodeFactory<c::CurrentRow>::make(access));
+        const auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,partition,window_orders,frame);
+        const auto alias=c::NodeFactory<c::Alias>::make(access,c::NodeFactory<c::WindowExpression>::make(access,function,spec),
+            row_number?"__native_selection_row":"__native_selection_rank");
+        result=c::NodeFactory<c::Window>::make(access,c::Window::WindowExpressions{alias},partition,window_orders,result);
+        return alias->to_attribute();
+    };
+    const auto filter=[&](c::Expression::Ptr condition) {
+        condition=CatalystExpressionCompiler(connection_,c::AttributeSeq(result->output())).bind_comparison(
+            access.cast<const c::BinaryComparison>(condition));
+        result=c::NodeFactory<c::Filter>::make(access,condition,result);
+    };
+    if(!partitions.empty())filter(c::NodeFactory<c::EqualTo>::make(access,add_window(true,partitions),
+        c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(1))));
+    if(block.has_slice) {
+        if(block.limit && !*block.limit)result=c::Limit::apply(c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(0)),result);
+        else if(block.offset || block.limit) {
+            // Spark Limit's literal domain is int4. PG owns int8 counts;
+            // standard ranking comparisons retain that domain without a
+            // backend-specific LP gate or extending a standard node contract.
+            c::AttributePtr row;
+            if(block.offset || !block.with_ties)row=add_window(true,{});
+            if(block.limit) {
+                const auto upper=block.offset>uint64_t(INT64_MAX)-*block.limit?uint64_t(INT64_MAX):block.offset+*block.limit;
+                const auto position=block.with_ties?add_window(false,{}):row;
+                filter(c::NodeFactory<c::LessThanOrEqual>::make(access,position,
+                    c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(int64_t(upper)))));
+            }
+            if(block.offset)filter(c::NodeFactory<c::GreaterThan>::make(access,row,
+                c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(int64_t(block.offset)))));
+        }
+    }
+    if(!orders.empty())result=c::NodeFactory<c::Sort>::make(access,orders,true,result);
+    return c::NodeFactory<c::Project>::make(access,std::move(final),result);
+}
+
 c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project) {
     auto access = execution::CurrentAccess::get();
+    if(!block.distinct_on.empty() || block.with_ties)return selection_terminal(block,project);
     c::LogicalPlan::Ptr result=project;
     if (block.distinct) result=c::NodeFactory<c::Distinct>::make(access,result);
     if(block.order.empty() && !block.has_slice)return result;
