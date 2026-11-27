@@ -1162,6 +1162,65 @@ void run_aggregate(const Directory &directory) {
             "UNION aggregate mutated its frozen artifact or native aggregate state bindings");
     }
 
+    // UNION ALL -> upper Window. Reference SQL starts from the original
+    // duplicate file bag. ROW_NUMBER peers expose only peer-invariant values.
+    for(unsigned profile=0;profile<12;++profile)for(bool disable_cleanup:{false,true}) {
+        const auto query=test::union_window_consumer_query(fixed,profile);
+        auto conf=set_conf(false,false);
+        if(disable_cleanup)conf->set_conf_string("spark.sql.optimizer.excludedRules",
+            "org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.CollapseProject,"
+            "org.apache.spark.sql.catalyst.optimizer.NullPropagation,org.apache.spark.sql.catalyst.optimizer.PushFoldableIntoBranches,"
+            "org.apache.spark.sql.catalyst.optimizer.RewritePredicateSubquery");
+        const auto configured=[disable_cleanup](e::PlanningOwnerAccess &access) {
+            NativeReadSessionOptions options;options.preparations.exchange_reuse=false;
+            options.preparations.replace_hash_with_sort_aggregate=false;
+            options.preparations.requirements.num_shuffle_partitions=2;
+            options.preparations.requirements.default_num_shuffle_partitions=2;
+            if(disable_cleanup) {
+                options.preparations.remove_redundant_projects=false;
+                options.preparations.ordering_aware_limit_offset=false;
+                options.preparations.remove_redundant_sorts=false;
+                options.preparations.remove_redundant_window_group_limits=false;
+                options.preparations.optimize_out_repartition=false;
+            }
+            return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
+        };
+        const auto plan_id=serial+10100;
+        auto compiled=application.compile(query,{{"union_bridge",fixed}},conf,configured,
+            {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},query.native_blocks.back().output_schema);
+        const auto branch=[&](bool right) {
+            const auto window=std::string("sum(")+(profile==7?"CAST(NULL AS BIGINT)":"value")+
+                ") OVER ("+(profile==9?"":"PARTITION BY grp ")+"ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
+            const auto value=right && profile==2?std::string("value"):
+                right && profile==4?std::string("CAST(NULL AS BIGINT)"):window;
+            return "SELECT grp AS g,"+value+" AS w FROM "+scan+(profile==6?" WHERE FALSE":
+                right?(profile==5?" WHERE value>100000":" WHERE value>15"):"");
+        };
+        auto native="("+branch(false)+") UNION ALL ("+branch(true)+")";
+        if(profile==3)native="("+native+") UNION ALL ("+branch(false)+")";
+        const auto spec=profile==8?std::string("ORDER BY g NULLS FIRST RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"):
+            std::string((profile!=1 && profile<8) || profile==9?"PARTITION BY g ":"")+
+                "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING";
+        const auto prefix=std::string("ORDER BY g NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW");
+        const auto expected=std::string("SELECT g,")+(profile==11?
+            "CAST(max(w) OVER () AS DECIMAL(38,0)),row_number() OVER ("+prefix+"),count(*) OVER ("+prefix+")":
+            std::string("CAST(w AS DECIMAL(38,0)),")+(profile==10?
+                "rank() OVER ("+prefix+"),dense_rank() OVER ("+prefix+")":
+                "CAST(sum(w) OVER ("+spec+") AS DECIMAL(38,0)),CAST(max(w) OVER ("+spec+") AS DECIMAL(38,0)),"
+                "count(w) OVER ("+spec+"),count(*) OVER ("+spec+")"))+" FROM ("+native+") united";
+        const auto artifact=encode_plan(compiled.query,"union-window-replay");
+        test::RegisteredCoordinator coordinator(directory.path/("union-window-"+std::to_string(serial++)),
+            {first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(compiled.query);
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "UNION ALL upper Window changed independent native payload, NULL/empty/duplicate or peer semantics");
+        check(encode_plan(compiled.query,"union-window-replay")==artifact,
+            "upper Window mutated its frozen UNION artifact");
+    }
+
     // Derived Window -> SHJ/SMJ. The oracle evaluates the original source
     // bags independently; it never consumes the compiler's chosen Join plan.
     for(bool hash:{false,true})for(unsigned profile=0;profile<11;++profile)

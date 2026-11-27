@@ -99,11 +99,14 @@ InputAnalysis analyze_inputs(const e::PlanningBorrow<const NativeBatchPlanningRD
             retain_window_input(narrow->parent());return;
         }
         if(const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(input)) {
-            const auto reader=aggregate_shuffle_reader(aggregate);
-            if(aggregate->phase_binding()->phase()==c::AggregateMode::Final && reader && reader->hash_binding()) {
+            const auto phase=aggregate->phase_binding();
+            const auto reader=phase->phase()==c::AggregateMode::Final
+                ? aggregate_shuffle_reader(aggregate)
+                : e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+            if(reader && reader->hash_binding()) {
                 keyed_finals.insert(&*aggregate);retain_window_input(aggregate->parent());
-            } else if(aggregate->phase_binding()->inherits_group_hash()) {
-                if(aggregate->phase_binding()->phase()==c::AggregateMode::Partial)keyed_outputs.insert(&*aggregate);
+            } else if(phase->inherits_group_hash()) {
+                if(phase->phase()==c::AggregateMode::Partial)keyed_outputs.insert(&*aggregate);
                 else keyed_finals.insert(&*aggregate);
                 retain_window_input(aggregate->parent());
             }

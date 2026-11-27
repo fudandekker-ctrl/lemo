@@ -323,6 +323,55 @@ inline NativeQuery union_aggregate_consumer_query(const TableDefinition &source,
     return query;
 }
 
+// UNION ALL -> upper Window. 0 grouped whole; 1 global whole;
+// 2 mixed BIGINT; 3 nested; 4 typed NULL side; 5 empty side; 6 both empty;
+// 7 all-NULL payload; 8 global RANGE peers; 9 two Single Window branches;
+// 10 global RANK/DENSE_RANK; 11 ROW_NUMBER/ROWS COUNT with a whole MAX.
+inline NativeQuery union_window_consumer_query(const TableDefinition &source,unsigned profile) {
+    auto query=union_native_bridge_query(source,profile==2?1:profile==3?4:profile==4?3:profile==5?8:profile==9?9:0);
+    if(profile==6)for(size_t i:{size_t(0),size_t(1)})
+        query.native_blocks[i].filter=comparison_expression("=",integer_expression(0),integer_expression(1));
+    if(profile==7)for(size_t i:{size_t(0),size_t(1)})
+        query.native_blocks[i].windows[0].arguments={null_expression({TypeKind::BigInt})};
+    const auto child=query.native_root;
+    const auto schema=query.native_blocks[child-1].output_schema;
+    query.native_blocks[child-1].parent=uint32_t(query.native_blocks.size()+1);
+    NativeQueryBlock outer;outer.inputs={{0,child,"united",schema}};
+    const auto g=bind_column(1,"united",schema,"g"),w=bind_column(1,"united",schema,"w");
+    outer.projections={{"g",g}};
+    if(profile!=11)outer.projections.push_back({"w",w});
+    const auto append=[&](const std::string &name,const DataType &type,bool nullable,bool prefix) {
+        NativeQueryWindow window;window.function=name;window.type=type;
+        if(name=="sum" || name=="max" || name=="count")window.arguments={w};
+        if((profile!=1 && profile<8) || profile==9)window.partitions={g};
+        if(prefix) {
+            window.order={{g,false,true}};window.end=NativeWindowBoundary::CurrentRow;
+            window.frame_unit=profile==8?NativeWindowFrameUnit::Range:NativeWindowFrameUnit::Rows;
+        } else window.end=NativeWindowBoundary::UnboundedFollowing;
+        outer.windows.push_back(window);
+        BoundExpression marker{ExpressionKind::Scalar,type,nullable};marker.name="__cspark_native_window";
+        marker.integer=int64_t(outer.windows.size());
+        outer.projections.push_back({"o"+std::to_string(outer.windows.size()),std::make_shared<const BoundExpression>(marker)});
+    };
+    if(profile==10) {
+        append("rank",{TypeKind::BigInt},false,true);append("dense_rank",{TypeKind::BigInt},false,true);
+    } else if(profile==11) {
+        // Keep HUGEINT live, but project only peer-invariant MAX alongside
+        // ROW_NUMBER/COUNT. No expected row-number assignment within a tie.
+        append("max",{TypeKind::Decimal,38,0},true,false);
+        append("row_number",{TypeKind::BigInt},false,true);append("count_star",{TypeKind::BigInt},false,true);
+    } else {
+        append("sum",{TypeKind::Decimal,38,0},true,profile==8);
+        append("max",{TypeKind::Decimal,38,0},true,profile==8);
+        append("count",{TypeKind::BigInt},false,profile==8);
+        append("count_star",{TypeKind::BigInt},false,profile==8);
+    }
+    for(const auto &projection:outer.projections)outer.output_schema.push_back({uint32_t(outer.output_schema.size()+1),
+        projection.name,projection.expression->type,projection.expression->nullable});
+    query.native_blocks.push_back(std::move(outer));query.native_root=uint32_t(query.native_blocks.size());
+    return query;
+}
+
 // Existing derived-block contract; no SQL parsing or second planner.
 // 0 both Window; 1/8 one side; 2 complete Single; 3 composite tuple;
 // 4 unrelated Join key (real new Exchange); 5/10 empty runtime side;

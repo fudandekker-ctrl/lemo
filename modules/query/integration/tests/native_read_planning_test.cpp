@@ -28,6 +28,8 @@
 #include "lemo/native_planning/task.hpp"
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
 #include "lemo/duckdb/types.hpp"
 #include <algorithm>
 #include <cstdlib>
@@ -525,6 +527,76 @@ void default_pipeline_composition() {
                     "Single grouped Complete must keep the actual replacement phase and avoid Hash Shuffle");
                 if(profile==3)check(hashes==2,"unrelated aggregate groups require the source's actual new Hash domain");
             }
+        }
+        {
+            const TableDefinition source({"union-window-a-must-not-open.parquet","union-window-b-must-not-open.parquet"},
+                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+            const auto configured=[configuration](e::PlanningOwnerAccess &access) {
+                auto result=configuration(access);result.session.preparations.exchange_reuse=false;
+                result.session.preparations.requirements.num_shuffle_partitions=2;
+                result.session.preparations.requirements.default_num_shuffle_partitions=2;return result;
+            };
+            const auto selected=[&] {
+                auto result=sql::internal::SQLConf::create_native_safe();
+                if(exclude_optional)result->set_conf_string("spark.sql.optimizer.excludedRules",
+                    "org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.CollapseProject,"
+                    "org.apache.spark.sql.catalyst.optimizer.NullPropagation,org.apache.spark.sql.catalyst.optimizer.PushFoldableIntoBranches,"
+                    "org.apache.spark.sql.catalyst.optimizer.RewritePredicateSubquery");
+                result->set_conf_string("spark.sql.adaptive.enabled","false");return result;
+            };
+            for(unsigned profile=0;profile<12;++profile) {
+                const auto query=test::union_window_consumer_query(source,profile);
+                auto planned=application.compile(query,{{"union_bridge",source}},selected(),configured,
+                    identity(),session_identity(),[]{},query.native_blocks.back().output_schema);
+                size_t hashes=0,windows=0,wide_arguments=0;
+                duckdb::DuckDB database(nullptr);
+                std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                    if(is_native_region(fragment)) {
+                        for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                        return;
+                    }
+                    if(!fragment.window)return;
+                    ++windows;
+                    // Source-port registration belongs to this fragment only.
+                    duckdb::Connection receiver(database);
+                    auto restored=restore_native_task_plan(receiver,fragment);
+                    std::function<void(duckdb::LogicalOperator &)> visit=[&](duckdb::LogicalOperator &node) {
+                        if(node.type==duckdb::LogicalOperatorType::LOGICAL_WINDOW)
+                            for(const auto &expression:node.expressions)
+                                for(const auto &argument:expression->Cast<duckdb::BoundWindowExpression>().GetChildren())
+                                    wide_arguments+=argument->GetReturnType()==duckdb::LogicalType::HUGEINT;
+                        for(auto &child:node.children)visit(*child);
+                    };
+                    visit(*restored.root);
+                };
+                for(const auto &stage:planned.query.stages) {
+                    for(const auto &exchange:stage.exchanges)hashes+=exchange.kind==ExchangeKind::Hash;
+                    if(stage.native_fragment)inspect(*stage.native_fragment);
+                }
+                const auto &schema=query.native_blocks.back().output_schema;
+                check(planned.query.validation && planned.query.result_action_factory && planned.public_schema.fields.size()==schema.size(),
+                    "UNION ALL to upper Window lost its full formal artifact");
+                for(size_t i=0;i<schema.size();++i)check(planned.public_schema.fields[i].data_type.EqualsIncludingCollation(decode_duckdb_type(schema[i].type)),
+                    "upper Window must retain the declared final public schema");
+                if(profile!=6 && profile!=7) {
+                    const size_t expected_hashes=(profile==1 || (profile>=8 && profile!=9))?2u:
+                        profile==9?1u:profile==2 || profile==4?2u:profile==3?4u:3u;
+                    check(hashes==expected_hashes && windows>0,
+                        "upper Window must prepare Union's complete domain without inheriting a branch Hash/Single proof");
+                    if(profile!=10)check(wide_arguments==(profile==11?1u:3u),
+                        "restored upper Window must consume its exact native HUGEINT argument occurrences");
+                }
+            }
+            auto invalid=test::union_window_consumer_query(source,0);
+            auto &outer=invalid.native_blocks.back();
+            const auto w=bind_column(1,"united",outer.inputs[0].schema,"w");
+            for(auto &window:outer.windows)window.partitions={w};
+            unsupported([&]{application.compile(invalid,{{"union_bridge",source}},selected(),configured,
+                identity(),session_identity(),[]{},outer.output_schema);});
+            const auto valid=test::union_window_consumer_query(source,0);
+            check(application.compile(valid,{{"union_bridge",source}},selected(),configured,
+                identity(),session_identity(),[]{},valid.native_blocks.back().output_schema).query.validation!=nullptr,
+                "refused HUGEINT partition key must not poison legal Window payload consumption");
         }
         {
             const TableDefinition source({"union-aggregate-a-must-not-open.parquet","union-aggregate-b-must-not-open.parquet"},

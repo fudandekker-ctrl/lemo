@@ -1,5 +1,6 @@
 #include "lemo/cli/metadata_execution.hpp"
 #include "lemo/catalog/metadata_client.hpp"
+#include "lemo/plan/statement.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/write_execution.hpp"
 #include "lemo/native_planning/query.hpp"

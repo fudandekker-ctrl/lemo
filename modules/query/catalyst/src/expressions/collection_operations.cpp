@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/expressions/collection_operations.hpp"
 #include <duckdb/common/type_visitor.hpp>
+#include "lemo/sql/internal/sql_conf.hpp"
 namespace lemo::catalyst {
 namespace {
 TypeCheckResult check_array_search(const duckdb::LogicalType &type, const duckdb::LogicalType &value_type,
@@ -37,6 +38,23 @@ duckdb::LogicalType set_array_type(const duckdb::LogicalType &type) {
     if (type.id() == duckdb::LogicalTypeId::LIST) return type;
     if (type.id() == duckdb::LogicalTypeId::ARRAY) return duckdb::LogicalType::LIST(duckdb::ArrayType::GetChildType(type));
     throw std::invalid_argument("array set operation requires prepared arrays");
+}
+TypeCheckResult check_array_insert(const duckdb::LogicalType &array, const duckdb::LogicalType &item,
+        const duckdb::LogicalType *position = nullptr) {
+    if (array.id() != duckdb::LogicalTypeId::LIST && array.id() != duckdb::LogicalTypeId::ARRAY)
+        return {TypeCheckResult::Kind::Failure, "array insertion requires a prepared array", {}};
+    if (position && !position->EqualsIncludingCollation(duckdb::LogicalType::INTEGER))
+        return {TypeCheckResult::Kind::Failure, "array insertion requires a prepared INTEGER position", {}};
+    if (!duckdb::ListType::GetChildType(set_array_type(array)).EqualsIncludingCollation(item))
+        return {TypeCheckResult::Kind::Failure, "array insertion requires identical prepared element/item types", {}};
+    return {};
+}
+TypeAnnotationsPtr array_insert_annotations(const Expression::Ptr &array) {
+    const auto facts = array->type_annotations();
+    const auto element = facts ? facts->children().at(0) : TypeAnnotationsPtr{};
+    // Source ArrayInsert.dataType is first.dataType.asNullable at every depth.
+    return TypeAnnotations::collection(set_array_type(array->data_type()), true,
+        element ? element->as_nullable() : TypeAnnotationsPtr{});
 }
 TypeCheckResult check_array_set(const duckdb::LogicalType &type, const duckdb::LogicalType *other = nullptr) {
     const auto array = [](const duckdb::LogicalType &t) {
@@ -77,6 +95,55 @@ TypeAnnotationsPtr map_part_annotations(const Expression::Ptr &child, const duck
     return TypeAnnotations::collection(result, true, annotations ? annotations->children().at(ordinal) : TypeAnnotationsPtr{});
 }
 }
+ArrayInsert::GCArgs ArrayInsert::prepare(PlanningOwnerAccess &access, Ptr array, Ptr position, Ptr item, std::optional<bool> legacy) {
+    return {capture_origin(), prepare_query_context(true), TernaryLike<Expression>::prepare_children(access, {array, position, item}), Fields(std::make_tuple(legacy ? *legacy : sql::internal::SQLConf::get()->legacy_negative_index_in_array_insert()))};
+}
+ArrayInsert::InputTypes ArrayInsert::input_types() const {
+    const auto type = first()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::LIST && type.id() != duckdb::LogicalTypeId::ARRAY) return {};
+    return {NativeInputType::array(), NativeInputType::exact(duckdb::LogicalType::INTEGER), NativeInputType::exact(duckdb::ListType::GetChildType(set_array_type(type)))};
+}
+TypeCheckResult ArrayInsert::check_input_data_types() const {
+    const auto position = second()->data_type();
+    return check_array_insert(first()->data_type(), third()->data_type(), &position);
+}
+duckdb::LogicalType ArrayInsert::data_type() const { return set_array_type(first()->data_type()); }
+TypeAnnotationsPtr ArrayInsert::type_annotations() const { return array_insert_annotations(first()); }
+bool ArrayInsert::same_parameters(const Expression &other) const {
+    return legacy_negative_index() == static_cast<const ArrayInsert &>(other).legacy_negative_index();
+}
+size_t ArrayInsert::parameter_hash() const { return size_t(legacy_negative_index()); }
+std::shared_ptr<const QueryContext> ArrayInsert::init_query_context() const { return origin().context(); }
+ArrayAppend::GCArgs ArrayAppend::prepare(PlanningOwnerAccess &access, Ptr array, Ptr item, std::optional<bool> legacy) {
+    return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {array, item}), Fields(std::make_tuple(legacy ? *legacy : sql::internal::SQLConf::get()->legacy_negative_index_in_array_insert()))};
+}
+ArrayAppend::InputTypes ArrayAppend::input_types() const {
+    const auto type = left()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::LIST && type.id() != duckdb::LogicalTypeId::ARRAY) return {};
+    return {NativeInputType::array(), NativeInputType::exact(duckdb::ListType::GetChildType(set_array_type(type)))};
+}
+TypeCheckResult ArrayAppend::check_input_data_types() const {
+    return check_array_insert(left()->data_type(), right()->data_type());
+}
+duckdb::LogicalType ArrayAppend::data_type() const { return set_array_type(left()->data_type()); }
+TypeAnnotationsPtr ArrayAppend::type_annotations() const { return array_insert_annotations(left()); }
+bool ArrayAppend::same_parameters(const Expression &other) const {
+    return legacy_negative_index() == static_cast<const ArrayAppend &>(other).legacy_negative_index();
+}
+size_t ArrayAppend::parameter_hash() const { return size_t(legacy_negative_index()); }
+ArrayPrepend::GCArgs ArrayPrepend::prepare(PlanningOwnerAccess &access, Ptr array, Ptr item) {
+    return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {array, item})};
+}
+ArrayPrepend::InputTypes ArrayPrepend::input_types() const {
+    const auto type = left()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::LIST && type.id() != duckdb::LogicalTypeId::ARRAY) return {};
+    return {NativeInputType::array(), NativeInputType::exact(duckdb::ListType::GetChildType(set_array_type(type)))};
+}
+TypeCheckResult ArrayPrepend::check_input_data_types() const {
+    return check_array_insert(left()->data_type(), right()->data_type());
+}
+duckdb::LogicalType ArrayPrepend::data_type() const { return set_array_type(left()->data_type()); }
+TypeAnnotationsPtr ArrayPrepend::type_annotations() const { return array_insert_annotations(left()); }
 TypeCheckResult ArrayDistinct::check_input_data_types() const {
     return check_array_set(child()->data_type());
 }

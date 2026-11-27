@@ -367,7 +367,8 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         if (!contains_planning_subquery(expression) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
             compile_in_scope(expression);
-    } else if (exact<c::ArrayDistinct>(*expression) || exact<c::ArrayUnion>(*expression) || exact<c::ArrayIntersect>(*expression) || exact<c::ArrayExcept>(*expression) ||
+    } else if (exact<c::ArrayInsert>(*expression) || exact<c::ArrayAppend>(*expression) || exact<c::ArrayPrepend>(*expression) ||
+            exact<c::ArrayDistinct>(*expression) || exact<c::ArrayUnion>(*expression) || exact<c::ArrayIntersect>(*expression) || exact<c::ArrayExcept>(*expression) ||
             exact<c::ArrayMin>(*expression) || exact<c::ArrayMax>(*expression) || exact<c::ArrayJoin>(*expression) || exact<c::ArrayRemove>(*expression) || exact<c::ArrayRepeat>(*expression) || exact<c::Slice>(*expression) || exact<c::Reverse>(*expression) || exact<c::Flatten>(*expression) || exact<c::ArraysOverlap>(*expression) || exact<c::ArrayContains>(*expression) || exact<c::ArrayPosition>(*expression) ||
             exact<c::GetArrayItem>(*expression) || exact<c::GetMapValue>(*expression) ||
             exact<c::ElementAt>(*expression)) {

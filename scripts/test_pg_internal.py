@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import threading
+import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 from catalog_fault_proxy import CommitFaultProxy
@@ -110,7 +111,7 @@ def main():
             path = db.execute("SELECT metadata_uri FROM snapshots WHERE name='orders' ORDER BY revision DESC LIMIT 1").fetchone()[0]
         def data_files(metadata_path):
             words = shlex.split(Path(metadata_path).read_text())
-            assert words[0] == 'CSPARK_INTERNAL_TABLE' and words[1] in ('1', '2')
+            assert words[0] == 'LEMO_INTERNAL_TABLE' and words[1] in ('1', '2')
             offset = 8 + int(words[7]) * 6
             count = int(words[offset]); offset += 1
             files = []
@@ -125,7 +126,7 @@ def main():
                         items = data_files(uri)
                     else:
                         manifest = shlex.split(raw.decode())
-                        assert kind == 'manifest' and manifest[:2] == ['CSPARK_INTERNAL_MANIFEST', '1']
+                        assert kind == 'manifest' and manifest[:2] == ['LEMO_INTERNAL_MANIFEST', '1']
                         assert manifest[2] == words[2] and int(manifest[3]) == int(file_count)
                         assert len(manifest) == 4 + 5 * int(file_count)
                         assert sum(int(manifest[i + 2]) for i in range(4, len(manifest), 5)) == int(expected_rows)
@@ -213,7 +214,7 @@ def main():
 
             def empty_registry():
                 for _ in range(350):
-                    if 'CSPARK_QUERIES 1 0' in rpc(endpoint, 6, 'LEMO_CLUSTER 1 diagnostics'):
+                    if 'LEMO_QUERIES 1 0' in rpc(endpoint, 6, 'LEMO_CLUSTER 1 diagnostics').splitlines():
                         return
                     time.sleep(.02)
                 raise AssertionError('query consumption cleanup did not finish')
@@ -221,9 +222,17 @@ def main():
             query('SET lemo.query_result_batch_rows=1')
             assert Counter(map(tuple, query('SELECT user_id,SUM(amount) FROM business.input GROUP BY user_id'))) == Counter([
                 ('1', '10'), ('2', None), (None, '30')])
-            assert Counter(map(tuple, query('SELECT l.user_id,COUNT(*) FROM business.input l '
-                                           'JOIN business.other r ON l.user_id=r.user_id GROUP BY l.user_id'))) == Counter([
-                ('1', '1'), ('2', '1')])
+            grouped_join = ('SELECT l.user_id,COUNT(*) FROM business.input l '
+                            'JOIN business.other r ON l.user_id=r.user_id GROUP BY l.user_id')
+            with duckdb.connect() as reference:
+                reference.execute('CREATE SCHEMA business')
+                paths = [str(source), str(source_second)]
+                reference.execute('CREATE TABLE business.input AS SELECT * FROM read_parquet(?)', [paths])
+                reference.execute('CREATE VIEW business.other AS SELECT * FROM business.input')
+                expected_join = Counter((str(key), str(count)) for key, count in
+                                        reference.execute(grouped_join).fetchall())
+            actual_join = Counter(map(tuple, query(grouped_join)))
+            assert actual_join == expected_join, (grouped_join, actual_join, expected_join)
             if a.native_planning:
                 for sql, expected_rows in [
                     ('SELECT SUM(amount)+1 FROM business.input', [['41']]),
