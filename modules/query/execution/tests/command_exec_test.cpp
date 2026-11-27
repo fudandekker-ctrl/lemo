@@ -13,6 +13,7 @@
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
 #include "lemo/execution/datasources/v2/append_data_exec_v1.hpp"
+#include "lemo/execution/datasources/v2/overwrite_by_expression_exec_v1.hpp"
 #include "lemo/catalyst/connector/metric/custom_metric.hpp"
 #include "lemo/catalyst/connector/metric/custom_task_metric.hpp"
 #include <limits>
@@ -1849,6 +1850,53 @@ void append_data_v1_definition(Borrow<Session> session) {
         "new copy eagerly encounters its real declared custom metric and fails explicitly at factory instead of substituting an empty map");
 }
 
+
+void overwrite_by_expression_v1_definition(Borrow<Session> session) {
+    using Overwrite = e::datasources::v2::OverwriteByExpressionExecV1;
+    using Append = e::datasources::v2::AppendDataExecV1;
+    static_assert(std::is_base_of_v<e::datasources::v2::V1FallbackWriters, Overwrite> && !std::is_base_of_v<Append, Overwrite>);
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Overwrite> &&
+        std::is_base_of_v<e::datasources::v2::SupportsV1Write, Overwrite> && std::is_convertible_v<const Overwrite *, const e::SparkPlan *>);
+    auto table = make<DefinitionWritableTable>();
+    auto logical = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("overwrite_input", d::LogicalType::INTEGER)});
+    auto catalog = make<DefinitionTableCatalog>("captured");
+    auto refresh = make<DefinitionUnitFunction>(catalog);
+    auto write = make<DefinitionV1Write>();
+    auto plan = make<Overwrite>(session, table, logical, refresh, write);
+    check(plan->table() == table && plan->plan() == logical && plan->refresh_cache() == refresh && plan->write() == write && plan->session() == session &&
+        plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() && plan->output().empty() &&
+        plan->produced_attributes().empty() && plan->references().empty() && plan->metrics().empty() && write->supported_calls == 1,
+        "Overwrite V1 retains four source fields and eager base metrics; no extra filter/overwrite flag or physical query child");
+    auto appended = make<Append>(session, table, logical, refresh, write);
+    check(!plan->fast_equals(*appended) && !appended->fast_equals(*plan) && plan->node_name() == "OverwriteByExpressionExecV1" &&
+        plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())),
+        "distinct source PP type remains different from append even with identical four fields; leaf defaults stay conservative");
+    auto before = write->supported_calls;
+    auto copied = cast<Overwrite>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->session() == session &&
+        copied->plan() == logical && copied->write() == write && copied->refresh_cache() == refresh && write->supported_calls == before + 1,
+        "clone retains Overwrite type, keys and actual Session while rebuilding eager metrics");
+    check(!make<Overwrite>(session, make<DefinitionWritableTable>(), logical, refresh, write)->fast_equals(*plan) &&
+        !make<Overwrite>(session, table, make<c::LocalRelation>(e::SparkPlan::Attributes{}), refresh, write)->fast_equals(*plan) &&
+        !make<Overwrite>(session, table, logical, make<DefinitionUnitFunction>(catalog), write)->fast_equals(*plan) &&
+        !make<Overwrite>(session, table, logical, refresh, make<DefinitionV1Write>())->fast_equals(*plan), "four fields participate independently in Overwrite V1 identity");
+    auto changed = cast<Overwrite>(plan->map_expressions([](const c::Expression::Ptr &value) { return value; }));
+    check(changed && changed->plan() == logical && changed->table() == table && changed->write() == write,
+        "expression rewrite preserves raw logical plan and writer rather than constructing an overwrite filter");
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        bool mock = false;
+        try { plan->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "V1FallbackWriters execution is not implemented (definition-only translation)"; }
+        check(mock && write->relation_calls == 0 && write->report_calls == 0 && refresh->calls == 0 && table->builder_calls == 0 && table->metadata_reads == 0 && session->execute_plan_calls == 0,
+            "run mock does not truncate, choose filters, insert, refresh or report metrics; atomic overwrite is not fabricated");
+    }
+    auto custom = make<DefinitionCustomMetric>(); write->set_supported(custom); before = write->supported_calls;
+    check(plan->metrics().empty() && write->supported_calls == before, "constructed empty metric map stays a source eager snapshot");
+    bool metric_mock = false;
+    try { plan->clone(); } catch (const std::logic_error &error) { metric_mock = std::string(error.what()).find("SQLMetrics.createV2CustomMetric is not implemented") != std::string::npos; }
+    check(metric_mock && write->supported_calls == before + 1 && custom->name_calls == 1 && write->relation_calls == 0,
+        "copy reads the actual changed writer and explicitly rejects nonempty custom metric factory");
+}
+
 class DiagnosticDefinitionProbe final : public lemo::sql::errors::DataTypeErrorsBase {
 public:
     DiagnosticDefinitionProbe() = default;
@@ -1928,6 +1976,7 @@ void contracts(){
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
+    overwrite_by_expression_v1_definition(session);
     append_data_v1_definition(session);
     drop_variable_definition(session);
     set_variable_definition(session);
