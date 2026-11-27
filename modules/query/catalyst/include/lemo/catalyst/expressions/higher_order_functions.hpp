@@ -343,6 +343,44 @@ protected:
     size_t parameter_hash() const override { return 0; }
 };
 
+// Bound LP captures the duplicate-key policy; native Task restoration never
+// reads a session-global SQLConf. DuckDB owns both map validation and folding.
+class TransformKeys final : public MapBasedSimpleHigherOrderFunction {
+    struct GCArgs {
+        PreparedOrigin origin;
+        BinaryLike<HigherOrderFunction>::PreparedChildren children;
+        std::tuple<bool> fields;
+    };
+    friend struct NodeFactory<TransformKeys>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr argument, Ptr function, bool last_win = false) {
+        return {capture_origin(), BinaryLike<HigherOrderFunction>::prepare_children(access, {argument, function}), {last_win}};
+    }
+public:
+    TransformKeys(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : MapBasedSimpleHigherOrderFunction(access, std::move(args.origin), std::move(args.children)),
+          last_win_(std::move(args.fields)) {}
+    bool last_win() const { return last_win_.get<0>(); }
+    bool stateful() const override { return true; }
+    bool throwable() const override { return true; }
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    TypeCheckResult check_input_data_types() const override;
+    std::string node_name() const override { return "transform_keys"; }
+    std::string arg_string(size_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code() + ", " + (last_win() ? "true" : "false"); }
+    JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}, {"lastWin", last_win() ? "true" : "false"}}; }
+protected:
+    PlanningBorrow<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
+    Ptr copy_with_children(Children children) const override {
+        auto access = CurrentAccess::get();
+        return NodeFactory<TransformKeys>::make(access, children.at(0), children.at(1), last_win());
+    }
+    bool same_parameters(const Expression &other) const override { return last_win() == static_cast<const TransformKeys &>(other).last_win(); }
+    size_t parameter_hash() const override { return last_win(); }
+private:
+    PlanningFields<bool> last_win_;
+};
+
 // Fixed higherOrderFunctions.scala:974-1009; native evaluation is external.
 class TransformValues final : public MapBasedSimpleHigherOrderFunction {
 public:

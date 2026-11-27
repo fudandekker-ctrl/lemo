@@ -87,8 +87,9 @@ bool comparison_preserves_non_null(const d::LogicalType &type) {
         }
     });
 }
-bool map_key_comparisons_compatible(const d::LogicalType &key_type) {
+bool map_key_comparisons_compatible(const d::LogicalType &key_type, bool allow_null_type = false) {
     const bool unsupported = d::TypeVisitor::Contains(key_type, [&](const d::LogicalType &type) {
+        if (type.id() == d::LogicalTypeId::SQLNULL) return !allow_null_type;
         // Visit original types: VisitReplace rebuilds containers and can erase
         // their alias. UNION equality can be NULL for an active NULL member;
         // nested INTERVAL sort keys are not normalized like SQL equality.
@@ -1108,6 +1109,78 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         // both guards outside coalesce: NULL inputs are not an absent match.
         // A comma-containing word cannot equal any individual split field.
         result=bind_native_lambda_invoke(connection_,std::move(word),guard(std::move(searched)),std::move(word_scope.native_captures));
+    } else if (auto transform = access.cast<const c::TransformKeys>(expression)) {
+        if (!transform->check_input_data_types().is_success())
+            throw std::invalid_argument("TransformKeys requires a MAP argument and a legal result key type");
+        const auto lambda = access.cast<const c::LambdaFunction>(transform->function());
+        if (!lambda || lambda->arguments().size() != 2)
+            throw std::invalid_argument("TransformKeys requires a binary lambda");
+        std::vector<execution::PlanningBorrow<const c::NamedLambdaVariable>> parameters;
+        (void)transform->bind([&](const c::Expression::Ptr &function, const c::HigherOrderFunction::ArgumentTypes &expected) {
+            if (function != transform->function() || expected.size() != 2)
+                throw std::invalid_argument("TransformKeys lambda differs from its bound input contract");
+            for (size_t i = 0; i < expected.size(); ++i) {
+                const auto variable = access.cast<const c::NamedLambdaVariable>(lambda->arguments()[i]);
+                if (!variable || (expected[i].second && !variable->nullable()) ||
+                    !variable->data_type().EqualsIncludingCollation(expected[i].first.native_type) ||
+                    !c::same_type_annotations(variable->type_annotations(), expected[i].first.annotations))
+                    throw std::invalid_argument("TransformKeys lambda parameter type/NULL facts differ from its MAP input");
+                for (const auto &previous : parameters) if (previous->expr_id() == variable->expr_id())
+                    throw std::invalid_argument("TransformKeys lambda parameters share an identity");
+                parameters.push_back(variable);
+            }
+            return lambda;
+        });
+        const auto key_type = transform->function()->data_type();
+        if (!map_key_comparisons_compatible(key_type, true) ||
+            d::TypeVisitor::Contains(key_type, [](const d::LogicalType &type) { return type.HasExtensionInfo(); }))
+            throw std::invalid_argument("TransformKeys result key domain requires compatible native MAP equality");
+        auto argument = compile_child(transform->argument());
+        d::vector<d::unique_ptr<d::Expression>> args;
+        args.push_back(std::move(argument));
+        auto input = bind_native_scalar(connection_, "main", "map_entries", std::move(args));
+        const auto input_entry_type = d::ListType::GetChildType(input->GetReturnType());
+        CompilationScope local;
+        local.parent = &scope; local.slots = {input_entry_type};
+        const auto field = [&](int32_t ordinal) {
+            d::vector<d::unique_ptr<d::Expression>> fields;
+            fields.push_back(d::make_uniq<d::BoundReferenceExpression>(input_entry_type, 0));
+            fields.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(ordinal)));
+            return bind_native_scalar(connection_, "main", "struct_extract_at", std::move(fields));
+        };
+        local.parameters.push_back({parameters[0], field(1)});
+        local.parameters.push_back({parameters[1], field(2)});
+        auto key = compile_bound(transform->function_for_eval(), local);
+        d::vector<d::unique_ptr<d::Expression>> fields;
+        fields.push_back(std::move(key));
+        fields.push_back(field(2));
+        auto entry = bind_native_struct(connection_, {"key", "value"}, std::move(fields));
+        auto entries = bind_native_list_transform(connection_, std::move(input), std::move(entry), 1,
+            std::move(local.native_captures));
+        if (!transform->last_win()) {
+            d::vector<d::unique_ptr<d::Expression>> maps;
+            maps.push_back(std::move(entries));
+            result = bind_native_scalar(connection_, "main", "map_from_entries", std::move(maps));
+        } else {
+            // Evaluate every transformed key before validation, as source
+            // TransformKeys does. Fold only the resulting native entries.
+            // map_concat keeps the first key position and overwrites its value.
+            const auto entry_type = d::ListType::GetChildType(entries->GetReturnType());
+            d::vector<d::unique_ptr<d::Expression>> singleton_args;
+            singleton_args.push_back(d::make_uniq<d::BoundReferenceExpression>(entry_type, 0));
+            auto singleton = bind_native_scalar(connection_, "main", "list_value", std::move(singleton_args));
+            d::vector<d::unique_ptr<d::Expression>> map_args;
+            map_args.push_back(std::move(singleton));
+            auto single_map = bind_native_scalar(connection_, "main", "map_from_entries", std::move(map_args));
+            d::vector<d::unique_ptr<d::Expression>> merge_args;
+            merge_args.push_back(d::make_uniq<d::BoundReferenceExpression>(transform->data_type(), 1));
+            merge_args.push_back(std::move(single_map));
+            auto merge = bind_native_scalar(connection_, "main", "map_concat", std::move(merge_args));
+            d::vector<d::unique_ptr<d::Expression>> initial_args;
+            initial_args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::LIST(entry_type, {})));
+            auto initial = bind_native_scalar(connection_, "main", "map_from_entries", std::move(initial_args));
+            result = bind_native_list_fold(connection_, std::move(entries), std::move(initial), std::move(merge));
+        }
     } else if (auto transform = access.cast<const c::TransformValues>(expression)) {
         if (!transform->check_argument_data_types().is_success())
             throw std::invalid_argument("TransformValues native compilation requires valid MAP argument");

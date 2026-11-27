@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/expressions/higher_order_functions.hpp"
 #include <unordered_map>
+#include <duckdb/common/type_visitor.hpp>
 
 namespace lemo::catalyst {
 ExpectsInputTypes::InputTypes HigherOrderFunction::input_types() const {
@@ -298,6 +299,44 @@ PlanningBorrow<const HigherOrderFunction> MapZipWith::bind_internal(const BindFu
     if (!bound) throw std::logic_error("MapZipWith lambda binder returned null");
     auto access = CurrentAccess::get();
     return NodeFactory<MapZipWith>::make(access, left(), right(), bound);
+}
+duckdb::LogicalType TransformKeys::data_type() const {
+    const auto type = argument()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::MAP)
+        throw std::invalid_argument("TransformKeys requires native MAP input");
+    return duckdb::LogicalType::MAP(function()->data_type(), duckdb::MapType::ValueType(type));
+}
+TypeAnnotationsPtr TransformKeys::type_annotations() const {
+    const auto type = argument()->data_type();
+    const auto facts = argument()->type_annotations();
+    validate_type_annotations(type, facts);
+    return TypeAnnotations::map(data_type(), !facts || facts->contains_null().value_or(true),
+        function()->type_annotations(), facts ? facts->children().at(1) : TypeAnnotationsPtr{});
+}
+TypeCheckResult TransformKeys::check_input_data_types() const {
+    const auto check = check_argument_data_types();
+    if (check.is_failure()) return check;
+    if (duckdb::TypeVisitor::Contains(function()->data_type(), [](const duckdb::LogicalType &type) {
+            return type.id() == duckdb::LogicalTypeId::MAP || type.id() == duckdb::LogicalTypeId::VARIANT;
+        }))
+        return {TypeCheckResult::Kind::DataTypeMismatch, "INVALID_MAP_KEY_TYPE",
+            {{"keyType", function()->data_type().ToString()}}};
+    return {};
+}
+PlanningBorrow<const HigherOrderFunction> TransformKeys::bind_internal(const BindFunction &binder) const {
+    const auto type = argument()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::MAP)
+        throw std::invalid_argument("TransformKeys requires native MAP input");
+    const auto facts = argument()->type_annotations();
+    validate_type_annotations(type, facts);
+    ArgumentTypes parameters{
+        {AnnotatedType(duckdb::MapType::KeyType(type), facts ? facts->children().at(0) : TypeAnnotationsPtr{}), false},
+        {AnnotatedType(duckdb::MapType::ValueType(type), facts ? facts->children().at(1) : TypeAnnotationsPtr{}),
+            !facts || facts->contains_null().value_or(true)}};
+    auto bound = binder(function(), parameters);
+    if (!bound) throw std::logic_error("TransformKeys lambda binder returned null");
+    auto access = CurrentAccess::get();
+    return NodeFactory<TransformKeys>::make(access, argument(), bound, last_win());
 }
 PlanningBorrow<const HigherOrderFunction> MapFilter::bind_internal(const BindFunction &binder) const {
     auto access = CurrentAccess::get();
