@@ -576,6 +576,25 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             {children[2]->data_type(),children[2]->type_annotations()}});
         return c::NodeFactory<c::StringLPad>::make(access,children[0],children[1],children[2],std::move(definition));
     }
+    if(value->kind==ExpressionKind::Scalar && value->name=="rpad") {
+        require(value->children.size()==2 || value->children.size()==3,"Catalyst ingress RPAD arity");
+        c::Expression::Children children;
+        for(const auto &descriptor:value->children)children.push_back(scalar(descriptor,visible));
+        if(children.size()==2) {consume_entries(1);children.push_back(c::NodeFactory<c::Literal>::make(access,d::Value(" ")));}
+        for(size_t i:{size_t{0},size_t{2}})
+            require(children[i]->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !children[i]->type_annotations(),
+                "Catalyst ingress RPAD requires plain VARCHAR source and padding");
+        require(can_implicitly_cast_native_operand(connection_,children[1],d::LogicalType::INTEGER),
+            "Catalyst ingress RPAD length has no native implicit INTEGER binding");
+        if(!children[1]->data_type().EqualsIncludingCollation(d::LogicalType::INTEGER)) {
+            consume_entries(1);children[1]=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
+                c::NodeFactory<c::Cast>::make(access,children[1],d::LogicalType::INTEGER));
+        }
+        auto definition=bind_native_rpad_function(connection_,{
+            {children[0]->data_type(),children[0]->type_annotations()},{children[1]->data_type(),children[1]->type_annotations()},
+            {children[2]->data_type(),children[2]->type_annotations()}});
+        return c::NodeFactory<c::StringRPad>::make(access,children[0],children[1],children[2],std::move(definition));
+    }
     if(value->kind==ExpressionKind::Scalar && value->name=="btrim") {
         require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress BTRIM arity");
         c::Expression::Children children;

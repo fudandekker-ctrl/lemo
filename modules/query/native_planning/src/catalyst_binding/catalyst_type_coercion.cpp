@@ -199,6 +199,13 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
+    if(const auto *rpad=dynamic_cast<const c::StringRPad *>(&*expression)) {
+        if(!rpad->binding_matches_input() || !is_native_rpad_function(*rpad->function()))
+            throw c::UnsupportedAnalysisPath("native conditional StringRPad requires qualified provider");
+        (void)restore_native_scalar_function(connection,*rpad->function());
+        // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
+        return d::make_uniq<d::BoundReferenceExpression>(type,0);
+    }
     if(const auto *chr=dynamic_cast<const c::Chr *>(&*expression)) {
         (void)restore_native_string_unary(connection,*chr);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);

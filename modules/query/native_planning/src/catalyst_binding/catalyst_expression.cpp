@@ -694,6 +694,12 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         std::vector<d::unique_ptr<d::Expression>> arguments;
         for(const auto &child:lpad->children())arguments.push_back(compile_child(child));
         result=compile_native_lpad_function(connection_,*lpad->function(),std::move(arguments));
+    } else if (auto rpad = access.cast<const c::StringRPad>(expression)) {
+        if(!rpad->binding_matches_input() || !is_native_rpad_function(*rpad->function()))
+            throw std::invalid_argument("StringRPad requires its qualified native definition");
+        std::vector<d::unique_ptr<d::Expression>> arguments;
+        for(const auto &child:rpad->children())arguments.push_back(compile_child(child));
+        result=compile_native_rpad_function(connection_,*rpad->function(),std::move(arguments));
     } else if (auto substring = access.cast<const c::Substring>(expression)) {
         if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
             throw std::invalid_argument("Substring requires its qualified native definition");

@@ -73,6 +73,11 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         if(!lpad->binding_matches_input() || !is_native_lpad_function(*lpad->function()))
             throw std::invalid_argument("StringLPad requires its qualified native definition");
         (void)restore_native_scalar_function(connection,*lpad->function());
+    } else if (kind == typeid(c::StringRPad)) {
+        const auto rpad=access.cast<const c::StringRPad>(expression);
+        if(!rpad->binding_matches_input() || !is_native_rpad_function(*rpad->function()))
+            throw std::invalid_argument("StringRPad requires its qualified native definition");
+        (void)restore_native_scalar_function(connection,*rpad->function());
     } else if (kind == typeid(c::Substring)) {
         const auto substring=access.cast<const c::Substring>(expression);
         if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
