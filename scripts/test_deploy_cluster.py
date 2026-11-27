@@ -23,6 +23,35 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class DeploymentContracts(unittest.TestCase):
+    def test_pack_checks_component_identity_and_bytes(self):
+        import native_package
+        for name in ('pg', 'duckdb'):
+            with self.subTest(component=name), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                binary = directory / 'library.so'
+                binary.write_bytes(b'original')
+                expected = {'format': 1, 'component': name, 'layout': 1,
+                            'inputs': {'toolchain': 'fixture'}}
+                native_package.seal(directory, expected)
+                with patch('component_package.identity', return_value=expected) as identity:
+                    self.assertTrue(deploy.verify_native_dependency(ROOT, directory, name, 'Release'))
+                    identity.assert_called_once_with(ROOT, name, 'Release')
+                with patch('component_package.identity', return_value=dict(expected, layout=2)):
+                    self.assertFalse(deploy.verify_native_dependency(ROOT, directory, name, 'Release'))
+                binary.chmod(0o644)
+                binary.write_bytes(b'changed')
+                binary.chmod(0o444)
+                with patch('component_package.identity', return_value=expected):
+                    self.assertFalse(deploy.verify_native_dependency(ROOT, directory, name, 'Release'))
+
+    def test_pack_preserves_legacy_dependency_validation(self):
+        for name in ('pg', 'duckdb'):
+            with self.subTest(component=name), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                with patch('test_environment.verify_' + name, return_value=False) as verify:
+                    self.assertFalse(deploy.verify_native_dependency(ROOT, directory, name, 'Release'))
+                    verify.assert_called_once_with(ROOT, directory)
+
     def config(self):
         return deploy.load_config(ROOT / 'examples/deployment/cluster.json')
 
