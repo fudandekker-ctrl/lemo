@@ -21,11 +21,33 @@ target_link_libraries(lemo_native_result_action
   PUBLIC lemo_query_integration_headers lemo_query_execution_contracts lemo_compilation_contracts lemo_spark_execution
   PRIVATE lemo_materialization_failure lemo_master lemo_scheduler_core)
 
-# Assemble the execution graph; the host supplies the observer builder.
-lemo_module(lemo_native_rdd_graph modules/query/integration/src/native_rdd_execution.cpp)
+# Compile requirements for private records. No private src path or implementation
+# is exported through a public lemo/... header.
+add_library(lemo_native_rdd_compile_headers INTERFACE)
+target_include_directories(lemo_native_rdd_compile_headers INTERFACE modules/query/spark_task/include)
+target_link_libraries(lemo_native_rdd_compile_headers INTERFACE lemo_native_read_result_headers
+  lemo_native_planning_headers lemo_compilation_contracts lemo_spark_execution)
+
+# Compile-local analysis, computation descriptions and read-domain binding.
+# These helpers neither encode the final EP nor attach a Job/observer.
+lemo_module(lemo_native_rdd_analysis modules/query/integration/src/rdd_graph/input_analysis.cpp)
+lemo_module(lemo_native_rdd_read_domains modules/query/integration/src/rdd_graph/read_domains.cpp)
+lemo_module(lemo_native_rdd_computations modules/query/integration/src/rdd_graph/computations.cpp)
+target_link_libraries(lemo_native_rdd_analysis PUBLIC lemo_native_rdd_compile_headers PRIVATE lemo_query_integration_headers lemo_query_execution_contracts
+  lemo_compilation_contracts lemo_spark_execution lemo_spark_task lemo_native_rdd_regions lemo_sql_configuration)
+target_link_libraries(lemo_native_rdd_read_domains PUBLIC lemo_native_rdd_compile_headers PRIVATE lemo_query_integration_headers lemo_query_execution_contracts
+  lemo_compilation_contracts lemo_spark_execution lemo_spark_task lemo_native_rdd_regions lemo_sql_configuration)
+target_link_libraries(lemo_native_rdd_computations PUBLIC lemo_native_rdd_compile_headers PRIVATE lemo_query_integration_headers lemo_query_execution_contracts
+  lemo_compilation_contracts lemo_spark_execution lemo_spark_task lemo_native_rdd_regions lemo_sql_configuration)
+target_link_libraries(lemo_native_rdd_computations PRIVATE lemo_native_rdd_read_domains)
+
+# Preserve the original single traversal and final compilation/attachment order.
+lemo_module(lemo_native_rdd_graph modules/query/integration/src/native_rdd_execution.cpp
+  modules/query/integration/src/rdd_graph/attachments.cpp)
 target_link_libraries(lemo_native_rdd_graph
   PUBLIC lemo_native_read_result_headers lemo_spark_execution
-  PRIVATE lemo_physical_compilation lemo_spark_task lemo_native_rdd_regions lemo_native_job_capture lemo_sql_configuration)
+  PRIVATE lemo_native_rdd_analysis lemo_native_rdd_computations lemo_native_rdd_read_domains
+    lemo_physical_compilation lemo_spark_task lemo_native_rdd_regions lemo_native_job_capture lemo_sql_configuration)
 
 # Shared controller identity used by both observer paths and the result stage.
 lemo_module(lemo_aqe_controller_context modules/query/integration/src/native_aqe_controller_context.cpp)

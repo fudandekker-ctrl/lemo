@@ -1,0 +1,162 @@
+#include "../native_rdd_graph_compiler.hpp"
+#include "records.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/query_execution_errors.hpp"
+#include <duckdb/main/database.hpp>
+#include <map>
+#include <tuple>
+
+namespace lemo::native_rdd_execution_detail {
+namespace pc = p::compilation;
+uint32_t ReadDomainBinder::attach_exchange(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle,size_t parent) {
+    auto &graph = description_.graph;
+    auto &outputs = description_.outputs;
+    auto &exchanges = description_.exchanges;
+    auto &job_shuffles = description_.job_shuffles;
+    auto &shuffle_origins = description_.shuffle_origins;
+    auto &coalescible_exchanges = description_.coalescible_exchanges;
+    auto &actual_shuffle_bindings = description_.actual_shuffle_bindings;
+    const auto &eligible_shuffle = analysis_.eligible_shuffle;
+    auto &next_exchange = next_exchange_;
+
+    if(const auto found=exchanges.find((shuffle ? &*shuffle : nullptr));found!=exchanges.end()) return found->second;
+    auto &maps=graph.computations.at(outputs.at(parent).computation);
+    require(maps.exchanges.empty() && maps.request.output_schema==shuffle->input_schema() &&
+        maps.partitions.size()==size_t(shuffle->parent()->get_num_partitions()),
+        "native Shuffle producer has conflicting declarations or sealed domain");
+    const auto &hash=shuffle->hash_binding();const auto range_binding=shuffle->range_binding();const auto buckets=uint32_t(shuffle->handle()->num_partitions());
+    std::vector<uint32_t> fields;
+    if(hash) {
+        const auto &family=hash->hash().physical_contract();
+        require(family.engine_version==duckdb::DuckDB::LibraryVersion() && family.algorithm=="duckdb_hash" &&
+            family.bucket_mapping=="unsigned_hash_modulo","native Shuffle differs from actual Worker Hash family");
+        for(auto ordinal:hash->input_ordinals()) fields.push_back(shuffle->input_schema().at(ordinal).id);
+    }
+    const auto id=next_exchange++;
+    const uint32_t range_key=range_binding?shuffle->input_schema().at(range_binding->keys().front().column_index).id:0;
+    job_shuffles.push_back({shuffle->typed_core(),id,bool(hash),bool(range_binding)});
+    maps.exchanges.emplace_back(id,0,range_binding?ExchangeKind::Range:hash?ExchangeKind::Hash:ExchangeKind::Gather,buckets,range_key,fields);
+    for(auto &part:maps.partitions) part.output_ports={{0,range_binding?OutputLayout::Range:hash?OutputLayout::Hash:OutputLayout::Single,buckets,0,range_key,fields}};
+    if(range_binding) {
+        NativeRangeMapSpec spec;spec.input_partitions=uint32_t(shuffle->parent()->get_num_partitions());
+        spec.buckets=buckets;spec.keys=range_binding->keys();spec.bounds=range_binding->partitioner().range_bounds();
+        require(!maps.range_map,"native Range producer has another completed partitioner");
+        maps.range_map=std::move(spec);
+    }
+    if(const auto actual=e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->region())) {
+        shuffle_origins.emplace(id,actual->shuffle_origin());
+        if(shuffle==eligible_shuffle) {
+            require(actual->shuffle_origin()==e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS && bool(hash),
+                "native AQE Exchange qualification changed during lowering");
+            coalescible_exchanges.insert(id);
+        }
+        if (hash) actual_shuffle_bindings.emplace(id,NativeShuffleQueryStageBinding{
+            actual,shuffle->handle()->shuffle_id(),id,0,0,buckets,shuffle});
+    }
+    exchanges.emplace((shuffle ? &*shuffle : nullptr),id);return id;
+
+}
+void ReadDomainBinder::shuffle_read(size_t region,uint32_t computation,pc::ComputationPartition &task,uint32_t port,
+    const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle,size_t parent,uint32_t bucket) {
+    const auto &requested_reads = analysis_.requested_reads;
+    auto &read_computations = description_.read_computations;
+    auto &graph = description_.graph;
+    const auto &outputs = description_.outputs;
+
+    const auto exchange=attach_exchange(shuffle,parent);
+    if (!bucket && !requested_reads.empty())
+        require(read_computations.emplace(std::make_pair(region,port),ReadComputation{computation,port,exchange}).second,
+            "source read computation repeats its physical input port");
+    const auto &maps=graph.computations.at(outputs.at(parent).computation);
+    PlanInput input;input.producer=ProducerPartition{maps.id,maps.partitions.empty()?0:maps.partitions.front().id,bucket,0};
+    input.shuffle=SharedShuffleRead{0,uint32_t(maps.partitions.size()),bucket+1};
+    const auto slot=uint32_t(task.inputs.size());task.inputs.push_back(std::move(input));
+    task.input_ports.push_back({port,{slot},(shuffle->hash_binding() || shuffle->range_binding())?PartitionReadKind::Shuffle:PartitionReadKind::Gather,exchange});
+
+}
+} // namespace lemo::native_rdd_execution_detail
+
+namespace lemo {
+using namespace native_rdd_execution_detail;
+void NativeRDDGraphCompiler::issue_read_bindings(NativeResultPlanBinding &result_binding,
+        const CompiledQuery &query, const InputAnalysis &inputs, const ComputationDescription &descriptions,
+        const std::map<std::pair<uint32_t,uint32_t>,uint32_t> &native_input_ports,
+        const physical::LoweringResult &lowered) {
+    const auto &requested_reads = inputs.requested_reads;
+    const auto &read_computations = descriptions.read_computations;
+    using ReadKey = std::pair<uint32_t,uint32_t>;
+    std::map<ReadKey,std::vector<const p::PhysicalTaskInputTrace *>> input_origins;
+    std::map<std::tuple<uint32_t,uint32_t,uint32_t>,const PlanInputPort *> final_ports;
+    std::map<ReadKey,std::shared_ptr<const std::vector<NativeResultPlanBinding::ReadInput>>> issued_reads;
+    if (!requested_reads.empty()) {
+        for (const auto &trace : lowered.input_origins) input_origins[{trace.origin.computation,trace.origin.port}].push_back(&trace);
+        for (const auto &stage : query.stages) for (const auto &task : stage.tasks) for (const auto &port : task.input_ports)
+            final_ports.emplace(std::make_tuple(stage.id,task.id,port.port),&port);
+    }
+    for (const auto &requested : requested_reads) {
+        const ReadComputation *selected = nullptr;
+        if (requested.port) {
+            const auto found = read_computations.find({requested.region,*requested.port});
+            if (found != read_computations.end()) selected = &found->second;
+        } else {
+            auto found = read_computations.lower_bound({requested.region,0});
+            if (found != read_computations.end() && found->first.first == requested.region) {
+                selected = &found->second;
+                ++found;
+                require(found == read_computations.end() || found->first.first != requested.region,
+                    "source read occurrence has ambiguous physical input roles");
+            }
+        }
+        if (!selected) throw e::UnsupportedQueryExecutionPath("source read occurrence has no native Shuffle consumer");
+        const auto native_port = native_input_ports.at({selected->computation,selected->port});
+        const ReadKey key{selected->computation,native_port};
+        auto issued = issued_reads.find(key);
+        if (issued == issued_reads.end()) {
+            std::vector<NativeResultPlanBinding::ReadInput> inputs;
+            const auto origins = input_origins.find(key);
+            if (origins != input_origins.end()) for (const auto *value : origins->second) {
+                const auto &trace = *value;
+                const auto port = final_ports.find({trace.stage,trace.task,trace.port});
+                require(port != final_ports.end() && port->second->kind == PartitionReadKind::Shuffle &&
+                    port->second->exchange == selected->exchange && port->second->read_group == trace.read_group,
+                    "source read provenance differs from its final Task input contract");
+                inputs.push_back({trace.stage,trace.task,trace.port,trace.origin.partition,port->second->exchange,port->second->read_group,
+                    trace.origin.computation,trace.origin.port});
+            }
+            if (inputs.empty()) throw e::UnsupportedQueryExecutionPath("source read occurrence has no final native input domain");
+            issued = issued_reads.emplace(key,std::make_shared<const std::vector<NativeResultPlanBinding::ReadInput>>(std::move(inputs))).first;
+        }
+        result_binding.reads_.push_back({requested.path,requested.occurrence,issued->second});
+    }
+}
+
+NativeShuffleQueryStageBinding NativeResultPlanBinding::source_shuffle(execution::PlanningOwnerAccess &access,
+        execution::PlanningBorrow<const NativeShuffledPlanningRDD> reader, const CompiledQuery &query) const {
+    require(reader && validation_ && query.validation == validation_ && execution_plan_matches_validation(query,validation_),
+        "source Shuffle binding requires its actual validated lowering");
+    auto exchange = access.cast<const execution::exchange::ShuffleExchangeLike>(reader->region());
+    for (const auto &b : shuffles_) if (access.matches_identity(b.reader,reader)) {
+        require(exchange && access.matches_identity(b.exchange,exchange) && reader->handle()->shuffle_id() == b.shuffle,
+            "source Shuffle lineage changed after lowering");
+        return {exchange,b.shuffle,b.id,b.producer,b.port,b.buckets,reader};
+    }
+    throw std::invalid_argument("source Shuffle reader was not issued by this lowering");
+}
+
+bool NativeResultPlanBinding::matches(execution::PlanningOwnerAccess &access,
+        execution::PlanningBorrow<const execution::SparkPlan> plan, const CompiledQuery &query) const {
+    return validation_ && plan && query.validation == validation_ &&
+        access.matches_identity(plan_, plan) && execution_plan_matches_validation(query, validation_);
+}
+const std::vector<NativeResultPlanBinding::ReadInput> &NativeResultPlanBinding::source_read(
+        execution::PlanningOwnerAccess &access,const NativeRDDPath &path,e::PlanningRDD::Ptr occurrence,
+        const CompiledQuery &query) const {
+    require(occurrence && validation_ && query.validation == validation_ && execution_plan_matches_validation(query,validation_),
+        "source read binding requires its actual validated lowering");
+    for (const auto &binding : reads_) if (binding.path == path) {
+        require(access.matches_identity(binding.occurrence,occurrence),"source read occurrence changed after lowering");
+        return *binding.inputs;
+    }
+    throw std::invalid_argument("source read path was not issued by this lowering");
+}
+} // namespace lemo
