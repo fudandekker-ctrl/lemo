@@ -16,6 +16,8 @@
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/catalyst_analyzer_read.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/catalyst_bound_value_window.hpp"
+#include "lemo/catalyst/expressions/nth_value.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
@@ -1503,6 +1505,80 @@ void window_terminal_ingress(d::Connection &connection) {
     foreign->integer=2;bad.native_blocks[0].order[0].expression=foreign;
     rejects([&]{build_readable_query(connection,bad);},"native window reference scope/signature");
 }
+void controlled_value_window_lp_ingress(d::Connection &connection) {
+    const TableDefinition source({},{{7,"v",{TypeKind::BigInt},true},{31,"control",{TypeKind::Integer},true}});
+    for(const auto &name:{"nth_value","lead","lag","ntile"})for(unsigned profile=0;profile<8;++profile) {
+        auto query=test::scan_query_fixture("controlled_window",source);query.native_query_version=19;
+        const auto value=test::query_column(query,1,"v"),dynamic=test::query_column(query,1,"control");
+        BoundExpression number{ExpressionKind::Integer,{TypeKind::Integer},false};number.integer=profile==5?-2:profile==6?INT32_MIN:profile==3?0:1;
+        const Expression literal=std::make_shared<const BoundExpression>(number);
+        const Expression control=profile==1?dynamic:profile==2?null_expression({TypeKind::Integer}):
+            profile==4?cast_expression(integer_expression(1),{TypeKind::Integer}):literal;
+        NativeQueryWindow call;call.function=name;const bool tile=call.function=="ntile";
+        const bool navigation=call.function=="lead" || call.function=="lag";
+        call.type={tile?TypeKind::Integer:TypeKind::BigInt};call.arguments=tile?std::vector<Expression>{control}:std::vector<Expression>{value,control};
+        if(navigation && profile==7)call.arguments={value};
+        else if(navigation)call.arguments.push_back(arithmetic_expression(ExpressionKind::Add,value,integer_expression(INT64_MAX)));
+        if(profile%2==0)call.order={{value,false,false}};
+        if(navigation || tile){call.frame_unit=NativeWindowFrameUnit::Groups;call.exclusion=NativeWindowExclusion::Ties;}
+        query.native_blocks[0].windows={call};auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type=call.type;
+        test::query_outputs(query,{{"result",marker},{"again",marker}});
+        const auto plan=build_catalyst_query(connection,query);
+        execution::PlanningBorrow<const c::Window> window;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto found=planning_cast<const c::Window>(node))window=found;});
+        check(plan->resolved() && window && plan->output()[0]->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
+            "controlled value Window admits PG runtime controls with its public result type");
+        const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());
+        const auto function=expression->window_function();
+        const bool fixed=profile==0 || profile==7 || (navigation && (profile==3 || profile==5 || (profile==6 && call.function=="lead")));
+        const auto pg=planning_cast<const c::BoundValueWindow>(function);
+        check(bool(pg)==!fixed,"only controls outside the standard frozen domain use the PG descriptor");
+        if(pg) {
+            check(pg->function_name()==name && pg->children().size()==call.arguments.size() && pg->nullable() && !pg->foldable(),
+                "PG control/null/error facts remain inside one typed value call");
+            const auto clone=planning_cast<const c::BoundValueWindow>(pg->clone());
+            check(clone && clone->fast_equals(*pg),"PG value description clones every argument and semantic policy");
+            check(pg->references().subset_of(window->child()->output_set()),"PG value call retains its actual input scope");
+        } else if(tile) {
+            check(planning_cast<const c::NTile>(function) && window->window_expressions()[0]->data_type()==d::LogicalType::BIGINT,
+                "frozen NTILE uses standard native BIGINT ranking before INTEGER output conversion");
+        } else if(navigation) {
+            const auto offset=planning_cast<const c::LeadLag>(function);
+            const auto frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+            check(offset && offset->binding_matches_input() && frame && offset->accepts_frame(*frame),
+                "frozen navigation uses standard Lead/Lag and its required offset frame");
+        } else check(bool(planning_cast<const c::NthValue>(function)),"positive frozen nth control uses standard NthValue");
+        check(plan->output()[0]->expr_id()!=plan->output()[1]->expr_id(),"repeated controlled slots keep separate public aliases");
+        if(navigation)plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(planning_cast<const c::Project>(node))for(const auto &expr:node->expressions())expr->foreach([&](const c::Expression::Ptr &child) {
+                check(!planning_cast<const c::Add>(child),"navigation default must not be evaluated in an eager Project");
+            });
+        });
+    }
+    for(const auto &name:{"lead","lag"})for(bool null_offset:{false,true}) {
+        auto query=test::scan_query_fixture("navigation_frame_init",source);query.native_query_version=19;
+        NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};call.arguments={test::query_column(query,1,"v")};
+        call.order={{test::query_column(query,1,"v"),false,false}};call.start=NativeWindowBoundary::Preceding;
+        call.start_expression=null_offset?null_expression({TypeKind::BigInt}):integer_expression(-1);
+        query.native_blocks[0].windows={call};test::query_outputs(query,{{"v",window_slot(1)}});
+        rejects([&]{build_catalyst_query(connection,query);},"frame-offset initialization");
+    }
+    auto mixed=test::scan_query_fixture("mixed_controls",source);mixed.native_query_version=19;
+    BoundExpression positive{ExpressionKind::Integer,{TypeKind::Integer},false};positive.integer=2;
+    const auto count=std::make_shared<const BoundExpression>(positive),value=test::query_column(mixed,1,"v");
+    NativeQueryWindow tile;tile.function="ntile";tile.type={TypeKind::Integer};tile.arguments={count};tile.order={{value,false,false}};
+    NativeQueryWindow lead;lead.function="lead";lead.type={TypeKind::BigInt};lead.arguments={value,count};
+    lead.order={{value,true,true}};mixed.native_blocks[0].windows={tile,lead,tile};
+    auto integer_slot=[](uint32_t slot){auto value=std::make_shared<BoundExpression>(*window_slot(slot));value->type={TypeKind::Integer};return value;};
+    test::query_outputs(mixed,{{"last_tile",integer_slot(3)},{"first_tile",integer_slot(1)},{"lead",window_slot(2)},{"repeat",integer_slot(1)}});
+    const auto result=build_catalyst_query(connection,mixed);
+    check(result->resolved() && result->output().size()==4 && result->output()[0]->data_type()==d::LogicalType::INTEGER &&
+        result->output()[1]->data_type()==d::LogicalType::INTEGER && result->output()[2]->data_type()==d::LogicalType::BIGINT,
+        "mixed standard Window groups restore positional types after NTILE output conversion");
+    rejects([&]{c::NodeFactory<c::BoundValueWindow>::make(execution::CurrentAccess::get(),"first_value",c::Expression::Children{
+        c::NodeFactory<c::Literal>::make(execution::CurrentAccess::get(),d::Value::BIGINT(1))});},"name/arity");
+
+}
 void first_last_value_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"text",{TypeKind::Varchar},true},
         {63,"decimal",{TypeKind::Decimal,18,4},true}});
@@ -2276,7 +2352,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;

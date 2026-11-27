@@ -1,4 +1,6 @@
 #include "catalyst_query_builder.hpp"
+#include "lemo/native_planning/catalyst_value_window.hpp"
+#include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include <duckdb/main/connection.hpp>
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
@@ -60,6 +62,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
     c::Project::ProjectList ordinary(input.begin(),input.end());
     std::vector<std::pair<c::Expression::Ptr,c::AttributePtr>> extracted;
     c::Window::WindowExpressions outputs;
+    std::map<size_t,execution::PlanningBorrow<const c::Alias>> output_conversions;
     const auto extract_argument=[&](const c::Expression::Ptr &argument)->c::Expression::Ptr {
         if(argument->foldable())return argument;
         if(const auto named=access.cast<const c::NamedExpression>(argument))return named->to_attribute();
@@ -73,13 +76,22 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         const bool ranking=call.function=="row_number" || call.function=="rank" || call.function=="dense_rank" ||
             call.function=="percent_rank" || call.function=="cume_dist";
         const bool aggregate=is_native_aggregate(call.function);
+        const bool navigation=call.function=="lead" || call.function=="lag";
+        const bool tile=call.function=="ntile";
+        const bool controlled=call.function=="nth_value" || navigation || tile;
+        const bool ignores_frame=ranking || navigation || tile;
+        // Lead/Lag value selection ignores the frame, but PG still evaluates
+        // its frame offsets. Keep this unimplemented initialization domain
+        // explicit instead of silently discarding NULL/error/evaluation facts.
+        if(navigation)require(!call.start_offset && !call.end_offset && !call.start_expression && !call.end_expression &&
+            !call.start_calendar && !call.end_calendar,"Catalyst ingress navigation frame-offset initialization is not yet represented");
         const bool first_last=call.function=="first_value" || call.function=="last_value";
-        require(aggregate || (first_last && call.arguments.size()==1 && !call.filter) ||
+        require(aggregate || (controlled && !call.filter) || (first_last && call.arguments.size()==1 && !call.filter) ||
             (ranking && call.arguments.empty() && !call.filter),
             "Catalyst ingress Window requires a canonical ranking, first/last value or native aggregate instruction");
-        require(ranking || ((call.frame_unit==NativeWindowFrameUnit::Rows || call.frame_unit==NativeWindowFrameUnit::Range) &&
+        require(ignores_frame || ((call.frame_unit==NativeWindowFrameUnit::Rows || call.frame_unit==NativeWindowFrameUnit::Range) &&
             call.start==NativeWindowBoundary::UnboundedPreceding &&
-            (call.end==NativeWindowBoundary::CurrentRow || ((aggregate || first_last) && call.end==NativeWindowBoundary::UnboundedFollowing)) &&
+            (call.end==NativeWindowBoundary::CurrentRow || ((aggregate || first_last || controlled) && call.end==NativeWindowBoundary::UnboundedFollowing)) &&
             call.exclusion==NativeWindowExclusion::NoOthers && !call.start_offset && !call.end_offset &&
             !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar),
             "Catalyst ingress Window requires a basic whole-partition or prefix frame without offsets or exclusion");
@@ -105,7 +117,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
                 key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())));
             internal_order.push_back(attribute);
         }
-        if(ranking && orders.empty()) {
+        if((ranking || controlled) && orders.empty()) {
             // PG permits an unspecified row order. A constant makes the
             // standard ranking spec ordered while keeping all rows peers.
             const auto constant=c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(0));
@@ -116,6 +128,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             internal_order.push_back(constant);
         }
         c::Expression::Ptr function;
+        bool cast_ntile=false;
         if(ranking) {
             execution::PlanningBorrow<const c::RankingWindowFunction> raw;
             if(call.function=="row_number")raw=c::NodeFactory<c::RowNumber>::make(access);
@@ -126,6 +139,31 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             function=bind_native_ranking_window(connection_,raw);
             require(function->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
                 "Catalyst ingress ranking Window result type disagrees with PG descriptor");
+        } else if(controlled) {
+            c::Expression::Children arguments;
+            for(const auto &argument:call.arguments)arguments.push_back(scalar(argument,input));
+            const auto control=tile?arguments[0]:arguments.size()>1?arguments[1]:
+                c::Expression::Ptr(c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(1)));
+            const auto count=c::IntegerLiteral::unapply(*control);
+            // Do not evaluate or freeze an expression to discover its control
+            // during PG adaptation. Invalid/NULL controls remain runtime facts.
+            const bool fixed=count && ((tile || call.function=="nth_value")?*count>0:
+                (call.function!="lag" || *count!=INT32_MIN));
+            if(fixed && tile) {
+                function=bind_native_ranking_window(connection_,c::NodeFactory<c::NTile>::make(access,control));
+                cast_ntile=true;
+            } else if(fixed && navigation) {
+                const c::Expression::Ptr value=arguments.size()>2?arguments[2]:c::Expression::Ptr{};
+                execution::PlanningBorrow<const c::LeadLag> raw;
+                if(call.function=="lead")raw=c::NodeFactory<c::Lead>::make(access,arguments[0],control,value,false);
+                else raw=c::NodeFactory<c::Lag>::make(access,arguments[0],control,value,false);
+                function=bind_native_lead_lag(connection_,raw);
+            } else if(fixed) {
+                function=bind_native_nth_value(connection_,c::NodeFactory<c::NthValue>::make(access,arguments[0],control,false));
+            } else {
+                function=c::NodeFactory<c::BoundValueWindow>::make(access,call.function,std::move(arguments));
+                require(function->check_input_data_types().is_success(),"Catalyst ingress PG value Window argument types");
+            }
         } else if(first_last) {
             // Spark registers first_value/last_value as First/Last aliases.
             // PG always respects NULLs. Keep the value expression inside the
@@ -153,20 +191,32 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         }
         // Only ranking has the PG prosupport ROWS/RANGE equivalence. For an
         // aggregate, retain RANGE peers; with no ORDER all rows are peers.
-        const bool whole=(aggregate || first_last) && (call.end==NativeWindowBoundary::UnboundedFollowing ||
+        const bool whole=(aggregate || first_last || controlled) && !ignores_frame && (call.end==NativeWindowBoundary::UnboundedFollowing ||
             (call.order.empty() && call.frame_unit==NativeWindowFrameUnit::Range));
         const auto unit=call.function=="cume_dist"?c::RangeFrame:
-            (ranking || whole || call.frame_unit==NativeWindowFrameUnit::Rows?c::RowFrame:c::RangeFrame);
+            (ignores_frame || whole || call.frame_unit==NativeWindowFrameUnit::Rows?c::RowFrame:c::RangeFrame);
         c::Expression::Ptr end=whole?c::Expression::Ptr(c::NodeFactory<c::UnboundedFollowing>::make(access)):
             c::Expression::Ptr(c::NodeFactory<c::CurrentRow>::make(access));
         auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,unit,
             c::NodeFactory<c::UnboundedPreceding>::make(access),end);
-        auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,orders,frame);
+        c::PlanningBorrow<const c::WindowFrame> actual_frame=frame;
+        if(const auto offset=access.cast<const c::LeadLag>(function))actual_frame=offset->frame();
+        auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,orders,actual_frame);
         auto expression=c::NodeFactory<c::WindowExpression>::make(access,function,spec);
         // The LP carries bound functions and standard fields. Compiling a
         // whole task-local window is a later qualification responsibility.
         auto alias=c::NodeFactory<c::Alias>::make(access, expression,"__native_window_"+std::to_string(window_slots_.size()+1));
-        window_slots_.push_back(alias->to_attribute());if(aggregate || first_last)aggregate_window_slots_.insert(window_slots_.size());
+        auto exposed=alias->to_attribute();
+        if(cast_ntile) {
+            // Native NTile returns BIGINT; positive int4 buckets bound its
+            // result, so the PG output boundary is a standard INTEGER cast.
+            auto cast=CatalystExpressionCompiler(connection_,c::AttributeSeq({exposed})).bind_cast(
+                c::NodeFactory<c::Cast>::make(access,exposed,d::LogicalType::INTEGER));
+            const auto converted=c::NodeFactory<c::Alias>::make(access,cast,"__native_window_result_"+std::to_string(window_slots_.size()+1));
+            output_conversions.emplace(outputs.size(),converted);exposed=converted->to_attribute();
+        }
+        window_slots_.push_back(exposed);
+        if(aggregate || first_last || (controlled && !tile))aggregate_window_slots_.insert(window_slots_.size());
         outputs.push_back(alias);
         const auto type=c::window_function_type(function);
         const auto same_spec=[&](const Group &group) {
@@ -183,11 +233,15 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
     if(!extracted.empty())result=c::NodeFactory<c::Project>::make(access,std::move(ordinary),result);
     for(auto &group:groups)result=c::NodeFactory<c::Window>::make(access,
         std::move(group.outputs),std::move(group.partitions),std::move(group.order),result);
-    if(groups.size()==1 && extracted.empty())return result;
+    if(groups.size()==1 && extracted.empty() && output_conversions.empty())return result;
     // Physical frame preparation splits heterogeneous frames. Restore the
     // descriptor order here, independent of the stable specification groups.
     c::Project::ProjectList projected(input.begin(),input.end());
-    for(const auto &output:outputs)projected.push_back(output->to_attribute());
+    for(size_t i=0;i<outputs.size();++i) {
+        const auto converted=output_conversions.find(i);
+        if(converted==output_conversions.end())projected.push_back(outputs[i]->to_attribute());
+        else projected.push_back(converted->second);
+    }
     return c::NodeFactory<c::Project>::make(access,std::move(projected),result);
 }
 

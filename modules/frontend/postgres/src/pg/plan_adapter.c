@@ -1300,10 +1300,10 @@ static LemoPgExpr *native_window_value(WindowFunc *window,PlanContext *context) 
         if(exprType(key)==TEXTOID && !lc_collate_is_c(exprCollation(key)))native_unsupported("unsupported_window_collation","native text window ORDER BY requires C collation");
         orders[index].expression=owned_expr(key,context,0);orders[index].descending=!strcmp(op,">");orders[index].nulls_first=order->nulls_first;++index;}
     value->start=0;value->end=2;
-    /* PG ranking prosupport ignores the caller's frame, including offsets
-     * and exclusions. Normalize per call so other functions sharing this
-     * WindowClause retain their original frame and offset expressions. */
-    if(ranking){value->frame_unit=0;value->exclusion=0;}
+    /* Ranking and ntile have PG prosupport frame normalization. Lead/Lag
+     * still require frame-offset initialization checks, so their original
+     * expressions must remain in the owned description. */
+    if(ranking || (value_window && !strcmp(name,"ntile"))){value->frame_unit=0;value->exclusion=0;}
     else {int options=clause->frameOptions;
         value->frame_unit=options&FRAMEOPTION_ROWS?0:options&FRAMEOPTION_GROUPS?2:1;
         value->exclusion=options&FRAMEOPTION_EXCLUDE_CURRENT_ROW?1:options&FRAMEOPTION_EXCLUDE_GROUP?2:options&FRAMEOPTION_EXCLUDE_TIES?3:0;

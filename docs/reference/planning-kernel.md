@@ -596,6 +596,42 @@ HAVING 沿 Aggregate 输出绑定；key-only 分组、未公开引用的聚合�
 多参数位序、普通分组零值、全局空输出与非法参数的结构断言源码。
 仅静态审查，不编译、不运行测试；下游执行和 AQE 未在本单元验证。
 
+<a id="bound-controlled-value-window"></a>
+### NthValue / Lead / Lag / NTile 的标准边界与 PG 控制差异
+
+| PG 调用 | 直接标准映射及输出 | 必须保留的 PG 控制合同 |
+|---|---|---|
+| nth_value(value, offset) | 正 int4 Literal 用已有 NthValue 原生绑定；结果继承 value 类型/注释 | offset 按当前行求值，NULL 结果为 NULL，非正值是运行错误；value 取目标 frame 行；仍需特殊帧后续接入 |
+| lead/lag(value [, offset [, default]]) | 可表示 int4 Literal（省略为 1）用已有 Lead/Lag；default 省略为同类型 NULL，保原生 offset 专用 frame | offset 可逐行/NULL；default 仅目标越界才求值；取值不受用户 frame 影响，但 PG 帧偏移初始化/NULL/负值检查不能删；该初始化域仍待接，Lag INT_MIN 不强做 int4 取反 |
+| ntile(buckets) | 正 int4 Literal 用已有 NTile，native BIGINT 结果经标准 Project/Cast 导出 PG INTEGER | buckets 在 PG 分区状态尚未初始化时读取，NULL 当行返回 NULL且后续仍可尝试初始化，非正值是运行错误；不受用户 frame 影响 |
+
+实读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+`windowExpressions.scala` NthValue/FrameLessOffsetWindowFunction/Lead/Lag/NTile，及已读
+DataFrameWindowFunctionsSuite 的导航/分桶断言。其原生绑定冻结 offset/buckets，NthValue/NTile
+还要求正值；本地 `catalyst_value_window.cpp`、`nth_value.cpp` 与排名绑定的约束也已核对。
+PG 17.4 / `REL_17_4` 的 `windowfuncs.c::window_nth_value/leadlag_common/window_ntile`
+逐行控制、NULL/错误、越界默认值及初始化状态不同。另核 PG `pg_proc.dat` 的
+Lead/Lag 无 prosupport，以及 `nodeWindowAgg.c` 的帧偏移初始化检查；该域仍列 LP-BOUND-09。
+源算法只作为合同，不迁入 C++ 执行。
+
+因此先用标准节点；没有合法冻结值证据时，使用限定这四个函数的
+[BoundValueWindow](../../modules/query/native_planning/include/lemo/native_planning/catalyst_bound_value_window.hpp)
+表达 PG 17.4 语义。其字段保函数名与完整参数，JSON 显式记录语义版本、控制求值域、NULL、
+默认值与忽略 frame 策略；保守 nullable/throwable/non-deterministic，不伪造原生可执行定义。
+未冻结的 foldable 控制也保留，不在 adapter 求值来提前冻结或提前触发 PG 运行错误；
+不吞原生绑定失败改走该描述。First/Last value 已走标准映射，不纳入此 provider。
+
+所有参数留在调用内。标准 Lead/Lag 使用已有专用 offset frame；PG 控制描述保原参数，
+NTile 依 PG prosupport 按调用归一化；Lead/Lag 前端保留原 frame 偏移，LP 对未承接的
+偏移初始化明确拒绝，不能因取值不依赖 frame 就删除这些求值/错误事实；NthValue 仍保 frame。
+多个 Window spec 先分组，再按原槽序恢复输出；NTile 的 native/PG 类型转换也在该标准
+Project 中完成，不泄漏辅助输出。native 继承类型与 PG 默认值类型不一致等组合仍有
+LP-BOUND-07/10 边界，不以此宣称所有类型已经等价。
+
+`controlled_value_window_lp_ingress` 补固定/动态/NULL/零/负/最小值/未冻结控制、可省参数、
+默认值位置、专用 frame、导航帧初始化拒绝、描述克隆和交错分组输出转换的结构断言源码。
+仅静态审查，未编译、未运行；未新增 PP/Worker 支持或测试运行证据。
+
 <a id="bound-first-last-value"></a>
 ### First/Last value 的标准映射
 
@@ -944,7 +980,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 |---|---|---|
 | CTERelationDef.materialized | Spark 原节点无 mandatory fence；PG 共享/强制物化语义仍用 WithCTE/Def/Ref，仅需保 fence，不能由 adapter 选执行阶段 | 必要差异已按固定源码核对；fence 与两个重写保护已接线 LP-BOUND-16，运行及完整共享表达式组合未验 |
 | BoundIntegerSeries | 标准 Range 终点排除、PG inclusive；参数 NULL、零步长/溢出及 ordinality 也不能靠 Range 名称推定等价；标准 Generate 可承载 provider Generator | 有具体差异依据；仅定义+接线，仍须对账标准组合可覆盖的范围，未证明此扩展对任意表函数成立 |
-| BoundValueWindow | 标准 Window 已存在；First/Last 可按固定 registry 别名直接绑定；NthValue/LeadLag/NTile 的固定控制合同与 PG 动态/NULL 控制不同 | LP-BOUND-19 已让 first/last_value 走标准 AggregateExpression，不需统一 provider；其余四函数的标准子集与控制差异继续单独收敛，草稿不视为已交付 |
+| BoundValueWindow | 标准 Window 已存在；First/Last 可按固定 registry 别名直接绑定；NthValue/LeadLag/NTile 的固定控制合同与 PG 动态/NULL 控制不同 | LP-BOUND-19 已让 first/last_value 走标准 AggregateExpression，不需统一 provider；其余四函数按 LP-BOUND-20 分为标准冻结控制与 PG 运行控制描述；特殊帧/类型组合仍不视为闭合 |
 | BoundWindowFrame / BoundCalendarOffset | 标准 SpecifiedWindowFrame 有 ROWS/RANGE；PG GROUPS/EXCLUDE、动态偏移不同；月份/天/微秒不等同固定时长；普通帧/算术已有标准表达式 | 本轮保留完整描述；尚未证明所有新类/所有分支都是最小扩展，标准 ROWS/RANGE/interval 算术可复用部分需重新划界 |
 | Window 的 aggregate FILTER | AggregateExpression 已有 FILTER 字段；Spark ExtractWindowExpressions 拒绝该形状，PG 支持且不能先过滤 Window 输入行 | 属 PG 表达式准入差异，无需新关系节点；LP-BOUND-18 用标准字段保 FILTER 与参数作用域，运行/全部表达式等价未验 |
 | PG int8 LIMIT/OFFSET | 标准三个关系节点均已有表达式字段；默认 Spark Analyzer int4，不等于 LP 只能容纳 int4 | 本轮 native Analyzer profile 是准入适配；不授权本次连带修改后继 EliminateLimits/PP，不把那些未接当成本目标缺口 |
@@ -972,6 +1008,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 证据缺口；扩展最小性 | 三个本轮 provider 定义及 frame API 已写，但标准组合替代与精确必要子集未完成 | 按上节逐类核最小性，保留必要差异、收回不必要扩展，再作为独立算子单元发布 |
+| LP-BOUND-20 | 已接线；NthValue/Lead/Lag/NTile 控制，运行未验 | 冻结的合法 int4 控制复用标准节点；NTILE 用 Project/Cast 暴露 INTEGER；动态/NULL/非正/未冻结控制及 Lag 最小值用限定四函数的 PG 描述，参数不在 adapter 求值 | 结构断言含标准/PG 路由、可空控制、运行错误事实、导航默认值位置、忽略帧及多 spec 输出转换；特殊帧与 native/公开类型对齐仍归 LP-BOUND-07/09/10 |
 | LP-BOUND-19 | 已接线；first/last_value 标准映射，运行未验 | 复用 Spark First/Last 别名与已有原生绑定，固定 RESPECT NULLS；参数保调用内、基本 ROWS/RANGE 前缀与整分区帧、实际返回类型及公开桥保留 | 结构断言覆盖多类型、重复公开别名、NULL policy、参数位置与 SUM 的内部 HUGEINT；特殊帧与其余四种值窗口仍归 LP-BOUND-09 |
 | LP-BOUND-18 | 已接线；Window 函数表达，运行未验 | 标准 PercentRank/CumeDist 保 DOUBLE 和所需 ROWS/RANGE peer 帧；复用 ordinary Aggregate 的 24 名 canonical 注册及 AggregateExpression.FILTER，参数不提前越过 FILTER 求值 | 结构断言覆盖两种分数排名有序/无序、统计/布尔/回归聚合及 FILTER；PG OID/名称/类型白名单仍有 LP-BOUND-07，值导航与特殊帧归 LP-BOUND-09 |
 | LP-BOUND-17 | 已接线；Window 输入与键，运行未验 | OneRowRelation 可作 child；非恒定计算键用 Project 提取、确定性键复用，常量原样保留；无 ORDER 排名用内部常量顺序；不在入口编译完整 task-local Window | 结构断言含无 FROM/三种排名、计算键重复/方向/NULL、隐藏键恢复与无序聚合帧；函数/完整帧与易变描述仍归 LP-BOUND-07/09/10 |
