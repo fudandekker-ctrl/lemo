@@ -255,25 +255,29 @@ d::LogicalType native_in_binding_probe(d::Connection &connection, const c::Expre
         return conditional_binding_type(connection, expression);
     }
 }
+std::optional<c::AnnotatedType> find_native_in_common_type(d::Connection &connection,
+    const c::Expression::Children &values) {
+    if (values.empty()) throw std::invalid_argument("native IN common type requires operands");
+    std::vector<d::LogicalType> types;
+    for (const auto &value : values) types.push_back(native_in_binding_probe(connection, value));
+    std::optional<c::AnnotatedType> result;
+    connection.context->RunFunctionInTransaction([&] {
+        auto target = types.front();
+        for (size_t i = 1; i < types.size(); ++i) {
+            if (!d::BoundComparisonExpression::TryBindComparison(*connection.context, target, types[i], target, d::ExpressionType::COMPARE_IN)) return;
+        }
+        target = d::LogicalType::NormalizeType(target);
+        require_qualified(c::AnnotatedType(target));
+        result.emplace(std::move(target));
+    });
+    return result;
+}
 c::InTypeCoercionBindings native_in_type_coercion_bindings(c::PlanningOwnerAccess &access, NativePlanningConnection owner) {
     const std::tuple<c::QualifiedNative<NativePlanningConnection>> captures{c::qualify_native(std::move(owner))};
     c::InTypeCoercionBindings::FindWiderCommonType common = c::InTypeCoercionBindings::FindWiderCommonType::make(access, captures,
         [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::Expression::Children &values) -> std::optional<c::AnnotatedType> {
         auto &connection = *std::get<0>(stored).get().get();
-        if (values.empty()) throw std::invalid_argument("native IN common type requires operands");
-        std::vector<d::LogicalType> types;
-        for (const auto &value : values) types.push_back(native_in_binding_probe(connection, value));
-        std::optional<c::AnnotatedType> result;
-        connection.context->RunFunctionInTransaction([&] {
-            auto target = types.front();
-            for (size_t i = 1; i < types.size(); ++i) {
-                if (!d::BoundComparisonExpression::TryBindComparison(*connection.context, target, types[i], target, d::ExpressionType::COMPARE_IN)) return;
-            }
-            target = d::LogicalType::NormalizeType(target);
-            require_qualified(c::AnnotatedType(target));
-            result.emplace(std::move(target));
-        });
-        return result;
+        return find_native_in_common_type(connection, values);
     });
     c::InTypeCoercionBindings::FindWiderTypeForTwo two = c::InTypeCoercionBindings::FindWiderTypeForTwo::make(access, captures,
         [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::Expression::Ptr &left, const c::Expression::Ptr &right) -> std::optional<c::AnnotatedType> {

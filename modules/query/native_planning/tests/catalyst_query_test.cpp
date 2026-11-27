@@ -38,6 +38,7 @@
 #include "lemo/catalyst/expressions/lateral_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/optimizer/pull_out_grouping_expressions.hpp"
@@ -4281,6 +4282,69 @@ void ascii_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1)})));},"requires VARCHAR");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob})})));},"requires VARCHAR");
 }
+void in_list_lp_ingress(d::Connection &connection) {
+    const auto text=[](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto call=[](std::vector<Expression> children,bool negate=false) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,{TypeKind::Boolean},true};
+        value.name=negate?"not_in":"in";value.children=std::move(children);
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {std::vector<Expression> args;std::string sql;};
+    const std::vector<Case> cases{
+        {{integer_expression(2),integer_expression(1),integer_expression(2),integer_expression(2)},"2::BIGINT IN (1::BIGINT,2::BIGINT,2::BIGINT)"},
+        {{integer_expression(3),integer_expression(1),integer_expression(2)},"3::BIGINT IN (1::BIGINT,2::BIGINT)"},
+        {{integer_expression(2),null_expression({TypeKind::BigInt}),integer_expression(2)},"2::BIGINT IN (NULL::BIGINT,2::BIGINT)"},
+        {{integer_expression(3),integer_expression(1),null_expression({TypeKind::BigInt})},"3::BIGINT IN (1::BIGINT,NULL::BIGINT)"},
+        {{null_expression({TypeKind::BigInt}),integer_expression(1)},"NULL::BIGINT IN (1::BIGINT)"},
+        {{null_expression({TypeKind::Integer}),null_expression({TypeKind::Integer})},"NULL::INTEGER IN (NULL::INTEGER)"},
+        {{cast_expression(integer_expression(2),{TypeKind::SmallInt}),cast_expression(integer_expression(2),{TypeKind::BigInt})},"2::SMALLINT IN (2::BIGINT)"},
+        {{text("花"),text("a"),text("花"),null_expression({TypeKind::Varchar})},"'花' IN ('a','花',NULL::VARCHAR)"},
+        {{cast_expression(text("2"),{TypeKind::BigInt}),integer_expression(2)},"CAST('2' AS BIGINT) IN (2::BIGINT)"}};
+    for(const auto &item:cases)for(bool negate:{false,true}) {
+        const auto plan=admitted_scalar_query(connection,query_for(call(item.args,negate)));
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        const auto expression=value_of(plan);
+        auto core=expression;
+        if(negate) {
+            const auto inverted=planning_cast<const c::Not>(expression);
+            check(bool(inverted),"NOT IN uses standard Not and retains UNKNOWN");core=inverted->child();
+        }
+        const auto in=planning_cast<const c::In>(core);
+        check(in && in->binding_matches_input() && in->list().size()+1==item.args.size(),
+            "IN list preserves standard node, candidate order and duplicates");
+        const auto native=CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(in);
+        check(native->GetExpressionType()==d::ExpressionType::COMPARE_IN,"qualified IN keeps native eager operator");
+        auto reference=connection.Query("SELECT "+std::string(negate?"NOT (":"(")+item.sql+")");
+        check(!reference->HasError(),"independent native IN oracle binds");const auto chunk=reference->Fetch();
+        const auto expected=chunk->GetValue(0,0);
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+        check(actual.type()==d::LogicalType::BOOLEAN && actual.IsNull()==expected.IsNull() &&
+            (actual.IsNull() || actual.GetValue<bool>()==expected.GetValue<bool>()),"IN list preserves native NULL/match/negation truth table");
+    }
+    auto query=test::scan_query_fixture("in_source",TableDefinition({},{{1,"a",{TypeKind::Integer},true},{2,"b",{TypeKind::BigInt},false}}));
+    test::query_outputs(query,{{"v",call({test::query_column(query,1,"a"),test::query_column(query,1,"b"),null_expression({TypeKind::BigInt})})}});
+    const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+    const auto node=planning_cast<const c::In>(value_of(plan));
+    check(node && node->references().size()==2 && node->nullable() && !node->foldable() &&
+        node->value()->data_type()==d::LogicalType::BIGINT,"IN actual row slots receive native common type");
+    const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(node);
+    check(compiled->GetExpressionType()==d::ExpressionType::COMPARE_IN,"row candidates also retain native eager IN");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1)})));},"arity");
+    // Even a preceding match or NULL value cannot hide a fallible later cast.
+    for(const auto &lhs:{integer_expression(1),null_expression({TypeKind::BigInt})})
+        rejects([&]{(void)admitted_scalar_query(connection,query_for(call({lhs,integer_expression(1),cast_expression(text("bad"),{TypeKind::BigInt})})));},"total deterministic candidates");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1),cast_expression(text("1"),{TypeKind::Varchar})})));},"native common type");
+}
 void least_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
@@ -5638,7 +5702,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

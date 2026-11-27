@@ -22,6 +22,7 @@
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_math.hpp"
@@ -509,6 +510,31 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         }
         return children;
     };
+    if(value->kind==ExpressionKind::Scalar && (value->name=="in" || value->name=="not_in")) {
+        require(value->children.size()>=2 && value->children.size()<=10000,"Catalyst ingress IN list arity");
+        c::Expression::Children children;
+        for(const auto &child:value->children)children.push_back(scalar(child,visible));
+        const auto target=find_native_in_common_type(connection_,children);
+        require(target.has_value(),"Catalyst ingress IN operands have no native common type");
+        children=align_results(std::move(children),*target);
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
+        // DuckDB evaluates every list entry. Spark In can skip candidates after
+        // a match or NULL value; admit only candidates for which skipped work
+        // is unobservable. Check actual compiled facts, as the consumer does.
+        for(size_t i=1;i<children.size();++i) {
+            const auto candidate=compiler.compile(children[i]);
+            require(candidate->IsConsistent() && !candidate->IsVolatile() && !candidate->CanThrow(),
+                "Catalyst ingress IN list requires total deterministic candidates");
+        }
+        c::Expression::Children list(children.begin()+1,children.end());
+        auto in=compiler.bind_in(c::NodeFactory<c::In>::make(access,children[0],std::move(list)));
+        const auto facts=*in->native_binding();
+        require(facts.consistent && !facts.volatile_expression && !facts.can_throw,
+            "Catalyst ingress IN comparison requires total deterministic binding");
+        consume_entries(value->name=="not_in"?2:1);
+        if(value->name=="not_in")return c::NodeFactory<c::Not>::make(access,in);
+        return in;
+    }
     if(value->kind==ExpressionKind::Scalar && (value->name=="least" || value->name=="greatest")) {
         const bool greatest=value->name=="greatest";
         require(!value->children.empty(),"Catalyst ingress extremum arity");
