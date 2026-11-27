@@ -129,6 +129,17 @@ int main(){
             check(value->name=="ln" && value->type==DataType{TypeKind::Double} && value->children[0]->type==DataType{TypeKind::Decimal,9,2},
                 "LN ABI preserves natural-log identity and native DOUBLE independently of the original PG numeric overload");
         }
+        for(const auto *alias:{"power","pow"}) {
+            LemoPgExpr base{LEMO_PG_INTEGER,5,0,0,0,"2",nullptr};
+            LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"64.0",nullptr};number.precision=9;number.scale=2;
+            const LemoPgExpr *args[]={&base,&number};LemoPgExpr call{LEMO_PG_SCALAR,6,0,0,2,alias,args};
+            LemoPgField field{1,6,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
+            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
+            const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks[0].projections[0].expression;
+            check(value->name==alias && value->type==DataType{TypeKind::Double} && value->children.size()==2 &&
+                value->children[0]->integer==2 && value->children[1]->type==DataType{TypeKind::Decimal,9,2},"POWER/POW ABI retains base,value order and actual numeric argument types");
+        }
         {
             LemoPgExpr base{LEMO_PG_INTEGER,5,0,0,0,"2",nullptr};
             LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"64.0",nullptr};number.precision=9;number.scale=2;

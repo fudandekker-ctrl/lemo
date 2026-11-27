@@ -610,6 +610,14 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         }
         return bind_native_round(connection_,c::NodeFactory<c::Round>::make(access,child,scale,true));
     }
+    if(value->kind==ExpressionKind::Scalar && (value->name=="power" || value->name=="pow")) {
+        require(value->children.size()==2,"Catalyst ingress POWER/POW arity");
+        const auto base=scalar(value->children[0],visible);
+        const auto exponent=scalar(value->children[1],visible);
+        const auto node=c::NodeFactory<c::Pow>::make(access,base,exponent);
+        node->set_tag_value(c::BinaryMathExpression::FUNC_ALIAS,value->name);
+        return bind_native_binary_math(connection_,node);
+    }
     if(value->kind==ExpressionKind::Scalar && value->name=="log" && value->children.size()==2) {
         const auto base=scalar(value->children[0],visible);
         const auto argument=scalar(value->children[1],visible);

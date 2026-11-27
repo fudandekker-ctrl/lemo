@@ -463,21 +463,22 @@ d::unique_ptr<d::Expression> restore_native_binary_math(d::Connection &connectio
     if (!definition) throw std::invalid_argument("binary math requires a valid native definition provider");
     return definition->restore(connection, bind_binary_template(connection, expression.kind(), definition->input_types(), expression.natural_log()));
 }
-d::unique_ptr<d::Expression> compile_native_logarithm(d::Connection &connection, const c::Logarithm &expression,
+d::unique_ptr<d::Expression> compile_native_binary_math(d::Connection &connection, const c::BinaryMathExpression &expression,
     std::vector<d::unique_ptr<d::Expression>> arguments) {
     auto qualified = restore_native_binary_math(connection, expression);
-    if (expression.natural_log() || arguments.size() != 2)
-        throw std::invalid_argument("binary LOG requires base and value");
+    if ((expression.kind() != c::BinaryMathKind::Pow && expression.kind() != c::BinaryMathKind::Logarithm) ||
+        expression.natural_log() || arguments.size() != 2)
+        throw std::invalid_argument("native argument binding requires explicit binary POW or LOG");
     const auto inputs = expression.function()->input_types();
     d::vector<d::unique_ptr<d::Expression>> native;
     for (size_t i = 0; i < arguments.size(); ++i) {
         if (!arguments[i] || !arguments[i]->GetReturnType().EqualsIncludingCollation(inputs[i].native_type))
-            throw std::invalid_argument("binary LOG argument type changed");
+            throw std::invalid_argument("binary math argument type changed");
         native.push_back(std::move(arguments[i]));
     }
-    auto result = bind_native_scalar(connection, "main", "log", std::move(native));
+    auto result = bind_native_scalar(connection, "main", expression.kind() == c::BinaryMathKind::Pow ? "pow" : "log", std::move(native));
     if (!result->GetReturnType().EqualsIncludingCollation(expression.data_type()))
-        throw std::invalid_argument("binary LOG result type changed");
+        throw std::invalid_argument("binary math result type changed");
     const auto *expected = dynamic_cast<const d::BoundFunctionExpression *>(qualified.get());
     const auto *actual = dynamic_cast<const d::BoundFunctionExpression *>(result.get());
     const auto *constant = dynamic_cast<const d::BoundConstantExpression *>(result.get());
@@ -486,9 +487,9 @@ d::unique_ptr<d::Expression> compile_native_logarithm(d::Connection &connection,
             !(actual->Function().GetCallbacks() == expected->Function().GetCallbacks()) ||
             !(actual->Function().GetProperties() == expected->Function().GetProperties()) ||
             !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
-            throw std::invalid_argument("binary LOG compiled kernel changed");
+            throw std::invalid_argument("binary math compiled kernel changed");
     } else if (!constant || !constant->GetValue().IsNull()) {
-        throw std::invalid_argument("binary LOG compiled root changed");
+        throw std::invalid_argument("binary math compiled root changed");
     }
     return result;
 }

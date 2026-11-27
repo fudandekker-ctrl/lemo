@@ -21,7 +21,7 @@ Expression integer_expression(int64_t value);
 Expression decimal_expression(const std::string &value);
 Expression cast_expression(Expression value, DataType target);
 // Whitelisted scalar identities, arities and families are engine-free metadata.
-enum class ScalarFamily { BooleanNot, Membership, Substring, TextConcat, TextPredicate, TextCase, TextTransform, TextMeasure, TextPosition, TextSlice, Round, Absolute, NumericIntegral, NumericSign, Truncate, Modulo, DateExtract, NullSafeEquality, TextPad, NullIf, Extremum, TextConcatWs, TextRepeat, Character, NumericUnary, NumericLogarithm };
+enum class ScalarFamily { BooleanNot, Membership, Substring, TextConcat, TextPredicate, TextCase, TextTransform, TextMeasure, TextPosition, TextSlice, Round, Absolute, NumericIntegral, NumericSign, Truncate, Modulo, DateExtract, NullSafeEquality, TextPad, NullIf, Extremum, TextConcatWs, TextRepeat, Character, NumericUnary, NumericLogarithm, NumericBinary };
 struct ScalarContract { const char *name; const char *native_name; size_t min_args, max_args; ScalarFamily family; };
 ScalarContract scalar_contract(const std::string &name);
 Expression null_expression(DataType type = {});

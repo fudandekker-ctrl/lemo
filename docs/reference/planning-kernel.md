@@ -1412,6 +1412,36 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+<a id="bound-power"></a>
+#### POWER/POW → 标准 Pow（已接线，运行未验）
+
+LP-BOUND-53 按固定 Spark 4.0.1 `mathExpressions.scala::Pow` 与
+MathExpressionsSuite.pow，保标准二元 Pow、left=base/right=exponent 和复制重建；
+FUNC_ALIAS 分别保公开 power/pow。PG REL_17_4 `pg_proc.dat` 两名称各有
+float8/float8 与 numeric/numeric 重载；仅补 catalog 名称白名单及二参 scalar
+合同（末尾追加 NumericBinary），原分析入口观察真实 DOUBLE。显式公开 Cast
+独立，错误 NUMERIC 计算声明仍拒绝，原始动态 DECIMAL/FLOAT 与 SUM/HUGEINT
+不因 PG 临时声明被收窄；不是所有 PG 数值函数已开放。
+
+值及错误沿固定 DuckDB 2.0.0/native-20 `numeric.cpp::PowOperatorFun` 的
+DOUBLE/DOUBLE → DOUBLE、BindIEEEFloatingBinary 与 std::pow；关闭 IEEE
+时 0 的负次幂报原生错误，开启则按 IEEE。负底数分数幂、NaN、无穷和带符号零
+沿原生内核，不移植 Spark StrictMath 的逐 bit 执行。核读 `test_pow.test` 的
+动态列、参数次序、pow/power 别名、IEEE 开关与零负次幂用例；不新增单调性推断。
+
+复用 LP-BOUND-52 的私有二元数学资格与完整参数绑定 helper，限定为显式 Pow/
+Logarithm 两类。实际参数再经原 native Binder，保任一侧恒定 NULL 的裁剪、
+callback/properties/signature、实际输入/结果类型、IEEE 和完整快照认证；
+不缓存实际子值。现有标准 Pow 因此也沿该原生实参路径，不再套用通用二元数学
+的 Spark 左 NULL 保护；其它二元数学和 EulerNumber 自然构造不变。单参 LOG/
+LOG10、LN 的路径不变。无 wire、新依赖、计算内核、执行阶段或 PP 扩展。
+
+新增双别名 ABI/analysis/codec、节点与 clone、两 IEEE 模式、次序/负幂/NaN/
+无穷/带符号零、任一侧 NULL 加失败 Cast、同型换子重绑、动态异型列、宽 SUM
+子查询及公开 Cast/类型/元数拒绝断言源码。依用户要求未编译、未运行测试或
+真实 PG/PP；现有双参 LOG 断言继续覆盖共享 helper，尚未执行。完整函数/类型
+和组合执行继续归 LP-BOUND-07/10，父目标保持未完成。
+
 <a id="bound-logarithm"></a>
 #### 双参数 LOG → 标准 Logarithm（已接线，运行未验）
 
@@ -1434,7 +1464,7 @@ binder，核对结果类型和函数 callback/properties/signature，或只接�
 固定 FunctionBinder 的 HasNullConstantArgument 会裁剪任一恒定 NULL 参数，
 即使另一侧是失败 Cast；因此本路径不套用通用二元数学的 Spark 逐侧 NULL 保护，
 也不以仅替换 type-slot 模板代替实际绑定。definition 不存参数值，换子节点重新
-绑定。其它 binary math 与 EulerNumber 自然对数构造保持原路径。
+绑定。Pow 的同类实际参数接线见 LP-BOUND-53；其它 binary math 与 EulerNumber 自然对数构造保持原路径。
 
 新增 ABI/codec/analysis、标准节点/clone、base/value 顺序、两 IEEE 模式、定义域/
 非有限/带符号零、两侧 NULL 加失败 Cast、同类型换子重绑、动态异型列、宽 SUM
@@ -2061,6 +2091,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-53 | 已接线；POWER/POW 标准 Pow，运行未验 | 原生 DOUBLE/IEEE 与真实 base,exponent；实际参数 NULL 裁剪，不扩 PP | 双别名 ABI/analysis/codec/特殊值/换子/动态列/宽 SUM/拒绝断言源码已补；完整类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-52 | 已接线；双参 LOG 标准 Logarithm，运行未验 | base,value 原序、原生 DOUBLE/IEEE 与实际参数 NULL 裁剪；不扩 PP | ABI/codec/analysis/特殊值/NULL重绑/动态列/宽 SUM/拒绝断言源码已补；完整类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-51 | 已接线；单参 LOG/LOG10 标准 Log10，运行未验 | base-ten 原生 DOUBLE/IEEE 与公开别名；双参见 LP-BOUND-52 | 双入口 ABI/codec/analysis/特殊值/动态/宽 SUM/拒绝断言源码已补；完整类型/运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-50 | 已接线；LN 标准 Log，运行未验 | 自然 ln 与 log10 明确区分，原生 DOUBLE/IEEE 域和冻结环境资格 | ABI/codec/analysis/模式与域错误/动态/宽 SUM/拒绝断言源码已补；完整函数/类型与运行仍归 LP-BOUND-07/10 |
