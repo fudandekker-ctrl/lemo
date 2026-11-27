@@ -1736,6 +1736,16 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto collection = compile_child(element->left());
         auto extraction = compile_child(element->right());
         result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slots);
+    } else if (auto sort = access.cast<const c::SortArray>(expression)) {
+        if (!sort->resolved() || !sort->check_input_data_types().is_success())
+            throw std::invalid_argument("SortArray requires an orderable array and foldable BOOLEAN direction");
+        auto array = compile_child(sort->left());
+        auto ascending = compile_child(sort->right());
+        result = bind_native_sort_array(connection_, std::move(array), std::move(ascending), scope.slots);
+    } else if (auto compact = access.cast<const c::ArrayCompact>(expression)) {
+        if (!compact->resolved() || !compact->check_input_data_types().is_success())
+            throw std::invalid_argument("ArrayCompact requires a prepared array");
+        result = bind_native_array_compact(connection_, compile_child(compact->child()));
     } else if (auto insert = access.cast<const c::ArrayInsert>(expression)) {
         if (!insert->resolved() || !insert->check_input_data_types().is_success())
             throw std::invalid_argument("ArrayInsert requires prepared array/INTEGER/item types");
