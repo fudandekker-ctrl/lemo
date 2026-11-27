@@ -1400,6 +1400,36 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+<a id="bound-sqrt"></a>
+#### SQRT：标准 Sqrt 与 IEEE 绑定环境
+
+LP-BOUND-45 将 PG catalog 的显式 `sqrt` 调用、scalar 元数/数值元信息接到
+标准 Sqrt 和已有 unary-math provider。ScalarFamily 只在末尾追加内部
+NumericUnary 分类，helper 通过真实 native signature 得到类型；没有新 wire
+字段/版本、依赖、函数内核、求值阶段或 PP。PG 其它别名/平方根操作符未因此准入。
+
+实际核读固定 Spark 4.0.1 `mathExpressions.scala::Sqrt` 和 MathExpressionsSuite
+的正常/负数/NULL 主题，保具体 UnaryMath 节点结构。固定 DuckDB 2.0.0
+`numeric.cpp::SqrtFun/SqrtOperator/IEEESqrtOperator/BindIEEEFloatingUnary` 为
+值/错误依据，`test_pg_math.test`、`test_invalid_math.test` 和
+`ieee_floating_points.test` 明定两种模式。实际输入转换归原生 binder，
+INTEGER/FLOAT/DECIMAL 均得到 DOUBLE；负数在 IEEE 模式为 NaN，非 IEEE
+模式报原生错误，NULL/NaN/Infinity/负零沿 native kernel，不在 LP 截断为 NULL。
+
+固定 PostgreSQL REL_17_4 `pg_proc.dat` 同时有 float8/numeric sqrt overload；
+既有 native preparation 观察后将输出声明固定为真实 DOUBLE，LP 不沿用原
+numeric overload 的结果类型，也不新增通用 NUMERIC 占位例外。显式公开 Cast
+仍在 Sqrt 外层；伪造 NUMERIC 计算声明拒绝。真实 SUM 子查询的 HUGEINT 输入
+保留到 provider 内部的原生转换，不先插入公开 DECIMAL bridge。
+
+已有私有 provider 将 IEEE、kind、参数/结果完整类型、build/dialect/payload
+纳入冻结定义；恢复先拒绝环境变化，再核 kernel/snapshot，入口复用相同资格。
+新增 ABI/codec/analysis、clone、数值类型、两种 IEEE 模式的原生 SQL 对照、
+域错误/NULL/非有限/负零、动态列/原 compiler、COALESCE 与 SUM 子查询、
+显式 Cast/坏声明和参数/文本拒绝断言源码。依用户要求未编译、未运行测试或
+真实 PG/PP；旧 unary-math 报告不外推新入口。其它函数/完整类型与执行认证
+继续归 LP-BOUND-07/10，父目标未关闭。
+
 <a id="bound-quantified-predicate"></a>
 #### 非直接 ANY/ALL testexpr：BOOLEAN 投影与标准 InSubquery
 
@@ -1800,6 +1830,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-45 | 已接线；SQRT 标准 Sqrt，运行未验 | 原生 DOUBLE、两种 IEEE 域行为及冻结环境资格；PG numeric overload 结果不冒充计算类型 | ABI/codec/analysis/原生对照/域错误/动态列/SUM 子查询与拒绝断言源码已补；完整类型/函数与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-44 | 部分接线；非直接 ANY/ALL Boolean test，运行未验 | 标准 Project/ListQuery/InSubquery/Not 保三值与空集，实际 owner 字段成为 captures | codec/前读/Boolean 代数/计算槽/捕获/拒绝断言源码已补；直接非 IN 比较及完整组合仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-43 | 已接线；SIGN 标准 Signum，运行未验 | 原生 TINYINT 与 PG 显式 SMALLINT 边界，混合消费者用认证类型槽 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；父范围仍归 LP-BOUND-07/10 |
 | LP-BOUND-42 | 已接线；CEIL/CEILING 标准 Ceil，运行未验 | 原生类型/转换与通用 NUMERIC 占位适配，别名经 tag 保留；最终输出仍严格校验 | 双入口 ABI/codec/analysis/别名/多类型/特殊值/动态与宽 SUM 子查询断言源码已补；完整函数/类型与执行仍归 LP-BOUND-07/10 |

@@ -586,6 +586,10 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
         return bind_native_unary_math(connection_,node);
     }
+    if(value->kind==ExpressionKind::Scalar && value->name=="sqrt") {
+        require(value->children.size()==1,"Catalyst ingress SQRT arity");
+        return bind_native_unary_math(connection_,c::NodeFactory<c::Sqrt>::make(access,scalar(value->children[0],visible)));
+    }
     if(value->kind==ExpressionKind::Scalar && value->name=="sign") {
         require(value->children.size()==1,"Catalyst ingress SIGN arity");
         const auto node=c::NodeFactory<c::Signum>::make(access,scalar(value->children[0],visible));
