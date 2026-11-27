@@ -51,6 +51,28 @@ inline NativeQuery basic_aggregate_window_query(const TableDefinition &source,bo
     }
     query_outputs(query,outputs);return query;
 }
+// A/B/A descriptor interleaving, mixed frames, directions and NULL policies.
+// The independent SQL oracle is in native_window_rdd_execution_test.cpp.
+inline NativeQuery grouped_window_query(const TableDefinition &source,unsigned profile) {
+    auto query=basic_aggregate_window_query(source,true,0);
+    auto &windows=query.native_blocks[0].windows;
+    const auto grp=query_column(query,1,"grp"),key=query_column(query,1,"key"),value=query_column(query,1,"value");
+    windows[1].partitions={key,grp}; // actual Hash(grp) can satisfy this non-prefix group
+    if(profile==1) {
+        for(auto &window:windows)window.order={{key,false,true},{value,false,true}};
+        windows[2].frame_unit=NativeWindowFrameUnit::Range;
+        windows[2].end=NativeWindowBoundary::CurrentRow; // same spec, different frame
+    } else if(profile==2) {
+        windows[1].partitions.clear();windows[3].partitions.clear();
+        windows[4].partitions={key,grp}; // grouped Window over the real complete Single result
+    } else if(profile==3) {
+        windows[1].order={{key,true,false}};windows[3].order={{key,false,true}};
+    } else if(profile==4) {
+        const auto argument=arithmetic_expression(ExpressionKind::Add,value,integer_expression(1));
+        windows[1].arguments={argument};windows[2].arguments={argument};
+    }
+    return query;
+}
 inline Expression join_key_fixture(Expression left, Expression right, bool null_safe=false) {
     return null_safe?scalar_expression("not",{scalar_expression("distinct_from",{left,right})}):comparison_expression("=",left,right);
 }

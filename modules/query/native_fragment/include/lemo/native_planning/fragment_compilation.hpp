@@ -105,7 +105,7 @@ struct NativeFragment {
     bool expand = false; // Format82 / Task93: exact partition-local Spark Expand tree.
     bool composite_set_keys = false; // Format59 / Task70: complete corresponding Set tuples.
     bool composite_distinct_keys = false; // Format57/58: ordinary/ordered DISTINCT tuple.
-    bool composite_window_keys = false; // Format55 / Task66: exact ordered Window routing tuple.
+    bool composite_window_keys = false; // Format55 / Task66: exact ordered Window partition tuple.
     bool composite_join_reuse = false; // Format60 / Task71: proved inherited composite Hash domain.
     bool composite_join_keys = false; // Format51 / Task62: exact ordered Join key tuples.
     bool dedup_lineage = false; // Format63 / Task74: ordinary DISTINCT or left-valued Set output.

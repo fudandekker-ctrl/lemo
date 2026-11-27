@@ -489,8 +489,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             require(actual && window->window_binding(),"native Window EP lost its actual binding");
             const auto hash_reader=window_hash_reader(window);
             if(hash_reader)validate_shuffle(hash_reader);
-            require(window->window_binding()->hash_binding() || (actual->partition_spec().empty() &&
-                window->get_num_partitions()==1 && window->parent()->get_num_partitions()==1),
+            require(window->window_binding()->hash_binding() || (window->get_num_partitions()==1 && window->parent()->get_num_partitions()==1),
                 "native Window EP requires its actual complete Single or authenticated Hash parent");
             window->window_binding()->validate(*actual,*window->parent());
             require((window->window_binding()->input_layout()->owner() ? &*window->window_binding()->input_layout()->owner() : nullptr)==(window->parent() ? &*window->parent() : nullptr),

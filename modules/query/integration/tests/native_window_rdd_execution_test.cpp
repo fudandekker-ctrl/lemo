@@ -951,6 +951,45 @@ void run_aggregate(const Directory &directory) {
         }
         ++serial;
     }
+    // Independent bag oracle for stacked specification groups. The original
+    // duplicate files and NULLs are retained; no compiler output defines expected.
+    for(unsigned profile=0;profile<5;++profile)for(bool require_all:{false,true}) {
+        auto query=test::grouped_window_query(fixed,profile);
+        auto conf=sql::internal::SQLConf::create_native_safe();
+        conf->set_conf_string("spark.sql.adaptive.enabled","false");
+        conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution",require_all?"true":"false");
+        conf->set_conf_string("spark.sql.optimizer.excludedRules",
+            "org.apache.spark.sql.catalyst.optimizer.CollapseWindow,org.apache.spark.sql.catalyst.optimizer.TransposeWindow");
+        auto compiled=application.compile(query,{{"window_source",fixed}},conf,[](e::PlanningOwnerAccess &access) {
+            NativeReadSessionOptions options;options.preparations.requirements.num_shuffle_partitions=2;
+            options.preparations.requirements.default_num_shuffle_partitions=2;
+            return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
+        },{p::PlanId(1300+profile*2+require_all),0},p::SessionId(1400+profile*2+require_all),[]{},query.native_blocks[0].output_schema);
+        const std::vector<std::string> calls{"count(*)",profile==4?"count(value+1)":"count(value)",
+            profile==4?"sum(value+1)":"sum(value)","avg(value)","min(value)","max(value)"};
+        std::string expected="SELECT grp,key,value";
+        for(size_t i=0;i<calls.size();++i) {
+            std::string spec=(i==1?"PARTITION BY key,grp ":"PARTITION BY grp ");
+            if(profile==2 && (i==1 || i==3))spec="";
+            if(profile==2 && i==4)spec="PARTITION BY key,grp ";
+            if(profile==1)spec+="ORDER BY key NULLS FIRST,value NULLS FIRST ";
+            if(profile==3 && (i==1 || i==3))spec+=i==1?"ORDER BY key DESC NULLS LAST ":"ORDER BY key ASC NULLS FIRST ";
+            spec+=profile==1 && i==2?"RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW":
+                "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING";
+            expected+=","+calls[i]+" OVER ("+spec+") AS w"+std::to_string(i);
+        }
+        expected+=" FROM "+scan;
+        const auto artifact=encode_plan(compiled.query,"window-groups-replay");
+        test::RegisteredCoordinator coordinator(directory.path/("window-groups-"+std::to_string(profile)+"-"+std::to_string(require_all)),
+            {first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(compiled.query);
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "grouped Window changed original descriptor order, frames, NULLs or duplicate bags");
+        check(encode_plan(compiled.query,"window-groups-replay")==artifact,"grouped Window mutated its frozen artifact");
+    }
     // Same-block input composition, using the full native read application.
     // Expected bags are independent SQL over the original duplicate files.
     for(unsigned shape=0;shape<6;++shape) {

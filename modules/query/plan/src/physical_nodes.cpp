@@ -211,6 +211,7 @@ void PhysicalNode::validate_replacement_inputs(const InputPorts &replacement) co
 
 PhysicalKey window_routing_keys(const WindowSpec &spec) {
     if(!spec.hash) return {};
+    if(spec.routing_keys)return *spec.routing_keys;
     const auto width=spec.hash->key_types.size();
     require(width && width<=spec.partition_keys.size(),"Window routing tuple width");
     return {spec.partition_keys.begin(),spec.partition_keys.begin()+width};
@@ -519,10 +520,16 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
             a.start.kind != b.start.kind || !(a.start.offset == b.start.offset) ||
             a.end.kind != b.end.kind || !(a.end.offset == b.end.offset) ||
             a.partition_keys.size() != b.partition_keys.size() || !same_order(a.order,b.order) ||
+            bool(a.routing_keys)!=bool(b.routing_keys) ||
             a.buckets != b.buckets || bool(a.hash) != bool(b.hash) ||
             (a.hash && !same_hash_contract(*a.hash,*b.hash))) return false;
         for (size_t i=0;i<a.partition_keys.size();++i)
             if (!same_key(a.partition_keys[i],b.partition_keys[i])) return false;
+        if(a.routing_keys) {
+            if(a.routing_keys->size()!=b.routing_keys->size())return false;
+            for(size_t i=0;i<a.routing_keys->size();++i)
+                if(!same_key(a.routing_keys->at(i),b.routing_keys->at(i)))return false;
+        }
         return true;
     }
     return false;
@@ -871,6 +878,14 @@ void validate_parameters(const WindowSpec &spec, const NodeDescription &node, Ph
         "Full BNLJ numbering requires one complete appended BIGINT identity");
     check_keys(spec.partition_keys, node); check_order(spec.order, node); check_region(spec.functions, node);
     check_buckets(spec.buckets);
+    require(!spec.routing_keys || spec.hash.has_value(),"Single Window cannot declare Hash routing keys");
+    if(spec.routing_keys) {
+        require(!spec.routing_keys->empty(),"Window routing tuple is empty");
+        check_keys(*spec.routing_keys,node);
+        for(const auto &route:*spec.routing_keys)
+            require(std::any_of(spec.partition_keys.begin(),spec.partition_keys.end(),
+                [&](const auto &group){return same_key(route,group);}),"Window route is outside its logical grouping tuple");
+    }
     if (spec.hash) {
         require(!spec.partition_keys.empty(), "partitioned Window has no partition key");
         check_hash(*spec.hash,window_routing_keys(spec),node);

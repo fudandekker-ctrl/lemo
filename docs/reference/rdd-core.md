@@ -955,6 +955,43 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 
 **固定源依据与差异。** 实读Spark4.0.1 commit`29434ea766b0fc3c3bf6eaadb43a8f931133649e`的WindowExecBase.scala、WindowExec.scala、EnsureRequirements.scala的分布已满足分支，以及Analyzer.scala::ExtractWindowExpressions的聚合/非聚合与HAVING路径：先Aggregate、再HAVING Filter、再Window和最终Project，Window不规定child必须scan；实读DataFrameWindowFunctionsSuite相关窗口/聚合片段，未运行上游suite。采用其阶段/作用域与完整分布排序约束，不迁JVM窗口循环；局部计算仍复用固定DuckDB原生构图。本轮已按确认范围修改源码及断言，未编译、未运行测试或runner；完整隔离快照独立静态复审已完成：一处前置validator异常文本断言已修正并复核，未发现剩余可操作问题；新增正向矩阵仅ROW_NUMBER，不能外推更多函数/类型。typed空域、取消恢复、GC寿命及性能仍待后续授权验证，不以本轮六类断言源码关闭父问题全部证据缺口。
 
+<a id="native-window-spec-grouping"></a>
+#### 同块不同 Window 规格分组
+
+源码起点为`4ee2e9f5399c33fd4fc32a65a2bde73db297a09f`；用户已确认Master侧可选routing_keys扩展。源码接入与运行验收分别登记：本包尚未编译、测试或运行runner；完整隔离快照独立静态复审已完成，未发现剩余可操作问题；复审不代表运行通过。正式路径仍是NativeReadPlanningApplication::compile→Builder→Before→原Session/QE→RDD/EP/Task，不以其他planner或重新解析SQL作为后备。
+
+**入口与槽身份。** `catalyst_query_analytics.cpp::Builder::window`按有序PARTITION、完整ORDER（方向/NULL）和WindowFunctionType稳定分组，保首次规格及组内调用顺序。所有参数、键都只在原child可见域绑定，Alias/window_slots_按原描述顺序一次分配；A1/B1/A2可物理层叠为A1/A2→B1，最终Project恢复原child及原槽序，重复公开引用仍保不同Alias身份。同块Window结果不能用作另一个Window的参数或键。原直接键、六种普通聚合及三种ranking的函数/类型资格保持，未扩Python、Rand、GROUPS/EXCLUDE/偏移frame或计算键。
+
+普通参数复用ExtractWindowExpressions机制：foldable原样保留、命名参数复用实际属性；其余普通表达式以canonicalized身份在共同child Project提取一次，所有组消费同一真实槽，最后移除隐藏参数。仅有一组且无隐藏参数时不额外加入恢复Project。frame不进入规格分组键：同组异质已准入frame交原mandatory `prepare_native_window_frames`拆实际WindowExec，单Task共同frame校验仍保留；不挪用首函数frame。
+
+**规划事实与协议。**
+
+| 事实 | 所有者与约束 |
+|---|---|
+| 完整逻辑键G | actual Window partition_spec、`WindowSpec.partition_keys`及原生Window体，保原顺序和重复 |
+| 真实路由R | Master侧可选`WindowSpec.routing_keys`，来自真实父级NativeHashShuffleBinding；每项须对应G的同输入/同ValueId/同类型与比较事实，不去重或改写Hash |
+| Hash与桶 | 原`hash/buckets`描述实际Hash(R)，不冒充Hash(G)；actual/input_layout/hash_binding是冻结事实，未增运行状态权威 |
+| Worker合同 | 原`NativeTaskFragment.partitioning.keys`仍是完整G，恢复时从真实DuckDB Window复算并严格匹配；没有新Worker字段、格式版本或Stage类型 |
+
+routing_keys缺省时保旧hash宽度前缀语义，不推断任意子集；显式R非空且属于G，hash为空时不得携R。冻结节点等价性、参数校验及物理输入要求均消费新字段。单分区普通完整输入无需合成Hash witness；其G仍完整传入native qualification。真实Sort→Hash Shuffle沿原direct_hash_input边界；继承Window/Join/聚合分布保持实际即时computed cutoff。
+
+**分布与完整消费。** 保源EnsureRequirements的实际query配置：`requireAllClusterKeys=false`时Hash(A)可满足Clustered(A,B)/(B,A)，true时消费源规则实际准备的完整Hash，不改默认配置、不强加Shuffle。binding按捕获配置核实际R⊆G或精确元组，并重核真实属性身份。物理要求以R和真实Hash ABI/桶认证，输出只透传真实Hash(R)。新显式路由域的native body及Master factory codec request用完整G；composite-window资格由G宽度决定，即使R只有一项也不降为单键体。缺省字段的legacy factory/physical_session_encode仍保旧prefix及Single请求，不改变未在本入口认证的旧资格；global→grouped Single非空G由RDD compiler按冻结actual/layout严格核真实native完整元组，完整读域仍由EP证明。
+
+EP仅新增Window专属colocation证明，Join等原exact tuple helper不放宽。直接Hash叶子读取真实有序R，要求每项存在于映射G，再交原exact tuple核验。Narrow沿Worker可重证的output_lineage按真实source port映射可追踪G，完整R须从一个真实来源追到叶端；额外G无需路由lineage，但不能拿它补缺失R。每个实际读输入保持同桶域，preserves_bucket及原emitted/read_blocks唯一/完整覆盖继续检查。未知来源、错桶/端口、缺路由拒绝；Single仍须完整输入。format89候选继续原单键完整Hash身份投影证明，不泛化候选截断资格。Worker fragment_partition/fragment_restore与lineage重算未放松。
+
+**范围及断言依据检查点。**
+
+| 触发与生产入口 | 源码断言与独立预期依据 |
+|---|---|
+| Builder A/B/A，不同键序/重复/全局/ORDER方向；原slot重复投影 | ingress核稳定两层及原Alias/ExprId，Before/Analyzer校验；固定ExtractWindowExpressions LinkedHashMap/foldLeft |
+| 相同规格不同既有frame，非前缀R=(grp)、G=(key,grp) | 正式compile覆盖frame preparation及requireAll true/false、CollapseWindow/TransposeWindow默认/关闭；最小规格普通路径分别应有2/1个真实Hash Exchange，依据源partitioning.satisfies0/EnsureRequirements |
+| Master WindowSpec显式路由及冻结替换 | physical断言保完整G、实际Hash(R)，拒绝空/错域/错属性/无Hash路由及缺省猜非前缀；不改变其他算子证明 |
+| 正式Application→跨Worker Task | 在原aggregate窗口网络夹具追加五类规格×query配置矩阵，用原始含NULL/重复文件的独立DuckDB SQL EXCEPT ALL双向袋对照，核原输出槽序、混合frame、参数提取和不可变计划 |
+
+这些为断言源码，全部未编译/运行；既有负例中的不同规格/混合frame拒绝已按新范围替换，直接键、非法scope/slot及未准入frame拒绝保留。未取得本包真实PG、运行恢复/取消/GC、全部类型或性能证据，父问题仍开放。完整隔离快照独立复审已覆盖实现、消费者、断言及相关owner；legacy请求兼容修正与路由负例前置合同修订已复核，未发现剩余可操作问题，不将静态复审或有断言源码等同于运行通过。
+
+**实际源依据与差异。** 实读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` Analyzer.scala::ExtractWindowExpressions（输入提取、LinkedHashMap规格分组/foldLeft/Project）、WindowExecBase/WindowExec、EnsureRequirements已满足分布分支、partitioning.scala的requireAllClusterKeys分支；DataFrameWindowFunctionsSuite的multipleWindows/SPARK-42525相邻窗口片段。局部计算继续复用固定DuckDB2.0.0的bind_window_expression、physical_window及window_aggregate_function，未迁JVM循环或新增DuckDB补丁；上游suite未运行，也未核完全部上游窗口测试。入口仍只接原已认证表达式域。
+
 <a id="native-window-terminal-clauses"></a>
 #### Window 后同块 ORDER BY／LIMIT／OFFSET（源码接通，未运行）
 

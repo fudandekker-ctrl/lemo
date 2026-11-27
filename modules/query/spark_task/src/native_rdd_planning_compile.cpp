@@ -593,6 +593,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         "selected local Limit requires its actual preceding computed cutoff");
     const bool local_pipeline=!window && !global_limits && !any_join && (local_sort || local_limits || ordered_local);
     const auto window_hash=window?window->window_binding()->hash_binding():NativeHashShuffleBinding::Ptr{};
+
     const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
     if(broadcast)broadcast->validate();
     const auto broadcast_roles=broadcast?NativeBroadcastJoin{broadcast->sides().build_index+1,broadcast->sides().stream_index+1}:NativeBroadcastJoin{};
@@ -617,7 +618,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashOutput && ordered_local ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashOutput && !composite_join ? serialize_native_hash_lineage_fragment(connection,plan) :
-        window_hash && window_hash->input_ordinals().size()>1 ? serialize_native_composite_window_fragment(connection,plan) :
+        window && window->window_binding()->actual()->partition_spec().size()>1 ? serialize_native_composite_window_fragment(connection,plan) :
         local_pipeline && !partition_input ? serialize_native_local_pipeline_fragment(connection,plan) :
         composite_join ? serialize_native_composite_join_fragment(connection,plan,{},lineage==NativeRegionLineage::HashOutput) :
         range && range->get_num_partitions()>1 ? serialize_native_range_input_fragment(connection,plan,
@@ -633,23 +634,41 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     if(window) {
         require(fragment.window && !fragment.window_frames && !fragment.composition && fragment.partitioning,
             "native Window fragment differs from its qualified complete capability");
-        if(window_hash) {
+        const auto &binding=*window->window_binding();
+        const auto groups=binding.actual()->partition_spec();
+        if(!groups.empty()) {
             require(fragment.partitioning->scope==NativePartitionScope::HashWindow &&
-                fragment.partitioning->keys.size()==window_hash->input_ordinals().size() && sources.size()==1,
-                "native Window fragment lost its complete Hash partition tuple");
-            const auto &contract=window_hash->hash().physical_contract();
-            require(contract.key_types.size()==window_hash->input_ordinals().size(),
-                "native Window Hash family lost its exact tuple types");
-            for(size_t i=0;i<window_hash->input_ordinals().size();++i) {
-                const auto ordinal=window_hash->input_ordinals()[i];const auto &key=fragment.partitioning->keys[i];
-                require(key.port==sources[0].port && key.field==ordinal && ordinal<sources[0].schema.size() &&
-                    decode_duckdb_type(sources[0].schema[ordinal].type).EqualsIncludingCollation(contract.key_types[i]),
-                    "native Window codec partition key differs from its actual Hash occurrence/family");
+                fragment.partitioning->keys.size()==groups.size() && sources.size()==1,
+                "native Window fragment lost its complete logical partition tuple");
+            const auto &layout=*binding.input_layout();
+            const c::AttributeSeq scope(layout.business_attributes());
+            for(size_t i=0;i<groups.size();++i) {
+                const auto attribute=e::CurrentAccess::get().cast<const c::AttributeReference>(groups[i]);
+                const auto ordinal=attribute?scope.index_of(attribute->expr_id()):-1;
+                require(ordinal>=0,"native Window logical grouping key escaped its actual input");
+                const auto slot=layout.business_to_storage().at(size_t(ordinal));
+                const auto &key=fragment.partitioning->keys[i];
+                require(key.port==sources[0].port && key.field==slot && slot<sources[0].schema.size() &&
+                    decode_duckdb_type(sources[0].schema[slot].type).EqualsIncludingCollation(attribute->data_type()),
+                    "native Window codec grouping key differs from its actual input occurrence");
             }
-        } else require(fragment.partitioning->scope==NativePartitionScope::Single,
+            if(window_hash) {
+                const auto &contract=window_hash->hash().physical_contract();
+                require(contract.key_types.size()==window_hash->input_ordinals().size(),
+                    "native Window Hash family lost its actual route types");
+                for(size_t i=0;i<window_hash->input_ordinals().size();++i) {
+                    const auto slot=layout.business_to_storage().at(window_hash->input_ordinals()[i]);
+                    require(slot<sources[0].schema.size() &&
+                        decode_duckdb_type(sources[0].schema[slot].type).EqualsIncludingCollation(contract.key_types[i]) &&
+                        std::any_of(fragment.partitioning->keys.begin(),fragment.partitioning->keys.end(),
+                            [&](const auto &key){return key.port==sources[0].port && key.field==slot;}),
+                        "native Window actual route is outside its native grouping/family");
+                }
+            }
+            attach_native_window_lineage(fragment,plan);
+        } else require(!window_hash && fragment.partitioning->scope==NativePartitionScope::Single,
             "native Window fragment differs from its qualified complete Single capability");
     }
-    if(window && window_hash)attach_native_window_lineage(fragment,plan);
     // Ordinary local Partial phases precede the actual Hash writer. Their
     // grouping fields do not prove an inherited bucket layout-> Keep the
     // native PartialAggregate capability without claiming retained Hash lineage.

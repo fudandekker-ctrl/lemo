@@ -392,6 +392,9 @@ struct WindowSpec {
     std::optional<HashContract> hash; // Selected complete partition groups; native Window owns local sorting.
     uint32_t buckets = 1;
     bool full_outer_numbering = false; // Restricted complete build-row numbering for Full BNLJ.
+    // Master-only actual Hash tuple. Absent retains the legacy hash-width
+    // prefix of partition_keys; the native body always carries the full group.
+    std::optional<PhysicalKey> routing_keys;
 };
 // Candidate-only local ranking. The original Window and rank predicate remain
 // responsible for final results over their complete input domain.

@@ -1282,11 +1282,34 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
     const auto reject=[&](const auto &change,const std::string &expected) {
         auto bad=query;change(bad);rejects([&]{build_catalyst_query(connection,bad,provider);},expected);
     };
-    // One actual Window owns a single complete tuple; independent specs must
-    // not be grouped by names, a set of keys, or merely a compatible hash.
-    reject([](auto &bad){bad.native_blocks[0].windows[1].partitions.clear();},"one common PARTITION BY");
-    reject([](auto &bad){std::reverse(bad.native_blocks[0].windows[1].partitions.begin(),bad.native_blocks[0].windows[1].partitions.end());},"one common PARTITION BY");
-    reject([](auto &bad){bad.native_blocks[0].windows[1].partitions.push_back(test::query_column(bad,1,"k"));},"one common PARTITION BY");
+    // Spark ExtractWindowExpressions keeps stable first-spec order and the
+    // original descriptor slots, even for an A/B/A interleaving.
+    for(unsigned shape=0;shape<4;++shape) {
+        auto grouped=query;auto &different=grouped.native_blocks[0].windows[1];
+        if(shape==0)different.partitions.clear();
+        if(shape==1)std::reverse(different.partitions.begin(),different.partitions.end());
+        if(shape==2)different.partitions.push_back(key);
+        if(shape==3)different.order[0].descending=true;
+        const auto plan=build_catalyst_query(connection,grouped,provider);
+        const auto project=planning_cast<const c::Project>(plan);
+        const auto restore=project?planning_cast<const c::Project>(project->child()):execution::PlanningBorrow<const c::Project>{};
+        const auto outer=restore?planning_cast<const c::Window>(restore->child()):execution::PlanningBorrow<const c::Window>{};
+        const auto inner=outer?planning_cast<const c::Window>(outer->child()):execution::PlanningBorrow<const c::Window>{};
+        check(inner && outer->window_expressions().size()==1 && inner->window_expressions().size()==2 &&
+            inner->window_expressions()[0]->name()=="__native_window_1" &&
+            inner->window_expressions()[1]->name()=="__native_window_3" &&
+            outer->window_expressions()[0]->name()=="__native_window_2",
+            "different specs must group stably without merging ordered tuples or directions");
+        const auto selected=planning_cast<const c::Alias>(project->project_list()[1]);
+        const auto repeat=planning_cast<const c::Alias>(project->project_list()[3]);
+        const auto selected_ref=planning_cast<const c::AttributeReference>(selected->child());
+        const auto repeated_ref=planning_cast<const c::AttributeReference>(repeat->child());
+        check(selected_ref && repeated_ref && selected_ref->expr_id()==repeated_ref->expr_id() &&
+            selected_ref->expr_id()==outer->window_expressions()[0]->expr_id() && selected->expr_id()!=repeat->expr_id(),
+            "grouping changed repeated original slot/public alias identity");
+        validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+    }
     // Direct-key admission is an adapter contract; these valid DTO expression
     // families must not turn this increment into a computed-key materializer.
     reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=integer_expression(1);},"Window key requires an actual child output attribute");
@@ -1301,7 +1324,6 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
     reject([](auto &bad){bad.native_blocks[0].windows[0].end=NativeWindowBoundary::UnboundedFollowing;},"canonical unbounded-preceding/current-row frame");
     reject([](auto &bad){bad.native_blocks[0].windows[0].arguments={test::query_column(bad,1,"k")};},"native window argument count");
     reject([](auto &bad){bad.native_blocks[0].has_slice=true;bad.native_blocks[0].limit=2;},"one fixed nonaggregate input without terminal clauses");
-    reject([](auto &bad){bad.native_blocks[0].windows[1].order[0].descending=true;},"one common ORDER");
     check(splits->value()==0,"partitioned Window negative contracts called the fixed-input split provider");
 }
 void expression_subquery_ingress(d::Connection &connection) {

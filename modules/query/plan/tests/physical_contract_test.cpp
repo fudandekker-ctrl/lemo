@@ -772,6 +772,28 @@ void window_tuple_contract() {
         "Window retained a partially visible tuple");
     input.partitioning.keys.resize(1);input.partitioning.hash->key_types.resize(1);input.partitioning.hash->comparisons.resize(1);
     rejects([&]{(void)node.derive_output_properties({{0,input}});},"Window tuple accepted prefix-only distribution");
+    // Non-prefix actual route: G=(VARCHAR,BIGINT), R=(BIGINT).
+    auto subset=spec;std::reverse(subset.partition_keys.begin(),subset.partition_keys.end());
+    subset.hash=input.partitioning.hash;subset.routing_keys=input.partitioning.keys;
+    p::WindowNode subset_node(description,subset);
+    check(subset_node.required_inputs().front().distribution.keys.size()==1 &&
+        subset_node.required_inputs().front().distribution.keys[0].ordinal==0 &&
+        subset_node.parameters().partition_keys[0].ordinal==1,
+        "Window confused complete logical group and actual non-prefix route");
+    const auto subset_output=subset_node.derive_output_properties({{0,input}}).at(0);
+    check(subset_output.partitioning.keys.size()==1 && subset_output.partitioning.hash->key_types.size()==1,
+        "Window invented a full logical Hash guarantee");
+    auto malformed=subset;malformed.routing_keys=p::PhysicalKey{};
+    rejects([&]{p::WindowNode bad(description,malformed);},"empty explicit Window route accepted");
+    malformed=subset;malformed.partition_keys.resize(1);
+    rejects([&]{p::WindowNode bad(description,malformed);},"Window route outside logical group accepted");
+    malformed=subset;malformed.hash.reset();malformed.buckets=1;
+    rejects([&]{p::WindowNode bad(description,malformed);},"Single Window accepted fake Hash routing");
+    malformed=subset;malformed.routing_keys->front().ordinal=1;
+    rejects([&]{p::WindowNode bad(description,malformed);},"Window route changed physical occurrence");
+    malformed=subset;malformed.routing_keys.reset();
+    rejects([&]{p::WindowNode bad(description,malformed);},"absent routing keys silently inferred a non-prefix route");
+    check(!p::same_region_computation(node,subset_node),"frozen Window ignored routing keys");
     p::DistinctSpec distinct;distinct.comparison=region;distinct.buckets=3;
     distinct.keys=spec.partition_keys;distinct.hash=spec.hash;
     p::DistinctNode distinct_node(description,distinct);
