@@ -3,6 +3,7 @@
 #include "lemo/execution/append_columns_exec.hpp"
 #include "lemo/execution/append_columns_with_object_exec.hpp"
 #include "lemo/execution/map_partitions_exec.hpp"
+#include "lemo/execution/co_group_exec.hpp"
 #include "lemo/execution/object_consumer_exec.hpp"
 #include "lemo/execution/datasources/v2/supports_v1_write.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
@@ -958,6 +959,109 @@ void map_partitions_definition() {
     // iteration is supplied or claimed by this fixture.
     check(!function->apply(Callback::IteratorPtr{}) && function_state->updates() == 1, "typed callback accepts/returns its opaque iterator handle without a fake data iterator");
 }
+class CoGroupFunctionProbe final : public e::CoGroupFunction3 {
+    using GCArgs = std::tuple<cppgc::Member<const State>>;
+    friend struct c::NodeFactory<CoGroupFunctionProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, State::Ptr state) { return {access.member(state)}; }
+public:
+    CoGroupFunctionProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : CoGroupFunction3(access), fields_(std::move(args)) {}
+    Result apply(const std::any &, IteratorPtr left, IteratorPtr) const override {
+        ++c::CurrentAccess::get().local(fields_.get<0>())->updates();
+        return left;
+    }
+    void Trace(cppgc::Visitor *visitor) const override { CoGroupFunction3::Trace(visitor); fields_.Trace(visitor); }
+private:
+    c::PlanningFields<cppgc::Member<const State>> fields_;
+};
+void co_group_definition() {
+    using CoGroup = e::CoGroupExec;
+    using Callback = e::CoGroupFunction3;
+    using Attributes = e::SparkPlan::Attributes;
+    using Ordering = c::SortOrder::Ordering;
+    static_assert(std::is_base_of_v<e::BinaryExecNode, CoGroup> && std::is_base_of_v<e::ObjectProducerExec, CoGroup>);
+    static_assert(!std::is_base_of_v<e::ObjectConsumerExec, CoGroup> && std::is_convertible_v<const CoGroup *, const e::SparkPlan *>);
+    static_assert(std::is_base_of_v<e::AnyIterableOnce, e::AnyIterator> && std::is_abstract_v<e::AnyIterableOnce> && std::is_abstract_v<e::AnyIterator>);
+    static_assert(std::is_convertible_v<Callback::IteratorPtr, Callback::Result>);
+    static_assert(std::is_same_v<decltype(std::declval<const Callback &>().apply(std::declval<const std::any &>(),
+        std::declval<Callback::IteratorPtr>(), std::declval<Callback::IteratorPtr>())), Callback::Result>);
+    static_assert(!c::PlanningFieldTraits<Callback::Result>::allowed && !c::PlanningFieldTraits<Callback::IteratorPtr>::allowed);
+    auto conf = lemo::sql::internal::SQLConf::create_native_safe();
+    lemo::sql::internal::SQLConf::ExistingScope scope(conf);
+    conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "false");
+    auto function_state = make<State>();
+    auto function = make<CoGroupFunctionProbe>(function_state);
+    auto another_function = make<CoGroupFunctionProbe>(function_state);
+    auto lk = make<c::AttributeReference>("left_key", duckdb::LogicalType::INTEGER);
+    auto rk = make<c::AttributeReference>("right_key", duckdb::LogicalType::INTEGER);
+    auto lv = make<c::AttributeReference>("left_value", duckdb::LogicalType::VARCHAR);
+    auto rv = make<c::AttributeReference>("right_value", duckdb::LogicalType::VARCHAR);
+    auto unused = make<c::AttributeReference>("unused", duckdb::LogicalType::BOOLEAN);
+    auto output = make<c::AttributeReference>("output_object", duckdb::LogicalType::VARCHAR, false);
+    auto left = make<e::CoalesceExec>(1, make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{lk, lv, unused})));
+    auto right = make<e::CoalesceExec>(1, make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{rk, rv, unused})));
+    auto lo = make<c::SortOrder>(lv, c::SortDirection::descending());
+    auto ro = make<c::SortOrder>(rv, c::SortDirection::ascending());
+    auto plan = make<CoGroup>(function, lk, lv, rv, Attributes{lk, lk}, Attributes{rk}, Attributes{lv}, Attributes{rv},
+        Ordering{lo}, Ordering{ro}, output, left, right);
+    check(plan->func() == function && plan->key_deserializer() == lk && plan->left_deserializer() == lv && plan->right_deserializer() == rv &&
+        plan->left_group() == Attributes{lk, lk} && plan->right_group() == Attributes{rk} && plan->left_attr() == Attributes{lv} &&
+        plan->right_attr() == Attributes{rv} && plan->left_order() == Ordering{lo} && plan->right_order() == Ordering{ro} &&
+        plan->output_obj_attr() == output && plan->left() == left && plan->right() == right, "CoGroup retains all thirteen source fields and sequence boundaries");
+    check(plan->output() == Attributes{output} && plan->produced_attributes() == c::AttributeSet(output) &&
+        plan->references() == c::AttributeSet(lk).added(rk).added(lv).added(rv) && plan->expressions().size() == 11 &&
+        !plan->references().contains(*unused), "producer output and default expression references do not invent all-child references");
+    check(bool(cast<c::UnknownPartitioning>(plan->output_partitioning())) && plan->output_ordering().empty() && plan->metrics().empty(),
+        "CoGroup preserves default unknown output partitioning even with SinglePartition children");
+    auto distributions = plan->required_child_distribution();
+    auto ld = cast<c::ClusteredDistribution>(distributions[0]), rd = cast<c::ClusteredDistribution>(distributions[1]);
+    check(ld && rd && ld->clustering().size() == 2 && rd->clustering().size() == 1 && !ld->require_all_cluster_keys() &&
+        !rd->require_all_cluster_keys() && !ld->required_num_partitions() && !rd->required_num_partitions(), "both sides request source ClusteredDistribution with no forced partition count");
+    auto orders = plan->required_child_ordering();
+    check(orders.size() == 2 && orders[0].size() == 3 && orders[1].size() == 2 && orders[0][0]->child() == lk &&
+        orders[0][1]->child() == lk && orders[0][0]->direction().is_ascending() && orders[0][0]->null_ordering().is_nulls_first() &&
+        orders[0][2] == lo && orders[1][0]->child() == rk && orders[1][1] == ro, "ordering prefixes preserve repeated keys ASC NULLS FIRST before each side's original order");
+    const auto hash = plan->hash_code();
+    conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "true");
+    check(cast<c::ClusteredDistribution>(plan->required_child_distribution()[0])->require_all_cluster_keys() && plan->hash_code() == hash,
+        "source ClusteredDistribution default reads current SQLConf without adding a case field");
+    auto copied = cast<CoGroup>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == hash && copied->func() == function,
+        "clone preserves callback, source fields and output attribute identity");
+    auto regrouped = make<CoGroup>(function, lk, lv, rv, Attributes{lk}, Attributes{lk, rk}, Attributes{lv}, Attributes{rv},
+        Ordering{lo}, Ordering{ro}, output, left, right);
+    auto different_function = make<CoGroup>(another_function, lk, lv, rv, plan->left_group(), plan->right_group(), plan->left_attr(), plan->right_attr(),
+        plan->left_order(), plan->right_order(), output, left, right);
+    check(!regrouped->fast_equals(*plan) && !different_function->fast_equals(*plan), "flat expression equality does not erase group boundaries or function identity");
+    auto swapped = cast<CoGroup>(plan->with_new_children({right, left}));
+    check(swapped && swapped->left() == right && swapped->right() == left && swapped->output_obj_attr() == output && !swapped->fast_equals(*plan),
+        "binary child replacement keeps its source order independently of deserializer/group fields");
+    auto new_output = make<c::AttributeReference>("changed", duckdb::LogicalType::BOOLEAN);
+    auto changed = cast<CoGroup>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == output ? c::Expression::Ptr(new_output) : expression;
+    }));
+    check(changed && changed->output() == Attributes{new_output} && changed->func() == function && changed->left_order() == Ordering{lo},
+        "typed expression rewrite rebuilds producer fields while preserving all other sequence domains");
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == lk ? c::Expression::Ptr(c::Literal::true_literal()) : expression;
+    }); });
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == lo ? c::Expression::Ptr(lv) : expression;
+    }); });
+    auto child_state = make<State>();
+    auto empty_left = make<Probe>("co-left", e::SparkPlan::Children{}, e::SparkPlan::Expressions{}, child_state);
+    auto empty_right = make<Probe>("co-right", e::SparkPlan::Children{}, e::SparkPlan::Expressions{}, child_state);
+    auto empty = make<CoGroup>(function, lk, lv, rv, Attributes{}, Attributes{}, Attributes{}, Attributes{}, Ordering{}, Ordering{}, output, empty_left, empty_right);
+    check(empty->required_child_ordering()[0].empty(), "raw empty grouping/order fields are not rejected in construction");
+    rejects([&] { empty->required_child_distribution(); });
+    bool unsupported = false;
+    try { empty->execute(); } catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()) == "CoGroupExec execution is not implemented (definition-only translation)";
+    }
+    check(unsupported && child_state->rows() == 0 && function_state->updates() == 0,
+        "mock does not execute either child, form groups/iterators, invoke the function or flatten result objects");
+    check(function->to_string() == "<function3>" && !function->apply(std::any(int32_t(1)), {}, {}) && function_state->updates() == 1,
+        "signature-only null handles retain key/left/right/IterableOnce domains without constructing data iterators");
+}
 void run() {
     multi_result_definition();
     explain_only_definition();
@@ -970,6 +1074,7 @@ void run() {
     append_columns_definition();
     append_columns_with_object_definition();
     map_partitions_definition();
+    co_group_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");

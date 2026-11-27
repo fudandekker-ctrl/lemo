@@ -18,12 +18,12 @@
 // Fixed Spark 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/planning_heap.hpp"
+#include "lemo/execution/object_iteration_domains.hpp"
 #include <memory>
 #include <string>
 namespace lemo::execution {
 // Opaque Iterator[Any] domain only. Its operations and execution implementation
 // are not translated here; do not substitute a row vector or batch iterator.
-class AnyIterator;
 class ObjectIteratorFunction1 : public PlanningHeapObject {
 public:
     using Ptr = PlanningBorrow<const ObjectIteratorFunction1>;
