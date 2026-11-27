@@ -50,6 +50,13 @@ duckdb::Value evaluate_native_empty_aggregate(duckdb::Connection &,
 duckdb::unique_ptr<duckdb::Expression> bind_native_scalar(
     duckdb::Connection &, const std::string &schema, const std::string &name,
     duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> arguments, bool is_operator = false);
+// Fixed system error kernel, preserving its native volatile/throw properties.
+duckdb::unique_ptr<duckdb::Expression> bind_native_error(
+    duckdb::Connection &, duckdb::unique_ptr<duckdb::Expression> message);
+// Native TRY may repeat a vector expression per row after an execution error.
+// Admit the fixed pure-throw error kernel, but still reject other volatile
+// work and subqueries, including executable bodies in lambda bind data.
+bool native_try_child_is_repeatable(duckdb::Connection &, const duckdb::Expression &);
 // Native named-argument binding to catalog struct_pack; duplicate/empty
 // logical names use native row/TUPLE with positional Schema attachments.
 duckdb::unique_ptr<duckdb::Expression> bind_native_struct(
@@ -118,5 +125,19 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_list_filter(duckdb::Connectio
 duckdb::unique_ptr<duckdb::Expression> bind_native_list_exists(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> predicate,
     bool three_valued, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
+duckdb::unique_ptr<duckdb::Expression> bind_native_list_for_all(duckdb::Connection &,
+    duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> predicate,
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
+// Fold slots: [element,accumulator,captures...]. Struct field names may differ
+// recursively; native positional casts retain initial's layout without widening.
+duckdb::unique_ptr<duckdb::Expression> bind_native_list_fold(duckdb::Connection &,
+    duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> initial,
+    duckdb::unique_ptr<duckdb::Expression> merge,
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
+// Evaluate argument once, then body with slots [argument,captures...]. A NULL
+// argument still invokes the body, which owns the caller's explicit NULL guard.
+duckdb::unique_ptr<duckdb::Expression> bind_native_lambda_invoke(duckdb::Connection &,
+    duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> body,
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
 duckdb::unique_ptr<duckdb::Expression> bind_native_zero_based_lambda_index(duckdb::Connection &, duckdb::idx_t ordinal = 0);
 } // namespace lemo

@@ -1,5 +1,6 @@
 #include "lemo/master/planning.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
+#include "lemo/plan/comparison.hpp"
 
 #include <map>
 #include <algorithm>
@@ -46,6 +47,164 @@ bool assemble_coalesced_tasks(const PlanStage &sink, PlanStage &updated,
         }
         if (task.inputs.size() > 10000) return false;
         updated.tasks.push_back(std::move(task)); task_groups.push_back(ids);
+    }
+    return true;
+}
+// The Region envelope deliberately carries no leaf partition contract. Inspect
+// its checked computation instead of treating that envelope as a global Task.
+// Only one external iterator feeding RowLocal computations inherits the
+// parent's revised partition domain; fixed source recipes cannot be regrouped.
+bool source_row_local_computation(const PlanStage &stage, uint32_t variant) {
+    const auto &fragment=variant?stage.native_variants.at(variant-1):*stage.native_fragment;
+    if(fragment.sources.size()!=1)return false;
+    if(!is_native_region(fragment))return fragment.partitioning.scope==NativePartitionScope::RowLocal;
+    const auto checked=checked_stage_computation(stage,variant);
+    const auto &region=checked->region();
+    if(!region || region->nodes.empty())return false;
+    for(size_t i=0;i<region->nodes.size();++i) {
+        const auto &node=region->nodes[i];
+        if(node.partition_id || node.computation_identity ||
+            node.fragment.partitioning.scope!=NativePartitionScope::RowLocal || node.fragment.sources.size()!=1 ||
+            node.inputs.size()!=1)return false;
+        const auto &input=node.inputs.front();
+        if(input.port!=node.fragment.sources.front().port || input.read_group || !input.nodes.empty())return false;
+        if(input.node ? (input.node>i || input.external) : (input.external!=fragment.sources.front().port))return false;
+    }
+    return true;
+}
+// Rebind the actual Task domain through a source-selected Narrow DAG. This
+// consumes no statistics and never schedules a replacement producer. Wide
+// descendants retain their existing complete shared mapper-range contract.
+bool rebind_source_task_domain(ExecutionPlan &plan, const std::vector<uint32_t> &topology,
+        const PlanStage &original, const std::vector<std::vector<uint32_t>> &groups,
+        std::set<uint32_t> &altered, std::string &reason) {
+    struct Domain {
+        std::map<uint32_t,uint32_t> mapping;
+        std::map<uint32_t,const PlanTask *> previous;
+        std::vector<uint32_t> maps;
+    };
+    const auto fail=[&](const char *why) { reason=why;return false; };
+    std::map<uint32_t,Domain> changed;
+    const auto retain=[&](const PlanStage &before, const PlanStage &after,
+            const std::map<uint32_t,uint32_t> &mapping) {
+        auto &domain=changed[before.id];domain.mapping=mapping;
+        for(const auto &task:before.tasks)domain.previous.emplace(task.id,&task);
+        for(const auto &task:after.tasks)domain.maps.push_back(task.id);
+        std::sort(domain.maps.begin(),domain.maps.end());
+    };
+    const auto root=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &stage){return stage.id==original.id;});
+    require(root!=plan.stages.end(),"source Task-domain root disappeared");
+    std::map<uint32_t,uint32_t> initial;
+    for(const auto &members:groups)for(auto id:members)initial.emplace(id,members.front());
+    retain(original,*root,initial);
+    // Copies own the pre-revision Task coordinates until all descendant
+    // domains have been rebound. No pointer refers to a mutated Task vector.
+    std::map<uint32_t,PlanStage> previous_stages;
+    for(auto id:topology) {
+        if(id==original.id)continue;
+        auto found=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &stage){return stage.id==id;});
+        require(found!=plan.stages.end(),"source Task-domain descendant disappeared");
+        auto &child=*found;
+        bool affected=false,narrow=false;
+        uint32_t parent_id=0;
+        for(const auto &task:child.tasks)for(const auto &port:task.input_ports)for(auto index:port.inputs) {
+            const auto &input=task.inputs.at(index);
+            if(!input.producer || !changed.count(input.producer->stage_id))continue;
+            affected=true;
+            if(port.kind==PartitionReadKind::Narrow) {
+                if(narrow && parent_id!=input.producer->stage_id)return fail("source-Narrow-inputs-have-different-parent-domains");
+                narrow=true;parent_id=input.producer->stage_id;
+            }
+        }
+        if(!affected)continue;
+        altered.insert(id);
+        if(narrow) {
+            auto before=previous_stages.emplace(id,child).first;
+            const auto &parent=changed.at(parent_id);
+            std::map<uint32_t,std::vector<const PlanTask *>> members;
+            std::map<uint32_t,bool> row_local;
+            std::set<uint32_t> seen;
+            std::optional<uint32_t> source_port;
+            for(const auto &task:before->second.tasks) {
+                auto qualified=row_local.find(task.native_variant);
+                if(qualified==row_local.end())qualified=row_local.emplace(task.native_variant,
+                    source_row_local_computation(before->second,task.native_variant)).first;
+                if(!qualified->second ||
+                    task.inputs.size()!=1 || task.input_ports.size()!=1 || task.input_ports[0].inputs!=std::vector<uint32_t>{0} ||
+                    task.input_ports[0].kind!=PartitionReadKind::Narrow || task.input_ports[0].exchange || task.input_ports[0].read_group)
+                    return fail("source-Narrow-consumer-needs-a-certified-row-local-domain");
+                const auto &input=task.inputs[0];
+                if(!input.producer || input.producer->stage_id!=parent_id || input.producer->partition ||
+                    input.shuffle || input.range || input.empty || !input.uri.empty())
+                    return fail("source-Narrow-consumer-has-a-nonidentity-input");
+                if(source_port && *source_port!=input.producer->port)
+                    return fail("source-Narrow-consumer-mixes-parent-output-ports");
+                source_port=input.producer->port;
+                const auto source=parent.previous.find(input.producer->task_id);
+                if(source==parent.previous.end() || !seen.insert(source->first).second)
+                    return fail("source-Narrow-consumer-repeats-or-loses-a-parent-Task");
+                const auto output=std::find_if(source->second->output_ports.begin(),source->second->output_ports.end(),
+                    [&](const auto &port){return port.port==input.producer->port;});
+                if(output==source->second->output_ports.end() || output->layout!=OutputLayout::Single || output->buckets!=1 || output->partition)
+                    return fail("source-Narrow-parent-is-not-one-complete-output");
+                const auto owner=parent.mapping.find(source->first);
+                if(owner==parent.mapping.end()) {
+                    if(!parent.maps.empty())return fail("source-Narrow-consumer-has-an-unmapped-parent-Task");
+                    continue; // A genuine zero-partition parent has no child Tasks.
+                }
+                members[owner->second].push_back(&task);
+            }
+            if(seen.size()!=parent.previous.size())return fail("source-Narrow-consumer-does-not-cover-its-parent-domain");
+            std::map<uint32_t,uint32_t> mapping;
+            std::map<uint32_t,PlanTask> replacements;
+            for(const auto &entry:members) {
+                const auto anchor=std::find_if(entry.second.begin(),entry.second.end(),[&](const auto *task) {
+                    return task->inputs[0].producer->task_id==entry.first;
+                });
+                if(anchor==entry.second.end())return fail("source-Narrow-group-lost-its-retained-parent-anchor");
+                auto task=**anchor;
+                for(const auto *member:entry.second) {
+                    if(member->native_variant!=task.native_variant ||
+                        !plan_comparison_detail::Comparison::sequence(member->output_ports,task.output_ports))
+                        return fail("source-Narrow-group-changes-computation-or-output-contract");
+                    mapping.emplace(member->id,task.id);
+                }
+                task.inputs[0].producer->task_id=entry.first;
+                replacements.emplace(task.id,std::move(task));
+            }
+            child.tasks.clear();
+            for(const auto &task:before->second.tasks)if(auto selected=replacements.find(task.id);selected!=replacements.end())
+                child.tasks.push_back(std::move(selected->second));
+            retain(before->second,child,mapping);
+            continue;
+        }
+        for(auto &task:child.tasks) {
+            const auto inputs=task.inputs;task.inputs.clear();
+            for(auto &port:task.input_ports) {
+                const auto slots=port.inputs;port.inputs.clear();
+                std::set<std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>> unique;
+                for(auto slot:slots) {
+                    auto input=inputs.at(slot);
+                    const auto parent=input.producer?changed.find(input.producer->stage_id):changed.end();
+                    if(parent!=changed.end()) {
+                        const auto &domain=parent->second;
+                        if(input.shuffle) {
+                            if(input.shuffle->map_begin || input.shuffle->map_end!=domain.previous.size())
+                                return fail("source-replay-needs-partial-map-consumer-lowering");
+                            input.shuffle->map_end=uint32_t(domain.maps.size());
+                            input.producer->task_id=domain.maps.empty()?0:domain.maps.front();
+                        } else {
+                            const auto owner=domain.mapping.find(input.producer->task_id);
+                            if(owner==domain.mapping.end())return fail("source-replay-needs-empty-explicit-map-lowering");
+                            input.producer->task_id=owner->second;
+                            const auto &ref=*input.producer;
+                            if(!unique.emplace(ref.stage_id,ref.task_id,ref.port,ref.partition).second)continue;
+                        }
+                        append_shared_plan_input(task,port,input);
+                    } else {port.inputs.push_back(uint32_t(task.inputs.size()));task.inputs.push_back(std::move(input));}
+                }
+            }
+        }
     }
     return true;
 }
@@ -194,44 +353,10 @@ std::shared_ptr<const ExecutionPlanSnapshot> replay_source_shuffle_read_boundari
                 }
             }
         }
-        std::map<uint32_t,uint32_t> mapping;
-        for (const auto &ids : task_groups) for (auto id : ids) mapping.emplace(id,ids.front());
-        std::vector<uint32_t> maps;
-        for (const auto &task : sink->tasks) maps.push_back(task.id);
-        std::sort(maps.begin(),maps.end());
-        for (auto &child : plan.stages) if (child.id!=stage_id) for (auto &task : child.tasks) {
-            if (std::none_of(task.inputs.begin(),task.inputs.end(),[&](const auto &input) {
-                    return input.producer && input.producer->stage_id==stage_id;
-                })) continue;
-            altered.insert(child.id);
-            const auto inputs = task.inputs; task.inputs.clear();
-            for (auto &port : task.input_ports) {
-                const auto slots = port.inputs; port.inputs.clear();
-                std::set<std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>> unique;
-                for (auto slot : slots) {
-                    auto input = inputs.at(slot);
-                    const bool rebound = input.producer && input.producer->stage_id==stage_id;
-                    if (rebound) {
-                        if (port.kind==PartitionReadKind::Narrow) return skip("source-replay-needs-narrow-consumer-lowering");
-                        if (input.shuffle) {
-                            if (input.shuffle->map_begin || input.shuffle->map_end!=original.tasks.size())
-                                return skip("source-replay-needs-partial-map-consumer-lowering");
-                            input.shuffle->map_end = uint32_t(maps.size());
-                            input.producer->task_id = maps.empty()?0:maps.front();
-                        } else {
-                            const auto owner = mapping.find(input.producer->task_id);
-                            if (owner==mapping.end()) return skip("source-replay-needs-empty-explicit-map-lowering");
-                            input.producer->task_id = owner->second;
-                        }
-                    }
-                    if (rebound && !input.shuffle) {
-                        const auto &ref = *input.producer;
-                        if (!unique.emplace(ref.stage_id,ref.task_id,ref.port,ref.partition).second) continue;
-                    }
-                    if (rebound) append_shared_plan_input(task,port,input);
-                    else { port.inputs.push_back(uint32_t(task.inputs.size())); task.inputs.push_back(std::move(input)); }
-                }
-            }
+        std::string refusal;
+        if(!rebind_source_task_domain(plan,base->topological_order(),original,task_groups,altered,refusal)) {
+            if(reason)*reason=std::move(refusal);
+            return {};
         }
         changed = true;
     }

@@ -40,4 +40,17 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); CastSupport::Trace(visitor); }
     Expression::Ptr apply(const Expression::Ptr &) const;
 };
+// AnsiGetDateFieldOperationsTypeCoercion.scala: timestamp field extraction
+// explicitly selects DATE even though ANSI implicit casts do not narrow it.
+class AnsiGetDateFieldOperationsTypeCoercion final : public execution::PlanningHeapObject, public CastSupport {
+private:
+    struct GCArgs { PreparedCast cast; };
+    friend struct NodeFactory<AnsiGetDateFieldOperationsTypeCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CastFactory factory = {}) { return {prepare_cast(access, factory)}; }
+public:
+    AnsiGetDateFieldOperationsTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), CastSupport(access, std::move(args.cast)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); CastSupport::Trace(visitor); }
+    Expression::Ptr apply(const Expression::Ptr &) const;
+};
 } // namespace lemo::catalyst

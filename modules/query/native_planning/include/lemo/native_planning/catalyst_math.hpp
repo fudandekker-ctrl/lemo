@@ -23,4 +23,8 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_hex(duckdb::Connection &, 
 execution::PlanningBorrow<const catalyst::RoundBase> bind_native_round(
     duckdb::Connection &, const execution::PlanningBorrow<const catalyst::RoundBase> &);
 duckdb::unique_ptr<duckdb::Expression> restore_native_round(duckdb::Connection &, const catalyst::RoundBase &);
+// LP preparation consumes the already-evaluated scale; never execute its
+// original foldable expression again while normalizing the read plan.
+execution::PlanningBorrow<const catalyst::RoundBase> freeze_native_round_scale(
+    duckdb::Connection &, const execution::PlanningBorrow<const catalyst::RoundBase> &);
 } // namespace lemo

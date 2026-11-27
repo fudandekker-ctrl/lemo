@@ -222,17 +222,10 @@ public:
             return;
         }
         complete(node, c);
-        auto &order = c.requirements.front().ordering;
-        for (const auto &key : spec.partition_keys) {
-            const auto &input = node.inputs().front();
-            const auto binding = std::find_if(input.bindings.begin(), input.bindings.end(),
-                [&](const SlotBinding &slot) { return slot.source_ordinal == key.ordinal; });
-            require(binding != input.bindings.end(), "window partition key has no input slot");
-            order.push_back({key, false, false, input.columns.at(binding->target_ordinal).comparison});
-        }
-        order.insert(order.end(), spec.order.begin(), spec.order.end());
-        if (c.children) require(ordering_satisfies(child(node, c).ordering, order),
-            "Window input lacks its partition/order requirement");
+        // As for Hash Window above, the frozen native WindowSpec owns local
+        // order/frame evaluation. A complete Single input need not publish a
+        // separate materialized ordering; SparkPlan still prepares its source
+        // ordering contract before this backend lowering.
     }
     void visit(const WindowGroupLimitNode &node, VisitContext &ctx) override {
         auto &c=context(ctx); c.requirements={any(node.inputs().front().port)};

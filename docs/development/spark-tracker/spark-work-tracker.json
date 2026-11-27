@@ -29282,7 +29282,7 @@
         "status": "方案成型",
         "next": "围绕已确认缺口补齐最小行为边界，先核当前源码/实测制品差异；执行与验证另行授权。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "固定源核查：metrics, doExecute, evaluatorFactory, evaluator, withNewChildInternal；已确认范围：永久 Window/分区排序合同、native Window binding、Single/完整 Hash 分区域的 ranking RDD/EP/Worker 已接通；具名网络及 PG ranking 场景通过。；确认缺口：QE 首域只接受已绑定 ranking、明确 ROWS UNBOUNDED PRECEDING→CURRENT ROW 和直接 partition/order；普通窗口聚合、lag/其它 frame 仍拒绝。；待核实：完整窗口函数/frame、任意上层算子及取消恢复未核实；WindowGroupLimit 的拒绝不等于普通 Window 未实现。；真实消费者/明确门禁：modules/query/execution/src/query_execution.cpp:129、modules/query/spark_task/src/native_rdd.cpp:302；已有验证：native_window_rdd_execution=passed [source 6e18010a58bf]；pg_resident=passed [source 49935ea3664b]；本轮静态核查，未修改产品实现、构建或运行测试。",
+        "note": "固定源核查：metrics, doExecute, evaluatorFactory, evaluator, withNewChildInternal；已确认范围：永久 Window/分区排序合同、native Window binding、Single/完整 Hash 分区域的 ranking RDD/EP/Worker 已接通；具名网络及 PG ranking 场景通过。；确认缺口：六普通聚合函数及完整/ROWS/RANGE前缀消费者源码已接，未编译未运行；直接partition/order和固定源/PF资格保留，其他frame/lag仍拒绝，见docs/reference/catalyst-rules.md#optimizer-basic-sql-closure。；待核实：完整窗口函数/frame、任意上层算子及取消恢复未核实；WindowGroupLimit 的拒绝不等于普通 Window 未实现。；真实消费者/明确门禁：modules/query/execution/src/query_execution.cpp:129、modules/query/spark_task/src/native_rdd.cpp:302；已有验证：native_window_rdd_execution=passed [source 6e18010a58bf]；pg_resident=passed [source 49935ea3664b]；本轮静态核查，未修改产品实现、构建或运行测试。",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 16 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
@@ -29318,7 +29318,7 @@
         "goal": "承接 WindowExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：主体已有（侧聊静态核查）；执行：限定域已接入（侧聊记录，需结合后续分支）；验证：逐项报告待对齐，不判整个算子完成。 已有完成范围：侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "QE 首域只接受已绑定 ranking、明确 ROWS UNBOUNDED PRECEDING→CURRENT ROW 和直接 partition/order；普通窗口聚合、lag/其它 frame 仍拒绝。"
+          "六普通聚合函数及完整/ROWS/RANGE前缀消费者源码已接，未编译未运行；直接partition/order和固定源/PF资格保留，其他frame/lag仍拒绝，见docs/reference/catalyst-rules.md#optimizer-basic-sql-closure。"
         ],
         "pending_verification": [
           "完整窗口函数/frame、任意上层算子及取消恢复未核实；WindowGroupLimit 的拒绝不等于普通 Window 未实现。"
@@ -35379,7 +35379,7 @@
           "translation": "永久 Window/分区排序合同、native Window binding、Single/完整 Hash 分区域的 ranking RDD/EP/Worker 已接通；具名网络及 PG ranking 场景通过。",
           "execution": "modules/query/execution/src/query_execution.cpp:129；modules/query/spark_task/src/native_rdd.cpp:302",
           "verification": "native_window_rdd_execution=passed；pg_resident=passed",
-          "remaining": "QE 首域只接受已绑定 ranking、明确 ROWS UNBOUNDED PRECEDING→CURRENT ROW 和直接 partition/order；普通窗口聚合、lag/其它 frame 仍拒绝。；完整窗口函数/frame、任意上层算子及取消恢复未核实；WindowGroupLimit 的拒绝不等于普通 Window 未实现。",
+          "remaining": "六普通聚合函数及完整/ROWS/RANGE前缀消费者源码已接，未编译未运行；直接partition/order和固定源/PF资格保留，其他frame/lag仍拒绝，见docs/reference/catalyst-rules.md#optimizer-basic-sql-closure。；完整窗口函数/frame、任意上层算子及取消恢复未核实；WindowGroupLimit 的拒绝不等于普通 Window 未实现。",
           "issue": "OPERATOR-WindowExec",
           "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala",
           "source_line": 87,
@@ -42187,7 +42187,17 @@
         "duckdb_qualification": "2.0.0原生RIGHT/OUTER和streaming range/projected_input；SMJ格式92/93最低Task104，复制格式94最低Task105；唯一typed完整输入/RowLocal/精确参数及列绑定/checked count转换，原生SUM类型不重定义；Full专用完整Window/Distinct格式95/96最低Task106，原生row_number函数/frame/输入透传与去NULL单BIGINT分组重证，ON非抛错/非volatile/consistent/无子查询门禁",
         "remaining": "通用Generator和更宽集合类型族未纳入；非安全Full谓词继续拒绝；本轮全部运行验证未执行",
         "review": "隔离完整源码快照的独立静态复审覆盖消费者、协议、断言及owner；旧文档、Task104降级断言长度、RemoteTask空输入引用夹具问题已修，结论不替代编译或运行验证；main集成复审另发现正式EP旧SMJ/生成body消费者缺项，已补齐并增加未运行正式compile断言，两位独立agent在隔离完整集成快照复核后无剩余可操作finding；未编译/未测试；Full BNLJ完整源码隔离静态复审发现新用例缺分类/资源登记及仍套旧Join拓扑/计数断言，已修为完整域单producer/fanout/声明Task发布核验，两位独立agent在完整隔离修订快照复审确认finding关闭且无新增可操作问题；产品码未见确认finding，不替代运行验证",
-        "assertion_sources": "codec、真实Hash RDD、正式compile默认/可选关闭ALL消费者、协议/Region/base/Protobuf/指标封套及PG独立oracle断言均未运行；Full BNLJ正式compile、两build方向RDD、codec身份/NULL/空/篡改、Task106封套及双Worker bag oracle场景源码已补，未运行"
+        "assertion_sources": "codec、真实Hash RDD、正式compile默认/可选关闭ALL消费者、协议/Region/base/Protobuf/指标封套及PG独立oracle断言均未运行；Full BNLJ正式compile、两build方向RDD、codec身份/NULL/空/篡改、Task106封套及双Worker bag oracle场景源码已补，未运行",
+        "ordinary_window": {
+          "scope": "用户确认六普通聚合函数、同partition/order/frame多调用、完整/ROWS前缀/RANGE peer前缀；固定源/PF及已有类型资格保留",
+          "implementation": "真实聚合定义复用、Complete AggregateExpression/WindowExpression、原生BoundWindow构图、输出槽真实类型/nullable；Before/After/QE/RDD/EP完整消费者源码已接",
+          "default_enablement": "原Window策略/要求准备复用；无排序需求的完整global Window直接消费实际Single reader，其余保留真实Sort/Hash/Single证明；WGL只允许安全ROWS前缀",
+          "duckdb_qualification": "2.0.0已有Window/frame/codec和原生聚合定义恢复，不新增Stage类型、Worker数据协议、Task版本或DuckDB补丁",
+          "remaining": "混合frame、多层窗口、Join/聚合输入、LAG/LEAD、偏移RANGE/GROUPS/EXCLUDE、DISTINCT/FILTER未纳入；基线45c54be3b的WGL Final父级重绑定疑点待按原owner核实，本包未扩展处理；一般child图见rdd-core.md#native-general-window-input",
+          "runtime_validation": "禁止编译/全部测试/runner，新增正式compile/绑定/网络断言均未编译未运行",
+          "review": "两位独立agent在完整隔离快照静态复审无本轮新增可操作问题；未运行，不外推BIGINT正向源码断言至全部类型；默认/关闭仅compile矩阵，网络矩阵关闭AQE",
+          "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+        }
       }
     }
   }

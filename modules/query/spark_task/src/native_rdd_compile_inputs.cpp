@@ -20,6 +20,7 @@
 #include "lemo/native_planning/task.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/limit.hpp"
 #include "lemo/rdd/dependency.hpp"
 #include <unordered_set>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
@@ -176,11 +177,14 @@ const NativeUnionPlanningRDD *find_native_union_input(const NativeBatchPlanningR
 
 namespace native_rdd_compile_detail {
 const NativeWindowPlanningRDD *find_native_window_input(const NativeBatchPlanningRDD &root) {
-    // Locate first. Unrelated existing Sort/Limit chains keep their original
-    // compilation paths; their non-P/F nodes are not rejected by this helper.
+    // Only pure P/F shares the complete Window cutoff. Sort/Limit owns a
+    // separate typed region and must use its actual immediate computed input.
     const NativeBatchPlanningRDD *current=&root;
     std::vector<const NativeNarrowPlanningRDD *> prefix;
     while(const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(current)) {
+        const auto node=narrow->region();
+        if(e::CurrentAccess::get().cast<const e::SortExec>(node) ||
+            e::CurrentAccess::get().cast<const e::BaseLimitExec>(node))return nullptr;
         prefix.push_back(narrow);current=(narrow->parent() ? &*narrow->parent() : nullptr);
     }
     const auto window_rdd=dynamic_cast<const NativeWindowPlanningRDD *>(current);

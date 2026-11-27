@@ -336,6 +336,9 @@ public:
     // First(false); UINT32_MAX means absent. Derived only from actual producers.
     const std::vector<uint32_t> &grouping_representatives() const { return std::get<19>(fields_.get<0>()); }
     bool distinct_key_merge() const { return distinct_role() == NativeCountDistinctRole::GlobalKeys; }
+    // Existing ordinary Hash layout, with the complete grouping tuple in its
+    // actual order. This never infers a new modulo layout for a map Partial.
+    bool inherits_group_hash() const;
     execution::PlanningBorrow<const NativeAggregatePlanningRDD> distinct_producer() const;
 
     void validate(const execution::aggregate::HashAggregateExec &, const execution::SparkPlan::Attributes &, const Schema &) const;
@@ -356,8 +359,9 @@ private:
     catalyst::PlanningFields<Stored> fields_;
 };
 class NativeWindowBinding final : public execution::PlanningHeapObject {
+    using StoredOrdering = catalyst::FieldCodec<catalyst::SortOrder::Ordering>::Stored;
     struct GCArgs { std::tuple<cppgc::Member<const execution::window::WindowExec>,
-        cppgc::Member<const NativeRDDOutputLayout>, cppgc::Member<const NativeHashShuffleBinding>> fields; };
+        cppgc::Member<const NativeRDDOutputLayout>, cppgc::Member<const NativeHashShuffleBinding>, StoredOrdering> fields; };
     friend struct catalyst::NodeFactory<NativeWindowBinding>;
     friend class NativeSparkPlanRDDBackend;
     static void validate_source(const execution::window::WindowExec &, const NativeBatchPlanningRDD &);
@@ -376,11 +380,13 @@ public:
     execution::PlanningBorrow<const execution::window::WindowExec> actual() const;
     NativeRDDOutputLayout::Ptr input_layout() const;
     NativeHashShuffleBinding::Ptr hash_binding() const;
+    bool direct_hash_input() const;
+    catalyst::SortOrder::Ordering orders() const;
     void validate(const execution::window::WindowExec &, const NativeBatchPlanningRDD &) const;
     void revalidate(duckdb::Connection &, const execution::window::WindowExec &) const;
     void Trace(cppgc::Visitor *) const override;
 private:
     catalyst::PlanningFields<cppgc::Member<const execution::window::WindowExec>,
-        cppgc::Member<const NativeRDDOutputLayout>, cppgc::Member<const NativeHashShuffleBinding>> fields_;
+        cppgc::Member<const NativeRDDOutputLayout>, cppgc::Member<const NativeHashShuffleBinding>, StoredOrdering> fields_;
 };
 } // namespace lemo

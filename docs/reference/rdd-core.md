@@ -850,6 +850,9 @@ LP/PP profile保相同确定性P/F root资格；优化前透明SubqueryAlias保�
 静态 Shuffle 执行证据不表示 AQE 已启用；已有 actual Origin/SQLConf/read-domain→Coordinator 安装以及后继 observer 的限定能力和历史证据统一归[AQE owner](spark-aqe.md#native-rdd-read-coalesce)与[ShuffleQueryStage observer](spark-aqe.md#native-shuffle-query-stage-observer)。本轮 Coalesce 组合不扩大它们的验收声明。
 
 <a id="native-window-rdd"></a>
+
+普通聚合窗口的完整Single/Hash输入与原生frame消费者已有源码接续：无排序需求的global完整窗口可直接绑定原Single reader，有排序需求仍要求实际Sort及其原Shuffle；其余原始producer/同query/完整bucket/OneToOne证明保留。六函数/共同frame范围与全部未运行状态见[唯一owner](catalyst-rules.md#optimizer-basic-sql-closure)，不能借本节历史ranking验收结果宣称普通聚合窗口已验证。
+
 ### global Window 的真实 RDD 与原生 Task 交接
 
 当前兼容实现已接入正式源码，**最终产品构建通过，限定运行及独立修订复审完成**。首域为global Window（空partitionSpec）、已由实际query连接绑定的row_number/rank/dense_rank及required ROWS UNBOUNDED PRECEDING/CURRENT ROW frame；输入限原正分区fixed Source/确定性P/F→实际Single Shuffle→已资格Sort。该已验证首批以Window为实际根；后继确定性P/F消费者按[独立增量](#native-window-consumers)记录当前状态，Hash兼容增量按[后继合同](#native-hash-window-rdd)记录状态，WindowGroupLimit或其它父族仍拒绝。零行正分区域沿原真实输入，不以零partition或假Single替代。

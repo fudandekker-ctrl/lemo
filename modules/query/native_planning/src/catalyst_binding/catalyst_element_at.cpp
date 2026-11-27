@@ -57,7 +57,8 @@ Native bind_native_element_at(d::Connection &connection, const catalyst::Element
             !ordinal_type.EqualsIncludingCollation(expression.right()->data_type()))
         throw std::invalid_argument("ElementAt native child type changed from its AST");
     const bool map = collection_type.id() == d::LogicalTypeId::MAP;
-    if (!map && expression.default_value() && !expression.default_value()->data_type().EqualsIncludingCollation(output_type))
+    if (!map && expression.default_value() && !expression.default_value()->value().IsNull() &&
+            !expression.default_value()->data_type().EqualsIncludingCollation(output_type))
         throw std::invalid_argument("ElementAt default literal must have the prepared element type");
 
     // Only already-evaluated input slots cross this outer boundary eagerly.
@@ -94,7 +95,10 @@ Native bind_native_element_at(d::Connection &connection, const catalyst::Element
             bind_native_scalar(connection, "main", "-", std::move(negate), true));
         auto outside = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR,
             std::move(above), std::move(below));
-        Native fallback = expression.default_value() ? constant(expression.default_value()->value()) : constant(d::Value(output_type));
+        // A source NULL default has no observable payload type. Materialize
+        // it in the actual element domain, including an untyped NULL literal.
+        Native fallback = expression.default_value() && !expression.default_value()->value().IsNull() ?
+            constant(expression.default_value()->value()) : constant(d::Value(output_type));
         if (expression.fail_on_error()) {
             d::vector<Native> message;
             message.push_back(constant(d::Value("INVALID_ARRAY_INDEX_IN_ELEMENT_AT: index ")));

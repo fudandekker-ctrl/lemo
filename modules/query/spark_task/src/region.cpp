@@ -16,6 +16,8 @@
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/catalyst/expressions/nth_value.hpp"
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
@@ -154,7 +156,20 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
             require(e::exchange::ValidateRequirements::validate_node(*window),
                 "Native Task Window has unmet complete-input or ordering requirements");
             auto child=compile(window->child());
-            auto native=compile_native_window(connection,*window,std::move(child),allocate());
+            const auto window_index=allocate();
+            bool private_values=false;
+            for(const auto &named:window->window_expressions()) {
+                const auto alias=c::CurrentAccess::get().cast<const c::Alias>(named);
+                const auto expression=alias?c::CurrentAccess::get().cast<const c::WindowExpression>(alias->child()):nullptr;
+                if(!expression)continue;
+                const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
+                private_values|=bool(c::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function())) ||
+                    (aggregate && native_tuple_count(*aggregate->aggregate_function()));
+            }
+            std::optional<d::TableIndex> zero_input_projection,value_input_projection;
+            if (window->child()->output().empty() || private_values) zero_input_projection=allocate();
+            if(private_values)value_input_projection=allocate();
+            auto native=compile_native_window(connection,*window,std::move(child),window_index,zero_input_projection,value_input_projection);
             validate_layout(*node,*native);return native;
         }
         const auto project=::lemo::native_project_view(node);

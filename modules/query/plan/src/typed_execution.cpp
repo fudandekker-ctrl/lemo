@@ -909,9 +909,9 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         }
         return true;
     };
-    // Permissions proved against actual candidate parents below, not a blanket
-    // PartialWindow -> HashWindow relaxation. Node ids also cover Region leaves.
-    std::set<std::tuple<uint32_t,uint32_t,uint32_t>> candidate_window_narrow_reads;
+    // HashWindow Narrow permissions require proved full tuple/bucket lineage.
+    // Node ids also cover Region leaves.
+    std::set<std::tuple<uint32_t,uint32_t,uint32_t>> proved_window_narrow_reads;
     {
         // A local candidate fragment never exposes a terminal result. Its sole
         // edge must be paired with the exact global ordering and complete domain.
@@ -1194,20 +1194,15 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     require(contract.scope!=NativePartitionScope::HashJoin || contract.keys.size()==2 || plan_native_fragment(stage,task).format_version==60 ||
                         port->kind!=PartitionReadKind::Narrow,"composite Hash Join requires explicit Shuffle input");
                     if(contract.scope==NativePartitionScope::HashWindow && port->kind==PartitionReadKind::Narrow) {
-                        require(!port->read_group && !port->inputs.empty(),"Hash Window candidate read must be one ordinary domain");
-                        for(auto index:port->inputs) {
-                            const auto &ref=task.inputs.at(index).producer;
-                            require(ref && stages.count(ref->stage_id),"Hash Window candidate producer is missing");
-                            const auto &parent=*stages.at(ref->stage_id);
-                            const auto *binding=parent.find_task(ref->task_id);
-                            require(binding && plan_native_fragment(parent,TaskView{parent,*binding}).format_version==89,
-                                "Hash Window Narrow input is not an ordered window candidate");
-                        }
+                        require(!port->read_group && !port->inputs.empty(),"Hash Window Narrow read must be one ordinary domain");
+                        // Existing native output_lineage binds the full tuple
+                        // to actual producer ports. The recursive proof also
+                        // retains format89's specialized candidate checks.
                         const auto actual=native_tuple_layout(task,key.port,expected,0);
                         require(preserves_bucket(task,actual) && (!layout || *layout==actual),
-                            "Hash Window candidate read changed bucket ownership");
+                            "Hash Window Narrow read changed bucket ownership");
                         layout=actual;
-                        candidate_window_narrow_reads.emplace(stage.id,task.id,port->port);continue;
+                        proved_window_narrow_reads.emplace(stage.id,task.id,port->port);continue;
                     }
                     if ((contract.scope==NativePartitionScope::HashJoin || (plan_native_fragment(stage,task).format_version==54 || plan_native_fragment(stage,task).format_version==56 || plan_native_fragment(stage,task).format_version==62)) && port->kind==PartitionReadKind::Narrow) {
                         const auto actual=native_tuple_layout(task,key.port,expected,0);
@@ -1544,7 +1539,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 const bool row_narrow = port.kind == PartitionReadKind::Narrow && (contract.scope == NativePartitionScope::UnionLocal || contract.scope == NativePartitionScope::PartialGroups || contract.scope==NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
                     (contract.scope == NativePartitionScope::HashJoin && (!port.read_group || has_native_partition_domains(stage))) ||
                     (contract.scope == NativePartitionScope::HashWindow &&
-                        candidate_window_narrow_reads.count({stage.id,task.id,port.port})) ||
+                        proved_window_narrow_reads.count({stage.id,task.id,port.port})) ||
                     (plan_native_fragment(stage,task).format_version==54 || plan_native_fragment(stage,task).format_version==56 || plan_native_fragment(stage,task).format_version==62) ||
                     (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || probe ||
                     (range_route && port.port==plan_native_fragment(stage, task).range->data_port) ||

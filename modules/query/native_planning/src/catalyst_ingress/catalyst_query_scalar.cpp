@@ -159,7 +159,10 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             value->integer>0 && uint64_t(value->integer)<=window_slots_.size(),
             "Catalyst ingress window slot is outside its scope or has forged metadata");
         const auto &attribute=window_slots_.at(size_t(value->integer)-1);
-        require(attribute->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),
+        // A native aggregate slot owns its actual bound result type, as for
+        // ordinary Aggregate; the PG provisional result is not an output cast.
+        require(aggregate_window_slots_.count(size_t(value->integer)) ||
+            attribute->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),
             "Catalyst ingress window slot type differs from its actual definition");
         for (const auto &candidate:visible) if (candidate->expr_id()==attribute->expr_id()) return candidate;
         throw std::invalid_argument("Catalyst ingress window slot escapes its input scope");

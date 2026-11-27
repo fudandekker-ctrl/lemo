@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_normalize_floating.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -263,10 +264,22 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     native.scalar_subqueries.evaluator = native.constant_evaluator;
     native.eliminate_outer_join.evaluate = native.constant_evaluator;
     native.local_relations = c::NodeFactory<NativeLocalRelationEvaluator>::make(access, connection_lease);
-    // Native LocalTable admits empty zero-column leaves, but nonempty
-    // zero-column rows stay in a Project over their original typed source.
-    native.materialize_nonempty_zero_column_relations = false;
+    // Native LocalTable now retains zero-field row multiplicity through its
+    // private witness scan and the existing collection input pipeline.
+    native.materialize_nonempty_zero_column_relations = true;
     native.set_operations = c::NodeFactory<NativeSetOperationBackend>::make(access, connection_lease);
+    native.normalize_floating_numbers.default_literal = c::DefaultLiteralFactory::make(access, std::tuple<>{},
+        [](c::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &key) {
+            return native_null_safe_join_default_literal(key);
+        });
+    native.normalize_floating_numbers.bind_normalize = decltype(native.normalize_floating_numbers.bind_normalize)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::NormalizeNaNAndZero> &expression) {
+            return bind_native_normalize_nan_and_zero(*std::get<0>(stored).get().get(),expression);
+        });
+    native.normalize_floating_numbers.bind_comparison = decltype(native.normalize_floating_numbers.bind_comparison)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::BinaryComparison> &expression) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(),c::AttributeSeq({})).bind_equality(expression);
+        });
     native.window_functions = make_native_window_functions_backend(access, connection_lease);
     native.update_fields_binder = decltype(native.update_fields_binder)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &stored, const c::PlanningBorrow<const c::UpdateFields> &expression) {

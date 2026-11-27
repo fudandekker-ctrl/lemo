@@ -870,6 +870,60 @@ void run_hash(const Directory &directory,DuckDBExecutor &oracle,const Endpoint &
     check(plans.size()==10 && plans.size()+2==12 && hash_selected==86,
         "Hash Window independent 10 cases + 2 replays / 86 selected domain changed");
 }
+void run_aggregate(const Directory &directory) {
+    DuckDBExecutor oracle((directory.path/"aggregate-oracle").string());
+    const auto first_file=directory.path/"aggregate-a.parquet",second_file=directory.path/"aggregate-b.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,1::BIGINT,10::BIGINT),(1,2,20),(1,2,NULL),(NULL,2,30),(2,NULL,5),(3,1,NULL)) t(grp,key,value)) TO "+sql_string(first_file.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,2::BIGINT,40::BIGINT),(NULL,2,30),(2,NULL,NULL),(3,1,NULL),(1,1,10)) t(grp,key,value)) TO "+sql_string(second_file.string())+" (FORMAT PARQUET)");
+    const auto fixed=discover_parquet_table({first_file,second_file,first_file});
+    const auto scan="read_parquet(["+sql_string(first_file.string())+","+sql_string(second_file.string())+","+sql_string(first_file.string())+"])";
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    NativeReadPlanningApplication application(runtime,context);
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"aggregate-worker-a");first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"aggregate-worker-b");second.start();
+    unsigned serial=0;
+    for(bool partitioned:{false,true})for(unsigned profile:{0u,1u,2u})for(bool empty:{false,true}) {
+        auto query=test::basic_aggregate_window_query(fixed,partitioned,profile);
+        if(empty)query.native_blocks[0].filter=comparison_expression("=",test::query_column(query,1,"key"),test::query_column(query,1,"value"));
+        auto conf=sql::internal::SQLConf::create_native_safe();conf->set_conf_string("spark.sql.adaptive.enabled","false");
+        conf->set_conf_string("spark.sql.shuffle.partitions","2");
+        auto compiled=application.compile(query,{{"window_source",fixed}},conf,[](e::PlanningOwnerAccess &access) {
+            NativeReadSessionOptions options;options.preparations.requirements.num_shuffle_partitions=2;
+            options.preparations.requirements.default_num_shuffle_partitions=2;
+            return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
+        },{p::PlanId(600+serial),0},p::SessionId(700+serial),[]{},query.native_blocks[0].output_schema);
+        check(compiled.query.validation && compiled.public_schema.fields.size()==9 &&
+            !compiled.public_schema.fields[3].nullable && !compiled.public_schema.fields[4].nullable &&
+            compiled.public_schema.fields[5].nullable,"aggregate Window lost formal artifact or actual output nullable facts");
+        std::string spec=partitioned?"PARTITION BY grp ":"";
+        if(profile)spec+=profile==1?"ORDER BY key NULLS FIRST,value NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW":
+            "ORDER BY key NULLS FIRST RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW";
+        else spec+="ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING";
+        std::string expected="SELECT grp,key,value";
+        const std::vector<std::string> calls{"count(*)","count(value)","sum(value)","avg(value)","min(value)","max(value)"};
+        for(size_t i=0;i<calls.size();++i)expected+=","+calls[i]+" OVER ("+spec+") AS w"+std::to_string(i);
+        expected+=" FROM "+scan;if(empty)expected+=" WHERE key=value";
+        const auto artifact=encode_plan(compiled.query,"aggregate-window-replay");
+        for(unsigned replay=0;replay<(serial==0?2u:1u);++replay) {
+            test::RegisteredCoordinator coordinator(directory.path/("aggregate-run-"+std::to_string(serial)+"-"+std::to_string(replay)),
+                {first.endpoint(),second.endpoint()});
+            const auto result=coordinator.execute(compiled.query);
+            const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+            check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+                "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+                "aggregate Window differs from independent full-partition/frame/peer/NULL/duplicate bag");
+            size_t selected=0,declared=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
+            for(const auto &stage:compiled.query.stages)declared+=stage.tasks.size();
+            check(selected==declared && encode_plan(compiled.query,"aggregate-window-replay")==artifact,
+                "aggregate Window lost a declared Task domain or mutated its replayable artifact");
+        }
+        ++serial;
+    }
+}
+
 void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
@@ -963,10 +1017,14 @@ void run(const Directory &directory) {
     run_group_limit(directory,oracle,first.endpoint(),second.endpoint());
 }
 }
-int main() {
+int main(int argc,char **argv) {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {return internal::config::EnvProvider{}.get(key);}), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
-        auto root=util::ThreadContext::bind_root();Directory directory;run(directory);directory.success=true;
+        auto root=util::ThreadContext::bind_root();Directory directory;
+        if(argc==2 && std::string(argv[1])=="--aggregate")run_aggregate(directory);
+        else if(argc==1)run(directory);
+        else throw std::invalid_argument("usage: native_window_rdd_execution_test [--aggregate]");
+        directory.success=true;
         std::cout<<"Native global Window original RDD/Gather/Sort/native ranking and replay passed\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

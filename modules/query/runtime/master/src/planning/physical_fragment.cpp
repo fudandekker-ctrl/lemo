@@ -266,7 +266,8 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
             (request.kind==PhysicalNodeKind::Sort && dynamic_cast<const SortNode &>(*request.selected_node).parameters().scope==OrderScope::PartitionLocal && !selected_range_sort) ||
             (request.kind==PhysicalNodeKind::Limit && dynamic_cast<const LimitNode &>(*request.selected_node).parameters().role==SliceRole::LocalCandidate) ||
             (request.kind==PhysicalNodeKind::PartitionLocal && dynamic_cast<const PartitionLocalNode &>(*request.selected_node).parameters().partitioned_order);
-        const bool local_sort_lineage=local_pipeline && request.kind==PhysicalNodeKind::Sort && request.hash_lineage;
+        const bool local_sort_lineage=local_pipeline &&
+            (request.kind==PhysicalNodeKind::Sort || request.kind==PhysicalNodeKind::PartitionLocal) && request.hash_lineage;
         require(local_sort_lineage == (encoded.fragment.format_version==66),
             "native codec changed selected local Sort lineage role");
         if(local_sort_lineage)

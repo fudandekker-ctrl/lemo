@@ -1,7 +1,8 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_window_rdd.hpp"
-#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/catalyst_aggregate_window.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/fixed_input.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/execution/sort_exec.hpp"
@@ -545,6 +546,42 @@ void hash_windows(const fs::path &directory) {
     for(auto &action:after_owner)action();
     after_owner.clear();heap.collect();heap.close();
 }
+void aggregate_window_bindings() {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        d::DuckDB database(nullptr);d::Connection connection(database);
+        const auto value=test::native_rdd::make<c::AttributeReference>("v",d::LogicalType::BIGINT,true);
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq({value}));
+        const auto order=compiler.bind_order(test::native_rdd::make<c::SortOrder>(value,c::SortDirection::ascending(),c::NullOrdering::nulls_first()));
+        for(const std::string name:{"count_star","count","sum","avg","min","max"})for(unsigned profile:{0u,1u,2u}) {
+            c::Expression::Children arguments;if(name!="count_star")arguments.push_back(value);
+            const auto function=bind_native_catalyst_aggregate(connection,name,arguments);
+            const auto aggregate=test::native_rdd::make<c::AggregateExpression>(function,c::AggregateMode::Complete,false,std::optional<c::Expression::Ptr>{});
+            c::Expression::Ptr end=profile?c::Expression::Ptr(test::native_rdd::make<c::CurrentRow>()):c::Expression::Ptr(test::native_rdd::make<c::UnboundedFollowing>());
+            const auto frame=test::native_rdd::make<c::SpecifiedWindowFrame>(profile==2?c::RangeFrame:c::RowFrame,
+                test::native_rdd::make<c::UnboundedPreceding>(),end);
+            const auto spec=test::native_rdd::make<c::WindowSpecDefinition>(c::Expression::Children{},
+                profile?c::SortOrder::Ordering{order}:c::SortOrder::Ordering{},frame);
+            const auto expression=test::native_rdd::make<c::WindowExpression>(aggregate,spec);
+            const auto bound=compile_native_basic_window_expression(connection,*expression,c::AttributeSeq({value}));
+            check(bound->AggregateFunction() && !bound->WindowFunction() &&
+                bound->GetReturnType().EqualsIncludingCollation(function->data_type()) &&
+                expression->nullable()==(name!="count" && name!="count_star"),
+                "basic Window lost actual aggregate definition, return type or COUNT NULL policy");
+            check(bound->WindowEnd()==(profile==0?d::WindowBoundary::UNBOUNDED_FOLLOWING:
+                profile==1?d::WindowBoundary::CURRENT_ROW_ROWS:d::WindowBoundary::CURRENT_ROW_RANGE),
+                "aggregate Window changed whole/ROWS/peer frame semantics");
+            const auto distinct=test::native_rdd::make<c::AggregateExpression>(function,c::AggregateMode::Complete,true,std::optional<c::Expression::Ptr>{});
+            const auto invalid=test::native_rdd::make<c::WindowExpression>(distinct,spec);
+            rejects([&]{compile_native_basic_window_expression(connection,*invalid,c::AttributeSeq({value}));},"complete bound ordinary aggregate");
+            const auto filtered=test::native_rdd::make<c::AggregateExpression>(function,c::AggregateMode::Complete,false,
+                std::optional<c::Expression::Ptr>{test::native_rdd::make<c::Literal>(d::Value::BOOLEAN(true))});
+            const auto invalid_filter=test::native_rdd::make<c::WindowExpression>(filtered,spec);
+            rejects([&]{compile_native_basic_window_expression(connection,*invalid_filter,c::AttributeSeq({value}));},"complete bound ordinary aggregate");
+        }
+    });heap.collect();heap.close();
+}
+
 void exercise(const TableDefinition &fixed,const fs::path &directory) {
     e::PlanningHeapHost heap;
     std::vector<e::PlanningRoot<const NativeRDDOutputLayout>> layout_roots;
@@ -651,15 +688,15 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
             // ValidateRequirements may reject a foreign ordering before direct_orders.
             rejects([&]{backend->window(foreign,parent);},"");
         }
-        rejects([&]{backend->window(invalid,parent);},"analyzed ranking ROWS frame");
+        rejects([&]{backend->window(invalid,parent);},"complete actual frame");
         auto raw=test::native_rdd::make<c::WindowExpression>(test::native_rdd::make<c::RowNumber>(),expression->window_spec());
         invalid=test::native_rdd::make<e::window::WindowExec>(e::window::WindowExec::NamedList{test::native_rdd::make<c::Alias>(raw,"unbound")},
             e::SparkPlan::Expressions{},built.plan->order_spec(),built.plan->child());
-        rejects([&]{backend->window(invalid,parent);},"native-bound ranking Alias");
+        rejects([&]{backend->window(invalid,parent);},"resolved Window Alias");
         invalid=test::native_rdd::make<e::window::WindowExec>(e::window::WindowExec::NamedList{
             test::native_rdd::make<c::Alias>(test::native_rdd::make<c::Literal>(d::Value::BIGINT(1)),"not_window")},
             e::SparkPlan::Expressions{},built.plan->order_spec(),built.plan->child());
-        rejects([&]{backend->window(invalid,parent);},"native-bound ranking Alias");
+        rejects([&]{backend->window(invalid,parent);},"named WindowExpressions");
         check(services->compilations==before,"unsupported Window metadata opened native compilation");
         auto foreign_function=test::native_rdd::make<c::RowNumber>(test::native_rdd::make<ForeignRankingDefinition>());
         auto foreign_expression=test::native_rdd::make<c::WindowExpression>(foreign_function,expression->window_spec());
@@ -696,7 +733,7 @@ int main() {
         DuckDBExecutor writer((directory/"writer").string());const auto a=directory/"a.parquet",b=directory/"b.parquet";
         writer.query("COPY (SELECT * FROM (VALUES (2::BIGINT,10::BIGINT),(NULL,20),(1,NULL),(2,30),(2,10))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
         writer.query("COPY (SELECT * FROM (VALUES (0::BIGINT,0::BIGINT),(3,NULL))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
-        exercise(discover_parquet_table({a,b}),directory);hash_windows(directory);fs::remove_all(directory);
+        aggregate_window_bindings();exercise(discover_parquet_table({a,b}),directory);hash_windows(directory);fs::remove_all(directory);
         std::cout<<"Native Window real Single/OneToOne/ranking/ordering/cutoff contracts passed\n";return 0;
     } catch (const std::exception &error) {
         std::cerr<<error.what()<<" fixture retained: "<<directory<<'\n';return 1;

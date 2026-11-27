@@ -69,5 +69,15 @@ catalyst::LogicalPlan::Ptr build_catalyst_query(NativePlanningConnection, const 
 // ROLLUP/CUBE COUNT. Raw domains are bounded before any Cube expansion.
 // Uses existing ordinary aggregates and Union; never executes input rows.
 catalyst::LogicalPlan::Ptr lower_native_count_grouping_sets(const catalyst::LogicalPlan::Ptr &);
+// General native-semantic grouping-set preparation. Uses the source grouping
+// description/masks and expression rewrite, ordinary native aggregates and
+// positional UNION ALL. The connection only binds expressions, never rows.
+catalyst::LogicalPlan::Ptr lower_native_grouping_sets(duckdb::Connection &, const catalyst::LogicalPlan::Ptr &);
+// Prepare already-bound Window value keys with ordinary Project/Window nodes.
+// Keeps original public output identities and never evaluates input rows.
+catalyst::LogicalPlan::Ptr lower_native_window_keys(const catalyst::LogicalPlan::Ptr &);
+// Freeze bound ROWS and supported RANGE controls before read validation. Independent of
+// optional ConstantFolding; evaluates controls only, never input rows.
+catalyst::LogicalPlan::Ptr freeze_native_window_frame_constants(duckdb::Connection &, const catalyst::LogicalPlan::Ptr &);
 
 }

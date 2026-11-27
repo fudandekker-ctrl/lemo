@@ -874,6 +874,8 @@ macro(lemo_register_query_tests_part_027)
   add_executable(native_window_rdd_execution_test modules/query/integration/tests/native_window_rdd_execution_test.cpp)
   target_link_libraries(native_window_rdd_execution_test PRIVATE lemo_spark_read_application lemo_spark_task lemo_catalyst_ingress lemo_table lemo_storage lemo_worker lemo_master lemo_test_expression_builders lemo_query_compilation lemo_native_aqe_observer)
   add_test(NAME native_window_rdd_execution COMMAND native_window_rdd_execution_test)
+  add_test(NAME native_aggregate_window_rdd_execution COMMAND native_window_rdd_execution_test --aggregate)
+  set_tests_properties(native_aggregate_window_rdd_execution PROPERTIES TIMEOUT 180)
   set_tests_properties(native_window_rdd_execution PROPERTIES TIMEOUT 180)
 endmacro()
 

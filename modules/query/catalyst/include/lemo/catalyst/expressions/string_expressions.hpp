@@ -20,8 +20,105 @@
 #include "lemo/catalyst/expressions/native_callable.hpp"
 #include "lemo/catalyst/expressions/predicates.hpp"
 #include "lemo/catalyst/expressions/default_string_producing_expression.hpp"
+#include "lemo/catalyst/expressions/runtime_replaceable.hpp"
 
 namespace lemo::catalyst {
+// Native counterpart of Base64's fixed StaticInvoke(Base64.encode). This is
+// one intrinsic, not a JVM invocation or an arbitrary user callable.
+class Base64Encode final : public InputTypesExpression<UnaryExpression>, public DefaultStringProducingExpression {
+    using Shape = InputTypesExpression<UnaryExpression>;
+    using Fields = PlanningFields<bool>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    friend struct NodeFactory<Base64Encode>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child, bool chunk) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {std::move(origin), std::move(children), Fields(std::make_tuple(chunk))};
+    }
+public:
+    Base64Encode(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    bool chunk_base64() const { return fields_.get<0>(); }
+    InputTypes input_types() const override { return {NativeInputType::exact(duckdb::LogicalType::BLOB)}; }
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::VARCHAR; }
+    bool null_intolerant() const override { return true; }
+    std::string node_name() const override { return "Base64Encode"; }
+    std::string pretty_name() const override { return "base64"; }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string code_arguments() const override { return child()->as_code() + (chunk_base64() ? ",true" : ",false"); }
+    JsonFields json_fields() const override { return {{"child",child()->to_json()}, {"chunkBase64",chunk_base64()?"true":"false"}}; }
+    void Trace(cppgc::Visitor *v) const override { Shape::Trace(v); fields_.Trace(v); }
+protected:
+    bool same_parameters(const Expression &other) const override { return chunk_base64()==static_cast<const Base64Encode &>(other).chunk_base64(); }
+    size_t parameter_hash() const override { return std::hash<bool>{}(chunk_base64()); }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        if(children.size()!=1)throw std::invalid_argument("Base64Encode arity");
+        return NodeFactory<Base64Encode>::make(access, children[0], chunk_base64());
+    }
+private:
+    const Fields fields_;
+};
+class Base64 final : public ImplicitCastInputTypesExpression<UnaryLike<RuntimeReplaceable>>, public DefaultStringProducingExpression {
+    using Shape = ImplicitCastInputTypesExpression<UnaryLike<RuntimeReplaceable>>;
+    using Fields = PlanningFields<cppgc::Member<const Base64Encode>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<RuntimeReplaceable>::PreparedChildren children; Fields fields; };
+    friend struct NodeFactory<Base64>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr child, std::optional<bool> chunk = {});
+public:
+    Base64(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    Ptr replacement() const override { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    bool chunk_base64() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>())->chunk_base64(); }
+    InputTypes input_types() const override { return {NativeInputType::exact(duckdb::LogicalType::BLOB)}; }
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::VARCHAR; }
+    bool foldable() const override { return child()->foldable(); }
+    std::string node_name() const override { return "Base64"; }
+    std::string pretty_name() const override { return "base64"; }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string code_arguments() const override { return child()->as_code() + (chunk_base64() ? ",true" : ",false"); }
+    JsonFields json_fields() const override { return {{"child",child()->to_json()}, {"chunkBase64",chunk_base64()?"true":"false"}}; }
+    void Trace(cppgc::Visitor *v) const override { Shape::Trace(v); fields_.Trace(v); }
+protected:
+    bool same_parameters(const Expression &other) const override { return chunk_base64()==static_cast<const Base64 &>(other).chunk_base64(); }
+    size_t parameter_hash() const override { return std::hash<bool>{}(chunk_base64()); }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        if(children.size()!=1)throw std::invalid_argument("Base64 arity");
+        return NodeFactory<Base64>::make(access, children[0], chunk_base64());
+    }
+private:
+    const Fields fields_;
+};
+class FindInSet final : public ImplicitCastInputTypesExpression<BinaryExpression> {
+    using Shape = ImplicitCastInputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<FindInSet>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr word, Ptr set) {
+        auto origin = capture_origin();
+        auto children = BinaryLike<Expression>::prepare_children(access, Children{std::move(word), std::move(set)});
+        return {std::move(origin), std::move(children)};
+    }
+public:
+    FindInSet(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::string(), NativeInputType::string()}; }
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
+    bool null_intolerant() const override { return true; }
+    std::string node_name() const override { return "FindInSet"; }
+    std::string pretty_name() const override { return "find_in_set"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left",left()->to_json()}, {"right",right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        if(children.size()!=2)throw std::invalid_argument("FindInSet arity");
+        return NodeFactory<FindInSet>::make(access, children[0], children[1]);
+    }
+};
 // Planning part of String2StringExpression. convert/eval/codegen are supplied
 // by the native backend, never by a C++ SQL value implementation.
 template<class ExpressionBase> class String2StringExpression : public ImplicitCastInputTypesExpression<ExpressionBase> {

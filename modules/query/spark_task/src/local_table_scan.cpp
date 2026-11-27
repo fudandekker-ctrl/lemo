@@ -4,11 +4,13 @@
 #include <duckdb/common/types/data_chunk.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
 #include <algorithm>
 
 namespace lemo {
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_local_table_scan(duckdb::Connection &connection,
-    const execution::LocalTableScanExec &scan, uint64_t offset, uint64_t count, duckdb::TableIndex index) {
+    const execution::LocalTableScanExec &scan, uint64_t offset, uint64_t count, duckdb::TableIndex index,
+    std::optional<duckdb::TableIndex> zero_column_projection) {
     namespace d = duckdb;
     if (!connection.context) throw std::invalid_argument("LocalTableScan requires a native target connection");
     if (scan.get_stream()) throw std::invalid_argument("LocalTableScan streaming input is not supported by the batch Task backend");
@@ -20,12 +22,29 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_local_table_scan(duck
     const auto data = scan.rows() ? native_local_relation_data(*scan.rows()) : nullptr;
     d::vector<d::LogicalType> types;
     for (const auto &attribute : scan.output()) types.push_back(attribute->data_type());
-    // DuckDB 2.0.0 LogicalColumnDataGet constructors require !types.empty().
-    // Preserve zero-column row multiplicity by refusing this unsupported scan,
-    // rather than introducing a synthetic column or silently dropping rows.
-    if (types.empty()) throw std::invalid_argument("LocalTableScan zero-column native scan is not supported");
+    // LogicalColumnDataGet requires a physical column. A zero-field row bag
+    // uses the existing private BIGINT witness, never a Catalyst attribute.
+    const bool zero_columns=types.empty();
+    if (zero_columns) {
+        if (!zero_column_projection || *zero_column_projection==index)
+            throw std::invalid_argument("zero-column LocalTableScan requires its owning projection index");
+        types.push_back(d::LogicalType::BIGINT);
+    }
     auto collection = d::make_uniq<d::ColumnDataCollection>(*connection.context, types);
-    if (data && count != 0) {
+    if (zero_columns) {
+        // The immutable snapshot already authenticates cardinality and slice
+        // bounds. Append native constant batches; no business value is decoded
+        // or fabricated, and each original zero-field row retains one slot.
+        uint64_t remaining=count;
+        while (remaining) {
+            const auto take=static_cast<d::idx_t>(std::min<uint64_t>(remaining,STANDARD_VECTOR_SIZE));
+            d::DataChunk witness;witness.Initialize(*connection.context,types);
+            witness.data[0].Reference(d::Value::BIGINT(1));
+            witness.SetCardinality(take);
+            collection->Append(witness);
+            remaining-=take;
+        }
+    } else if (data && count != 0) {
         uint64_t consumed = 0, remaining = count;
         data->for_each_chunk([&](const d::DataChunk &source) {
             const auto skip = std::min<uint64_t>(offset > consumed ? offset - consumed : 0, source.size());
@@ -49,6 +68,13 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_local_table_scan(duck
     }
     auto result = d::make_uniq<d::LogicalColumnDataGet>(index, types, std::move(collection));
     result->estimated_cardinality = static_cast<d::idx_t>(count);
-    return result;
+    if (!zero_columns) return result;
+    // Keep the semantic zero-column boundary until row-domain retention lifts
+    // it to the canonical private carrier in the actual Task output layout.
+    auto projected=d::make_uniq<d::LogicalProjection>(*zero_column_projection,
+        d::vector<d::unique_ptr<d::Expression>>{});
+    projected->children.push_back(std::move(result));
+    projected->ResolveOperatorTypes();
+    return projected;
 }
 } // namespace lemo

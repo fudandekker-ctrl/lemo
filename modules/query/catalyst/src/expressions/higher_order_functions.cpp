@@ -170,6 +170,96 @@ PlanningBorrow<const HigherOrderFunction> ArrayExists::bind_internal(const BindF
     if (!bound) throw std::logic_error("native predicate lambda binder returned null");
     return NodeFactory<ArrayExists>::make(access, argument(), bound, follow_three_valued_logic());
 }
+PlanningBorrow<const HigherOrderFunction> ArrayForAll::bind_internal(const BindFunction &binder) const {
+    auto access = CurrentAccess::get();
+    const auto type = argument()->data_type();
+    const auto element = type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) :
+        type.id() == duckdb::LogicalTypeId::ARRAY ? duckdb::ArrayType::GetChildType(type) :
+        throw std::invalid_argument("array predicate requires native LIST/ARRAY");
+    const auto facts = argument()->type_annotations();
+    validate_type_annotations(type, facts);
+    auto bound = binder(function(), {{AnnotatedType(element, facts ? facts->children().at(0) : TypeAnnotationsPtr{}),
+        !facts || facts->contains_null().value_or(true)}});
+    if (!bound) throw std::logic_error("native predicate lambda binder returned null");
+    return NodeFactory<ArrayForAll>::make(access, argument(), bound);
+}
+namespace {
+// DataType.equalsStructurally(ignoreNullability=true): field positions and
+// leaf types matter; STRUCT field names and NULL annotations do not.
+bool fold_type_matches(const duckdb::LogicalType &left, const duckdb::LogicalType &right) {
+    if (left.EqualsIncludingCollation(right)) return true;
+    if (left.HasAlias() || right.HasAlias() || left.HasExtensionInfo() || right.HasExtensionInfo()) return false;
+    if (duckdb::StructType::IsStruct(left) && duckdb::StructType::IsStruct(right)) {
+        const auto count = duckdb::StructType::GetChildCount(left);
+        if (count != duckdb::StructType::GetChildCount(right)) return false;
+        for (size_t i = 0; i < count; ++i)
+            if (!fold_type_matches(duckdb::StructType::GetChildType(left, i), duckdb::StructType::GetChildType(right, i))) return false;
+        return true;
+    }
+    if (left.id() != right.id()) return false;
+    if (left.id() == duckdb::LogicalTypeId::LIST)
+        return fold_type_matches(duckdb::ListType::GetChildType(left), duckdb::ListType::GetChildType(right));
+    if (left.id() == duckdb::LogicalTypeId::ARRAY)
+        return duckdb::ArrayType::GetSize(left) == duckdb::ArrayType::GetSize(right) &&
+            fold_type_matches(duckdb::ArrayType::GetChildType(left), duckdb::ArrayType::GetChildType(right));
+    if (left.id() == duckdb::LogicalTypeId::MAP)
+        return fold_type_matches(duckdb::MapType::KeyType(left), duckdb::MapType::KeyType(right)) &&
+            fold_type_matches(duckdb::MapType::ValueType(left), duckdb::MapType::ValueType(right));
+    return false;
+}
+}
+TypeCheckResult ArrayAggregate::check_input_data_types() const {
+    const auto arguments = check_argument_data_types();
+    if (arguments.is_failure()) return arguments;
+    if (!fold_type_matches(zero()->data_type(), merge()->data_type()))
+        return {TypeCheckResult::Kind::DataTypeMismatch, "UNEXPECTED_INPUT_TYPE",
+            {{"paramIndex", "third"}, {"requiredType", zero()->data_type().ToString()},
+             {"inputSql", merge()->sql()}, {"inputType", merge()->data_type().ToString()}}};
+    return {};
+}
+PlanningBorrow<const HigherOrderFunction> ArrayAggregate::bind_internal(const BindFunction &binder) const {
+    auto access = CurrentAccess::get();
+    const auto type = argument()->data_type();
+    const auto element = type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) :
+        type.id() == duckdb::LogicalTypeId::ARRAY ? duckdb::ArrayType::GetChildType(type) :
+        throw std::invalid_argument("array aggregate requires native LIST/ARRAY");
+    const auto facts = argument()->type_annotations();
+    validate_type_annotations(type, facts);
+    const auto accumulator = AnnotatedType(zero()->data_type(), zero()->type_annotations());
+    auto merged = binder(merge(), {{accumulator, true},
+        {AnnotatedType(element, facts ? facts->children().at(0) : TypeAnnotationsPtr{}),
+         !facts || facts->contains_null().value_or(true)}});
+    auto finished = binder(finish(), {{accumulator, true}});
+    if (!merged || !finished) throw std::logic_error("native array aggregate lambda binder returned null");
+    return NodeFactory<ArrayAggregate>::make(access, argument(), zero(), merged, finished);
+}
+std::string ArrayAggregate::arg_string(size_t limit) const {
+    return argument()->simple_string(limit) + ", " + zero()->simple_string(limit) + ", " +
+        merge()->simple_string(limit) + ", " + finish()->simple_string(limit);
+}
+std::string ArrayAggregate::code_arguments() const {
+    return argument()->as_code() + ", " + zero()->as_code() + ", " + merge()->as_code() + ", " + finish()->as_code();
+}
+ArrayAggregate::JsonFields ArrayAggregate::json_fields() const {
+    return {{"argument", argument()->to_json()}, {"zero", zero()->to_json()},
+        {"merge", merge()->to_json()}, {"finish", finish()->to_json()}};
+}
+PlanningBorrow<const HigherOrderFunction> ZipWith::bind_internal(const BindFunction &binder) const {
+    ArgumentTypes parameters;
+    for (const auto &argument : arguments()) {
+        const auto type = argument->data_type();
+        const auto element = type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) :
+            type.id() == duckdb::LogicalTypeId::ARRAY ? duckdb::ArrayType::GetChildType(type) :
+            throw std::invalid_argument("ZipWith requires native LIST/ARRAY inputs");
+        const auto facts = argument->type_annotations();
+        validate_type_annotations(type, facts);
+        parameters.emplace_back(AnnotatedType(element, facts ? facts->children().at(0) : TypeAnnotationsPtr{}), true);
+    }
+    auto bound = binder(function(), parameters);
+    if (!bound) throw std::logic_error("native ZipWith lambda binder returned null");
+    auto access = CurrentAccess::get();
+    return NodeFactory<ZipWith>::make(access, left(), right(), bound);
+}
 PlanningBorrow<const HigherOrderFunction> MapFilter::bind_internal(const BindFunction &binder) const {
     auto access = CurrentAccess::get();
     const auto type = argument()->data_type();

@@ -1,3 +1,4 @@
+#include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 /*
@@ -55,8 +56,24 @@ d::unique_ptr<d::Expression> program(d::Connection &connection, Kind kind, const
     Args args;
     for (size_t i = 0; i < types.size(); ++i) args.push_back(d::make_uniq<d::BoundReferenceExpression>(types[i].native_type, i));
     if (kind == Kind::FromArrays) {
-        if (types.size() != 2 || types[0].native_type.id() != d::LogicalTypeId::LIST || types[1].native_type.id() != d::LogicalTypeId::LIST)
-            throw std::invalid_argument("MapFromArrays native binding requires two LIST inputs");
+        if (types.size() != 2)
+            throw std::invalid_argument("MapFromArrays native binding requires two collection inputs");
+        for (size_t i = 0; i < types.size(); ++i) {
+            const auto &source = types[i].native_type;
+            if (source.id() == d::LogicalTypeId::LIST) continue;
+            if (source.id() != d::LogicalTypeId::ARRAY || d::ArrayType::IsAnySize(source))
+                throw std::invalid_argument("MapFromArrays native binding requires LIST or fixed ARRAY inputs");
+            const auto target = d::LogicalType::LIST(d::ArrayType::GetChildType(source));
+            // Only native representation conversion is permitted here. Keep
+            // original ARRAY dimensions in the provider's input identity, and
+            // never substitute a registered cast that can alter element values.
+            bool original = false;
+            connection.context->RunFunctionInTransaction([&] {
+                original = !d::CastFunctionSet::Get(*connection.context).CanOverrideDefaultCast(source, target);
+            });
+            if (!original) throw std::invalid_argument("MapFromArrays requires the builtin ARRAY-to-LIST representation cast");
+            args[i] = bind_native_cast(connection, std::move(args[i]), target);
+        }
         return builtin(connection, "map", std::move(args));
     }
     if (types.size() != 1 || types[0].native_type.id() != d::LogicalTypeId::MAP)

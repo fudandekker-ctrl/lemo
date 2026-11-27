@@ -195,11 +195,16 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             "Expand requires its actual complete same-query parent output");
         require(access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
             access.cast<const NativeShuffledPlanningRDD>(parent) || access.cast<const NativeJoinPlanningRDD>(parent) ||
+            access.cast<const NativeCartesianPlanningRDD>(parent) || access.cast<const NativeWindowPlanningRDD>(parent) ||
+            access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent) ||
             access.cast<const NativeBroadcastJoinPlanningRDD>(parent) || access.cast<const NativeAggregatePlanningRDD>(parent) ||
             access.cast<const NativeLocalTablePlanningRDD>(parent) || access.cast<const NativeRangePlanningRDD>(parent) ||
             access.cast<const NativeOneRowPlanningRDD>(parent) || access.cast<const NativeEmptyPlanningRDD>(parent) ||
             access.cast<const NativeUnionPlanningRDD>(parent) || access.cast<const NativeCoalescedPlanningRDD>(parent),
             "Expand parent has no installed complete-output qualification");
+        if (const auto window = access.cast<const NativeWindowPlanningRDD>(parent)) window->validate();
+        if (access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent))
+            qualify_native_collection_final_output(*parent);
         const auto layout = native_rdd_output_layout(parent);
         layout->validate(*parent, native_rdd_task_output_schema(*parent));
         require(access.cast<const c::UnknownPartitioning>(expand->output_partitioning()) && expand->output_ordering().empty(),
@@ -217,15 +222,28 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         }
         return; // Native compilation and Worker restoration revalidate no-throw projection fields.
     }
+    const bool collection_final = access.cast<const NativeCollectLimitPlanningRDD>(parent) ||
+        access.cast<const NativeCollectTailPlanningRDD>(parent);
+    if (collection_final) {
+        qualify_native_collection_final_output(*parent);
+        require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
+            (access.cast<const e::BaseLimitExec>(node) && limit_binding) ||
+            (access.cast<const e::SortExec>(node) && sort_binding)),
+            "native collection Final requires actual P/F or a bound Limit/Sort consumer");
+        for (const auto &expression : node->expressions()) require(expression && expression->deterministic(),
+            "native collection Final requires deterministic local consumers");
+    }
     const auto topk = e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(parent);
     const auto coalesced = parent ? find_native_coalesced_input(*parent) : nullptr;
     const auto union_rdd = parent ? find_native_union_input(*parent) : nullptr;
     const auto window = parent ? find_native_window_input(*parent) : nullptr;
     if (window) {
-        require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node)) && !sort_binding && !limit_binding,
-            "native Window supports actual Project/Filter consumers only");
+        require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
+            (access.cast<const e::BaseLimitExec>(node) && limit_binding) ||
+            (access.cast<const e::SortExec>(node) && sort_binding)),
+            "native Window requires actual P/F or a bound Limit/Sort consumer");
         for (const auto &expression : node->expressions()) require(expression && expression->deterministic(),
-            "native Window requires deterministic Project/Filter consumers");
+            "native Window requires deterministic consumers");
     }
     if (union_rdd) {
         require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
@@ -280,15 +298,19 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             (access.cast<const e::BaseLimitExec>(node) && limit_binding) ||
             (access.cast<const e::SortExec>(node) && sort_binding)),
             "OneRowRelation requires actual P/F or a bound Limit/Sort consumer");
-    if(parent && e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(parent))
-        require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node)),
-            "Cartesian consumers support Project/Filter only");
+    if(parent && access.cast<const NativeCartesianPlanningRDD>(parent))
+        // Sort/Limit consume the complete pair output via the existing typed
+        // cutoff. They must not be replayed inside either map preparation.
+        require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
+            (access.cast<const e::BaseLimitExec>(node) && limit_binding) ||
+            (access.cast<const e::SortExec>(node) && sort_binding)),
+            "Cartesian requires actual P/F or a bound Limit/Sort consumer");
     require(node && parent &&
         (e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(parent) ||
          (e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(parent)) || e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(parent) ||
-         e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(parent) || topk || coalesced || union_rdd || window) &&
+         e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(parent) || topk || collection_final || coalesced || union_rdd || window) &&
         parent->services() == services && parent->context() == context,
         "native narrow backend requires its real same-query parent RDD");
 }

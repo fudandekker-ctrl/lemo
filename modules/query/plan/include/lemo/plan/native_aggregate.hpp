@@ -4,16 +4,25 @@
 #include <string>
 
 namespace lemo {
+// Source RegrCount is replaced by Count over its numeric pair before this
+// native contract. The other regression functions retain native kernels.
+inline bool native_regression_aggregate(const std::string &name) {
+    return name=="regr_avgx" || name=="regr_avgy" || name=="regr_slope" || name=="regr_intercept" ||
+        name=="regr_r2" || name=="regr_sxx" || name=="regr_syy" || name=="regr_sxy";
+}
+inline bool native_bitwise_aggregate(const std::string &name) {
+    return name=="bit_and" || name=="bit_or" || name=="bit_xor";
+}
 // Names and arity only: native Binder owns argument and result typing.
 inline void native_aggregate_contract(const std::string &name, size_t arguments, bool distinct) {
     if(name=="count_star") {
         if(arguments || distinct)throw std::invalid_argument("native count_star arguments/distinct");
         return;
     }
-    const bool pair=name=="covar_samp" || name=="covar_pop" || name=="corr" || name=="regr_avgx" || name=="regr_avgy";
+    const bool pair=name=="covar_samp" || name=="covar_pop" || name=="corr" || native_regression_aggregate(name);
     const bool single=name=="count" || name=="sum" || name=="avg" || name=="min" || name=="max" ||
         name=="stddev_samp" || name=="stddev_pop" || name=="var_samp" || name=="var_pop" ||
-        name=="bool_and" || name=="bool_or";
+        name=="bool_and" || name=="bool_or" || native_bitwise_aggregate(name);
     if((pair && arguments==2) || (single && arguments==1))return;
     throw std::invalid_argument("unsupported native aggregate name/arity");
 }
@@ -33,6 +42,11 @@ inline void native_window_contract(const std::string &name, size_t arguments, bo
         if(filter)throw std::invalid_argument("FILTER requires aggregate window");
         const bool valid=ranking?arguments==0:(name=="lag" || name=="lead")?arguments>=1 && arguments<=3:name=="nth_value"?arguments==2:arguments==1;
         if(!valid)throw std::invalid_argument("native window argument count");
+    } else if(name=="first" || name=="any_value" || name=="last") {
+        // Native First uses first (respect NULLs) or any_value (ignore NULLs).
+        // Last uses its separately authenticated native NULL policy.
+        // Keep their Window admission separate from grouped aggregate policy.
+        if(arguments!=1)throw std::invalid_argument("native First/Last Window argument count");
     } else native_aggregate_contract(name,arguments,false);
 }
 } // namespace lemo

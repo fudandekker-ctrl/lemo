@@ -31,4 +31,11 @@ Expression::Rule AnsiDateTimeOperations::transform() const {
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));
     };
 }
+Expression::Rule AnsiGetDateFieldOperations::transform() const {
+    return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+        if (!expression->children_resolved()) return {};
+        auto result = helper->apply(expression);
+        return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));
+    };
+}
 } // namespace lemo::catalyst
