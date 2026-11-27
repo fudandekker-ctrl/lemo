@@ -2,6 +2,14 @@
 
 本页维护 LogicalPlan 组成模块的移植状态与接口。[框架设计](../design/planning/spark-framework.md)拥有目标，[固定清单](spark-porting.md#logical-nodes)拥有上游范围，[路线图](../development/roadmap.md#spark-framework-migration)拥有阶段。当前已组合正式 LogicalPlan 主类与叶/单子/双子形状，保留 AnalysisHelper、SubqueryExpression 基础、统计/唯一键/约束组成及 Join 类型与提示描述；OneRowRelation、Project、Filter、Join、GlobalLimit/LocalLimit/Offset/Tail、Sort、Aggregate、Intersect/Except、SubqueryAlias/Distinct 与 Hint 节点及别名排序投影已加入。具体 LP 家族、完整访客、Analyzer、完整性验收和生产消费者仍未接通。
 
+## 标准 SQL 的逐算子补全
+
+PG adapter 与 LP 的完整两层映射、节点筛选及逐项缺口统一维护在[规划内核的两层对账](planning-kernel.md#bound-pg-lp-coverage)，不另建第二份节点状态表。本范围止于 adapter 与永久 LP；已有 PP 可复用，缺少 PP 的组合在下游准入处明确拒绝，不以此缩减合法 LP。streaming 与不必要的 Spark 专用节点不主动补齐。
+
+纳入范围的 LP 实例合同尽量 1:1 采用固定 Spark 4.0.1；类型、函数、转换及局部计算语义由 DuckDB 提供，PG 已绑定表示经 adapter 适配。字段/children/expressions/output、resolved、复制/替换、规范化、约束及行数分别核对，保留差异须有依据。实例合同与 companion 帮助方法分开记账；例如 Project 的 `matchSchema` 用于 Dataset schema 协调，不能因未找到此方法就推断 SELECT 投影节点缺失，也不能把 Spark ANSI store assignment 政策直接当作 DuckDB 语义。
+
+本轮已核读 Project/Filter 的固定实现、LogicalPlanSuite 中 false Filter 行数上界、ConstraintPropagationSuite 的 Filter/Project 约束及 ColumnPruningSuite 的列裁剪组合。上游实现副本已与固定提交逐字节核对；本地已读实例输出、resolved、复制、约束、canonicalize 和 `Builder::build_block` 的 WHERE/HAVING/Project 构造。完整相关测试及 PG 表达式域尚未核完，不能由这些静态核对声明整项完成。按用户要求不编译、不运行测试。
+
 ## 固定模块与当前状态
 
 底稿统一为 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读固定归档的 LogicalPlan.scala、AnalysisHelper.scala、AnalysisHelperSuite.scala，读取 LogicalPlanSuite 中 transform、streaming、maxRows 与惰性表达式集合场景；同时核对被组合的统计和约束接口。未读完整的实现与未迁测试不能算作已完成。

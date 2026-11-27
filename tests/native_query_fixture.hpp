@@ -247,8 +247,8 @@ inline NativeQuery window_set_consumer_query(const TableDefinition &source,Nativ
 }
 
 // Existing native SUM return bridge, across positional UNION ALL. Ordinary
-// columns retain PG's common type; only actual HUGEINT/public NUMERIC slots
-// ask the native set-type binder. Profiles 4/5 keep internal nested consumers.
+// columns and HUGEINT/public NUMERIC slots use the native set-type binder.
+// Profiles 4/5 keep internal nested consumers; 7 explicitly casts ordinary keys.
 inline NativeQuery union_native_bridge_query(const TableDefinition &source,unsigned profile) {
     auto query=scan_query_fixture("union_bridge",source);query.native_query_version=20;
     auto &block=query.native_blocks[0];
@@ -272,7 +272,13 @@ inline NativeQuery union_native_bridge_query(const TableDefinition &source,unsig
         right.projections.back().expression=std::make_shared<const BoundExpression>(std::move(value));
     }
     NativeQueryBlock operation;operation.kind=NativeQueryKind::UnionAll;operation.left=1;operation.right=2;operation.output_schema=block.output_schema;
-    if(profile==7)operation.output_schema[0].type={TypeKind::Double};
+    if(profile==7) {
+        for(auto *branch:{&left,&right}) {
+            branch->projections[0].expression=cast_expression(branch->projections[0].expression,{TypeKind::Double});
+            branch->output_schema[0].type={TypeKind::Double};
+        }
+        operation.output_schema[0].type={TypeKind::Double};
+    }
     query.native_blocks={left,right,operation};query.native_root=3;
     if(profile==4) {
         query.native_blocks[2].parent=5;

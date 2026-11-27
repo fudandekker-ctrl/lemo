@@ -158,7 +158,8 @@ void validate_native_composition(const NativeQuery &p) {
             require(b.left && b.right && b.left<id && b.right<id && b.inputs.empty() && b.joins.empty() && !b.join_root && b.projections.empty() && !b.filter && !b.having && b.groups.empty() && !b.aggregation && !b.distinct,"native set block shape");
             const auto &l=p.native_blocks[b.left-1].output_schema,&r=p.native_blocks[b.right-1].output_schema;
             require(l.size()==r.size() && l.size()==b.output_schema.size(),"native set width");
-            // PG owns common output type selection. DuckDB applies its binding casts.
+            // PG declares the frontend schema; native LP binding independently
+            // derives the computational common type from actual branch outputs.
             inputs.push_back(b.output_schema);
         }
         std::set<uint32_t> nullable;

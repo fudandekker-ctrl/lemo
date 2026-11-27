@@ -2076,6 +2076,108 @@ void duckdb_comparison_coercion(d::Connection &connection) {
     // A failed native bind must leave the query-local construction usable.
     verify(integer_expression(1),cast_expression(integer_expression(2),{TypeKind::Integer}),"<>","1::BIGINT <> 2::INTEGER");
 }
+// Spark 4.0.1 SetOperation/Union/Intersect/Except retain the relational
+// contract. DuckDB 2.0.0 bind_setop_node.cpp owns each native common type.
+// Compare with real SQL binding, including ordinary non-return-bridge columns.
+void duckdb_set_common_types(d::Connection &connection) {
+    const auto query_for = [&](Expression left, Expression right, NativeQueryKind kind,
+            const DataType &declared) {
+        auto query=test::scan_query_fixture("unused_set_source",
+            TableDefinition({},{{1,"v",{TypeKind::BigInt},true}}));
+        query.relational->relations.clear();
+        query.native_query_version=20;
+        const auto branch = [](Expression value) {
+            NativeQueryBlock block;
+            block.parent=3;
+            block.projections={{"v",value}};
+            block.output_schema={{1,"v",value->type,value->nullable}};
+            return block;
+        };
+        NativeQueryBlock set;
+        set.kind=kind;set.left=1;set.right=2;
+        set.output_schema={{1,"v",declared,true}};
+        query.native_blocks={branch(left),branch(right),set};query.native_root=3;
+        return query;
+    };
+    struct Operand { Expression expression; std::string sql; };
+    const std::vector<std::pair<Operand,Operand>> operands{
+        {{cast_expression(integer_expression(7),{TypeKind::Integer}),"7::INTEGER"},
+            {integer_expression(8),"8::BIGINT"}},
+        {{cast_expression(integer_expression(7),{TypeKind::Decimal,12,2}),"7::DECIMAL(12,2)"},
+            {cast_expression(integer_expression(8),{TypeKind::Decimal,14,4}),"8::DECIMAL(14,4)"}},
+        {{null_expression({TypeKind::Date}),"NULL::DATE"},
+            {null_expression({TypeKind::Timestamp}),"NULL::TIMESTAMP"}},
+        {{cast_expression(integer_expression(7),{TypeKind::Float}),"7::FLOAT"},
+            {cast_expression(integer_expression(8),{TypeKind::Double}),"8::DOUBLE"}},
+        {{null_expression({TypeKind::BigInt}),"NULL::BIGINT"},
+            {null_expression({TypeKind::Integer}),"NULL::INTEGER"}}
+    };
+    const std::vector<std::pair<NativeQueryKind,std::string>> operations{
+        {NativeQueryKind::UnionAll,"UNION ALL"},
+        {NativeQueryKind::UnionDistinct,"UNION"},
+        {NativeQueryKind::IntersectDistinct,"INTERSECT"},
+        {NativeQueryKind::IntersectAll,"INTERSECT ALL"},
+        {NativeQueryKind::ExceptDistinct,"EXCEPT"},
+        {NativeQueryKind::ExceptAll,"EXCEPT ALL"}
+    };
+    for(const auto &operation:operations)for(const auto &pair:operands) {
+        auto reference=connection.Query("SELECT "+pair.first.sql+" "+operation.second+" SELECT "+pair.second.sql);
+        check(!reference->HasError() && reference->types.size()==1,
+            "independent DuckDB set-operation reference must bind");
+        const auto expected=reference->types[0];
+        const auto query=query_for(pair.first.expression,pair.second.expression,operation.first,
+            encode_duckdb_type(expected));
+        const auto plan=build_catalyst_query(connection,query);
+        size_t sets=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            const auto united=planning_cast<const c::Union>(node);
+            const auto intersected=planning_cast<const c::Intersect>(node);
+            const auto excepted=planning_cast<const c::Except>(node);
+            if(!united && !intersected && !excepted)return;
+            ++sets;
+            check(node->resolved() && node->output().size()==1 &&
+                node->output()[0]->data_type().EqualsIncludingCollation(expected),
+                "standard set node uses DuckDB's actual SQL common type");
+            const auto left=node->children()[0]->output(),right=node->children()[1]->output();
+            check(left[0]->data_type().EqualsIncludingCollation(expected) &&
+                right[0]->data_type().EqualsIncludingCollation(expected) &&
+                left[0]->expr_id()!=right[0]->expr_id(),
+                "both aligned operands keep the native common type and independent identities");
+            if(intersected)check(intersected->is_all()==(operation.first==NativeQueryKind::IntersectAll),
+                "INTERSECT common-type preparation preserves ALL");
+            if(excepted)check(excepted->is_all()==(operation.first==NativeQueryKind::ExceptAll),
+                "EXCEPT common-type preparation preserves ALL");
+        });
+        check(sets==1,"native common-type preparation keeps exactly one standard set node");
+    }
+    // A provisional PG result type must not turn distinct BIGINTs into the
+    // same DOUBLE before duplicate/equality processing. Keep the inconsistent
+    // declaration inside a derived block so its native domain can be inspected.
+    for(const auto &operation:operations) {
+        auto query=query_for(integer_expression(9007199254740992LL),integer_expression(9007199254740993LL),
+            operation.first,{TypeKind::Double});
+        rejects([&]{build_catalyst_query(connection,query);},"expression type disagrees with PG output");
+        query.native_blocks[2].parent=4;
+        NativeQueryBlock outer;
+        outer.inputs={{0,3,"s",query.native_blocks[2].output_schema}};
+        outer.joins={{1,0,0,NativeJoinKind::Inner,{}}};outer.join_root=1;
+        outer.projections={{"constant",integer_expression(1)}};
+        outer.output_schema={{1,"constant",{TypeKind::BigInt},false}};
+        query.native_blocks.push_back(outer);query.native_root=4;
+        const auto plan=build_catalyst_query(connection,query);
+        size_t sets=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(!planning_cast<const c::Union>(node) && !planning_cast<const c::Intersect>(node) &&
+                    !planning_cast<const c::Except>(node))return;
+            ++sets;
+            check(node->output()[0]->data_type()==d::LogicalType::BIGINT,
+                "derived set operations must retain native BIGINT equality despite PG DOUBLE metadata");
+            for(const auto &child:node->children())check(child->output()[0]->data_type()==d::LogicalType::BIGINT,
+                "ordinary branch values must not acquire a PG-selected floating conversion");
+        });
+        check(sets==1,"public type refusal must leave subsequent derived set binding usable");
+    }
+}
 void union_native_return_bridge(d::Connection &connection) {
     const TableDefinition source({"union-native-must-not-open.parquet"},
         {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
@@ -2089,7 +2191,7 @@ void union_native_return_bridge(d::Connection &connection) {
                 ++unions;check(united->output().size()==2 && united->output()[1]->data_type()==expected,
                     "UNION ALL must retain its actual native common return type");
                 if(profile==7)check(united->output()[0]->data_type()==d::LogicalType::DOUBLE,
-                    "ordinary UNION column must retain PG's common type even when native children both use BIGINT");
+                    "ordinary UNION column must retain the DOUBLE type explicitly bound in both children");
                 for(const auto &child:united->children())check(child->output()[1]->data_type()==expected,
                     "UNION ALL branch casts must bind the same actual common type");
             }
@@ -2167,7 +2269,7 @@ void set_native_return_bridge(d::Connection &connection) {
                         (left[1]->nullable() && right[1]->nullable()):left[1]->nullable());
                 check(node->output()[1]->nullable()==nullable,"set node retains standard output NULL contract");
                 if(profile==7)check(node->output()[0]->data_type()==d::LogicalType::DOUBLE,
-                    "ordinary set columns retain PG common type");
+                    "ordinary set columns retain their explicitly bound DOUBLE type");
             });
             const size_t occurrences=profile==4?2:1;
             check(sets==occurrences && distincts==(kind==NativeQueryKind::UnionDistinct?occurrences:0),
@@ -2344,7 +2446,7 @@ int main(int argc,char **argv) {
     try { const bool types_only=argc==2 && std::string(argv[1])=="--type-coercion";
         if(argc!=1 && !types_only)throw std::invalid_argument("expected --type-coercion or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

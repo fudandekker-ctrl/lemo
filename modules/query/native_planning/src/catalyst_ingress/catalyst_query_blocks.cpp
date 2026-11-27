@@ -229,7 +229,7 @@ c::LogicalPlan::Ptr Builder::align_public_result(const NativeQueryBlock &block,c
 }
 
 c::LogicalPlan::Ptr Builder::align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child,
-        const std::vector<std::optional<c::AnnotatedType>> &native_targets) {
+        const std::vector<c::AnnotatedType> &native_targets) {
     auto access=execution::CurrentAccess::get();
     const auto output=child->output();
     require(output.size()==block.output_schema.size() && native_targets.size()==output.size(),"Catalyst ingress set branch width");
@@ -237,15 +237,13 @@ c::LogicalPlan::Ptr Builder::align_set_branch(const NativeQueryBlock &block,c::L
     for (size_t i=0;i<output.size();++i) {
         c::Expression::Ptr value=output[i];
         const auto &native=native_targets[i];
-        const auto target=native?native->native_type:decode_duckdb_type(block.output_schema[i].type);
-        // Ordinary columns keep PG's selected type. Only an existing native
-        // return bridge uses the common type bound from both actual children.
+        const auto &target=native.native_type;
+        // The native common type and merged annotations come from both
+        // actual branch outputs, independently of PG's declared result type.
         if (!value->data_type().EqualsIncludingCollation(target) ||
-                (native && !(c::AnnotatedType(value->data_type(),value->type_annotations())==*native))) {
-            require(value->data_type()!=d::LogicalType::HUGEINT || native.has_value(),
-                "Catalyst native HUGEINT set alignment requires common-type binding");
+                !(c::AnnotatedType(value->data_type(),value->type_annotations())==native)) {
             auto cast=c::NodeFactory<c::Cast>::make(access,value,target);
-            if(native)cast=cast->with_target_annotations(native->annotations);
+            cast=cast->with_target_annotations(native.annotations);
             value=CatalystExpressionCompiler(connection_,c::AttributeSeq(output)).bind_cast(cast);
         }
         projected.push_back(c::NodeFactory<c::Alias>::make(access,value,block.output_schema[i].name));
@@ -264,11 +262,14 @@ c::LogicalPlan::Ptr Builder::build_set(const NativeQuery &query,const NativeQuer
     const auto left_output=left->output(),right_output=right->output();
     const auto width=block.output_schema.size();
     require(left_output.size()==width && right_output.size()==width,"Catalyst ingress set branch width");
-    std::vector<std::optional<c::AnnotatedType>> native_targets(width);
+    std::vector<c::AnnotatedType> native_targets;
+    native_targets.reserve(width);
     {
         // All positional set nodes compare/produce the same bound tuple.
-        // Native return bridges therefore need common types before either
-        // UNION or INTERSECT/EXCEPT; execution qualification is downstream.
+        // Derive every column from the actual bound children, as DuckDB's
+        // Binder::BindNode(SetOperationNode) does. PG's declared schema is
+        // an interface contract, not the native equality/coercion domain.
+        // Execution qualification remains downstream.
         const auto &left_schema=query.native_blocks.at(block.left-1).output_schema;
         const auto &right_schema=query.native_blocks.at(block.right-1).output_schema;
         require(left_schema.size()==width && right_schema.size()==width,"Catalyst ingress set declared branch width");
@@ -279,15 +280,14 @@ c::LogicalPlan::Ptr Builder::build_set(const NativeQuery &query,const NativeQuer
                     decode_duckdb_type(declared.type)==d::LogicalType::DECIMAL(38,0);
             };
             const bool left_bridge=bridged(left_output[i],left_schema[i]),right_bridge=bridged(right_output[i],right_schema[i]);
-            if(!left_bridge && !right_bridge)continue;
             require((left_output[i]->data_type()!=d::LogicalType::HUGEINT || left_bridge) &&
                 (right_output[i]->data_type()!=d::LogicalType::HUGEINT || right_bridge),
                 "native set branch has an invalid public return bridge");
             const auto target=compiler.find_set_operation_type({
                 c::AnnotatedType(left_output[i]->data_type(),left_output[i]->type_annotations()),
                 c::AnnotatedType(right_output[i]->data_type(),right_output[i]->type_annotations())},true);
-            require(target.has_value(),"native set return bridge has no common type");
-            native_targets[i].emplace(*target);
+            require(target.has_value(),"native set operation has no common type");
+            native_targets.push_back(*target);
         }
     }
     left=align_set_branch(block,left,native_targets);

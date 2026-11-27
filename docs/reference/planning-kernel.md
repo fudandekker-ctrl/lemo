@@ -768,15 +768,22 @@ PG 17.4 / `REL_17_4` 的 `nodeUnique.c::ExecUnique`（有序组首行）、
 标准合同为固定 Spark 4.0.1 的 SetOperation、Union、Intersect、Except：按位置/等宽同类型，
 两侧身份独立，ALL 由真实节点保留，UNION DISTINCT 使用 Distinct(Union)。
 Union 合并 NULL 性，Intersect 取两侧 nullable 的交集，Except 继承左侧；不在 adapter 复写这些节点合同。
-现有 native HUGEINT 与公开 DECIMAL(38,0) 返回桥先按实际两侧求共同类型，现已用于全部六种 kind，
-不以 HASH/排序/PP 资格阻止 LP。普通列仍按 PG 已定共同类型转换，非法返回桥拒绝，
-公开导出转换留在最终边界；共同类型自身为 DECIMAL 时的必要分支转换仍由原生 Cast binder 负责。
+全部六种 kind 的每个位置都按实际两侧的 DuckDB 类型求共同类型并合并类型注释，
+再由原生 Cast binder 对齐分支；PG 声明的输出类型不决定集合的内部计算和比较域。
+既有 native HUGEINT 与公开 DECIMAL(38,0) 返回桥继续核对，非法配对拒绝，公开导出转换留在最终边界；
+普通公开类型不兼容时明确拒绝，不为迎合 PG 声明在集合内部加入可能改变去重语义的 Cast。
+不以 HASH/排序/PP 资格阻止 LP，公共类型自身为 DECIMAL 时的必要分支转换仍保留。
 
 实读固定 Spark `basicLogicalOperators.scala` 与 `TypeCoercionSuite.scala` 的
 WidenSetOperationTypes（Union/Except/Intersect、decimal 与输出引用）断言；
 实读 DuckDB 2.0.0 `bind_setop_node.cpp` 的逐位置 ForceMaxLogicalType，复用本地
 `find_native_set_operation_type` 与 `widen_set_operation_test.cpp` 的类型服务/反例断言。
 类型算法保已有 DuckDB 适配，不移植 JVM 类型规则，不新增协议或执行实现。
+`duckdb_set_common_types` 新增普通 INTEGER/BIGINT、DECIMAL 精度/scale、DATE/TIMESTAMP、FLOAT/DOUBLE、
+typed NULL 的六种 kind 结构断言，对照实际 DuckDB SQL 的输出类型；另检查 DOUBLE 精确整数边界（2^53）附近的 BIGINT 普通列
+不会被 PG 的 DOUBLE 声明提前转换，以及公开类型拒绝后仍能构造派生集合。仅写入测试源码，未编译、未运行。
+共享 native 返回桥夹具的 DOUBLE profile 现在显式保留分支 Cast，不再用 PG 输出声明隐式改变内部类型。
+Cast 的 NULL 性仍沿用现有保守 true，不把节点的 NULL 性合并合同宣称为转换前精确非 NULL 证明。
 `set_native_return_bridge` 补齐五种 kind 的混合 BIGINT、typed NULL、真实 DECIMAL、
 不对称 NULL性、嵌套/派生、ALL/Distinct、导出位置和坏配对断言源码；未编译、未运行。
 
@@ -910,7 +917,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | JoinExpr / USING / NATURAL / comma FROM | 标准 Join；PG 已绑定等值条件/合并列应落到条件和 Project；comma 用 Inner+TRUE | 四类 Join 有接线；所有 USING/NATURAL、外连接合并列组合尚未逐项证明，不将有分支写成全覆盖 |
 | RTE_SUBQUERY | 子 Builder 独立身份，再按父输入位置映射 | 已接；深层 scope/类型注释是剩余核对项 |
 | LATERAL subquery | LateralSubquery/OuterReference + LateralJoin | Query24 已描述；只识别单一 RHS input，复合右子树、相关 VALUES/表函数仍缺接线 |
-| UNION/INTERSECT/EXCEPT、ALL | 按位置 Project 对齐后用标准集合节点；UNION DISTINCT 为 Distinct(Union) | 六种集合 kind 均使用标准节点；既有 native 返回桥的共同类型绑定已补齐六种 kind（LP-BOUND-14），普通列保 PG 共同类型；运行未验 |
+| UNION/INTERSECT/EXCEPT、ALL | 按位置 Project 对齐后用标准集合节点；UNION DISTINCT 为 Distinct(Union) | 六种集合 kind 均使用标准节点；全部列的 DuckDB 共同类型绑定覆盖六种 kind（LP-BOUND-14），公开不兼容明确拒绝；运行未验 |
 | GROUP BY / Aggref | Aggregate + AggregateExpression；保 DISTINCT、FILTER、全参数元组 | 已登记函数接线；有有限函数/类型门禁，不是所有 PG aggregate |
 | ROLLUP/CUBE/GROUPING SETS / GROUPING | 有序 grouping-set 描述 → GroupingSets 表达式 → 标准 Expand/Aggregate 降低；Grouping 位组合 | 本轮多键、重复/空集合、HAVING、多参数接入；共享求值和所有表达式组合尚未证明 |
 | windowClause / WindowFunc | 标准 Window；提取键并保公开 slot 身份 | LP-BOUND-17/18 补输入/键、分数排名与 canonical 聚合/FILTER；完整函数/帧及专属 provider 最小性仍归下节 |
@@ -1014,7 +1021,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-17 | 已接线；Window 输入与键，运行未验 | OneRowRelation 可作 child；非恒定计算键用 Project 提取、确定性键复用，常量原样保留；无 ORDER 排名用内部常量顺序；不在入口编译完整 task-local Window | 结构断言含无 FROM/三种排名、计算键重复/方向/NULL、隐藏键恢复与无序聚合帧；函数/完整帧与易变描述仍归 LP-BOUND-07/09/10 |
 | LP-BOUND-16 | 已接线；materialized CTE，运行未验 | 复用现有 materialized 描述与标准 WithCTE/Def/Ref；仅扩 Def fence，按词法 owner 实例共享、各引用新身份；PG volatile 即使 NOT MATERIALIZED 也保共享 | 结构断言含双引用、重复 owner、祖先 owner、非物化对照，及内联/下推/复制/规范化 fence；递归和表达式全集分别保 LP-BOUND-06/07 |
 | LP-BOUND-15 | 已接线；DISTINCT ON/WITH TIES，运行未验 | 用标准 Window/Filter/Sort/Project 保分组首行与完整 peer；选行键物化复用，非键输出留末端；int8 计数用原生 BIGINT 排名比较 | 结构断言覆盖隐藏键/零列、排序/NULL、offset/zero/unbounded、普通 DISTINCT 及两者组合；一般计数表达式归 LP-BOUND-04，完整易变目标身份仍归 LP-BOUND-07/10 |
-| LP-BOUND-14 | 已接线；集合操作，运行未验 | 六种 set kind 的既有 HUGEINT→公开 DECIMAL 返回桥统一按实际两侧绑定 native 共同类型；保 ALL、位置/身份/NULL性，导出桥留最终边界 | 结构断言含混合类型、NULL性不对称、嵌套/派生及错误配对；普通表达式/类型全集仍归 LP-BOUND-07，PP 资格独立 |
+| LP-BOUND-14 | 已接线；集合操作，运行未验 | 六种 set kind 的全部列统一按实际两侧绑定 DuckDB 共同类型；保 ALL、位置/身份/NULL性，既有 HUGEINT 导出桥留最终边界，普通公开类型不兼容明确拒绝 | 结构断言含混合类型、NULL性不对称、嵌套/派生及错误配对；普通表达式/类型全集仍归 LP-BOUND-07，PP 资格独立 |
 | LP-BOUND-13 | 已接线；Aggregate/grouping，运行未验 | 保留声明键序与完整集合列表，接 HAVING、多参数 GROUPING、key-only/空全局 Aggregate；不扩协议 | 标准节点/位序结构断言与静态审查；聚合函数/类型、grouping-id 位宽及共享求值组合仍归 LP-BOUND-07/10，不等同于全域完成 |
 | LP-BOUND-12 | 已接线；VALUES，运行未验 | 标准 inline-table 的 foldable 合同保留；PG 非恒定行用 Project/OneRowRelation/Union，evaluator 仅决定可选常量物化 | 结构断言与静态审查；相关 VALUES 归 LP-BOUND-03，未知函数/类型归 LP-BOUND-07；不以 PP 能力作为准入条件 |
 | LP-BOUND-11 | 已接线；描述/输出，运行未验 | PG 零列 SELECT 复用既有 Project/OneRowRelation；去掉输出/派生 Schema 非空门禁，保留存储及来源 Schema 校验 | 独立交付零列查询、派生输入及零列集合操作的 DTO/ABI/LP 接线；结构断言已补、静态审查，不编译不运行；执行不在本子项范围 |

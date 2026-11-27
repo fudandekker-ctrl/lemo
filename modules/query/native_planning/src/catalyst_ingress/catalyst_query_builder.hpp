@@ -42,7 +42,7 @@ private:
     c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const;
     c::LogicalPlan::Ptr align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan);
     c::LogicalPlan::Ptr align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child,
-            const std::vector<std::optional<c::AnnotatedType>> &native_targets);
+            const std::vector<c::AnnotatedType> &native_targets);
     c::LogicalPlan::Ptr build_set(const NativeQuery &query,const NativeQueryBlock &block);
     bool offset_descriptor(const Expression &value) const;
     c::Expression::Ptr column_offset(const Expression &descriptor,const c::LogicalPlan::Attributes &input,
