@@ -1736,6 +1736,12 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto collection = compile_child(element->left());
         auto extraction = compile_child(element->right());
         result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slots);
+    } else if (access.cast<const c::Reverse>(expression) || access.cast<const c::Flatten>(expression)) {
+        if (!expression->resolved() || !expression->check_input_data_types().is_success())
+            throw std::invalid_argument("collection transform requires prepared operand types");
+        auto input = compile_child(expression->children()[0]);
+        result = access.cast<const c::Reverse>(expression) ? bind_native_reverse(connection_, std::move(input)) :
+            bind_native_flatten(connection_, std::move(input));
     } else if (access.cast<const c::ArrayContains>(expression) || access.cast<const c::ArrayPosition>(expression) ||
             access.cast<const c::ArraysOverlap>(expression)) {
         if (!expression->resolved() || !expression->check_input_data_types().is_success())

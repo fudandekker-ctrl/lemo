@@ -45,6 +45,40 @@ TypeAnnotationsPtr map_part_annotations(const Expression::Ptr &child, const duck
     return TypeAnnotations::collection(result, true, annotations ? annotations->children().at(ordinal) : TypeAnnotationsPtr{});
 }
 }
+TypeCheckResult Reverse::check_input_data_types() const {
+    const auto id = child()->data_type().id();
+    if (id != duckdb::LogicalTypeId::VARCHAR && id != duckdb::LogicalTypeId::LIST && id != duckdb::LogicalTypeId::ARRAY)
+        return {TypeCheckResult::Kind::Failure, "Reverse requires a prepared string or array", {}};
+    return {};
+}
+TypeCheckResult Flatten::check_input_data_types() const {
+    const auto type = child()->data_type();
+    if (type.id() == duckdb::LogicalTypeId::LIST || type.id() == duckdb::LogicalTypeId::ARRAY) {
+        const auto inner = type.id() == duckdb::LogicalTypeId::LIST ?
+            duckdb::ListType::GetChildType(type) : duckdb::ArrayType::GetChildType(type);
+        if (inner.id() == duckdb::LogicalTypeId::LIST || inner.id() == duckdb::LogicalTypeId::ARRAY) return {};
+    }
+    return {TypeCheckResult::Kind::Failure, "Flatten requires a prepared array of arrays", {}};
+}
+duckdb::LogicalType Flatten::data_type() const {
+    const auto type = child()->data_type();
+    if (!check_input_data_types().is_success()) throw std::invalid_argument("Flatten requires an array of arrays");
+    const auto inner = type.id() == duckdb::LogicalTypeId::LIST ?
+        duckdb::ListType::GetChildType(type) : duckdb::ArrayType::GetChildType(type);
+    // Concatenating fixed-width inner arrays has variable total cardinality.
+    return duckdb::LogicalType::LIST(inner.id() == duckdb::LogicalTypeId::LIST ?
+        duckdb::ListType::GetChildType(inner) : duckdb::ArrayType::GetChildType(inner));
+}
+TypeAnnotationsPtr Flatten::type_annotations() const {
+    const auto facts = child()->type_annotations();
+    const auto inner = facts ? facts->children().at(0) : TypeAnnotationsPtr{};
+    return TypeAnnotations::collection(data_type(), !inner || inner->contains_null().value_or(true),
+        inner ? inner->children().at(0) : TypeAnnotationsPtr{});
+}
+bool Flatten::nullable() const {
+    const auto facts = child()->type_annotations();
+    return child()->nullable() || !facts || facts->contains_null().value_or(true);
+}
 TypeCheckResult ArraysOverlap::check_input_data_types() const {
     const auto right_type = right()->data_type();
     if (right_type.id() != duckdb::LogicalTypeId::LIST && right_type.id() != duckdb::LogicalTypeId::ARRAY)
