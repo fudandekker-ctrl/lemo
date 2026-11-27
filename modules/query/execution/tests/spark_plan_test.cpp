@@ -1,4 +1,5 @@
 #include "lemo/execution/spark_plan.hpp"
+#include "lemo/execution/objects.hpp"
 #include "lemo/execution/multi_result_exec.hpp"
 #include "lemo/execution/datasources/v2/explain_only_spark_plan.hpp"
 #include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
@@ -299,11 +300,104 @@ void row_to_columnar_definition() {
     check(empty->state()->rows() == 0 && empty->state()->columnar() == 0 && empty->state()->broadcast() == 0,
         "RowToColumnar mock modes do not execute the child or synthesize conversion results");
 }
+// Abstract-trait probe only. Its leaf shape belongs to the fixture, not to
+// ObjectProducerExec; the real unary consumer below uses the same trait.
+class ObjectProducerProbe final : public e::ObjectProducingExecNode<e::LeafExecNode> {
+    using Shape = e::ObjectProducingExecNode<e::LeafExecNode>;
+    struct GCArgs { GCBase base; std::tuple<cppgc::Member<const c::Attribute>, cppgc::Member<const State>, bool> fields; };
+    friend struct c::NodeFactory<ObjectProducerProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, c::AttributePtr attribute, State::Ptr state, bool hide_output = false) {
+        if (!attribute || !state) throw std::invalid_argument("object producer probe requires its attribute and state");
+        return {e::LeafExecNode::prepare_base(access), {access.member(attribute), access.member(state), hide_output}};
+    }
+public:
+    ObjectProducerProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    // Source output is nonfinal: overriding it must not change the independent
+    // default producedAttributes or outputObjectType implementations.
+    Attributes output() const override { return fields_.get<2>() ? Attributes{} : Shape::output(); }
+    std::string node_name() const override { return "ObjectProducerProbe"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    c::AttributePtr output_obj_attr() const override { return c::CurrentAccess::get().local(fields_.get<0>()); }
+    Expressions expression_arguments() const override { return {output_obj_attr()}; }
+    Ptr copy_with_children(Children children) const override {
+        if (!children.empty()) throw std::invalid_argument("object producer probe is a leaf");
+        return make<ObjectProducerProbe>(output_obj_attr(), state(), fields_.get<2>());
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        if (expressions.size() != 1) throw std::invalid_argument("object producer probe expression arity");
+        auto attribute = c::CurrentAccess::get().cast<const c::Attribute>(expressions[0]);
+        if (!attribute) throw std::invalid_argument("object producer probe requires an attribute");
+        return make<ObjectProducerProbe>(attribute, state(), fields_.get<2>());
+    }
+    bool same_parameters(const SparkPlan &other) const override {
+        const auto &plan = static_cast<const ObjectProducerProbe &>(other);
+        return output_obj_attr()->fast_equals(*plan.output_obj_attr()) && fields_.get<2>() == plan.fields_.get<2>();
+    }
+    size_t parameter_hash() const override { return output_obj_attr()->hash_code() * 31 + fields_.get<2>(); }
+    e::PlanningRDD::Ptr do_execute() const override {
+        ++state()->rows();
+        throw std::logic_error("ObjectProducerProbe execution is not implemented (definition-only fixture)");
+    }
+private:
+    State::Ptr state() const { return c::CurrentAccess::get().local(fields_.get<1>()); }
+    c::PlanningFields<cppgc::Member<const c::Attribute>, cppgc::Member<const State>, bool> fields_;
+};
+void object_producer_definition() {
+    using Producer = e::ObjectProducerExec;
+    using Deserialize = e::DeserializeToObjectExec;
+    static_assert(std::is_abstract_v<Producer>);
+    static_assert(std::is_base_of_v<Producer, ObjectProducerProbe> && std::is_base_of_v<e::LeafExecNode, ObjectProducerProbe>);
+    static_assert(std::is_base_of_v<Producer, Deserialize> && std::is_base_of_v<e::UnaryExecNode, Deserialize>);
+    static_assert(std::is_convertible_v<const Deserialize *, const e::SparkPlan *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Producer &>().output_object_type()), c::AnnotatedType>);
+    const auto native_type = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
+    const auto annotations = c::TypeAnnotations::collection(native_type, false);
+    auto object = make<c::AttributeReference>("object", native_type, true, c::Metadata{}, c::ExprId::new_expr_id(),
+        std::vector<std::string>{"scope"}, annotations);
+    auto state = make<State>();
+    auto probe = make<ObjectProducerProbe>(object, state);
+    check(probe->output().size() == 1 && probe->output()[0] == object && probe->output()[0]->nullable() &&
+        probe->output()[0]->qualifier() == std::vector<std::string>{"scope"} &&
+        probe->produced_attributes() == c::AttributeSet(object) && probe->references().empty(),
+        "ObjectProducer defaults preserve the exact single output attribute and declare it produced");
+    check(probe->output_object_type() == c::AnnotatedType(native_type, annotations) && state->rows() == 0,
+        "ObjectProducer type getter retains native type and nested annotations without executing");
+    auto hidden = make<ObjectProducerProbe>(object, state, true);
+    check(hidden->output().empty() && hidden->produced_attributes() == c::AttributeSet(object) &&
+        hidden->output_object_type() == probe->output_object_type(),
+        "source producedAttributes and outputObjectType read outputObjAttr independently of overridable output");
+    check(probe->children().empty() && bool(cast<c::UnknownPartitioning>(probe->output_partitioning())) &&
+        probe->output_ordering().empty() && probe->clone()->fast_equals(*probe),
+        "ObjectProducer adds no child shape, distribution, ordering or execution mechanism to its actual base");
+    auto input = make<c::AttributeReference>("input", native_type, true, c::Metadata{}, c::ExprId::new_expr_id(),
+        std::vector<std::string>{}, annotations);
+    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{input}));
+    auto child = make<e::CoalesceExec>(1, leaf);
+    auto plan = make<Deserialize>(input, object, child);
+    const auto *role = dynamic_cast<const Producer *>(&*plan);
+    check(role && role->output() == e::SparkPlan::Attributes{object} && role->produced_attributes() == c::AttributeSet(object) &&
+        role->output_object_type() == c::AnnotatedType(native_type, annotations) && plan->output_obj_attr() == object &&
+        plan->references() == c::AttributeSet(input) && plan->child() == child &&
+        bool(cast<c::SinglePartition>(plan->output_partitioning())),
+        "DeserializeToObject retains its public case field, unary shape, child properties and source producer role");
+    auto copied = cast<Deserialize>(plan->clone());
+    check(copied && copied->output_obj_attr() == object && copied->output_object_type() == role->output_object_type() &&
+        copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code(), "actual object node clone preserves the trait's source defaults");
+    bool unsupported = false;
+    try { probe->execute(); }
+    catch (const std::logic_error &error) { unsupported = std::string(error.what()).find("ObjectProducerProbe execution is not implemented") != std::string::npos; }
+    check(unsupported && state->rows() == 1, "ObjectProducer supplies no executor or fabricated result for its fixture");
+}
 void run() {
     multi_result_definition();
     explain_only_definition();
     attach_distributed_sequence_definition();
     row_to_columnar_definition();
+    object_producer_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");

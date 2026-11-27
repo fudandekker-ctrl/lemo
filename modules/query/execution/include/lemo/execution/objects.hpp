@@ -17,28 +17,26 @@
 // C++ adaptation of Spark 4.0.1 objects.scala:49-101,
 // commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/execution/spark_plan.hpp"
+#include "lemo/execution/object_producer_exec.hpp"
 namespace lemo::execution {
 // The source single-object output uses native types/expressions here. JVM safe
 // row generation and object codecs are not introduced into the Task pipeline.
-class DeserializeToObjectExec final : public UnaryExecNode {
+class DeserializeToObjectExec final : public ObjectProducingExecNode<UnaryExecNode> {
+    using Shape = ObjectProducingExecNode<UnaryExecNode>;
     struct GCArgs { GCBase base; std::tuple<cppgc::Member<const catalyst::Expression>, cppgc::Member<const catalyst::Attribute>> fields; };
     friend struct catalyst::NodeFactory<DeserializeToObjectExec>;
     static GCArgs prepare(PlanningOwnerAccess &, catalyst::Expression::Ptr, catalyst::AttributePtr, Ptr);
 public:
     DeserializeToObjectExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : UnaryExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+        : Shape(access, std::move(args.base)), fields_(std::move(args.fields)) {}
     catalyst::Expression::Ptr deserializer() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
-    catalyst::AttributePtr output_obj_attr() const { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
-    Attributes output() const override { return {output_obj_attr()}; }
-    catalyst::AttributeSet produced_attributes() const override { return catalyst::AttributeSet(output_obj_attr()); }
-    duckdb::LogicalType output_object_type() const { return output_obj_attr()->data_type(); }
+    catalyst::AttributePtr output_obj_attr() const override { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     std::string node_name() const override { return "DeserializeToObject"; }
     std::string arg_string(size_t n) const override { return deserializer()->simple_string(n); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
-    void Trace(cppgc::Visitor *v) const override { UnaryExecNode::Trace(v); fields_.Trace(v); }
+    void Trace(cppgc::Visitor *v) const override { Shape::Trace(v); fields_.Trace(v); }
 protected:
     Expressions expression_arguments() const override { return {deserializer(), output_obj_attr()}; }
     Ptr copy_with_children(Children) const override;
