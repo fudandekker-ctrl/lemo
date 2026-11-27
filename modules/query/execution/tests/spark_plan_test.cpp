@@ -1,5 +1,6 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/multi_result_exec.hpp"
+#include "lemo/execution/datasources/v2/explain_only_spark_plan.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/subquery.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -196,8 +197,36 @@ void multi_result_definition() {
         check(unsupported, "definition-only MultiResult execution must fail explicitly");
     }
 }
+void explain_only_definition() {
+    namespace v2 = e::datasources::v2;
+    // Spark ExplainOnlySparkPlan.scala: a LogicalPlan payload, not a physical
+    // child or output schema; simpleString forwards its actual maxFields.
+    auto attribute = make<c::AttributeReference>("explain_value", duckdb::LogicalType::INTEGER);
+    auto logical = make<c::LocalRelation>(e::SparkPlan::Attributes{attribute});
+    auto plan = make<v2::ExplainOnlySparkPlan>(logical);
+    check(plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty(),
+        "ExplainOnly keeps the logical payload outside its physical children and expression fields");
+    check(plan->output().empty() && !logical->output().empty(), "ExplainOnly never exposes the logical output as a result schema");
+    check(plan->simple_string(0) == logical->simple_string(0) && plan->simple_string(1) == logical->simple_string(1),
+        "ExplainOnly forwards maxFields to the logical plan");
+    check(!cast<e::LeafExecNode>(plan), "ExplainOnly uses SparkPlan with LeafLike, not LeafExecNode");
+    auto copied = cast<v2::ExplainOnlySparkPlan>(plan->clone());
+    check(copied && copied->to_explain()->fast_equals(*logical) && copied->fast_equals(*plan) &&
+        copied->hash_code() == plan->hash_code(), "ExplainOnly copy preserves its logical field and structural identity");
+    auto different = make<v2::ExplainOnlySparkPlan>(make<c::LocalRelation>(e::SparkPlan::Attributes{}));
+    check(!different->fast_equals(*plan), "ExplainOnly equality includes its logical field even though output is always empty");
+    rejects([&] { plan->with_new_children({make<EmptyExec>()}); });
+    rejects([&] { make<v2::ExplainOnlySparkPlan>(c::LogicalPlan::Ptr{}); });
+    bool unsupported = false;
+    try { plan->execute(); }
+    catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()).find("ExplainOnlySparkPlan cannot execute") != std::string::npos;
+    }
+    check(unsupported, "ExplainOnly preserves the source unconditional execution rejection");
+}
 void run() {
     multi_result_definition();
+    explain_only_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");
