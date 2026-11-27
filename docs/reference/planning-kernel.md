@@ -471,7 +471,7 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 
 未公开的键仍限真实当前作用域 AttributeReference 或原已资格 BIGINT 加减键，复用 `ResolveReferencesInSort::apply_bound` 补列和外层原输出投影。聚合后的排序不能穿透 Aggregate 捕获未分组输入；DISTINCT 不补隐藏列以改变去重域。加减键仍受原单输入资格约束，不因移除拓扑限制而开放 Join/Aggregate 算术。Window terminal 已沿[同块窗口终端 owner](rdd-core.md#native-window-terminal-clauses)接续源码，尚未编译/运行；一般隐藏计算键及未资格类型/函数仍受各自既有门禁。
 
-PG 把只有 GROUP BY 的块也标为 aggregation；非空既有 INTEGER/BIGINT 分组元组现在复用[原 key-only Aggregate 链](spark-plan.md#native-key-only-distinct)，不再强制函数指令或注入假 COUNT。空键且无函数的全局聚合、无函数 grouping sets 仍拒绝；普通 COUNT、已有受限 grouping sets 与实际输出作用域认证不变。
+PG 把只有 GROUP BY 的块也标为 aggregation；非空既有 INTEGER/BIGINT 分组元组现在复用[原 key-only Aggregate 链](spark-plan.md#native-key-only-distinct)，不再强制函数指令或注入假 COUNT。空键无函数及无函数 grouping sets 的 LP 接入见[覆盖清单](#bound-pg-lp-coverage)，执行资格仍另行检查；普通 COUNT、已有受限 grouping sets 与实际输出作用域认证不变。
 
 切片沿原 Sort→Offset→Limit.apply 节点映射。非负 LIMIT 包含零；未提供 LIMIT（含 PG 已处理的 LIMIT ALL）不制造界限，正 OFFSET 单独保留，OFFSET 0 不生成节点。offset 和存在时的 limit+offset 均须在 INTEGER 上界内。QueryExecution 的 RDD 准入允许零/空边界进入既有、认证真实 parent 的 NativeEmpty 分支，CollectLimit 也保原 offset-only 交接；没有跳过 child 资格或新增空执行器。非空 TopK 的 Candidate/Final phase、算法选择、严格阈值和回退保持原 owner。
 
@@ -545,3 +545,254 @@ WHERE 与 Join ON 使用同一已认证 scalar/比较构造和实际字段作用
 [make_native_read_analyzer_settings](../../modules/query/native_planning/include/lemo/native_planning/catalyst_analyzer_settings.hpp)接收同一真实SQLConf、CatalogManager、hint handler、名称resolver及共享Connection，返回原AnalyzerSettings；不替换Analyzer/Hybrid/CheckAnalysis。RuleExecutor沿真实SQLConf工厂，scope身份及case/ANSI配置漂移强制拒绝。每个native helper闭包各自强持Connection，包括被单独取出的coercion/cast/checker回调；不用无类型owner附件。首read域无time-travel/unresolved source，未提供假timezone；扩该域前须补真实策略。Session激活、namespace/视图与查询缓存仍缺生产owner，不以测试metadata host证明接通。
 
 [make_native_fixed_read_builder](../../modules/query/native_planning/include/lemo/native_planning/fixed_scan.hpp)按值取得entry已固定且pin住的TableCatalog，内部共享不可变目录；每个occurrence独立builder/Scan/Batch，NativeFixedInput/Partition保持该owner及原PhysicalSourcePartition。batch消费分片时先完成原policy和覆盖校验再发布，失败沿BatchScanExec懒初始化重试，成功保持身份；不会提前分配SourceId/ValueId/port、重新发现latest、读取数据或取得read pin。schema/snapshot事实仍只有固定目录一份权威；read pin仍由entry生命周期持有。完整SparkPlan执行构图、Stage/Task调度尚未接通。
+
+### NativeQuery grouping sets 的 LP 接入
+
+以下为本轮尚未发布的 LP 源码草稿；已发布状态与必要差异以[两层对账](#bound-pg-lp-coverage)为准。
+
+绑定后入口按 `NativeQueryBlock.groups` 的声明顺序及 `grouping_sets` 的索引列表构造
+永久 `GroupingSets`，保留多键、计算键、重复集合和空集合；不再硬编码 `((key), ())`。
+HAVING 沿 Aggregate 实际输出绑定。`GROUPING` 在投影、HAVING、ORDER BY 和 DISTINCT ON
+表达式中递归收集；多参数依次用原生绑定的位移/或组合单参数位，随后转换为 PG INTEGER。
+普通 GROUP BY 的合法 GROUPING 参数对应常量零，分组集中的位仍由原 grouping lowering 产生。
+
+复用 `NativeReadSession` 已有 `lower_native_grouping_sets`，非空集合沿固定 Spark
+4.0.1 ResolveGroupingAnalytics 的原生 `Expand → Aggregate` 构造；空集合仍按现有
+DuckDB 空输入全局聚合合同分支处理，不改变其重复求值资格、类型门禁或执行协议。
+本包补的是入口，不宣称全部下游类型、DISTINCT/FILTER、窗口或 AQE 组合已验收。
+`catalyst_query_ingress` 增加计算键、多键/重复/空集合、HAVING、key-only 和独立
+GROUPING 槽的 LP 断言；运行状态以本次 runner 报告为准，未取得成功报告前均为待验证。
+
+<a id="bound-pg-lp-coverage"></a>
+### 已绑定 PG 查询到标准 LP：两层对账
+
+本节先以固定 Spark LP 建立节点合同，再核对 PG adapter，不以已经遇到的 SQL 场景
+定义 LP。目标仅到算子定义、语义字段、输出/作用域及等价接线；PP、物理策略、Task
+和运行能力不构成 LP 准入条件。用户要求不编译、不运行测试；本节证据为源码静态核对。
+
+核对对象为 `2ec82d2d23821c993c5c9bed68c2fc455f73e0db` 上的当前工作区差异。
+下文“本轮”表示未交付的本地代码，不表示远端 main 或部署已具备。完成一个可独立
+交付的算子单元后，按用户授权单独提交并推送 main；发布前再核对远端新增内容。
+现有各项是源码接入状态，不是运行通过清单，也不代表所有表达式/组合已经等价。
+
+**固定标准与证据入口。** Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`**：
+[基本 LP 节点](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/basicLogicalOperators.scala)、
+[CTE 节点](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/cteOperators.scala)、
+[LocalRelation](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/LocalRelation.scala)、
+[DataSourceV2Relation](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DataSourceV2Relation.scala)。
+本次实际读取上述文件和 analysis/unresolved.scala 的 ResolvedInlineTable，并核对 LogicalPlan、hints、object、pythonLogicalOperators、
+v2Commands 的范围分类；查询了固定 commit 的 logical 包文件目录。下表不声称审计了
+Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对照与整个 Analyzer/
+规则组合的等价证明分开，后者尚未完成。basicLogicalOperators 的 39 个及 cteOperators
+的 6 个 case-class 声明已在下表或不适用表中具名分类；名称覆盖检查只证明清单不漏名，
+不替代逐项语义核对。
+
+<a id="spark-lp-node-map"></a>
+#### 第一层：Spark LP → 我们的节点合同
+
+状态：**已承接**表示指定字段、输出和核心结构约束有源码对应；**部分**表示存在节点
+但合同/表达式边界有明确差异；**不适用**仅指本次“PG 已绑定批处理关系查询”入口无需
+产生该节点，不表示可删除 Spark 节点。字段不存在、接线不存在、尚未核实分别标明。
+
+本地基本节点见 [basic_logical_operators.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)
+及 [基础实现](../../modules/query/catalyst/src/plans/logical/basic_logical_operators.cpp)；
+集合、Join、Window、Generate 的输出/约束分别核对
+[set_operations.cpp](../../modules/query/catalyst/src/plans/logical/set_operations.cpp)、
+[join.cpp](../../modules/query/catalyst/src/plans/logical/join.cpp)、
+[window.cpp](../../modules/query/catalyst/src/plans/logical/window.cpp)、
+[generate.cpp](../../modules/query/catalyst/src/plans/logical/generate.cpp)，Union 另核
+[union.cpp](../../modules/query/catalyst/src/plans/logical/union.cpp)，LateralJoin 另核
+[observation_lateral.cpp](../../modules/query/catalyst/src/plans/logical/observation_lateral.cpp)。
+表中“接线”只说明 adapter 使用情况，不能替代下一层的 PG 等价核对。
+
+| Spark 节点 | 本地节点及字段、输出、约束核对 | 定义 / 接线状态 |
+|---|---|---|
+| Project | projectList/child；按 NamedExpression 顺序输出；保 Alias/ExprId；resolved 不容纳未提取的 aggregate/generator/window | 已承接；targetList 接线存在 |
+| Filter | condition/child；BOOLEAN 条件，输出为 child；谓词约束归 Filter | 已承接；WHERE/HAVING 分别放置 |
+| SubqueryAlias | identifier/child；更新 qualifier，保输出 ExprId 与顺序 | 已承接；各 FROM occurrence 独立 |
+| Join | left/right/type/condition/hint；普通 Join 拼接输出，outer 侧置 nullable；semi/anti 输出左侧；duplicateResolved 校验身份不交叉 | 已承接；PG DTO 只导出 Inner/Left/Right/Full，Cross 用 Inner+TRUE |
+| LateralJoin | left、LateralSubquery、type、condition；Inner/Left/Cross；Left 右侧 nullable，独立输出身份 | 已承接；单一派生 RHS 部分接线，复合 RHS 缺失 |
+| Union | children/byName/allowMissingCol；对应列对齐并合并 NULL 性，位置语义与按名语义分开 | 已承接；PG 只接按位置 Union，ALL 不去重 |
+| Intersect | left/right/isAll；等宽同类型且身份独立；左字段身份，NULL 性为左右 AND | 已承接；ALL/DISTINCT 均有接线 |
+| Except | left/right/isAll；等宽同类型且身份独立；输出与约束归左侧 | 已承接；ALL/DISTINCT 均有接线 |
+| Distinct | child；输出不变，去重整个输出元组 | 已承接；普通 DISTINCT 与 UNION DISTINCT 组合使用 |
+| Aggregate | groupingExpressions/aggregateExpressions/hint；输出为具名结果；组内表达式作用域与 BOOLEAN FILTER 分离；空 group 的 maxRows 为 1 | 已承接结构；函数/类型承接仍是有限集合 |
+| Expand | projections/output/child；输出显式给定，生成字段和 references 独立，不继承不成立的 child 约束 | 已承接；grouping analytics 降低产生，不由 PG 伪造展开行 |
+| Window | windowExpressions/partitionSpec/orderSpec/hint；输出 child + 具名窗口结果，producedAttributes 只含新窗口字段 | 已承接关系节点；表达式与帧有本轮扩展，见下表 |
+| Generate | generator/unrequiredChildIndex/outer/qualifier/generatorOutput/child；required child + generated，outer 时生成列 nullable，校验元素宽度 | 已承接关系节点；仅整数 series 单生成器接线 |
+| Sort | order/global/hint/child；输出不变；保方向、NULL 顺序、outputOrdering | 已承接；PG 终端 global Sort 接线 |
+| GlobalLimit | limitExpr/child；输出不变、全局上界 | 部分：节点已承接；本轮 native profile 接 PG int8，默认 Spark profile 仍 int4 |
+| LocalLimit | limitExpr/child；输出不变、分区内上界 | 部分：同上；与 GlobalLimit 组合，非 PG 新算子 |
+| Offset | offsetExpr/child；输出不变；计数表达式独立 | 部分：节点存在且接 int8 值；PG DTO 未保存一般 limit/offset 表达式 |
+| Range | start/end/step/numSlices/output；BIGINT 身份列、终点排除、step 非零 | 已承接；不能直接等同 PG inclusive generate_series，仅既有合格字面量子集用该路径 |
+| Sample | lower/upper/withReplacement/seed/child；输出不变，参数界限校验 | 节点已存在；PG TABLESAMPLE 无接线，SYSTEM 块采样不能直接冒充行 Sample |
+| OneRowRelation | 无字段输入、逻辑一行，支持无 FROM 的 Project/Aggregate | 已承接；无 FROM 接线存在 |
+| LocalRelation | 显式 output、不可变 native data；newInstance 分配新身份，数据宽度/类型校验 | 已承接；常量 VALUES 可物化，非可物化值不应被拒绝 |
+| ResolvedInlineTable（analysis/unresolved.scala） | rows/output；显式已绑定单元表达式与输出列，不要求已执行物化 | 已承接；本轮作为 VALUES 的未物化 LP 路径 |
+| DataSourceV2Relation | table/output/catalog/identifier/options；表输出身份与 occurrence 分离 | 已承接所用表接缝；PG mapped relation 接线，非所有 connector 语义证明 |
+| DataSourceV2ScanRelation | relation/scan/output/partitioning/ordering；扫描输出契约校验 | 节点存在；扫描准备产生，PG 不应提前选择 Scan/PP |
+| CTERelationDef | child/id/originalPlanWithPredicates/underSubquery；输出归 child；本轮另加 materialized fence | 部分：标准结构承接，PG 共享求值与 fence 是扩展，深层定义域待核对 |
+| CTERelationRef | cteId/resolved/output/isStreaming/stats/recursive；引用输出可独立实例化 | 已承接结构；本轮 materialized 引用接线 |
+| WithCTE | plan/cteDefs；公开输出只取 plan，不拼接定义输出 | 已承接；本轮按 lexical parent 包装，复杂重复 scope 尚未证明 |
+| UnionLoop | id/anchor/recursion/limit；两分支、继承 UnionBase 输出 | 已承接；本轮递归 UNION 接线，limit 优化选项不由 PG 注入 |
+| UnionLoopRef | loopId/output/accumulated；叶引用不递归遍历；newInstance 新字段身份 | 已承接；前轮结果与累计历史分别使用 |
+| DomainJoin | domainAttrs/child/joinType/condition；相关域字段与 child 输出合同 | 节点存在，属相关改写的中间 LP；不要求 PG adapter 直接生成 |
+| WindowGroupLimit | partition/order/rankLike/positive limit；输出保 child | 节点存在，属可选优化产生；不是 LP 入口必备输出 |
+| Deduplicate | keys/child；输出保 child；PG 整行 DISTINCT 已有 Distinct，不用此节点冒充 DISTINCT ON | 节点存在；本次直接 PG 映射不适用 |
+| Repartition | numPartitions/shuffle/child；输出保 child | 节点存在；PG 已绑定查询无该请求，直接映射不适用 |
+| RepartitionByExpression | partitionExpressions/optNumPartitions/optAdvisorySize/child；输出保 child | 节点存在；同上，不能为了后端可执行由 adapter 注入 |
+| RebalancePartitions | partitionExpressions/分区配置/child；输出保 child | 节点存在；本次 PG 直接映射不适用 |
+| ResolvedHint | hint/child，输出保 child | 节点存在；PG 无 Spark hint 语法，入口不适用 |
+| ReturnAnswer | child；输出保 child，查询包装 | 节点存在；不是 PG 关系语义缺口 |
+| Subquery（关系包装） | child/correlated；输出保 child | 节点存在；与 ScalarSubquery 等表达式不是同一概念，不能以包装代替量化语义 |
+
+补充节点入口：
+[CTE](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/cte_operators.hpp)、
+[LocalRelation](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/local_relation.hpp)、
+[Range](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/range.hpp)、
+[DomainJoin](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/domain_join.hpp)、
+[关系 Subquery](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/subquery.hpp)。
+
+以下是固定 basicLogicalOperators/CTE 清单中余下的明确分类，不算缺少 PG 接线：
+
+| Spark 节点/家族 | 本地状态与本次不适用理由 |
+|---|---|
+| UnresolvedWith、UnresolvedHint、WithWindowDefinition | 本地有定义；PG 已解析 CTE/窗口名，不再做第二次名称绑定 |
+| View | 本地有定义；PG rewrite 后审查其等价查询及安全语义，不重复解释 View 文本 |
+| DataFrameDropColumns | DataFrame API 解析节点，PG 已绑定 targetList 已给出最终投影；未据此要求新增节点 |
+| Pivot、Unpivot、Transpose | 本地有对应定义；本次 PG Query 无这些语法节点，重写后关系结构按通用映射处理 |
+| Tail | 本地有定义；Spark Dataset API，PG FETCH/LIMIT 不等于 Tail |
+| CollectMetrics | 本地有定义；观察指标 API，不是本次 PG 关系查询语义 |
+| AsOfJoin | 本地有定义；PG 17.4 无同名原生 JOIN 类型；普通不等值连接由 Join 条件承接 |
+| DeduplicateWithinWatermark、StreamingDataSourceV2Relation/ScanRelation、EventTimeWatermark | 纯 streaming/水位合同，排除；批量 Deduplicate 另列于上表 |
+| InsertIntoDir、MergeRows、V2 写入/DDL/命令、SQL scripting | 写入/管理/脚本语义，不在本次 SELECT 范围 |
+| object.scala、Python logical operators、ScriptTransformation | Dataset 对象、跨语言和脚本 API，不由 PG 已绑定树产生；未审其完整实现 |
+| Limit/OffsetAndLimit/LimitAndOffset 等 object、SetOperation/UnionBase 等 abstract base | 组合工厂/提取器/基类，不另计为缺失关系算子 |
+
+<a id="pg-bound-lp-map"></a>
+#### 第二层：PG 已绑定树 → 描述 → adapter → LP
+
+源码链路为 PG 17.4 已绑定 Query →
+[plan_adapter.c](../../modules/frontend/postgres/src/pg/plan_adapter.c) 的
+`native_scope_value/owned_expr/native_window_value/native_block_terminal` →
+[pg_adapter.cpp](../../modules/frontend/postgres/src/pg_adapter.cpp) →
+[NativeQuery](../../modules/query/plan/include/lemo/plan/native_query.hpp) /
+[native_values 校验](../../modules/query/plan/src/native_values.cpp) →
+[Builder::build_block/terminal/build_set](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_blocks.cpp)、
+[aggregate/window](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_analytics.cpp)、
+[scalar](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)、
+[values/expand_series](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_inputs.cpp)。
+PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
+
+| PG 已绑定结构 | 等价承接方式 | 当前代码事实及剩余缺口 |
+|---|---|---|
+| RTE_RELATION + 已绑定列 | DataSourceV2Relation + SubqueryAlias；按 occurrence/field ID 找 Attribute | 已接 mapped source；TABLESAMPLE 描述缺失，不能算所有关系来源完整 |
+| targetList / Var / resjunk | Project/Alias，按位置给公开输出；隐藏键在内部携带 | 已接非空投影；同名列不按名称重绑；PG 零列 SELECT 被 native_target_fields/native block width 拒绝；最终类型/NULL 注释及全部类型仍未闭合 |
+| quals / HAVING | 分别在 Aggregate 前后 Filter | 已接；组后只能引用组/聚合实际输出 |
+| JoinExpr / USING / NATURAL / comma FROM | 标准 Join；PG 已绑定等值条件/合并列应落到条件和 Project；comma 用 Inner+TRUE | 四类 Join 有接线；所有 USING/NATURAL、外连接合并列组合尚未逐项证明，不将有分支写成全覆盖 |
+| RTE_SUBQUERY | 子 Builder 独立身份，再按父输入位置映射 | 已接；深层 scope/类型注释是剩余核对项 |
+| LATERAL subquery | LateralSubquery/OuterReference + LateralJoin | Query24 已描述；只识别单一 RHS input，复合右子树、相关 VALUES/表函数仍缺接线 |
+| UNION/INTERSECT/EXCEPT、ALL | 按位置 Project 对齐后用标准集合节点；UNION DISTINCT 为 Distinct(Union) | 六种集合 kind 分支存在；实际 native 返回类型桥接目前仅 UNION ALL 的限定情形 |
+| GROUP BY / Aggref | Aggregate + AggregateExpression；保 DISTINCT、FILTER、全参数元组 | 已登记函数接线；有有限函数/类型门禁，不是所有 PG aggregate |
+| ROLLUP/CUBE/GROUPING SETS / GROUPING | 有序 grouping-set 描述 → GroupingSets 表达式 → 标准 Expand/Aggregate 降低；Grouping 位组合 | 本轮多键、重复/空集合、HAVING、多参数接入；共享求值和所有表达式组合尚未证明 |
+| windowClause / WindowFunc | 标准 Window；提取键并保公开 slot 身份 | 关系接线存在；本轮专属表达式/帧的最小性和标准组合覆盖见下一节 |
+| DISTINCT | 标准 Distinct，去重公开结果元组 | 已接；不能把隐藏排序键加进 DISTINCT 域 |
+| DISTINCT ON | 标准 Window(RowNumber) → Filter(row=1) → Project/Sort | 本轮组合接线；无 ORDER 不承诺选哪行；保同组只选一行，组合/易变表达式仍待核对 |
+| WITH TIES | 标准 Window(Rank) → Filter(rank≤offset+limit) → Offset/Sort/公开 Project | 本轮组合接线；LIMIT 0 单独处理，不能用普通 Limit 截断 peer |
+| limitCount / limitOffset | 标准 GlobalLimit/LocalLimit/Offset，计数表达式应保其语义 | 当前 DTO 仅 int8 值，PG native_slice_value 只接整数常量/外参及少量转换/一元负号；一般表达式和子查询缺失 |
+| RTE_VALUES | ResolvedInlineTable；可物化常量再用 LocalRelation | 本轮取消 LP 必须有 evaluator 的门禁；相关 VALUES 被 PG 入口拒绝，numeric inference metadata 在 Builder 仍拒绝 |
+| RTE_FUNCTION / ordinality | 标准 Generate + Generator 描述；必要 Project 对齐类型 | 本轮仅 inclusive integer generate_series；一般表函数、ROWS FROM 多生成器缺失；Range 子集路径不是通用语义 |
+| target SRF / ProjectSet | 标准 Generate；保 BeforeGroup/BeforeWindow/AfterWindow/AfterOrder 位置 | 单 series 已接；多 SRF 的 zip/NULL padding、嵌套层级无描述与接线，不能用串联 Generate 的笛卡尔积替代 |
+| 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 本轮 materialized 有接线；PG volatile CTE/NOT MATERIALIZED 与重复引用共享求值条件尚未完整对账 |
+| recursive CTE | UnionLoop/UnionLoopRef；递归 DISTINCT 用标准 Distinct/Except 对累计历史去重 | Query25 有描述与接线；SEARCH/CYCLE 改写及深层定义域未闭合，不外推递归所有语法 |
+| EXPR/EXISTS SubLink | ScalarSubquery / Exists + OuterReference | 已接普通形式；ARRAY/ROWCOMPARE/MULTIEXPR 等不在现有 enum 中，属于遗漏分类/描述，不能冒称全部子查询 |
+| ANY/ALL SubLink | 已绑定 testexpr、量词和 RHS 关系应整体保留 | DTO 已有 Any/All/test；Builder 只接受 =ANY 与 <>ALL 的 IN/NOT IN 形状；任意比较/行量化未接，本轮尚未新增实现 |
+| Const/Param/OpExpr/FuncExpr/CASE/COALESCE/NullTest 等 | Literal、Cast、标准表达式或 provider 函数身份；不保存 SQL 文本重解析 | 部分：已登记标量 fallback 到 ApplyFunctionExpression；未登记函数、常量依赖绑定、数组/复合/域/排序规则和全部 PG 节点未完成全量映射 |
+| RowMark / RLS / securityQuals / security_barrier | 先界定是否排除锁定查询；安全条件及求值隔离不能消失 | 当前明确拒绝，非“已支持”；RLS/安全 View 仍是关系 SELECT 的覆盖边界，不能以无 PP 自动归为不适用 |
+| DDL / 事务 / 管理 / 修改型 CTE / INSERT 等 | 不适用本次只读批处理关系查询目标 | 仅此类明确排除；INSERT 既有实现不在此次补齐范围 |
+
+#### 第二层的表达式与类型边界
+
+以 PG `REL_17_4` [primnodes.h](https://github.com/postgres/postgres/blob/REL_17_4/src/include/nodes/primnodes.h)
+的表达式声明核对 `owned_expr`，并对照 `Builder::scalar_value`。以下登记直接分支及
+缺分支的类别；若节点可能被 PG 必要改写消除，必须再确认实际入口，不把名字搜索
+当成可达缺陷。Spark 侧仍以 Literal/Attribute/Alias/Cast/标准标量表达式、
+AggregateExpression、WindowExpression 与 SubqueryExpression 家族为先。
+
+| PG 表达式或结构 | 当前承接 / 约束 | 分类 |
+|---|---|---|
+| Var | occurrence/field ID；外层 Var 变 OuterReference；JOIN alias Var 先展开 | 部分；whole-row/system attribute 不在普通列合同内 |
+| Const | 类型化 Literal，NUMERIC 有 typmod/非有限值限制 | 部分；有 PG type ID 不代表每类 literal 已接入 LP |
+| Param | PARAM_EXTERN 在实际适配时取 Portal 参数值；验证模板用 NULL；PARAM_SUBLINK 映射 RHS slot | 部分；不是通用执行期 Param/InitPlan 协议，不能接受 PARAM_EXEC 冒充外参 |
+| Aggref / GroupingFunc | aggregate slot / GROUPING marker → AggregateExpression/Grouping 组合 | 部分；aggregate 名称、元数、排序/ordered-set 等合同仍受既有门禁 |
+| WindowFunc | window slot → WindowExpression，保窗口定义 | 部分；已接函数名单与本轮帧扩展，不等于任意窗口 UDF |
+| OpExpr | 认证 pg_catalog/strict 的有限比较/算术及 LIKE/mod 映射 | 部分；自定义 operator/opclass 不是仅换名字就等价 |
+| DistinctExpr / NullIfExpr | distinct_from/null_if → 标准 NULL-aware 表达式/函数 | 已有分支；各类型等价仍受绑定范围限制 |
+| ScalarArrayOpExpr | 仅 =ANY、<>ALL 的 IN/NOT IN；ArrayExpr 或常量数组被展开 | 部分；一般 ANY/ALL、运行期数组、多维数组不完整 |
+| BoolExpr | And/Or/Not，BOOLEAN 类型核对 | 有直接标准节点映射；短路/易变组合属于共享求值核对 |
+| NullTest / BooleanTest | 标准 NULL 谓词及 NULL-safe 比较组合 | 非 row 形式有映射；row NULL test 明确拒绝 |
+| FuncExpr | 已登记 pg_catalog 函数/转换；SQL 函数必要展开另有前置逻辑 | 部分；未登记 UDF、易变/权限/重载语义不可按通用名字放行 |
+| RelabelType / CoerceViaIO | 前者保必要显式 cast；后者仅若干 text/integer/date 等签名 | 部分；不是所有 PG cast、collation 或 domain 的等价转换 |
+| CaseExpr / CaseWhen / CaseTestExpr | CaseWhen + 已绑定条件/结果；simple CASE 参数经上下文展开 | 有分支；simple CASE 参数一次求值及嵌套作用域尚未完整证明 |
+| CoalesceExpr / MinMaxExpr | Coalesce / greatest/least，保已绑定参数次序与类型 | 有分支；text 要求 C collation，类型/NULL 规则仍须按函数核对 |
+| SubLink | 四类 descriptor → ScalarSubquery、Exists、InSubquery/Not | 部分；量词一般谓词与 ARRAY/ROWCOMPARE 等类型未接 |
+| SubscriptingRef / FieldSelect / FieldStore / ArrayExpr（独立值）/ RowExpr / RowCompareExpr | owned_expr 无通用直接分支，DTO 类型也未覆盖完整数组/复合域 | 未实现；不能以 Spark 已有数组/结构表达式代替 PG 接线证明 |
+| ArrayCoerceExpr / ConvertRowtypeExpr / CollateExpr / CoerceToDomain / CoerceToDomainValue | 无对应直接分支；需区分 PG 改写后可消除者与必须保留的 cast/约束 | 缺失或待核实；domain 检查/排序规则不能静默删除 |
+| SQLValueFunction / XmlExpr / JsonValueExpr / JsonConstructorExpr / JsonIsPredicate / JsonExpr / NextValueExpr | 无通用直接分支 | 未实现；时间/会话、XML/JSON、sequence 语义须单独登记，不归 PP |
+| NamedArgExpr | 无直接 owned_expr 分支 | 待核实：先查 PG 已绑定函数参数规范化，再确定最小适配 |
+| SubPlan / AlternativeSubPlan | 不应进入本合同；业务前端交 Query/SubLink，不交 PG 物理子计划 | 不适用；SubPlan 已明确拒绝，不能导入 PG Executor |
+| WindowFuncRunCondition | PG 优化产生的辅助信息，当前有 runCondition 则拒绝 | 待核实原绑定入口是否出现；不把该优化字段当新关系节点 |
+| TableFunc / JsonTablePath / JsonTablePlan / JsonTablePathScan / JsonTableSiblingJoin | XMLTABLE/JSON_TABLE 的关系/路径描述，不是普通 scalar | 来源映射尚缺，归表函数来源单元；关联 JSON 元数据不另当关系算子 |
+| Expr 基类、JsonFormat / JsonReturning / JsonBehavior 等附属元数据 | 基类/JSON 描述字段，不是独立关系算子；JSON 所属表达式接线仍缺 | 已分类，不能因字段不是算子就删除其语义 |
+| Alias / RangeVar / TargetEntry / RangeTblRef / JoinExpr / FromExpr | 名称/target/from 容器；PG 绑定或结构 adapter 消费 | 已分类；不是还要新增一套 scalar LP 节点 |
+| IntoClause / MergeSupportFunc / MergeAction / SetToDefault / CurrentOfExpr / InferenceElem / OnConflictExpr | 写入、MERGE、游标更新/冲突目标等所属语义 | 不适用本次只读关系目标，不以此宣称全部 PG 表达式支持 |
+
+PG 类型入口实际只在 `owned_type` 登记 int2/int4/int8、numeric、boolean、text、date、
+float4/float8、uuid、bytea、timestamp、time、timestamptz。后继 `DataType/Schema`、
+`decode_duckdb_type`、literal、Cast、函数和公开输出还须分别相符；登记不等于贯通。
+PG numeric 的无界/特殊值及 precision>38、非 C collation、数组/复合/域/enum、
+普通 INTERVAL 值等没有完整入口合同；RANGE 日历描述是特殊通路，不能当作普通
+INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应显式记录，不应因
+节点名已经对应就宣称所有 PG 已绑定 Query 可无损进入 LP。
+
+<a id="lp-extension-review"></a>
+#### 本轮扩展对账：不得把新增类直接当作最小等价解
+
+| 本轮改动 | 与 Spark 合同的差异、可复用标准结构 | 结论 |
+|---|---|---|
+| CTERelationDef.materialized | Spark 原节点无 mandatory fence；PG 共享/强制物化语义仍用 WithCTE/Def/Ref，仅需保 fence，不能由 adapter 选执行阶段 | 关系结构复用；本轮 fence 与两个重写保护存在，完整共享求值条件待核 |
+| BoundIntegerSeries | 标准 Range 终点排除、PG inclusive；参数 NULL、零步长/溢出及 ordinality 也不能靠 Range 名称推定等价；标准 Generate 可承载 provider Generator | 有具体差异依据；仅定义+接线，仍须对账标准组合可覆盖的范围，未证明此扩展对任意表函数成立 |
+| BoundValueWindow | 标准 Window 已存在；现有 First/Last 与 NthValue/LeadLag/NTile 可复用，后几者的 foldable-control 合同与 PG 动态控制不同 | 本轮统一 provider 类接了六函数，但“六函数都必须新类”未证明；先区分标准节点可覆盖子集与确需扩展的动态/NULL 控制，再决定收敛方式 |
+| BoundWindowFrame / BoundCalendarOffset | 标准 SpecifiedWindowFrame 有 ROWS/RANGE；PG GROUPS/EXCLUDE、动态偏移不同；月份/天/微秒不等同固定时长；普通帧/算术已有标准表达式 | 本轮保留完整描述；尚未证明所有新类/所有分支都是最小扩展，标准 ROWS/RANGE/interval 算术可复用部分需重新划界 |
+| Window 的 aggregate FILTER | AggregateExpression 已有 FILTER 字段；Spark ExtractWindowExpressions 拒绝该形状，PG 支持且不能先过滤 Window 输入行 | 属 PG 表达式准入差异，不需新增 Window 关系节点；本轮保留过滤与参数作用域，求值等价仍待证明 |
+| PG int8 LIMIT/OFFSET | 标准三个关系节点均已有表达式字段；默认 Spark Analyzer int4，不等于 LP 只能容纳 int4 | 本轮 native Analyzer profile 是准入适配；不授权本次连带修改后继 EliminateLimits/PP，不把那些未接当成本目标缺口 |
+
+本节源证据：固定 Spark `windowExpressions.scala` / `Analyzer.ExtractWindowExpressions` /
+`cteOperators.scala`；PG 17.4 `nodeProjectSet.c`、`int8.c`、`nodeWindowAgg.c`、
+`windowfuncs.c`、`nodeUnique.c`、`nodeLimit.c`、`nodeRecursiveunion.c` 及
+`regress/sql/window.sql`、`with.sql`。此前确已读取相关段落；本次没有重跑上游测试，
+未把 Spark 的拒绝策略当作 PG 语义不能表达的证明。
+
+<a id="bound-pg-lp-gaps"></a>
+#### 真实缺口与下一交付单元
+
+这些缺口归本节维护；总览待同步，不再另建第二份 backlog。分类为“未实现目标”或
+“证据缺口”，状态均未关闭；没有运行复现的风险不写成已发生缺陷。
+
+| 编号 | 分类 / 缺口所在层 | 真实缺口与源码依据 | 最小下一单元及完成条件 |
+|---|---|---|---|
+| LP-BOUND-01 | 未实现目标；adapter | ANY/ALL 描述已在，scalar 的 equality/ordered-output 门禁仍拒绝一般 testexpr | 先核标准 SubqueryExpression/Join 组合，再接完整 testexpr、量词、空集与 NULL 语义；不提前做 PP |
+| LP-BOUND-02 | 未实现目标；描述+adapter | ProjectSet 是单 optional generator，PG 多函数也明确拒绝 | 定义标准 Generate 所需的 zip/NULL padding 与层级合同，再补描述接线，不以多层笛卡尔 Generate 代替 |
+| LP-BOUND-03 | 未实现目标；adapter/作用域 | LATERAL 只判单 RHS occurrence，VALUES/函数的 lateral 在 native_scope_permissions 拒绝 | 补同一标准 LateralJoin 的完整 RHS 域与合法引用；不开放无依赖的错误跨域 |
+| LP-BOUND-04 | 未实现目标；描述 | NativeQuery 的 limit/offset 只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
+| LP-BOUND-05 | 未实现目标；来源描述 | Sample 节点存在，但 PG adapter/DTO 没有 TableSampleClause 的 method/args/repeatable 描述 | 先确认普通 Sample 可表达的 PG 方法；SYSTEM 等差异单独最小描述，先查准入不能静默忽略 |
+| LP-BOUND-06 | 证据缺口；共享/递归作用域 | CTE 按 block ID 共享、lexical parent 包装；volatile/default/NOT MATERIALIZED 与 SEARCH/CYCLE 尚未对账 | 以固定 PG CTE 条件和 Spark Def/Ref/Loop 合同核完整定义/引用域；补必要结构断言 |
+| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
+| LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
+| LP-BOUND-09 | 证据缺口；扩展最小性 | 三个本轮 provider 定义及 frame API 已写，但标准组合替代与精确必要子集未完成 | 按上节逐类核最小性，保留必要差异、收回不必要扩展，再作为独立算子单元发布 |
+| LP-BOUND-11 | 未实现目标；描述/输出 | PG 可绑定零列 SELECT；native_target_fields 的非零维数和 native_values 的非空 output_schema 门禁仍拒绝，Project/OneRowRelation 本身可保零列输出 | 补零列块的 DTO/adapter 约束，不为凑输出注入虚假常量列；只补 LP 与结构断言 |
+| LP-BOUND-10 | 证据缺口；组合与输出合同 | 节点字段已映射不等于所有 PG 组合等价；复杂 Join/隐藏字段/注释/CTE 共享尚未全证 | 针对各映射补结构级输入/输出/作用域断言及静态审查；遵守不编译、不运行测试，不用 PP/执行阻止 LP 接入 |
+
+本轮对账只修改正文，不继续补任意量化子查询或其它实现。既有未提交改动保留，
+不以这份清单追认其全部正确或全部已交付。后续逐算子采用“固定标准节点合同 →
+PG 等价映射 → 必要最小差异 → 配套结构断言/静态审查 → 单独提交并 push main”顺序。
