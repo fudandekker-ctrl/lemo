@@ -102,4 +102,80 @@ AnyTreeNode::JsonFields Least::json_fields() const {
     for (size_t i = 0; i < this->children().size(); ++i) { if (i) text += ','; text += this->children()[i]->to_json(); }
     return {{"children", text + ']'}, {"nativeBound", binding_matches_input() ? "true" : "false"}};
 }
+Greatest::Prepared Greatest::prepare(execution::PlanningOwnerAccess &access, Children pins,
+                              std::optional<NativeGreatestBinding> binding) {
+    auto origin = capture_origin();
+    std::vector<cppgc::Member<const Expression>> children;
+    children.reserve(pins.size());
+    for (const auto &child : pins) {
+        if (!child) throw std::invalid_argument("null Greatest child");
+        children.push_back(access.member(child));
+    }
+    std::optional<QualifiedNative<NativeGreatestBinding>> native;
+    if (binding) native.emplace(qualify_native(std::move(*binding)));
+    Fields fields(std::make_tuple(std::move(children), std::move(native)));
+    return {{std::move(origin), std::move(fields)}, std::move(pins)};
+}
+bool Greatest::binding_matches_input() const {
+    return native_binding() && this->children().size() > 1 && children_resolved() &&
+        std::all_of(this->children().begin(), this->children().end(), [&](const auto &child) {
+            return !child->type_annotations() && !child->data_type().HasAlias() && !child->data_type().IsNested() &&
+                child->data_type().EqualsIncludingCollation(native_binding()->input_type);
+        });
+}
+execution::PlanningBorrow<const Greatest> Greatest::with_native_binding(NativeGreatestBinding binding) const {
+    auto access = execution::CurrentAccess::get();
+    auto result = CurrentOrigin::with_origin(origin(), [&] { return NodeFactory<Greatest>::make(access, Children(this->children().begin(), this->children().end()), std::move(binding)); });
+    result->copy_tags_from(*this);
+    return result;
+}
+bool Greatest::nullable() const {
+    return std::all_of(this->children().begin(), this->children().end(), [](const auto &child) { return child->nullable(); });
+}
+bool Greatest::foldable() const {
+    return std::all_of(this->children().begin(), this->children().end(), [](const auto &child) { return child->foldable(); });
+}
+bool Greatest::deterministic() const {
+    return binding_matches_input() && native_binding()->consistent && !native_binding()->volatile_expression && Expression::deterministic();
+}
+bool Greatest::throwable() const { return !binding_matches_input() || native_binding()->can_throw || Expression::throwable(); }
+TypeCheckResult Greatest::check_input_data_types() const {
+    if (this->children().size() <= 1) throw std::invalid_argument("WRONG_NUM_ARGS.WITHOUT_SUGGESTION: greatest requires > 1 inputs");
+    const auto types = input_types_for_merging();
+    for (const auto &type : types) if (!type.EqualsIncludingCollation(types[0])) {
+        std::string names = "[";
+        for (size_t i = 0; i < types.size(); ++i) { if (i) names += ", "; names += types[i].ToString(); }
+        return {TypeCheckResult::Kind::DataTypeMismatch, "DATA_DIFF_TYPES", {{"functionName", "greatest"}, {"dataType", names + ']'}}};
+    }
+    if (!binding_matches_input()) return {TypeCheckResult::Kind::Failure, "Greatest requires native ordering/builtin qualification for current inputs", {}};
+    return {};
+}
+bool Greatest::same_parameters(const Expression &other) const { return native_binding() == static_cast<const Greatest &>(other).native_binding(); }
+Expression::Ptr Greatest::compute_canonicalized() const {
+    auto access = execution::CurrentAccess::get();
+    // Native domains beyond the exact INTEGER qualification retain their
+    // order/grouping (e.g. floating signed-zero ties). Do not extend an
+    // equivalence/reassociation proof merely because native evaluation binds.
+    if(native_binding() && native_binding()->input_type!=duckdb::LogicalType::INTEGER)
+        return Expression::compute_canonicalized();
+    return NodeFactory<Greatest>::make(access, order_commutative(*this, [](const Expression &node) -> std::optional<Children> {
+        if (const auto *greatest = dynamic_cast<const Greatest *>(&node)) return Children(greatest->children().begin(), greatest->children().end());
+        return {};
+    }), native_binding());
+}
+std::string Greatest::arg_string(size_t fields) const {
+    std::string text;
+    for (const auto &child : this->children()) { if (!text.empty()) text += ", "; text += child->simple_string(fields); }
+    return text;
+}
+std::string Greatest::code_arguments() const {
+    std::string text = "Seq(";
+    for (size_t i = 0; i < this->children().size(); ++i) { if (i) text += ','; text += this->children()[i]->as_code(); }
+    return text + ')';
+}
+AnyTreeNode::JsonFields Greatest::json_fields() const {
+    std::string text = "[";
+    for (size_t i = 0; i < this->children().size(); ++i) { if (i) text += ','; text += this->children()[i]->to_json(); }
+    return {{"children", text + ']'}, {"nativeBound", binding_matches_input() ? "true" : "false"}};
+}
 } // namespace lemo::catalyst

@@ -1032,6 +1032,15 @@ With必须经过[RewriteWithExpression](catalyst-rules.md#rewrite-with-expressio
 [排序删除资格](catalyst-rules.md#eliminate-sorts)另由sort_order_irrelevant事实提供，默认false并要求绑定匹配；当前仅经固定kernel核验的Count/CountStar提供true。它与duplicate_agnostic、一般order_dependent事实分开，不按名称或不敏感于重复值推导可删排序；其它聚合函数资格及generic callable分类留原规则owner补核。
 
 
+## Greatest：独立标准 n-ary 节点（仅源码）
+
+固定 Spark Greatest 与 Least 并列定义，保自己的类身份、参数/NULL/复制/
+类型校验及同类 canonical 收集。NativeGreatestBinding 复用同形类型事实，
+原生 provider 按 GreatestFun 独立认证并恢复，不能与 Least 混淆。PG bound
+接线、共同类型及单参计算身份、plain 类型/环境、非 INTEGER 保序和剩余边界
+统一归 [LP-BOUND-38](planning-kernel.md#bound-greatest)。未安装 V2 pushdown，
+新增断言未编译/运行，不代表真实 PG/Task 或恢复认证。
+
 <a id="least-native-prerequisite"></a>
 ## Least：n-ary节点、canonicalization与固定native资格
 
@@ -1222,7 +1231,7 @@ LIKE_FAMLIY原枚举、ExprId引用、结构/语义比较及hash、with_new_chil
 
 现有 typed AST 的 literal/字段/嵌套字段、IN、NULL、比较、boolean 列、AND/OR/NOT、CASE 以及已列支持的 arithmetic/math/string 分支保源递归和全量转换资格，NOT equality、比较方向与 NULL literal 不擅自改写。不可转换返回 None，不用显示名字伪装未知节点，也不吞类型/绑定异常。DATA_SOURCE_DONT_ASSERT_ON_PREDICATE 的默认取固定源 !Utils.isTesting；规则调用真实 SQLConf，不设固定false。DataSourceUtils 共享 attrs 名字归一与 partition/data filter 拆分，既保 ExprId 又避免两种优化器各造 converter。
 
-源中尚未有本项目 producer 的 bitwise/remainder、Greatest、部分 substring/trim/datetime/crypto/padding、具体 source aggregate 的 DuckDB 函数身份映射与 JVM scalar identity 分支尚未安装（connector 聚合描述见下节）；Cast 仅保已有类型证明，ANSI/canUpCast 完整策略仍待原生 provider。以上不是完整 441 行全部模式已可用的声明。V2 overwrite 调用方必须逐 conjunct 全部可译，metadata-delete 数量不齐保原 row-level 计划，不可把 None 当成删除成功或删掉过滤条件。
+源中尚未有本项目 producer 的 bitwise/remainder、部分 trim/datetime/crypto/padding、具体 source aggregate 的 DuckDB 函数身份映射与 JVM scalar identity 分支尚未安装；Greatest/Substring 标准节点和 PG bound producer 已按 LP-BOUND-38/35 补写，其 native 语义下的 V2 connector 资格仍未安装（connector 聚合描述见下节）；Cast 仅保已有类型证明，ANSI/canUpCast 完整策略仍待原生 provider。以上不是完整 441 行全部模式已可用的声明。V2 overwrite 调用方必须逐 conjunct 全部可译，metadata-delete 数量不齐保原 row-level 计划，不可把 None 当成删除成功或删掉过滤条件。
 
 来源为固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/core/.../catalyst/util/V2ExpressionBuilder.scala`（并非 catalyst 目录），DataSourceV2Strategy 的 PushablePredicate/translateFilterV2 与 DataSourceStrategy.normalizeExprs、DataSourceUtils 分区拆分相关段。实读 PushablePredicateSuite 和 DataSourceV2StrategySuite 的 typed 转换主题，仅源码阅读；并行 agent 因额度终止后由主线程收拢现有实现。本包未编译、测试、新增 tests 或独立 review，不登记生产 pushdown/write 已验证。
 

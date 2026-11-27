@@ -70,6 +70,8 @@ Expression::Ptr FunctionArgumentTypeCoercion::apply(const Expression::Ptr &expre
         return coalesce->with_new_children(convert(*coalesce,coalesce->children().to_vector(),wider_value()));
     if (const auto *least=dynamic_cast<const Least *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); least && !have_same_type(least->children().to_vector()))
         return least->with_new_children(convert(*least,least->children().to_vector(),without_string_value()));
+    if (const auto *greatest=dynamic_cast<const Greatest *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); greatest && !have_same_type(greatest->children().to_vector()))
+        return greatest->with_new_children(convert(*greatest,greatest->children().to_vector(),without_string_value()));
     // Other fixed-source cases require their permanent expression roles;
     // no generic scalar-function name is treated as ArrayJoin/Sequence/etc.
     return expression;

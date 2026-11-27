@@ -81,6 +81,32 @@ void contracts() {
     auto project_name = f.a->with_name("renamed");
     check(f.bind({f.a,literal(3)})->semantic_equals(*f.bind({literal(3),project_name})), "leaf canonicalization preserves ExprId identity");
 }
+void greatest_contracts() {
+    Fixture f;
+    const auto bind=[&](Expression::Children children) {return lemo::bind_native_greatest(f.connection,planning_node<Greatest>(std::move(children)));};
+    const auto n=planning_node<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER));
+    const auto bound=bind({literal(7),n,literal(3)});
+    check(bound->resolved() && bound->foldable() && !bound->nullable() && f.compiler.evaluate_constant(bound).GetValue<int32_t>()==7,
+        "Greatest preserves its own source class and native maximum/NULL semantics");
+    check(bind({n,n})->nullable() && f.compiler.evaluate_constant(bind({n,n})).IsNull(),"Greatest all-NULL result");
+    check(!bound->semantic_equals(*f.bind({literal(7),n,literal(3)})),"shared type-only facts cannot erase Greatest/Least operator identity");
+    const auto nested=bind({literal(9),bind({literal(3),literal(9)}),literal(7)});
+    const auto flat=bind({literal(7),literal(9),literal(9),literal(3)});
+    const auto canonical=planning_cast<const Greatest>(nested->canonicalized());
+    check(canonical && canonical->children().size()==4 && nested->semantic_equals(*flat) &&
+        f.compiler.evaluate_constant(canonical).GetValue<int32_t>()==9,"Greatest INTEGER canonicalization gathers only its own class");
+    const auto mixed_operator=bind({literal(9),f.bind({literal(3),literal(9)})});
+    check(planning_cast<const Greatest>(mixed_operator->canonicalized())->children().size()==2,"Greatest cannot flatten a nested Least");
+    const auto x=planning_node<AttributeReference>("x",duckdb::LogicalType::DOUBLE),y=planning_node<AttributeReference>("y",duckdb::LogicalType::DOUBLE);
+    const auto ordered=bind({x,bind({y,x})});
+    check(planning_cast<const Greatest>(ordered->canonicalized())->children().size()==2 && !ordered->semantic_equals(*bind({y,x,x})),
+        "Greatest non-INTEGER binding preserves order/grouping in canonical identity");
+    auto stale=*bound->native_binding();stale.can_throw=!stale.can_throw;
+    rejects([&]{(void)f.compiler.compile(bound->with_native_binding(stale));},"environment changed");
+    rejects([&]{(void)lemo::bind_native_greatest(f.connection,{});},"null");
+    rejects([&]{planning_node<Greatest>(Expression::Children{})->check_input_data_types();},"WRONG_NUM_ARGS");
+    rejects([&]{planning_node<Greatest>(Expression::Children{literal(1)})->check_input_data_types();},"WRONG_NUM_ARGS");
+}
 void native_rows() {
     Fixture f;
     auto rows = f.connection.Query("VALUES (5::INTEGER,2::INTEGER,2::INTEGER),(NULL,3,3),(4,NULL,4),(NULL,NULL,NULL),(-7,9,-7)");
@@ -107,13 +133,13 @@ void native_rows() {
 }
 int resolve_calls = 0;
 void unknown_resolver(duckdb::ResolveScalarFunctionTypesInput &) { ++resolve_calls; throw std::runtime_error("unknown callback ran"); }
-void identity_guard() {
+void identity_guard(bool greatest=false) {
     Fixture f;
-    auto frozen = f.bind({literal(7),literal(3)});
+    Expression::Ptr frozen=greatest?Expression::Ptr(lemo::bind_native_greatest(f.connection,planning_node<Greatest>(Expression::Children{literal(7),literal(3)}))):Expression::Ptr(f.bind({literal(7),literal(3)}));
     decltype(std::declval<duckdb::ScalarFunctionCatalogEntry>().functions.functions) saved;
     const auto catalog_entry = [&]() -> duckdb::ScalarFunctionCatalogEntry & {
         return duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*f.connection.context,
-            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("least")));
+            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier(greatest?"greatest":"least")));
     };
     f.connection.context->RunFunctionInTransaction([&] {
         auto &entry = catalog_entry(); saved = entry.functions.functions;
@@ -123,7 +149,7 @@ void identity_guard() {
     try { rejects([&] { f.compiler.compile(frozen); }, "fixed native builtin"); }
     catch (...) { restore(); throw; }
     restore();
-    check(resolve_calls == 0 && f.compiler.evaluate_constant(frozen).GetValue<int32_t>() == 3,
+    check(resolve_calls == 0 && f.compiler.evaluate_constant(frozen).GetValue<int32_t>() == (greatest?7:3),
         "unknown builtin rejected before callback; restored catalog usable");
 }
 void independent_engine() {
@@ -143,8 +169,8 @@ void independent_engine() {
 int main() {
     try {
         lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &) { contracts(); native_rows(); identity_guard(); independent_engine(); });
+        host.invoke([](lemo::execution::PlanningOwnerAccess &) { contracts(); greatest_contracts(); native_rows(); identity_guard(); identity_guard(true); independent_engine(); });
         host.close();
-        std::cout << "Least contracts passed" << std::endl; return 0; }
+        std::cout << "Least/Greatest contracts passed" << std::endl; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << std::endl; return 1; }
 }

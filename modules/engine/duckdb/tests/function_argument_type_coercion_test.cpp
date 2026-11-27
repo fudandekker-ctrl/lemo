@@ -86,6 +86,14 @@ void native_results_and_source_gates(){
     auto prepared=lemo::bind_native_least(connection,least);auto native=columns.compile(prepared);d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::INTEGER});input.SetChildCardinality(3);input.data[0].SetValue(0,d::Value::INTEGER(1));input.data[0].SetValue(1,d::Value::INTEGER(7));input.data[0].SetValue(2,d::Value(d::LogicalType::INTEGER));d::Vector out(d::LogicalType::INTEGER);
     connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*connection.context,*native);executor.ExecuteExpression(input,out);});
     auto expected=connection.Query("SELECT least(v,2::SMALLINT) FROM (VALUES(1::INTEGER),(7),(NULL))t(v)");check(!expected->HasError(),"least oracle");auto rows=expected->Fetch();check(rows&&rows->size()==3,"least oracle rows");for(size_t i=0;i<3;++i)check(same(out.GetValue(i),rows->GetValue(0,i)),"native Least NULL and column-batch results");
+    auto greatest=as<Greatest>(helper->apply(planning_node<Greatest>(Expression::Children{x,lit(d::Value::SMALLINT(2))})));
+    check(!greatest->resolved() && greatest->children()[0]==x && as<Cast>(greatest->children()[1])->data_type()==d::LogicalType::INTEGER,
+        "Greatest source wider service retains its class and actual input attribute");
+    auto maximum=columns.compile(lemo::bind_native_greatest(connection,greatest));d::Vector maximum_out(d::LogicalType::INTEGER);
+    connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*connection.context,*maximum);executor.ExecuteExpression(input,maximum_out);});
+    auto maximum_expected=connection.Query("SELECT greatest(v,2::SMALLINT) FROM (VALUES(1::INTEGER),(7),(NULL))t(v)");
+    check(!maximum_expected->HasError(),"greatest oracle");auto maximum_rows=maximum_expected->Fetch();check(maximum_rows && maximum_rows->size()==3,"greatest oracle rows");
+    for(size_t i=0;i<3;++i)check(same(maximum_out.GetValue(i),maximum_rows->GetValue(0,i)),"native Greatest type coercion, NULL and column results");
 }
 void map_independent_groups_and_failures(){
     d::DuckDB db(nullptr);auto connection_owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &connection=*connection_owner.get();auto access=CurrentAccess::get();auto base=lemo::native_function_argument_type_coercion_bindings(access,connection_owner);auto input=planning_node<CreateMap>(Expression::Children{integer(1),integer(3),real(2),real(4)});

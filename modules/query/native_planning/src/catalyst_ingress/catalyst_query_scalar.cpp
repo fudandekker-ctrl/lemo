@@ -98,7 +98,7 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
             (value->kind == ExpressionKind::Add || value->kind == ExpressionKind::Subtract ||
              value->kind == ExpressionKind::Multiply || value->kind == ExpressionKind::Case ||
              value->kind == ExpressionKind::Coalesce ||
-             (value->kind == ExpressionKind::Scalar && (value->name=="null_if" || value->name=="least")));
+             (value->kind == ExpressionKind::Scalar && (value->name=="null_if" || value->name=="least" || value->name=="greatest")));
         require(wide_integer_result || result->data_type().EqualsIncludingCollation(declared),
             "Catalyst ingress scalar type disagrees with PG descriptor");
     }
@@ -354,23 +354,26 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         }
         return children;
     };
-    if(value->kind==ExpressionKind::Scalar && value->name=="least") {
-        require(!value->children.empty(),"Catalyst ingress LEAST arity");
+    if(value->kind==ExpressionKind::Scalar && (value->name=="least" || value->name=="greatest")) {
+        const bool greatest=value->name=="greatest";
+        require(!value->children.empty(),"Catalyst ingress extremum arity");
         c::Expression::Children children;for(const auto &child:value->children)children.push_back(scalar(child,visible));
         // Preserve the function result's computational binding type. A bare
         // Literal would regain STRING/INTEGER_LITERAL privileges in consumers.
         // The bound identity Cast evaluates the actual input once.
         if(children.size()==1)return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
             c::NodeFactory<c::Cast>::make(access,children[0],children[0]->data_type())->with_target_annotations(children[0]->type_annotations()));
-        auto node=c::NodeFactory<c::Least>::make(access,children);
+        c::Expression::Ptr node=greatest?c::Expression::Ptr(c::NodeFactory<c::Greatest>::make(access,children)):
+            c::Expression::Ptr(c::NodeFactory<c::Least>::make(access,children));
         const c::AnnotatedType first(children[0]->data_type(),children[0]->type_annotations());
         const bool aligned=std::all_of(children.begin(),children.end(),[&](const auto &child){return c::AnnotatedType(child->data_type(),child->type_annotations())==first;});
         const auto target=aligned?std::optional<c::AnnotatedType>(first):find_native_function_argument_common_type(connection_,*node,children);
-        require(target.has_value(),"Catalyst ingress LEAST operands have no native common type");
+        require(target.has_value(),"Catalyst ingress extremum operands have no native common type");
         CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
         for(auto &child:children)if(!(c::AnnotatedType(child->data_type(),child->type_annotations())==*target)) {
             consume_entries(1);child=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,child,target->native_type)->with_target_annotations(target->annotations));
         }
+        if(greatest)return bind_native_greatest(connection_,c::NodeFactory<c::Greatest>::make(access,children));
         return bind_native_least(connection_,c::NodeFactory<c::Least>::make(access,children));
     }
     if(value->kind==ExpressionKind::Scalar && value->name=="substring") {

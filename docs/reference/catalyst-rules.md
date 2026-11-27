@@ -4146,9 +4146,9 @@ Concat的C++ native definition额外保存Operator/Function种类，二者NULL�
 
 待办/完成条件（原owner本节；不从最终范围删除）：
 
-- ArrayJoin、Sequence、MapConcat、Greatest、NaNvl、RandStr以及Sum/Average timestamp专门类/角色尚缺；已有通用native函数/聚合不能用函数名冒充源匹配。跟各永久角色引入补齐对应原分支/implicitCast/资格和直接组合；不以本批五类代替完整helper。接受这些源形状前必须补齐必要节点/分支，不能靠默认passthrough宣称已支持。
+- Greatest 的标准节点、helper 原分支、原生 provider 与 PG bound 接线及直接组合断言已按 [LP-BOUND-38](planning-kernel.md#bound-greatest) 补写，未编译/运行，完整默认组准入未因此开放。ArrayJoin、Sequence、MapConcat、NaNvl、RandStr以及Sum/Average timestamp专门类/角色尚缺；已有通用native函数/聚合不能用函数名冒充源匹配。跟各永久角色引入补齐对应原分支/implicitCast/资格和直接组合；不以本批五类代替完整helper。接受这些源形状前必须补齐必要节点/分支，不能靠默认passthrough宣称已支持。
 - 默认array Concat公共类型/附件资格、嵌套与别名/collation/字段resolver/native probe组合继续补证；完成须让正确operator上下文产生原生目标与Cast/附件，并验证kind和真实计算。当前明确拒绝的域不可报已覆盖。
-- Least现有native provider仅精确INTEGER；其它目标的结构改写可产生描述，但parent仍未绑定、执行明确拒绝，后续按其函数owner补资格，不能因common可选Double就宣称Double Least已执行。
+- Least/Greatest 的 plain 原生标量资格分别见 [LP-BOUND-37](planning-kernel.md#bound-least) / [LP-BOUND-38](planning-kernel.md#bound-greatest)，新增域与接线未编译/运行。helper 生成或改写父节点后仍须明确 native rebind；共同类型可选 DOUBLE 不等于已完成其运行验证。
 - 完整普通/ANSI类型序列、默认Analyzer的native父准备与目录/函数安装、生产PG/完整Task及多机仍未接通。Map/array/Coalesce/Least的单表达式组合没有数据源/Shuffle/Task/spill验证，不以局部结果代替模块或集成闭合。
 
 

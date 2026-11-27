@@ -480,6 +480,15 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                 throw std::logic_error("Least native operand layout changed");
             node = arguments[reference.Index()]->Copy();
         });
+    } else if (auto greatest = access.cast<const c::Greatest>(expression)) {
+        result = restore_native_greatest(connection_, *greatest);
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        for (const auto &child : greatest->children()) arguments.push_back(compile_child(child));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
+            if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
+                throw std::logic_error("Greatest native operand layout changed");
+            node = arguments[reference.Index()]->Copy();
+        });
     } else if (auto concat = access.cast<const c::Concat>(expression)) {
         result = restore_native_concat(connection_,*concat);
         d::vector<d::unique_ptr<d::Expression>> arguments;for(const auto &child:concat->children())arguments.push_back(compile_child(child));

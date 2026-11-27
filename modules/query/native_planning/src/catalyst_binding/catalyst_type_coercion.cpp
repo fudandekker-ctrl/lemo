@@ -157,7 +157,7 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
     }
     if (!type.IsIntegral() && type.id() != d::LogicalTypeId::VARCHAR) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
     if (dynamic_cast<const c::AttributeReference *>(&*expression) || dynamic_cast<const c::BoundReference *>(&*expression) ||
-        dynamic_cast<const c::If *>(&*expression) || dynamic_cast<const c::CaseWhen *>(&*expression) || dynamic_cast<const c::Coalesce *>(&*expression) || dynamic_cast<const c::NullIf *>(&*expression) || dynamic_cast<const c::Least *>(&*expression)) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
+        dynamic_cast<const c::If *>(&*expression) || dynamic_cast<const c::CaseWhen *>(&*expression) || dynamic_cast<const c::Coalesce *>(&*expression) || dynamic_cast<const c::NullIf *>(&*expression) || dynamic_cast<const c::Least *>(&*expression) || dynamic_cast<const c::Greatest *>(&*expression)) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
     // AddCastExpressionInternal compares the native binding type, not merely
     // the computational type. An integral/string constant cast therefore
     // remains a cast function; never unwrap it using type-only identity facts.
@@ -304,7 +304,7 @@ c::WindowFrameTypeCoercionBindings native_window_frame_type_coercion_bindings(c:
 std::optional<c::AnnotatedType> find_native_function_argument_common_type(d::Connection &connection,
         const c::Expression &owner, const c::Expression::Children &values) {
     if (!dynamic_cast<const c::CreateArray *>(&owner) && !dynamic_cast<const c::CreateMap *>(&owner) &&
-        !dynamic_cast<const c::Coalesce *>(&owner) && !dynamic_cast<const c::Least *>(&owner))
+        !dynamic_cast<const c::Coalesce *>(&owner) && !dynamic_cast<const c::Least *>(&owner) && !dynamic_cast<const c::Greatest *>(&owner))
         throw c::UnsupportedAnalysisPath("native function argument operator context requires qualified provider");
     if (values.empty()) throw std::invalid_argument("native function argument common type requires values");
     std::vector<d::LogicalType> types;
@@ -320,7 +320,7 @@ std::optional<c::AnnotatedType> find_native_function_argument_common_type(d::Con
         const bool templated = dynamic_cast<const c::CreateArray *>(&owner) || dynamic_cast<const c::CreateMap *>(&owner);
         for (size_t i=1;i<types.size();++i) {
             // FunctionBinder::InferTemplateType skips equal candidates;
-            // COALESCE and Least instead consult the native merge each time.
+            // COALESCE, Least and Greatest instead consult the native merge each time.
             if (templated && target == types[i]) continue;
             if (!d::LogicalType::TryGetMaxLogicalType(*connection.context,target,types[i],target)) return;
         }
@@ -339,8 +339,8 @@ c::FunctionArgumentTypeCoercionBindings native_function_argument_type_coercion_b
     c::FunctionArgumentTypeCoercionBindings::FindWiderType without_string = c::FunctionArgumentTypeCoercionBindings::FindWiderType::make(access, std::make_tuple(common),
         [](c::PlanningOwnerAccess &access, const std::tuple<c::FunctionArgumentTypeCoercionBindings::FindWiderType> &stored, const c::Expression &owner, const c::Expression::Children &values) {
         const auto &common = std::get<0>(stored);
-        if (!dynamic_cast<const c::Least *>(&owner)) throw std::logic_error("unexpected native no-string-promotion coercion owner");
-        // Native Least uses its own TryGetMaxLogicalType fold, without a Spark
+        if (!dynamic_cast<const c::Least *>(&owner) && !dynamic_cast<const c::Greatest *>(&owner)) throw std::logic_error("unexpected native no-string-promotion coercion owner");
+        // Native Least/Greatest use their TryGetMaxLogicalType fold, without a Spark
         // string-promotion table. Its execution qualification is separate.
         return common(owner,values);
     });
