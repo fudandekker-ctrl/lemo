@@ -251,4 +251,3 @@ NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
     };
 }
 } // namespace lemo
-

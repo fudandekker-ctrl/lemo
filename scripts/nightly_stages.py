@@ -1,0 +1,335 @@
+"""Build/package, install/deploy and test using the existing nightly owners.
+
+Installation hands off the existing resource reservation with the live containers.
+Testing consumes that reservation; it never builds, installs or admits a new run.
+"""
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import re
+from pathlib import Path
+import shutil
+import uuid
+
+from nightly_remote import (Deployment, Progress, ResourceLease, build_parallelism,
+                            make_config, prepared_input, read, site_config, snapshot, write)
+
+
+def options(args):
+    site = site_config(args.nightly_site)
+    if args.tpcds_trace and site.get('object_source'):
+        site.pop('hdfs_dataset', None)
+    if args.planning_engine:
+        site['planning_engine'] = args.planning_engine
+    if args.worker_count is not None:
+        # Preserve each Worker's configured CPU width; allocation remains dynamic.
+        groups = site['resources']['worker_cpus']
+        site['resources']['worker_cpus'] = [groups[i % len(groups)] for i in range(args.worker_count)]
+        site['ports'] = {key: value for key, value in site['ports'].items() if not re.fullmatch(r'worker\d+', key)}
+        for i in range(args.worker_count):
+            site['ports'][f'worker{i}'] = 31000 + i
+    if args.compiler_cache != 'auto':
+        site['compiler_cache'] = args.compiler_cache == 'ccache'
+    for key in ('dependency_cache', 'cppgc_dependency_cache'):
+        value = getattr(args, key)
+        if value:
+            if not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(value)) or '..' in value.parts:
+                raise ValueError(key + ' must be an absolute remote path')
+            site[key] = str(value)
+    if args.downloads_dir:
+        site['downloads_dir'] = str(args.downloads_dir)
+        if not re.fullmatch(r'/[A-Za-z0-9_./-]+', site['downloads_dir']) or '..' in Path(site['downloads_dir']).parts:
+            raise ValueError('downloads-dir must be an absolute remote path')
+    return site
+
+
+def new_directory(root):
+    run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%Sz').lower() + '-' + uuid.uuid4().hex[:8]
+    directory = root / 'runs/nightly' / run_id
+    directory.mkdir(parents=True, exist_ok=False)
+    return run_id, directory
+
+
+def build_package(root, args):
+    site = options(args)
+    run_id, directory = new_directory(root)
+    deployment = Deployment(site, directory, run_id)
+    lease = ResourceLease(deployment.remote, site, root, run_id, True, True, args.nightly_exclusive)
+    with Progress(directory) as progress:
+        deployment.progress = progress
+        try:
+            progress.update('编译打包：申请构建资源')
+            deployment.site = lease.acquire(progress)
+            write(directory / 'resource-allocation.json', deployment.site['_allocation'])
+            config = {'phase': 'package', 'source_sha256': snapshot(root, directory),
+                      'build_type': args.build_type,
+                      'optimization': args.optimization,
+                      'dependency_reuse': args.dependency_reuse, 'prepare_timeout': args.prepare_timeout,
+                      'duckdb_parquet_diagnostics': args.duckdb_parquet_diagnostics,
+                      'build_keep_going': args.build_keep_going}
+            write(directory / 'nightly-config.json', config)
+            deployment.prepare(root, config, build_parallelism(site, args.build_jobs), {})
+            write(directory / 'package.json', {'version': 1, 'host': site['host'],
+                                             'remote': deployment.base, 'config': config})
+        except BaseException as error:
+            progress.update('编译打包失败：' + str(error), terminal=True)
+            raise
+        finally:
+            cleanup_ok = deployment.cleanup()
+            lease.close()
+        if not cleanup_ok:
+            progress.update('编译打包失败：构建容器清理失败，详见 cleanup.json', terminal=True)
+            raise RuntimeError('build container cleanup failed; see cleanup.json')
+        progress.update('基础包已完成；未部署、未执行 SQL', terminal=True)
+        write(directory / 'state.json', {'status': 'prepared', 'phase': 'package',
+                                        'remote': deployment.base, 'host': site['host'], 'sql_executed': False})
+        write(root / 'runs/nightly/prepared.json', {'directory': str(directory)})
+    print('Package: ' + str(directory), flush=True)
+    return directory
+
+
+def workload_config(root, site, directory, run_id, package, args, facts):
+    config = make_config(root, site, directory, run_id,
+                         read(package / 'nightly-config.json')['source_sha256'], facts)
+    if args.tpcds_cspark_once:
+        if not args.spark_baseline:
+            raise ValueError('single-round testing requires --spark-baseline; Spark will not be restarted')
+        config.update(mode='cspark-single-round', engines=['cspark'], rounds=[0],
+                      spark_baseline=str(args.spark_baseline.resolve()))
+        for suffix in ('build_image_difference', 'cpu_affinity_difference'):
+            key = 'spark_baseline_allow_' + suffix
+            config[key] = site.get(key, False)
+    if args.tpcds_trace:
+        config.update(mode='cspark-trace', engines=['cspark'], rounds=[0], queries=args.tpcds_trace, trace=True)
+        config['shuffle_output_budgets'] = {
+            key: value for key, value in [('memory', args.trace_shuffle_memory_bytes),
+                                         ('disk', args.trace_shuffle_disk_bytes)] if value is not None}
+        config['trace_skip_oracle'] = args.trace_skip_oracle
+        if args.trace_runtime_filter:
+            config['runtime_filter'] = args.trace_runtime_filter
+        if args.trace_shuffle_parquet:
+            config['parquet_experiment'] = args.trace_shuffle_parquet
+        config['nightly']['procedure'] = [
+            'selected SF10 SQL trace once on cspark; no Spark workload or nightly archive',
+            'fixed read-only data and SQL pins; installed package; startup excluded from SQL timing',
+            'AQE on' if not args.trace_runtime_filter else 'AQE off; runtime-filter=' + args.trace_runtime_filter,
+            'DuckDB oracle skipped; result comparison not verified' if args.trace_skip_oracle else
+            'DuckDB 2.0.0 same-file oracle; exact numeric and duplicate-sensitive comparison']
+    config['nightly']['resources']['allocation'] = site['_allocation']
+    package_config = read(package / 'nightly-config.json')
+    config['nightly']['environment']['images'] = dict(site['images'],
+        build=read(package / 'build-workspace.json')['image'])
+    config['duckdb_parquet_diagnostics'] = package_config.get('duckdb_parquet_diagnostics', False)
+    build_config = {key: package_config.get(key) for key in ('build_type', 'optimization')}
+    config['nightly']['build_configuration'] = build_config
+    if build_config['build_type'] != 'Release' or build_config['optimization'] is not None:
+        config['nightly']['series'] += '-' + str(build_config['build_type']) + '-' + str(build_config['optimization'] or 'default')
+    if args.duckdb_parquet_diagnostics and not config['duckdb_parquet_diagnostics']:
+        raise ValueError('diagnostic trace requires a diagnostic package')
+    config['nightly']['environment']['topology'] = 'single host, %d Workers%s' % (
+        len(site['resources']['worker_cpus']), '' if config.get('mode') else ', two Spark Executors')
+    return config
+
+
+def verify_package(remote, package, base):
+    from nightly_readiness import relative_file
+    release = read(package / 'release-manifest.json')['files']
+    expected = {base + '/release/' + relative_file(name): checksum for name, checksum in release.items()}
+    expected[base + '/full-runner.jar'] = read(package / 'prepared-artifacts.json')['spark_jar_sha256']
+    source = read(package / 'source-manifest.json')
+    expected.update({base + '/source/' + relative_file(name): checksum for name, checksum in source.items()
+                     if name.startswith('scripts/') or
+                     (name.startswith('modules/') and name.endswith(('.py', '.json')))})
+    # Verify the actual deployed bytes once, inside installation.
+    remote.run(['sha256sum', '-c', '-'],
+               input=''.join(checksum + '  ' + name + '\n' for name, checksum in expected.items()), timeout=600)
+
+
+def install_deploy(root, args):
+    site = options(args)
+    package, state = prepared_input(root, args.nightly_prepared)
+    if state['host'] != site['host']:
+        raise ValueError('package belongs to another host')
+    run_id, directory = new_directory(root)
+    deployment = Deployment(site, directory, run_id)
+    lease = ResourceLease(deployment.remote, site, root, run_id, False,
+                          bool(args.tpcds_cspark_once or args.tpcds_trace), args.nightly_exclusive)
+    installed = False
+    with Progress(directory) as progress:
+        deployment.progress = progress
+        try:
+            progress.update('安装部署：申请运行资源并准备环境')
+            site = deployment.site = lease.acquire(progress)
+            write(directory / 'resource-allocation.json', site['_allocation'])
+            # Full environment/data checks belong to installation, never to a
+            # separately invoked precheck or the test stage.
+            from nightly_remote import preflight
+            facts = preflight(site)
+            verify_package(deployment.remote, package, state['remote'])
+            base = deployment.base
+            remote = deployment.remote
+            remote.run(['mkdir', base])
+            remote.run(['mkdir', *[base + '/' + name for name in (
+                'source', 'release', 'logs', 'results', 'results/telemetry', 'spark-results',
+                'oracle', 'classes', 'events', 'conf', 'worker', 'spark-local', 'spark-work')]])
+            deployment.prepared_base = state['remote']
+            remote.run(['cp', state['remote'] + '/full-runner.jar', base + '/full-runner.jar'])
+            remote.run(['chmod', '777', base, *[base + '/' + name for name in ('results', 'results/telemetry', 'logs', 'worker')]])
+            shutil.copyfile(package / 'source-manifest.json', directory / 'source-manifest.json')
+            config = workload_config(root, site, directory, run_id, package, args, facts)
+            write(directory / 'nightly-config.json', config)
+            run = {'run_id': run_id, 'master_endpoint': site['host'] + ':' + str(site['ports']['master']),
+                   'manifest': read(root / 'scripts/nightly/dataset.json'),
+                   'oracle_module_sha256': site['oracle_module_sha256'], 'rounds': config['rounds'],
+                   'queries': config['queries'], 'trace': bool(args.tpcds_trace),
+                   'worker_count': len(site['resources']['worker_cpus'])}
+            if site.get('hdfs_dataset'):
+                from urllib.parse import urlsplit
+                run['spark_parquet_prefix'] = 'hdfs://' + facts['hdfs_rpc_endpoint'] + urlsplit(site['hdfs_dataset']['prefix']).path
+            write(directory / 'run.json', run)
+            remote.upload(directory / 'run.json', base + '/run.json')
+            runtime = deployment.install(config)
+            for name in deployment.owned:
+                info = read_container(deployment, name)
+                if not info['State']['Running']:
+                    raise RuntimeError('service exited before deployment completed: ' + name)
+            write(directory / 'deployment.json', {'version': 1, 'status': 'installed', 'root': str(root),
+                  'run_id': run_id, 'site': site, 'package': str(package), 'prepared_base': state['remote'],
+                  'runtime': runtime, 'owned': deployment.owned, 'request': lease.request})
+            lease.close(handoff=True)
+            installed = True
+            progress.update('安装部署完成；服务已就绪，等待执行测试', terminal=True)
+        except BaseException as error:
+            progress.update('安装部署失败：' + str(error), terminal=True)
+            raise
+        finally:
+            if not installed:
+                deployment.cleanup()
+                lease.close()
+                record = directory / 'deployment.json'
+                if record.exists():
+                    failed = read(record)
+                    failed['status'] = 'install-failed'
+                    write(record, failed)
+    print('Deployment: ' + str(directory), flush=True)
+    return directory
+
+
+@contextmanager
+def deployment_lock(directory):
+    with (directory / 'deployment.lock').open('a') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('another command is using this deployment') from None
+        yield
+
+
+def read_container(deployment, name):
+    import json
+    if not name.startswith('cspark-nightly-' + deployment.run_id + '-'):
+        raise ValueError('container does not belong to this deployment')
+    info = json.loads(deployment.docker('inspect', name))[0]
+    if info['Config']['Labels'].get('cspark.nightly') != deployment.run_id:
+        raise ValueError('container ownership label differs')
+    return info
+
+
+def test_deployment(root, args):
+    if not args.nightly_deployment:
+        raise ValueError('No installed environment; run scripts/install_deploy.py first, then pass --nightly-deployment')
+    directory = args.nightly_deployment.resolve()
+    if not directory.is_relative_to(root / 'runs/nightly'):
+        raise ValueError('deployment must belong to this checkout runs/nightly')
+    with deployment_lock(directory):
+        saved = read(directory / 'deployment.json')
+        cleanup_retry = args.cleanup_deployment and saved.get('status') == 'cleanup-failed'
+        if saved.get('root') != str(root) or (saved.get('status') != 'installed' and not cleanup_retry):
+            raise ValueError('deployment belongs to another checkout or has already been consumed')
+        site, run_id = saved['site'], saved['run_id']
+        if not re.fullmatch(r'[a-zA-Z0-9_-]+', run_id) or directory.name != run_id:
+            raise ValueError('invalid deployment identity')
+        deployment = Deployment(site, directory, run_id)
+        deployment.prepared_base = saved['prepared_base']
+        deployment.owned, deployment.runtime = saved['owned'], saved['runtime']
+        config = read(directory / 'nightly-config.json')
+        if not args.cleanup_deployment:
+            expected_mode = ('cspark-trace' if args.tpcds_trace else
+                             'cspark-single-round' if args.tpcds_cspark_once else None)
+            if config.get('mode') != expected_mode:
+                raise ValueError('test mode differs from the installed workload; select the matching nightly/single-round/trace mode')
+        if args.planning_engine and args.planning_engine != config['nightly']['planning_engine']:
+            raise ValueError('planning-engine is fixed by installation')
+        if args.worker_count is not None and args.worker_count != len(site['resources']['worker_cpus']):
+            raise ValueError('worker-count is fixed by installation')
+        if args.spark_baseline and str(args.spark_baseline.resolve()) != config.get('spark_baseline'):
+            raise ValueError('Spark baseline differs from the installed workload')
+        if args.tpcds_trace and args.tpcds_trace != config.get('queries'):
+            raise ValueError('trace selection differs from the installed workload')
+        if args.tpcds_cspark_once and config.get('mode') != 'cspark-single-round':
+            raise ValueError('installed workload is not single-round')
+        if args.trace_runtime_filter and args.trace_runtime_filter != config.get('runtime_filter'):
+            raise ValueError('runtime-filter is fixed by installation')
+        if args.trace_shuffle_parquet and args.trace_shuffle_parquet != config.get('parquet_experiment'):
+            raise ValueError('Parquet experiment is fixed by installation')
+        for key, value in (('memory', args.trace_shuffle_memory_bytes), ('disk', args.trace_shuffle_disk_bytes)):
+            if value is not None and value != config.get('shuffle_output_budgets', {}).get(key):
+                raise ValueError('Shuffle budgets are fixed by installation')
+        if args.trace_skip_oracle and not config.get('trace_skip_oracle'):
+            raise ValueError('oracle selection is fixed by installation')
+        if args.nightly_exclusive and not saved['request']['exclusive']:
+            raise ValueError('exclusive mode is fixed by installation')
+        lease = ResourceLease(deployment.remote, site, root, run_id, False,
+                              config.get('mode') in ('cspark-single-round', 'cspark-trace'),
+                              saved['request']['exclusive'])
+        lease.request = dict(saved['request'], resume=True)
+        acquired = False
+        with Progress(directory) as progress:
+            deployment.progress = progress
+            try:
+                deployment.site = lease.acquire(progress)
+                acquired = True
+                saved['status'] = 'testing'
+                write(directory / 'deployment.json', saved)
+                progress.update('执行测试；不编译、不部署、不单独预检')
+                for name in deployment.owned:
+                    if args.cleanup_deployment:
+                        continue  # cleanup verifies ownership and tolerates already removed containers.
+                    info = read_container(deployment, name)
+                    if not info['State']['Running']:
+                        raise RuntimeError('deployed service is no longer running: ' + name)
+                if args.cleanup_deployment:
+                    saved['status'] = 'released'
+                elif config.get('mode') == 'cspark-trace':
+                    from nightly.resource_sampling import ResourceSampling
+                    with ResourceSampling(site, directory):
+                        deployment.execute(config)
+                else:
+                    deployment.execute(config)
+                if not args.cleanup_deployment:
+                    saved['status'] = 'complete'
+                progress.update('部署已释放；未执行 SQL' if args.cleanup_deployment else
+                                '测试完成；请查看逐 SQL 结果，未归档', terminal=True)
+            except BaseException as error:
+                if acquired:
+                    saved['status'] = 'failed'
+                progress.update('测试失败：' + str(error), terminal=True)
+                raise
+            finally:
+                if acquired:
+                    saved['cleanup_ok'] = deployment.cleanup()
+                    if not saved['cleanup_ok']:
+                        saved['status'] = 'cleanup-failed'
+                        progress.update('测试已结束，但容器清理失败；详见 cleanup.json', terminal=True)
+                    write(directory / 'deployment.json', saved)
+                if acquired and not saved.get('cleanup_ok'):
+                    lease.close(handoff=True)
+                else:
+                    lease.close()
+        if config.get('mode') == 'cspark-trace' and not args.cleanup_deployment:
+            from tpcds_trace import render_trace
+            render_trace(directory)
+        print('Report: ' + str(directory / 'nightly.html'), flush=True)
+        if not saved.get('cleanup_ok'):
+            raise RuntimeError('test containers could not be cleaned; see cleanup.json')
+    return directory

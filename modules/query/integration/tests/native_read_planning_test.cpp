@@ -26,6 +26,7 @@
 #include "lemo/execution/spark_optimizer.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/task.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <unistd.h>
@@ -524,6 +525,37 @@ void default_pipeline_composition() {
             }
         }
         {
+            const TableDefinition source({"union-bridge-a-must-not-open.parquet","union-bridge-b-must-not-open.parquet"},
+                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+            const auto configured=[configuration](e::PlanningOwnerAccess &access) {
+                auto result=configuration(access);result.session.preparations.exchange_reuse=false;
+                result.session.preparations.requirements.num_shuffle_partitions=2;
+                result.session.preparations.requirements.default_num_shuffle_partitions=2;return result;
+            };
+            for(unsigned profile=0;profile<10;++profile) {
+                auto query=test::union_native_bridge_query(source,profile);
+                auto selected=sql::internal::SQLConf::create_native_safe();selected->set_conf_string("spark.sql.adaptive.enabled","false");
+                const auto &schema=query.native_blocks[query.native_root-1].output_schema;
+                auto planned=application.compile(query,{{"union_bridge",source}},selected,configured,
+                    identity(),session_identity(),[]{},schema);
+                size_t hashes=0,windows=0;
+                std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                    windows+=fragment.window;
+                    if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                };
+                for(const auto &stage:planned.query.stages) {
+                    for(const auto &exchange:stage.exchanges)hashes+=exchange.kind==ExchangeKind::Hash;
+                    if(stage.native_fragment)inspect(*stage.native_fragment);
+                }
+                const size_t expected=profile==4?3:profile==1 || profile==2 || profile==3 || profile==6?1:2;
+                check(planned.query.validation && planned.query.result_action_factory && windows>0 &&
+                    planned.public_schema.fields.size()==schema.size(),"UNION ALL native bridge lost its formal output or real Window consumer");
+                check(hashes==(profile==9?0:expected),"UNION ALL native bridge must not add Hash materialization to actual Window branches");
+                for(size_t i=0;i<schema.size();++i)check(planned.public_schema.fields[i].data_type.EqualsIncludingCollation(decode_duckdb_type(schema[i].type)),
+                    "UNION ALL native bridge changed its declared final public type");
+            }
+        }
+        {
             const TableDefinition source({"window-set-a-must-not-open.parquet","window-set-b-must-not-open.parquet"},
                 {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
             for(bool replace:{false,true})for(bool require_all:{false,true}) {
@@ -731,7 +763,7 @@ void default_pipeline_composition() {
                 auto planned=application.compile(query,{{"window_terminal",source}},selected,configured,
                     identity(),session_identity(),[]{},query.native_blocks[0].output_schema);
                 check(planned.query.validation && planned.query.result_action_factory && planned.public_schema.fields.size()==2 &&
-                    planned.public_schema.fields[1].type==DataType{TypeKind::Decimal,38,0},
+                    planned.public_schema.fields[1].data_type==duckdb::LogicalType::DECIMAL(38,0),
                     "Window SUM public bridge must remain legal with full, prefix or empty retained ordering and projection pushdown disabled");
             }
         }

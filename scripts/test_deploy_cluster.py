@@ -23,6 +23,35 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class DeploymentContracts(unittest.TestCase):
+    def test_pack_checks_component_identity_and_bytes(self):
+        import native_package
+        for name in ('pg', 'duckdb'):
+            with self.subTest(component=name), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                binary = directory / 'library.so'
+                binary.write_bytes(b'original')
+                expected = {'format': 1, 'component': name, 'layout': 1,
+                            'inputs': {'toolchain': 'fixture'}}
+                native_package.seal(directory, expected)
+                with patch('component_package.identity', return_value=expected) as identity:
+                    self.assertTrue(deploy.verify_native_dependency(ROOT, directory, name, 'Release'))
+                    identity.assert_called_once_with(ROOT, name, 'Release')
+                with patch('component_package.identity', return_value=dict(expected, layout=2)):
+                    self.assertFalse(deploy.verify_native_dependency(ROOT, directory, name, 'Release'))
+                binary.chmod(0o644)
+                binary.write_bytes(b'changed')
+                binary.chmod(0o444)
+                with patch('component_package.identity', return_value=expected):
+                    self.assertFalse(deploy.verify_native_dependency(ROOT, directory, name, 'Release'))
+
+    def test_pack_preserves_legacy_dependency_validation(self):
+        for name in ('pg', 'duckdb'):
+            with self.subTest(component=name), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                with patch('test_environment.verify_' + name, return_value=False) as verify:
+                    self.assertFalse(deploy.verify_native_dependency(ROOT, directory, name, 'Release'))
+                    verify.assert_called_once_with(ROOT, directory)
+
     def config(self):
         return deploy.load_config(ROOT / 'examples/deployment/cluster.json')
 
@@ -102,7 +131,6 @@ class DeploymentContracts(unittest.TestCase):
                 metadata.write_text('metadata fixture')
                 launcher = release / 'modules/application/runtime/start_role.py'
                 launcher.parent.mkdir(parents=True, exist_ok=True)
-                launcher.parent.mkdir()
                 launcher.write_text('launcher fixture')
                 (release / 'manifest.json').write_text(json.dumps({
                     'files': {deploy.METADATA_BINARY: deploy.digest(metadata),
@@ -354,7 +382,7 @@ class DeploymentContracts(unittest.TestCase):
             self.assertEqual(args.prepare_target, ['lemo', 'lemo_pg'])
             self.assertEqual(args.tests, ['module_boundaries', 'metadata_runtime'])
             self.assertEqual(runner.features_for({'main': ['module_boundaries'], 'metadata': ['metadata_runtime'], 'auxiliary': []},
-                                                 commands, args.prepare_target), {'native', 'metadata'})
+                                                 commands, args.prepare_target), {'native', 'cppgc', 'metadata'})
         self.assertIn('deployment', runner.AUXILIARY)
 
     def test_prepare_target_records_module_digest(self):

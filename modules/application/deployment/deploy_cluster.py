@@ -174,15 +174,27 @@ def extract(bundle, destination):
     return manifest
 
 
+def verify_native_dependency(source, directory, name, build_type):
+    from test_environment import verify_duckdb, verify_pg
+    if (directory / 'package.json').exists():
+        from component_package import identity
+        from native_package import verify
+        return (not directory.is_symlink()
+                and not any(path.is_symlink() for path in directory.rglob('*'))
+                and verify(directory, identity(source, name, build_type)))
+    return {'duckdb': verify_duckdb, 'pg': verify_pg}[name](source, directory)
+
+
 def pack(args):
     check(platform.system() == 'Linux', 'pack must run in the Linux build environment')
     source, build, pg, duckdb = [p.resolve() for p in (args.source, args.build, args.pg_deps, args.duckdb_root)]
     sys.path.insert(0, str(source / 'scripts'))
     from run_tests import source_fingerprint
-    from test_environment import verify_duckdb, verify_pg
     receipt = json.loads((build / 'test-runner.json').read_text())
     check(receipt['root'] == str(source) and receipt['source_sha256'] == source_fingerprint(source), 'stale build receipt; prepare through run_tests.py')
-    check(verify_pg(source, pg) and verify_duckdb(source, duckdb), 'pinned dependency provenance mismatch')
+    check(all(verify_native_dependency(source, directory, name, receipt['build_type'])
+              for name, directory in (('pg', pg), ('duckdb', duckdb))),
+          'pinned dependency provenance mismatch')
     sdk = receipt.get('dependencies', {}).get('hdfspp')
     if sdk:
         from bootstrap_hdfspp import verified

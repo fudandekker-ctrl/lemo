@@ -1736,6 +1736,11 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto collection = compile_child(element->left());
         auto extraction = compile_child(element->right());
         result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slots);
+    } else if (access.cast<const c::ArrayMin>(expression) || access.cast<const c::ArrayMax>(expression)) {
+        if (!expression->resolved() || !expression->check_input_data_types().is_success())
+            throw std::invalid_argument("array extremum requires a prepared array with orderable elements");
+        result = bind_native_array_extremum(connection_, compile_child(expression->children()[0]),
+            bool(access.cast<const c::ArrayMax>(expression)));
     } else if (auto join = access.cast<const c::ArrayJoin>(expression)) {
         if (!join->resolved() || !join->check_input_data_types().is_success())
             throw std::invalid_argument("ArrayJoin requires prepared string array and controls");

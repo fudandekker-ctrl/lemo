@@ -10,7 +10,7 @@
 |---|---|---|
 | 准备依赖、构建开发制品或判断准备缺项 | [cspark-environment](cspark-environment/SKILL.md) | 原因尚不明确时用 diagnose；测试选择用 testing |
 | 为需求或机制问题形成方案、分析取舍 | [cspark-design](cspark-design/SKILL.md) | 验证计划用 testing；设计结论归位用 documentation |
-| 选择测试、执行验证或判断证据是否充分 | [cspark-testing](cspark-testing/SKILL.md) | 准备缺项用 environment；失败原因不明确时用 diagnose |
+| 选择测试、三阶段执行或判断证据是否充分 | [cspark-testing](cspark-testing/SKILL.md) | 准备缺项用 environment；失败原因不明确时用 diagnose |
 | 完整 nightly，或 lemo 99 SQL 单轮并复用历史 Spark | [cspark-testing 的 nightly 专项](cspark-testing/references/nightly.md) | 经 testing 分流，区分完整观测和单轮快照，遵守专项授权与基线证据合同，不自动叠加普通回归 |
 | 采集选定 TPC-DS SQL 的 RPC trace | [cspark-testing 的 trace 入口](cspark-testing/references/nightly.md#判断本次操作) | 运行流程见 [runner 的 trace 专项](../docs/testing/runner.md#选定-sql-的-rpc-trace-诊断)；仅解释已有 trace 时按需使用 performance 或 diagnose，只读现有证据 |
 | 审查文档设计符合性，或复核完成状态、失效结论与过期待办 | [cspark-documentation](cspark-documentation/SKILL.md) | 状态复核与过期清理使用该 skill 的专门模式；改变设计决策用 design，验证范围用 testing |

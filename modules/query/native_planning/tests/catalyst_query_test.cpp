@@ -1515,6 +1515,54 @@ void duckdb_comparison_coercion(d::Connection &connection) {
     // A failed native bind must leave the query-local construction usable.
     verify(integer_expression(1),cast_expression(integer_expression(2),{TypeKind::Integer}),"<>","1::BIGINT <> 2::INTEGER");
 }
+void union_native_return_bridge(d::Connection &connection) {
+    const TableDefinition source({"union-native-must-not-open.parquet"},
+        {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+    for(unsigned profile=0;profile<10;++profile) {
+        auto query=test::union_native_bridge_query(source,profile);
+        const auto plan=build_catalyst_query(connection,query);
+        const auto expected=profile==6?d::LogicalType::DECIMAL(38,0):d::LogicalType::HUGEINT;
+        size_t unions=0,narrowing=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto united=planning_cast<const c::Union>(node)) {
+                ++unions;check(united->output().size()==2 && united->output()[1]->data_type()==expected,
+                    "UNION ALL must retain its actual native common return type");
+                if(profile==7)check(united->output()[0]->data_type()==d::LogicalType::DOUBLE,
+                    "ordinary UNION column must retain PG's common type even when native children both use BIGINT");
+                for(const auto &child:united->children())check(child->output()[1]->data_type()==expected,
+                    "UNION ALL branch casts must bind the same actual common type");
+            }
+            for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &value) {
+                const auto cast=planning_cast<const c::Cast>(value);
+                if(cast && cast->child()->data_type()==d::LogicalType::HUGEINT && cast->data_type()==d::LogicalType::DECIMAL(38,0)) {
+                    ++narrowing;
+                    check(cast->native_binding() && (profile==6 || node==plan),
+                        "public NUMERIC bridge must not move into native UNION branches or derived consumers");
+                }
+            });
+        });
+        check(unions==(profile==4?2u:1u) && narrowing==(profile==5?2u:1u),
+            "native return bridge must preserve nested UNION occurrences and exact export/cast positions");
+        const auto &schema=query.native_blocks[query.native_root-1].output_schema;
+        for(size_t i=0;i<schema.size();++i)check(plan->output()[i]->data_type().EqualsIncludingCollation(decode_duckdb_type(schema[i].type)),
+            "native UNION ALL must retain the original public output contract");
+        validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+    }
+    auto invalid=test::union_native_bridge_query(source,10);
+    rejects([&]{build_catalyst_query(connection,invalid);},"invalid public return bridge");
+    for(auto kind:{NativeQueryKind::UnionDistinct,NativeQueryKind::IntersectDistinct,NativeQueryKind::ExceptDistinct,
+            NativeQueryKind::IntersectAll,NativeQueryKind::ExceptAll}) {
+        auto query=test::union_native_bridge_query(source,0);query.native_blocks[2].kind=kind;
+        rejects([&]{build_catalyst_query(connection,query);},"HUGEINT set alignment requires common-type binding");
+    }
+    auto distinct=test::union_native_bridge_query(source,0);distinct.native_blocks[2].distinct=true;
+    const auto plan=build_catalyst_query(connection,distinct);
+    rejects([&]{validate_native_analyzer_read_plan(connection,plan);},"DISTINCT requires its qualified direct scalar grouping tuple");
+    // A refused bridge must not leave query-local type binding unusable.
+    check(build_catalyst_query(connection,test::union_native_bridge_query(source,0))->output()[1]->data_type()==d::LogicalType::DECIMAL(38,0),
+        "native UNION return binding must remain query-local after failure");
+}
 void source_free(d::Connection &connection) {
     TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
     test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
@@ -1536,7 +1584,7 @@ int main(int argc,char **argv) {
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
                 {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
-                 {"source_free",source_free}};
+                 {"union_native_return_bridge",union_native_return_bridge},{"source_free",source_free}};
             std::string failures;
             for(const auto &test:cases)try { test.second(connection); }
             catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }

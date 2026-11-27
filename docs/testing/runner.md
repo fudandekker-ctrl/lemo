@@ -1,6 +1,6 @@
 # 统一测试入口
 
-仓库测试准备、预检与执行必须通过 `python3 scripts/run_tests.py`。调用已有 bootstrap、CMake、CTest 和 Python 辅助检查的逻辑只在该入口内部维护；新增依赖或测试类别先扩展入口，不能由调用者临时拼装环境。部署用途仍可按部署指南操作。不得通过借用其他活动 checkout 的依赖或构建、关闭缓存或更换构建类型作为准备捷径；特殊依赖/工具链工作须先说明默认流程不能满足任务的原因。
+远端打包测试按本文的编译打包、安装部署、执行测试三个脚本运行；各阶段内部完成其检查，不另跑独立预检。日常开发构建用 `prepare_dev.py`，本地测试与工程检查用 `run_tests.py`。调用已有 bootstrap、CMake、CTest 和 Python 辅助检查的逻辑只在该入口内部维护；新增依赖或测试类别先扩展入口，不能由调用者临时拼装环境。部署用途仍可按部署指南操作。不得通过借用其他活动 checkout 的依赖或构建、绕过依赖来源校验作为准备捷径；编译等级、缓存策略和规模可用正式参数选择；特殊依赖/工具链工作须先说明默认流程不能满足任务的原因。
 
 HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。固定来源、锁定的 Rust 依赖及工作区内工具链由 `bootstrap_hdfs_extension.py` 准备，不使用系统包管理器。归档的连接错误、短传输和固定 SHA256 不匹配均使用同一有界重试；摘要通过后才发布缓存，持续失败保留 `.download` 现场。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
 
@@ -88,7 +88,7 @@ python3 scripts/run_tests.py --tests pg_resident --case trace-contract
 
 只有依赖、源码及构建回执已匹配时才使用 `--execute-only`；源码改变后使用正常组合模式增量构建，不能跳过回执校验。构建参数保持与已有制品一致。
 
-内置远端 nightly 准备已有固定 workspace，按构建镜像与当前 checkout 身份选择，通过 `sync_build_source` 更新变化文件并保留依赖、build 与 Ninja 状态。每次创建运行证据目录不等于重新创建编译目录；源码快照上传仍与远端增量同步是两个不同步骤。正式远端准备继续使用 `python3 scripts/run_tests.py --nightly --prepare-only`，它仍包含 nightly 所需的预检与发布打包，不能承诺只有 diff 传输。
+内置远端 nightly 准备已有固定 workspace，按构建镜像与当前 checkout 身份选择，通过 `sync_build_source` 更新变化文件并保留依赖、build 与 Ninja 状态。每次创建运行证据目录不等于重新创建编译目录；源码快照上传仍与远端增量同步是两个不同步骤。正式远端编译打包使用 `python3 scripts/build_package.py`，它包含构建输入检查与发布打包，不能承诺只有 diff 传输。
 
 当前没有通用的远端 `--tests ... --case ...` 容器执行入口；上述本地命令不自动转为远端执行。需要这一模式时在原 runner/远端模块中补齐，复用现有 workspace、用户与权限、挂载、资源锁和清理；不得临时拼接 SSH/Docker 脚本。选定 TPC-DS SQL 的远端 trace 使用本文现有专项入口。
 
@@ -376,39 +376,41 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 ## Nightly 测试与显式归档
 
-远端原生测试仍通过正式入口选择：`--nightly --nightly-check-tests TEST... --list`。它复用 nightly 的资源申请、按 checkout 隔离的增量 workspace、依赖缓存及容器所有权管理，但不准备 TPC-DS 数据、Scala 驱动或发布包。只适用于不要求非 root PG frontend 的原生注册测试。
+远端打包测试采用三个独立阶段。每个脚本成功退出意味着本阶段的交付条件已经完成；任何失败在当步报错、保留报告并停止。不再要求独立的 `--check-only` 或环境监察；`--list` 只是可选的本地选择预览，不是第四阶段。
+
+| 阶段 / 脚本 | 输入与参数 | 成功交付 |
+|---|---|---|
+| 编译打包：`python3 scripts/build_package.py` | 当前源码；`--build-type Debug\|Release\|RelWithDebInfo`、`--optimization O0\|O1\|O2\|O3\|Og\|Os`、`--build-jobs`、`--compiler-cache auto\|off\|ccache`、`--dependency-reuse auto\|off`、`--dependency-cache`、`--cppgc-dependency-cache`、`--build-keep-going`、`--prepare-timeout` | 基础包和来源/文件回执；输出 `Package:` 目录并登记 `runs/nightly/prepared.json`。不部署，不运行 SQL，也不校验 SF10 数据环境 |
+| 安装部署：`python3 scripts/install_deploy.py` | `--nightly-prepared <基础包目录>`；`--planning-engine spark\|duckdb`、`--worker-count`、测试模式与基线参数；需要性能独占时 `--nightly-exclusive` | 校验安装包和固定数据、申请运行资源、安装配置并启动 Master、Workers、PG 及相应 Spark 服务；等待服务就绪，输出 `Deployment:` 目录。测试客户端等待触发，不执行测试 SQL |
+| 执行测试：`python3 scripts/run_tests.py` | `--nightly`、`--tpcds-lemo-once` 或 `--tpcds-trace Q...`，以及 `--nightly-deployment <部署目录>` | 消费该部署，执行已选择的测试、oracle 和比较，生成 `nightly.html` 及原始记录，清理本次实例。失败直接报错，不隐式编译或重新部署 |
+
+`--nightly-site <站点文件>` 在编译和部署时选择环境；也兼容 `LEMO_NIGHTLY_SITE` / `CSPARK_NIGHTLY_SITE`。第三阶段消费部署记录，不重新读取另一份站点配置。`--optimization` 只改变主工程编译选项，固定依赖仍用各自配方；切换优化等级会改变构建配置并按正常缓存键重编译，既有缓存不清空。默认远端构建仍为 Release 和站点登记的并发；不传优化参数时使用工具链对应构建类型的默认优化。
 
 ```sh
-python3 scripts/run_tests.py --nightly --nightly-check-tests catalyst_query_ingress --prepare-only
-python3 scripts/run_tests.py --nightly --nightly-check-tests catalyst_query_ingress --check-only
-python3 scripts/run_tests.py --nightly --nightly-check-tests catalyst_query_ingress --execute-only
+python3 scripts/build_package.py --build-type Release --build-jobs 16 --compiler-cache ccache
+# 将 PACKAGE 替换为上一步输出的绝对目录
+python3 scripts/install_deploy.py --nightly-prepared /absolute/PACKAGE --planning-engine spark --worker-count 2
+# 将 DEPLOYMENT 替换为上一步输出的绝对目录
+python3 scripts/run_tests.py --nightly --nightly-deployment /absolute/DEPLOYMENT
 ```
 
-准备阶段增量同步源码并编译所选测试，成功后登记输入、目标和文件身份；不会执行测试。可直接使用 `--execute-only`，无需先单独 check。`--check-only` 仅核对准备记录、输入和文件元数据，不申请资源、不创建容器、不同步、不编译。执行阶段使用同一 workspace 的现成程序，源码或制品变化即报错要求重新准备，绝不隐式编译。省略阶段参数表示依次准备、执行；报告保存在 `runs/remote-tests/`，含准备/执行子报告与命令日志。默认构建预算沿用远端 16 CPU / 48 GiB / 16 并发；显式参数仍覆盖默认。
+测试模式、SQL 选择和基线在安装时固定，以便启动对应服务并申请正确资源；执行时选择相同模式。完整 nightly 固定 SF10、99 SQL、双引擎及 R0 预热/R1–R3 正式轮。单轮和 trace 的边界见下文；不改变数据规模、超时、故障强度或比较规则来换取通过。需要更改部署规模或规划路径时，先释放旧部署，再用第二阶段生成新环境。
 
-
-Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、独立的制品准备、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
-
-默认站点的 `hdfs_dataset` 指向 `lemo-hdfs3` 上固定的 SF10 Parquet 目录。预检从 nameservice 找出唯一 Active NameNode，用其 RPC 地址逐文件校验 HDFS SHA-256。lemo 通过 libhdfspp、Spark 通过 Hadoop 客户端从同一 RPC 端点读取清单中的精确 Parquet 文件。该地址在一次运行内固定，切换后下一次预检会重新解析。DuckDB oracle 使用 SHA-256 相同的只读本地副本，SQL 文件也由站点本地目录提供并按仓库清单校验。HDFS 读取制品需要 libhdfspp，准备阶段使用站点登记的只读 gRPC 安装并核验来源及文件摘要。报告记录逻辑数据目录及运行端点，并将 HDFS 耗时纳入独立于本地文件的趋势系列。
-
-内置驱动按本次分配的地址、端口和资源生成 `instances/control/conf/master.conf` 及 `instances/worker0/conf/worker.conf`、`instances/worker1/conf/worker.conf`，将文件保存在运行目录并复制到远端。三个进程使用发布包中的 `start_role.py` 启动，R0–R3 复用该次运行的实例。PG 仍通过 `pg_frontend.py` 生成原生配置。本次运行需要包含当前角色启动脚本的已登记制品，旧包在预检时提示重新准备。
-
-nightly 默认共享验证；每次动态申请 CPU、内存和端口，不限制固定槽位数。增加 `--nightly-exclusive` 显式申请性能独占，适用于 nightly、lemo 单轮与 trace；准备阶段需要独占时同样显式传入。增量构建目录按构建镜像和本地 checkout 身份隔离，同一身份的并发准备互斥，固定依赖只读共享。
+部署结束后，既有资源登记转交给运行中的本次实例，仍占用相应 CPU、内存及端口；执行阶段领取同一登记，拒绝重复消费或参数冲突。未启动测试时可显式取消：
 
 ```sh
-python3 scripts/run_tests.py --nightly --list
-# 仅制品缺失或过期时执行；已有匹配制品则跳过此行
-python3 scripts/run_tests.py --nightly --prepare-only --build-jobs 4
-# 准备完成或复用合格制品后，先只读预检，再执行测试
-python3 scripts/run_tests.py --nightly --check-only
-python3 scripts/run_tests.py --nightly
+python3 scripts/run_tests.py --nightly --nightly-deployment /absolute/DEPLOYMENT --cleanup-deployment
 ```
 
-内置配置固定完整查询与轮次。外部驱动配置沿用上节远程字段，必须 `queries=[1,...,99]`、`rounds=[0,1,2,3]`、`engines=["lemo","spark"]`，新增 `nightly` 对象：`time` 为带时区的测试时间，`series` 标识相同数据/资源/配置/SQL 清单/比较规则的可比系列；`environment`、`resources`、`dataset`、`procedure` 记录实际环境、两引擎分配、数据位置/规模/摘要和步骤。`dataset.scale=10`；`cohorts` 的 `65`、`91`、`99` 分别为固定、无重复的 SQL ID 清单，不能从通过数量猜测或每次选择最快查询。配置不能包含凭据，SSH 认证由操作端提供；缺配置明确失败，不自动退回小规模或旧版记录。默认内置驱动自动生成该运行配置，不需要每次手工提供。仍可用 `LEMO_TPCDS_REMOTE_CONFIG` 显式选择已有操作端驱动；该扩展路径沿用上述完整观测合同。
+此命令只清理该部署，不执行 SQL，不删除共享依赖和基础包。旧 `run_tests.py --nightly --prepare-only` 兼容为第一阶段；旧 `--nightly` 不再自动部署，缺少 `--nightly-deployment` 会提示先安装。完整准备授权允许代理依次完成这三个阶段，但不包含归档授权。
 
-观测输出必须是新目录，完整记录两引擎每条四个轮次、逐轮状态和耗时；`checks` / `oracle_checks` 用 `round` 与 `comparison_ok` 记录比较结论，缺比较证据显示未验证。报告由同一模板生成 `nightly.json`、`nightly.html`，包含顶部结论、65/91/99 固定清单总时间、环境与过程、折叠功能明细和 Spark SQL 性能对比。失败尝试计时保留并标注，不算完成相同工作的性能成绩。该步骤只生成临时预览，不改测试文档、历史或趋势。
+内置驱动继续复用当前 checkout 独立的增量 workspace、来源校验、依赖与 ccache、正式角色启动脚本、资源登记及容器所有权管理。默认站点为 .194 单机双 Worker / 双 Executor；不自动占用其他主机。SF10 来自站点固定 HDFS 文件，oracle 使用同字节的本地副本；安装阶段核验固定数据、SQL、运行镜像、Java/Spark 和 oracle，解析并固定本次 HDFS RPC 端点。测试阶段直接使用已安装配置和运行服务。
 
-nightly 的独立 DuckDB 包也使用通用 SDK 的固定 core builtin 头文件导出清单，并将清单纳入包身份；包发布时从已校验的源码归档补齐声明文件，再密封新包。只补充 SDK 导出时复用合格的已编译库，不修改旧只读包或更换引擎二进制配方。
+远端原生注册测试是独立的开发验证入口，不运行 TPC-DS 或生成发布包：`run_tests.py --nightly --nightly-check-tests TEST... --prepare-only` 准备所选测试，`--execute-only` 执行现成程序。其来源及文件检查在相应操作内部完成，不需要另跑 `--check-only`。
+
+独立 DuckDB SDK 继续使用固定 core builtin 头文件导出清单，并将清单纳入包身份；仅补导出声明时复用合格的已编译库，不修改旧只读包或更换引擎二进制配方。
+
+Nightly 是手动触发的测试，不代替默认功能回归。外部驱动 `LEMO_TPCDS_REMOTE_CONFIG` 仍须满足 SF10、99 SQL、双引擎、R0–R3 的完整观测合同。外部驱动配置的 `nightly` 元信息仍包含带时区的 `time`、可比系列 `series`、`environment`、`resources`、`dataset`、`procedure` 和固定的 65/91/99 `cohorts`；配置不含凭据。报告保留逐 SQL 状态、耗时、两引擎及独立 oracle 比较；执行失败、结果差异和未验证分别展示，成功退出不代表 SQL 全部正确。
 
 ### lemo 单轮专项
 
@@ -418,15 +420,15 @@ nightly 的独立 DuckDB 包也使用通用 SDK 的固定 core builtin 头文件
 
 CPU 编号因动态分配变化时，只有用户明确允许本次历史参考，才可另设 `spark_baseline_allow_cpu_affinity_difference: true`。比较时仅统一 CPU 编号，保留核数、角色分组、共享关系、独占模式及全部其他资源字段；差异写入同一来源记录和报告正文。该选项不改变实际资源分配，也不解除运行镜像、数据或 SQL 校验。
 
-用户明确要求省略 Spark、仅执行一轮时，依次列出选择、预检和执行。将示例中的基线路径替换为已有完整 nightly 的 Spark 原始结果目录。
+用户明确要求省略 Spark、仅执行一轮时，先生成基础包，再按下面的模式安装并执行。基线须为已有完整 nightly 的 Spark 原始结果目录。
 
 ```sh
-python3 scripts/run_tests.py --tpcds-lemo-once --list
-python3 scripts/run_tests.py --tpcds-lemo-once --check-only --spark-baseline /absolute/previous-nightly-directory
-python3 scripts/run_tests.py --tpcds-lemo-once --spark-baseline /absolute/previous-nightly-directory
+python3 scripts/build_package.py
+python3 scripts/install_deploy.py --tpcds-lemo-once --nightly-prepared /absolute/PACKAGE --spark-baseline /absolute/previous-nightly-directory
+python3 scripts/run_tests.py --tpcds-lemo-once --nightly-deployment /absolute/DEPLOYMENT
 ```
 
-它消费已登记且构建输入匹配的 nightly 制品，不隐式构建；保留同一 SF10 数据源、99 SQL、资源限制、动态资源预留、独立目录、所有权校验与清理。只启动 lemo 控制面和双 Worker，各 SQL 执行一次（无独立预热），随后执行使用同字节 Parquet 的 DuckDB oracle；不启动 Spark。默认 HDFS 站点使用同一 HDFS 数据集的完整 Spark 基线，本地文件基线需配合使用本地文件的站点。预检仍核对完整站点固定依赖。
+安装阶段消费已登记且构建输入匹配的基础包，执行阶段消费已就绪部署，不隐式构建或部署；保留同一 SF10 数据源、99 SQL、资源限制、动态资源预留、独立目录、所有权校验与清理。只启动 lemo 控制面和双 Worker，各 SQL 执行一次（无独立预热），随后执行使用同字节 Parquet 的 DuckDB oracle；不启动 Spark。默认 HDFS 站点使用同一 HDFS 数据集的完整 Spark 基线，本地文件基线需配合使用本地文件的站点。安装阶段核对完整站点固定依赖。
 
 原始本轮结果保存在 `lemo-single-round.json`；`nightly.html` 与 `lemo-single-round.html` 共用正常 nightly 的 `render` 模板，保留 65/91/99 汇总、折叠功能明细和逐条 Spark 性能表。Spark 使用指定基线的 R1–R3 原始记录，校验数据、资源、SQL 清单、环境后复制所需证据并记录逐文件摘要；重新对比本轮 lemo、复用 Spark 与同文件 oracle，不从旧报告布尔值推断新结论。`lemo-single-round-report.json` 保存带来源的汇总，注明本次 lemo 单轮无独立预热、Spark 原轮次/时间/版本及冷热差异，性能比值仅作复用基线参考；不补造轮次，不归入完整 nightly 归档/趋势。未比较、oracle 失败与产品执行失败分别保留。此入口不能与 nightly、制品准备/构建或外部驱动混用；正常完整 nightly 的双引擎四轮合同保持不变。 已有单轮结果只重新生成报告时，使用 `python3 scripts/run_tests.py --render-lemo-once runs/nightly/<单轮目录> --spark-baseline /absolute/previous-nightly-directory`，不运行 SQL。
 
@@ -437,7 +439,7 @@ trace 的同文件 DuckDB oracle 为每条 SQL 保留 `oracle/qN-profile.json` �
 
 选定 SQL trace 在执行期间以 0.5 秒间隔只读采集执行主机与 HDFS `dfsadmin -report` 发现的 DataNode 主机 `/proc` CPU、磁盘、网卡及 lemo/DataNode 进程计数，保留 `resources-<host>.jsonl` 和 `resource-sampling.json`。仅使用站点已有 SSH 授权；无权限或采样失败单独记录，不冒充资源证据。主机指标包含其他负载，累计读取时间与物理磁盘吞吐分开解释。采样不启动或管理工作负载。
 
-`python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list` 预览选择，随后用同一参数加 `--check-only` 预检，通过后执行不带上述标志的同一命令。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热。默认运行选定 SQL 及同文件 DuckDB oracle；执行故障诊断可加 `--trace-skip-oracle`，结果比较标记为未验证，预检仍核验站点固定依赖。该模式只启动 lemo 查询引擎，不要求 Spark 历史基线，不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；消费当前构建输入匹配的已登记制品，支持 `--nightly-prepared`，缺失时走既有独立准备流程。
+`python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list` 预览选择，然后用 `install_deploy.py --tpcds-trace 72 67 64 --nightly-prepared /absolute/PACKAGE` 安装，最后用 `run_tests.py --tpcds-trace 72 67 64 --nightly-deployment /absolute/DEPLOYMENT` 执行。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热。默认运行选定 SQL 及同文件 DuckDB oracle；执行故障诊断可加 `--trace-skip-oracle`，结果比较标记为未验证，安装阶段核验站点固定依赖。该模式只启动 lemo 查询引擎，不要求 Spark 历史基线，不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；第二阶段通过 `--nightly-prepared` 消费基础包，第三阶段通过 `--nightly-deployment` 消费已就绪部署；缺少产物时运行对应阶段。
 
 保持 nightly 的固定数据、资源、锁、所有权和清理边界，由 PG 客户端在 session 中执行 `SET trace = on`；Master 和双 Worker 从请求 metadata 接纳采样决定，不要求进程级开关或重启。每条保留实际 Query ID、计时、结果、PG Describe 与另行执行的 EXPLAIN；EXPLAIN 不在 SQL 计时内，表示解释时的计划，不证明执行期间的 AQE 最终选择。`trace-summary.json` 和 `nightly.html` 在容器日志收集清理后生成；trace 模式收集 Docker 既有轮转上限内的完整日志而非普通诊断的末尾 1000 行，逐条展示派发 Attempt 与成功通知的关联覆盖。记录 RPC span、通知关联及同 master 进程时钟下的 Task 提交到完成通知区间。报告不使用标准 nightly 的固定集合汇总；区间包含排队、计算与通知，跨 Task/Stage 可重叠，不能相加当作墙钟或 Worker 纯计算时间。无关联或日志缺失显式保留，不把 trace 存在当作完整覆盖；采样有开销，单次诊断不能证明稳定性能收益。边界解释见[性能计量](benchmarking.md#rpc-边界追踪)。
 
@@ -457,23 +459,21 @@ python3 scripts/run_tests.py --retain-nightly runs/<本次观测目录>
 
 ### 默认远程环境与认证
 
-`--nightly --list` 只读核对注册。`--prepare-only` 完成固定输入的完整字节校验、源码同步、依赖准备、构建和发布包校验；成功后登记 `ready-environment.json`。完整校验涵盖 SF10 Parquet、SQL、依赖归档、Spark JAR、Java、oracle 和固定镜像。准备失败保留构建日志、runner 子报告及状态报告，不执行 SQL。
-
-准备完成后可直接运行 `--nightly`。可选 `--check-only` 和正式执行只核对已登记输入、远端文件身份（设备、inode、类型、大小、mtime、ctime）、镜像身份及 HDFS 元数据/HA 路由；不重新读取 SF10/JAR 全量字节，不同步源码，不编译。执行将已准备源码和发布包只读挂载，避免再次打包和复制。文件、配置、路由或制品变化时立即拒绝，提示重新准备；不会在 check 或执行内部修复环境。旧准备记录缺少环境回执时须重新准备一次。相同输入的后续准备也可在元数据未变时复用既有完整校验；准备前后再次核对身份，防止将变化中的数据登记为已验证。此回执依赖受管理主机的文件元数据与只读制品约束，不提供对恶意宿主篡改的证明。
+编译打包只处理构建输入和发布包；安装部署负责完整数据、SQL、Java/Spark、oracle、运行镜像和服务就绪。两阶段各自保存来源及文件证据，成功后第三阶段直接执行测试。无需再通过外部命令监察环境；运行中的文件丢失、服务退出或读取失败由执行入口据实报错，不自动修复、换制品或重建。
 
 PG 按当前补丁独立安装，既有 DuckDB/归档只读挂载；固定 gRPC 的可选上游测试协议下载关闭，自有 proto 与传输库照常构建。双引擎每轮交替先后，完成后运行同文件 oracle、生成报告、清理本次带所有权标签的容器。固定端口冲突、数据漂移、容量不足直接失败，不降低规模/轮次或改用旧成绩。
 
 Java 外部时区文件按固定摘要校验，在构建和 Spark 容器统一只读挂载；Scala 驱动先于 C++ 构建编译，环境故障尽早失败。
 
-默认认证配置位于本机 `~/.config/lemo/nightly-auth.json`，权限必须为 0600；通过 `sshpass -e` 向 SSH 提供口令，不把口令放入命令参数、站点配置、源码快照或报告。主机密钥必须已经在本机 known_hosts 中确认。`LEMO_NIGHTLY_SITE` 可选择独立站点文件；其 `identity_file` 可替代 `auth_file` 使用 SSH 密钥认证。默认站点为当前环境提供固定依赖位置；依赖迁移需要更新站点并通过预检，不能自动使用未核验路径。
+认证配置位于站点 `auth_file` 指定的本机路径，权限必须为 0600；通过 `sshpass -e` 向 SSH 提供口令，不把口令放入命令参数、站点配置、源码快照或报告。主机密钥必须已经在本机 known_hosts 中确认。`LEMO_NIGHTLY_SITE` 可选择独立站点文件；其 `identity_file` 可替代 `auth_file` 使用 SSH 密钥认证。默认站点为当前环境提供固定依赖位置；依赖迁移需要更新站点并通过所属阶段的内部校验，不能自动使用未核验路径。
 
-**待办：认证迁移。** 按用户要求暂用本机独立口令配置；后续改用专用 SSH 密钥，更新站点 `identity_file`，删除 `auth_file` 配置与本机口令文件，并验证无需口令的只读预检。凭据不进入 Git。
+**待办：认证迁移。** 按用户要求暂用本机独立口令配置；后续改用专用 SSH 密钥，更新站点 `identity_file`，删除 `auth_file` 配置与本机口令文件，并验证正式安装部署无需口令。凭据不进入 Git。
 
 ### 持续跟进与一分钟状态
 
-用户要求跑 nightly 时，授权包含该次运行必要的环境准备与构建，代理无需为编译再次询问。先核验已登记制品：匹配则复用并执行 `--check-only`；缺失、不完整或构建输入不匹配时，代理自动调用独立的 `--nightly --prepare-only`，成功后再执行 `--check-only` 与 `--nightly`。阶段开始时同步准备或复用的决定；准备失败先处理或报告具体原因，不反复盲目重建。配置、认证、固定数据或容量失败不能通过编译、换旧制品或降规模绕过。
+用户要求跑 nightly 时，授权包含必要的编译打包、安装部署和测试。已有匹配基础包或就绪部署时按对应阶段复用；否则依次运行三个脚本，不增加独立预检命令。阶段失败先定位具体原因，不因配置、认证、数据或容量失败盲目重编译。用户指定只修改、不验证，或只执行某阶段时遵守该边界。已有活动运行不接管或停止。
 
-`--prepare-only` 成功后登记当前 checkout 的 `runs/nightly/prepared.json`。正常 `--nightly` 仅消费该登记，或通过 `--nightly-prepared /absolute/prepared/directory` 指定准备目录；核对构建输入与准备阶段登记的文件身份。单独的执行/只读预检命令仍在制品不合格时停止并提示准备命令，不在阶段内部隐式编译。自动串联是代理的职责，不在脚本中另建一套构建逻辑。用户显式指定准备目录，或只要求预检、只测试、不构建时，按该范围执行，不能自动换目录或补建；已有活动测试与构建不接管或停止。
+基础包目录和部署目录是不同产物：前者供第二阶段安装，后者供第三阶段测试或显式清理。不能把基础包目录传成已部署环境，也不能把历史结果当作当前 SQL 成绩。
 
 运行从初始化阶段就输出 `nightly.html` 状态报告，每 60 秒刷新 `state.json` 与终端状态，并输出报告路径；等待时显示正在等待的引擎轮次或 oracle 阶段，失败时留下失败状态页。成功后最终报告替换状态页并输出实际成功数，始终不自动归档。终端周期输出不会自行向聊天发消息，聊天代理必须保持执行回合，持续等待工具会话直至结束，约每分钟主动同步；不得启动后台命令后结束回合。到终态后主动展示本次报告链接、功能/性能结论及清理异常。
 
@@ -528,7 +528,7 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 HDFS 选定 SQL trace 的 `object_source.environment` 未指定或留空 `LEMO_STORAGE_HDFS_READ_BACKEND` 时默认使用 libhdfspp，需提供 `LEMO_STORAGE_HDFS_RPC_ENDPOINT`；显式 `webhdfs` 保留兼容读取。远端准备对默认/显式原生 HDFS 来源或 HDFS 结果读取沿现有 `prepare_dev.py --with-hdfspp` 构建 SDK，普通本地/S3 来源不隐式增加该依赖。站点可选 `duckdb_root` / `hdfspp_root` 只读挂载，并交给既有来源回执核验；不复用其他 checkout 的 build。选定 trace 还可指定 `LEMO_STORAGE_RESULT_MODE` / `LEMO_STORAGE_RESULT_ROOT_URI` 固定结果介质；常规 nightly 默认不变。
 
-nightly 与日常开发统一调用 `prepare_dev.py → run_tests.py`，复用同一 `native_preflight`、组件缓存和构建实现。nightly 只维护远端 workspace、挂载、参数注入与制品部署，不另行判断依赖是否可复用。准备阶段先调用 `prepare_dev.py --preflight-only`，通过后编译 Scala 驱动，再以相同参数执行 `prepare_dev.py --phase all`；执行阶段仍不隐式构建。`build-dependencies.json` 直接保存统一 runner 的 `dependency_preflight` 结果，失败保留对应 runner 报告和日志。
+远端编译打包内部调用 `prepare_dev.py → run_tests.py`，复用组件缓存和构建实现，不单独调用 `--preflight-only`。依赖检查属于正式构建内部，`build-dependencies.json` 保存该次统一构建的依赖结果；安装部署及执行测试不重复编译。失败保留对应 runner 报告和日志。
 
 站点的 `dependency_cache` 与 `cppgc_dependency_cache` 注入固定远端缓存根目录（默认分别为 `remote_parent/cspark-native-packages-v1` 和 `remote_parent/cspark-cppgc-packages-v1`，容器内 `/native-cache`、`/cppgc-cache`），传入 `--dependency-reuse auto --dependency-cache /native-cache --cppgc-dependency-cache /cppgc-cache`。各依赖是否复用、缺包构建、来源/工具链/摘要核验均归统一入口；仅修改 `src/`、`include/` 中的 cspark 代码不改变依赖组件身份。主工程继续保留当前 workspace 的 Ninja 状态，按实际输入增量编译；独立安装可跨 worktree 复用，不共享可写对象目录。
 

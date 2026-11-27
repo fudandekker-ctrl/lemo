@@ -1,6 +1,7 @@
 #pragma once
 #include "lemo/duckdb/planning_connection.hpp"
 #include "lemo/catalyst/trees/planning_native.hpp"
+#include <stdexcept>
 
 namespace lemo::catalyst {
 template<> struct NativeQualification<NativePlanningConnection> {
