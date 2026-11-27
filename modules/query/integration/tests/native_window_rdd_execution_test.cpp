@@ -1022,6 +1022,55 @@ void run_aggregate(const Directory &directory) {
         check(encode_plan(compiled.query,"window-aggregate-replay")==artifact,"outer aggregate mutated its frozen Window artifact");
     }
 
+    // Derived Window -> SHJ/SMJ. The oracle evaluates the original source
+    // bags independently; it never consumes the compiler's chosen Join plan.
+    for(bool hash:{false,true})for(unsigned profile=0;profile<11;++profile)
+    for(auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
+        if(profile>3 && kind!=NativeJoinKind::Inner)continue;
+        auto query=test::window_join_consumer_query(fixed,profile,kind);
+        auto conf=sql::internal::SQLConf::create_native_safe();conf->set_conf_string("spark.sql.adaptive.enabled","false");
+        conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");conf->set_conf_string("spark.sql.shuffle.partitions","2");
+        conf->set_conf_string("spark.sql.optimizer.excludedRules","org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
+        auto compiled=application.compile(query,{{"window_join",fixed}},conf,[hash](e::PlanningOwnerAccess &access) {
+            NativeReadSessionOptions options;auto &join=options.planner.join_selection.join_selection;
+            join.auto_broadcast_join_threshold=-1;join.num_shuffle_partitions=2;
+            join.testing=hash;join.force_apply_shuffled_hash_join=hash?"true":"false";
+            options.preparations.requirements.num_shuffle_partitions=2;options.preparations.requirements.default_num_shuffle_partitions=2;
+            return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
+        },{p::PlanId(2100+serial),0},p::SessionId(3100+serial),[]{},query.native_blocks[2].output_schema);
+        const auto partition=profile==2?"":profile==3?"PARTITION BY grp,key ":"PARTITION BY grp ";
+        const auto window=profile==7?std::string("sum(value) OVER (PARTITION BY grp ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)"):
+            std::string("row_number() OVER (")+partition+"ORDER BY grp NULLS FIRST,key NULLS FIRST,value NULLS FIRST)";
+        const auto inner=std::string("SELECT ")+(profile==6?"value,key,grp AS route":"grp,key,value")+","+window+" AS w FROM "+scan;
+        const auto raw="SELECT grp,key,value,value AS w FROM "+scan;
+        auto left=profile==8?raw:inner,right=profile==1?raw:inner;
+        if(profile==5)left="SELECT * FROM ("+left+") ranked WHERE w>100000";
+        if(profile==10)right="SELECT * FROM ("+right+") ranked WHERE w>100000";
+        const auto key=profile==4?"key":profile==6?"route":"grp";
+        auto condition=std::string("l.")+key+"=r."+key;
+        if(profile==3)condition+=" AND l.key=r.key";
+        if(profile==9)condition+=" AND l.w<r.w";
+        std::string columns;
+        for(const auto *side:{"l","r"})for(const auto *column:profile==6?std::initializer_list<const char *>{"value","key","route","w"}:
+            std::initializer_list<const char *>{"grp","key","value","w"}) {
+            if(!columns.empty())columns+=",";
+            const auto value=std::string(side)+"."+column;
+            columns+=profile==7 && std::string(column)=="w"?"CAST("+value+" AS DECIMAL(38,0))":value;
+        }
+        const auto join=kind==NativeJoinKind::Full?" FULL OUTER JOIN ":kind==NativeJoinKind::Right?" RIGHT OUTER JOIN ":
+            kind==NativeJoinKind::Left?" LEFT OUTER JOIN ":" INNER JOIN ";
+        const auto expected="SELECT "+columns+" FROM ("+left+") l"+join+"("+right+") r ON "+condition;
+        const auto artifact=encode_plan(compiled.query,"window-join-replay");
+        test::RegisteredCoordinator coordinator(directory.path/("window-join-"+std::to_string(serial++)),{first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(compiled.query);
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "Window Join changed its independent NULL/duplicate/empty/residual-ON or outer-unmatched bag");
+        check(encode_plan(compiled.query,"window-join-replay")==artifact,"Join mutated its frozen Window artifact");
+    }
+
     // Same-block input composition, using the full native read application.
     // Expected bags are independent SQL over the original duplicate files.
     for(unsigned shape=0;shape<6;++shape) {

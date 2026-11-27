@@ -710,7 +710,9 @@ void validate_parameters(const AggregateSpec &spec, const NodeDescription &node,
         check_keys(*spec.routing_keys,node);check_buckets(spec.buckets);
         for(const auto &route:*spec.routing_keys)
             require(std::any_of(spec.groups.begin(),spec.groups.end(),
-                [&](const auto &group){return same_key(route,group);}),"aggregate route is outside its logical grouping tuple");
+                [&](const auto &group) {
+                    return route.output == group.output && route.ordinal == group.ordinal && route.value == group.value;
+                }),"aggregate route is outside its logical grouping tuple");
         check_hash(*spec.hash,*spec.routing_keys,node);
     }
     if (kind==PhysicalNodeKind::PartialAggregate && spec.states.empty()) {

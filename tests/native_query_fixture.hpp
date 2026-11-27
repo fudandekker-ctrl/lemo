@@ -215,6 +215,65 @@ inline NativeQuery window_aggregate_consumer_query(const TableDefinition &source
     return query;
 }
 
+// Existing derived-block contract; no SQL parsing or second planner.
+// 0 both Window; 1/8 one side; 2 complete Single; 3 composite tuple;
+// 4 unrelated Join key (real new Exchange); 5/10 empty runtime side;
+// 6 alias/reorder; 7 SUM payload; 9 residual ON in candidate-pair domain.
+inline NativeQuery window_join_consumer_query(const TableDefinition &source,unsigned profile,NativeJoinKind kind) {
+    auto query=scan_query_fixture("window_join",source);query.native_query_version=20;
+    auto inner=query.native_blocks[0];inner.parent=3;
+    if(profile==6) {
+        inner.projections={inner.projections[2],inner.projections[1],inner.projections[0]};
+        inner.projections[2].name="route";
+        inner.output_schema.clear();
+        for(const auto &projection:inner.projections)inner.output_schema.push_back({uint32_t(inner.output_schema.size()+1),
+            projection.name,projection.expression->type,projection.expression->nullable});
+    }
+    NativeQueryWindow window;window.function=profile==7?"sum":"row_number";
+    window.type=profile==7?DataType{TypeKind::Decimal,38,0}:DataType{TypeKind::BigInt};
+    if(profile!=2)window.partitions={query_column(query,1,"grp")};
+    if(profile==3)window.partitions.push_back(query_column(query,1,"key"));
+    if(profile==7) {window.arguments={query_column(query,1,"value")};window.end=NativeWindowBoundary::UnboundedFollowing;}
+    else window.order={{query_column(query,1,"grp"),false,true},{query_column(query,1,"key"),false,true},
+        {query_column(query,1,"value"),false,true}};
+    inner.windows={window};
+    BoundExpression marker{ExpressionKind::Scalar,window.type,profile==7};marker.name="__cspark_native_window";marker.integer=1;
+    inner.projections.push_back({"w",std::make_shared<const BoundExpression>(marker)});
+    inner.output_schema.push_back({uint32_t(inner.output_schema.size()+1),"w",window.type,profile==7});
+    NativeQueryBlock outer;outer.inputs={{0,1,"l",inner.output_schema},{0,2,"r",inner.output_schema}};
+    const auto route=profile==6?"route":"grp";
+    const auto column=[&](uint32_t side,const std::string &name){return bind_column(side,side==1?"l":"r",inner.output_schema,name);};
+    auto condition=comparison_expression("=",column(1,profile==4?"key":route),column(2,profile==4?"key":route));
+    if(profile==3)condition=boolean_expression(ExpressionKind::And,{condition,comparison_expression("=",column(1,"key"),column(2,"key"))});
+    if(profile==9)condition=boolean_expression(ExpressionKind::And,{condition,comparison_expression("<",column(1,"w"),column(2,"w"))});
+    outer.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,kind,condition}};outer.join_root=3;
+    auto right=inner;
+    if(profile==1 || profile==8) {
+        auto &raw=profile==1?right:inner;raw.windows.clear();
+        raw.projections.back().expression=query_column(query,1,"value");raw.output_schema.back().type={TypeKind::BigInt};raw.output_schema.back().nullable=true;
+        outer.inputs[profile==1?1:0].schema=raw.output_schema;
+    }
+    for(uint32_t side:{1u,2u})for(const auto &field:outer.inputs[side-1].schema) {
+        auto expression=bind_column(side,side==1?"l":"r",outer.inputs[side-1].schema,field.name);
+        const bool nullable=expression->nullable || kind==NativeJoinKind::Full || (side==1?kind==NativeJoinKind::Right:kind==NativeJoinKind::Left);
+        if(nullable!=expression->nullable) {auto copy=*expression;copy.nullable=nullable;expression=std::make_shared<const BoundExpression>(std::move(copy));}
+        outer.projections.push_back({std::string(side==1?"l_":"r_")+field.name,expression});
+        outer.output_schema.push_back({uint32_t(outer.output_schema.size()+1),outer.projections.back().name,field.type,nullable});
+    }
+    if(profile==5 || profile==10) {
+        auto &empty=profile==5?inner:right;
+        // The marker is evaluated in a separate block, so this filter stays
+        // above its Window and cannot be folded to an empty relation at binding.
+        NativeQueryBlock filtered;filtered.parent=3;filtered.inputs={{0,profile==5?1u:2u,"ranked",empty.output_schema}};
+        filtered.filter=comparison_expression(">",bind_column(1,"ranked",empty.output_schema,"w"),integer_expression(100000));
+        for(const auto &field:empty.output_schema)filtered.projections.push_back({field.name,bind_column(1,"ranked",empty.output_schema,field.name)});
+        filtered.output_schema=empty.output_schema;empty.parent=4;
+        outer.inputs[profile==5?0:1].query=4;
+        query.native_blocks={inner,right,outer,filtered};
+    } else query.native_blocks={inner,right,outer};
+    query.native_root=3;return query;
+}
+
 // SUM remains payload: only existing BIGINT keys qualify for ordering.
 // Hidden sort keys and the final public bridge retain their own scopes.
 inline NativeQuery window_terminal_bridge_query(const TableDefinition &source,unsigned mode) {

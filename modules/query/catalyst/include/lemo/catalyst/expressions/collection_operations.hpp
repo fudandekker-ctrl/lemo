@@ -23,6 +23,68 @@
 #include "lemo/catalyst/expressions/predicates.hpp"
 
 namespace lemo::catalyst {
+// Fixed Spark collectionOperations.scala; native local execution owns values.
+class Reverse final : public InputTypesExpression<UnaryExpression> {
+    using Shape = InputTypesExpression<UnaryExpression>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<Reverse>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child) {
+        return {capture_origin(), UnaryLike<Expression>::prepare_children(access, {child})};
+    }
+public:
+    Reverse(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::one_of({NativeInputType::string(), NativeInputType::array()})}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override { return child()->data_type(); }
+    TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
+    bool nullable() const override { return child()->nullable(); }
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "Reverse"; }
+    std::string pretty_name() const override { return "reverse"; }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string code_arguments() const override { return child()->as_code(); }
+    JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<Reverse>::make(access, children.at(0));
+    }
+};
+// Fixed Spark collectionOperations.scala; native local execution owns values.
+class Flatten final : public InputTypesExpression<UnaryExpression> {
+    using Shape = InputTypesExpression<UnaryExpression>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<Flatten>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child) {
+        return {capture_origin(), UnaryLike<Expression>::prepare_children(access, {child})};
+    }
+public:
+    Flatten(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::array()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    bool nullable() const override;
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "Flatten"; }
+    std::string pretty_name() const override { return "flatten"; }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string code_arguments() const override { return child()->as_code(); }
+    JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<Flatten>::make(access, children.at(0));
+    }
+};
 // Fixed Spark collectionOperations.scala; operands are already type-prepared.
 class ArraysOverlap final : public InputTypesExpression<Predicate<BinaryExpression>> {
     using Shape = InputTypesExpression<Predicate<BinaryExpression>>;

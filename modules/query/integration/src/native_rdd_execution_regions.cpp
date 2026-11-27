@@ -200,11 +200,12 @@ void validate_cartesian(const e::PlanningBorrow<const NativeCartesianPlanningRDD
 }
 
 void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
-    const auto left=join->left(),right=join->right();
+    join->validate_inputs();
+    const auto left=join->left_input(),right=join->right_input();
     require(left && right && join->context()==left->context() && join->context()==right->context() &&
         join->services()==left->services() && join->services()==right->services(),"native Join mixes query owners");
-    // These local parents are compiled inside the Join region rather than
-    // visited as separate EP regions. Apply the ordinary narrow-chain guards.
+    // Direct-reader prefixes compile within Join; computed prefixes have
+    // their own producer regions. Both retain the ordinary narrow guards.
     for(auto input:{join->left_input(),join->right_input()}) {
         while(const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input)) {
             unmaterialized(narrow);one_to_one(narrow,narrow->parent());
@@ -213,9 +214,9 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
             input=narrow->parent();
         }
     }
-    validate_shuffle(left);validate_shuffle(right);
-    require(left->hash_binding() && right->hash_binding() &&
-        left->hash_binding()->hash().equals(right->hash_binding()->hash()),"native Join requires one qualified Hash family");
+    for(bool side:{false,true})if(!join->computed_input(side))validate_shuffle(side?join->right():join->left());
+    if(!join->single_input_domain())require(join->input_hash_binding(false)->hash().equals(join->input_hash_binding(true)->hash()),
+        "native Join requires one qualified Hash family");
     const auto physical=e::CurrentAccess::get().cast<const e::joins::ShuffledJoin>(join->region());
     const auto hash=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region());
     const auto merge=e::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(join->region());
@@ -236,16 +237,17 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
     const auto parts=join->partitions(),lp=join->left_input()->partitions(),rp=join->right_input()->partitions();
     require(parts->size()==lp->size() && lp->size()==rp->size(),"native Join reducer domain differs");
     for(size_t side=0;side<2;++side) {
-        const auto parent=side?right:left;
         const auto dep=std::dynamic_pointer_cast<rdd::OneToOneDependency<duckdb::DataChunk>>(deps->at(side));
         require(dep && typeid(*dep)==typeid(rdd::OneToOneDependency<duckdb::DataChunk>) && dep->rdd()==(side?join->right_input():join->left_input())->native_core(),
-            "native Join dependency is not its actual one-to-one shuffled parent");
-        const auto &keys=side?physical->right_keys():physical->left_keys();
-        const auto &binding=*parent->hash_binding();
-        require(keys.size()==binding.key_expr_ids().size(),"native Join key width differs from complete Hash keys");
-        for(size_t i=0;i<keys.size();++i) {
-            require(NativeJoinPlanningRDD::matches_hash_input_key(side ? join->right_input() : join->left_input(),
-                parent, i, keys[i]),"native Join key occurrence/order differs from Hash keys");
+            "native Join dependency is not its actual one-to-one parent");
+        if(!join->computed_input(side!=0)) {
+            const auto reader=side?join->right():join->left();
+            const auto &keys=side?physical->right_keys():physical->left_keys();
+            const auto &binding=*reader->hash_binding();
+            require(keys.size()==binding.key_expr_ids().size(),"native Join key width differs from complete Hash keys");
+            for(size_t i=0;i<keys.size();++i)
+                require(NativeJoinPlanningRDD::matches_hash_input_key(side?join->right_input():join->left_input(),reader,i,keys[i]),
+                    "native Join key occurrence/order differs from Hash keys");
         }
         for(size_t i=0;i<parts->size();++i)
             require(dep->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},"native Join one-to-one bucket differs");
@@ -631,7 +633,8 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                     const auto entry = join_shuffle_scopes.emplace(&*reader,scope);
                     return visit(reader->parent(),entry.first->second);
                 };
-                region.parents={producer(join->left()),producer(join->right())};
+                region.parents={join->computed_input(false)?scoped_visit(join->left_input()):producer(join->left()),
+                    join->computed_input(true)?scoped_visit(join->right_input()):producer(join->right())};
             }
         } else if(const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(boundary)) {
             validate_aggregate(aggregate);

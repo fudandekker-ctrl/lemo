@@ -1244,7 +1244,13 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     for(const auto &part:contract.keys)if(part.port==key.port)expected.push_back(part.field);
                     const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == key.port; });
                     require(port != task.input_ports.end(), "native keyed operator missing input");
-                    require(contract.scope!=NativePartitionScope::HashJoin || contract.keys.size()==2 || plan_native_fragment(stage,task).format_version==60 ||
+                    const auto join_format=plan_native_fragment(stage,task).format_version;
+                    const bool ordered_join=join_format==65 || join_format==72 || join_format==76 ||
+                        join_format==77 || join_format==92 || join_format==93;
+                    // Existing ordered codecs re-prove the complete paired key
+                    // tuple and local Sorts. The actual Narrow bucket proof
+                    // below is still exact, including tuple order and width.
+                    require(contract.scope!=NativePartitionScope::HashJoin || contract.keys.size()==2 || join_format==60 || ordered_join ||
                         port->kind!=PartitionReadKind::Narrow,"composite Hash Join requires explicit Shuffle input");
                     if(contract.scope==NativePartitionScope::HashWindow || contract.scope==NativePartitionScope::HashAggregate) {
                         const auto actual=native_group_layout(task,key.port,expected,0);

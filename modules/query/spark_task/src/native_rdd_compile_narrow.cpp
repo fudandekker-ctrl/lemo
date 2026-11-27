@@ -198,10 +198,17 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
     if(const auto window_rdd=find_native_window_input(rdd))
         require(&rdd==window_rdd,"native Window consumer compilation requires its actual Window computed cutoff");
     NativeRDDRegionSelection selection;selection.root=local_owner(rdd);
-    for (const auto &input:rdd.task_inputs()) selection.inputs.push_back({input.boundary,input.owner,
-        dynamic_cast<const NativeWindowPlanningRDD *>(&rdd)?std::optional<Schema>(native_rdd_task_output_schema(*input.owner)):std::optional<Schema>{},
-        (dynamic_cast<const NativeCollectTailPlanningRDD *>(&rdd) || dynamic_cast<const NativeCollectLimitPlanningRDD *>(&rdd) || dynamic_cast<const NativeTakeOrderedPlanningRDD *>(&rdd)) && e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner)?
-            NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary});
+    const auto inputs=rdd.task_inputs();
+    Correspondence allowed;collect_correspondence(selection.root,rdd.region(),allowed,false);
+    for(size_t i=0;i<inputs.size();++i) {
+        const auto &input=inputs[i];const bool computed=bool(computed_join_input_owner(allowed,input.boundary,input.owner));
+        selection.inputs.push_back({input.boundary,input.owner,
+            (computed || dynamic_cast<const NativeWindowPlanningRDD *>(&rdd))?
+                std::optional<Schema>(native_rdd_task_output_schema(*input.owner)):std::optional<Schema>{},
+            (computed || dynamic_cast<const NativeCollectTailPlanningRDD *>(&rdd) || dynamic_cast<const NativeCollectLimitPlanningRDD *>(&rdd) || dynamic_cast<const NativeTakeOrderedPlanningRDD *>(&rdd)) &&
+                e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner)?
+                NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary});
+    }
     return compile_native_rdd_region(selection,storage_schema);
 }
 

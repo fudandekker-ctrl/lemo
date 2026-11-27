@@ -523,6 +523,70 @@ void default_pipeline_composition() {
             }
         }
         {
+            const TableDefinition source({"window-join-a-must-not-open.parquet","window-join-b-must-not-open.parquet"},
+                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+            for(bool hash:{false,true})for(unsigned profile=0;profile<11;++profile)
+            for(auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
+                if(profile>3 && kind!=NativeJoinKind::Inner)continue;
+                auto query=test::window_join_consumer_query(source,profile,kind);
+                auto selected=sql::internal::SQLConf::create_native_safe();selected->set_conf_string("spark.sql.adaptive.enabled","false");
+                selected->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
+                selected->set_conf_string("spark.sql.shuffle.partitions","2");
+                selected->set_conf_string("spark.sql.optimizer.excludedRules","org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
+                const auto configured=[configuration,hash](e::PlanningOwnerAccess &access) {
+                    auto result=configuration(access);auto &join=result.session.planner.join_selection.join_selection;
+                    join.auto_broadcast_join_threshold=-1;join.num_shuffle_partitions=2;
+                    // Existing upstream testing-only selection; production
+                    // has no new switch or algorithm fallback.
+                    join.testing=hash;join.force_apply_shuffled_hash_join=hash?"true":"false";
+                    result.session.preparations.requirements.num_shuffle_partitions=2;
+                    result.session.preparations.requirements.default_num_shuffle_partitions=2;return result;
+                };
+                auto planned=application.compile(query,{{"window_join",source}},selected,configured,
+                    identity(),session_identity(),[]{},query.native_blocks[2].output_schema);
+                size_t hashes=0,joins=0,narrow_joins=0;
+                std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                    if(fragment.partitioning.scope==NativePartitionScope::HashJoin) {
+                        ++joins;
+                        check(hash?(fragment.format_version!=65 && fragment.format_version!=72 && fragment.format_version!=92 && fragment.format_version!=93):
+                            (fragment.format_version==65 || fragment.format_version==72 || fragment.format_version==92 || fragment.format_version==93),
+                            "Window consumer did not retain the selected SHJ/SMJ native qualification");
+                    }
+                    if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes) {
+                        if(node.fragment.partitioning.scope==NativePartitionScope::HashJoin)
+                            for(const auto &input:node.inputs)narrow_joins+=input.node!=0 || !input.nodes.empty();
+                        inspect(node.fragment);
+                    }
+                };
+                for(const auto &stage:planned.query.stages) {
+                    for(const auto &exchange:stage.exchanges)hashes+=exchange.kind==ExchangeKind::Hash;
+                    if(stage.native_fragment) {
+                        inspect(*stage.native_fragment);
+                        if(stage.native_fragment->partitioning.scope==NativePartitionScope::HashJoin)
+                            for(const auto &task:stage.tasks)for(const auto &port:task.input_ports)narrow_joins+=port.kind==PartitionReadKind::Narrow;
+                    }
+                }
+                check(planned.query.validation && joins>0 && planned.public_schema.fields.size()==query.native_blocks[2].output_schema.size(),
+                    "Window to Join lost its formal result or selected Join computation");
+                if(profile==2)check(hashes==0,"complete Single Window pair must not synthesize Hash Shuffle");
+                else if(profile==0 || profile==3 || profile==6 || profile==7 || profile==9)
+                    check(hashes>0 && hashes<=2 && narrow_joins>0,"compatible Window Join tuple must consume computed output without extra Shuffle");
+                else if(profile==4)check(hashes>2,"unrelated Join keys require actual new prepared Exchanges");
+                if(profile==3 && kind==NativeJoinKind::Inner && !exclude_optional) {
+                    auto wrong=planned.query;wrong.validation.reset();bool changed=false;
+                    for(auto &stage:wrong.stages)for(auto &exchange:stage.exchanges)
+                        if(exchange.kind==ExchangeKind::Hash && exchange.hash_fields().size()==2) {
+                            auto fields=exchange.hash_fields();std::reverse(fields.begin(),fields.end());exchange.key_fields=fields;changed=true;
+                            for(auto &task:stage.tasks)for(auto &output:task.output_ports)if(output.port==exchange.port)output.key_fields=fields;
+                        }
+                    bool rejected=false;try{validate_plan(wrong);}catch(const std::exception &error) {
+                        rejected=std::string(error.what()).find("native keyed operator hash key mismatch")!=std::string::npos;
+                    }
+                    check(changed && rejected,"Join must reject a reordered actual Hash tuple even though Window grouping remains co-located");
+                }
+            }
+        }
+        {
             const TableDefinition source({"child-a-must-not-open.parquet","child-b-must-not-open.parquet"},
                 {{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}});
             const auto configured=[configuration](e::PlanningOwnerAccess &access) {
