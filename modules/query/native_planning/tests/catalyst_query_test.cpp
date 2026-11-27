@@ -2,6 +2,7 @@
 #include "lemo/duckdb/types.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 #include "lemo/catalyst/expressions/grouping.hpp"
@@ -392,6 +393,117 @@ void terminal_clauses(d::Connection &connection) {
     const auto joined_limit=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,joined));
     check(joined_limit && joined_limit->exists([](const auto &node) { return bool(planning_cast<const c::Join>(node)); }),
         "bound terminal scope keeps LIMIT above the complete Join graph");
+}
+NativeQuery ordinal_series_query(TypeKind type,int64_t start,int64_t end,int64_t step) {
+    const auto number=[&](int64_t value) -> Expression {
+        BoundExpression literal{ExpressionKind::Integer,{type},false};literal.integer=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    NativeQuery query;query.native_query_version=22;query.native_root=1;query.relational=LogicalPlan{};
+    NativeQueryInput input;input.kind=NativeQueryInputKind::IntegerSeries;input.alias="series";
+    input.schema={{1,"v",{type},false},{2,"position",{TypeKind::BigInt},false}};
+    input.generator=NativeQueryGenerator{{type},number(start),number(end),number(step),true};
+    NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    block.output_schema=input.schema;
+    for(const auto &field:input.schema)block.projections.push_back({field.name,bind_column(1,input.alias,input.schema,field.name)});
+    query.native_blocks={block};return query;
+}
+void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
+    auto &connection=*owner.get();
+    const auto admitted=[&](const NativeQuery &query) {
+        const auto plan=build_catalyst_query(owner,query);
+        validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+        return plan;
+    };
+    auto access=execution::CurrentAccess::get();
+    CatalystExpressionCompiler constants(connection,c::AttributeSeq({}));
+    struct Case { TypeKind type;int64_t start,end,step; };
+    const std::vector<Case> cases{
+        {TypeKind::Integer,1,5,2},{TypeKind::Integer,5,-1,-2},{TypeKind::Integer,4,4,1},
+        {TypeKind::Integer,4,1,1},{TypeKind::Integer,1,4,-1},
+        {TypeKind::Integer,INT32_MAX-2,INT32_MAX,1},{TypeKind::Integer,INT32_MIN,INT32_MIN+2,1},
+        {TypeKind::BigInt,INT64_MIN,INT64_MAX,INT64_MAX},{TypeKind::BigInt,INT64_MAX,INT64_MIN,INT64_MIN},
+        {TypeKind::BigInt,INT64_MAX,INT64_MAX,1},{TypeKind::BigInt,INT64_MIN,INT64_MIN,-1}};
+    for(const auto &item:cases) {
+        const auto query=ordinal_series_query(item.type,item.start,item.end,item.step);
+        const auto plan=admitted(query);
+        const auto project=planning_cast<const c::Project>(plan);
+        const auto alias=project?planning_cast<const c::SubqueryAlias>(project->child()):execution::PlanningBorrow<const c::SubqueryAlias>{};
+        check(alias && plan->output().size()==2 && plan->output()[1]->data_type()==d::LogicalType::BIGINT &&
+            !plan->output()[1]->nullable(),"series ordinal is an independent non-NULL BIGINT field");
+        const auto type=item.type==TypeKind::Integer?d::LogicalType::INTEGER:d::LogicalType::BIGINT;
+        const auto sql_number=[](int64_t value) {return "CAST('"+std::to_string(value)+"' AS BIGINT)";};
+        auto reference=connection.Query("SELECT CAST(v AS "+type.ToString()+"),o FROM generate_series("+
+            sql_number(item.start)+","+sql_number(item.end)+","+sql_number(item.step)+
+            ") WITH ORDINALITY AS s(v,o) ORDER BY o");
+        check(!reference->HasError(),"independent native ordinal series must bind");
+        const auto rows=reference->Fetch();
+        const auto generated=planning_cast<const c::Project>(alias->child());
+        if(!rows || !rows->size()) {
+            const auto empty=planning_cast<const c::LocalRelation>(alias->child());
+            check(empty && empty->max_rows()==0 && empty->output().size()==2,
+                "wrong-direction ordinal series retains a typed empty two-column relation");
+            continue;
+        }
+        const auto range=generated?planning_cast<const c::Range>(generated->child()):execution::PlanningBorrow<const c::Range>{};
+        check(range && range->start()==1 && range->step()==1 && range->num_elements()==c::BigInt(rows->size()),
+            "ordinal Range counts the complete source independently of value direction");
+        const auto value=planning_cast<const c::Alias>(generated->project_list()[0])->child();
+        const auto ordinal=planning_cast<const c::Alias>(generated->project_list()[1])->child();
+        check(ordinal->fast_equals(*range->output()[0]),"ordinal output keeps the actual global Range field identity");
+        // Substitute only test copies at known ordinal values. This checks the
+        // constructed native scalar calculation, not execution of the LP/PP.
+        for(d::idx_t row=0;row<rows->size();++row) {
+            auto scalar=value->transform([&](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr> {
+                const auto field=planning_cast<const c::AttributeReference>(node);
+                if(field && field->expr_id()==range->output()[0]->expr_id())
+                    return c::NodeFactory<c::Literal>::make(access,rows->GetValue(1,row));
+                return {};
+            });
+            const auto actual=constants.evaluate_constant(scalar);
+            check(actual.type()==type && !actual.IsNull() && actual==rows->GetValue(0,row),
+                "constructed ordinal value matches independent DuckDB series including wide displacement");
+        }
+        check(plan->with_new_children({project->child()})->fast_equals(*plan),"ordinal series copies keep both field identities");
+    }
+    for(bool descending:{false,true}) {
+        const auto query=ordinal_series_query(TypeKind::BigInt,descending?INT64_MAX:1,descending?1:INT64_MAX,descending?-1:1);
+        const auto plan=admitted(query);
+        const auto outer=planning_cast<const c::Project>(plan);
+        const auto alias=planning_cast<const c::SubqueryAlias>(outer->child());
+        const auto combined=planning_cast<const c::Union>(alias->child());
+        const auto prefix=combined?planning_cast<const c::Project>(combined->children()[0]):execution::PlanningBorrow<const c::Project>{};
+        const auto range=prefix?planning_cast<const c::Range>(prefix->child()):execution::PlanningBorrow<const c::Range>{};
+        const auto tail=combined?planning_cast<const c::LocalRelation>(combined->children()[1]):execution::PlanningBorrow<const c::LocalRelation>{};
+        check(range && range->start()==1 && range->end()==INT64_MAX && range->num_elements()==c::BigInt(INT64_MAX)-1 &&
+            tail && tail->data() && tail->data()->row_count()==1 && combined->max_rows()==INT64_MAX,
+            "maximum ordinal is appended as one real final row without overflowing a Range end");
+        const auto data=native_local_relation_data(*tail->data());
+        data->for_each_chunk([&](const d::DataChunk &chunk) {
+            check(chunk.size()==1 && chunk.GetValue(0,0).GetValue<int64_t>()==(descending?1:INT64_MAX) &&
+                chunk.GetValue(1,0).GetValue<int64_t>()==INT64_MAX,"ordinal tail contains the exact value and global position");
+        });
+    }
+    auto nulls=ordinal_series_query(TypeKind::Integer,1,2,0);
+    nulls.native_blocks[0].inputs[0].generator->start=null_expression({TypeKind::Integer});
+    check(admitted(nulls)->max_rows()==0,"strict NULL precedes zero-step qualification");
+    auto invalid=ordinal_series_query(TypeKind::Integer,1,2,0);
+    rejects([&]{build_catalyst_query(owner,invalid);},"zero-step series");
+    invalid=ordinal_series_query(TypeKind::Integer,1,2,1);invalid.native_blocks[0].inputs[0].schema[1].nullable=true;
+    rejects([&]{build_catalyst_query(owner,invalid);},"");
+    invalid=ordinal_series_query(TypeKind::Integer,1,2,1);invalid.native_blocks[0].inputs[0].schema[1].type={TypeKind::Integer};
+    rejects([&]{build_catalyst_query(owner,invalid);},"");
+    auto repeated=ordinal_series_query(TypeKind::Integer,1,2,1);auto &block=repeated.native_blocks[0];
+    auto second=block.inputs[0];second.alias="again";block.inputs.push_back(second);
+    BoundExpression truth{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};truth.integer=1;
+    block.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
+        {0,1,2,NativeJoinKind::Inner,std::make_shared<const BoundExpression>(truth)}};block.join_root=3;
+    test::query_outputs(repeated,{{"left",bind_column(1,"series",second.schema,"position")},{"right",bind_column(2,"again",second.schema,"position")}});
+    const auto plan=admitted(repeated);const auto projection=planning_cast<const c::Project>(plan);
+    const auto left=planning_cast<const c::Alias>(projection->project_list()[0])->child();
+    const auto right=planning_cast<const c::Alias>(projection->project_list()[1])->child();
+    check(left->references().intersect(right->references()).empty(),"repeated ordinal sources allocate independent positions");
 }
 void frozen_slice_counts(d::Connection &connection) {
     auto access=execution::CurrentAccess::get();
@@ -2844,6 +2956,8 @@ int main(int argc,char **argv) {
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;
+            try { ordinal_series_lp_ingress(NativePlanningConnection::create(std::make_unique<d::Connection>(database))); }
+            catch(const std::exception &error) { failures+=std::string("ordinal_series_lp_ingress: ")+error.what()+"\n"; }
             for(const auto &test:cases)try { test.second(connection); }
             catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }
             if(!failures.empty())throw std::runtime_error(failures);

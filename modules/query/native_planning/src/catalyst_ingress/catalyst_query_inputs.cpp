@@ -124,10 +124,11 @@ c::LogicalPlan::Ptr Builder::integer_series(const NativeQueryInput &input) {
     require(inline_values_ && input.generator && !input.source && !input.query,
         "Catalyst integer series requires its bound generator and controlled native owner");
     const auto &generator=*input.generator;
-    require(!generator.ordinality,"Catalyst series ordinality requires its native Generator execution owner");
     const auto type=decode_duckdb_type(generator.type);
-    require(input.schema.size()==1 && input.schema[0].type==generator.type && !input.schema[0].nullable &&
+    require(input.schema.size()==(generator.ordinality?2u:1u) && input.schema[0].type==generator.type && !input.schema[0].nullable &&
         (type==d::LogicalType::INTEGER || type==d::LogicalType::BIGINT),"Catalyst integer series output signature differs");
+    if(generator.ordinality)require(decode_duckdb_type(input.schema[1].type)==d::LogicalType::BIGINT &&
+        !input.schema[1].nullable,"Catalyst integer series ordinality signature differs");
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
     std::vector<Expression> arguments;
     for (const auto &argument : {generator.start,generator.end,generator.step}) {
@@ -144,7 +145,10 @@ c::LogicalPlan::Ptr Builder::integer_series(const NativeQueryInput &input) {
     const auto count=integer_series_cardinality(arguments);
     require(count.has_value(),"Catalyst zero-step series requires a demand-driven native Generator error provider");
     const auto attributes=[&]() -> c::LogicalPlan::Attributes {
-        return {c::NodeFactory<c::AttributeReference>::make(access,input.schema[0].name,type,false)};
+        c::LogicalPlan::Attributes result;
+        for(const auto &field:input.schema)
+            result.push_back(c::NodeFactory<c::AttributeReference>::make(access,field.name,decode_duckdb_type(field.type),false));
+        return result;
     };
     if (!*count) return c::NodeFactory<c::LocalRelation>::make(access,attributes());
     const auto start=arguments[0]->integer,step=arguments[2]->integer;
@@ -152,6 +156,42 @@ c::LogicalPlan::Ptr Builder::integer_series(const NativeQueryInput &input) {
     const auto minimum=std::numeric_limits<int64_t>::min(),maximum=std::numeric_limits<int64_t>::max();
     require(last_wide>=minimum && last_wide<=maximum,"Catalyst integer series final value exceeds its actual signed domain");
     const auto last=last_wide.convert_to<int64_t>();
+    if(generator.ordinality) {
+        // Spark's Range has one field. Use that field as the global 1-based
+        // ordinal, then derive the actual series value in DuckDB Project.
+        // A signed exclusive end cannot include INT64_MAX: append only that
+        // actual final row through the existing constant-table/Union path.
+        const bool tail=*count==uint64_t(maximum);
+        const auto end=tail?maximum:int64_t(*count+1);
+        consume_entries(16);
+        const auto range=c::NodeFactory<c::Range>::make(access,1,end,1);
+        require(range->num_elements()==c::BigInt(*count)-(tail?1:0),
+            "Catalyst ordinal Range differs from the complete series cardinality");
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(range->output()));
+        const auto huge=[&](int64_t value) -> c::Expression::Ptr {
+            return c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(value).DefaultCastAs(d::LogicalType::HUGEINT));
+        };
+        const auto ordinal=range->output()[0];
+        auto index=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,ordinal,d::LogicalType::HUGEINT));
+        const auto zero_based=bind_native_binary_arithmetic(connection_,
+            c::NodeFactory<c::Subtract>::make(access,index,huge(1),c::EvalMode::Ansi));
+        const auto displacement=bind_native_binary_arithmetic(connection_,
+            c::NodeFactory<c::Multiply>::make(access,zero_based,huge(step),c::EvalMode::Ansi));
+        const auto actual=bind_native_binary_arithmetic(connection_,
+            c::NodeFactory<c::Add>::make(access,huge(start),displacement,c::EvalMode::Ansi));
+        // The intermediate displacement may exceed BIGINT even though each
+        // emitted value is in range. HUGEINT keeps that calculation exact.
+        const auto value=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,actual,type));
+        auto prefix=c::NodeFactory<c::Project>::make(access,c::Project::ProjectList{
+            c::NodeFactory<c::Alias>::make(access,value,input.schema[0].name),
+            c::NodeFactory<c::Alias>::make(access,ordinal,input.schema[1].name)},range);
+        if(!tail)return prefix;
+        consume_entries(5);
+        const auto final=materialize_constants(attributes(),{{
+            c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(last).DefaultCastAs(type)),
+            c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(maximum))}});
+        return c::NodeFactory<c::Union>::make(access,c::LogicalPlan::Children{prefix,final});
+    }
     // A half-open Range with the next representable integer as end emits
     // exactly this inclusive sequence, without adding step in int64_t.
     const bool boundary=(step>0 && last==maximum) || (step<0 && last==minimum);

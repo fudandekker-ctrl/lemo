@@ -470,7 +470,7 @@ PG 17.4 `nodeValuesscan.c::ValuesNext` 按行处理表达式，允许含子查�
 <a id="bound-integer-range-input"></a>
 ### 已绑定整数序列到 Range 域（源码已写入，未运行）
 
-2026-11-26 `d93685498` 已发布 main。[Builder::integer_series](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp) 接入 NativeQueryInputKind::IntegerSeries 的 **固定参数、无 ordinality、可用非零步长** 到原 Range 主干。PG 已完成函数/OID、类型与 input schema 的选择；入口不再解析 generate_series 名称或调用旧全局 Binder。首域为现有描述允许的 INTEGER/BIGINT、现有 scalar adapter 能绑定且 native foldable/consistent 的参数；不把这个 Range 降低包算作通用 GenerateExec 完成。通用 outer/terminate/关联输入、ProjectSet/ordinality 与按需报错等仍归 [GenerateExec 原清单](spark-plan.md#operator-migration-register)，本包未改其运行协议。
+2026-11-26 `d93685498` 已发布 main。[Builder::integer_series](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp) 接入 NativeQueryInputKind::IntegerSeries 的 **固定参数、原首域无 ordinality、可用非零步长** 到原 Range 主干。PG 已完成函数/OID、类型与 input schema 的选择；入口不再解析 generate_series 名称或调用旧全局 Binder。首域为现有描述允许的 INTEGER/BIGINT、现有 scalar adapter 能绑定且 native foldable/consistent 的参数；不把这个 Range 降低包算作通用 GenerateExec 完成。通用 outer/terminate/关联输入、ProjectSet、动态 ordinality 与按需报错等仍归 [GenerateExec 原清单](spark-plan.md#operator-migration-register)，本包未改其运行协议。
 
 **身份、类型和参数。** 复用 VALUES 包接入的受控 NativePlanningConnection/NativeInlineTableEvaluator；每个 input occurrence 从独立 Range/Project 或 LocalRelation output 进入原 SubqueryAlias，再按 occurrence+PG field ID 供后续引用。参数在空 visible scope 经原 scalar/native constant compiler 绑定与求值，不捕获表字段、外层/聚合/Window 槽，也不生成整条 SQL。要求实际结果类型仍是 PG 已声明的 INTEGER/BIGINT；基数复用 common/integer_series.cpp 的 strict NULL 优先、方向判定和完整 signed row-index admission。NULL（包括另一个参数为零步长）或反向域产生真实 typed empty LocalRelation，不造一行 NULL；超出原 signed row-index 合同明确拒绝，不截断。INTEGER 输出通过原 native-bound Cast 和 Alias 对齐，Range 本身保持固定 Spark BIGINT 字段。
 
@@ -480,11 +480,42 @@ PG 17.4 `nodeValuesscan.c::ValuesNext` 按行处理表达式，允许含子查�
 
 只有正向真实最后值为 INT64_MAX、或负向为 INT64_MIN 时，排他上界不可表示：先构造不含该最后值的原 Range，再用**同一受控原生常量集合**形成一行真实终点，交原 Union 窄依赖按分支顺序拼接。只有一个终点时直接返回该 LocalRelation。没有先物化完整 series，不引入新 Generator 执行器、Shuffle、Task/fragment 版本或状态账本；实际执行及分片交接由原 Range/LocalTable/Union/Region 编译器消费。常量集合 helper 与 VALUES 共用原生类型/NULL/行袋检查；端点不经 VALUES 的描述地址模板缓存，避免把短命临时描述当成可复用 input 身份。原 Union direct.compute 的限制保留，实际 Job/Worker 消费和资格见 [Union owner](rdd-core.md#native-union-rdd)。
 
-**保留资格与待办。** ordinality、ProjectSet/关联行展开以及现有 scalar adapter 外的参数族仍明确拒绝，后续沿真实 Generator 宿主和语义策略扩展。已知无 NULL 的零步长不提前冒充 PG/Spark 的某个错误：原 shared cardinality 返回未知，入口报缺少 demand-driven native Generator error provider 的资格错误；即使外层 LIMIT 0 可使原生执行不需求值，目前也不声称该组合已承接。不能用提前抛 step 错误、空序列或假 Range 代替按需错误。旧 native generator/ordinality 的产品能力未改，源路径的这一资格缺口仍保留；类型/函数/完整语义覆盖不阻塞当前 Range 域接线，不据此关闭通用 GenerateExec。
+**保留资格与待办。** 冻结 FROM 序列的 ordinality 已由[后继标准组合](#bound-integer-range-ordinality)接入 LP；ProjectSet/关联行展开、动态 ordinality 以及现有 scalar adapter 外的参数族仍明确拒绝，后续沿真实 Generator 宿主和语义策略扩展。已知无 NULL 的零步长不提前冒充 PG/Spark 的某个错误：原 shared cardinality 返回未知，入口报缺少 demand-driven native Generator error provider 的资格错误；即使外层 LIMIT 0 可使原生执行不需求值，目前也不声称该组合已承接。不能用提前抛 step 错误、空序列或假 Range 代替按需错误。旧 native generator/ordinality 的产品能力未改，源路径的这一资格缺口仍保留；类型/函数/完整语义覆盖不阻塞当前 Range 域接线，不据此关闭通用 GenerateExec。
 
 实际实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 basicLogicalOperators.scala::Range:965–1037（非零 step、BigInt numElements、fresh output identity），以及当前 RangeExec/RangePlanningRDD、LocalRelation 集合和 Union RDD/EP 消费。PG 固定 17.4 的 int8.c:1383–1452（正/负方向、包含 finish、下一值溢出后返回最后值并结束）和 execSRF.c:188–196,604–618（strict NULL 不调用函数）；本地固定 DuckDB 2.0.0 table/range.cpp 的 NULL/零步长/inclusive 参数与原生执行入口，以及已有旧 streaming_series/shared cardinality 接线也已核读。测试源码只读 native_query_test.cpp 的正负/NULL/零/INT64_MIN/完整域越界断言，未运行；未核读全部 PG/Spark/DuckDB generator suites。
 
 本包只写代码和 owner/进度，未编译、测试、新增/修改测试或独立 review，无运行报告。正常正负/空/单值、不可达 finish、int4/int8、INT64 极值与极大 stride、独立输入身份、常量作用域/声明错配、优化关闭及原 Range/Union/LocalTable Job 生命周期均待集中验收；历史 Range 或 VALUES 报告不外推本入口。进度归 CORE-BOUND-INTEGER-RANGE。
+
+<a id="bound-integer-range-ordinality"></a>
+#### 冻结整数序列 WITH ORDINALITY（源码已写入，未运行）
+
+`Builder::integer_series` 现在承接已有 NativeQueryGenerator.ordinality 描述及两列 schema，
+第一列仍是 INTEGER/BIGINT，第二列必须为非 NULL BIGINT。沿原受控连接、空输入作用域、
+foldable/consistent 参数资格和完整 signed 行索引上界；不新增描述、原生 Generator 或 PP。
+严格 NULL/错误方向产生两列空 LocalRelation，已知非 NULL 的零步长仍按原资格明确拒绝。
+
+非空源用标准 `Range(1, N+1, 1)` 的真实字段作全局 1-based ordinal，随后标准 Project
+通过已绑定 DuckDB Subtract/Multiply/Add 计算 `start + (ordinal-1)*step` 并 Cast 回原类型。
+算术中间值为 HUGEINT，避免合法端点之间的偏移超出 BIGINT；不在 C++ 生成业务行，
+也不按 Task 分区或过滤后的行数重新编号。输出名和位置沿既有 schema，独立来源重新分配
+ExprId；ordinal 保留 Range 的非 NULL 属性，value 的 Cast 沿既有保守 NULL 性，不伪造证明。
+
+当 N=INT64_MAX 时，排他上界不能写成 N+1；使用 `Range(1, INT64_MAX, 1)` 后追加一行
+真实 `(last_value, INT64_MAX)`，沿原受控常量表/Union 组合。原单列非 ordinality 分支
+保持；所有下游仍按已有范围认证和拒绝，LP 构造不代表通用 GenerateExec 或分布式执行已实现。
+
+实际核读 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的
+`basicLogicalOperators.scala::Range` 与 `LogicalPlanSuite` 的 Range/Union 上界案例；
+DuckDB **v2.0.0** 固定归档的 `src/function/table/range.cpp`（NULL、零步长、方向、
+inclusive 和 HUGEINT 中间域）、`bind_table_function.cpp` 的 WITH ORDINALITY BIGINT/row_number
+构造，以及 `ordinality_constant.test`、`ordinality_inout.test` 和
+`range_cardinality_extremes.test` 相关案例。采用源顺序下 1-based ordinal 与实际整数值的对应，
+用已可表达精确位置的 Range 字段省去额外全局 Window；不迁移动态/相关 ordinality 机制。
+
+新增受控连接入口的源码断言含正负步长、空/单行、int4 边界、INT64 两端及极大步长、
+全局最大序号尾行、NULL/零步长和坏签名、复制及独立来源。小域以独立 DuckDB SQL 得到
+序列/序号，再把已知序号替入所构造的 scalar 表达式核值；这是表达式对照，未执行原 LP/PP。
+**本项未编译、未运行测试，无运行报告**；完整 PG/Worker、优化关闭及一般 ProjectSet 仍未验收。
 
 <a id="native-pg-terminal-clauses"></a>
 ### PG terminal clauses 到永久 LP
@@ -1049,7 +1080,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | WITH TIES | 标准 Window(Rank/RowNumber) → Filter(rank≤offset+limit、row>offset) → Sort/公开 Project | 已接线（LP-BOUND-15），运行未验；LIMIT 0 单独处理，不以普通 Limit 截断 peer，int8 截止比较饱和防溢出 |
 | limitCount / limitOffset | 标准 GlobalLimit/LocalLimit/Offset，计数表达式应保其语义 | 当前 DTO 仅 int8 值，PG native_slice_value 只接整数常量/外参及少量转换/一元负号；一般表达式和子查询缺失 |
 | RTE_VALUES | 常量 ResolvedInlineTable/可选 LocalRelation；非恒定行 Project/OneRowRelation + Union ALL | 已接无 evaluator 和非恒定单元的标准 LP 路径；相关 VALUES、未定型 numeric 及未登记表达式仍是独立缺口 |
-| RTE_FUNCTION / ordinality | 标准 Generate + Generator 描述；必要 Project 对齐类型 | 本轮仅 inclusive integer generate_series；一般表函数、ROWS FROM 多生成器缺失；Range 子集路径不是通用语义 |
+| RTE_FUNCTION / ordinality | 标准 Generate；冻结无依赖整数序列复用 Range/Project | 冻结 inclusive integer generate_series 及 WITH ORDINALITY 已接标准组合（LP-BOUND-25），运行未验；一般表函数、动态/相关展开和 ROWS FROM 多生成器仍缺失 |
 | target SRF / ProjectSet | 标准 Generate；保 BeforeGroup/BeforeWindow/AfterWindow/AfterOrder 位置 | 单 series 已接；多 SRF 的 zip/NULL padding、嵌套层级无描述与接线，不能用串联 Generate 的笛卡尔积替代 |
 | 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 已接线 LP-BOUND-16；保 PG materialized/default 多引用/volatile 条件及词法 owner；完整表达式与相关组合仍待核对 |
 | recursive CTE | UnionLoop/UnionLoopRef；递归 DISTINCT 用标准 Distinct/Except 对累计历史去重 | Query25 有描述与接线；SEARCH/CYCLE 改写及深层定义域未闭合，不外推递归所有语法 |
@@ -1138,6 +1169,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-25 | 已接线；冻结 FROM 序列的 ordinality，运行未验 | 复用 Range/Project、DuckDB HUGEINT 中间运算与原常量表/Union，保全局 1-based BIGINT ordinal；不新增 Generator/PP | 结构及标量对照断言含方向、NULL/空/零步长、INT64 边界、最大序号尾行与身份；ProjectSet、多生成器和动态相关域仍归 LP-BOUND-02/03/09 |
 | LP-BOUND-24 | 已接线；普通冻结 LIMIT/OFFSET，运行未验 | 标准 Global/LocalLimit/Offset 保独立非负 BIGINT 计数，原 int4 域不变；native 分析显式配置、宽统计与三条 int4 规则保守处理，不扩 PP | 结构断言含 int4/INT64 边界、零/无上界、混合及规则/统计/拒绝；动态计数、单遍 Resolver 和相关组合仍留 LP-BOUND-04/01 |
 | LP-BOUND-23 | 已接线；IN/NOT IN 比较类型，运行未验 | 标准 InSubquery/ListQuery/Project/Cast 按 DuckDB pair 类型对齐；RHS 槽继承真实 native 输出，保内部 HUGEINT 与明确 Cast | 已补 primitive/NULL/空集/NOT IN、tuple 类型与槽、两侧 SUM 及拒绝恢复断言源码；未执行完整子查询 LP，任意量词/类型全集仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-22 | 已接线；冻结数值 RANGE，运行未验 | 标准 RANGE 保符号、两端实际数值类型及逆序空帧；逐端原生 ORDER 算术资格替代 Spark ORDER Cast，默认 Spark/ROWS 不变 | 已补小数/异类型、方向/NULL、资格失效重绑与明确拒绝断言源码；非字面量/初始化、日历、GROUPS/EXCLUDE 仍归 LP-BOUND-09，不新增 PP |
