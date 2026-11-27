@@ -156,6 +156,74 @@ protected:
         return NodeFactory<Slice>::make(access, children.at(0), children.at(1), children.at(2));
     }
 };
+// Fixed Spark collectionOperations.scala; scan in source order, skipping NULL elements.
+class ArrayMin final : public InputTypesExpression<UnaryExpression> {
+    using Shape = InputTypesExpression<UnaryExpression>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayMin>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child) {
+        return {capture_origin(), UnaryLike<Expression>::prepare_children(access, {child})};
+    }
+public:
+    ArrayMin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::array()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override {
+        const auto facts = child()->type_annotations();
+        return facts ? facts->children().at(0) : TypeAnnotationsPtr{};
+    }
+    bool nullable() const override { return true; }
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayMin"; }
+    std::string pretty_name() const override { return "array_min"; }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string code_arguments() const override { return child()->as_code(); }
+    JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArrayMin>::make(access, children.at(0));
+    }
+};
+// Fixed Spark collectionOperations.scala; scan in source order, skipping NULL elements.
+class ArrayMax final : public InputTypesExpression<UnaryExpression> {
+    using Shape = InputTypesExpression<UnaryExpression>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayMax>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child) {
+        return {capture_origin(), UnaryLike<Expression>::prepare_children(access, {child})};
+    }
+public:
+    ArrayMax(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::array()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override {
+        const auto facts = child()->type_annotations();
+        return facts ? facts->children().at(0) : TypeAnnotationsPtr{};
+    }
+    bool nullable() const override { return true; }
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayMax"; }
+    std::string pretty_name() const override { return "array_max"; }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string code_arguments() const override { return child()->as_code(); }
+    JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArrayMax>::make(access, children.at(0));
+    }
+};
 // Fixed Spark collectionOperations.scala; native local execution owns values.
 class Reverse final : public InputTypesExpression<UnaryExpression> {
     using Shape = InputTypesExpression<UnaryExpression>;

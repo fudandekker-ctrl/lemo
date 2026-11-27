@@ -125,6 +125,30 @@ TypeAnnotationsPtr Slice::type_annotations() const {
     return TypeAnnotations::collection(data_type(), !facts || facts->contains_null().value_or(true),
         facts ? facts->children().at(0) : TypeAnnotationsPtr{});
 }
+duckdb::LogicalType ArrayMin::data_type() const {
+    const auto type = child()->data_type();
+    if (type.id() == duckdb::LogicalTypeId::LIST) return duckdb::ListType::GetChildType(type);
+    if (type.id() == duckdb::LogicalTypeId::ARRAY) return duckdb::ArrayType::GetChildType(type);
+    throw std::invalid_argument("ArrayMin requires a prepared array");
+}
+TypeCheckResult ArrayMin::check_input_data_types() const {
+    const auto type = child()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::LIST && type.id() != duckdb::LogicalTypeId::ARRAY)
+        return {TypeCheckResult::Kind::Failure, "ArrayMin requires a prepared array", {}};
+    return check_array_search(type, data_type(), true);
+}
+duckdb::LogicalType ArrayMax::data_type() const {
+    const auto type = child()->data_type();
+    if (type.id() == duckdb::LogicalTypeId::LIST) return duckdb::ListType::GetChildType(type);
+    if (type.id() == duckdb::LogicalTypeId::ARRAY) return duckdb::ArrayType::GetChildType(type);
+    throw std::invalid_argument("ArrayMax requires a prepared array");
+}
+TypeCheckResult ArrayMax::check_input_data_types() const {
+    const auto type = child()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::LIST && type.id() != duckdb::LogicalTypeId::ARRAY)
+        return {TypeCheckResult::Kind::Failure, "ArrayMax requires a prepared array", {}};
+    return check_array_search(type, data_type(), true);
+}
 TypeCheckResult Reverse::check_input_data_types() const {
     const auto id = child()->data_type().id();
     if (id != duckdb::LogicalTypeId::VARCHAR && id != duckdb::LogicalTypeId::LIST && id != duckdb::LogicalTypeId::ARRAY)

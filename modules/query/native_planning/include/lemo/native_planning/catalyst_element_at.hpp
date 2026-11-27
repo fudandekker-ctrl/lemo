@@ -11,6 +11,9 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_element_at(duckdb::Connection
 // Prepared array membership/position. The lexical layout preserves left-to-right
 // NULL short-circuit and evaluates each operand once through native invoke.
 // Scoped unary transforms evaluate their argument once, then use native vectors.
+// Source strict min/max fold retains the first equal value and ignores NULL elements.
+duckdb::unique_ptr<duckdb::Expression> bind_native_array_extremum(duckdb::Connection &,
+    duckdb::unique_ptr<duckdb::Expression> input, bool maximum);
 duckdb::unique_ptr<duckdb::Expression> bind_native_reverse(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> input);
 duckdb::unique_ptr<duckdb::Expression> bind_native_flatten(duckdb::Connection &,

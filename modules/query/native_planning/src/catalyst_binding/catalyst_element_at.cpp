@@ -43,6 +43,36 @@ Native call(d::Connection &connection, const std::string &name, Native first) {
     d::vector<Native> arguments; arguments.push_back(std::move(first));
     return bind_native_scalar(connection, "main", name, std::move(arguments));
 }
+// Spark natural nested ordering puts NULL before non-NULL at every depth.
+// Native nested comparisons put NULL last. Non-NULL (valid, payload) tuples
+// restore that order without changing the value returned by the fold.
+Native array_extremum_order_key(d::Connection &connection, Native value) {
+    const auto type = value->GetReturnType();
+    if (type.id() == d::LogicalTypeId::SQLNULL) return constant(d::Value::BOOLEAN(false));
+    Native payload;
+    if (type.id() == d::LogicalTypeId::LIST || type.id() == d::LogicalTypeId::ARRAY) {
+        const auto element = type.id() == d::LogicalTypeId::LIST ?
+            d::ListType::GetChildType(type) : d::ArrayType::GetChildType(type);
+        payload = bind_native_list_transform(connection, value->Copy(),
+            array_extremum_order_key(connection, reference(element, 0)), 1);
+    } else if (d::StructType::IsStruct(type)) {
+        d::vector<Native> fields;
+        for (d::idx_t i = 0; i < d::StructType::GetChildCount(type); ++i) {
+            d::vector<Native> args; args.push_back(value->Copy());
+            args.push_back(constant(d::Value::INTEGER(i + 1)));
+            fields.push_back(array_extremum_order_key(connection,
+                bind_native_scalar(connection, "main", "struct_extract_at", std::move(args))));
+        }
+        payload = bind_native_scalar(connection, "main", "row", std::move(fields));
+    } else payload = value->Copy();
+    const auto payload_type = payload->GetReturnType();
+    payload = d::make_uniq<d::BoundCaseExpression>(null_test(value->Copy()),
+        constant(d::Value(payload_type)), std::move(payload));
+    Native valid = d::make_uniq<d::BoundCaseExpression>(null_test(std::move(value)),
+        constant(d::Value::BOOLEAN(false)), constant(d::Value::BOOLEAN(true)));
+    d::vector<Native> fields; fields.push_back(std::move(valid)); fields.push_back(std::move(payload));
+    return bind_native_struct(connection, {"valid", "payload"}, std::move(fields));
+}
 Native execution_error(d::Connection &connection, const d::LogicalType &result_type, const std::string &message) {
     return bind_native_cast(connection, call(connection, "error", constant(d::Value(message))), result_type);
 }
@@ -137,6 +167,39 @@ Native reverse_list(d::Connection &connection, Native value) {
     args.push_back(constant(d::Value::BIGINT(-1)));
     return bind_native_scalar(connection, "main", "array_slice", std::move(args));
 }
+}
+Native bind_native_array_extremum(d::Connection &connection, Native input, bool maximum) {
+    if (!input) throw std::invalid_argument("native array extremum requires its operand");
+    const auto type = input->GetReturnType();
+    if (type.id() != d::LogicalTypeId::LIST && type.id() != d::LogicalTypeId::ARRAY)
+        throw std::invalid_argument("native array extremum requires a prepared array");
+    const auto element = type.id() == d::LogicalTypeId::LIST ?
+        d::ListType::GetChildType(type) : d::ArrayType::GetChildType(type);
+    Native body = constant(d::Value(element));
+    if (element.id() != d::LogicalTypeId::SQLNULL) {
+        // Fold slots are [element, accumulator]. Strict comparison preserves
+        // the first equal value, including its original collation spelling.
+        Native candidate = reference(element, 0), previous = reference(element, 1);
+        if (element.id() == d::LogicalTypeId::LIST || element.id() == d::LogicalTypeId::ARRAY ||
+                d::StructType::IsStruct(element)) {
+            candidate = array_extremum_order_key(connection, std::move(candidate));
+            previous = array_extremum_order_key(connection, std::move(previous));
+        }
+        auto better = bind_native_comparison(connection, std::move(candidate), std::move(previous),
+            maximum ? d::ExpressionType::COMPARE_GREATERTHAN : d::ExpressionType::COMPARE_LESSTHAN);
+        Native merge = d::make_uniq<d::BoundCaseExpression>(std::move(better),
+            reference(element, 0), reference(element, 1));
+        merge = d::make_uniq<d::BoundCaseExpression>(null_test(reference(element, 1)),
+            reference(element, 0), std::move(merge));
+        merge = d::make_uniq<d::BoundCaseExpression>(null_test(reference(element, 0)),
+            reference(element, 1), std::move(merge));
+        body = bind_native_list_fold(connection, reference(type, 0), constant(d::Value(element)), std::move(merge));
+        body = bind_native_cast(connection, std::move(body), element);
+    }
+    body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(type, 0)),
+        constant(d::Value(element)), std::move(body));
+    d::vector<Native> args; args.push_back(std::move(input));
+    return invoke(connection, std::move(body), std::move(args));
 }
 Native bind_native_reverse(d::Connection &connection, Native input) {
     if (!input) throw std::invalid_argument("native Reverse requires its operand");
