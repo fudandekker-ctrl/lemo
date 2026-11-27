@@ -399,6 +399,11 @@ int main(){
                 check(grouped.native_blocks[1].windows[0].frame_unit==NativeWindowFrameUnit::Groups &&
                     grouped.native_blocks[1].windows[0].start_expression && !lemo_pg_native_signature(typed_wire.c_str(),group.get(),&error),
                     "typed GROUPS retains its frame unit and cannot masquerade as the ROWS cache signature");
+                const std::string group_wire=lemo_pg_plan_wire(group.get());literal.kind=LEMO_PG_NULL;literal.value=nullptr;
+                Handle null_group(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(null_group),error.message);
+                const auto null_query=decode_native_query(lemo_pg_plan_wire(null_group.get()));
+                check(null_query.native_blocks[1].windows[0].start_expression->children[0]->kind==ExpressionKind::Null &&
+                    lemo_pg_native_signature(group_wire.c_str(),null_group.get(),&error),"NULL GROUPS Cast stays in the ABI payload and preserves the existing parameter signature");
                 rank.frame_unit=0;rank.orders=saved_orders;rank.order=saved_order;
                 rank.start_expression=nullptr;rank.start_offset=4;compose.native_binder_types=saved_binder_types;
             }

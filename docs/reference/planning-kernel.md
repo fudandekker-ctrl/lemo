@@ -819,7 +819,7 @@ Spark 4.0.1 windowExpressions.scala 仅有 ROWS/RANGE；本项不新增 GROUPS L
 自然覆盖同组全部 peer，无界、零偏移、超出分区的裁剪及数值逆序空帧由原 RANGE
 保留；不能用物理行距离的 ROWS 冒充组距。范围只含已有无 EXCLUDE、无 calendar、
 有真实 ORDER BY 的非负固定整数/范围安全 Cast；复用 LP-BOUND-54 的载体校验，
-NULL、一般表达式、动态控制及 EXCLUDE 仍拒绝。原 PG/Spark 所需的结构边界次序
+固定 NULL 见 [LP-BOUND-56](#bound-groups-null)；一般表达式、动态控制及 EXCLUDE 仍拒绝。原 PG/Spark 所需的结构边界次序
 校验保留；同类数值边界逆序仍可为空。导航初始化和其它帧路径不放宽。
 
 实际核读固定 DuckDB 2.0.0 window_boundaries_state.cpp 的 GROUPS peer
@@ -833,8 +833,30 @@ FindPrevStart/FindNextStart 与 window_rank_function.cpp 的 DenseRank peer-mask
 多键 DESC/NULL、固定整数两载体、INT64_MAX、五类函数和拒绝断言源码；另写原生
 GROUPS 与 DenseRank+HUGEINT RANGE 的 SQL 公式对照，保重复和 NULL peer 行。
 对照并非执行所构造的 Catalyst LP，不承诺无完整 ORDER 的 peer 内选值或浮点逐
-bit 一致。依用户要求未编译、运行任何测试或实际 PG/PP；一般初始化/NULL 控制、
+bit 一致。依用户要求未编译、运行任何测试或实际 PG/PP；一般初始化/非恒定 NULL 控制、
 EXCLUDE/日历及完整组合仍归 LP-BOUND-09/10，未把 GROUPS 全域或父目标关闭。
+
+<a id="bound-groups-null"></a>
+### 固定 NULL GROUPS 控制（LP-BOUND-56，已接线，运行未验）
+
+固定 DuckDB 2.0.0 window_boundaries_state.cpp 在 GROUPS 的四类
+EXPR_PRECEDING/EXPR_FOLLOWING 起止分支中，将 NULL 分别取 peer_begin/peer_end；
+ROWS 的对应四分支则抛 cannot be NULL。test_boundary_expr.test 保 ROWS NULL
+拒绝例。本项沿这一区别补已绑定的 NULL Literal 或仅由 Cast 包裹的 NULL，
+不把 ROWS/RANGE/导航的 NULL 都按同一策略改写。
+
+仅 GROUPS 准备阶段允许该固定形状。原 scalar/原生常量编译器还须确认 foldable/
+deterministic 与实际结果为 NULL，变为非 NULL 的 Cast 拒绝；一般函数、算术、
+子查询和字段不能因将来可能返回 NULL 被提前执行。NULL 控制的单端组距变为零，
+其余端保原值，然后复用 [LP-BOUND-55](#bound-groups-window) 的 HUGEINT RANGE。
+四种方向对应当前完整 peer，原结构边界检查仍在归零之前，不用归零放行原本非法
+的帧次序。没有新 LP/provider/wire/PP 或初始化协议，ROWS NULL 继续明确拒绝。
+
+新增 codec、单端/双端、整数/浮点/文本 NULL 的绑定 Cast 链、零组距与独立端点、
+ROWS 不放宽的结构断言，以及保留原 NULL payload 的 ABI/既有参数签名断言源码。
+原生 GROUPS NULL 与零距序号 RANGE 的对照只核公式，另写 ROWS NULL 错误对照；
+都未执行，更不构成 Catalyst LP/PG/PP 运行认证。依用户要求未编译、未运行测试；
+非恒定/一般 NULL 控制、EXCLUDE/日历及完整组合仍归 LP-BOUND-09/10。
 
 <a id="bound-frozen-range-window"></a>
 ### 冻结数值 RANGE 到标准 Window
@@ -2176,7 +2198,8 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
-| LP-BOUND-55 | 部分接线；固定 GROUPS，运行未验 | 标准 DenseRank/Project/HUGEINT RANGE 保完整 peer 距离、极值与隐藏身份，不扩 PP | ABI/codec/共享分离/多键NULL/极值/五函数/公式与拒绝断言源码已补；NULL/一般初始化、EXCLUDE/日历及执行仍归 LP-BOUND-09/10 |
+| LP-BOUND-56 | 已接线；固定 NULL GROUPS 控制，运行未验 | 仅 NULL Literal/Cast 归零到当前 peer；实际 Cast 结果认证，ROWS 拒绝不变 | ABI/codec/参数签名/双端/混合端及原生公式与 ROWS 拒绝断言源码已补；一般初始化、EXCLUDE/日历与执行仍归 LP-BOUND-09/10 |
+| LP-BOUND-55 | 部分接线；固定 GROUPS，运行未验 | 标准 DenseRank/Project/HUGEINT RANGE 保完整 peer 距离、极值与隐藏身份，不扩 PP | ABI/codec/共享分离/多键NULL/极值/五函数/公式与拒绝断言源码已补；固定 NULL 见 LP-BOUND-56；一般初始化、EXCLUDE/日历及执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-54 | 已接线；固定 ROWS 的表达式载体，运行未验 | signed Literal/范围安全整数 Cast 链复用标准 BIGINT 帧；无 wire/PP 扩展 | ABI/codec/参数签名/极值/五函数/逆序及拒绝断言源码已补；固定 GROUPS 见 LP-BOUND-55；一般控制及 EXCLUDE 仍归 LP-BOUND-09/10 |
 | LP-BOUND-53 | 已接线；POWER/POW 标准 Pow，运行未验 | 原生 DOUBLE/IEEE 与真实 base,exponent；实际参数 NULL 裁剪，不扩 PP | 双别名 ABI/analysis/codec/特殊值/换子/动态列/宽 SUM/拒绝断言源码已补；完整类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-52 | 已接线；双参 LOG 标准 Logarithm，运行未验 | base,value 原序、原生 DOUBLE/IEEE 与实际参数 NULL 裁剪；不扩 PP | ABI/codec/analysis/特殊值/NULL重绑/动态列/宽 SUM/拒绝断言源码已补；完整类型与运行仍归 LP-BOUND-07/10 |

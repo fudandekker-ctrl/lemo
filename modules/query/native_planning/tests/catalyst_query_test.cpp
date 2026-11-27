@@ -2177,9 +2177,51 @@ void groups_window_lp_ingress(d::Connection &connection) {
     bad=fixture();bad.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Group;rejects([&]{build_catalyst_query(connection,bad);},"without exclusion");
     bad=fixture();bad.native_blocks[0].windows[0].start=B::Following;bad.native_blocks[0].windows[0].end=B::CurrentRow;bad.native_blocks[0].windows[0].end_offset=0;
     rejects([&]{build_catalyst_query(connection,bad);},"native ROWS boundary order");
-    for(const auto &offset:std::vector<Expression>{null_expression({TypeKind::BigInt}),arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1))}) {
+    for(const auto &offset:std::vector<Expression>{arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1))}) {
         bad=fixture();bad.native_blocks[0].windows[0].start_offset=0;bad.native_blocks[0].windows[0].start_expression=offset;
         rejects([&]{build_catalyst_query(connection,bad);},"frozen integral literal");
+    }
+}
+void groups_null_offsets(d::Connection &connection) {
+    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
+    const auto fixture=[&]() {
+        auto query=test::scan_query_fixture("null_group_frame",source);query.native_query_version=20;
+        NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Groups;
+        call.order={{test::query_column(query,1,"k"),false,true}};call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
+        call.start_offset=1;call.end_offset=1;query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});return query;
+    };
+    const std::vector<Expression> nulls{null_expression({TypeKind::BigInt}),
+        cast_expression(null_expression({TypeKind::Integer}),{TypeKind::BigInt}),
+        cast_expression(cast_expression(null_expression({TypeKind::SmallInt}),{TypeKind::Integer}),{TypeKind::BigInt}),
+        cast_expression(null_expression({TypeKind::Double}),{TypeKind::BigInt}),
+        cast_expression(null_expression({TypeKind::Varchar}),{TypeKind::BigInt})};
+    for(const auto &offset:nulls)for(unsigned sides:{1u,2u,3u}) {
+        auto query=fixture();auto &call=query.native_blocks[0].windows[0];
+        if(sides&1){call.start_offset=0;call.start_expression=offset;}
+        if(sides&2){call.end_offset=0;call.end_expression=offset;}
+        query=decode_native_query(encode_native_query(query));const auto plan=build_catalyst_query(connection,query);
+        execution::PlanningBorrow<const c::SpecifiedWindowFrame> frame;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto window=planning_cast<const c::Window>(node)) {
+            const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());
+            if(!planning_cast<const c::DenseRank>(expression->window_function()))frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+        }});
+        check(frame && frame->native_range_semantics() && frame->resolved() && plan->missing_input().empty(),"fixed NULL GROUPS retains a qualified standard ordinal RANGE");
+        const auto lower=planning_cast<const c::Literal>(frame->lower()),upper=planning_cast<const c::Literal>(frame->upper());
+        check(lower && upper && lower->value()==d::Value::BIGINT(sides&1?0:-1).DefaultCastAs(d::LogicalType::HUGEINT) &&
+            upper->value()==d::Value::BIGINT(sides&2?0:1).DefaultCastAs(d::LogicalType::HUGEINT),"GROUPS NULL maps only its own endpoint to the current peer distance");
+        auto rows=query;rows.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Rows;
+        rejects([&]{build_catalyst_query(connection,rows);},"frozen integral literal");
+    }
+    const std::string seed="WITH input(id,k) AS (VALUES (1,1),(2,1),(3,2),(4,NULL),(5,NULL)) ";
+    auto native=connection.Query(seed+"SELECT id,count(*) OVER (ORDER BY k NULLS FIRST GROUPS BETWEEN NULL::BIGINT PRECEDING AND NULL::BIGINT FOLLOWING) FROM input ORDER BY id");
+    auto ordinal=connection.Query(seed+",ranked AS (SELECT *,dense_rank() OVER (ORDER BY k NULLS FIRST)::HUGEINT peer FROM input) SELECT id,count(*) OVER (ORDER BY peer RANGE BETWEEN 0::HUGEINT PRECEDING AND 0::HUGEINT FOLLOWING) FROM ranked ORDER BY id");
+    check(!native->HasError() && !ordinal->HasError(),"native NULL GROUPS and zero-distance ordinal formula bind and execute");
+    auto left=native->Fetch(),right=ordinal->Fetch();check(left && right && left->size()==5 && right->size()==5,"NULL GROUPS formula retains every peer row");
+    for(size_t row=0;row<5;++row)check(left->GetValue(0,row)==right->GetValue(0,row) && left->GetValue(1,row)==right->GetValue(1,row),"native NULL GROUPS selects the complete current peer group");
+    for(const auto *direction:{"PRECEDING","FOLLOWING"}) {
+        const std::string sql=direction;
+        auto rows=connection.Query(seed+"SELECT count(*) OVER (ORDER BY k ROWS BETWEEN "+(sql=="PRECEDING"?"NULL::BIGINT PRECEDING AND CURRENT ROW":"CURRENT ROW AND NULL::BIGINT FOLLOWING")+") FROM input");
+        check(rows->HasError() && rows->GetError().find("cannot be NULL")!=std::string::npos,"native ROWS NULL remains an error rather than a zero-row offset");
     }
 }
 void frozen_range_window_lp_ingress(d::Connection &connection) {
@@ -5342,7 +5384,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"merged_join_columns",merged_join_columns},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"groups_window_lp_ingress",groups_window_lp_ingress},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"groups_window_lp_ingress",groups_window_lp_ingress},{"groups_null_offsets",groups_null_offsets},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"lateral_lp_ingress",lateral_lp_ingress},{"lateral_values_lp_ingress",lateral_values_lp_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;

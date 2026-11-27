@@ -67,6 +67,12 @@ std::optional<int64_t> frozen_row_literal(const Expression &expression) {
     }
     return value;
 }
+bool frozen_null_literal(const Expression &expression) {
+    if (!expression) return false;
+    if (expression->kind==ExpressionKind::Null && expression->children.empty()) return true;
+    return expression->kind==ExpressionKind::Cast && expression->children.size()==1 &&
+        frozen_null_literal(expression->children[0]);
+}
 c::Expression::Ptr row_window_boundary(NativeWindowBoundary boundary, uint64_t offset) {
     auto access = execution::CurrentAccess::get();
     switch (boundary) {
@@ -140,18 +146,23 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         execution::PlanningBorrow<const c::Alias> rank,wide;
     };
     std::vector<PeerGroup> peer_groups;
-    const auto frozen_count=[&](NativeWindowBoundary boundary,uint64_t legacy,const Expression &offset) {
+    const auto frozen_count=[&](NativeWindowBoundary boundary,uint64_t legacy,const Expression &offset,bool null_is_current_group=false) {
         if (!offset) return legacy;
         require(!legacy && (boundary==NativeWindowBoundary::Preceding || boundary==NativeWindowBoundary::Following),
             "Catalyst ingress window frame expression requires a value boundary without a legacy count");
+        const bool null_offset=null_is_current_group && frozen_null_literal(offset);
         const auto expected=frozen_row_literal(offset);
-        require(expected.has_value(),"Catalyst ingress window frame requires a frozen integral literal or range-safe Cast");
-        require(*expected>=0,"Catalyst ingress window frame offset must be nonnegative");
+        require(null_offset || expected.has_value(),"Catalyst ingress window frame requires a frozen integral literal or range-safe Cast");
+        if(!null_offset)require(*expected>=0,"Catalyst ingress window frame offset must be nonnegative");
         const auto native=scalar(offset,{});
         require(native->foldable() && native->deterministic(),"Catalyst ingress window frame Cast requires a frozen deterministic input");
         // Use the real bound Cast, not a host-language conversion.
         // A provider that changes the proven literal value is refused.
         const auto value=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(native);
+        if(null_offset) {
+            require(value.IsNull(),"Catalyst ingress GROUPS Cast changed its frozen NULL value");
+            return uint64_t(0); // Native GROUPS NULL selects the current peer, unlike ROWS.
+        }
         require(!value.IsNull() && value.type().IsIntegral() && value.GetValue<int64_t>()==*expected,
             "Catalyst ingress window frame Cast changed its frozen integer value");
         return static_cast<uint64_t>(*expected);
@@ -308,8 +319,8 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             require(!call.order.empty(),"Catalyst ingress GROUPS requires ORDER BY");
             require(unsigned(call.start)<=3 && unsigned(call.end)>=1 && unsigned(call.start)<=unsigned(call.end),
                 "Catalyst ingress invalid GROUPS boundary order");
-            const auto lower=frozen_count(call.start,call.start_offset,call.start_expression);
-            const auto upper=frozen_count(call.end,call.end_offset,call.end_expression);
+            const auto lower=frozen_count(call.start,call.start_offset,call.start_expression,true);
+            const auto upper=frozen_count(call.end,call.end_offset,call.end_expression,true);
             for(auto count:{lower,upper})require(count<=uint64_t(INT64_MAX),"Catalyst ingress GROUPS offset exceeds BIGINT bounds");
             auto peer_order=orders;
             const auto same_peer=[&](const PeerGroup &peer) {
