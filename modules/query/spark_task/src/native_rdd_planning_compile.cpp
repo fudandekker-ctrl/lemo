@@ -70,6 +70,13 @@ e::PlanningBorrow<const NativeShuffledPlanningRDD> final_hash_input(const Native
     shuffle->hash_binding()->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
     return shuffle;
 }
+// Aggregate lineage already supports Partial state output. Admit it only
+// when the actual input owns the exact ordinary Hash grouping domain; a map
+// Partial over arbitrary source partitions still has no bucket lineage.
+bool inherited_aggregate_hash_input(const NativeAggregatePlanningRDD &aggregate) {
+    const auto phase=aggregate.phase_binding();
+    return phase && phase->inherits_group_hash();
+}
 } // namespace native_rdd_compile_detail
 
 namespace native_rdd_compile_detail {
@@ -89,7 +96,8 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         shuffle->hash_binding()->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
     } else if(lineage==NativeRegionLineage::FinalAggregate) {
         const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(selection.root);
-        require(aggregate && final_hash_input(*aggregate),"Final lineage requires its actual complete Hash input domain");
+        require(aggregate && (final_hash_input(*aggregate) || inherited_aggregate_hash_input(*aggregate)),
+            "aggregate lineage requires its actual complete Hash input domain");
     }
 
     const auto coalesced_scope=selection.root?find_native_coalesced_input(*selection.root):nullptr;
@@ -703,7 +711,8 @@ NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregate
     auto fragment=partial_groups ? serialize_native_partial_groups_fragment(connection,plan) :
         serialize_native_fragment(connection,plan);
     if(lineage==NativeRegionLineage::FinalAggregate) {
-        require(bool(final_hash_input(rdd)),"native aggregate core lineage requires its actual complete Hash input");
+        require(final_hash_input(rdd) || inherited_aggregate_hash_input(rdd),
+            "native aggregate core lineage requires its actual complete Hash input");
         attach_native_aggregate_lineage(fragment,plan,phase->group_input_ordinals().size()>1);
     }
     auto checked=finalize_native_task_fragment(fragment,{source},layout->storage_schema());
@@ -723,7 +732,8 @@ NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegion
     const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(selection.root);
     if(!aggregate)
         return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::HashOutput);
-    require(aggregate && final_hash_input(*aggregate),"keyed chain lineage requires actual Hash reader or grouped Final");
+    require(aggregate && (final_hash_input(*aggregate) || inherited_aggregate_hash_input(*aggregate)),
+        "keyed chain lineage requires an actual Hash reader or inherited aggregate domain");
     if(aggregate->phase_binding()->is_sort_aggregate()) {
         require(selection.inputs.empty(),"SortAggregate core lineage uses only its own certified parent/layout");
         return compile_native_aggregate_core_impl(*aggregate,storage_schema,NativeRegionLineage::FinalAggregate);
@@ -755,7 +765,7 @@ NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggrega
     // A Hash-backed Final already needs the local Sort lineage capability at
     // its input. Preserve the same ordering-only proof at its output so the
     // enclosing immutable region can carry a coalesced bucket set internally.
-    auto fragment=phase->phase()==c::AggregateMode::Final && !phase->group_input_ordinals().empty() && final_hash_input(rdd)?
+    auto fragment=!phase->group_input_ordinals().empty() && (final_hash_input(rdd) || inherited_aggregate_hash_input(rdd))?
         serialize_native_local_sort_lineage_fragment(connection,plan):serialize_native_local_pipeline_fragment(connection,plan);
     auto checked=finalize_native_task_fragment(fragment,{source},layout->storage_schema());
     return {std::move(checked),1,{{0,1}},std::move(layout)};

@@ -115,7 +115,8 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         requested_reads.push_back(locate_read(root,lineage,path));
     }
     // Selected grouped Final and inherited Window input chains publish their
-    // actual native field lineage. A map Partial never acquires bucket lineage.
+    // actual native field lineage. A Partial may retain an existing complete
+    // Hash domain; an arbitrary map input still cannot acquire bucket lineage.
     std::unordered_set<const NativeBatchPlanningRDD *> keyed_sort_inputs, keyed_readers, keyed_finals, keyed_outputs;
     for(const auto &region:lineage) {
         const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary);
@@ -158,6 +159,10 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             const auto reader=aggregate_shuffle_reader(aggregate);
             if(aggregate->phase_binding()->phase()==c::AggregateMode::Final && reader && reader->hash_binding()) {
                 keyed_finals.insert(&*aggregate);retain_window_input(aggregate->parent());
+            } else if(aggregate->phase_binding()->inherits_group_hash()) {
+                if(aggregate->phase_binding()->phase()==c::AggregateMode::Partial)keyed_outputs.insert(&*aggregate);
+                else keyed_finals.insert(&*aggregate);
+                retain_window_input(aggregate->parent());
             }
             return;
         }
@@ -179,6 +184,16 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                 !window->window_binding()->direct_hash_input() &&
                 !e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()))
             retain_window_input(window->parent());
+    // A local state Final consumes its actual Partial partitions. Seal the
+    // inherited grouping fields along the prefix back to the real Hash source,
+    // rather than relying only on SparkPlan partitioning metadata.
+    for(const auto &region:lineage)if(const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary)) {
+        const auto phase=aggregate->phase_binding();
+        if(phase->phase()==c::AggregateMode::Final && phase->local_partial_producer() && aggregate->get_num_partitions()>1) {
+            validate_aggregate(aggregate);
+            retain_window_input(aggregate->parent());
+        }
+    }
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
     graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-BuildLeft-FullOuter-Semi-Anti-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
@@ -1210,10 +1225,18 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                 if (local_final_aggregate && aggregate->get_num_partitions() > 1) {
                     const auto partial = phase.local_partial_producer();
                     const auto global_keys = partial->phase_binding()->distinct_producer();
-                    const auto reader = e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(global_keys->parent());
-                    require(reader && reader->hash_binding() && reader->get_num_partitions() == aggregate->get_num_partitions(),
-                        "local DISTINCT Final lost its actual Hash routing producer");
-                    spec.hash = reader->hash_binding()->hash().physical_contract();
+                    if(global_keys) {
+                        const auto reader = e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(global_keys->parent());
+                        require(reader && reader->hash_binding() && reader->get_num_partitions() == aggregate->get_num_partitions(),
+                            "local DISTINCT Final lost its actual Hash routing producer");
+                        spec.hash = reader->hash_binding()->hash().physical_contract();
+                    } else {
+                        require(phase.inherits_group_hash() && partial->phase_binding()->inherits_group_hash(),
+                            "local state Final lost its complete inherited Hash grouping tuple");
+                        std::vector<duckdb::LogicalType> types;
+                        for(const auto &group:phase.request().grouping_expressions)types.push_back(group->data_type());
+                        spec.hash=native_physical::NativeHashContract(std::move(types)).physical_contract();
+                    }
                 }
                 const auto &slots=final_aggregate?phase.buffer_input_ordinals():phase.buffer_output_ordinals();
                 for(size_t i=0;!complete_aggregate && i<phase.states().size();++i) {
@@ -1690,7 +1713,8 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                 sort_request.kind=p::PhysicalNodeKind::Sort;sort_request.node=sorted;
                 // Match the output codec's actual Final Hash domain for every
                 // tuple width, including the existing single-key path.
-                sort_request.hash_lineage=final_aggregate && aggregate_shuffle && aggregate_shuffle->hash_binding();
+                sort_request.hash_lineage=request.hash_lineage || aggregate->phase_binding()->inherits_group_hash() ||
+                    (final_aggregate && aggregate_shuffle && aggregate_shuffle->hash_binding());
                 sort_request.synthetic_order=order;sort_request.output_schema=output_schema;
                 sort_request.selected_node=std::make_shared<p::SortNode>(sorted,order);
                 p::FragmentInput source;source.port=0;source.producer=core.ref;source.columns=input.columns;

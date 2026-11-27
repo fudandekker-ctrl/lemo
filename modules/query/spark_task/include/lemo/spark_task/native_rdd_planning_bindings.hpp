@@ -336,6 +336,9 @@ public:
     // First(false); UINT32_MAX means absent. Derived only from actual producers.
     const std::vector<uint32_t> &grouping_representatives() const { return std::get<19>(fields_.get<0>()); }
     bool distinct_key_merge() const { return distinct_role() == NativeCountDistinctRole::GlobalKeys; }
+    // Existing ordinary Hash layout, with the complete grouping tuple in its
+    // actual order. This never infers a new modulo layout for a map Partial.
+    bool inherits_group_hash() const;
     execution::PlanningBorrow<const NativeAggregatePlanningRDD> distinct_producer() const;
 
     void validate(const execution::aggregate::HashAggregateExec &, const execution::SparkPlan::Attributes &, const Schema &) const;
