@@ -1,3 +1,4 @@
+#include "lemo/storage/file_io_engine.hpp"
 #include "lemo/catalog/iceberg_references.hpp"
 #include "admin_commands.hpp"
 #include "lemo/master/task_scheduler.hpp"

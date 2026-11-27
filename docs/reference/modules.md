@@ -27,7 +27,7 @@
 
 Worker 整体归 cluster/worker，仅链接共享 lemo_native_fragment 而不链接完整 lemo_duckdb_planning，封装 DuckDB 执行固定任务，负责注册、接纳、取消、候选输出发布及资源退出；不选择全局计划或有效 Attempt。Worker 侧 Shuffle 输入输出实现仍在该节点宿主，Exchange 布局与有效输出控制归 query。
 
-表访问按实际依赖分开：`lemo_storage` 拥有 Local/S3/HDFS FileIO 及 DuckDB 文件系统适配；`lemo_internal_metadata` 拥有 Catalog 内部快照/manifest 的原编解码与基于 FileIO 的引用读取，仅依赖 catalog_model/common/storage_base；`lemo_iceberg_references` 拥有 JSON/Avro 的保守引用遍历，实际 DuckDBExecutor 依赖为 PRIVATE；原混合目标 lemo_table_metadata 已拆除。`lemo_table` 拥有 query/table_access 的扫描规划、文件元信息到 TableDefinition 的适配和 InternalTableFormat，内部消费 CatalogClient，不公开包含 RPC 服务。Parquet Schema/页脚/行组/列统计算法仍归 storage 的 `storage/parquet.hpp` 与 `modules/storage/formats/src/parquet.cpp`，返回 ParquetSourceMetadata。旧事务显式链接 internal_metadata、Task 协议与 endpoint，并私有消费 CatalogClient、Storage 和 Executor；实际文件/NULL 校验保留原引擎依赖，不依赖 lemo_table 或 lemo_plan。异常、大小限制、固定读取及提交语义不变。
+表访问按实际依赖分开：`lemo_storage_base` 拥有纯 FileIO 契约及 LocalFileIO 实现，`lemo_file_io_binding` 只适配显式原生扫描能力，`lemo_storage` 拥有 S3/HDFS FileIO 及 DuckDB 文件系统适配；`lemo_internal_metadata` 拥有 Catalog 内部快照/manifest 的原编解码与基于 FileIO 的引用读取，仅依赖 catalog_model/common/storage_base；`lemo_iceberg_references` 拥有 JSON/Avro 的保守引用遍历，实际 DuckDBExecutor 依赖为 PRIVATE；原混合目标 lemo_table_metadata 已拆除。`lemo_table` 拥有 query/table_access 的扫描规划、文件元信息到 TableDefinition 的适配和 InternalTableFormat，内部消费 CatalogClient，不公开包含 RPC 服务。Parquet Schema/页脚/行组/列统计算法仍归 storage 的 `storage/parquet.hpp` 与 `modules/storage/formats/src/parquet.cpp`，返回 ParquetSourceMetadata。旧事务显式链接 internal_metadata、Task 协议与 endpoint，并私有消费 CatalogClient、Storage 和 Executor；实际文件/NULL 校验保留原引擎依赖，不依赖 lemo_table 或 lemo_plan。异常、大小限制、固定读取及提交语义不变。
 
 基础设施的实现与公共头保持同一物理归属：指纹实现及 SHA-256 helper 位于 foundation/common；规划线程 owner 与规划堆分别位于 foundation/planning_memory/owner、heap，仅导出各自所需公共头，不再通过整个 query/execution include 目录提供基础接口。保留 `lemo/execution/planning_*` 拼写是源码兼容，不引入 query 依赖。
 
@@ -83,9 +83,19 @@ Catalog 元信息值、错误、限制和原文本编解码归 `modules/catalog/
 
 旧自有 Catalog 与独立 Iceberg metadata 模型分别维护。[catalog_model.hpp](../../modules/catalog/model/include/lemo/catalog/catalog_model.hpp) 和 `lemo_catalog_model` 只提供原 CatalogSnapshot/CatalogCommit/PublishedFile/ReferenceIndex/WriteState 及冲突类型；[catalog.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog.hpp) 兼容包含模型并声明 SQLite CatalogStore，原 `lemo_catalog` 仅编译 store。CatalogClient 由 [catalog_client.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog_client.hpp) 和 `lemo_catalog_client` 提供，公开依赖模型和 endpoint；[catalog_rpc_service.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog_rpc_service.hpp) 只声明 RPC 宿主，`lemo_catalog_rpc` 私有链接 store 和 transport。二者共用一份私有 catalog_wire.cpp 中的原 protobuf 转换；客户端调用、服务处理、状态/异常映射及字段均未改变。旧 catalog_service.hpp 保留兼容聚合包含，生产消费者和夹具改为显式消费实际角色；只使用客户端不再连带 SQLite store 或服务实现。
 
-[internal_metadata.hpp](../../modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp) 只消费值模型和 FileIO/指纹契约，不再包含 catalog_service.hpp；编解码与 manifest 校验正文保持。Iceberg 引用遍历仍保留固定 DuckDB 版本检查、Avro 加载、边界限制及原失败行为，未重写为通用解析器。FileIO 的 configure 引擎接缝、旧事务文件校验和独立 C++23 metadata 服务不在此次结构调整范围。
+[internal_metadata.hpp](../../modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp) 只消费值模型和 FileIO/指纹契约，不再包含 catalog_service.hpp；编解码与 manifest 校验正文保持。Iceberg 引用遍历仍保留固定 DuckDB 版本检查、Avro 加载、边界限制及原失败行为，未重写为通用解析器。FileIO 的文件访问与原生扫描配置已分离，见下文；旧事务文件校验及独立 C++23 metadata 服务仍保留各自实现。
 
 `catalog_contracts`、`internal_metadata_contracts` 与 `catalog_client_api` 分别只链接值、原编解码、客户端入口。夹具检查完整类型隔离、固定 v2 文本及原符号消费；CMake 拒绝模型/编解码引入 store/RPC/引擎，客户端夹具拒绝引入服务或 SQLite。原 catalog/catalog_gc 两个 store 夹具只链接 CatalogStore 与 SQLite，不再经旧事务或读应用带入客户端和引擎；HDFS 扫描夹具移除旧聚合 Catalog 依赖。源码门禁沿归一化的相对 include 检查窄头闭包。上述夹具及门禁已登记；本次未配置、编译、运行测试或执行门禁，不能据此宣称文件恢复或真实 RPC 已验证。
+
+### FileIO 文件访问与原生扫描接缝
+
+[file_io.hpp](../../modules/storage/files/include/lemo/storage/file_io.hpp) 只声明 FileIO 的 read_metadata / canonical_uri / scan_location 及 LocalFileIO，不声明执行器或配置钩子。[file_io.cpp](../../modules/storage/files/src/file_io.cpp) 的本地路径、读取和 8 MiB 限制正文原样归 `lemo_storage_base`；本地访问不再通过 S3 元信息实现连带链接引擎。
+
+[file_io_engine.hpp](../../modules/storage/files/include/lemo/storage/file_io_engine.hpp) 定义独立 `DuckDBFileIO` 原生扫描契约及 S3FileIO/HdfsFileIO。实际读取算法、DuckDB/httpfs 配置、S3 临时执行器与 HDFS Impl/ReadSession 仍归原 `lemo_storage`；未替换客户端或格式解析算法。[file_io_binding.cpp](../../modules/storage/files/src/file_io_binding.cpp) 独立编入 `lemo_file_io_binding`，只依赖 storage_base：LocalFileIO 保留原无配置行为，显式 DuckDBFileIO 委派原 configure，其他纯元信息实现进入原生扫描时拒绝，而不默默跳过配置。适配不创建或持有 FileIO/执行器，不更改 HDFS 停止检查、命名空间、能力关闭和 callback drain 权威。
+
+Parquet 对象发现、IcebergTableFormat 及 Catalog 引用遍历在原 configure 位置调用 `configure_file_io_engine`，查询和引用接口继续消费原 FileIO 引用。需要 S3/HDFS 具体类的生产调用方显式包含引擎接缝头；纯元信息消费者保留纯头。自定义原生扫描 provider 从 DuckDBFileIO 继承并实现原配置钩子；纯文件/元信息 provider 只需实现 FileIO 的三项操作。未新增格式、读取路径、wire 或配置默认值。
+
+`file_io_contracts` 只链接 storage_base，检查纯头不含完整引擎适配、无 configure，并消费 LocalFileIO 的实际读取/URI/限制符号；`file_io_binding_api` 只链接绑定库并取适配入口地址，不构造执行器。原 scan 夹具补充精确 provider 配置一次、配置失败不读 manifest 和纯元信息包装不继承别人的扫描能力；HDFS 夹具沿新入口保留原重复配置及停止后的拒绝断言。源码 include 闭包和 CMake 实际依赖限制分别防止纯契约回引适配，以及绑定库回引执行器/完整存储库。上述夹具/门禁仅登记并静态核对，本轮未配置、编译、链接、运行测试或执行项目门禁。
 
 `task_contracts` 与 `metadata_model` 各自只链接对应值库，覆盖公开契约和原有符号消费；CMake 拒绝其传递引入 RPC/wire，源码检查覆盖模型及 Endpoint 的 include 闭包。这些夹具和门禁已登记，本轮仅静态审查，未配置、编译或运行测试。
 
@@ -531,7 +541,8 @@ PG 首片范围和证据见[接入记录](frontend.md)。
 | `transport/endpoint.hpp/.cpp` | `lemo_endpoint` | Endpoint 值及原解析/格式化，不依赖 RPC 实现 |
 | `transport/` | `lemo_transport` | 消费 Endpoint；gRPC unary/文件流、共享 channel 缓存、独立有界控制/文件工作池及文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
 | `common/fingerprint.hpp`、`storage/fingerprint.cpp` | `lemo_fingerprint` | 稳定文件/区间和有序字节流 SHA256；transport 与 storage 共用，前端构建可用，不依赖存储访问或执行引擎 |
-| `storage/` | `lemo_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
+| `storage/` | `lemo_storage_base` | URI 校验、文件指纹、不可变发布、LocalFileIO、S3 写入和 WebHDFS 访问；不链接 DuckDB |
+| `storage/` | `lemo_file_io_binding` | 原生扫描配置能力委派与 LocalFileIO 无配置分支，仅链接 storage_base，不包含引擎实现 |
 | `storage/` | `lemo_storage` | DuckDB 扫描会话（本地/S3/HDFS 配置、地址、取消及生命周期）、HDFS bridge、原生 FileSystem、固定 HDFS 扩展字节写适配、私有 `HdfsReadBackend`（WebHDFS/可选 libhdfspp）与状态校验；依赖存储基础与执行器，SDK 只作 PRIVATE 依赖 |
 | `executor/` | `lemo_executor` | 通过 storage_base 复用有序字节流 SHA256（无 DuckDB 反向依赖）；DuckDBInstance（含在线资源 SET）、DuckDBExecutor、连接取消、Worker 原生局部计划入口及 master 结果流适配器；PG 不链接此模块 |
 | `table/` | `lemo_table` | 现有 TableFormat、固定快照扫描、FileIO 适配及受限 Iceberg 编解码；内部细分留待后续讨论 |
@@ -637,7 +648,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `lemo_catalog_rpc` | catalog_model | catalog store、catalog_wire、transport |
 | `lemo_catalog_wire` | 无公开使用要求 | catalog_model、transport |
 | `lemo_internal_metadata` | catalog_model、storage_base | 无 |
-| `lemo_iceberg_references` | storage_base | executor |
+| `lemo_iceberg_references` | storage_base | executor、file_io_binding |
 | `lemo_query_preparation` | integration/query_execution_contracts、plan、metadata_model | query_read_adapter、query_compilation、读应用 |
 | `lemo_query_write_preparation` | integration/query_execution_contracts、plan、metadata_model、endpoint | 读准备、读取适配、写入交接适配、Catalog/metadata 客户端、事务、表访问、静态物理编译、transport |
 | `lemo_worker` | worker_client、executor | result、storage、native_fragment、cluster_client、rdd |
@@ -697,7 +708,7 @@ DAGScheduler 的单一 Stage 记录按固定计划验证依赖与任务子集，
 - 中间输出由 Worker 直传，Coordinator 保存原 Worker、Manifest 和摘要；输出丢失交 DAG 重算，不创建 Master 中间镜像。普通 PG 结果走远端分区保留、按需完整分区暂存及 DuckDB 有界读取；普通合并 Parquet 导出入口保留。`NetworkServer` 提供通用文件服务，尚无独立 Shuffle 服务。
 - 业务来源由 Worker 直接读取存储 URI；lowering 将本地元信息路径规范化为 file:/// URI。PlanInput 不持有 master 文件来源，Coordinator 不创建输入 depot；Worker 仅保留选中 Exchange 的下载/广播缓存。常驻入口保留显式 --shared-table 及 Catalog/表格式来源，元信息读取、结果返回和 Shuffle 各自保持原职责。
 - Catalog 中已有 Prepared/Committed/Aborted 写入状态、文件回执和引用记录保留；现有事务和 Iceberg 逻辑保留，不据目录整理宣称完成目标 TM。
-- TableFormat、Scan 和 FileIO 仍共处现有 `table/` 模块；执行器与存储适配的公共使用关系保留。
+- TableFormat/Scan 归 query/table_access；FileIO 契约与 LocalFileIO 归 storage_base，原生扫描能力委派归 file_io_binding，S3/HDFS 及 DuckDB 文件系统适配归 storage；现有格式算法与生命周期不改写。
 
 ## PG 常驻入口与运行状态
 

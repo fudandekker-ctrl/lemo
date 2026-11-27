@@ -1,3 +1,4 @@
+#include "lemo/storage/file_io_engine.hpp"
 #include "lemo/storage/parquet.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/storage/file_io.hpp"
@@ -439,7 +440,7 @@ ParquetSourceMetadata inspect_parquet_objects(const std::vector<std::string> &ur
     }
     Temporary temporary;
     DuckDBExecutor executor((temporary.path / "spill").string());
-    io.configure(executor);
+    configure_file_io_engine(io, executor);
     ParquetSourceMetadata result;
     result.statistics = TableStatistics{};
     uint64_t remaining_groups = 10000;

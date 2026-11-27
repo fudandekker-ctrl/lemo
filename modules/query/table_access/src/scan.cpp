@@ -1,3 +1,4 @@
+#include "lemo/storage/file_io_engine.hpp"
 #include "lemo/catalog/catalog_client.hpp"
 #include "lemo/table/scan.hpp"
 #include "lemo/common/floating_point.hpp"
@@ -143,7 +144,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
     require(DuckDBExecutor::version() == "v2.0.0", "unvalidated DuckDB version");
     configure_httpfs(executor);
     executor.query("LOAD " + sql_string((extension_directory_ / "avro.duckdb_extension").string()));
-    io.configure(executor);
+    configure_file_io_engine(io, executor);
     executor.query("CREATE TEMP TABLE metadata AS SELECT " + sql_string(metadata) + "::JSON AS doc");
     PlannedScan result; result.catalog_snapshot = snapshot;
     std::string managed_root;

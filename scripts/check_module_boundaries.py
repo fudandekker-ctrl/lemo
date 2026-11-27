@@ -455,7 +455,7 @@ def main():
     denied_names = {"lemo/catalog/catalog.hpp", "lemo/catalog/catalog_service.hpp",
                     "lemo/catalog/catalog_client.hpp", "lemo/catalog/catalog_rpc_service.hpp",
                     "lemo/catalog/metadata_client.hpp", "lemo/executor/executor.hpp",
-                    "lemo/storage/storage.hpp", "lemo/transaction/internal.hpp",
+                    "lemo/storage/storage.hpp", "lemo/storage/file_io_engine.hpp", "lemo/transaction/internal.hpp",
                     "lemo/transport/client.hpp", "lemo/transport/server.hpp", "lemo/transport/grpc.hpp"}
     denied_paths = {PUBLIC_HEADERS[name] for name in denied_names if name in PUBLIC_HEADERS}
     for entry in entries:
@@ -477,6 +477,38 @@ def main():
     product = ROOT / "modules/application/src/cluster.cpp"
     if re.search(r'\b(?:prepare_managed_iceberg_target|make_cluster_metadata_write|plan_table_output|InternalTransaction|SchemaControlRequest|SchemaControlResponse)\b', product.read_text()):
         errors.append("application write/DDL flow belongs to query integration: modules/application/src/cluster.cpp")
+    # Plain file access must stay independent of the optional native scan
+    # capability, including relative .inc hops and forward engine declarations.
+    file_io_core = [ROOT / "modules/storage/files/include/lemo/storage/file_io.hpp",
+                    ROOT / "modules/storage/files/src/file_io.cpp"]
+    for entry in file_io_core:
+        pending, seen = [entry], set()
+        while pending:
+            source = pending.pop()
+            if source in seen:
+                continue
+            seen.add(source)
+            text = source.read_text()
+            if re.search(r'\b(?:DuckDBExecutor|DuckDBFileIO|S3FileIO|HdfsFileIO|configure_file_io_engine)\b', text) or re.search(
+                    r'#\s*include\s*[<"](?:duckdb|lemo/executor/)', text):
+                errors.append(f"plain FileIO reaches native scan capability: {source.relative_to(ROOT)}")
+            for name in includes(text):
+                target = include_target(source, name)
+                if target.is_relative_to(ROOT) and target.is_file():
+                    pending.append(target)
+    pending, seen = [ROOT / "modules/storage/files/src/file_io_binding.cpp"], set()
+    while pending:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        text = source.read_text()
+        if re.search(r'#\s*include\s*[<"](?:duckdb|lemo/executor/)', text):
+            errors.append(f"FileIO capability binding imports engine implementation: {source.relative_to(ROOT)}")
+        for name in includes(text):
+            target = include_target(source, name)
+            if target.is_relative_to(ROOT) and target.is_file():
+                pending.append(target)
     # The materialized Shuffle core and row routing must not acquire an engine
     # dependency through either a direct or a transitive public include.
     pending = [ROOT / WORKER / "include/lemo/worker/shuffle_io.hpp", ROOT / WORKER / "src/shuffle_io.cpp",

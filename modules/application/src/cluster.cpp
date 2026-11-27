@@ -1,3 +1,4 @@
+#include "lemo/storage/file_io_engine.hpp"
 #include "lemo/protocol/result_wire.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"

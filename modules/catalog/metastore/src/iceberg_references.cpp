@@ -1,3 +1,4 @@
+#include "lemo/storage/file_io_engine.hpp"
 #include "lemo/catalog/iceberg_references.hpp"
 #include "lemo/executor/executor.hpp"
 #include <deque>
@@ -30,7 +31,7 @@ std::vector<std::string> collect_iceberg_references(const std::string &metadata_
     require(DuckDBExecutor::version() == "v2.0.0", "unvalidated DuckDB version");
     executor.query("SET autoinstall_known_extensions=false"); executor.query("SET autoload_known_extensions=false");
     executor.query("LOAD " + sql_string((extension_directory / "avro.duckdb_extension").string()));
-    io.configure(executor);
+    configure_file_io_engine(io, executor);
     std::set<std::string> references, metadata_seen, lists_seen, manifests_seen;
     size_t uri_bytes = 0, metadata_bytes = 0, edges = 0;
     const auto add = [&](const std::string &uri) {

@@ -1,3 +1,4 @@
+#include "lemo/storage/file_io_engine.hpp"
 #include "lemo/catalog/iceberg_references.hpp"
 #include "lemo/catalog/catalog.hpp"
 #include "lemo/catalog/catalog_client.hpp"
@@ -62,14 +63,15 @@ int64_t rows(const fs::path &path, const fs::path &spill) {
 }
 // Test-only transport alias: durable identities differ from DuckDB read paths.
 // This tests identity confinement, not a real HDFS implementation.
-class AliasedFileIO final : public FileIO {
+class AliasedFileIO final : public DuckDBFileIO {
     LocalFileIO local;
     std::string local_uri(const std::string &uri) const {
         const std::string prefix = "hdfs://test";
         return uri.rfind(prefix + "/", 0) == 0 ? uri.substr(prefix.size()) : uri;
     }
 public:
-    mutable size_t avro_reads = 0;
+    mutable size_t avro_reads = 0, configuration_calls = 0;
+    bool deny_configuration = false;
     bool deny_avro = false;
     std::string canonical_uri(const std::string &uri) const override {
         return "hdfs://test" + local.canonical_uri(local_uri(uri));
@@ -84,7 +86,21 @@ public:
     std::string read_metadata(const std::string &uri) const override {
         return local.read_metadata(local_uri(uri));
     }
-    void configure(DuckDBExecutor &) const override {}
+    void configure(DuckDBExecutor &) const override {
+        ++configuration_calls;
+        if (deny_configuration) throw std::runtime_error("scan configuration denied by FileIO");
+    }
+};
+// A metadata-only wrapper is valid for the file contract, but cannot silently
+// inherit another object's scan configuration capability.
+class MetadataOnlyFileIO final : public FileIO {
+public:
+    explicit MetadataOnlyFileIO(const FileIO &files) : files_(files) {}
+    std::string read_metadata(const std::string &uri) const override { return files_.read_metadata(uri); }
+    std::string canonical_uri(const std::string &uri) const override { return files_.canonical_uri(uri); }
+    std::string scan_location(const std::string &uri) const override { return files_.scan_location(uri); }
+private:
+    const FileIO &files_;
 };
 struct WorkerProcess {
     pid_t pid = -1;
@@ -402,6 +418,16 @@ int main(int argc, char **argv) {
             AliasedFileIO aliased;
             const auto mapped = format.plan(old.catalog_snapshot, aliased);
             check(aliased.avro_reads >= 2, "manifest list or manifest bypassed FileIO");
+            check(aliased.configuration_calls == 1, "scan did not configure its exact FileIO once");
+            MetadataOnlyFileIO metadata_only(aliased);
+            rejects([&] { format.plan(old.catalog_snapshot, metadata_only); },
+                    "FileIO requires an explicit DuckDB scan adapter");
+            check(aliased.configuration_calls == 1, "metadata-only wrapper borrowed another provider's configuration");
+            AliasedFileIO denied_setup;
+            denied_setup.deny_configuration = true;
+            rejects([&] { format.plan(old.catalog_snapshot, denied_setup); }, "scan configuration denied by FileIO");
+            check(denied_setup.configuration_calls == 1 && denied_setup.avro_reads == 0,
+                  "scan performed manifest IO after configuration failed");
             aliased.deny_avro = true;
             rejects([&] { format.plan(old.catalog_snapshot, aliased); }, "manifest read denied by FileIO");
             aliased.deny_avro = false;

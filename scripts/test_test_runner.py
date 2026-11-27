@@ -873,6 +873,30 @@ class Contracts(unittest.TestCase):
             self.assertIn('RDD graph narrow collaborator reaches unrelated record', errors.getvalue())
             records.write_text(original_records)
             indirect.unlink()
+            # File contract and local IO cannot absorb the native adapter even
+            # through a relative include, and the binding needs no engine body.
+            file_io = root / 'modules/storage/files/include/lemo/storage/file_io.hpp'
+            original_file_io = file_io.read_text()
+            file_io.write_text(original_file_io + '\n#include "engine_leak.inc"\n')
+            indirect = file_io.with_name('engine_leak.inc')
+            indirect.write_text('#include "lemo/storage/file_io_engine.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('plain FileIO reaches native scan capability', errors.getvalue())
+            file_io.write_text(original_file_io)
+            indirect.unlink()
+            binding = root / 'modules/storage/files/src/file_io_binding.cpp'
+            original_binding = binding.read_text()
+            binding.write_text(original_binding + '\n#include "executor_leak.inc"\n')
+            indirect = binding.with_name('executor_leak.inc')
+            indirect.write_text('#include "lemo/executor/executor.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('FileIO capability binding imports engine implementation', errors.getvalue())
+            binding.write_text(original_binding)
+            indirect.unlink()
             # Pure legacy codecs and write contracts must not regain a client,
             # even through a private relative include. Product must only compose.
             codec = root / 'modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp'

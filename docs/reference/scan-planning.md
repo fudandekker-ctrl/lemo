@@ -30,6 +30,8 @@
 
 `ScanPlanner::plan(name, revision)` 通过 CatalogClient 读取一次 CatalogSnapshot，再交由 TableFormat 解析。FileIO 负责读取持久元信息与定位数据对象。当前实现 LocalFileIO、S3FileIO、HdfsFileIO 和 IcebergTableFormat；后者通过固定 DuckDB 的匹配扩展读取 Iceberg v2 JSON、Avro manifest list 和 manifest。当前内核为 2.0.0；扩展版本与摘要以 bootstrap 清单为准，旧 `1c0c4c60` 只属于 1.4.3 的历史取证，不作为当前安装标识。
 
+文件访问契约与原生扫描接缝分开：纯元信息/本地读取消费 `file_io.hpp`；需要执行器配置的 provider 显式实现 `file_io_engine.hpp` 的 DuckDBFileIO。扫描在原配置位置调用 configure_file_io_engine，LocalFileIO 仍无配置操作，S3/HDFS 沿原 configure；纯元信息 provider 进入原生扫描时拒绝，避免遗漏必要配置。库归属、迁移调用和未验证范围见[模块参考](modules.md#fileio-文件访问与原生扫描接缝)。
+
 元信息 JSON 先读为固定字节，再在临时目录解析；只使用其中的 current-snapshot-id，不枚举目录或读取 latest/version-hint。无 current-snapshot-id 且历史列表为空时按新建空表处理；有历史却缺失当前指针仍拒绝。校验表 UUID、Schema 字段 ID、名字、类型和 required 与 Catalog 一致。扫描结果持有 Catalog 修订号、Iceberg snapshot ID、元信息 URI 和选定文件列表。绑定复制该定义，物理计划保存 source_snapshot，执行及重用计划不再加载最新目录。
 
 常驻入口使用 `--catalog HOST:PORT --catalog-table orders=TABLE --extensions DIR`，可与 `--shared-table name=file` 共存，但同名注册拒绝。元信息和数据可使用绝对本地路径、file:///、S3 或 HDFS URI；原文件须遵守不可变对象约定。读取固定元信息不替代快照保留租约；外部删除/改写可能使运行失败或破坏快照语义。快照过期与未提交孤儿回收分别处理。本地文件、S3 和 HDFS 数据由 Worker 直接读取，配置与验证见[S3 指南](../guides/storage/s3.md)。

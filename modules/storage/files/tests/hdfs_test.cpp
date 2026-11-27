@@ -1,3 +1,4 @@
+#include "lemo/storage/file_io_engine.hpp"
 #include "../../../../tests/remote_result_storage_fixture.hpp"
 #include "../../../../tests/expression_builders.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
@@ -246,8 +247,8 @@ int main(int argc, char **argv) {
             lemo::DuckDBExecutor executor(std::string(argv[7]) + "/query");
             lemo::HdfsFileIO io(argv[1], argv[2], argv[4]);
             const auto fileio_location = io.scan_location(argv[3]);
-            io.configure(executor);
-            io.configure(executor);
+            lemo::configure_file_io_engine(io, executor);
+            lemo::configure_file_io_engine(io, executor);
             if (io.scan_location(argv[3]) != fileio_location || io.canonical_uri(argv[3]) != argv[3])
                 throw std::runtime_error("FileIO route cache or logical identity changed");
             const auto remote = "SELECT id,value FROM read_parquet(" + lemo::sql_string(fileio_location) + ") WHERE id%7=0";

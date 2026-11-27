@@ -1,6 +1,6 @@
 # Included from the project root; source paths remain root-relative.
-lemo_module(lemo_storage modules/storage/formats/src/parquet.cpp modules/storage/files/src/file_io.cpp modules/storage/files/src/hdfs_fileio.cpp modules/storage/files/src/storage.cpp modules/storage/files/src/s3_result.cpp modules/storage/files/src/hdfs_writer.cpp modules/storage/files/src/hdfs_filesystem.cpp modules/storage/files/src/hdfs_read_backend.cpp modules/storage/files/src/hdfs_native_backend.cpp)
-target_link_libraries(lemo_storage PUBLIC lemo_executor lemo_storage_headers PRIVATE lemo_storage_base)
+lemo_module(lemo_storage modules/storage/formats/src/parquet.cpp modules/storage/files/src/file_io_engine.cpp modules/storage/files/src/hdfs_fileio.cpp modules/storage/files/src/storage.cpp modules/storage/files/src/s3_result.cpp modules/storage/files/src/hdfs_writer.cpp modules/storage/files/src/hdfs_filesystem.cpp modules/storage/files/src/hdfs_read_backend.cpp modules/storage/files/src/hdfs_native_backend.cpp)
+target_link_libraries(lemo_storage PUBLIC lemo_executor lemo_storage_headers PRIVATE lemo_storage_base lemo_file_io_binding)
 set(LEMO_HDFS_WRITER_ROOT "" CACHE PATH "Pinned HDFS extension writer bridge")
 if(LEMO_HDFS_WRITER_ROOT)
   target_compile_definitions(lemo_storage PRIVATE LEMO_WITH_HDFS_WRITER=1)

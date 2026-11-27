@@ -1,3 +1,4 @@
+#include "lemo/storage/file_io_engine.hpp"
 #include "../src/hdfs_read_backend.hpp"
 #include <duckdb/common/file_system.hpp>
 #include <array>

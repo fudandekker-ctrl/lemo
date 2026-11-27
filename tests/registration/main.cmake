@@ -1,6 +1,7 @@
 # Module-owned registration; macros preserve the original caller scope.
 
 macro(lemo_register_integration_tests_part_001)
+  lemo_register_file_io_api_tests()
   lemo_register_task_contract_tests()
   lemo_register_metadata_model_tests()
   lemo_register_query_preparation_tests()
