@@ -1400,6 +1400,35 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+<a id="bound-exp"></a>
+#### EXP：标准 Exp 与原生溢出/下溢
+
+LP-BOUND-47 将 PG catalog 显式 `exp`、NumericUnary 一参数合同接到标准
+Exp 与既有 unary-math provider。实际核读固定 Spark 4.0.1
+`mathExpressions.scala::Exp` 和 MathExpressionsSuite.exp，保具体节点与复制
+结构；固定 DuckDB 2.0.0 `numeric.cpp::ExpOperator/ExpFun` 直接用 `std::exp`，
+`test_pg_math.test` 有 exp(1) 对照。采用 DuckDB DOUBLE 类型与值域，不承诺
+和 Spark StrictMath 逐 bit 一致，也不改为其他指数/幂函数。
+
+原生 binder 保真实数值孩子并在定义内部完成到 DOUBLE 的转换。正负有限数、
+±0、NULL、NaN、±Infinity 和溢出/下溢沿 native kernel；大正数可产生 Infinity，
+大负数可下溢为正零，不套用 PG numeric 计算精度/范围或另造 LP 异常。
+固定源明确未给 Exp 添加单调性注解（部分平台 libm 相邻 double 可逆序）；
+入口不新增该性质或基于数学公式推导排序保证。IEEE 不切换 Exp 内核，但
+provider 仍沿统一 IEEE/kind/完整类型/build/dialect/payload 冻结和恢复资格。
+
+固定 PostgreSQL REL_17_4 `pg_proc.dat` 的 exp 有 float8/numeric overload；
+既有 native preparation 观察为 DOUBLE，不能把原 numeric 返回声明当计算
+结果。保真实 SUM/HUGEINT 输入和外层显式公开 Cast；错误 NUMERIC 描述拒绝，
+不新增占位例外。只准入 catalog 显式 exp，未开放 dexp/numeric_exp 别名。
+无新 family、wire、版本、内核、依赖、执行阶段或 PP。
+
+新增 ABI/codec/analysis、clone、数值类型、两 IEEE 设置原生 SQL 对照、
+溢出/下溢/零附近/NULL/非有限、绑定后环境变化拒绝、动态列/原 compiler、
+COALESCE 与宽 SUM 子查询、公开 Cast/坏声明及参数/文本拒绝断言源码。
+依用户要求未编译、未运行测试或真实 PG/PP；旧 unary-math 证据不认证新入口。
+完整函数/类型与运行认证继续归 LP-BOUND-07/10，父目标未关闭。
+
 <a id="bound-cbrt"></a>
 #### CBRT：标准 Cbrt 与原生负数域
 
@@ -1855,6 +1884,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-47 | 已接线；EXP 标准 Exp，运行未验 | 原生 DOUBLE、std::exp 溢出/下溢与冻结环境资格，不另造单调性 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；完整函数/类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-46 | 已接线；CBRT 标准 Cbrt，运行未验 | 原生 std::cbrt 负数域与 DOUBLE 类型，统一冻结环境资格 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；完整函数/类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-45 | 已接线；SQRT 标准 Sqrt，运行未验 | 原生 DOUBLE、两种 IEEE 域行为及冻结环境资格；PG numeric overload 结果不冒充计算类型 | ABI/codec/analysis/原生对照/域错误/动态列/SUM 子查询与拒绝断言源码已补；完整类型/函数与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-44 | 部分接线；非直接 ANY/ALL Boolean test，运行未验 | 标准 Project/ListQuery/InSubquery/Not 保三值与空集，实际 owner 字段成为 captures | codec/前读/Boolean 代数/计算槽/捕获/拒绝断言源码已补；直接非 IN 比较及完整组合仍归 LP-BOUND-01/07/10 |
