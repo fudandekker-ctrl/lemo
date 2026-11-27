@@ -146,6 +146,11 @@ NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,c
         require(planner.plan && planner.properties.bound_all_parameters,"native analysis unresolved statement");
         no_observer(*planner.plan);
         require(planner.names.size()==planner.types.size(),"native analysis output signature");
+        if(request.query.native_blocks.at(request.query.native_root-1).output_schema.empty()) {
+            require(planner.names.size()==1 && planner.names[0].GetIdentifierName()==native_query_detail::zero_width_analysis_column &&
+                planner.types[0]==d::LogicalType::INTEGER,"native zero-column analysis token changed");
+            return; // Type preparation only; no synthetic field enters the PG/LP contract.
+        }
         for(size_t i=0;i<planner.types.size();++i)result.fields.push_back({planner.names[i].GetIdentifierName(),inferred(0,planner.types[i])});
     });
     for(auto id:expected)require(observations->types.count(id),"native analysis missing observed type id="+std::to_string(id));

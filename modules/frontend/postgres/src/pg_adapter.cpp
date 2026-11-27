@@ -167,10 +167,10 @@ struct Adapter {
         }
         return std::make_shared<const BoundExpression>(std::move(value));
     }
-    Schema composition_schema(const LemoPgField *fields,uint32_t count) {
-        require(fields && count && count<=10000,"native scoped Schema dimensions");Schema schema;
+    Schema composition_schema(const LemoPgField *fields,uint32_t count,bool allow_empty=false) {
+        require((allow_empty || count) && count<=10000 && (!count || fields),"native scoped Schema dimensions");Schema schema;
         for(uint32_t i=0;i<count;++i){const auto &f=fields[i];auto t=type(f.type);if(f.type==1)t={TypeKind::Decimal,analysis_only && !f.precision?38:f.precision,f.scale};schema.push_back({f.id,text(f.name),t,bool(f.nullable)});}
-        validate_schema(schema);return schema;
+        if(!schema.empty())validate_schema(schema);return schema;
     }
     NativeQueryGenerator native_generator(const LemoPgNativeGenerator &g){
         require((g.type==0 || g.type==5) && g.ordinality<=1 && g.start && g.end && g.step,"native generator ABI dimensions");
@@ -182,11 +182,11 @@ struct Adapter {
         NativeQuery result;result.native_query_version=q.native_binder_values?21:q.native_binder_types?19:analysis_only?18:9;result.native_analysis_only=analysis_only;result.native_root=q.native_root;result.relational=LogicalPlan{};
         for(uint32_t i=0;i<q.sources;++i){TableDefinition source;source.schema=seeds[i].source_schema;source.snapshot=seeds[i].snapshot;result.relational->relations.push_back({i+1,seeds[i].source_name,"s"+std::to_string(i+1),source});}
         for(uint32_t n=0;n<q.native_blocks;++n){native_block_index=n+1;const auto &b=q.native_block[n];NativeQueryBlock out;require(b.with_ties<=1,"native WITH TIES marker ABI");out.with_ties=b.with_ties;
-            require(b.kind<=6 && b.inputs<=32 && b.joins<=63 && b.outputs && b.outputs<=10000 && b.groups<=10000 && b.orders<=10000,"native block ABI limits");
-            require((!b.inputs || b.input) && (!b.joins || b.join) && (!b.groups || b.group) && (!b.orders || b.order) && (b.kind || b.target),"native block ABI arrays");
+            require(b.kind<=6 && b.inputs<=32 && b.joins<=63 && b.outputs<=10000 && b.groups<=10000 && b.orders<=10000,"native block ABI limits");
+            require((!b.inputs || b.input) && (!b.joins || b.join) && (!b.groups || b.group) && (!b.orders || b.order) && (b.kind || !b.outputs || b.target),"native block ABI arrays");
             out.kind=static_cast<NativeQueryKind>(b.kind);if(b.kind>=3)result.native_query_version=std::max(result.native_query_version,12u);out.left=b.left;out.right=b.right;out.aggregation=b.aggregation;out.distinct=b.distinct;out.materialized=b.materialized;out.join_root=b.join_root;
-            out.output_schema=composition_schema(b.schema,b.outputs);native_schemas.clear();
-            for(uint32_t i=0;i<b.inputs;++i){const auto &input=b.input[i];auto schema=composition_schema(input.schema,input.fields);native_schemas.push_back(schema);NativeQueryInput value{input.source,input.query,text(input.alias),std::move(schema)};
+            out.output_schema=composition_schema(b.schema,b.outputs,true);native_schemas.clear();
+            for(uint32_t i=0;i<b.inputs;++i){const auto &input=b.input[i];auto schema=composition_schema(input.schema,input.fields,input.query!=0);native_schemas.push_back(schema);NativeQueryInput value{input.source,input.query,text(input.alias),std::move(schema)};
                 require(input.kind<=2 && input.rows<=10000 && (!input.rows || input.values) && input.infer_numeric_columns<=10000 && (!input.infer_numeric_columns || input.infer_numeric_column),"native input ABI dimensions");value.kind=static_cast<NativeQueryInputKind>(input.kind);
                 if(input.generator){value.generator=native_generator(*input.generator);result.native_query_version=22;}
                 require(uint64_t(input.rows)*input.fields<=10000,"native VALUES ABI cell budget");

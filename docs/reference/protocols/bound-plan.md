@@ -37,3 +37,11 @@ SELECT 直接使用 NativeQuery 编码。INSERT 使用 `CSPARK_STATEMENT 2 INSER
 ## 测试隔离
 
 旧 BoundPlan、测试兼容库和 NativeQuery v1–v8 均已删除。有价值的单表、Join、聚合、排序、来源身份及错误边界测试直接构造当前查询块或 PG 查询块 ABI，调用生产校验、编解码与 master 编译器；不存在测试专用旧查询执行路径。
+
+### 零列关系输出
+
+NativeQuery block 的 output Schema 以及引用它的派生 input Schema 可以为空，
+以保留 PG 的零列 SELECT；目标数组在零输出时可为空指针。现有计数字段编码不变，
+NativeAnalysisResult 也允许零个公开字段。来源/存储 Schema、VALUES 列定义和生成器
+Schema 继续遵守各自非空校验；不全局放宽 validate_schema。类型准备的私有行标记
+不会进入协议公开字段或 Catalyst LP，见[零列 Project 对账](../planning-kernel.md#bound-pg-lp-gaps)。

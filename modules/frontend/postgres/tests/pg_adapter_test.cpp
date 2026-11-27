@@ -22,6 +22,14 @@ int main(){
         for(uint32_t i=0;i<source_fields.size();++i)check(lemo_pg_field(binding.get(),i,&source_fields[i]),"fixed source field");
         const LemoPgExpr *join_args[]={&id,&right};LemoPgExpr join{LEMO_PG_COMPARE,2,0,0,2,"=",join_args};
         LemoPgOutput joined_outputs[]={{"left_id",&id},{"right_id",&right}};
+        {
+            LemoPgNativeBlock empty{};LemoPgQuery zero{};zero.native_binder_types=1;
+            zero.native_blocks=zero.native_root=1;zero.native_block=&empty;
+            std::unique_ptr<void,decltype(&lemo_pg_plan_free)> handle(lemo_pg_plan_native(&zero,&error),lemo_pg_plan_free);
+            check(bool(handle),error.message);
+            const auto adapted=decode_native_query(lemo_pg_plan_wire(handle.get()));
+            check(adapted.native_blocks[0].output_schema.empty() && adapted.native_blocks[0].projections.empty(),"zero-column ABI must not synthesize a public target");
+        }
         LemoPgField joined_schema[]={{1,5,0,0,1,"left_id"},{2,5,0,0,1,"right_id"}};
         LemoPgNativeInput joined_inputs[]={{1,0,2,"s1",source_fields.data()},{2,0,2,"s2",source_fields.data()}};
         LemoPgNativeJoin joined_nodes[]={{1,0,0,0,nullptr},{2,0,0,0,nullptr},{0,1,2,0,&join}};

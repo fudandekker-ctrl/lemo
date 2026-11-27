@@ -125,6 +125,26 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
     check(recovered && recovered->output().size()==3 && recovered->output()[0]->expr_id()!=output[0]->expr_id() && splits->value()==0,
         "native ingress signature failure leaves subsequent real source-to-Project construction usable");
 }
+void zero_column_project(d::Connection &connection) {
+    NativeQuery query;query.native_query_version=19;query.relational=LogicalPlan{};
+    query.native_root=1;query.native_blocks.emplace_back();
+    const auto wire=encode_native_query(query);
+    check(encode_native_query(decode_native_query(wire))==wire,"zero-column query roundtrip");
+    auto plan=build_catalyst_query(connection,query);
+    const auto project=planning_cast<const c::Project>(plan);
+    check(project && project->resolved() && project->output().empty() &&
+        planning_cast<const c::OneRowRelation>(project->child()),"empty Project preserves OneRowRelation without a public dummy column");
+    auto derived=query;derived.native_root=2;derived.native_blocks.emplace_back();
+    NativeQueryInput input;input.query=1;input.alias="zero_width";
+    derived.native_blocks[1].inputs={input};derived.native_blocks[1].joins={{1,0,0,NativeJoinKind::Inner,{}}};derived.native_blocks[1].join_root=1;
+    check(build_catalyst_query(connection,derived)->resolved(),"zero-column derived input reaches LP");
+    auto set=query;set.native_root=3;set.native_blocks.resize(3);
+    set.native_blocks[2].kind=NativeQueryKind::UnionAll;set.native_blocks[2].left=1;set.native_blocks[2].right=2;
+    const auto combined=build_catalyst_query(connection,set);
+    check(combined->resolved() && combined->output().empty(),"zero-column UNION ALL retains both relational children");
+    auto bad=query;bad.native_blocks[0].projections={{"unexpected",integer_expression(1)}};
+    rejects([&]{build_catalyst_query(connection,bad);},"shape");
+}
 void scan_filter_project(d::Connection &connection) {
     Schema schema{{7,"k",{TypeKind::BigInt},false},{31,"v",{TypeKind::Varchar},true}};
     TableDefinition table({"must_not_be_opened.parquet"},schema);
@@ -1749,7 +1769,7 @@ int main(int argc,char **argv) {
             duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
-                {"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
+                {"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
                 {"terminal_clauses",terminal_clauses},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},

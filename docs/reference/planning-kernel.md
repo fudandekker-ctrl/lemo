@@ -571,7 +571,8 @@ GROUPING 槽的 LP 断言；运行状态以本次 runner 报告为准，未取�
 和运行能力不构成 LP 准入条件。用户要求不编译、不运行测试；本节证据为源码静态核对。
 
 核对对象为 `2ec82d2d23821c993c5c9bed68c2fc455f73e0db` 上的当前工作区差异。
-下文“本轮”表示未交付的本地代码，不表示远端 main 或部署已具备。完成一个可独立
+下文“本轮”默认表示未交付的本地代码，不表示远端 main 或部署已具备；
+明确标为已交付的独立子项除外。完成一个可独立
 交付的算子单元后，按用户授权单独提交并推送 main；发布前再核对远端新增内容。
 现有各项是源码接入状态，不是运行通过清单，也不代表所有表达式/组合已经等价。
 
@@ -687,7 +688,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | PG 已绑定结构 | 等价承接方式 | 当前代码事实及剩余缺口 |
 |---|---|---|
 | RTE_RELATION + 已绑定列 | DataSourceV2Relation + SubqueryAlias；按 occurrence/field ID 找 Attribute | 已接 mapped source；TABLESAMPLE 描述缺失，不能算所有关系来源完整 |
-| targetList / Var / resjunk | Project/Alias，按位置给公开输出；隐藏键在内部携带 | 已接非空投影；同名列不按名称重绑；PG 零列 SELECT 被 native_target_fields/native block width 拒绝；最终类型/NULL 注释及全部类型仍未闭合 |
+| targetList / Var / resjunk | Project/Alias，按位置给公开输出；隐藏键在内部携带 | 已接非空投影；同名列不按名称重绑；零列 Project 已补准入（见 LP-BOUND-11）；最终类型/NULL 注释及全部类型仍未闭合 |
 | quals / HAVING | 分别在 Aggregate 前后 Filter | 已接；组后只能引用组/聚合实际输出 |
 | JoinExpr / USING / NATURAL / comma FROM | 标准 Join；PG 已绑定等值条件/合并列应落到条件和 Project；comma 用 Inner+TRUE | 四类 Join 有接线；所有 USING/NATURAL、外连接合并列组合尚未逐项证明，不将有分支写成全覆盖 |
 | RTE_SUBQUERY | 子 Builder 独立身份，再按父输入位置映射 | 已接；深层 scope/类型注释是剩余核对项 |
@@ -790,9 +791,16 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 证据缺口；扩展最小性 | 三个本轮 provider 定义及 frame API 已写，但标准组合替代与精确必要子集未完成 | 按上节逐类核最小性，保留必要差异、收回不必要扩展，再作为独立算子单元发布 |
-| LP-BOUND-11 | 未实现目标；描述/输出 | PG 可绑定零列 SELECT；native_target_fields 的非零维数和 native_values 的非空 output_schema 门禁仍拒绝，Project/OneRowRelation 本身可保零列输出 | 补零列块的 DTO/adapter 约束，不为凑输出注入虚假常量列；只补 LP 与结构断言 |
+| LP-BOUND-11 | 已接线；描述/输出，运行未验 | PG 零列 SELECT 复用既有 Project/OneRowRelation；去掉输出/派生 Schema 非空门禁，保留存储及来源 Schema 校验 | 独立交付零列查询、派生输入及零列集合操作的 DTO/ABI/LP 接线；结构断言已补、静态审查，不编译不运行；执行不在本子项范围 |
 | LP-BOUND-10 | 证据缺口；组合与输出合同 | 节点字段已映射不等于所有 PG 组合等价；复杂 Join/隐藏字段/注释/CTE 共享尚未全证 | 针对各映射补结构级输入/输出/作用域断言及静态审查；遵守不编译、不运行测试，不用 PP/执行阻止 LP 接入 |
 
-本轮对账只修改正文，不继续补任意量化子查询或其它实现。既有未提交改动保留，
+对账本身不追认任意量化子查询或其它草稿已完成。既有未提交改动保留，
 不以这份清单追认其全部正确或全部已交付。后续逐算子采用“固定标准节点合同 →
 PG 等价映射 → 必要最小差异 → 配套结构断言/静态审查 → 单独提交并 push main”顺序。
+
+零列 Project 的固定依据是 Spark 4.0.1 `Project(projectList, child)` / OneRowRelation
+合同，以及 PG 17.4 可保留的空 targetList。固定 DuckDB 2.0.0
+`bind_select_node.cpp` 拒绝空 SELECT list；现有 Describe 类型准备因此仅在 analysis-only
+AST 内携带命名的 INTEGER 行标记，并在结果出口严格核对名称/类型/宽度后剥离。
+NativeQuery、PG 公开 Schema、实际 Catalyst LP 均为零列，未在业务 LP 注入假常量。
+该适配不执行查询，也不改变 Worker/PP；普通非空输出保持原路径。

@@ -46,7 +46,7 @@ struct Reader {
     Schema schema(){
         tag("schema");auto n=count();Schema result;
         for(uint32_t i=0;i<n;++i){tag("field");auto id=number();auto name=text();auto t=type();bool nullable=number(1);result.push_back({id,name,t,nullable});}
-        validate_schema(result);return result;
+        if(!result.empty())validate_schema(result);return result;
     }
     Expression expression(unsigned depth=0){
         require(depth<64 && ++entries<=100000,"expression limit");tag("expression");
@@ -111,7 +111,7 @@ void validate_native_composition(const NativeQuery &p) {
         extended_sets=extended_sets || extended_set;
         require(!extended_set || p.native_query_version>=12,"native INTERSECT/EXCEPT requires v12");
         require(b.distinct_on.size()<=10000 && (b.distinct_on.empty() || (p.native_query_version>=19 && b.kind==NativeQueryKind::Select && !b.distinct)),"native DISTINCT ON context/version");
-        validate_schema(b.output_schema);require(!b.output_schema.empty() && b.output_schema.size()<=10000,"native block width");
+        if(!b.output_schema.empty())validate_schema(b.output_schema);require(b.output_schema.size()<=10000,"native block width");
         require(b.inputs.size()<=32 && b.joins.size()<=63 && b.groups.size()<=10000 && b.order.size()<=10000,"native block limits");
         require(b.windows.size()<=10000 && (p.native_query_version>=10 || b.windows.empty()),"native windows require v10");has_windows=has_windows || !b.windows.empty();
         require(b.kind==NativeQueryKind::Select || b.windows.empty(),"native set block windows");
@@ -140,7 +140,7 @@ void validate_native_composition(const NativeQuery &p) {
                 require(!values || (p.native_query_version>=18 && !input.source && !input.query),"native VALUES input version/identity");
                 require(values || series || (bool(input.source)!=bool(input.query)),"native input source/query identity");
                 require(values || (input.rows.empty() && input.infer_numeric_columns.empty()),"VALUES metadata on existing input");
-                require(!input.alias.empty() && input.alias.size()<=16384 && input.alias.find('\0')==std::string::npos,"native input alias");validate_schema(input.schema);
+                require(!input.alias.empty() && input.alias.size()<=16384 && input.alias.find('\0')==std::string::npos,"native input alias");if(!input.query || !input.schema.empty())validate_schema(input.schema);
                 if(values){
                     require(!input.schema.empty() && !input.rows.empty() && input.rows.size()<=10000 && input.rows.size()*input.schema.size()<=10000,"native VALUES dimensions");
                     for(const auto &row:input.rows)require(row.size()==input.schema.size(),"native VALUES row width");

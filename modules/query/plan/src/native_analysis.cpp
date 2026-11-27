@@ -45,7 +45,7 @@ NativeAnalysisRequest decode_native_analysis(const std::string &wire){
     NativeAnalysisRequest request{decode_native_composition(payload,true)};validate_analysis_purpose(request);return request;
 }
 void validate_native_analysis_result(const NativeAnalysisResult &result){
-    require(!result.fields.empty() && result.fields.size()<=10000 && result.expressions.size()<=100000,"result dimensions");
+    require(result.fields.size()<=10000 && result.expressions.size()<=100000,"result dimensions");
     for(const auto &field:result.fields){text(field.name,16384);require(!field.type.id,"result field must not carry observer identity");inferred(field.type);}
     uint32_t previous=0;for(const auto &type:result.expressions){require(type.id>previous,"observer result IDs must be sorted and unique");previous=type.id;inferred(type);}
 }

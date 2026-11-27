@@ -1362,7 +1362,7 @@ static LemoPgField native_field(Oid oid,int32 typmod,uint32 position,bool hint) 
 }
 static LemoPgField *native_target_fields(Query *query,uint32 *count,bool hint) {
     ListCell *cell;uint32 n=0;foreach(cell,query->targetList)if(!lfirst_node(TargetEntry,cell)->resjunk)++n;
-    if(!n || n>10000)native_unsupported("unsupported_output","native scoped output dimensions");
+    if(n>10000)native_unsupported("unsupported_output","native scoped output dimensions");
     LemoPgField *fields=palloc0(sizeof(*fields)*n);n=0;
     foreach(cell,query->targetList){TargetEntry *entry=lfirst_node(TargetEntry,cell);if(entry->resjunk)continue;fields[n]=native_field(exprType((Node *)entry->expr),exprTypmod((Node *)entry->expr),n+1,hint);++n;}
     *count=n;return fields;

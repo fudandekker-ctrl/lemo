@@ -45,6 +45,20 @@ NativeAnalysisRequest scalar(Expression value) {
     query.relational=LogicalPlan{};NativeQueryBlock block;block.output_schema={{1,"value",value->type,value->nullable}};block.projections={{"value",value}};
     query.native_blocks={block};return request;
 }
+void zero_column_analysis() {
+    auto request=scalar(integer_expression(1));
+    request.query.native_blocks[0].projections.clear();request.query.native_blocks[0].output_schema.clear();
+    const auto result=analyze_native_query(request,{});
+    require(result.fields.empty() && result.expressions.empty(),"analysis row token leaked into zero-column result");
+    require(decode_native_analysis_result(encode_native_analysis_result(result)).fields.empty(),"empty analysis result roundtrip");
+    auto derived=request;derived.query.native_root=2;derived.query.native_blocks.emplace_back();
+    NativeQueryInput input;input.query=1;input.alias="empty_projection";
+    derived.query.native_blocks[1].inputs={input};derived.query.native_blocks[1].joins={{1,0,0,NativeJoinKind::Inner,{}}};derived.query.native_blocks[1].join_root=1;
+    require(analyze_native_query(derived,{}).fields.empty(),"derived analysis token leaked into public fields");
+    auto set=request;set.query.native_root=3;set.query.native_blocks.resize(3);
+    set.query.native_blocks[2].kind=NativeQueryKind::UnionAll;set.query.native_blocks[2].left=1;set.query.native_blocks[2].right=2;
+    require(analyze_native_query(set,{}).fields.empty(),"set analysis token leaked into public fields");
+}
 void shared_runtime_contracts() {
     auto runtime=std::make_shared<NativePlanningRuntime>();
     auto &database=runtime->database();
@@ -536,4 +550,4 @@ void contracts() {
     fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
 }
 }
-int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

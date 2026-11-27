@@ -5,6 +5,8 @@
 #include "lemo/native_planning/query.hpp"
 #include <duckdb/parser/tableref.hpp>
 namespace lemo::native_query_detail {
+// Binder-only row token for a zero-column projection; never a public field.
+inline constexpr const char *zero_width_analysis_column="__cspark_zero_width_analysis";
 // Ingress expression translation only: no query binding or relational rewrites.
 duckdb::unique_ptr<duckdb::ParsedExpression> scalar_expression(const Expression &);
 duckdb::unique_ptr<duckdb::ParsedExpression> partition_literal_expression(const Expression &);

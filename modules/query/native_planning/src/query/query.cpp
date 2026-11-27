@@ -622,6 +622,9 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     if(!query.native_analysis_only)value=d::make_uniq<d::CastExpression>(value_type(block.output_schema[i].type),std::move(value));
                     value->SetAlias(d::Identifier(block.output_schema[i].name));cast->select_list.push_back(std::move(value));
                 }
+                if(query.native_analysis_only && block.output_schema.empty()) {
+                    auto unit=d::ConstantExpression::FromValue(d::Value::INTEGER(1));unit->SetAlias(d::Identifier(native_query_detail::zero_width_analysis_column));cast->select_list.push_back(std::move(unit));
+                }
                 set->children.push_back(std::move(cast));
             }
             result=std::move(set);
@@ -832,6 +835,9 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 }
                 select->modifiers.push_back(std::move(distinct));
             }
+            if(query.native_analysis_only && block.output_schema.empty() && select->select_list.empty()) {
+                auto unit=d::ConstantExpression::FromValue(d::Value::INTEGER(1));unit->SetAlias(d::Identifier(native_query_detail::zero_width_analysis_column));select->select_list.push_back(std::move(unit));
+            }
             result=std::move(select);
         }
         if(positive_ties && !ties_applied){
@@ -854,6 +860,12 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
             auto cte=d::make_uniq<d::CommonTableExpressionInfo>();cte->query_node=build(cte_id);
             cte->materialized=d::CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
             result->cte_map.map.insert(d::Identifier(cte_name(cte_id)),std::move(cte));
+        }
+        if(query.native_analysis_only && block.output_schema.empty() && result->type==d::QueryNodeType::SELECT_NODE) {
+            auto &select=result->Cast<d::SelectNode>();
+            if(select.select_list.empty()) {
+                auto unit=d::ConstantExpression::FromValue(d::Value::INTEGER(1));unit->SetAlias(d::Identifier(native_query_detail::zero_width_analysis_column));select.select_list.push_back(std::move(unit));
+            }
         }
         return result;
     };
