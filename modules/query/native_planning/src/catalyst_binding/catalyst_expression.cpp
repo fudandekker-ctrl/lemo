@@ -1736,6 +1736,13 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto collection = compile_child(element->left());
         auto extraction = compile_child(element->right());
         result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slots);
+    } else if (auto slice = access.cast<const c::Slice>(expression)) {
+        if (!slice->resolved() || !slice->check_input_data_types().is_success())
+            throw std::invalid_argument("Slice requires prepared array/INTEGER/INTEGER operands");
+        auto array = compile_child(slice->x());
+        auto start = compile_child(slice->start());
+        auto length = compile_child(slice->length());
+        result = bind_native_slice(connection_, std::move(array), std::move(start), std::move(length), scope.slots);
     } else if (access.cast<const c::Reverse>(expression) || access.cast<const c::Flatten>(expression)) {
         if (!expression->resolved() || !expression->check_input_data_types().is_success())
             throw std::invalid_argument("collection transform requires prepared operand types");
