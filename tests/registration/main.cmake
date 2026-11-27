@@ -135,6 +135,10 @@ macro(lemo_register_integration_tests_part_088)
     set_tests_properties(pg_native_query_aggregate_execution PROPERTIES TIMEOUT 180)
     add_test(NAME pg_resident COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg>)
     set_tests_properties(pg_resident PROPERTIES TIMEOUT 300)
+    add_test(NAME pg_resident_direct_join_aqe COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py"
+      $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg>
+      --case spark-direct-join-aqe --aqe-fixture $<TARGET_FILE:native_aqe_rdd_execution_test>)
+    set_tests_properties(pg_resident_direct_join_aqe PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     add_test(NAME pg_resident_shared_branches_aqe_off COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py"
       $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg>
       --case spark-shared-branches-aqe-off)

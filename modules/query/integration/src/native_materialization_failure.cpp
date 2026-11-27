@@ -4,6 +4,7 @@
 #include "lemo/transport/grpc.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/query/query_error.hpp"
+#include "lemo/plan/physical_types.hpp"
 #include <filesystem>
 #include <any>
 #include <optional>
@@ -26,6 +27,7 @@ LEMO_MATERIALIZATION_NATIVE_TEXT(WorkerBusy)
 LEMO_MATERIALIZATION_NATIVE_TEXT(DuckDBQueryError)
 // The one extra field is its owned sqlstate string.
 LEMO_MATERIALIZATION_NATIVE_TEXT(ClusterQueryError)
+LEMO_MATERIALIZATION_NATIVE_TEXT(physical::InvalidPhysicalPlan)
 // Fixed gRPC 1.76.0 / f5ffb68d: Status holds StatusCode and two owned strings
 // (message and binary details), see grpcpp/impl/status.h. No gRPC call state.
 LEMO_MATERIALIZATION_NATIVE_TEXT(RpcStatusError)
@@ -77,6 +79,7 @@ catalyst::PlanningFailure::Ptr capture_native_materialization_failure(
         LEMO_CAPTURE_MATERIALIZATION_NATIVE(WorkerBusy)
         LEMO_CAPTURE_MATERIALIZATION_NATIVE(DuckDBQueryError)
         LEMO_CAPTURE_MATERIALIZATION_NATIVE(ClusterQueryError)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(physical::InvalidPhysicalPlan)
         LEMO_CAPTURE_MATERIALIZATION_NATIVE(RpcStatusError)
         LEMO_CAPTURE_MATERIALIZATION_NATIVE(std::bad_any_cast)
         LEMO_CAPTURE_MATERIALIZATION_NATIVE(std::bad_optional_access)

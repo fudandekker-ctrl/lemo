@@ -527,11 +527,80 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
         print('PASS PG ordered Inner Join inside Region (Task86); DuckDB row bags match', flush=True)
 
 
+def _check_direct_join(client, db, scan, root, endpoint):
+    sql = ('SELECT * FROM business.orders l JOIN business.orders r '
+           'ON l.user_id=r.user_id')
+    expected = [[None if value is None else str(value) for value in row]
+                for row in db.execute(sql.replace('business.orders', scan)).fetchall()]
+    assert expected
+    (root / 'direct-join-inject-failure').touch()
+    failed_rows, failed_errors, _, _ = client.query(sql)
+    assert not failed_rows and len(failed_errors) == 1, (failed_rows, failed_errors)
+    assert failed_errors[0]['C'] == 'XX000' and 'fixture injected candidate failure' in failed_errors[0]['M'], failed_errors
+    previous = set(observe_queries(endpoint))
+    parse = b'direct_join\0' + sql.encode() + b'\0' + struct.pack('!H', 0)
+    bind = b'direct_join\0direct_join\0' + struct.pack('!HHH', 0, 0, 0)
+    client.socket.sendall(packet(b'P', parse) + packet(b'B', bind) +
+                          packet(b'E', b'direct_join\0' + struct.pack('!I', 0)) + packet(b'H'))
+    rows, errors, _, kind = client.read_until(b's')
+    assert not errors and kind == b'C', (sql, errors, kind)
+    assert Counter(map(tuple, rows)) == Counter(map(tuple, expected)), (rows, expected)
+    observations = observe_queries(endpoint)
+    added = set(observations) - previous
+    assert len(added) == 1, added
+    observation = observations[added.pop()]
+    proof = re.search(r'^PG_DIRECT_JOIN_AQE query=(\w+) result_stage=(\d+) original=([a-f0-9]+) '
+                      r'effective=([a-f0-9]+) installed=([01]) result_tasks=(\d+)$', (root / 'coordinator.log').read_text(), re.MULTILINE)
+    assert proof, (root / 'coordinator.log').read_text()
+    query_id, result_stage, digest, effective, installed, result_tasks = proof.groups()
+    assert any(record.get('query_id') == query_id for record in
+               (json.loads(line) for line in observation.events.splitlines() if line.startswith('{'))), observation.events
+    result_stage, result_tasks = int(result_stage), int(result_tasks)
+    plan = observation.execution_plan
+    result = next(stage for stage in stage_sections(plan) if int(stage.split()[0]) == result_stage)
+    assert '\nrequired_task_protocol 86\n' in result, plan
+    revisions = [json.loads(line) for line in observation.events.splitlines()
+                 if '"event":"adaptive_source_revision"' in line and line.startswith('{')]
+    assert installed == '1' and revisions and revisions[-1]['plan_sha256'] == effective and effective != digest, revisions
+    _sync_after_result(client)
+
+    expected_blocks = {tuple(map(int, line.split()))
+                       for line in (root / 'direct-join-expected-blocks.txt').read_text().splitlines()}
+    assert len({block[1] for block in expected_blocks}) == 2, expected_blocks
+    deadline = time.monotonic() + 5
+    while True:
+        records = []
+        for name in ('worker.log', 'worker-native.log'):
+            complete, _, _ = (root / name).read_text().rpartition('\n')
+            records.extend(json.loads(line) for line in complete.splitlines() if line.startswith('{'))
+        links = [record for record in records if record['event'] == 'shuffle_block_link' and
+                 record.get('query_id') == query_id and record.get('stage_id') == result_stage]
+        read_paths = {record['input_path'] for record in records
+                      if record['event'] == 'shuffle_input_io' and record['read_bytes'] > 0}
+        fields = ('task_id', 'producer_stage', 'map_task', 'map_attempt', 'bucket')
+        linked = {tuple(record[field] for field in fields) for record in links}
+        actual = {tuple(record[field] for field in fields) for record in links if record['input_path'] in read_paths}
+        assert linked <= expected_blocks, (expected_blocks, linked)
+        if actual == expected_blocks:
+            break
+        assert time.monotonic() < deadline, (expected_blocks, linked, actual)
+        time.sleep(.02)
+    (root / 'direct-join-aqe.json').write_text(json.dumps({
+        'sql': sql, 'query_id': query_id, 'result_stage': result_stage, 'original_ep_sha256': digest,
+        'effective_ep_sha256': effective, 'installed_revision': installed == '1', 'result_tasks': result_tasks, 'duckdb_matched_rows': len(rows),
+        'worker_blocks': [dict(zip(fields, block)) for block in sorted(actual)],
+    }, indent=2) + '\n')
+    print(f'PASS PG direct Join: AQE installed={installed}, '
+          f'{len(actual)} Worker Shuffle blocks read, {len(rows)} rows match DuckDB', flush=True)
+
+
 def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, case, completion_gate=None):
     assert len(source_files) == 3 and source_files[0] == source_files[2], source_files
     enabled = case == 'spark-aqe'
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
+    if case == 'spark-direct-join-aqe':
+        return _check_direct_join(client, db, scan, root, endpoint)
     if case in ('spark-shared-branches-sibling-forward', 'spark-shared-branches-sibling-reverse'):
         assert completion_gate is not None
         return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, completion_gate=completion_gate)
