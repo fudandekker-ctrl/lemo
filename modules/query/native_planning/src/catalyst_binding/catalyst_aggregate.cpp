@@ -42,6 +42,26 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
     d::vector<d::unique_ptr<d::Expression>> arguments;
     for (size_t index = 0; index < types.size(); ++index)
         arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[index].native_type, index));
+    if (name == "min" || name == "max" || name == "bool_and" || name == "bool_or") {
+        if (types.size() != 1) throw std::invalid_argument("native Min/Max/Boolean aggregate requires one value");
+        d::unique_ptr<d::BoundAggregateExpression> result;
+        connection.context->RunFunctionInTransaction([&] {
+            if (name == "min" || name == "max") {
+                auto functions = name == "min" ? d::MinFun::GetFunctions() : d::MaxFun::GetFunctions();
+                auto builtin = *functions.GetFunctionByArguments(*connection.context, {types[0].native_type});
+                builtin.SetName(name);
+                result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
+            } else {
+                if (types[0].native_type.id() != d::LogicalTypeId::BOOLEAN &&
+                    types[0].native_type.id() != d::LogicalTypeId::SQLNULL)
+                    throw std::invalid_argument("native Boolean aggregate requires its prepared Boolean value");
+                auto builtin = name == "bool_and" ? d::BoolAndFun::GetFunction() : d::BoolOrFun::GetFunction();
+                builtin.SetName(name);
+                result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
+            }
+        });
+        return result;
+    }
     if (name == "first" || name == "any_value") {
         if (types.size() != 1) throw std::invalid_argument("native First requires one prepared value");
         d::unique_ptr<d::BoundAggregateExpression> result;
@@ -240,6 +260,15 @@ public:
         // Fixed Spark EliminateSorts admits BitAggregate. Integral bitwise
         // combination is exact; retain the native conservative property itself.
         if(native_bitwise_aggregate(name()))return true;
+        // Source EliminateSorts admits Min/Max; BoolAnd/BoolOr replace them
+        // over BOOLEAN. These private definitions use the fixed factories.
+        // Collated/nested Min/Max can become a two-input arg_min/arg_max;
+        // retain sorting for that native representative-selection path.
+        const auto &facts=fields_.get<5>().get();
+        if(name()=="min" || name()=="max" || name()=="bool_and" || name()=="bool_or")
+            return argument_types().size()==1 && facts.argument_types.size()==1 &&
+                argument_types()[0].native_type.EqualsIncludingCollation(facts.argument_types[0]) &&
+                facts.order_dependency==d::AggregateOrderDependent::NOT_ORDER_DEPENDENT;
         // CountRole is only issued after fixed builtin callbacks and properties
         // match. Do not infer the Spark family qualification from a display name
         // or apply generic NOT_ORDER_DEPENDENT metadata to arbitrary aggregates.
