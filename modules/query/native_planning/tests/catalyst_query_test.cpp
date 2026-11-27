@@ -4400,6 +4400,90 @@ void left_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),integer_expression(2)})));},"plain VARCHAR");
 }
+void trunc_lp_ingress(d::Connection &connection) {
+    const auto text=[](const std::string &value) -> Expression {BoundExpression e{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};e.name=value;return std::make_shared<const BoundExpression>(e);};
+    const auto call=[](std::vector<Expression> children,DataType type) -> Expression {BoundExpression e{ExpressionKind::Scalar,type,true};e.name="trunc";e.children=std::move(children);return std::make_shared<const BoundExpression>(e);};
+    const auto query_for=[](Expression e){NativeQuery q;q.native_query_version=24;q.native_root=1;q.relational=LogicalPlan{};q.native_blocks.emplace_back();test::query_outputs(q,{{"v",e}});return decode_native_query(encode_native_query(q));};
+    const auto value_of=[](const c::LogicalPlan::Ptr &p){return planning_cast<const c::Alias>(planning_cast<const c::Project>(p)->project_list()[0])->child();};
+    struct Case {std::vector<Expression> args;DataType type;std::string sql;std::optional<double> expected;std::optional<int64_t> exact_integer={};};
+    const DataType dbl{TypeKind::Double},integer{TypeKind::Integer};
+    const auto number=[&](const std::string &s){return cast_expression(text(s),dbl);};
+    const std::vector<Case> cases{
+        {{number("-42.123")},dbl,"trunc(-42.123::DOUBLE)",-42},
+        {{cast_expression(text("42.123"),{TypeKind::Float})},{TypeKind::Float},"trunc(42.123::FLOAT)",42},
+        {{number("-0.9")},dbl,"trunc(-0.9::DOUBLE)",-0.0},
+        {{number("123.59"),integer_expression(1)},dbl,"trunc(123.59::DOUBLE,1)",123.5},
+        {{integer_expression(-125),integer_expression(-1)},{TypeKind::BigInt},"trunc(-125::BIGINT,-1)",-120},
+        {{cast_expression(integer_expression(15),{TypeKind::UTinyInt})},{TypeKind::UTinyInt},"trunc(15::UTINYINT)",15},
+        {{integer_expression(INT64_MIN),integer_expression(-1)},{TypeKind::BigInt},"trunc((-9223372036854775807::BIGINT-1),-1)",-9223372036854775800.0,INT64_MIN+8},
+        {{integer_expression(125),integer_expression(INT32_MIN)},{TypeKind::BigInt},"trunc(125::BIGINT,-2147483648::INTEGER)",0},
+        {{number("1.25"),integer_expression(INT32_MAX)},dbl,"trunc(1.25::DOUBLE,2147483647::INTEGER)",1.25},
+        {{number("1.25"),integer_expression(INT32_MIN)},dbl,"trunc(1.25::DOUBLE,-2147483648::INTEGER)",1.25},
+        {{decimal_expression("123.59")},{TypeKind::Decimal,5,0},"trunc(123.59::DECIMAL(5,2))",123},
+        {{decimal_expression("123.59"),integer_expression(1)},{TypeKind::Decimal,5,1},"trunc(123.59::DECIMAL(5,2),1)",123.5},
+        {{decimal_expression("-125.59"),integer_expression(-1)},{TypeKind::Decimal,5,0},"trunc(-125.59::DECIMAL(5,2),-1)",-120},
+        {{decimal_expression("1.25"),integer_expression(4)},{TypeKind::Decimal,3,2},"trunc(1.25::DECIMAL(3,2),4)",1.25},
+        {{null_expression({TypeKind::Decimal,5,2}),integer_expression(1)},{TypeKind::Decimal,5,1},"trunc(NULL::DECIMAL(5,2),1)",{}},
+        {{null_expression(dbl),text("bad")},dbl,"trunc(NULL::DOUBLE,CAST('bad' AS INTEGER))",{}},
+        {{number("bad"),null_expression(integer)},dbl,"trunc(CAST('bad' AS DOUBLE),NULL::INTEGER)",{}},
+        {{number("NaN")},dbl,"trunc('NaN'::DOUBLE)",std::numeric_limits<double>::quiet_NaN()},
+        {{number("Infinity"),integer_expression(2)},dbl,"trunc('Infinity'::DOUBLE,2)",std::numeric_limits<double>::infinity()}};
+    for(const auto &item:cases) {
+        const auto plan=admitted_scalar_query(connection,query_for(call(item.args,item.type)));const auto e=value_of(plan);
+        const auto apply=planning_cast<const c::ApplyFunctionExpression>(e);
+        check(apply && is_native_trunc_function(*apply->function()) && apply->children().size()==item.args.size(),"numeric TRUNC retains the standard n-ary native function descriptor");
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(e);
+        auto reference=connection.Query("SELECT "+item.sql);check(!reference->HasError(),"native TRUNC oracle binds");const auto chunk=reference->Fetch();
+        check(chunk && chunk->size()==1,"native TRUNC oracle returns one row");const auto expected=chunk->GetValue(0,0);
+        check(actual.type()==expected.type() && actual.IsNull()==!item.expected && actual.IsNull()==expected.IsNull(),"TRUNC preserves native output type and NULL pruning");
+        if(item.exact_integer)check(actual.GetValue<int64_t>()==*item.exact_integer,"TRUNC integer minimum uses exact toward-zero arithmetic without double comparison loss");
+        if(!actual.IsNull()) {
+            const auto value=actual.GetValue<double>(),oracle=expected.GetValue<double>();
+            check((std::isnan(value) && std::isnan(*item.expected) && std::isnan(oracle)) || (value==*item.expected && value==oracle),"TRUNC independent toward-zero/precision/decimal/nonfinite expectations");
+            if(value==0 && (actual.type()==d::LogicalType::DOUBLE || actual.type()==d::LogicalType::FLOAT))
+                check(std::signbit(value)==std::signbit(*item.expected),"TRUNC preserves signed zero");
+        }
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+    }
+    const auto provisional=call({decimal_expression("123.59"),integer_expression(1)},{TypeKind::Decimal,38,0});
+    const auto pg=admitted_scalar_query(connection,query_for(cast_expression(provisional,{TypeKind::Decimal,5,1})));
+    check(value_of(pg)->children()[0]->data_type()==d::LogicalType::DECIMAL(5,1),"PG provisional NUMERIC does not erase native TRUNC scale");
+    auto query=test::scan_query_fixture("trunc_source",TableDefinition({},{{1,"x",dbl,true},{2,"p",integer,true},{3,"d",{TypeKind::Decimal,5,2},true}}));
+    const auto row_call=call({test::query_column(query,1,"x"),test::query_column(query,1,"p")},dbl);test::query_outputs(query,{{"v",row_call}});
+    const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));const auto e=planning_cast<const c::ApplyFunctionExpression>(value_of(plan));
+    const auto fields=planning_cast<const c::Project>(plan)->child()->output();const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(e);
+    const auto *f=dynamic_cast<const d::BoundFunctionExpression *>(compiled.get());check(f && f->GetChildren().size()==2 && !e->foldable(),"TRUNC primitive precision stays a runtime argument");
+    for(size_t i=0;i<2;++i){const auto *slot=dynamic_cast<const d::BoundReferenceExpression *>(f->GetChildren()[i].get());check(slot && slot->Index()==i,"TRUNC binds each original row operand exactly once");}
+    const auto frozen_plan=admitted_scalar_query(connection,query_for(call({decimal_expression("-125.59"),integer_expression(-1)},{TypeKind::Decimal,5,0})));
+    const auto frozen=planning_cast<const c::ApplyFunctionExpression>(value_of(frozen_plan));
+    const auto equivalent=frozen->with_new_children({frozen->children()[0],planning_node<c::Literal>(d::Value::INTEGER(-1))});
+    check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(equivalent).GetValue<double>()==-120,
+        "constant folding the frozen precision to an equivalent INTEGER literal retains its binding");
+    const auto changed=frozen->with_new_children({frozen->children()[0],planning_node<c::Literal>(d::Value::INTEGER(-2))});
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(changed);},"frozen precision changed");
+    const auto changed_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(changed,"v")},planning_cast<const c::Project>(frozen_plan)->child());
+    rejects([&]{validate_native_analyzer_read_plan(connection,changed_plan);},"frozen precision changed");
+    rejects([&]{validate_native_optimizer_read_plan(connection,changed_plan,c::OptimizerReadPhase::After);},"frozen precision changed");
+    BoundExpression marker{ExpressionKind::Scalar,integer,true};marker.name="__cspark_native_subquery";marker.integer=1;
+    BoundExpression in{ExpressionKind::Scalar,{TypeKind::Boolean},true};in.name="in";in.children={call({number("12.99"),std::make_shared<const BoundExpression>(marker)},dbl),null_expression(dbl)};
+    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(in)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"p",integer,false}};child.projections={{"p",cast_expression(integer_expression(-1),integer)}};subquery.native_blocks={child,root};
+    const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    check(value_of(combined)->exists([](const c::Expression::Ptr &n){return bool(planning_cast<const c::ScalarSubquery>(n));}),"TRUNC type probe defers genuine precision subquery compilation");
+    const auto ordinary=bind_native_scalar_function(connection,"main","trunc",{{d::LogicalType::DOUBLE},{d::LogicalType::INTEGER}});
+    const auto forged=planning_node<c::ApplyFunctionExpression>(ordinary,c::Expression::Children(e->children().begin(),e->children().end()));
+    const auto forged_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(forged,"v")},planning_cast<const c::Project>(plan)->child());
+    rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"expression family is not yet supported");
+    rejects([&]{validate_native_optimizer_read_plan(connection,forged_plan,c::OptimizerReadPhase::After);},"expression family is not yet supported");
+    auto dynamic=query;test::query_outputs(dynamic,{{"v",call({test::query_column(query,1,"d"),test::query_column(query,1,"p")},{TypeKind::Decimal,5,2})}});
+    rejects([&]{(void)admitted_scalar_query(connection,dynamic);},"frozen precision");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({decimal_expression("1.25"),null_expression(integer)},{TypeKind::Decimal,3,2})));},"must not be NULL");
+    const auto bad=value_of(admitted_scalar_query(connection,query_for(call({number("bad"),integer_expression(1)},dbl))));
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(bad);},"convert");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},dbl)));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("x")},dbl)));},"numeric input");
+}
 void date_extract_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar},date{TypeKind::Date},bigint{TypeKind::BigInt},dbl{TypeKind::Double};
     const auto text=[&](const std::string &value) -> Expression {
@@ -7071,7 +7155,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);trunc_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

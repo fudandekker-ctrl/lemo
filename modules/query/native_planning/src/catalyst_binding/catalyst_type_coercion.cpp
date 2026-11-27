@@ -128,6 +128,10 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         native->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(attempt->data_type(),0));
         return native;
     }
+    if(const auto *apply=dynamic_cast<const c::ApplyFunctionExpression *>(&*expression);apply && is_native_trunc_function(*apply->function())) {
+        qualify_native_trunc_application(connection,*apply);
+        return d::make_uniq<d::BoundReferenceExpression>(apply->data_type(),0);
+    }
     const auto type = expression->data_type();
     if (dynamic_cast<const c::OuterReference *>(&*expression) || dynamic_cast<const c::ScalarSubquery *>(&*expression)) {
         if (!expression->resolved()) throw c::UnsupportedAnalysisPath("native conditional reference probe requires a resolved bound reference");

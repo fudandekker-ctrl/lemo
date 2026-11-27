@@ -193,12 +193,12 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
             (value->kind == ExpressionKind::Add || value->kind == ExpressionKind::Subtract ||
              value->kind == ExpressionKind::Multiply || value->kind == ExpressionKind::Case ||
              value->kind == ExpressionKind::Coalesce ||
-             (value->kind == ExpressionKind::Scalar && (value->name=="null_if" || value->name=="least" || value->name=="greatest" || value->name=="round")));
+             (value->kind == ExpressionKind::Scalar && (value->name=="null_if" || value->name=="least" || value->name=="greatest" || value->name=="round" || value->name=="trunc")));
         // PG FuncExpr does not carry a NUMERIC result typmod. Its default
         // DECIMAL(38,0) description is provisional; the analyzed native rounding
         // result and the separate explicit/public Cast retain their own types.
         const bool provisional_rounding_decimal=value->kind==ExpressionKind::Scalar &&
-            (value->name=="floor" || value->name=="ceil" || value->name=="ceiling" || value->name=="round") &&
+            (value->name=="floor" || value->name=="ceil" || value->name=="ceiling" || value->name=="round" || value->name=="trunc") &&
             declared==d::LogicalType::DECIMAL(38,0) && result->data_type().id()==d::LogicalTypeId::DECIMAL;
         // PG has no TINYINT OID. Native preparation retains a separate
         // explicit SMALLINT Cast around SIGN; never change its inner kernel type.
@@ -904,6 +904,25 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         const auto node=c::NodeFactory<c::Ceil>::make(access,scalar(value->children[0],visible));
         node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
         return bind_native_unary_math(connection_,node);
+    }
+    if(value->kind==ExpressionKind::Scalar && value->name=="trunc") {
+        require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress TRUNC arity");
+        c::Expression::Children children{scalar(value->children[0],visible)};
+        c::Expression::Ptr frozen;
+        if(value->children.size()==2) {
+            auto scale=scalar(value->children[1],visible);
+            require(can_implicitly_cast_native_operand(connection_,scale,d::LogicalType::INTEGER),"Catalyst ingress TRUNC precision has no native implicit INTEGER binding");
+            if(scale->data_type()!=d::LogicalType::INTEGER) {
+                consume_entries(1);scale=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(c::NodeFactory<c::Cast>::make(access,scale,d::LogicalType::INTEGER));
+            }
+            if(children[0]->data_type().id()==d::LogicalTypeId::DECIMAL) {
+                require(scale->foldable(),"Catalyst ingress TRUNC DECIMAL requires frozen precision");frozen=scale;
+            }
+            children.push_back(scale);
+        }
+        std::vector<c::AnnotatedType> types;for(const auto &child:children)types.emplace_back(child->data_type(),child->type_annotations());
+        auto function=bind_native_trunc_function(connection_,std::move(types),frozen);
+        return c::NodeFactory<c::ApplyFunctionExpression>::make(access,function,std::move(children));
     }
     if(value->kind==ExpressionKind::Scalar && value->name=="round") {
         require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress ROUND arity");

@@ -736,6 +736,41 @@ duckdb::unique_ptr<duckdb::Expression> extract_template(duckdb::Connection &conn
         throw std::invalid_argument("Extract native unary slot changed");
     return result;
 }
+duckdb::unique_ptr<duckdb::Expression> bind_trunc_arguments(duckdb::Connection &connection,
+        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> args) {
+    duckdb::unique_ptr<duckdb::Expression> result;
+    connection.context->RunFunctionInTransaction([&] {
+        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
+            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("trunc")));
+        const auto fixed=duckdb::TruncFun::GetFunctions();
+        if(!entry.internal)throw std::invalid_argument("TRUNC builtin family changed");
+        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
+        const auto selected=binder.BindFunction(entry.name,entry.functions,args,{},error);if(!selected.IsValid())error.Throw();
+        const auto expected=binder.BindFunction(entry.name,fixed,args,{},error);if(!expected.IsValid())error.Throw();
+        const auto &a=entry.functions.GetFunctionByOffset(selected.GetIndex());const auto &b=fixed.GetFunctionByOffset(expected.GetIndex());
+        if(!(a->GetCallbacks()==b->GetCallbacks()) || !(a->GetProperties()==b->GetProperties()) ||
+                !a->GetSignature().IsSameOverload(b->GetSignature()))
+            throw std::invalid_argument("TRUNC requires its fixed native builtin");
+        result=binder.BindScalarFunction(entry,std::move(args),error);if(!result)error.Throw();
+    });return result;
+}
+duckdb::unique_ptr<duckdb::Expression> trunc_template(duckdb::Connection &connection,
+        const std::vector<catalyst::AnnotatedType> &types,const duckdb::Value *precision) {
+    if(types.empty() || types.size()>2 || !types[0].native_type.IsNumeric() ||
+            (types.size()==2 && types[1].native_type!=duckdb::LogicalType::INTEGER))
+        throw std::invalid_argument("TRUNC requires numeric input and optional INTEGER precision");
+    if(types.size()==2 && types[0].native_type.id()==duckdb::LogicalTypeId::DECIMAL && !precision)
+        throw std::invalid_argument("TRUNC DECIMAL requires frozen precision");
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> args;
+    for(size_t i=0;i<types.size();++i) {
+        const auto &type=types[i].native_type;
+        if(types[i].annotations || !type.IsComplete() || type.HasAlias() || type.HasExtensionInfo())
+            throw std::invalid_argument("TRUNC requires plain complete input types");
+        if(i==1 && precision)args.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(*precision));
+        else args.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,i));
+    }
+    return bind_trunc_arguments(connection,std::move(args));
+}
 bool same_extract_snapshot(const NativeExpressionSnapshot &a,const NativeExpressionSnapshot &b) {
     return a.version==b.version && a.build==b.build && a.dialect_compatibility_mode==b.dialect_compatibility_mode && a.payload==b.payload &&
         a.properties.type.EqualsIncludingCollation(b.properties.type) && a.properties.foldable==b.properties.foldable &&
@@ -850,6 +885,48 @@ public:
     size_t hash_code() const override { return fields_.get<0>().hash_code() ^ std::hash<std::string>{}(fields_.get<4>().get().payload); }
     const NativeExpressionSnapshot &snapshot() const { return fields_.get<4>().get(); }
 private:
+    const Fields fields_;
+};
+// Numeric truncation is carried by the standard native scalar descriptor.
+class TruncDefinition final : public catalyst::NativeScalarFunction {
+    using Fields=catalyst::PlanningFields<catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>,catalyst::QualifiedNative<catalyst::AnnotatedType>,catalyst::QualifiedNative<NativeExpressionSnapshot>,cppgc::Member<const catalyst::Expression>,catalyst::QualifiedNative<duckdb::Value>>;
+    struct GCArgs { Fields fields; };
+    friend struct catalyst::NodeFactory<TruncDefinition>;
+    static GCArgs prepare(catalyst::PlanningOwnerAccess &access,std::vector<catalyst::AnnotatedType> types,NativeExpressionSnapshot snapshot,
+            catalyst::Expression::Ptr precision,duckdb::Value value) {
+        auto result=catalyst::qualify_native(catalyst::AnnotatedType{snapshot.properties.type});
+        return {Fields(std::make_tuple(catalyst::qualify_native(std::move(types)),std::move(result),catalyst::qualify_native(std::move(snapshot)),access.member(precision),catalyst::qualify_native(std::move(value))))};
+    }
+public:
+    TruncDefinition(catalyst::PlanningOwnerAccess &access,GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { catalyst::NativeScalarFunction::Trace(v);fields_.Trace(v); }
+    std::vector<catalyst::AnnotatedType> input_types() const override { return fields_.get<0>().get(); }
+    const catalyst::AnnotatedType &result_type() const override { return fields_.get<1>().get(); }
+    const std::string &debug_name() const override { static const std::string name="trunc";return name; }
+    bool deterministic() const override { return snapshot().properties.consistent && !snapshot().properties.volatile_expression; }
+    bool throwable() const override { return snapshot().properties.can_throw; }
+    catalyst::Expression::Ptr precision() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<3>()); }
+    const duckdb::Value &precision_value() const { return fields_.get<4>().get(); }
+    bool accepts_precision(const catalyst::Expression &value) const {
+        if(!precision() || value.fast_equals(*precision()))return true;
+        const auto *literal=dynamic_cast<const catalyst::Literal *>(&value);
+        return literal && literal->data_type()==duckdb::LogicalType::INTEGER && duckdb::Value::NotDistinctFrom(literal->value(),precision_value());
+    }
+    bool equals(const catalyst::NativeScalarFunction &other) const override {
+        const auto *node=dynamic_cast<const TruncDefinition *>(&other);
+        return node && input_types()==node->input_types() && bool(precision())==bool(node->precision()) &&
+            (!precision() || (precision()->fast_equals(*node->precision()) && duckdb::Value::NotDistinctFrom(precision_value(),node->precision_value()))) &&
+            same_extract_snapshot(snapshot(),node->snapshot());
+    }
+    size_t hash_code() const override { return std::hash<std::string>{}(snapshot().payload) ^ (precision()?precision()->hash_code():0); }
+    duckdb::unique_ptr<duckdb::Expression> restore(duckdb::Connection &connection) const {
+        auto current=trunc_template(connection,input_types(),precision()?&precision_value():nullptr);
+        if(!same_extract_snapshot(snapshot(),snapshot_native_expression(connection,*current)))
+            throw std::invalid_argument("TRUNC native binding environment changed");
+        return current;
+    }
+private:
+    const NativeExpressionSnapshot &snapshot() const { return fields_.get<2>().get(); }
     const Fields fields_;
 };
 // DatePartBind erases the constant field and changes the unary kernel/name.
@@ -1339,6 +1416,55 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_left_function(duckdb::Conn
     }
     return result;
 }
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_trunc_function(duckdb::Connection &connection,
+        std::vector<catalyst::AnnotatedType> types,catalyst::PlanningBorrow<const catalyst::Expression> precision) {
+    duckdb::Value value=duckdb::Value::INTEGER(0);
+    if(precision) {
+        if(types.size()!=2 || types[0].native_type.id()!=duckdb::LogicalTypeId::DECIMAL ||
+                !precision->resolved() || !precision->foldable() || precision->data_type()!=duckdb::LogicalType::INTEGER)
+            throw std::invalid_argument("TRUNC requires resolved foldable INTEGER precision for DECIMAL");
+        value=CatalystExpressionCompiler(connection,catalyst::AttributeSeq({})).evaluate_constant(precision);
+    }
+    auto native=trunc_template(connection,types,precision?&value:nullptr);auto access=execution::CurrentAccess::get();
+    return catalyst::NodeFactory<TruncDefinition>::make(access,std::move(types),snapshot_native_expression(connection,*native),precision,std::move(value));
+}
+bool is_native_trunc_function(const catalyst::NativeScalarFunction &function) { return dynamic_cast<const TruncDefinition *>(&function)!=nullptr; }
+void qualify_native_trunc_application(duckdb::Connection &connection,const catalyst::ApplyFunctionExpression &apply) {
+    const auto *definition=dynamic_cast<const TruncDefinition *>(&*apply.function());
+    if(!definition || !apply.resolved())throw std::invalid_argument("TRUNC requires its qualified native definition");
+    if(definition->precision() && (apply.children().size()!=2 || !definition->accepts_precision(*apply.children()[1])))
+        throw std::invalid_argument("TRUNC frozen precision changed; rebinding required");
+    (void)definition->restore(connection);
+}
+duckdb::unique_ptr<duckdb::Expression> compile_native_trunc_function(duckdb::Connection &connection,
+        const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
+    const auto *definition=dynamic_cast<const TruncDefinition *>(&function);
+    if(!definition)throw std::invalid_argument("TRUNC requires its qualified native definition");
+    auto expected=definition->restore(connection);const auto types=definition->input_types();
+    if(arguments.size()!=types.size())throw std::invalid_argument("TRUNC argument arity changed");
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> native;
+    for(size_t i=0;i<arguments.size();++i) {
+        if(!arguments[i] || !arguments[i]->GetReturnType().EqualsIncludingCollation(types[i].native_type))
+            throw std::invalid_argument("TRUNC argument type changed");
+        if(i==1 && definition->precision())native.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(definition->precision_value()));
+        else native.push_back(std::move(arguments[i]));
+    }
+    auto actual=bind_trunc_arguments(connection,std::move(native));
+    if(!actual->GetReturnType().EqualsIncludingCollation(definition->result_type().native_type))
+        throw std::invalid_argument("TRUNC compiled result type changed");
+    if(const auto *constant=dynamic_cast<const duckdb::BoundConstantExpression *>(actual.get())) {
+        if(!constant->GetValue().IsNull())throw std::invalid_argument("TRUNC compiled constant changed");
+        return actual;
+    }
+    const auto *a=dynamic_cast<const duckdb::BoundFunctionExpression *>(actual.get());
+    const auto *b=dynamic_cast<const duckdb::BoundFunctionExpression *>(expected.get());
+    if(!a || !b || !(a->Function().GetCallbacks()==b->Function().GetCallbacks()) ||
+            !(a->Function().GetProperties()==b->Function().GetProperties()) ||
+            !a->Function().GetSignature().IsSameOverload(b->Function().GetSignature()) ||
+            !duckdb::FunctionData::Equals(a->BindInfo().get(),b->BindInfo().get()))
+        throw std::invalid_argument("TRUNC compiled kernel/bind data changed");
+    return actual;
+}
 catalyst::PlanningBorrow<const catalyst::Expression> bind_native_extract_replacement(duckdb::Connection &connection,
         const duckdb::Value &field,catalyst::PlanningBorrow<const catalyst::Expression> source) {
     if(!source || !source->resolved() || !source->data_type().EqualsIncludingCollation(duckdb::LogicalType::DATE) || source->data_type().HasAlias() ||
@@ -1433,6 +1559,7 @@ bool is_native_grouping_callable(const catalyst::NativeScalarFunction &function)
 }
 duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Connection &connection,
     const catalyst::NativeScalarFunction &function) {
+    if(const auto *trunc=dynamic_cast<const TruncDefinition *>(&function))return trunc->restore(connection);
     if(const auto *extract=dynamic_cast<const ExtractDefinition *>(&function))return extract->restore(connection);
     if (const auto *ordered = dynamic_cast<const catalyst::OrderedFilterCallable *>(&function)) {
         // Fixed DuckDB 2.0.0 execute_case.cpp selects inner first, then executes

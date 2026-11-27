@@ -736,10 +736,12 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             });
     } else if (auto apply = access.cast<const c::ApplyFunctionExpression>(expression)) {
         if (!apply->resolved()) throw std::invalid_argument("Native scalar arguments require rebinding");
+        if(is_native_trunc_function(*apply->function()))qualify_native_trunc_application(connection_,*apply);
         result = restore_native_scalar_function(connection_,*apply->function());
         std::vector<d::unique_ptr<d::Expression>> arguments;
         for (const auto &child : apply->children()) arguments.push_back(compile_child(child));
-        if(is_native_round_function(*apply->function()))result=compile_native_round_function(connection_,*apply->function(),std::move(arguments));
+        if(is_native_trunc_function(*apply->function()))result=compile_native_trunc_function(connection_,*apply->function(),std::move(arguments));
+        else if(is_native_round_function(*apply->function()))result=compile_native_round_function(connection_,*apply->function(),std::move(arguments));
         else if(is_native_left_function(*apply->function()))result=compile_native_left_function(connection_,*apply->function(),std::move(arguments));
         else if(is_native_right_function(*apply->function()))result=compile_native_right_function(connection_,*apply->function(),std::move(arguments));
         else {

@@ -104,7 +104,8 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
             throw std::invalid_argument("Substring requires its qualified native definition");
         (void)restore_native_scalar_function(connection,*substring->function());
     } else if (kind == typeid(c::ApplyFunctionExpression)) {
-        const auto function=access.cast<const c::ApplyFunctionExpression>(expression)->function();
+        const auto apply=access.cast<const c::ApplyFunctionExpression>(expression);const auto function=apply->function();
+        if(function && is_native_trunc_function(*function)) { qualify_native_trunc_application(connection,*apply);return true; }
         if(!function || (!is_native_like_function(*function) && !is_native_left_function(*function) && !is_native_right_function(*function) && !is_native_extract_function(*function)))return false;
         (void)restore_native_scalar_function(connection,*function);
     } else if (kind == typeid(c::Upper) || kind == typeid(c::Lower)) {

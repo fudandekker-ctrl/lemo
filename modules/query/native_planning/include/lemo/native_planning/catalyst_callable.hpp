@@ -2,7 +2,7 @@
 #include "lemo/catalyst/expressions/native_callable.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
 namespace lemo {
-namespace catalyst { class PythonUDF; class Expression; }
+namespace catalyst { class PythonUDF; class Expression; class ApplyFunctionExpression; }
 // Qualify the permanent scalar UDF against its real native definition. This
 // neither evaluates arguments nor manufactures bindings for unknown functions.
 void qualify_native_scalar_udf(const catalyst::PythonUDF &);
@@ -16,6 +16,13 @@ catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &, const std
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scalar_function(
     duckdb::Connection &, const std::string &schema, const std::string &name,
     std::vector<catalyst::AnnotatedType> arguments);
+// Numeric TRUNC uses a standard ApplyFunctionExpression; it is not Spark TruncDate.
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_trunc_function(duckdb::Connection &,
+    std::vector<catalyst::AnnotatedType>, catalyst::PlanningBorrow<const catalyst::Expression> frozen_precision = {});
+bool is_native_trunc_function(const catalyst::NativeScalarFunction &);
+void qualify_native_trunc_application(duckdb::Connection &, const catalyst::ApplyFunctionExpression &);
+duckdb::unique_ptr<duckdb::Expression> compile_native_trunc_function(duckdb::Connection &,
+    const catalyst::NativeScalarFunction &, std::vector<duckdb::unique_ptr<duckdb::Expression>>);
 // Fixed literal field + DATE binding, including the binder's constant-NULL pruning.
 catalyst::PlanningBorrow<const catalyst::Expression> bind_native_extract_replacement(duckdb::Connection &,
     const duckdb::Value &, catalyst::PlanningBorrow<const catalyst::Expression>);
