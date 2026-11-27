@@ -955,6 +955,25 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 
 **固定源依据与差异。** 实读Spark4.0.1 commit`29434ea766b0fc3c3bf6eaadb43a8f931133649e`的WindowExecBase.scala、WindowExec.scala、EnsureRequirements.scala的分布已满足分支，以及Analyzer.scala::ExtractWindowExpressions的聚合/非聚合与HAVING路径：先Aggregate、再HAVING Filter、再Window和最终Project，Window不规定child必须scan；实读DataFrameWindowFunctionsSuite相关窗口/聚合片段，未运行上游suite。采用其阶段/作用域与完整分布排序约束，不迁JVM窗口循环；局部计算仍复用固定DuckDB原生构图。本轮已按确认范围修改源码及断言，未编译、未运行测试或runner；完整隔离快照独立静态复审已完成：一处前置validator异常文本断言已修正并复核，未发现剩余可操作问题；新增正向矩阵仅ROW_NUMBER，不能外推更多函数/类型。typed空域、取消恢复、GC寿命及性能仍待后续授权验证，不以本轮六类断言源码关闭父问题全部证据缺口。
 
+<a id="native-window-set-consumers"></a>
+#### Window 结果到 DISTINCT／集合操作（断言补强，未运行）
+
+源码基线`b2c2f4cbcf870ad807ee2ee4d0d87f0dbd16a221`。已核实仅分组Partial的实际lineage分派存在，产品源码不需增加HashOutput/PartialGroups分支；本包补Window到DISTINCT/集合操作的断言源码。未编译、测试或runner，完整隔离快照独立静态复审已完成，首轮错误根因结论已撤回，修订后无可操作问题。父项CORE-GENERAL-WINDOW-INPUT继续保留运行验收、取消恢复/GC及性能证据缺口。SUM集合入口类型适配后续讨论，不据断言存在宣布运行通过或完整类型域贯通。
+
+| 范围检查点 | 本轮交付 | 保留边界 |
+|---|---|---|
+| 仅分组Partial继承Hash | 核实原共享lineage路由，增加正式入口对实际PartialGroups完整G/lineage的断言 | 不改Partial语义、不新增Exchange或宣称已修新的产品缺陷；实际运行待验收 |
+| Window→DISTINCT/集合操作 | 正式入口和独立SQL袋对照断言覆盖COUNT/MAX BIGINT窗口结果、nullable、别名重排、空侧及ALL重数 | 保原类型/比较/Hash/分区与完整块资格，不扩通用Generate |
+| 后续类型边界 | 将SUM集合入口缺项与本轮覆盖补强分开 | 内部SUM HUGEINT的集合分支对齐与HUGEINT作为分组/Join键均未开放 |
+
+**已有完整路由。** DISTINCT依固定源变成仅分组Aggregate；UNION ALL已按实际Window producer/layout和每次branch occurrence交接，UNION DISTINCT再消费上述去重；INTERSECT/EXCEPT DISTINCT已有EqualNullSafe semi/anti＋去重，原物化隐藏Join键和EXCEPT限定Filter改写保留；ALL版本已有Union标记、原生COUNT/SUM/min、过滤及ReplicateRows。后者仍由既有DuckDB streaming range实现，使用既有format94，不重写算法或新增执行阶段。
+
+Window实际输出Hash(R)，DISTINCT完整G包含R且捕获的ClusteredDistribution允许子集时，原准备规则可省略Final前Exchange。integration的local Final会沿实际Partial调用`retain_window_input`并选择keyed encoding。encoder进入`compile_native_keyed_chain_lineage`后，Aggregate根（包括仅分组Partial）走名为`FinalAggregate`的共享lineage模式，再调用原`attach_native_aggregate_lineage`；Sort core同样复用该模式。`HashOutput`只用于非Aggregate根，不能由名称推断Partial走HashOutput。即使优先序列化为PartialGroups，后续共享模式仍会附实际分组输出lineage；现有format54/62、native restore与EP的`native_group_layout`保持完整G、实际R及同桶证明。此次不改这条产品链，也不改变Single、真实新Shuffle或Join的exact tuple资格。静态链路成立不证明指定组合已实际执行通过。
+
+**断言依据检查点。** `native_read_planning_test.cpp`按默认/可选清理关闭及Hash→Sort替换、requireAll开关覆盖DISTINCT继承R、非前缀/别名重排、Single、隐藏原路由后的真实新Hash、nullable MAX和运行时空输入。省Exchange分支必须保实际PartialGroups及完整G/lineage；真实新Exchange和Single不合成额外Hash。伪造同型同nullable的分组source字段前先恢复原合格片段，再要求native restore按body拒绝错误lineage。六类集合操作沿真实Window分支，ALL必须到原ReplicateRows消费端，UNION ALL不新增Hash。`native_window_rdd_execution_test.cpp --aggregate`沿已有双Worker夹具增加原始重复文件上的独立SQL、双向EXCEPT ALL袋对照与冻结artifact复用，分别核NULL相等、去重和ALL重数、左右空侧；COUNT/MAX保持BIGINT，未引入SUM输出类型适配。所有内容均仅断言源码，未运行，不把静态review代替网络、取消恢复/GC或性能验收。
+
+**依据与未纳入项。** 实读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` Optimizer.scala的Distinct/Intersect/Except/ALL改写、AggUtils.planAggregateWithoutDistinct、partitioning.scala的ClusteredDistribution匹配及SetOperationSuite的Union/ALL改写断言；未审/运行全部上游suite。复用本项目已有DuckDB分组与lineage/restore，不迁JVM计算。另已核对固定DuckDB2.0.0源码归档SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00` 的bind_setop_node.cpp共同类型机制：现Builder.align_set_branch仍按公开描述对齐并拒绝内部HUGEINT，SUM集合入口未纳入本包，需后续讨论，不能提前使用公开DECIMAL桥或放开Hash门禁。正文归本owner，不另建backlog。
+
 <a id="native-window-join-consumers"></a>
 #### Window 结果到上层 SHJ/SMJ（源码接通，未运行）
 
