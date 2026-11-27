@@ -8,6 +8,7 @@
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/function/scalar/string_functions.hpp>
+#include <core_functions/scalar/math_functions.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/settings.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
@@ -117,16 +118,76 @@ duckdb::unique_ptr<duckdb::Expression> substring_template(duckdb::Connection &co
     });
     qualify_substring_template(*expression);return expression;
 }
+bool round_value_type(const duckdb::LogicalType &type) {
+    using Id=duckdb::LogicalTypeId;
+    switch(type.id()) {
+    case Id::TINYINT:case Id::SMALLINT:case Id::INTEGER:case Id::BIGINT:case Id::HUGEINT:
+    case Id::FLOAT:case Id::DOUBLE:return true;
+    default:return false;
+    }
+}
+void qualify_round_template(const duckdb::Expression &expression,const std::vector<catalyst::AnnotatedType> &arguments) {
+    const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
+    const auto expected=duckdb::RoundFun::GetFunctions();bool matched=false;
+    if(function)for(size_t i=0;i<expected.Size();++i) {
+        const auto &fixed=expected.GetFunctionByOffset(i);
+        matched|=function->Function().GetCallbacks()==fixed->GetCallbacks() &&
+            function->Function().GetProperties()==fixed->GetProperties() &&
+            function->Function().GetSignature().IsSameOverload(fixed->GetSignature());
+    }
+    if(!function || !matched || function->BindInfo() || function->GetChildren().size()!=2 ||
+            !expression.GetReturnType().EqualsIncludingCollation(arguments[0].native_type))
+        throw std::invalid_argument("ROUND callable differs from the fixed primitive builtin");
+    for(size_t i=0;i<2;++i) {
+        const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
+        if(!slot || slot->Index()!=i || !slot->GetReturnType().EqualsIncludingCollation(arguments[i].native_type))
+            throw std::invalid_argument("ROUND callable argument slot/type changed");
+    }
+}
+duckdb::unique_ptr<duckdb::Expression> bind_round_arguments(duckdb::Connection &connection,
+        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
+    duckdb::unique_ptr<duckdb::Expression> expression;
+    connection.context->RunFunctionInTransaction([&] {
+        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
+            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("round")));
+        const auto expected=duckdb::RoundFun::GetFunctions();
+        if(!entry.internal || entry.functions.Size()!=expected.Size())throw std::invalid_argument("ROUND callable builtin family changed");
+        for(size_t i=0;i<expected.Size();++i) {
+            const auto &actual=entry.functions.GetFunctionByOffset(i);const auto &fixed=expected.GetFunctionByOffset(i);
+            if(!(actual->GetCallbacks()==fixed->GetCallbacks()) || !(actual->GetProperties()==fixed->GetProperties()) ||
+                !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
+                throw std::invalid_argument("ROUND callable requires the fixed native builtin");
+        }
+        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
+        expression=binder.BindScalarFunction(entry,std::move(arguments),error);if(!expression)error.Throw();
+    });
+    return expression;
+}
+duckdb::unique_ptr<duckdb::Expression> round_template(duckdb::Connection &connection,
+        const std::vector<catalyst::AnnotatedType> &arguments) {
+    if(arguments.size()!=2 || !round_value_type(arguments[0].native_type) ||
+            !arguments[1].native_type.EqualsIncludingCollation(duckdb::LogicalType::INTEGER))
+        throw std::invalid_argument("ROUND callable requires a primitive value and INTEGER precision");
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> slots;
+    for(size_t i=0;i<2;++i) {
+        const auto &type=arguments[i].native_type;
+        if(arguments[i].annotations || !type.IsComplete() || type.HasAlias() || type.HasExtensionInfo())
+            throw std::invalid_argument("ROUND callable requires plain complete input types");
+        slots.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,i));
+    }
+    auto expression=bind_round_arguments(connection,std::move(slots));
+    qualify_round_template(*expression,arguments);return expression;
+}
 class NativeExpressionFunction final : public catalyst::NativeScalarFunction {
-    using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string, catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>, catalyst::QualifiedNative<NativeExpressionSnapshot>, bool, bool>;
+    using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string, catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>, catalyst::QualifiedNative<NativeExpressionSnapshot>, bool, bool, bool>;
     struct GCArgs { Fields fields; };
     friend struct catalyst::NodeFactory<NativeExpressionFunction>;
-    static GCArgs prepare(catalyst::PlanningOwnerAccess &, std::string name, std::vector<catalyst::AnnotatedType> arguments, NativeExpressionSnapshot snapshot, bool like_intrinsic=false, bool substring_intrinsic=false) {
+    static GCArgs prepare(catalyst::PlanningOwnerAccess &, std::string name, std::vector<catalyst::AnnotatedType> arguments, NativeExpressionSnapshot snapshot, bool like_intrinsic=false, bool substring_intrinsic=false, bool round_intrinsic=false) {
         auto identity = catalyst::ExprId::new_expr_id();
         auto stored_arguments = catalyst::qualify_native(std::move(arguments));
         auto result = catalyst::qualify_native(catalyst::AnnotatedType(snapshot.properties.type));
         auto stored_snapshot = catalyst::qualify_native(std::move(snapshot));
-        return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_arguments), std::move(result), std::move(stored_snapshot), like_intrinsic, substring_intrinsic))};
+        return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_arguments), std::move(result), std::move(stored_snapshot), like_intrinsic, substring_intrinsic, round_intrinsic))};
     }
 public:
     NativeExpressionFunction(catalyst::PlanningOwnerAccess &access, GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access), fields_(std::move(args.fields)) {}
@@ -136,11 +197,12 @@ public:
     const std::string &debug_name() const override { return fields_.get<1>(); }
     bool like_intrinsic() const { return fields_.get<5>(); }
     bool substring_intrinsic() const { return fields_.get<6>(); }
+    bool round_intrinsic() const { return fields_.get<7>(); }
     bool deterministic() const override { return fields_.get<4>().get().properties.consistent && !fields_.get<4>().get().properties.volatile_expression; }
     bool throwable() const override { return fields_.get<4>().get().properties.can_throw; }
     bool equals(const catalyst::NativeScalarFunction &other) const override {
         const auto *native = dynamic_cast<const NativeExpressionFunction *>(&other);
-        return native && substring_intrinsic()==native->substring_intrinsic() && like_intrinsic()==native->like_intrinsic() && fields_.get<0>() == native->fields_.get<0>() && fields_.get<1>() == native->fields_.get<1>() && fields_.get<2>().get() == native->fields_.get<2>().get() && fields_.get<3>().get() == native->fields_.get<3>().get() &&
+        return native && round_intrinsic()==native->round_intrinsic() && substring_intrinsic()==native->substring_intrinsic() && like_intrinsic()==native->like_intrinsic() && fields_.get<0>() == native->fields_.get<0>() && fields_.get<1>() == native->fields_.get<1>() && fields_.get<2>().get() == native->fields_.get<2>().get() && fields_.get<3>().get() == native->fields_.get<3>().get() &&
             fields_.get<4>().get().version == native->fields_.get<4>().get().version && fields_.get<4>().get().dialect_compatibility_mode == native->fields_.get<4>().get().dialect_compatibility_mode &&
             fields_.get<4>().get().build == native->fields_.get<4>().get().build && fields_.get<4>().get().payload == native->fields_.get<4>().get().payload;
     }
@@ -223,6 +285,44 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_subst
 bool is_native_substring_function(const catalyst::NativeScalarFunction &function) {
     const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->substring_intrinsic();
 }
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_round_function(duckdb::Connection &connection,
+        std::vector<catalyst::AnnotatedType> arguments) {
+    auto expression=round_template(connection,arguments);auto snapshot=snapshot_native_expression(connection,*expression);
+    auto access=execution::CurrentAccess::get();
+    return catalyst::NodeFactory<NativeExpressionFunction>::make(access,"main.round",std::move(arguments),std::move(snapshot),false,false,true);
+}
+bool is_native_round_function(const catalyst::NativeScalarFunction &function) {
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->round_intrinsic();
+}
+duckdb::unique_ptr<duckdb::Expression> compile_native_round_function(duckdb::Connection &connection,
+        const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
+    if(!is_native_round_function(function))throw std::invalid_argument("ROUND callable requires its qualified provider");
+    auto qualified=restore_native_scalar_function(connection,function);
+    const auto inputs=function.input_types();
+    if(arguments.size()!=inputs.size())throw std::invalid_argument("ROUND callable argument arity changed");
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> native;
+    for(size_t i=0;i<arguments.size();++i) {
+        if(!arguments[i] || !arguments[i]->GetReturnType().EqualsIncludingCollation(inputs[i].native_type))
+            throw std::invalid_argument("ROUND callable argument type changed");
+        native.push_back(std::move(arguments[i]));
+    }
+    auto result=bind_round_arguments(connection,std::move(native));
+    if(!result->GetReturnType().EqualsIncludingCollation(function.result_type().native_type))
+        throw std::invalid_argument("ROUND callable result type changed");
+    const auto *expected=dynamic_cast<const duckdb::BoundFunctionExpression *>(qualified.get());
+    const auto *actual=dynamic_cast<const duckdb::BoundFunctionExpression *>(result.get());
+    const auto *constant=dynamic_cast<const duckdb::BoundConstantExpression *>(result.get());
+    if(actual) {
+        if(!expected || actual->BindInfo() || actual->GetChildren().size()!=2 ||
+                !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
+                !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
+                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+            throw std::invalid_argument("ROUND callable compiled kernel changed");
+    } else if(!constant || !constant->GetValue().IsNull()) {
+        throw std::invalid_argument("ROUND callable compiled root changed");
+    }
+    return result;
+}
 std::optional<catalyst::NativeCallablePtr> bind_native_grouping_callable(duckdb::Connection &connection, catalyst::AnnotatedType argument) {
     auto prepared = prepare_native_grouping_key(connection,
         duckdb::make_uniq<duckdb::BoundReferenceExpression>(argument.native_type,0));
@@ -292,9 +392,17 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
                 checked.dialect_compatibility_mode!=stored.dialect_compatibility_mode)
                 throw std::invalid_argument("Substring callable binding environment changed");
         }
+        if(scalar->round_intrinsic()) {
+            auto current=round_template(connection,scalar->input_types());
+            const auto checked=snapshot_native_expression(connection,*current);const auto &stored=scalar->snapshot();
+            if(checked.version!=stored.version || checked.build!=stored.build || checked.payload!=stored.payload ||
+                checked.dialect_compatibility_mode!=stored.dialect_compatibility_mode)
+                throw std::invalid_argument("ROUND callable binding environment changed");
+        }
         auto restored=restore_native_expression(connection,scalar->snapshot());
         if(scalar->like_intrinsic())qualify_like_template(*restored);
         if(scalar->substring_intrinsic())qualify_substring_template(*restored);
+        if(scalar->round_intrinsic())qualify_round_template(*restored,scalar->input_types());
         return restored;
     }
     const auto *native = dynamic_cast<const NativeExpressionCallable *>(&function);

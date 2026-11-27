@@ -1,5 +1,7 @@
 #pragma once
 #include "lemo/native_planning/catalyst_math.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
 #include <typeinfo>
@@ -12,7 +14,11 @@ inline bool validate_native_read_math(const catalyst::Expression::Ptr &expressio
     namespace c = catalyst;
     auto access = c::CurrentAccess::get();
     const auto &kind = typeid(*expression);
-    if (kind == typeid(c::EulerNumber) || kind == typeid(c::Pi)) {
+    if(kind == typeid(c::ApplyFunctionExpression)) {
+        const auto function=access.cast<const c::ApplyFunctionExpression>(expression)->function();
+        if(!function || !is_native_round_function(*function))return false;
+        (void)restore_native_scalar_function(connection,*function);
+    } else if (kind == typeid(c::EulerNumber) || kind == typeid(c::Pi)) {
         (void)restore_native_leaf_math(connection, *access.cast<const c::LeafMathExpression>(expression));
     } else if (kind == typeid(c::Atan2) || kind == typeid(c::Pow) ||
             kind == typeid(c::Hypot) || kind == typeid(c::Logarithm)) {

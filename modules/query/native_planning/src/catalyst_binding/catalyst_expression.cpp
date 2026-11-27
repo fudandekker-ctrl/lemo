@@ -664,6 +664,8 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         result = restore_native_scalar_function(connection_,*apply->function());
         std::vector<d::unique_ptr<d::Expression>> arguments;
         for (const auto &child : apply->children()) arguments.push_back(compile_child(child));
+        if(is_native_round_function(*apply->function()))result=compile_native_round_function(connection_,*apply->function(),std::move(arguments));
+        else {
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,
             [&](d::BoundReferenceExpression &reference,d::unique_ptr<d::Expression> &node) {
                 if (reference.Index() >= arguments.size() ||
@@ -671,6 +673,7 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                     throw std::invalid_argument("Native scalar function slot/type mismatch");
                 node = arguments[reference.Index()]->Copy();
             });
+        }
     } else if (auto reference = access.cast<const c::BoundReference>(expression)) {
         if (reference->ordinal() < 0 || static_cast<size_t>(reference->ordinal()) >= input_.size()) throw std::invalid_argument("Catalyst bound reference outside input layout");
         const auto &attribute = input_[static_cast<size_t>(reference->ordinal())];

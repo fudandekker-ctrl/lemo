@@ -588,23 +588,27 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
     }
     if(value->kind==ExpressionKind::Scalar && value->name=="round") {
         require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress ROUND arity");
+        auto child=scalar(value->children[0],visible);
         c::Expression::Ptr scale=c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(0));
         if(value->children.size()==2) {
             const auto &descriptor=value->children[1];auto literal=descriptor;
             if(literal->kind==ExpressionKind::Cast && literal->type==DataType{TypeKind::Integer} && literal->children.size()==1)
                 literal=literal->children[0];
-            // RoundBase caches precision before the value child. Admit only
-            // already-frozen values (and a safe integral-literal cast), so
-            // this cannot execute a control expression that native NULL
-            // short-circuiting would have skipped. General controls stay out.
-            require(descriptor->type==DataType{TypeKind::Integer} &&
+            const bool frozen=descriptor->type==DataType{TypeKind::Integer} &&
                 (literal->kind==ExpressionKind::Integer || literal->kind==ExpressionKind::Null) &&
                 decode_duckdb_type(literal->type).IsIntegral() &&
-                (literal->kind==ExpressionKind::Null || (literal->integer>=INT32_MIN && literal->integer<=INT32_MAX)),
-                "Catalyst ingress ROUND requires frozen INTEGER precision");
+                (literal->kind==ExpressionKind::Null || (literal->integer>=INT32_MIN && literal->integer<=INT32_MAX));
             scale=scalar(descriptor,visible);
+            // DECIMAL type resolution itself requires a constant precision.
+            // Primitive return types do not: preserve the native binder's
+            // NULL pruning and runtime argument order with a qualified call.
+            if(!frozen && !(child->data_type().id()==d::LogicalTypeId::DECIMAL && scale->foldable())) {
+                auto function=bind_native_round_function(connection_,{
+                    c::AnnotatedType(child->data_type(),child->type_annotations()),c::AnnotatedType(scale->data_type(),scale->type_annotations())});
+                return c::NodeFactory<c::ApplyFunctionExpression>::make(access,function,c::Expression::Children{child,scale});
+            }
         }
-        return bind_native_round(connection_,c::NodeFactory<c::Round>::make(access,scalar(value->children[0],visible),scale,true));
+        return bind_native_round(connection_,c::NodeFactory<c::Round>::make(access,child,scale,true));
     }
     if(value->kind==ExpressionKind::Scalar && value->name=="exp") {
         require(value->children.size()==1,"Catalyst ingress EXP arity");

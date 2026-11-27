@@ -108,6 +108,17 @@ int main(){
                 value->children[0]->type==DataType{TypeKind::Decimal,38,0} && value->children[0]->children[1]->type==DataType{TypeKind::Integer} && value->children[0]->children[1]->integer==-4,
                 "ROUND ABI preserves frozen precision and separates provisional NUMERIC from the explicit carry-width result boundary");
         }
+        {
+            LemoPgExpr number{LEMO_PG_DOUBLE,6,0,0,0,"2.555",nullptr},one{LEMO_PG_INTEGER,5,0,0,0,"1",nullptr};
+            const LemoPgExpr *operands[]={&one,&one};LemoPgExpr precision{LEMO_PG_ARITHMETIC,5,0,0,2,"+",operands};
+            const LemoPgExpr *args[]={&number,&precision};LemoPgExpr call{LEMO_PG_SCALAR,6,0,0,2,"round",args};
+            LemoPgField field{1,6,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
+            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
+            const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks[0].projections[0].expression;
+            check(value->name=="round" && value->children[1]->kind==ExpressionKind::Add && value->children[1]->children.size()==2,
+                "ROUND ABI retains computed precision without frontend evaluation or coercion to a frozen count");
+        }
         for(const auto *alias:{"ceil","ceiling"}) {
             LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"-1.25",nullptr};number.precision=9;number.scale=2;
             const LemoPgExpr *args[]={&number};LemoPgExpr ceil{LEMO_PG_SCALAR,1,0,0,1,alias,args};

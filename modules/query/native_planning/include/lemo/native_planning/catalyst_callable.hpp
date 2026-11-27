@@ -25,6 +25,15 @@ bool is_native_like_function(const catalyst::NativeScalarFunction &);
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_substring_function(
     duckdb::Connection &, std::vector<catalyst::AnnotatedType>);
 bool is_native_substring_function(const catalyst::NativeScalarFunction &);
+// Precision-independent native ROUND. Only plain signed integral/FLOAT/DOUBLE
+// value types and INTEGER precision; no constant-dependent DECIMAL result.
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_round_function(
+    duckdb::Connection &, std::vector<catalyst::AnnotatedType>);
+bool is_native_round_function(const catalyst::NativeScalarFunction &);
+// Rebind complete compiled arguments through the authenticated builtin binder,
+// preserving its constant-NULL pruning instead of blindly substituting slots.
+duckdb::unique_ptr<duckdb::Expression> compile_native_round_function(duckdb::Connection &,
+    const catalyst::NativeScalarFunction &, std::vector<duckdb::unique_ptr<duckdb::Expression>>);
 // Empty optional means no key transformation is needed. Nonempty definitions
 // preserve the native collation key and must be paired with first(original).
 std::optional<catalyst::NativeCallablePtr> bind_native_grouping_callable(duckdb::Connection &, catalyst::AnnotatedType);

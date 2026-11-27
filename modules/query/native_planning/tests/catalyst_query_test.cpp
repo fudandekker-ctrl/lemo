@@ -53,6 +53,8 @@
 #include "../../../../tests/native_query_fixture.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include <duckdb.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <iostream>
 namespace {
 using namespace lemo;
@@ -2801,6 +2803,99 @@ void ceil_lp_ingress(d::Connection &connection) {
         rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{TypeKind::Double})));},"numeric input family");
     }
 }
+void round_control_lp_ingress(d::Connection &connection) {
+    const auto text=[](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;return std::make_shared<const BoundExpression>(literal);
+    };
+    const auto integer=[](int value) -> Expression {
+        BoundExpression literal{ExpressionKind::Integer,{TypeKind::Integer},false};literal.integer=value;return std::make_shared<const BoundExpression>(literal);
+    };
+    const auto add=[&](int left,int right) -> Expression {
+        BoundExpression value{ExpressionKind::Add,{TypeKind::Integer},false};value.children={integer(left),integer(right)};return std::make_shared<const BoundExpression>(value);
+    };
+    const auto null_precision=[&]() -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,{TypeKind::Integer},true};value.name="null_if";value.children={integer(1),integer(1)};return std::make_shared<const BoundExpression>(value);
+    };
+    const auto call=[](Expression input,Expression precision,DataType type) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,type,true};value.name="round";value.children={input,precision};return std::make_shared<const BoundExpression>(value);
+    };
+    const auto query_for=[](Expression value) {
+        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",value}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();};
+    struct Case {Expression input,precision;DataType type;std::string sql;};
+    const std::vector<Case> cases{
+        {cast_expression(text("2.555"),{TypeKind::Double}),add(1,1),{TypeKind::Double},"round(2.555::DOUBLE,1+1)"},
+        {cast_expression(text("-2.555"),{TypeKind::Float}),add(1,1),{TypeKind::Float},"round(-2.555::FLOAT,1+1)"},
+        {cast_expression(integer_expression(125),{TypeKind::Integer}),add(-2,1),{TypeKind::Integer},"round(125::INTEGER,-2+1)"},
+        {integer_expression(-125),add(-2,1),{TypeKind::BigInt},"round(-125::BIGINT,-2+1)"},
+        {null_expression({TypeKind::Double}),cast_expression(text("precision-error"),{TypeKind::Integer}),{TypeKind::Double},"round(NULL::DOUBLE,CAST('precision-error' AS INTEGER))"},
+        {cast_expression(text("value-error"),{TypeKind::Double}),null_precision(),{TypeKind::Double},"round(CAST('value-error' AS DOUBLE),nullif(1,1))"},
+        {cast_expression(text("NaN"),{TypeKind::Double}),add(1,1),{TypeKind::Double},"round('NaN'::DOUBLE,1+1)"},
+        {cast_expression(text("-0.0"),{TypeKind::Double}),add(1,1),{TypeKind::Double},"round('-0.0'::DOUBLE,1+1)"}};
+    for(const auto &item:cases) {
+        const auto plan=admitted_scalar_query(connection,query_for(call(item.input,item.precision,item.type)));
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        const auto function=planning_cast<const c::ApplyFunctionExpression>(value_of(plan));
+        check(function && is_native_round_function(*function->function()) && function->children().size()==2 &&
+            planning_cast<const c::ApplyFunctionExpression>(function->clone())->function()==function->function(),"computed primitive precision keeps both actual children and its private standard ApplyFunctionExpression definition");
+        check(restore_native_scalar_function(connection,*function->function())->GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION,"ROUND definition contains only typed slots, never a cached value-dependent constant");
+        auto oracle=connection.Query("SELECT "+item.sql);check(!oracle->HasError(),"independent computed ROUND SQL binds");const auto chunk=oracle->Fetch();
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));const auto actual=compiler.evaluate_constant(function),expected=chunk->GetValue(0,0);
+        check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.ToString()==expected.ToString()),"computed ROUND arguments and both constant-NULL pruning directions match native SQL");
+        if(!actual.IsNull() && actual.type()==d::LogicalType::DOUBLE && actual.GetValue<double>()==0)check(std::signbit(actual.GetValue<double>())==std::signbit(expected.GetValue<double>()),"computed precision retains native negative zero");
+        if(actual.IsNull())check(compiler.compile(function)->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT,"complete-argument native binding prunes NULL before executing the discarded failing argument");
+    }
+    const auto plan=admitted_scalar_query(connection,query_for(call(cast_expression(text("2.555"),{TypeKind::Double}),add(1,1),{TypeKind::Double})));
+    const auto function=planning_cast<const c::ApplyFunctionExpression>(value_of(plan));
+    const auto changed=function->with_new_children({planning_node<c::Literal>(d::Value::DOUBLE(8.88)),planning_node<c::Literal>(d::Value::INTEGER(0))});
+    check(changed->resolved() && CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(changed).GetValue<double>()==9,"same-type child replacement rebinds actual arguments and cannot reuse a stale folded result");
+    const auto ordinary=bind_native_scalar_function(connection,"main","round",function->function()->input_types());
+    check(ordinary->debug_name()==function->function()->debug_name() && !is_native_round_function(*ordinary),"generic same-name callable does not acquire ROUND read admission");
+    const auto forged=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(planning_node<c::ApplyFunctionExpression>(ordinary,c::Expression::Children(function->children().begin(),function->children().end())),"v")},planning_cast<const c::Project>(plan)->child());
+    rejects([&]{validate_native_analyzer_read_plan(connection,forged);},"expression family is not yet supported");
+    rejects([&]{validate_native_optimizer_read_plan(connection,forged,c::OptimizerReadPhase::Before);},"expression family is not yet supported");
+    auto query=test::scan_query_fixture("round_controls",TableDefinition({},{{1,"v",{TypeKind::Integer},true},{2,"p",{TypeKind::Integer},true},{3,"b",{TypeKind::BigInt},true}}));
+    const auto input=test::query_column(query,1,"v"),precision=test::query_column(query,1,"p"),wide=test::query_column(query,1,"b");
+    const auto dynamic=call(input,precision,{TypeKind::Integer});test::query_outputs(query,{{"v",dynamic}});
+    const auto dynamic_plan=admitted_scalar_query(connection,query);const auto dynamic_function=planning_cast<const c::ApplyFunctionExpression>(value_of(dynamic_plan));
+    check(dynamic_function && dynamic_function->references().size()==2 && !dynamic_function->foldable(),"dynamic ROUND retains independent value and precision fields");
+    const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(dynamic_plan)->child()->output())).compile(dynamic_function);
+    const auto native=dynamic_cast<const d::BoundFunctionExpression *>(compiled.get());
+    const auto *left_slot=native && native->GetChildren().size()==2?dynamic_cast<const d::BoundReferenceExpression *>(native->GetChildren()[0].get()):nullptr;
+    const auto *right_slot=native && native->GetChildren().size()==2?dynamic_cast<const d::BoundReferenceExpression *>(native->GetChildren()[1].get()):nullptr;
+    check(left_slot && right_slot && left_slot->Index()==0 && right_slot->Index()==1,"dynamic ROUND compiles in native value-then-precision argument order");
+    for(const auto *consumer:{"coalesce","case","least","greatest","in"}) {
+        auto mixed=query;BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};value.name=consumer;value.children={dynamic,wide};
+        if(value.name=="coalesce"){value.kind=ExpressionKind::Coalesce;value.name.clear();}
+        if(value.name=="case"){value.kind=ExpressionKind::Case;value.name.clear();value.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},"",1}),dynamic,wide};}
+        if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(value)}});
+        check(value_of(admitted_scalar_query(connection,mixed))->data_type()==decode_duckdb_type(value.type),"dynamic ROUND is a computational integer for mixed-type consumers");
+    }
+    for(bool null:{false,true}) {
+        const auto operand=cast_expression(text("9.95"),{TypeKind::Decimal,9,2}),control=null?null_precision():add(0,1);
+        auto oracle=connection.Query(std::string("SELECT round(9.95::DECIMAL(9,2),")+(null?"nullif(1,1)":"0+1")+")");check(!oracle->HasError(),"constant-dependent Decimal control SQL binds");
+        const auto expression=value_of(admitted_scalar_query(connection,query_for(call(operand,control,encode_duckdb_type(oracle->GetTypes()[0])))));
+        const auto round=planning_cast<const c::Round>(expression);check(round && round->binding_matches_input(),"foldable DECIMAL precision uses the original cached standard Round provider");
+        const auto chunk=oracle->Fetch();const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(round),expected=chunk->GetValue(0,0);
+        check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.ToString()==expected.ToString()),"DECIMAL cached precision agrees with native type resolution and NULL");
+    }
+    auto decimal_error=connection.Query("SELECT round(NULL::DECIMAL(9,2),CAST('precision-error' AS INTEGER))");check(decimal_error->HasError(),"incomplete Decimal return type still requires native precision resolution even for typed NULL input");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(null_expression({TypeKind::Decimal,9,2}),cast_expression(text("precision-error"),{TypeKind::Integer}),{TypeKind::Decimal,9,0})));},"precision-error");
+    auto decimal_dynamic=query;test::query_outputs(decimal_dynamic,{{"v",call(cast_expression(input,{TypeKind::Decimal,9,2}),precision,{TypeKind::Decimal,9,2})}});
+    rejects([&]{(void)admitted_scalar_query(connection,decimal_dynamic);},"primitive value");
+    const DataType numeric{TypeKind::Decimal,38,0};BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
+    BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
+    auto subquery=query;NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(125)},false,{}}};child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
+    auto root=query.native_blocks[0];root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",numeric,true}};root.projections={{"v",call(std::make_shared<const BoundExpression>(scalar),precision,numeric)}};
+    subquery.native_blocks={child,root};subquery.native_root=2;
+    const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    check(value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){const auto function=planning_cast<const c::ApplyFunctionExpression>(node);return function && is_native_round_function(*function->function()) && function->children()[0]->data_type()==d::LogicalType::HUGEINT;}),"ROUND dynamic control and type probes retain the real SUM/HUGEINT subquery without compiling its child");
+    d::DuckDB isolated(nullptr);d::Connection environment(isolated);const auto frozen=value_of(admitted_scalar_query(environment,query_for(call(cast_expression(text("2.55"),{TypeKind::Double}),add(0,1),{TypeKind::Double}))));
+    auto setting=environment.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"ROUND control fixture changes dialect");
+    rejects([&]{(void)CatalystExpressionCompiler(environment,c::AttributeSeq({})).compile(frozen);},"binding environment changed");
+}
 void round_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
@@ -2883,12 +2978,15 @@ void round_lp_ingress(d::Connection &connection) {
     subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){const auto round=planning_cast<const c::Round>(node);return round && round->child()->data_type()==d::LogicalType::HUGEINT && round->data_type()==d::LogicalType::HUGEINT;}),"ROUND and common-type probe preserve actual SUM/HUGEINT without compiling the subquery or narrowing to public NUMERIC");
     auto native_skipped=connection.Query("SELECT round(NULL::DOUBLE,CAST('bad' AS INTEGER))");check(!native_skipped->HasError(),"native NULL value can prune a failing precision expression");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Double}),cast_expression(text("bad"),{TypeKind::Integer})},{TypeKind::Double})));},"frozen INTEGER precision");
+    const auto skipped=value_of(admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Double}),cast_expression(text("bad"),{TypeKind::Integer})},{TypeKind::Double})));
+    check(bool(planning_cast<const c::ApplyFunctionExpression>(skipped)) && CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(skipped).IsNull(),"primitive ROUND preserves native constant-NULL pruning before a failing computed precision");
     BoundExpression computed{ExpressionKind::Add,{TypeKind::Integer},false};computed.children={precision(1),precision(1)};
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(7),std::make_shared<const BoundExpression>(computed)},{TypeKind::BigInt})));},"frozen INTEGER precision");
+    const auto calculated=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(7),std::make_shared<const BoundExpression>(computed)},{TypeKind::BigInt})));
+    check(bool(planning_cast<const c::ApplyFunctionExpression>(calculated)) && CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(calculated).GetValue<int64_t>()==7,"primitive ROUND accepts computed precision through its qualified builtin");
     auto dynamic=query;test::query_outputs(dynamic,{{"v",call({test::query_column(query,1,"n"),test::query_column(query,1,"n")},{TypeKind::Integer})}});
-    rejects([&]{(void)admitted_scalar_query(connection,dynamic);},"frozen INTEGER precision");
-    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(7),cast_expression(integer_expression(INT64_MAX),{TypeKind::Integer})},{TypeKind::BigInt})));},"frozen INTEGER precision");
+    check(bool(planning_cast<const c::ApplyFunctionExpression>(value_of(admitted_scalar_query(connection,dynamic)))),"primitive ROUND keeps dynamic INTEGER precision as a real argument");
+    const auto bad_cast=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(7),cast_expression(integer_expression(INT64_MAX),{TypeKind::Integer})},{TypeKind::BigInt})));
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(bad_cast);},"out of range");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{TypeKind::BigInt})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{TypeKind::Double})));},"UNEXPECTED_INPUT_TYPE");
 }
@@ -4695,7 +4793,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
