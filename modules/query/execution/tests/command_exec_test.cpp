@@ -24,6 +24,7 @@
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
+#include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
@@ -627,6 +628,62 @@ void create_namespace_definition(Borrow<Session> session) {
         "CreateNamespace definition operations and mock neither inspect nor mutate the catalog");
     rejects<std::invalid_argument>([&] { make<Create>(session, Borrow<c::SupportsNamespaces>{}, parts, false, Properties{}); });
 }
+void describe_namespace_definition(Borrow<Session> session) {
+    using Describe = e::datasources::v2::DescribeNamespaceExec;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Describe>);
+    auto access = e::CurrentAccess::get();
+    auto catalog = make<DefinitionNamespaceCatalog>("catalog");
+    auto capability = access.cast<const c::SupportsNamespaces>(catalog);
+    const std::vector<std::string> parts{"a.b", "MixedCase", "a.b"};
+    auto name = make<c::AttributeReference>("info_name", d::LogicalType::VARCHAR, true);
+    auto value = make<c::AttributeReference>("info_value", d::LogicalType::VARCHAR, true);
+    auto plan = make<Describe>(session, e::SparkPlan::Attributes{name, value, name}, capability, parts, true);
+    check(access.same_identity(plan->catalog(), catalog) && plan->namespace_parts() == parts && plan->is_extended() &&
+        plan->children().empty() && plan->output().size() == 3 && plan->expressions().size() == 3 &&
+        plan->output()[0] == name && plan->output()[1] == value && plan->output()[2] == name &&
+        plan->produced_attributes() == plan->output_set() && plan->references().empty(),
+        "DescribeNamespace preserves four source fields, duplicate output slots, expression traversal and produced attributes");
+    auto copied = access.cast<const Describe>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() &&
+        access.same_identity(copied->catalog(), catalog) && copied->session() == session && copied->output() == plan->output(),
+        "DescribeNamespace clone preserves source fields, output identities and inherited Session");
+    auto same = make<Describe>(session, plan->output(), capability, parts, true);
+    auto other_catalog = make<DefinitionNamespaceCatalog>("catalog");
+    auto other_identity = make<Describe>(session, plan->output(), access.cast<const c::SupportsNamespaces>(other_catalog), parts, true);
+    auto other_namespace = make<Describe>(session, plan->output(), capability, std::vector<std::string>{"a", "b", "MixedCase", "a.b"}, true);
+    auto other_flag = make<Describe>(session, plan->output(), capability, parts, false);
+    auto other_output = make<Describe>(session, e::SparkPlan::Attributes{value, name, name}, capability, parts, true);
+    check(same->fast_equals(*plan) && same->hash_code() == plan->hash_code() &&
+        !other_identity->fast_equals(*plan) && !other_namespace->fast_equals(*plan) &&
+        !other_flag->fast_equals(*plan) && !other_output->fast_equals(*plan),
+        "DescribeNamespace equality includes catalog identity, namespace boundaries, extended flag and output order");
+    auto rewritten = access.cast<const Describe>(plan->map_expressions([&](const c::Expression::Ptr &expression) {
+        auto attribute = access.cast<const c::Attribute>(expression);
+        return c::Expression::Ptr(attribute->with_name("renamed_" + attribute->name()));
+    }));
+    check(rewritten && rewritten->output().size() == 3 && rewritten->output()[0]->name() == "renamed_info_name" &&
+        rewritten->output()[0]->expr_id() == name->expr_id() && rewritten->output()[2]->expr_id() == name->expr_id() &&
+        access.same_identity(rewritten->catalog(), catalog) && rewritten->namespace_parts() == parts && rewritten->is_extended(),
+        "DescribeNamespace expression rewriting changes output attributes and retains all non-expression fields");
+    auto legacy_name = name->with_name("database_description_item");
+    auto legacy_value = value->with_name("database_description_value");
+    auto legacy = make<Describe>(session, e::SparkPlan::Attributes{legacy_name, legacy_value}, capability, parts, false);
+    check(legacy->output()[0]->name() == "database_description_item" && legacy->output()[1]->name() == "database_description_value",
+        "DescribeNamespace keeps caller-provided legacy output names instead of rebuilding a schema");
+    auto empty = make<Describe>(session, e::SparkPlan::Attributes{}, capability, std::vector<std::string>{}, false);
+    check(empty->output().empty() && empty->namespace_parts().empty(), "DescribeNamespace adds no analyzer constraints to supplied sequences");
+    for (auto candidate : {plan, other_flag, empty}) {
+        bool unsupported = false;
+        try { candidate->execute_collect(); }
+        catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()).find("DescribeNamespaceExec execution is not implemented") != std::string::npos;
+        }
+        check(unsupported, "DescribeNamespace mock does not generate normal or extended description rows");
+    }
+    check(catalog->calls == 0 && other_catalog->calls == 0, "DescribeNamespace definition operations and mock do not call catalog metadata");
+    rejects<std::invalid_argument>([&] { make<Describe>(session, plan->output(), Borrow<c::SupportsNamespaces>{}, parts, false); });
+    rejects<std::invalid_argument>([&] { make<Describe>(session, e::SparkPlan::Attributes{c::AttributePtr{}}, capability, parts, false); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -638,6 +695,7 @@ void contracts(){
     drop_namespace_definition(session);
     alter_namespace_set_properties_definition(session);
     create_namespace_definition(session);
+    describe_namespace_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
