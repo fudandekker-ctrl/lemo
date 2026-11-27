@@ -1221,6 +1221,76 @@ void run_aggregate(const Directory &directory) {
             "upper Window mutated its frozen UNION artifact");
     }
 
+    // UNION ALL -> ordinary Join over real Hash readers. Independent SQL
+    // keeps each Union occurrence and applies public casts only after Join.
+    for(bool hash:{false,true})for(unsigned profile=0;profile<12;++profile)
+    for(auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full})
+    for(bool disable_cleanup:{false,true}) {
+        if(profile!=0 && profile!=6 && profile!=7 && profile!=11 && kind!=NativeJoinKind::Inner)continue;
+        if(disable_cleanup && profile!=0)continue;
+        const auto query=test::union_join_consumer_query(fixed,profile,kind);
+        auto conf=set_conf(false,false);
+        if(disable_cleanup)conf->set_conf_string("spark.sql.optimizer.excludedRules",
+            "org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.CollapseProject,"
+            "org.apache.spark.sql.catalyst.optimizer.NullPropagation,org.apache.spark.sql.catalyst.optimizer.PushFoldableIntoBranches");
+        auto compiled=application.compile(query,{{"union_bridge",fixed}},conf,[hash,disable_cleanup](e::PlanningOwnerAccess &access) {
+            NativeReadSessionOptions options;auto &join=options.planner.join_selection.join_selection;
+            join.auto_broadcast_join_threshold=-1;join.num_shuffle_partitions=2;
+            join.testing=hash;join.force_apply_shuffled_hash_join=hash?"true":"false";
+            options.preparations.exchange_reuse=false;
+            options.preparations.requirements.num_shuffle_partitions=2;
+            options.preparations.requirements.default_num_shuffle_partitions=2;
+            if(disable_cleanup) {
+                options.preparations.remove_redundant_projects=false;
+                options.preparations.ordering_aware_limit_offset=false;
+                options.preparations.remove_redundant_sorts=false;
+                options.preparations.remove_redundant_window_group_limits=false;
+                options.preparations.optimize_out_repartition=false;
+            }
+            return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
+        },{p::PlanId(serial+12100),0},p::SessionId(serial+13100),[]{},query.native_blocks.back().output_schema);
+        const auto side=[&](bool right) {
+            if((profile==1 && right) || (profile==2 && !right))return "SELECT grp AS g,value AS w,key AS k FROM "+scan;
+            const bool empty=(profile==6 && !right) || (profile==7 && right);
+            const auto branch=[&](bool filtered) {
+                const auto window=std::string("sum(value) OVER (")+(profile==8?"":"PARTITION BY grp ")+
+                    "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
+                const auto value=filtered && profile==3 && !right?std::string("value"):
+                    filtered && profile==5 && right?std::string("CAST(NULL AS BIGINT)"):window;
+                return "SELECT grp AS g,"+value+" AS w,key AS k FROM "+scan+
+                    (empty?" WHERE value>100000":filtered?" WHERE value>15":"");
+            };
+            auto result="("+branch(false)+") UNION ALL ("+branch(true)+")";
+            if(profile==4 && !right)result="("+result+") UNION ALL ("+branch(false)+")";
+            if(profile==10 && !right)result="SELECT w,k,g AS route FROM ("+result+") reordered";
+            return result;
+        };
+        auto condition=std::string("l.")+(profile==10?"route":"g")+"=r.g";
+        if(profile==9 || profile==10)condition+=" AND l.k=r.k";
+        if(profile==11)condition+=" AND l.w<r.w";
+        std::string columns;
+        for(bool right:{false,true})for(const auto *name:profile==10 && !right?
+                std::initializer_list<const char *>{"w","k","route"}:std::initializer_list<const char *>{"g","w","k"}) {
+            if(!columns.empty())columns+=",";
+            const auto value=std::string(right?"r.":"l.")+name;
+            const bool wide=std::string(name)=="w" && !((profile==1 && right) || (profile==2 && !right));
+            columns+=wide?"CAST("+value+" AS DECIMAL(38,0))":value;
+        }
+        const auto join=kind==NativeJoinKind::Full?" FULL OUTER JOIN ":kind==NativeJoinKind::Right?" RIGHT OUTER JOIN ":
+            kind==NativeJoinKind::Left?" LEFT OUTER JOIN ":" INNER JOIN ";
+        const auto expected="SELECT "+columns+" FROM ("+side(false)+") l"+join+"("+side(true)+") r ON "+condition;
+        const auto artifact=encode_plan(compiled.query,"union-join-replay");
+        test::RegisteredCoordinator coordinator(directory.path/("union-join-"+std::to_string(serial++)),
+            {first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(compiled.query);
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "UNION Join changed independent duplicate/NULL/empty/outer/residual-ON semantics");
+        check(encode_plan(compiled.query,"union-join-replay")==artifact,"Join mutated its frozen UNION artifact");
+    }
+
     // Derived Window -> SHJ/SMJ. The oracle evaluates the original source
     // bags independently; it never consumes the compiler's chosen Join plan.
     for(bool hash:{false,true})for(unsigned profile=0;profile<11;++profile)

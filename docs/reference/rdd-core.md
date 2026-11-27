@@ -1016,6 +1016,20 @@ Window实际输出Hash(R)，DISTINCT完整G包含R且捕获的ClusteredDistribut
 
 `union_window_consumer_query`和既有Builder、正式compile、双Worker `--aggregate`夹具共同补覆盖；片段恢复使用每片段独立Connection，避免局部source port登记互相污染。实读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`WindowExecBase`（AllTuples/ClusteredDistribution及partition+order）、`EnsureRequirements`的已满足／真实Exchange分支和`DataFrameWindowFunctionsSuite`相关聚合窗口断言；固定DuckDB2.0.0上述归档的`physical_window.cpp`原生WindowAggregateExecutor分派与`window_aggregate_function.cpp`入口。保Spark完整域约束，局部计算适配DuckDB，不搬JVM循环；未审或运行全部上游suite。完整不可变Git tree源码快照独立静态复审已完成，frame上下界增量亦已复核，无剩余可操作问题；全部新增内容仅断言源码，未编译、未测试、未运行runner，不构成实际运行资格。原CORE-GENERAL-WINDOW-INPUT的运行、取消恢复/GC和性能证据缺口保持。
 
+
+**UNION ALL → 上层 SHJ／SMJ（配套断言源码，未运行）。** 基线`ccdf63500088b8d5b6f18aac254f5140d541f04b`沿真实消费者静态核对，未确认新增产品机制缺口，本包只补断言及原状态文档。Union保UnknownPartitioning、独立occurrence及实际native字段，Join通过原EnsureRequirements取得真实Hash父级；collector访问reader实际parent计算，普通Join Task在真实Shuffle cutoff截断，不需要把只接Window的computed-input特殊分支扩成Union白名单。SHJ核直接reader，SMJ保实际local Sort；两侧完整有序键、原生Hash族和普通reducer全域仍受认证。HUGEINT payload沿原native layout/codec恢复，在最终输出才公开转换；普通键、外连接补NULL和候选行对域的residual ON沿原Join lowering，不新增公共描述、Worker协议、Stage、产品实现或DuckDB补丁。
+
+| 断言依据检查点 | 生产入口／观察位置 | 独立预期与保留范围 |
+|---|---|---|
+| 单侧／双侧Union、混合BIGINT、嵌套及typed NULL | 真实Builder的Join左右输出、Union occurrence、公开Cast；正式compile及native片段恢复 | 独立input ExprId、完整三字段layout、payload保HUGEINT，原始source常规键非空夹具另核Outer NULL extension，不提前应用公开桥 |
+| 两侧各自Single、复合键及别名重排 | 原SHJ/SMJ测试选项，必要Hash数、片段格式及完整有序key port/field | Union不能继承分支Single/Hash；重排左侧实际键位置与右侧不同，仍逐项匹配；未知／非法资格不放行 |
+| Inner／Left／Right／Full、左右空侧和residual ON | 原双Worker `--aggregate`夹具，原始重复Parquet输入上的独立SQL，双向EXCEPT ALL及冻结制品重比 | 保重复乘数、普通等值NULL、补NULL和ON候选行对语义；正式入口四Join型覆盖profile0/6/7/11，其余profile只Inner，Builder静态断言覆盖全部类型组合 |
+| HUGEINT Join键资格及后续编译 | 正式compile可原0A000或沿已有合法非Hash路径；成功时递归核所有region及variant无HashJoin/SMJ资格，再编译合法payload Join | 不要求整query必然失败；不新增或认证Cartesian等替代能力，payload资格不授予Hash键资格；保原门禁，不扩semi/anti、非等值Join或其他集合键域 |
+
+`union_join_consumer_query`的12类组合保留原Union返回桥机制，为复合键保留普通BIGINT k，并为重排侧使用原派生Project。Builder、正式compile及网络夹具均只增加断言源码；默认／可选清理关闭由正式入口原循环承接，网络仅基础profile0增加关闭组合。复用原测试专用SHJ/SMJ选择，关闭Exchange reuse以固定occurrence，不新增产品开关；片段恢复按每片段独立Connection核两侧真实native输入类型、Join型和键位置，不用codec标记代替payload交接证明。所有精确Hash数、格式、键位置与SQL结果均为待运行预期。
+
+源码依据实读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的ShuffledJoin.requiredChildDistribution/output、ShuffledHashJoinExec.doExecute及outer matched处理、SortMergeJoinExec required ordering/Full无序、EnsureRequirements和JoinSuite相关SHJ/SMJ NULL/复合键/Full对照片段；固定DuckDB2.0.0上述归档的physical_hash_join.cpp按左右实际类型和projection map保payload的入口，并核本项目join.cpp原生比较Join、ON barrier与输出映射。保Spark完整配对/分布/NULL约束，局部Join/Sort适配DuckDB，不迁JVM执行方式；未审或运行全部上游suite。完整不可变Git tree源码快照独立静态复审已完成，HUGEINT负例资格边界修订已复核，无剩余可操作问题；全部新增断言未编译、未测试、未运行runner，不构成运行资格或基本SQL全部完成声明。原CORE-GENERAL-WINDOW-INPUT的运行、取消恢复/GC及性能证据缺口保持；后续按原基本SQL范围做终态盘点，不以本包结束推导其余产品缺口为零。
+
 <a id="native-window-join-consumers"></a>
 #### Window 结果到上层 SHJ/SMJ（源码接通，未运行）
 

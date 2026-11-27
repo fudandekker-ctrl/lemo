@@ -29,6 +29,7 @@
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/expression/bound_window_expression.hpp>
 #include "lemo/duckdb/types.hpp"
 #include <algorithm>
@@ -526,6 +527,110 @@ void default_pipeline_composition() {
                 if(profile==2)check(hashes==0 && (replace?partials==0:partials>0),
                     "Single grouped Complete must keep the actual replacement phase and avoid Hash Shuffle");
                 if(profile==3)check(hashes==2,"unrelated aggregate groups require the source's actual new Hash domain");
+            }
+        }
+        {
+            const TableDefinition source({"union-join-a-must-not-open.parquet","union-join-b-must-not-open.parquet"},
+                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+            for(bool hash:{false,true}) {
+                const auto selected=[&] {
+                    auto result=sql::internal::SQLConf::create_native_safe();
+                    result->set_conf_string("spark.sql.adaptive.enabled","false");
+                    result->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
+                    if(exclude_optional)result->set_conf_string("spark.sql.optimizer.excludedRules",
+                        "org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.CollapseProject,"
+                        "org.apache.spark.sql.catalyst.optimizer.NullPropagation,org.apache.spark.sql.catalyst.optimizer.PushFoldableIntoBranches");
+                    return result;
+                };
+                const auto configured=[configuration,hash](e::PlanningOwnerAccess &access) {
+                    auto result=configuration(access);auto &join=result.session.planner.join_selection.join_selection;
+                    join.auto_broadcast_join_threshold=-1;join.num_shuffle_partitions=2;
+                    join.testing=hash;join.force_apply_shuffled_hash_join=hash?"true":"false";
+                    result.session.preparations.exchange_reuse=false;
+                    result.session.preparations.requirements.num_shuffle_partitions=2;
+                    result.session.preparations.requirements.default_num_shuffle_partitions=2;return result;
+                };
+                for(unsigned profile=0;profile<12;++profile)
+                for(auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
+                    if(profile!=0 && profile!=6 && profile!=7 && profile!=11 && kind!=NativeJoinKind::Inner)continue;
+                    const auto query=test::union_join_consumer_query(source,profile,kind);
+                    auto planned=application.compile(query,{{"union_bridge",source}},selected(),configured,
+                        identity(),session_identity(),[]{},query.native_blocks.back().output_schema);
+                    size_t hashes=0,joins=0,restored_joins=0;
+                    duckdb::DuckDB database(nullptr);
+                    std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                        if(is_native_region(fragment)) {
+                            for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                            return;
+                        }
+                        if(fragment.partitioning.scope!=NativePartitionScope::HashJoin)return;
+                        ++joins;
+                        const auto ordered=fragment.format_version==65 || fragment.format_version==72 ||
+                            fragment.format_version==76 || fragment.format_version==77 || fragment.format_version==92 || fragment.format_version==93;
+                        check(ordered==!hash,"UNION Join must keep the selected SHJ/SMJ native qualification");
+                        const std::vector<NativeHashKey> expected=profile==9?std::vector<NativeHashKey>{{1,1},{1,3},{2,1},{2,3}}:
+                            profile==10?std::vector<NativeHashKey>{{1,3},{1,2},{2,1},{2,3}}:
+                                std::vector<NativeHashKey>{{1,1},{2,1}};
+                        check(fragment.partitioning.keys==expected,"UNION Join must preserve its exact ordered native key positions");
+                        duckdb::Connection receiver(database);
+                        auto restored=restore_native_task_plan(receiver,fragment);
+                        std::function<void(duckdb::LogicalOperator &)> visit=[&](duckdb::LogicalOperator &node) {
+                            if(node.type==duckdb::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+                                ++restored_joins;
+                                const auto &join=node.Cast<duckdb::LogicalComparisonJoin>();
+                                check(join.join_type==(kind==NativeJoinKind::Left?duckdb::JoinType::LEFT:
+                                    kind==NativeJoinKind::Right?duckdb::JoinType::RIGHT:kind==NativeJoinKind::Full?duckdb::JoinType::OUTER:duckdb::JoinType::INNER),
+                                    "native UNION Join changed outer/inner semantics");
+                                for(size_t side=0;side<2;++side) {
+                                    const auto &schema=query.native_blocks.back().inputs[side].schema;
+                                    check(node.children[side]->types.size()==schema.size(),"Join receiver lost the actual Union input layout");
+                                    for(size_t i=0;i<schema.size();++i)check(node.children[side]->types[i]==
+                                        (schema[i].name=="w" && !((profile==1 && side==1) || (profile==2 && side==0))?
+                                            duckdb::LogicalType::HUGEINT:decode_duckdb_type(schema[i].type)),
+                                        "Join receiver must decode native UNION payloads before local computation");
+                                }
+                            }
+                            for(auto &child:node.children)visit(*child);
+                        };
+                        visit(*restored.root);
+                    };
+                    for(const auto &stage:planned.query.stages) {
+                        for(const auto &exchange:stage.exchanges)hashes+=exchange.kind==ExchangeKind::Hash;
+                        if(stage.native_fragment)inspect(*stage.native_fragment);
+                    }
+                    const size_t expected_hashes=profile==1 || profile==2?4u:profile==3 || profile==5?5u:profile==4?7u:profile==8?2u:6u;
+                    check(planned.query.validation && planned.query.result_action_factory && joins==1 && restored_joins==1 && hashes==expected_hashes,
+                        "UNION Join must consume real Shuffle parents and cannot inherit branch Hash/Single proofs");
+                    const auto &schema=query.native_blocks.back().output_schema;
+                    check(planned.public_schema.fields.size()==schema.size(),"UNION Join changed public output width");
+                    for(size_t i=0;i<schema.size();++i)check(planned.public_schema.fields[i].data_type.EqualsIncludingCollation(decode_duckdb_type(schema[i].type)),
+                        "UNION Join changed its final public output type");
+                }
+                auto invalid=test::union_join_consumer_query(source,0,NativeJoinKind::Inner);
+                auto &outer=invalid.native_blocks.back();
+                outer.joins.back().condition=comparison_expression("=",bind_column(1,"l",outer.inputs[0].schema,"w"),
+                    bind_column(2,"r",outer.inputs[1].schema,"w"));
+                try {
+                    const auto non_hash=application.compile(invalid,{{"union_bridge",source}},selected(),configured,
+                        identity(),session_identity(),[]{},outer.output_schema);
+                    std::function<void(const NativeTaskFragment &)> reject_hash=[&](const NativeTaskFragment &fragment) {
+                        check(fragment.partitioning.scope!=NativePartitionScope::HashJoin &&
+                            fragment.format_version!=65 && fragment.format_version!=72 && fragment.format_version!=76 &&
+                            fragment.format_version!=77 && fragment.format_version!=92 && fragment.format_version!=93,
+                            "HUGEINT payload must not acquire distributed SHJ/SMJ key qualification");
+                        if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)reject_hash(node.fragment);
+                    };
+                    for(const auto &stage:non_hash.query.stages) {
+                        if(stage.native_fragment)reject_hash(*stage.native_fragment);
+                        for(const auto &variant:stage.native_variants)reject_hash(variant);
+                    }
+                } catch(const ClusterQueryError &error) {
+                    check(error.sqlstate=="0A000","unqualified HUGEINT Join key changed the unsupported SQLSTATE");
+                }
+                const auto valid=test::union_join_consumer_query(source,0,NativeJoinKind::Inner);
+                check(application.compile(valid,{{"union_bridge",source}},selected(),configured,
+                    identity(),session_identity(),[]{},valid.native_blocks.back().output_schema).query.validation!=nullptr,
+                    "unqualified HUGEINT Join key must not poison later legal UNION payload compilation");
             }
         }
         {

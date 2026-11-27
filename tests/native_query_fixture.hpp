@@ -431,6 +431,74 @@ inline NativeQuery window_join_consumer_query(const TableDefinition &source,unsi
     query.native_root=3;return query;
 }
 
+// UNION ALL -> ordinary SHJ/SMJ. 0 both Union; 1/2 one raw side;
+// 3 mixed branch; 4 nested; 5 typed NULL; 6/7 empty left/right;
+// 8 Single Window branches; 9 composite keys; 10 reordered/aliased left;
+// 11 residual ON in the candidate-pair domain.
+inline NativeQuery union_join_consumer_query(const TableDefinition &source,unsigned profile,NativeJoinKind kind) {
+    const auto united=[&](unsigned bridge,bool empty) {
+        auto query=union_native_bridge_query(source,bridge);
+        for(auto &block:query.native_blocks) {
+            if(!block.left && !block.right) {
+                const auto k=query_column(query,1,"key");
+                block.projections.push_back({"k",k});
+                if(empty)block.filter=comparison_expression(">",query_column(query,1,"value"),integer_expression(100000));
+                block.output_schema.push_back({3,"k",k->type,k->nullable});
+            } else block.output_schema.push_back({3,"k",{TypeKind::BigInt},source.schema[1].nullable});
+        }
+        return query;
+    };
+    const auto raw=[&] {
+        auto query=scan_query_fixture("union_bridge",source);
+        query_outputs(query,{{"g",query_column(query,1,"grp")},{"w",query_column(query,1,"value")},
+            {"k",query_column(query,1,"key")}});return query;
+    };
+    auto left=profile==2?raw():united(profile==3?1:profile==4?4:profile==8?9:0,profile==6);
+    auto right=profile==1?raw():united(profile==5?3:profile==8?9:0,profile==7);
+    left.native_query_version=20;
+    if(profile==10) {
+        const auto child=left.native_root;auto schema=left.native_blocks[child-1].output_schema;
+        NativeQueryBlock projected;projected.inputs={{0,child,"reordered",schema}};
+        for(const auto &name:{"w","k","g"}) {
+            const auto value=bind_column(1,"reordered",schema,name);
+            projected.projections.push_back({std::string(name)=="g"?"route":name,value});
+            projected.output_schema.push_back({uint32_t(projected.output_schema.size()+1),projected.projections.back().name,value->type,value->nullable});
+        }
+        left.native_blocks[child-1].parent=uint32_t(left.native_blocks.size()+1);
+        left.native_blocks.push_back(std::move(projected));left.native_root=uint32_t(left.native_blocks.size());
+    }
+    const auto offset=uint32_t(left.native_blocks.size()),right_root=right.native_root+offset;
+    for(auto &block:right.native_blocks) {
+        if(block.parent)block.parent+=offset;
+        if(block.left)block.left+=offset;
+        if(block.right)block.right+=offset;
+        for(auto &input:block.inputs)if(input.query)input.query+=offset;
+    }
+    const auto left_schema=left.native_blocks[left.native_root-1].output_schema;
+    const auto right_schema=right.native_blocks[right.native_root-1].output_schema;
+    left.native_blocks.insert(left.native_blocks.end(),right.native_blocks.begin(),right.native_blocks.end());
+    NativeQueryBlock outer;outer.inputs={{0,left.native_root,"l",left_schema},{0,right_root,"r",right_schema}};
+    const auto column=[&](uint32_t side,const std::string &name) {
+        return bind_column(side,side==1?"l":"r",outer.inputs[side-1].schema,name);
+    };
+    auto condition=comparison_expression("=",column(1,profile==10?"route":"g"),column(2,"g"));
+    if(profile==9 || profile==10)condition=boolean_expression(ExpressionKind::And,
+        {condition,comparison_expression("=",column(1,"k"),column(2,"k"))});
+    if(profile==11)condition=boolean_expression(ExpressionKind::And,
+        {condition,comparison_expression("<",column(1,"w"),column(2,"w"))});
+    outer.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,kind,condition}};outer.join_root=3;
+    for(uint32_t side:{1u,2u})for(const auto &field:outer.inputs[side-1].schema) {
+        auto value=column(side,field.name);
+        const bool nullable=value->nullable || kind==NativeJoinKind::Full || (side==1?kind==NativeJoinKind::Right:kind==NativeJoinKind::Left);
+        if(nullable!=value->nullable) {auto copy=*value;copy.nullable=nullable;value=std::make_shared<const BoundExpression>(std::move(copy));}
+        outer.projections.push_back({std::string(side==1?"l_":"r_")+field.name,value});
+        outer.output_schema.push_back({uint32_t(outer.output_schema.size()+1),outer.projections.back().name,field.type,nullable});
+    }
+    const auto root=uint32_t(left.native_blocks.size()+1);
+    left.native_blocks[left.native_root-1].parent=root;left.native_blocks[right_root-1].parent=root;
+    left.native_blocks.push_back(std::move(outer));left.native_root=root;return left;
+}
+
 // SUM remains payload: only existing BIGINT keys qualify for ordering.
 // Hidden sort keys and the final public bridge retain their own scopes.
 inline NativeQuery window_terminal_bridge_query(const TableDefinition &source,unsigned mode) {
