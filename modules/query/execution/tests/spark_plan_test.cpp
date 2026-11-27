@@ -1,6 +1,9 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/multi_result_exec.hpp"
 #include "lemo/execution/datasources/v2/explain_only_spark_plan.hpp"
+#include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/subquery.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -224,9 +227,47 @@ void explain_only_definition() {
     }
     check(unsupported, "ExplainOnly preserves the source unconditional execution rejection");
 }
+void attach_distributed_sequence_definition() {
+    using Sequence = e::python::AttachDistributedSequenceExec;
+    auto payload = make<c::AttributeReference>("payload", duckdb::LogicalType::INTEGER);
+    auto sequence = make<c::AttributeReference>("sequence", duckdb::LogicalType::BIGINT, false);
+    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{payload, payload}));
+    auto grouped = make<e::CoalesceExec>(1, leaf);
+    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(payload, c::SortDirection::ascending())}, false, grouped);
+    auto plan = make<Sequence>(sequence, ordered);
+    const auto output = plan->output();
+    check(output.size() == 3 && output[0]->expr_id() == sequence->expr_id() &&
+        output[1]->expr_id() == payload->expr_id() && output[2]->expr_id() == payload->expr_id(),
+        "distributed sequence prepends its attribute and preserves all child output occurrences");
+    check(plan->produced_attributes() == c::AttributeSet(sequence) && plan->references().empty() && plan->expressions().size() == 1,
+        "distributed sequence produces its attribute instead of requiring it from the child");
+    check(bool(cast<c::SinglePartition>(plan->output_partitioning())) &&
+        !ordered->output_ordering().empty() && plan->output_ordering().empty(),
+        "distributed sequence forwards partitioning but makes no child ordering guarantee");
+    auto replacement = make<Probe>("sequence-new-child");
+    auto changed = cast<Sequence>(plan->with_new_children({replacement}));
+    check(changed && changed->sequence_attr()->expr_id() == sequence->expr_id() && changed->output().size() == 1 &&
+        bool(cast<c::UnknownPartitioning>(changed->output_partitioning())),
+        "distributed sequence copy recomputes output for the new child and retains the sequence field");
+    check(plan->clone()->fast_equals(*plan), "distributed sequence clone retains the declared parameters");
+    check(plan->simple_string(0) == "AttachDistributedSequence[... 3 more fields] Index: " + sequence->simple_string() &&
+        plan->simple_string(1).find("... 2 more fields") != std::string::npos,
+        "distributed sequence preserves source zero/one-field diagnostic truncation");
+    auto cleanup_child = make<Probe>("sequence-cleanup");
+    auto cleanup_plan = make<Sequence>(sequence, cleanup_child);
+    cleanup_plan->cleanup_resources();
+    check(cleanup_child->state()->cleanups() == 1, "mock sequence execution still delegates child resource cleanup");
+    bool unsupported = false;
+    try { cleanup_plan->execute(); }
+    catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()).find("AttachDistributedSequenceExec execution is not implemented") != std::string::npos;
+    }
+    check(unsupported && cleanup_child->state()->rows() == 0, "mock sequence execution does not execute a child or fabricate IDs");
+}
 void run() {
     multi_result_definition();
     explain_only_definition();
+    attach_distributed_sequence_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");
