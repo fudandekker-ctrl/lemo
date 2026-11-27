@@ -61,7 +61,7 @@ PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker �
 | AQE coalesce | Coordinator 在依赖就绪、消费者未开始时调用当前物化证明与 `select_adaptive_plan`；显式读取组支持受控一/二生产者兼容桶区间合并，分支分别校验 | AQE 总开关、coalesce 子开关与编译读取合同各有门禁；关闭仍保留合法初始图 |
 | AQE 物理 Join | 保留冻结物理计划及原生区域，基于当前物化选择动态广播或热点块配对，保留原输出 Exchange 并重绑消费者 | 三规则独立开关；具体前沿、预算及保守跳过范围见[物理修订合同](../design/planning/adaptive.md#物化输入上的物理-join-修订)，不是通用逻辑重优化 |
 
-源码：[内核规则映射](../../modules/query/native_fragment/src/optimizer.cpp)、[独立初始选择](../../modules/query/optimizer/src/broadcast.cpp)、[必要准备](../../modules/query/lowering/physical/src/physical.cpp)、[复用安装](../../modules/query/optimizer/src/exchange_reuse.cpp)、[统一编译及组合开关](../../modules/query/integration/src/sql_execution.cpp)、[当前 AQE 选择器](../../modules/query/runtime/master/src/planning/dataset.cpp)、[Coordinator 激活](../../modules/query/runtime/master/src/query/coordinator.cpp)。精确资格、默认值及例外由[优化器参考](../reference/optimizer-framework.md)与[配置手册](../guides/deployment/cluster.md#优化开关使用手册)维护；本页未审计全部 DuckDB 内核规则，不宣称其全部优化均适合任意分布形态。
+源码：[内核规则映射](../../modules/query/native_fragment/src/optimizer.cpp)、[独立初始选择](../../modules/query/optimizer/src/broadcast.cpp)、[必要准备](../../modules/query/lowering/physical/src/physical.cpp)、[复用安装](../../modules/query/optimizer/src/exchange_reuse.cpp)、[统一编译及组合开关](../../modules/query/integration/src/sql_execution.cpp)、[当前 AQE 选择器](../../modules/query/adaptive/native/src/selection.cpp)、[Coordinator 激活](../../modules/query/runtime/master/src/query/coordinator.cpp)。精确资格、默认值及例外由[优化器参考](../reference/optimizer-framework.md)与[配置手册](../guides/deployment/cluster.md#优化开关使用手册)维护；本页未审计全部 DuckDB 内核规则，不宣称其全部优化均适合任意分布形态。
 
 ## 支持范围与源码坐标
 

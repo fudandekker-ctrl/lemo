@@ -316,12 +316,99 @@ Native bind_native_array_repeat(d::Connection &connection, Native element, Nativ
     for (auto index : captures) args.push_back(reference(input_types[index], index));
     return invoke(connection, std::move(body), std::move(args));
 }
+Native bind_native_array_join(d::Connection &connection, Native array, Native delimiter, Native replacement,
+        const std::vector<d::LogicalType> &input_types) {
+    if (!array || !delimiter) throw std::invalid_argument("native ArrayJoin requires array and delimiter");
+    const auto array_type = array->GetReturnType(), delimiter_type = delimiter->GetReturnType();
+    if (array_type.id() != d::LogicalTypeId::LIST && array_type.id() != d::LogicalTypeId::ARRAY)
+        throw std::invalid_argument("native ArrayJoin requires an array");
+    const auto output = array_type.id() == d::LogicalTypeId::LIST ? d::ListType::GetChildType(array_type) : d::ArrayType::GetChildType(array_type);
+    const bool with_replacement = bool(replacement);
+    const auto replacement_type = with_replacement ? replacement->GetReturnType() : d::LogicalType::VARCHAR;
+    if (output.id() != d::LogicalTypeId::VARCHAR || delimiter_type.id() != d::LogicalTypeId::VARCHAR || replacement_type.id() != d::LogicalTypeId::VARCHAR)
+        throw std::invalid_argument("native ArrayJoin requires prepared string elements and controls");
+    std::vector<d::idx_t> captures;
+    const auto collect = [&](Native &argument) {
+        if (!argument) return;
+        input_references(*argument, [&](d::BoundReferenceExpression &ref) {
+            const auto index = ref.Index();
+            if (index >= input_types.size() || !ref.GetReturnType().EqualsIncludingCollation(input_types[index]))
+                throw std::invalid_argument("ArrayJoin control reference differs from lexical input layout");
+            if (std::find(captures.begin(), captures.end(), index) == captures.end()) captures.push_back(index);
+        });
+    };
+    collect(delimiter); collect(replacement);
+    const auto remap = [&](Native &argument, d::idx_t offset) {
+        if (!argument) return;
+        input_references(*argument, [&](d::BoundReferenceExpression &ref) {
+            ref.IndexMutable() = offset + captures.size() - 1 -
+                (std::find(captures.begin(), captures.end(), ref.Index()) - captures.begin());
+        });
+    };
+    remap(delimiter, 0); remap(replacement, 1);
+    // Final frame is [replacement,delimiter,array] or [delimiter,array].
+    const d::idx_t array_index = with_replacement ? 2 : 1, delimiter_index = with_replacement ? 1 : 0;
+    // These are byte-preserving casts: concatenation does not compare keys.
+    // Restore the array element's collation/type on the final scalar result.
+    auto values = bind_native_cast(connection, reference(array_type, array_index), d::LogicalType::LIST(d::LogicalType::VARCHAR));
+    if (with_replacement) {
+        auto coalesce = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE, d::LogicalType::VARCHAR);
+        coalesce->GetChildrenMutable().push_back(reference(d::LogicalType::VARCHAR, 0));
+        coalesce->GetChildrenMutable().push_back(reference(d::LogicalType::VARCHAR, 1));
+        d::vector<Native> lambda_captures;
+        lambda_captures.push_back(bind_native_cast(connection, reference(replacement_type, 0), d::LogicalType::VARCHAR));
+        values = bind_native_list_transform(connection, std::move(values), std::move(coalesce), 1, std::move(lambda_captures));
+    } else {
+        auto present = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NOT_NULL, d::LogicalType::BOOLEAN);
+        present->GetChildrenMutable().push_back(reference(d::LogicalType::VARCHAR, 0));
+        values = bind_native_list_filter(connection, std::move(values), std::move(present), 1);
+    }
+    // list_aggr extra arguments must be constants. Put a dynamic delimiter in
+    // all but the first native piece, then aggregate with a constant empty sep.
+    d::vector<Native> concat;
+    concat.push_back(reference(d::LogicalType::VARCHAR, 2)); concat.push_back(reference(d::LogicalType::VARCHAR, 1));
+    auto piece = d::make_uniq<d::BoundCaseExpression>(
+        d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_EQUAL,
+            bind_native_zero_based_lambda_index(connection, 0), constant(d::Value::INTEGER(0))),
+        reference(d::LogicalType::VARCHAR, 1), bind_native_scalar(connection, "main", "concat", std::move(concat)));
+    d::vector<Native> separator_capture;
+    separator_capture.push_back(bind_native_cast(connection, reference(delimiter_type, delimiter_index), d::LogicalType::VARCHAR));
+    auto pieces = bind_native_list_transform(connection, std::move(values), std::move(piece), 2, std::move(separator_capture));
+    d::vector<Native> join;
+    join.push_back(std::move(pieces)); join.push_back(constant(d::Value("string_agg"))); join.push_back(constant(d::Value("")));
+    auto joined = bind_native_scalar(connection, "main", "list_aggr", std::move(join));
+    auto nonempty = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE, d::LogicalType::VARCHAR);
+    nonempty->GetChildrenMutable().push_back(std::move(joined)); nonempty->GetChildrenMutable().push_back(constant(d::Value("")));
+    Native body = bind_native_cast(connection, std::move(nonempty), output);
+    Native selected;
+    if (with_replacement) {
+        body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(replacement_type, 0)), constant(d::Value(output)), std::move(body));
+        d::vector<Native> replacement_args;
+        replacement_args.push_back(reference(array_type, captures.size() + 1));
+        replacement_args.push_back(reference(delimiter_type, 0)); replacement_args.push_back(std::move(replacement));
+        selected = invoke(connection, std::move(body), std::move(replacement_args));
+    } else selected = std::move(body);
+    auto delimiter_body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(delimiter_type, 0)), constant(d::Value(output)), std::move(selected));
+    d::vector<Native> delimiter_args;
+    delimiter_args.push_back(reference(array_type, captures.size()));
+    if (with_replacement)
+        for (d::idx_t i = 0; i < captures.size(); ++i) delimiter_args.push_back(reference(input_types[captures[i]], captures.size() - 1 - i));
+    delimiter_args.push_back(std::move(delimiter));
+    auto with_delimiter = invoke(connection, std::move(delimiter_body), std::move(delimiter_args));
+    auto outer = d::make_uniq<d::BoundCaseExpression>(null_test(reference(array_type, captures.size())), constant(d::Value(output)), std::move(with_delimiter));
+    d::vector<Native> args; args.push_back(std::move(array));
+    for (auto index : captures) args.push_back(reference(input_types[index], index));
+    return invoke(connection, std::move(outer), std::move(args));
+}
 Native bind_native_array_search(d::Connection &connection, NativeArraySearchKind kind, Native array, Native value,
         const std::vector<d::LogicalType> &input_types) {
     if (!array || !value) throw std::invalid_argument("native array search requires both operands");
     const auto array_type = array->GetReturnType(), value_type = value->GetReturnType();
     const bool position = kind == NativeArraySearchKind::Position;
-    const auto output_type = position ? d::LogicalType::BIGINT : d::LogicalType::BOOLEAN;
+    const bool removing = kind == NativeArraySearchKind::Remove;
+    const auto output_type = position ? d::LogicalType::BIGINT : removing ?
+        (array_type.id() == d::LogicalTypeId::LIST ? array_type : d::LogicalType::LIST(d::ArrayType::GetChildType(array_type))) :
+        d::LogicalType::BOOLEAN;
     std::vector<d::idx_t> captures;
     input_references(*value, [&](d::BoundReferenceExpression &ref) {
         const auto index = ref.Index();
@@ -339,7 +426,24 @@ Native bind_native_array_search(d::Connection &connection, NativeArraySearchKind
         return bind_native_scalar(connection, "main", name, std::move(args));
     };
     Native body;
-    if (kind == NativeArraySearchKind::Overlap) {
+    if (removing) {
+        if (value_type.id() == d::LogicalTypeId::SQLNULL) {
+            // A NullType needle still evaluates once under the left guard,
+            // then returns NULL; no invalid NullType comparison is needed.
+            body = constant(d::Value(output_type));
+        } else {
+            // IS DISTINCT FROM keeps NULL elements for a non-NULL needle,
+            // while native recursive comparison owns nested/NaN/collation keys.
+            auto keep = bind_native_comparison(connection, reference(value_type, 0), reference(value_type, 1),
+                d::ExpressionType::COMPARE_DISTINCT_FROM);
+            d::vector<Native> lambda_captures;
+            lambda_captures.push_back(reference(value_type, 0));
+            const auto list_type = d::LogicalType::LIST(value_type);
+            auto filtered = bind_native_list_filter(connection,
+                bind_native_cast(connection, reference(array_type, 1), list_type), std::move(keep), 1, std::move(lambda_captures));
+            body = bind_native_cast(connection, std::move(filtered), output_type);
+        }
+    } else if (kind == NativeArraySearchKind::Overlap) {
         const auto element = array_type.id() == d::LogicalTypeId::LIST ?
             d::ListType::GetChildType(array_type) : d::ArrayType::GetChildType(array_type);
         Native hit, missed;

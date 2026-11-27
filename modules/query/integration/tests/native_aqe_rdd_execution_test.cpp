@@ -39,13 +39,13 @@
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/cli/query_planning.hpp"
-#include "lemo/master/adaptive_planning.hpp"
+#include "lemo/adaptive/native_planning.hpp"
 #include "lemo/compilation/table_output.hpp"
-#include "lemo/master/materialization.hpp"
+#include "lemo/adaptive/materialization.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/plan/comparison.hpp"
 #include "lemo/catalyst/analysis/eliminate_subquery_aliases.hpp"
-#include "lemo/master/native_job.hpp"
+#include "lemo/query/native_job.hpp"
 #include "lemo/scheduler/active_job.hpp"
 #include "lemo/scheduler/result_stage.hpp"
 #include "lemo/execution/experimental_methods.hpp"
@@ -3672,14 +3672,15 @@ int main(int argc,char **argv) {
             if (mode == "--pg-shared-graph-recovery" || mode == "--pg-shared-graph-rejection" ||
                     mode == "--pg-shared-graph-install-abort" || mode == "--pg-shared-graph-install-cancel" ||
                     mode == "--pg-shared-graph-post-install-cancel" || mode == "--pg-shared-graph-result-retention" ||
-                    mode == "--pg-shared-graph-result-read-loss") {
+                    mode == "--pg-shared-graph-result-read-loss" || mode == "--pg-shared-graph-sibling-order") {
                 const auto scenario = mode == "--pg-shared-graph-recovery" ? lemo::test::PgAqeScenario::ShuffleLoss :
                     mode == "--pg-shared-graph-rejection" ? lemo::test::PgAqeScenario::AdmissionRejection :
                     mode == "--pg-shared-graph-install-abort" ? lemo::test::PgAqeScenario::InstallAbort :
                     mode == "--pg-shared-graph-install-cancel" ? lemo::test::PgAqeScenario::InstallCancel :
                     mode == "--pg-shared-graph-post-install-cancel" ? lemo::test::PgAqeScenario::PostInstallCancel :
                     mode == "--pg-shared-graph-result-retention" ? lemo::test::PgAqeScenario::ResultRetentionLoss :
-                    lemo::test::PgAqeScenario::ResultReadLoss;
+                    mode == "--pg-shared-graph-result-read-loss" ? lemo::test::PgAqeScenario::ResultReadLoss :
+                    lemo::test::PgAqeScenario::SiblingOrder;
                 lemo::test::run_pg_aqe_recovery_master(argv[2], {argv[3], argv[4], argv[5]}, scenario);
                 return 0;
             }

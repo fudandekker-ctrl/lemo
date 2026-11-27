@@ -1,0 +1,5 @@
+add_library(lemo_stage_statistics_headers INTERFACE)
+target_include_directories(lemo_stage_statistics_headers INTERFACE modules/query/adaptive/statistics/include)
+target_link_libraries(lemo_stage_statistics_headers INTERFACE lemo_adaptive_contract_headers)
+lemo_module(lemo_stage_statistics modules/query/adaptive/statistics/src/stage_statistics.cpp)
+target_link_libraries(lemo_stage_statistics PUBLIC lemo_stage_statistics_headers lemo_adaptive_contracts)

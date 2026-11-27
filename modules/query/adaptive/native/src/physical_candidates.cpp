@@ -1,4 +1,4 @@
-#include "lemo/master/adaptive_planning.hpp"
+#include "lemo/adaptive/native_planning.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include <algorithm>
 #include <cmath>

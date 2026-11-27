@@ -9,7 +9,7 @@
 #include "lemo/master/dag_scheduler.hpp"
 #include "lemo/common/cancellation.hpp"
 #include "lemo/master/scheduling.hpp"
-#include "lemo/master/adaptive_planning.hpp"
+#include "lemo/adaptive/native_planning.hpp"
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/master/dispatch_fence.hpp"
 #include "lemo/master/coordinator.hpp"

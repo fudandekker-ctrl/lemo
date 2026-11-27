@@ -45,6 +45,75 @@ TypeAnnotationsPtr map_part_annotations(const Expression::Ptr &child, const duck
     return TypeAnnotations::collection(result, true, annotations ? annotations->children().at(ordinal) : TypeAnnotationsPtr{});
 }
 }
+ArrayJoin::Prepared ArrayJoin::prepare(PlanningOwnerAccess &access, Ptr array, Ptr delimiter, Ptr replacement) {
+    if (!array || !delimiter) throw std::invalid_argument("ArrayJoin requires array and delimiter expressions");
+    auto origin = capture_origin();
+    std::vector<cppgc::Member<const Expression>> stored{access.member(array), access.member(delimiter)};
+    if (replacement) stored.push_back(access.member(replacement));
+    return {{std::move(origin), Fields(std::make_tuple(std::move(stored)))}};
+}
+ArrayJoin::InputTypes ArrayJoin::input_types() const {
+    InputTypes result{NativeInputType::array(), NativeInputType::string()};
+    if (null_replacement()) result.push_back(NativeInputType::string());
+    return result;
+}
+TypeCheckResult ArrayJoin::check_input_data_types() const {
+    const auto type = array()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::LIST && type.id() != duckdb::LogicalTypeId::ARRAY)
+        return {TypeCheckResult::Kind::Failure, "ArrayJoin requires a prepared string array", {}};
+    const auto element = type.id() == duckdb::LogicalTypeId::LIST ?
+        duckdb::ListType::GetChildType(type) : duckdb::ArrayType::GetChildType(type);
+    if (element.id() != duckdb::LogicalTypeId::VARCHAR || delimiter()->data_type().id() != duckdb::LogicalTypeId::VARCHAR ||
+        (null_replacement() && null_replacement()->data_type().id() != duckdb::LogicalTypeId::VARCHAR))
+        return {TypeCheckResult::Kind::Failure, "ArrayJoin requires prepared string elements and controls", {}};
+    return {};
+}
+duckdb::LogicalType ArrayJoin::data_type() const {
+    const auto type = array()->data_type();
+    if (type.id() == duckdb::LogicalTypeId::LIST) return duckdb::ListType::GetChildType(type);
+    if (type.id() == duckdb::LogicalTypeId::ARRAY) return duckdb::ArrayType::GetChildType(type);
+    throw std::invalid_argument("ArrayJoin requires a prepared string array");
+}
+TypeAnnotationsPtr ArrayJoin::type_annotations() const {
+    const auto facts = array()->type_annotations();
+    return facts ? facts->children().at(0) : TypeAnnotationsPtr{};
+}
+bool ArrayJoin::nullable() const { const auto values = children(); return std::any_of(values.begin(), values.end(), [](const auto &value) { return value->nullable(); }); }
+bool ArrayJoin::foldable() const { const auto values = children(); return std::all_of(values.begin(), values.end(), [](const auto &value) { return value->foldable(); }); }
+std::string ArrayJoin::arg_string(size_t fields) const {
+    auto result = array()->simple_string(fields) + ", " + delimiter()->simple_string(fields);
+    if (null_replacement()) result += ", " + null_replacement()->simple_string(fields);
+    return result;
+}
+std::string ArrayJoin::code_arguments() const {
+    auto result = array()->as_code() + "," + delimiter()->as_code();
+    if (null_replacement()) result += "," + null_replacement()->as_code();
+    return result;
+}
+AnyTreeNode::JsonFields ArrayJoin::json_fields() const {
+    JsonFields result{{"array", array()->to_json()}, {"delimiter", delimiter()->to_json()}};
+    if (null_replacement()) result.emplace_back("nullReplacement", null_replacement()->to_json());
+    return result;
+}
+Expression::Ptr ArrayJoin::copy_with_children(Children values) const {
+    if (values.size() != children().size()) throw std::invalid_argument("ArrayJoin child arity changed");
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<ArrayJoin>::make(access, values[0], values[1], values.size() == 3 ? values[2] : Ptr{});
+}
+TypeCheckResult ArrayRemove::check_input_data_types() const {
+    return check_array_search(left()->data_type(), right()->data_type(), true);
+}
+duckdb::LogicalType ArrayRemove::data_type() const {
+    const auto type = left()->data_type();
+    if (type.id() == duckdb::LogicalTypeId::LIST) return type;
+    if (type.id() == duckdb::LogicalTypeId::ARRAY) return duckdb::LogicalType::LIST(duckdb::ArrayType::GetChildType(type));
+    throw std::invalid_argument("ArrayRemove requires a prepared array");
+}
+TypeAnnotationsPtr ArrayRemove::type_annotations() const {
+    const auto facts = left()->type_annotations();
+    return TypeAnnotations::collection(data_type(), !facts || facts->contains_null().value_or(true),
+        facts ? facts->children().at(0) : TypeAnnotationsPtr{});
+}
 duckdb::LogicalType Slice::data_type() const {
     const auto type = x()->data_type();
     if (type.id() == duckdb::LogicalTypeId::LIST) return type;

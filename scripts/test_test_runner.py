@@ -795,8 +795,39 @@ class Contracts(unittest.TestCase):
             errors = io.StringIO()
             with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
                 self.assertEqual(boundaries.main(), 1)
-            self.assertIn('static physical compiler reaches runtime/adapter header', errors.getvalue())
+            self.assertIn('query compilation/adaptive code reaches runtime/adapter header', errors.getvalue())
             contract.write_text(original_contract)
+            indirect.unlink()
+            # Adaptive facts must reject both indirect runtime imports and
+            # candidate APIs; a moved header cannot silently restore either edge.
+            facts = root / 'modules/query/adaptive/contracts/include/lemo/adaptive/materialization.hpp'
+            original_facts = facts.read_text()
+            facts.write_text(original_facts + '\n#include "adaptive_leak.inc"\n')
+            indirect = facts.with_name('adaptive_leak.inc')
+            indirect.write_text('#include "lemo/master/materialization.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('query compilation/adaptive code reaches runtime/adapter header', errors.getvalue())
+            indirect.write_text('#include "lemo/adaptive/native_planning.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('adaptive facts/statistics reach candidate/compiler API', errors.getvalue())
+            facts.write_text(original_facts)
+            indirect.unlink()
+            # Shared handoff headers must not import actual runtime classes,
+            # including through a relative helper instead of a public spelling.
+            handoff = root / 'modules/query/api/execution/include/lemo/query/compiled_query.hpp'
+            original_handoff = handoff.read_text()
+            handoff.write_text(original_handoff + '\n#include "runtime_leak.inc"\n')
+            indirect = handoff.with_name('runtime_leak.inc')
+            indirect.write_text('#include "lemo/master/coordinator.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('query compilation/adaptive code reaches runtime/adapter header', errors.getvalue())
+            handoff.write_text(original_handoff)
             indirect.unlink()
             # Pure legacy codecs and write contracts must not regain a client,
             # even through a private relative include. Product must only compose.

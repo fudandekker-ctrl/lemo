@@ -1,8 +1,8 @@
 # Observe actual materializations and maintain admitted Shuffle bindings.
 lemo_module(lemo_native_aqe_observer modules/query/integration/src/native_aqe_observer.cpp)
 target_link_libraries(lemo_native_aqe_observer
-  PUBLIC lemo_query_integration_headers lemo_master_headers lemo_compilation_contracts lemo_spark_execution
-  PRIVATE lemo_master_planning lemo_native_rdd_graph lemo_aqe_controller_context lemo_aqe_shuffle_read
+  PUBLIC lemo_query_integration_headers lemo_query_execution_contracts lemo_compilation_contracts lemo_spark_execution
+  PRIVATE lemo_adaptive_contracts lemo_native_rdd_graph lemo_aqe_controller_context lemo_aqe_shuffle_read
     lemo_materialization_failure lemo_spark_task lemo_scheduler_core)
 
 # Compose graph lowering with the existing AQE observer factory. Neither
@@ -20,7 +20,7 @@ lemo_module(lemo_native_aqe_replanning modules/query/integration/src/native_sour
 target_link_libraries(lemo_native_aqe_replanning
   PUBLIC lemo_query_integration_headers lemo_native_adaptive_plan
     lemo_spark_read_session
-  PRIVATE lemo_master_planning lemo_native_rdd_lowering lemo_native_rdd_graph lemo_aqe_shuffle_read lemo_spark_task lemo_scheduler_core
+  PRIVATE lemo_native_adaptive_planning lemo_native_rdd_lowering lemo_native_rdd_graph lemo_aqe_shuffle_read lemo_spark_task lemo_scheduler_core
     lemo_planning_request_context)
 
 # Own the adaptive plan state and the Result action integration separately.

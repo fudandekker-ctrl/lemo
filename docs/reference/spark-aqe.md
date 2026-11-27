@@ -24,6 +24,10 @@ Spark 规划路径显式设置 `--query-exchange-reuse-enabled on` 后，普通�
 
 `pg_resident_shared_aqe_result_read_loss` 沿用同一条 PG SQL。Portal 先分批读取第一个已发布分区，夹具再破坏下一个 Worker 保留文件。用例检查后续 Execute 返回 `08006` 且没有重复或额外数据行，故障注入后无新增派发或补算，Master 游标及各 Worker 结果租约随后释放。
 
+`pg_resident_shared_aqe_sibling_forward` 和 `pg_resident_shared_aqe_sibling_reverse` 使用同一条 PG SQL。夹具暂存一个新分支的真实 Worker 成功通知，等另一分支在 Master 完成才转发。两种顺序分别检查 Result 的 AQE 准备只能在两个分支的物化齐备后进入、各 Stage 完成一次、两台 Worker 无重复执行，以及与 DuckDB 的完整行袋一致。
+
+`pg_resident_shared_branches_aqe_off` 与 `pg_resident_shared_branches_reuse_off` 使用相同的 PG 双分支 SQL，分别设置 AQE 关闭且 Exchange 复用开启、AQE 开启且 Exchange 复用关闭。用例区分两个 Join 共同读取一个 Hash Shuffle 生产者和各自绑定独立 Shuffle 生产者，检查实际选中物化与 DuckDB 完整行袋，并在 AQE 关闭时核对无自适应修订。
+
 换图后的 Join 沿实际 Shuffle 列位追踪直接引用和别名。引用校验沿用已有绑定规则，允许保守可空性和无关 qualifier 差异，继续核对 ExprId、类型及原输入位置。`UnionExec` 在 RDD 构造时对齐实际执行子节点，并验证子 RDD 身份和输出属性。
 
 ## PG 单 Hash source AQE 入口
@@ -663,7 +667,7 @@ Broadcast Stage/完整策略里程碑验证：collector dab273bf3 的Stage补验
 
 **图寿命与状态。** 规划侧沿受管 Outcome/Member failure 和外部显式生产者句柄结算，native promise 只唤醒；原异常类型、cause、计划身份保留。外部查询 attachment 持显式句柄至 detach 排空；受管节点、qualified native runtime、RDD core 不得反持包含 Root/dispatcher/Control 的 compilation 或闭包。结果 action ready 与 AQE Publication 仍为两层；实际控制器消费 ready 后发布，不能由 native 回调直接宣布 AQE Stage 成功。完整 handler 驱动/控制器集成是关闭条件，单独观察既有执行不等于已实现 handler 提交。
 
-**真实消费者核查与边界。** `include/cspark/master/coordinator.hpp` 的 DeliveredQueryResult 明确携带本地 artifact 或远程 RemoteResultFile 集合及 fingerprint；NetworkCoordinator::execute_result_impl 在 run 完成后才组装该返回值。`modules/query/runtime/master/src/query/query_service.cpp` 的生产路径先 bind_execution，再 execute_result，之后建立远程租约续期、登记本地 server key，必要时 archive_result，最后更新 QueryService 消费状态。因此 Native Result Job 通知只代表既定 native action 边界，不代表后续游标/归档成功；ResultQueryStage 的实际 handler 返回值必须由真实启动方绑定，不能在 published 内捏造一个完整 DeliveredQueryResult 或提前复制转移远程租约所有权。表写入路径另行 execute_table，再由 PreparedClusterWrite::publish 提交及校验 WriteResult，不能用这个观察入口宣称事务已提交。
+**真实消费者核查与边界。** `query/api/execution/include/lemo/query/query_result.hpp` 的 DeliveredQueryResult 明确携带本地 artifact 或远程 RemoteResultFile 集合及 fingerprint；NetworkCoordinator::execute_result_impl 在 run 完成后才组装该返回值。`modules/query/runtime/master/src/query/query_service.cpp` 的生产路径先 bind_execution，再 execute_result，之后建立远程租约续期、登记本地 server key，必要时 archive_result，最后更新 QueryService 消费状态。因此 Native Result Job 通知只代表既定 native action 边界，不代表后续游标/归档成功；ResultQueryStage 的实际 handler 返回值必须由真实启动方绑定，不能在 published 内捏造一个完整 DeliveredQueryResult 或提前复制转移远程租约所有权。表写入路径另行 execute_table，再由 PreparedClusterWrite::publish 提交及校验 WriteResult，不能用这个观察入口宣称事务已提交。
 
 还须区分两个现有 close：NetworkCoordinator::run 在成功/失败路径先 close_materialization_observer，随后 cleanup 才 detach TaskScheduler 并 NativeJobExecution::close。前者当前不是排空证明，不能借其无错误关闭提前撤 Result graph Root。execute_result 的外层 ReleaseNativeJob/ReleasePlanning 守卫在 run 返回或抛出后释放 external attachment；后继接线必须逐一证明成功、异常和 detach 失败时句柄仍由正确 owner 持有，不以普通 scope-exit 推断 scheduler 已排空。以上为本次静态调用链核查，未修改或运行生产代码。 后续沿TaskSchedulerQuery::detach/drain_work核对：detach先撤readiness、停中央推进，再等待preparation/send/read/confirm等future，最后清task_sets及其input factories；当前Shuffle observer的completed/invalidated/statistics调用来自Coordinator控制流，尚未发现pool callback直接访问它的证据。因此close早于detach本身不证明现有Shuffle有悬垂缺陷；但不能把这种当前调用局限当作新增Result handler外部句柄的排空合同。
 

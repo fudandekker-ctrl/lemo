@@ -61,10 +61,10 @@
 #include <iomanip>
 #include <cstdlib>
 #include <iostream>
-#include "lemo/master/adaptive_planning.hpp"
+#include "lemo/adaptive/native_planning.hpp"
 #include "lemo/compilation/table_output.hpp"
 #include "../../lowering/physical/src/physical_compilation.hpp"
-#include "lemo/master/plan_comparison.hpp"
+#include "lemo/adaptive/validated_plan.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include <map>

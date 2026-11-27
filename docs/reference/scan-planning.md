@@ -126,8 +126,8 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 | 规划匹配 | [query.cpp](../../modules/query/native_planning/src/query/query.cpp) 的 `compile_native_query` 来源绑定 核对版本身份；[SourceSnapshot](../../modules/foundation/common/include/lemo/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含事务身份或释放能力 |
 | 普通/内部来源 | [scan.cpp](../../modules/query/table_access/src/scan.cpp) 的 `ScanPlanner::plan` 仅 load+plan；[internal.cpp](../../modules/catalog/metastore/src/internal_metadata.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
 | 独立 Iceberg pin | [service.cpp](../../modules/catalog/transaction/src/iceberg/service.cpp) 先 begin_read_transaction，再取得固定描述。默认调用 PlanFiles，Master 规划按[只读事务协议](metadata-service.md#单表只读事务协议)自行枚举固定 manifest。[sqlite_store.cpp](../../modules/catalog/metastore/src/iceberg/sqlite_store.cpp) 以 Catalog/transaction ID 持久记录事务与私有 pin 映射，提交/回滚原子更新终态与保护，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
-| 管理入口 | [metadata_execution.cpp](../../modules/query/integration/src/metadata_execution.cpp) 提供 begin-read/commit-read/abort-read 事务管理调用；另提供 cancel-read 获取取消围栏；自动收尾由入口读取作用域承担 |
-| resident 退出 | [metadata_read_scope.cpp](../../modules/query/integration/src/metadata_read_scope.cpp) 在获取前持久登记事务身份，以通用生命周期附件跟随编译与执行；本地退出且 Registry 确认所有精确 Worker 关闭后才结束 TM 事务。恢复不以 Registry 空或成员丢失作为退出证据；详细合同与验证边界统一见[可恢复读取作用域](../design/managed-tables.md#可恢复读取作用域) |
+| 管理入口 | [metadata_rpc_client.cpp](../../modules/catalog/metastore/src/metadata_rpc_client.cpp) 提供 begin-read/commit-read/abort-read 事务管理调用；另提供 cancel-read 获取取消围栏；自动收尾由入口读取作用域承担 |
+| resident 退出 | [metadata_read_scope.cpp](../../modules/query/integration/src/read/metadata_read_scope.cpp) 在获取前持久登记事务身份，以通用生命周期附件跟随编译与执行；本地退出且 Registry 确认所有精确 Worker 关闭后才结束 TM 事务。恢复不以 Registry 空或成员丢失作为退出证据；详细合同与验证边界统一见[可恢复读取作用域](../design/managed-tables.md#可恢复读取作用域) |
 
 服务在事务登记后仍可能因 describe/PlanFiles 失败或回复丢失而无法返回。作用域保留每次已申请身份，规划失败使用持久取消围栏阻止迟到 Begin；结束回复丢失按原身份重放。未登记作用域的旧活跃事务保持保护。未审计 Hudi cleaner 或任意远程 Catalog 保留机制，不据此宣称通用来源自动回收。
 

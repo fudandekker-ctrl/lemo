@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/master/plan_comparison.hpp"
+#include "lemo/adaptive/validated_plan.hpp"
 #include "lemo/master/materialization.hpp"
 #include "lemo/cluster/resources.hpp"
 #include <tuple>

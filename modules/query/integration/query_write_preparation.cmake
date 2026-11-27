@@ -1,6 +1,6 @@
 # Query-facing write preparation, DDL routing and receipt lookup composition.
 lemo_module(lemo_query_write_preparation modules/query/integration/src/query_write_preparation.cpp)
 target_link_libraries(lemo_query_write_preparation
-  PUBLIC lemo_query_integration_headers lemo_master_headers lemo_plan lemo_metadata_model lemo_endpoint
-  PRIVATE lemo_query_preparation lemo_query_data_adapter lemo_catalog_client lemo_metadata_client
+  PUBLIC lemo_query_integration_headers lemo_query_execution_contracts lemo_plan lemo_metadata_model lemo_endpoint
+  PRIVATE lemo_query_preparation lemo_query_read_adapter lemo_query_write_adapter lemo_catalog_client lemo_metadata_client
     lemo_transaction lemo_table lemo_physical_compilation lemo_transport)

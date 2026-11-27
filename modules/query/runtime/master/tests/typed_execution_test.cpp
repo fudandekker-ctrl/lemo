@@ -17,14 +17,14 @@
 #include "../../../../../tests/native_task_fragment_fixture.hpp"
 #include "lemo/master/coordinator.hpp"
 #include "lemo/common/cancellation.hpp"
-#include "lemo/master/adaptive_planning.hpp"
+#include "lemo/adaptive/native_planning.hpp"
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
-#include "lemo/master/stage_statistics.hpp"
+#include "lemo/adaptive/stage_statistics.hpp"
 #include <fstream>
 #include <sstream>
 #include "lemo/master/materialization.hpp"
-#include "lemo/master/plan_comparison.hpp"
+#include "lemo/adaptive/validated_plan.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/task_input.hpp"
 #include "lemo/executor/executor.hpp"
