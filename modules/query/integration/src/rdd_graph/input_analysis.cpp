@@ -3,6 +3,7 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
+#include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <algorithm>
 #include <functional>
