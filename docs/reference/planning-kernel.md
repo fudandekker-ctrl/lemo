@@ -430,17 +430,40 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实读 basicLogicalOperators.scala 的 Project/Union 输出合并、SetOperation/Intersect/Except/SubqueryAlias/Distinct 相关段，AstBuilder.visitSetOperationImpl/visitAliasedQuery **只用于既有节点映射参照**，没有移植 parser；union.sql、except-all.sql、intersect-all.sql 的相关片段只作重复/NULL/嵌套及 ALL 场景依据。当前 PG native_scope_value/native_set_value、DTO native_values.cpp、DataSourceV2Relation.create、旧单块 adapter 和 read checker 及现有 ingress test 源码也已核读。**本包未编译、运行测试、新增/修改测试或独立 review；真实 PG/多 Worker、跨块重名/重用/外连接、Cast、NULL/空/重复、优化关闭与取消恢复均未验收。**旧 terminal 诊断字符串断言需随新边界后续更新，不能把历史单块报告当作本包证据。
 
 <a id="bound-values-input"></a>
-### PG 已绑定 VALUES 到原生 LocalRelation（源码已写入，未运行）
+### PG 已绑定 VALUES 到标准 LP（源码接线，未运行）
 
-2026-11-26 `508b6b268` 已发布 main。沿原 [catalyst_query](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp) 接入 NativeQueryInputKind::Values。真实入口 NativeReadPlanningApplication.compile 传入既有 NativePlanningConnection 受控连接，而非只传裸 Connection 引用；Builder 将同一 NativeInlineTableEvaluator 传入每次 FROM/集合递归。原裸引用重载继续支持不持物化数据的结构适配，遇 VALUES 明确要求实际 native owner，不创造借用连接或 custom-deleter owner。类型/身份验证、原 Analyzer/Optimizer Before/After 检查、QueryExecution 及实际 Task lowering 均保留。
+PG 已选择列类型、字段位置和行表达式；adapter 不重复做名称或 common-type 绑定。
+[Builder::values](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_inputs.cpp)
+复用标准 ResolvedInlineTable、LocalRelation、Project、OneRowRelation 和 Union：
 
-每个 VALUES input occurrence 分配独立 AttributeReference/ExprId，按原 input.schema 字段顺序/类型/NULL 声明构造输出，经原 SubqueryAlias 进入当前 block 的 occurrence+field-ID 映射；共享 query block 重复出现时按原 LocalRelation.new_instance() 复用同一 immutable data、重新分配字段身份。模板仅在本次构造栈中按同一 input 描述地址共享，不跨查询、不过期重用 native source；不新增运行时缓存。行单元在空 visible scope 中沿既有 scalar 绑定，不能捕获前一个输入、聚合/Window 或外层字段。PG 已选择最终列类型；需要对齐时安装原 native-bound Cast，不调用 findCommonTypes/common_type，也不重新解析 VALUES SQL、列名或别名。要求 resolved/foldable/deterministic 及实际 native evaluable 事实，额外 Cast 计入原展开预算。未知数值分析提示、生成器/相关表达式及未资格标量留原拒绝域，本包不补全类型策略或旧全局 binder。
+- foldable 且 deterministic 的行可以保留为 ResolvedInlineTable，LP 构造不要求 evaluator。
+  只有提供既有受控 NativeInlineTableEvaluator 且其确认可求值时，才沿原路径物化为
+  LocalRelation；没有 evaluator 或物化资格不成立不会成为 LP 入口拒绝条件。
+- 非恒定行用各自的 Project(expressions, OneRowRelation)，多行用位置对齐的 Union
+  （UNION ALL）组合，保留重复行及单元表达式的原始行作用域。子查询等不在入口求值，
+  不为非 foldable 单元放宽 Spark inline-table 合同，也不新增 VALUES 关系节点。
 
-完整 rows/output 交给已有 NativeInlineTableEvaluator 的 ResolvedInlineTable→原生集合路径，核物化 row_count 等于输入行数；PG 声明非 NULL 列额外核实际常量集合。重复行、NULL、行序均不去重/重排，LocalRelation 核数据宽度与类型并持 immutable native data/controlled Connection 生命周期；此处只评估有限绑定常量，不读取业务表数据，不引入通用 Task row/value codec 或算子中间物化。沿原 native LocalRelation read checks→LocalTableScanExec→按自然分片的 LocalTable RDD→现有 Task 格式消费。下游 Join/Aggregate/Sort/Union 等是否可执行仍由各自真实资格决定，不以 LP 可构造宣称任意组合已经验收。
+每个 FROM occurrence 仍经 SubqueryAlias，按 occurrence/PG field ID 接实际输出身份。
+常量 inline-table output 保 PG 列序/类型，未物化时将声明 NULL 性与各行表达式的
+nullable 保守合并，不能从未经证明的非 NULL 声明消去 NULL 谓词；非恒定分支取实际表达式属性，
+Union 按标准规则合并 NULL 性。需要类型对齐时使用 native-bound Cast。物化模板只在
+本次构造栈按 input 描述复用 immutable data，newInstance 分配新字段身份；非恒定行
+不作为常量缓存，也不合并重复出现的子查询表达式。非空行/列、cell 预算、已绑定字段
+作用域及最终列类型校验保留；相关 VALUES 仍归 LATERAL 缺口，未登记函数/类型不因此开放。
 
-采用固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：LocalRelation.scala:31–64,80–86 的外部集合/每次引用新字段；util/EvaluateUnresolvedInlineTable.scala:41–56,66–99,119–129 的维度、foldable 与可提前求值集合交接；optimizer/finishAnalysis.scala:83–105 的 EvalInlineTables 求值、失败上下文及 LocalRelation 发布；LocalTableScanExec.scala:34–65,88–108 的数据扫描/自然分片。测试源码实读 ResolveInlineTablesSuite.scala:39–90 的 foldable、非确定/聚合/未绑定引用拒绝、宽度与 cast 主题，未执行 JVM suite。保留差异是 PG 已完成名称/类型选择，局部求值及数据持有用项目现有 DuckDB 2.0.0 native collection；CURRENT_LIKE 延迟求值、更多常量族不在本包；已绑定 IntegerSeries 的后继 Range 域见[独立 owner](#bound-integer-range-input)。现有 NativeQuery VALUES validator 要求非空行、非零列和有限 cell 预算，未改其版本/协议/尺寸合同；过滤后的空集合仍由原优化器/LocalRelation 处理。
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+`analysis/unresolved.scala::ResolvedInlineTable`、`LocalRelation.scala`、
+`basicLogicalOperators.scala::Project/OneRowRelation/Union` 定义是节点依据。
+`EvaluateUnresolvedInlineTable.validateInputEvaluable/earlyEvalIfPossible` 与
+`ResolveInlineTablesSuite` 明确普通单元 foldable、CURRENT_LIKE 延迟求值的例外。
+PG 17.4 `nodeValuesscan.c::ValuesNext` 按行处理表达式，允许含子查询的行；因此更一般
+的 PG VALUES 使用上述标准节点组合，而不是扩展 inline-table 的求值假设。
+局部计算、数据持有仍归既有 DuckDB 2.0.0，不移植 PG ValuesScan evaluator。
 
-仅写代码和同步 owner；未编译、测试、新增测试或独立 review，无本轮报告。VALUES 的重复/NULL/声明类型与非空约束、跨 FROM/set 的身份隔离、裸连接拒绝、Session 退出后集合寿命、LocalRelation 分片及组合消费者均待集中验收；旧 fixed-source/LocalTable 报告不外推本入口。进度归 CORE-BOUND-VALUES-INPUT。
+`catalyst_query_test.cpp::values_lp_ingress` 增加无 evaluator 的常量行、重复/NULL、
+列身份隔离、非法宽度/字段捕获拒绝及 scalar-subquery 行的 Project/Union 结构断言。
+这里只补定义使用与 PG→LP 接线；保留原常量物化路径，PP、执行资格与运行语义另立任务。
+本单元只做静态审查和差异检查，未编译、未运行测试；不复用旧 LocalTable 报告冒充验收。
 
 <a id="bound-integer-range-input"></a>
 ### 已绑定整数序列到 Range 域（源码已写入，未运行）
@@ -629,7 +652,7 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | Sample | lower/upper/withReplacement/seed/child；输出不变，参数界限校验 | 节点已存在；PG TABLESAMPLE 无接线，SYSTEM 块采样不能直接冒充行 Sample |
 | OneRowRelation | 无字段输入、逻辑一行，支持无 FROM 的 Project/Aggregate | 已承接；无 FROM 接线存在 |
 | LocalRelation | 显式 output、不可变 native data；newInstance 分配新身份，数据宽度/类型校验 | 已承接；常量 VALUES 可物化，非可物化值不应被拒绝 |
-| ResolvedInlineTable（analysis/unresolved.scala） | rows/output；显式已绑定单元表达式与输出列，不要求已执行物化 | 已承接；本轮作为 VALUES 的未物化 LP 路径 |
+| ResolvedInlineTable（analysis/unresolved.scala） | rows/output；标准普通单元 foldable，保持显式输出列，不要求已执行物化 | 已接常量 VALUES 未物化路径；非恒定行使用标准 Project/Union 组合 |
 | DataSourceV2Relation | table/output/catalog/identifier/options；表输出身份与 occurrence 分离 | 已承接所用表接缝；PG mapped relation 接线，非所有 connector 语义证明 |
 | DataSourceV2ScanRelation | relation/scan/output/partitioning/ordering；扫描输出契约校验 | 节点存在；扫描准备产生，PG 不应提前选择 Scan/PP |
 | CTERelationDef | child/id/originalPlanWithPredicates/underSubquery；输出归 child；本轮另加 materialized fence | 部分：标准结构承接，PG 共享求值与 fence 是扩展，深层定义域待核对 |
@@ -701,7 +724,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | DISTINCT ON | 标准 Window(RowNumber) → Filter(row=1) → Project/Sort | 本轮组合接线；无 ORDER 不承诺选哪行；保同组只选一行，组合/易变表达式仍待核对 |
 | WITH TIES | 标准 Window(Rank) → Filter(rank≤offset+limit) → Offset/Sort/公开 Project | 本轮组合接线；LIMIT 0 单独处理，不能用普通 Limit 截断 peer |
 | limitCount / limitOffset | 标准 GlobalLimit/LocalLimit/Offset，计数表达式应保其语义 | 当前 DTO 仅 int8 值，PG native_slice_value 只接整数常量/外参及少量转换/一元负号；一般表达式和子查询缺失 |
-| RTE_VALUES | ResolvedInlineTable；可物化常量再用 LocalRelation | 本轮取消 LP 必须有 evaluator 的门禁；相关 VALUES 被 PG 入口拒绝，numeric inference metadata 在 Builder 仍拒绝 |
+| RTE_VALUES | 常量 ResolvedInlineTable/可选 LocalRelation；非恒定行 Project/OneRowRelation + Union ALL | 已接无 evaluator 和非恒定单元的标准 LP 路径；相关 VALUES、未定型 numeric 及未登记表达式仍是独立缺口 |
 | RTE_FUNCTION / ordinality | 标准 Generate + Generator 描述；必要 Project 对齐类型 | 本轮仅 inclusive integer generate_series；一般表函数、ROWS FROM 多生成器缺失；Range 子集路径不是通用语义 |
 | target SRF / ProjectSet | 标准 Generate；保 BeforeGroup/BeforeWindow/AfterWindow/AfterOrder 位置 | 单 series 已接；多 SRF 的 zip/NULL padding、嵌套层级无描述与接线，不能用串联 Generate 的笛卡尔积替代 |
 | 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 本轮 materialized 有接线；PG volatile CTE/NOT MATERIALIZED 与重复引用共享求值条件尚未完整对账 |
@@ -791,6 +814,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 证据缺口；扩展最小性 | 三个本轮 provider 定义及 frame API 已写，但标准组合替代与精确必要子集未完成 | 按上节逐类核最小性，保留必要差异、收回不必要扩展，再作为独立算子单元发布 |
+| LP-BOUND-12 | 已接线；VALUES，运行未验 | 标准 inline-table 的 foldable 合同保留；PG 非恒定行用 Project/OneRowRelation/Union，evaluator 仅决定可选常量物化 | 结构断言与静态审查；相关 VALUES 归 LP-BOUND-03，未知函数/类型归 LP-BOUND-07；不以 PP 能力作为准入条件 |
 | LP-BOUND-11 | 已接线；描述/输出，运行未验 | PG 零列 SELECT 复用既有 Project/OneRowRelation；去掉输出/派生 Schema 非空门禁，保留存储及来源 Schema 校验 | 独立交付零列查询、派生输入及零列集合操作的 DTO/ABI/LP 接线；结构断言已补、静态审查，不编译不运行；执行不在本子项范围 |
 | LP-BOUND-10 | 证据缺口；组合与输出合同 | 节点字段已映射不等于所有 PG 组合等价；复杂 Join/隐藏字段/注释/CTE 共享尚未全证 | 针对各映射补结构级输入/输出/作用域断言及静态审查；遵守不编译、不运行测试，不用 PP/执行阻止 LP 接入 |
 

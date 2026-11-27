@@ -61,7 +61,8 @@ public:
 // Structural adaptation does not imply downstream Planner/backend qualification;
 // remaining shapes fail explicitly and the production default is not switched.
 catalyst::LogicalPlan::Ptr build_catalyst_query(duckdb::Connection &, const NativeQuery &, NativeQueryTable::ReadBuilder = {});
-// Bound VALUES and integer-series inputs require this explicit owner. A LocalRelation keeps
+// Constant VALUES materialization and integer-series evaluation use this owner.
+// Without it, VALUES remain standard LP expressions. A LocalRelation keeps
 // its immutable native collection alive beyond the translating stack frame.
 // Reuses constant evaluation only, with PG-selected schema and no name/type inference.
 catalyst::LogicalPlan::Ptr build_catalyst_query(NativePlanningConnection, const NativeQuery &, NativeQueryTable::ReadBuilder = {});

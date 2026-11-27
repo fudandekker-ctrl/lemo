@@ -17,6 +17,7 @@
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/resolved_inline_table.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
@@ -124,6 +125,56 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
     auto recovered=planning_cast<const c::Project>(build_catalyst_query(connection,query,provider));
     check(recovered && recovered->output().size()==3 && recovered->output()[0]->expr_id()!=output[0]->expr_id() && splits->value()==0,
         "native ingress signature failure leaves subsequent real source-to-Project construction usable");
+}
+void values_lp_ingress(d::Connection &connection) {
+    NativeQuery query;query.native_query_version=19;query.native_root=1;query.relational=LogicalPlan{};
+    NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";
+    input.schema={{7,"k",{TypeKind::BigInt},false},{31,"n",{TypeKind::BigInt},true}};
+    input.rows={{integer_expression(5),null_expression({TypeKind::BigInt})},
+        {integer_expression(5),null_expression({TypeKind::BigInt})},{integer_expression(9),integer_expression(3)}};
+    NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
+    block.projections={{"k",bind_column(1,"v",input.schema,"k")},{"n",bind_column(1,"v",input.schema,"n")}};
+    block.output_schema={{1,"k",{TypeKind::BigInt},false},{2,"n",{TypeKind::BigInt},true}};
+    query.native_blocks={block};
+    const auto plan=build_catalyst_query(connection,query);
+    const auto project=planning_cast<const c::Project>(plan);
+    const auto alias=project?planning_cast<const c::SubqueryAlias>(project->child()):execution::PlanningBorrow<const c::SubqueryAlias>{};
+    const auto table=alias?planning_cast<const c::ResolvedInlineTable>(alias->child()):execution::PlanningBorrow<const c::ResolvedInlineTable>{};
+    check(table && plan->resolved() && table->rows().size()==3,"VALUES without an evaluator retains a standard inline-table LP");
+    check(table->output().size()==2 && !table->output()[0]->nullable() && table->output()[1]->nullable(),"VALUES retains selected types and output nullability");
+    check(table->rows()[0][0]->fast_equals(*table->rows()[1][0]) &&
+        planning_cast<const c::Literal>(table->rows()[0][1])->value().IsNull(),"VALUES preserves duplicates, NULL cells and row positions");
+    const auto second=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+    check(second->child()->output()[0]->expr_id()!=alias->output()[0]->expr_id(),"separate VALUES occurrences do not share field identity");
+    auto nullable=query;nullable.native_blocks[0].inputs[0].rows[0][0]=null_expression({TypeKind::BigInt});
+    check(build_catalyst_query(connection,nullable)->output()[0]->nullable(),
+        "unevaluated NULL cell must not publish a false non-nullable output fact");
+    auto invalid=query;invalid.native_blocks[0].inputs[0].rows[0].pop_back();
+    rejects([&]{build_catalyst_query(connection,invalid);},"VALUES row width");
+    invalid=query;invalid.native_blocks[0].inputs[0].rows[0][0]=block.projections[0].expression;
+    rejects([&]{build_catalyst_query(connection,invalid);},"");
+
+    // PG permits a nonconstant scalar subquery in each VALUES row. Keep
+    // each row in its own Project/OneRowRelation instead of extending the
+    // source inline-table foldability contract or evaluating the subquery.
+    NativeQuery nested;nested.native_query_version=20;nested.native_root=2;nested.relational=LogicalPlan{};
+    NativeQueryBlock sub;sub.parent=2;sub.projections={{"x",integer_expression(17)}};sub.output_schema={{1,"x",{TypeKind::BigInt},false}};
+    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__cspark_native_subquery";marker.integer=1;
+    NativeQueryInput rows;rows.kind=NativeQueryInputKind::Values;rows.alias="r";rows.schema={{7,"x",{TypeKind::BigInt},true}};
+    const auto value=std::make_shared<const BoundExpression>(marker);rows.rows={{value},{value}};
+    NativeQueryBlock root;root.inputs={rows};root.joins={{1,0,0,NativeJoinKind::Inner,{}}};root.join_root=1;
+    root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.projections={{"x",bind_column(1,"r",rows.schema,"x")}};root.output_schema={{1,"x",{TypeKind::BigInt},true}};
+    nested.native_blocks={sub,root};
+    const auto dynamic=planning_cast<const c::Project>(build_catalyst_query(connection,nested));
+    const auto dynamic_alias=planning_cast<const c::SubqueryAlias>(dynamic->child());
+    const auto combined=planning_cast<const c::Union>(dynamic_alias->child());
+    check(combined && combined->resolved() && combined->children().size()==2,"nonconstant VALUES uses duplicate-preserving standard Union");
+    for(const auto &branch:combined->children()) {
+        const auto row=planning_cast<const c::Project>(branch);
+        check(row && planning_cast<const c::OneRowRelation>(row->child()),"each VALUES row keeps a one-row input domain");
+        const auto cell=planning_cast<const c::Alias>(row->project_list()[0]);
+        check(cell && planning_cast<const c::ScalarSubquery>(cell->child()),"VALUES subquery remains inside its row expression");
+    }
 }
 void zero_column_project(d::Connection &connection) {
     NativeQuery query;query.native_query_version=19;query.relational=LogicalPlan{};
@@ -1769,7 +1820,7 @@ int main(int argc,char **argv) {
             duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
-                {"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
+                {"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
                 {"terminal_clauses",terminal_clauses},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},

@@ -38,7 +38,6 @@ namespace lemo::catalyst_ingress_detail {
 
 c::LogicalPlan::Ptr Builder::values(const NativeQueryInput &input) {
     auto access = execution::CurrentAccess::get();
-    require(bool(inline_values_),"Catalyst bound VALUES requires a controlled native collection owner");
     if (const auto found=bound_values_.find(&input);found!=bound_values_.end())
         return found->second->new_instance(); // Share only immutable data; every occurrence gets fresh ExprIds.
     require(!input.source && !input.query && !input.generator && input.infer_numeric_columns.empty(),
@@ -49,6 +48,7 @@ c::LogicalPlan::Ptr Builder::values(const NativeQueryInput &input) {
             decode_duckdb_type(field.type),field.nullable));
     c::ResolvedInlineTable::Rows rows;
     rows.reserve(input.rows.size());
+    bool inline_table=true,materializable=bool(inline_values_);
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
     for (const auto &row : input.rows) {
         require(row.size()==output.size(),"Catalyst bound VALUES row/output width mismatch");
@@ -63,11 +63,35 @@ c::LogicalPlan::Ptr Builder::values(const NativeQueryInput &input) {
                 consume_entries(1);
                 value=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,value,type));
             }
-            require(value->resolved() && value->foldable() && value->deterministic() &&
-                inline_values_->evaluable(value),"Catalyst bound VALUES requires a qualified constant expression");
+            require(value->resolved(),"Catalyst bound VALUES requires resolved cell expressions");
+            inline_table=inline_table && value->foldable() && value->deterministic();
+            materializable=materializable && inline_table && inline_values_->evaluable(value);
             expressions.push_back(std::move(value));
         }
         rows.push_back(std::move(expressions));
+    }
+    if(!inline_table) {
+        // Spark's inline-table input contract is foldable. Keep PG's more
+        // general row expressions in ordinary Projects, evaluated in their
+        // own one-row domains. UNION ALL retains duplicate row occurrences.
+        c::LogicalPlan::Children branches;
+        for(auto &row:rows) {
+            consume_entries(2+row.size());
+            c::Project::ProjectList columns;
+            for(size_t i=0;i<row.size();++i)
+                columns.push_back(c::NodeFactory<c::Alias>::make(access,row[i],output[i]->name()));
+            branches.push_back(c::NodeFactory<c::Project>::make(access,std::move(columns),c::NodeFactory<c::OneRowRelation>::make(access)));
+        }
+        if(branches.size()==1)return branches[0];
+        return c::NodeFactory<c::Union>::make(access,std::move(branches));
+    }
+    if(!materializable) {
+        // An unevaluated cell cannot justify a stronger non-NULL fact than
+        // its expression contract, even if the input declaration says so.
+        for(size_t i=0;i<output.size();++i)
+            if(std::any_of(rows.begin(),rows.end(),[&](const auto &row){return row[i]->nullable();}))
+                output[i]=output[i]->with_nullability(true);
+        return c::NodeFactory<c::ResolvedInlineTable>::make(access,std::move(rows),std::move(output));
     }
     auto local=materialize_constants(std::move(output),std::move(rows));
     bound_values_.emplace(&input,local);
