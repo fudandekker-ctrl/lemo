@@ -279,6 +279,44 @@ protected:
     size_t parameter_hash() const override { return 0; }
 };
 
+// Fixed higherOrderFunctions.scala MapZipWith: one common key type, distinct
+// value types and nullable value parameters for keys absent on either side.
+class MapZipWith final : public TernaryLike<HigherOrderFunction> {
+    struct GCArgs { PreparedOrigin origin; TernaryLike<HigherOrderFunction>::PreparedChildren children; };
+    friend struct NodeFactory<MapZipWith>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, Ptr function) {
+        return {capture_origin(), TernaryLike<HigherOrderFunction>::prepare_children(access, {left, right, function})};
+    }
+public:
+    MapZipWith(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TernaryLike<HigherOrderFunction>(access, std::move(args.origin), std::move(args.children)) {}
+    Ptr left() const { return first(); }
+    Ptr right() const { return second(); }
+    Ptr function() const { return third(); }
+    Children arguments() const override { return {left(), right()}; }
+    InputTypes argument_types() const override { return {NativeInputType::map(), NativeInputType::map()}; }
+    Children functions() const override { return {function()}; }
+    InputTypes function_types() const override { return {NativeInputType::any()}; }
+    Ptr function_for_eval() const { return functions_for_eval()[0]; }
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    TypeCheckResult check_input_data_types() const override;
+    std::string node_name() const override { return "map_zip_with"; }
+    std::string arg_string(size_t limit) const override { return left()->simple_string(limit) + ", " + right()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string code_arguments() const override { return left()->as_code() + ", " + right()->as_code() + ", " + function()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}, {"function", function()->to_json()}}; }
+protected:
+    PlanningBorrow<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
+    Ptr copy_with_children(Children children) const override {
+        auto access = CurrentAccess::get();
+        return NodeFactory<MapZipWith>::make(access, children.at(0), children.at(1), children.at(2));
+    }
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+private:
+    AnnotatedType key_type() const;
+};
+
 class MapFilter final : public MapBasedSimpleHigherOrderFunction {
     struct GCArgs { PreparedOrigin origin; BinaryLike<HigherOrderFunction>::PreparedChildren children; };
     friend struct NodeFactory<MapFilter>;

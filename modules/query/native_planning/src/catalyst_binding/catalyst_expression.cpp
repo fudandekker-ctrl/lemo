@@ -87,6 +87,32 @@ bool comparison_preserves_non_null(const d::LogicalType &type) {
         }
     });
 }
+bool map_key_comparisons_compatible(const d::LogicalType &key_type) {
+    const bool unsupported = d::TypeVisitor::Contains(key_type, [&](const d::LogicalType &type) {
+        // Visit original types: VisitReplace rebuilds containers and can erase
+        // their alias. UNION equality can be NULL for an active NULL member;
+        // nested INTERVAL sort keys are not normalized like SQL equality.
+        if (type.HasAlias() || type.id() == d::LogicalTypeId::UNION || type.id() == d::LogicalTypeId::INTERVAL)
+            return true;
+        // These specialized representations require a separate equality proof.
+        if (type.id() == d::LogicalTypeId::BIGNUM || type.id() == d::LogicalTypeId::BIT ||
+            type.id() == d::LogicalTypeId::TYPE || type.id() == d::LogicalTypeId::GEOMETRY ||
+            type.id() == d::LogicalTypeId::VARIANT) return true;
+        if (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty()) return true;
+        // Same physical dispatch supported by fixed ListSearchOp, which is
+        // called by map_extract_value. This is a type proof, not a value kernel.
+        switch (type.InternalType()) {
+        case d::PhysicalType::BOOL: case d::PhysicalType::INT8: case d::PhysicalType::INT16:
+        case d::PhysicalType::INT32: case d::PhysicalType::INT64: case d::PhysicalType::INT128:
+        case d::PhysicalType::UINT8: case d::PhysicalType::UINT16: case d::PhysicalType::UINT32:
+        case d::PhysicalType::UINT64: case d::PhysicalType::UINT128: case d::PhysicalType::FLOAT:
+        case d::PhysicalType::DOUBLE: case d::PhysicalType::VARCHAR: case d::PhysicalType::INTERVAL:
+        case d::PhysicalType::STRUCT: case d::PhysicalType::LIST: case d::PhysicalType::ARRAY: return false;
+        default: return true;
+        }
+    });
+    return !unsupported;
+}
 } // namespace
 // Each compile owns its lexical frames. The frame contains only native plan
 // definitions; DuckDB owns all per-row/per-element values and execution state.
@@ -359,30 +385,7 @@ bool CatalystExpressionCompiler::map_lookup_rewrite_keys_safe(const c::CreateMap
     if (!key || !key->resolved()) throw std::invalid_argument("map rewrite requires resolved lookup key");
     const auto key_type = d::MapType::KeyType(map.data_type());
     if (!key_type.EqualsIncludingCollation(key->data_type())) throw std::invalid_argument("map lookup key type differs");
-    const bool unsupported = d::TypeVisitor::Contains(key_type, [&](const d::LogicalType &type) {
-        // Visit original types: VisitReplace rebuilds containers and can erase
-        // their alias. UNION equality can be NULL for an active NULL member;
-        // nested INTERVAL sort keys are not normalized like SQL equality.
-        if (type.HasAlias() || type.id() == d::LogicalTypeId::UNION || type.id() == d::LogicalTypeId::INTERVAL)
-            return true;
-        // These specialized representations require a separate equality proof.
-        if (type.id() == d::LogicalTypeId::BIGNUM || type.id() == d::LogicalTypeId::BIT ||
-            type.id() == d::LogicalTypeId::TYPE || type.id() == d::LogicalTypeId::GEOMETRY ||
-            type.id() == d::LogicalTypeId::VARIANT) return true;
-        if (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty()) return true;
-        // Same physical dispatch supported by fixed ListSearchOp, which is
-        // called by map_extract_value. This is a type proof, not a value kernel.
-        switch (type.InternalType()) {
-        case d::PhysicalType::BOOL: case d::PhysicalType::INT8: case d::PhysicalType::INT16:
-        case d::PhysicalType::INT32: case d::PhysicalType::INT64: case d::PhysicalType::INT128:
-        case d::PhysicalType::UINT8: case d::PhysicalType::UINT16: case d::PhysicalType::UINT32:
-        case d::PhysicalType::UINT64: case d::PhysicalType::UINT128: case d::PhysicalType::FLOAT:
-        case d::PhysicalType::DOUBLE: case d::PhysicalType::VARCHAR: case d::PhysicalType::INTERVAL:
-        case d::PhysicalType::STRUCT: case d::PhysicalType::LIST: case d::PhysicalType::ARRAY: return false;
-        default: return true;
-        }
-    });
-    if (unsupported) return false;
+    if (!map_key_comparisons_compatible(key_type)) return false;
     auto equality = bind_native_comparison(connection_, d::make_uniq<d::BoundReferenceExpression>(key_type, 0),
         d::make_uniq<d::BoundReferenceExpression>(key_type, 1), d::ExpressionType::COMPARE_EQUAL);
     const auto *comparison = dynamic_cast<const d::BoundFunctionExpression *>(equality.get());
@@ -769,6 +772,103 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         // Spark evaluates right only after a non-NULL left, and evaluates the
         // body only after both containers are non-NULL. list_zip itself treats
         // a NULL array as empty, so it must stay inside both native CASE guards.
+        result = bind_native_lambda_invoke(connection_, std::move(left),
+            null_guard(left_type, std::move(right_invocation)), std::move(left_scope.native_captures));
+    } else if (auto zip = access.cast<const c::MapZipWith>(expression)) {
+        if (!zip->check_input_data_types().is_success())
+            throw std::invalid_argument("MapZipWith requires two MAP inputs with identical prepared key types");
+        const auto lambda = access.cast<const c::LambdaFunction>(zip->function());
+        if (!lambda || lambda->arguments().size() != 3)
+            throw std::invalid_argument("MapZipWith requires a ternary lambda");
+        std::vector<execution::PlanningBorrow<const c::NamedLambdaVariable>> parameters;
+        (void)zip->bind([&](const c::Expression::Ptr &function, const c::HigherOrderFunction::ArgumentTypes &expected) {
+            if (function != zip->function() || expected.size() != 3)
+                throw std::invalid_argument("MapZipWith lambda differs from its bound input contract");
+            for (size_t i = 0; i < expected.size(); ++i) {
+                const auto variable = access.cast<const c::NamedLambdaVariable>(lambda->arguments()[i]);
+                if (!variable || (expected[i].second && !variable->nullable()) ||
+                    !variable->data_type().EqualsIncludingCollation(expected[i].first.native_type) ||
+                    !c::same_type_annotations(variable->type_annotations(), expected[i].first.annotations))
+                    throw std::invalid_argument("MapZipWith lambda parameter differs from its key/value NULL contract");
+                for (const auto &previous : parameters) if (previous->expr_id() == variable->expr_id())
+                    throw std::invalid_argument("MapZipWith lambda parameters share an identity");
+                parameters.push_back(variable);
+            }
+            return lambda;
+        });
+        const auto key_type = parameters[0]->data_type();
+        // map_concat uses native Value equality, map_extract_value uses the
+        // ListSearchOp kernels. Keep only domains with the same equivalence;
+        // collations, aliases, nested INTERVAL and specialized representations
+        // require separate native evidence. Spark also excludes MAP keys.
+        if (!map_key_comparisons_compatible(key_type) ||
+            d::TypeVisitor::Contains(key_type, [](const d::LogicalType &type) {
+                return type.HasExtensionInfo() || type.id() == d::LogicalTypeId::MAP;
+            }))
+            throw std::invalid_argument("MapZipWith key domain requires compatible native union and lookup comparison");
+        auto left = compile_child(zip->left());
+        const auto left_type = left->GetReturnType();
+        CompilationScope left_scope;
+        left_scope.parent = &scope; left_scope.slots = {left_type};
+        auto right = compile_bound(zip->right(), left_scope);
+        const auto right_type = right->GetReturnType();
+        CompilationScope right_scope;
+        right_scope.parent = &left_scope; right_scope.slots = {right_type, left_type};
+        right_scope.native_captures.push_back(d::make_uniq<d::BoundReferenceExpression>(left_type, 0));
+        const auto keys = [&](d::unique_ptr<d::Expression> map) {
+            d::vector<d::unique_ptr<d::Expression>> args;
+            args.push_back(std::move(map));
+            return bind_native_scalar(connection_, "main", "map_keys", std::move(args));
+        };
+        const auto marker_map = [&](const d::LogicalType &type, d::idx_t slot) {
+            auto input = keys(d::make_uniq<d::BoundReferenceExpression>(type, slot));
+            d::vector<d::unique_ptr<d::Expression>> fields;
+            fields.push_back(d::make_uniq<d::BoundReferenceExpression>(key_type, 0));
+            fields.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::BOOLEAN)));
+            auto entry = bind_native_struct(connection_, {"key", "value"}, std::move(fields));
+            auto entries = bind_native_list_transform(connection_, std::move(input), std::move(entry), 1, {});
+            d::vector<d::unique_ptr<d::Expression>> args;
+            args.push_back(std::move(entries));
+            return bind_native_scalar(connection_, "main", "map_from_entries", std::move(args));
+        };
+        // Only the key-only marker maps share a value type. Never cast the
+        // original values to a common type just to discover the union of keys.
+        d::vector<d::unique_ptr<d::Expression>> maps;
+        maps.push_back(marker_map(left_type, 1));
+        maps.push_back(marker_map(right_type, 0));
+        auto union_keys = keys(bind_native_scalar(connection_, "main", "map_concat", std::move(maps)));
+        CompilationScope local;
+        local.parent = &right_scope; local.slots = {key_type, left_type, right_type};
+        local.native_captures.push_back(d::make_uniq<d::BoundReferenceExpression>(left_type, 1));
+        local.native_captures.push_back(d::make_uniq<d::BoundReferenceExpression>(right_type, 0));
+        local.parameters.push_back({parameters[0], d::make_uniq<d::BoundReferenceExpression>(key_type, 0)});
+        for (size_t i = 1; i < parameters.size(); ++i) {
+            d::vector<d::unique_ptr<d::Expression>> args;
+            args.push_back(d::make_uniq<d::BoundReferenceExpression>(local.slots[i], i));
+            args.push_back(d::make_uniq<d::BoundReferenceExpression>(key_type, 0));
+            auto value = bind_native_scalar(connection_, "main", "map_extract_value", std::move(args));
+            if (!value->GetReturnType().EqualsIncludingCollation(parameters[i]->data_type()))
+                throw std::invalid_argument("MapZipWith native lookup changed a value type");
+            local.parameters.push_back({parameters[i], std::move(value)});
+        }
+        auto body = compile_bound(zip->function_for_eval(), local);
+        d::vector<d::unique_ptr<d::Expression>> fields;
+        fields.push_back(local.parameters[0].expression->Copy());
+        fields.push_back(std::move(body));
+        auto entry = bind_native_struct(connection_, {"key", "value"}, std::move(fields));
+        auto entries = bind_native_list_transform(connection_, std::move(union_keys), std::move(entry), 1,
+            std::move(local.native_captures));
+        d::vector<d::unique_ptr<d::Expression>> args;
+        args.push_back(std::move(entries));
+        auto transformed = bind_native_scalar(connection_, "main", "map_from_entries", std::move(args));
+        const auto null_guard = [&](const d::LogicalType &type, d::unique_ptr<d::Expression> value) {
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(zip->data_type())), std::move(value));
+        };
+        auto right_invocation = bind_native_lambda_invoke(connection_, std::move(right),
+            null_guard(right_type, std::move(transformed)), std::move(right_scope.native_captures));
         result = bind_native_lambda_invoke(connection_, std::move(left),
             null_guard(left_type, std::move(right_invocation)), std::move(left_scope.native_captures));
     } else if (auto aggregate = access.cast<const c::ArrayAggregate>(expression)) {
