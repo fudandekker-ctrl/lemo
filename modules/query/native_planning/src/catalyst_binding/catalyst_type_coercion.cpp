@@ -130,6 +130,8 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
     }
     if (dynamic_cast<const c::Base64Encode *>(&*expression) || dynamic_cast<const c::FindInSet *>(&*expression) ||
         dynamic_cast<const c::ArrayAggregate *>(&*expression) || dynamic_cast<const c::ArrayContains *>(&*expression) ||
+        dynamic_cast<const c::ArrayDistinct *>(&*expression) || dynamic_cast<const c::ArrayUnion *>(&*expression) ||
+        dynamic_cast<const c::ArrayIntersect *>(&*expression) || dynamic_cast<const c::ArrayExcept *>(&*expression) ||
         dynamic_cast<const c::ArrayMin *>(&*expression) || dynamic_cast<const c::ArrayMax *>(&*expression) ||
         dynamic_cast<const c::ArrayJoin *>(&*expression) || dynamic_cast<const c::ArrayRemove *>(&*expression) || dynamic_cast<const c::ArrayRepeat *>(&*expression) || dynamic_cast<const c::Slice *>(&*expression) || dynamic_cast<const c::Reverse *>(&*expression) || dynamic_cast<const c::Flatten *>(&*expression) ||
         dynamic_cast<const c::ArrayPosition *>(&*expression) || dynamic_cast<const c::ArraysOverlap *>(&*expression) ||

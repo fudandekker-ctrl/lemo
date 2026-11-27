@@ -992,6 +992,18 @@ Window实际输出Hash(R)，DISTINCT完整G包含R且捕获的ClusteredDistribut
 
 **源码依据与差异。** 固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的按位置/occurrence Union机制与原Analyzer WidenSetOperationTypes保持，局部类型/转换采用固定DuckDB2.0.0。实读校验和为`7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`的归档中bind_setop_node.cpp（实际children逐列ForceMax）、plan_setop.cpp（必要Cast投影）及types.cpp（ForceMax/DecimalSizeCheck），并复核已有widen_set_operation_test的类型服务/独立SQL断言源码；未运行它们或全部上游suite。仅桥位置采用原生共同类型，其余PG已定列保原适配；不迁JVM计算、不重新解析业务SQL、不引入另一个planner。
 
+
+**UNION ALL → 上层 Aggregate／HAVING（配套断言源码，未运行）。** 在`2ec82d2d23821c993c5c9bed68c2fc455f73e0db`上沿实际生产链复核后，未确认新增产品机制缺口，本包只补断言及状态文档，不改产品实现。派生字段保实际ExprId/native类型，`Builder.aggregate`按实际参数绑定原生函数；HAVING在聚合之后使用实际结果槽；`native_rdd_execution`为Aggregate选取真实`aggregate->parent()`及其schema，`native_rdd_planning_compile`的`immediate_aggregate_parent`承接计算后的Union边界，沿原Partial/Final状态资格、PP/RDD/Task交接。Union不继承各分支的Single/Hash证明；即使两侧Window各自Single，合并后的普通分组仍须按原EnsureRequirements准备真实新分布。公开HUGEINT→DECIMAL桥留在最终输出。HUGEINT参数资格不等于键资格：GROUP BY及COUNT(DISTINCT)引入的HUGEINT键继续拒绝，无新增描述、协议、Stage、Shuffle捷径或资格放宽。
+
+| 断言依据检查点 | 原生产入口／观察位置 | 独立预期与保留范围 |
+|---|---|---|
+| 普通BIGINT键分组／全局SUM、MAX、COUNT(w)、COUNT(*)及HAVING | 真实Builder及`NativeReadPlanningApplication.compile`，实际聚合参数、HAVING槽、输出Cast与Task片段 | 参数保HUGEINT、最终才导出；固定Spark AggUtils保Partial/Final，原生函数/状态由DuckDB绑定恢复 |
+| 混合BIGINT、嵌套Union、typed NULL、空侧、全空全局／分组、全NULL、HAVING淘汰、Single Window两侧 | 既有`union_native_bridge_query`组合派生Aggregate；正式入口默认／可选清理关闭 | 不把Union分支Hash/Single提升为Union整体证明；非空正例核实际Hash数，并恢复真实片段逐项对照四个Partial导出／Final合并状态身份（含非空全局），空输入保全局一行与分组零行语义 |
+| HUGEINT分组及COUNT(DISTINCT w) | 正式compile拒绝并在同application继续编译合法payload聚合 | 沿现有键门禁拒绝，不把负例转成可执行能力，不给其他集合开放HUGEINT键 |
+| 结果袋与冻结制品 | 原双Worker `--aggregate`夹具、原始重复Parquet文件上的独立SQL，双向EXCEPT ALL及encode重比 | 参考SQL独立计算Union和上层聚合，公开CAST仅在最终SELECT；不以编译器LP或实际结果生成expected |
+
+新增`union_aggregate_consumer_query`的11类组合由Builder、正式compile与双Worker断言共同覆盖；Builder单独核原生参数、Union occurrence、分组域、HAVING和公开桥位置，正式compile保原状态消费者与必要Exchange。源码依据实读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`AggUtils.planAggregateWithoutDistinct`、`UnionExec`和`SetOperationSuite`相关分组/Union断言；固定DuckDB2.0.0上述归档的`sum.cpp` INT128分支以HUGEINT输入、HUGEINT累加值及HUGEINT结果实现原生SUM。分布机制复用Spark适配，局部求值/状态仍归DuckDB；未审或运行全部上游suite。完整隔离源码快照独立静态复审已完成，状态片段断言补强及每片段独立恢复连接修订已复核，无剩余可操作问题；全部新增断言未编译、未测试、未运行runner，不能据此宣称该组合获得运行资格。原CORE-GENERAL-WINDOW-INPUT的运行、取消恢复/GC及性能证据缺口保持。
+
 <a id="native-window-join-consumers"></a>
 #### Window 结果到上层 SHJ/SMJ（源码接通，未运行）
 

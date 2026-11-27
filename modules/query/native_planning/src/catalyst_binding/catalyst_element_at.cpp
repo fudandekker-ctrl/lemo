@@ -463,6 +463,45 @@ Native bind_native_array_join(d::Connection &connection, Native array, Native de
     for (auto index : captures) args.push_back(reference(input_types[index], index));
     return invoke(connection, std::move(outer), std::move(args));
 }
+Native bind_native_array_set(d::Connection &connection, NativeArraySetKind kind, Native array, Native other,
+        const std::vector<d::LogicalType> &input_types) {
+    if (!array) throw std::invalid_argument("array set operation requires its array");
+    const auto original = array->GetReturnType();
+    if (original.id() != d::LogicalTypeId::LIST && original.id() != d::LogicalTypeId::ARRAY)
+        throw std::invalid_argument("array set operation requires a prepared array");
+    const auto output = original.id() == d::LogicalTypeId::LIST ? original :
+        d::LogicalType::LIST(d::ArrayType::GetChildType(original));
+    array = bind_native_cast(connection, std::move(array), output);
+    if (kind == NativeArraySetKind::Distinct) {
+        if (other) throw std::invalid_argument("ArrayDistinct has only one operand");
+        return call(connection, "list_distinct_stable", std::move(array));
+    }
+    if (!other) throw std::invalid_argument("binary array set operation requires both operands");
+    other = bind_native_cast(connection, std::move(other), output);
+    std::vector<d::idx_t> captures;
+    input_references(*other, [&](d::BoundReferenceExpression &ref) {
+        const auto index = ref.Index();
+        if (index >= input_types.size() || !ref.GetReturnType().EqualsIncludingCollation(input_types[index]))
+            throw std::invalid_argument("array set right reference differs from lexical input layout");
+        if (std::find(captures.begin(), captures.end(), index) == captures.end()) captures.push_back(index);
+    });
+    input_references(*other, [&](d::BoundReferenceExpression &ref) {
+        ref.IndexMutable() = captures.size() - 1 -
+            (std::find(captures.begin(), captures.end(), ref.Index()) - captures.begin());
+    });
+    d::vector<Native> args; args.push_back(reference(output, 1)); args.push_back(reference(output, 0));
+    const auto name = kind == NativeArraySetKind::Union ? "list_union_stable" :
+        kind == NativeArraySetKind::Intersect ? "list_intersect_stable" : "list_except_stable";
+    auto body = bind_native_scalar(connection, "main", name, std::move(args));
+    d::vector<Native> inner;
+    inner.push_back(reference(output, captures.size())); inner.push_back(std::move(other));
+    auto selected = invoke(connection, std::move(body), std::move(inner));
+    Native guarded = d::make_uniq<d::BoundCaseExpression>(null_test(reference(output, captures.size())),
+        constant(d::Value(output)), std::move(selected));
+    d::vector<Native> outer; outer.push_back(std::move(array));
+    for (auto index : captures) outer.push_back(reference(input_types[index], index));
+    return invoke(connection, std::move(guarded), std::move(outer));
+}
 Native bind_native_array_search(d::Connection &connection, NativeArraySearchKind kind, Native array, Native value,
         const std::vector<d::LogicalType> &input_types) {
     if (!array || !value) throw std::invalid_argument("native array search requires both operands");

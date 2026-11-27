@@ -290,6 +290,39 @@ inline NativeQuery union_native_bridge_query(const TableDefinition &source,unsig
     return query;
 }
 
+// UNION ALL native payload -> ordinary Aggregate/HAVING. Profiles:
+// 0 grouped; 1 global; 2 mixed BIGINT; 3 nested Union; 4 typed NULL side;
+// 5 empty side; 6 empty/global; 7 all-NULL payload; 8 HAVING removes all;
+// 9 Single Window branches (their Union is not Single); 10 empty/grouped.
+inline NativeQuery union_aggregate_consumer_query(const TableDefinition &source,unsigned profile) {
+    auto query=union_native_bridge_query(source,profile==2?1:profile==3?4:profile==4?3:profile==5?8:profile==9?9:0);
+    if(profile==6 || profile==10)for(size_t i:{size_t(0),size_t(1)})
+        query.native_blocks[i].filter=comparison_expression("=",integer_expression(0),integer_expression(1));
+    if(profile==7)for(size_t i:{size_t(0),size_t(1)})
+        query.native_blocks[i].windows[0].arguments={null_expression({TypeKind::BigInt})};
+    const auto child=query.native_root;
+    const auto schema=query.native_blocks[child-1].output_schema;
+    query.native_blocks[child-1].parent=uint32_t(query.native_blocks.size()+1);
+    NativeQueryBlock outer;outer.inputs={{0,child,"united",schema}};outer.aggregation=true;
+    const auto g=bind_column(1,"united",schema,"g"),w=bind_column(1,"united",schema,"w");
+    if(profile!=1 && profile!=6)outer.groups={g};
+    const DataType wide{TypeKind::Decimal,38,0},bigint{TypeKind::BigInt};
+    outer.aggregates={{"sum",wide,{w},false,{}},{"max",wide,{w},false,{}},
+        {"count",bigint,{w},false,{}},{"count_star",bigint,{},false,{}}};
+    const auto total=aggregate_reference(wide,1,true),maximum=aggregate_reference(wide,2,true),
+        nonnull=aggregate_reference(bigint,3,false),rows=aggregate_reference(bigint,4,false);
+    if(!outer.groups.empty())outer.projections.push_back({"g",g});
+    outer.projections.insert(outer.projections.end(),{{"total",total},{"maximum",maximum},{"nonnull",nonnull},{"n",rows}});
+    outer.having=profile==6?comparison_expression("=",rows,integer_expression(0)):
+        profile==7 || profile==10?comparison_expression(">",rows,integer_expression(0)):
+        profile==8?comparison_expression(">",rows,integer_expression(100000)):
+        comparison_expression(">",maximum,integer_expression(1));
+    for(const auto &projection:outer.projections)outer.output_schema.push_back({uint32_t(outer.output_schema.size()+1),
+        projection.name,projection.expression->type,projection.expression->nullable});
+    query.native_blocks.push_back(std::move(outer));query.native_root=uint32_t(query.native_blocks.size());
+    return query;
+}
+
 // Existing derived-block contract; no SQL parsing or second planner.
 // 0 both Window; 1/8 one side; 2 complete Single; 3 composite tuple;
 // 4 unrelated Join key (real new Exchange); 5/10 empty runtime side;

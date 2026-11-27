@@ -1106,6 +1106,62 @@ void run_aggregate(const Directory &directory) {
         check_window_bag(compiled,expected);
     }
 
+    // UNION ALL payloads remain native through a second aggregation and
+    // HAVING. The oracle uses the original duplicate file bag, never typed LP.
+    for(unsigned profile=0;profile<11;++profile)for(bool disable_cleanup:{false,true}) {
+        const auto query=test::union_aggregate_consumer_query(fixed,profile);
+        auto conf=set_conf(false,false);
+        if(disable_cleanup)conf->set_conf_string("spark.sql.optimizer.excludedRules",
+            "org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.CollapseProject,"
+            "org.apache.spark.sql.catalyst.optimizer.NullPropagation,org.apache.spark.sql.catalyst.optimizer.PushFoldableIntoBranches,"
+            "org.apache.spark.sql.catalyst.optimizer.RewritePredicateSubquery");
+        const auto configured=[disable_cleanup](e::PlanningOwnerAccess &access) {
+            NativeReadSessionOptions options;options.preparations.exchange_reuse=false;
+            options.preparations.replace_hash_with_sort_aggregate=false;
+            options.preparations.requirements.num_shuffle_partitions=2;
+            options.preparations.requirements.default_num_shuffle_partitions=2;
+            if(disable_cleanup) {
+                options.preparations.remove_redundant_projects=false;
+                options.preparations.ordering_aware_limit_offset=false;
+                options.preparations.remove_redundant_sorts=false;
+                options.preparations.remove_redundant_window_group_limits=false;
+                options.preparations.optimize_out_repartition=false;
+            }
+            return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
+        };
+        const auto plan_id=serial+8100;
+        auto compiled=application.compile(query,{{"union_bridge",fixed}},conf,configured,
+            {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},query.native_blocks.back().output_schema);
+        const auto branch=[&](bool right) {
+            const auto window=std::string("sum(")+(profile==7?"CAST(NULL AS BIGINT)":"value")+
+                ") OVER ("+(profile==9?"":"PARTITION BY grp ")+"ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
+            const auto value=right && profile==2?std::string("value"):
+                right && profile==4?std::string("CAST(NULL AS BIGINT)"):window;
+            const auto filter=profile==6 || profile==10?" WHERE FALSE":
+                right?(profile==5?" WHERE value>100000":" WHERE value>15"):"";
+            return "SELECT grp AS g,"+value+" AS w FROM "+scan+filter;
+        };
+        auto native="("+branch(false)+") UNION ALL ("+branch(true)+")";
+        if(profile==3)native="("+native+") UNION ALL ("+branch(false)+")";
+        const bool global=profile==1 || profile==6;
+        const auto having=profile==6?"count(*)=0":profile==7 || profile==10?"count(*)>0":
+            profile==8?"count(*)>100000":"max(w)>1";
+        const auto expected=std::string("SELECT ")+(global?"":"g,")+
+            "CAST(sum(w) AS DECIMAL(38,0)),CAST(max(w) AS DECIMAL(38,0)),count(w),count(*) FROM ("+
+            native+") united"+(global?"":" GROUP BY g")+" HAVING "+having;
+        const auto artifact=encode_plan(compiled.query,"union-aggregate-replay");
+        test::RegisteredCoordinator coordinator(directory.path/("union-aggregate-"+std::to_string(serial++)),
+            {first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(compiled.query);
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "UNION ALL to Aggregate/HAVING changed the independent NULL/empty/duplicate/native-payload bag");
+        check(encode_plan(compiled.query,"union-aggregate-replay")==artifact,
+            "UNION aggregate mutated its frozen artifact or native aggregate state bindings");
+    }
+
     // Derived Window -> SHJ/SMJ. The oracle evaluates the original source
     // bags independently; it never consumes the compiler's chosen Join plan.
     for(bool hash:{false,true})for(unsigned profile=0;profile<11;++profile)

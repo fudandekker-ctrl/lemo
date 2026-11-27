@@ -9,6 +9,7 @@
 #include "lemo/master/query_service.hpp"
 #include "lemo/native_planning/analysis.hpp"
 #include "lemo/plan/source_binding.hpp"
+#include "lemo/plan/physical_types.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -61,6 +62,8 @@ struct Recovery {
     std::shared_ptr<const ExecutionPlanSnapshot> installed_result;
     std::optional<uint32_t> shared_producer;
     size_t result_preparations = 0;
+    std::optional<bool> direct_join_receipt;
+    bool direct_join_prepared = false;
 
     void report_installed_branches(const ExecutionPlanSnapshot &base, const ExecutionPlanSnapshot &installed) {
         const auto ready = root / "aqe-post-install-ready";
@@ -204,7 +207,12 @@ public:
             e::adaptive::StageMaterializationSubmission::Ptr result) override {
         return next_->result_submitted(access, controller, result);
     }
-    std::optional<bool> take_result_admission() override { return next_->take_result_admission(); }
+    std::optional<bool> take_result_admission() override {
+        auto receipt = next_->take_result_admission();
+        if (recovery_->scenario == PgAqeScenario::DirectJoin && recovery_->direct_join_prepared && receipt)
+            recovery_->direct_join_receipt = receipt;
+        return receipt;
+    }
     e::SparkPlan::Ptr result_fallback(e::PlanningOwnerAccess &access) const override {
         return next_->result_fallback(access);
     }
@@ -221,6 +229,17 @@ public:
                 require(materialized == tasks, "AQE prepared Result with incomplete branch materialization");
             }
             ++recovery_->result_preparations;
+        }
+        if (recovery_->scenario == PgAqeScenario::DirectJoin && stage == base->plan().result_stage) {
+            require(recovery_->selected.size() == 2,
+                "direct Join preparation must see both actual Shuffle materializations");
+            recovery_->direct_join_prepared = true;
+            std::cout << "PG_DIRECT_JOIN_PREPARE stage=" << stage
+                << " sources=" << recovery_->selected.size()
+                << " provisional_graph=" << bool(controller->provisional_replan_plan())
+                << " provisional_result=" << bool(controller->provisional_result_plan()) << std::endl;
+            if (fs::remove(recovery_->root / "direct-join-inject-failure"))
+                throw physical::InvalidPhysicalPlan("direct Join fixture injected candidate failure");
         }
         return next_->prepare(access, controller, std::move(base), stage, parallelism);
     }
@@ -242,7 +261,9 @@ public:
             std::shared_ptr<const ExecutionPlanSnapshot> base,
             std::shared_ptr<const ExecutionPlanSnapshot> proposed, bool installed) override {
         next_->finish(access, controller, base, proposed, installed);
-        if (recovery_->scenario == PgAqeScenario::PostInstallCancel) {
+        if (recovery_->scenario == PgAqeScenario::DirectJoin) {
+            if (installed) recovery_->installed_result = proposed;
+        } else if (recovery_->scenario == PgAqeScenario::PostInstallCancel) {
             if (installed) recovery_->report_installed_branches(*base, *proposed);
         } else if (recovery_->scenario == PgAqeScenario::ResultRetentionLoss ||
                 recovery_->scenario == PgAqeScenario::ResultReadLoss || recovery_->scenario == PgAqeScenario::SiblingOrder) {
@@ -350,6 +371,47 @@ public:
         }
         require(recovery_->scenario != PgAqeScenario::InstallCancel && recovery_->scenario != PgAqeScenario::PostInstallCancel,
             "cancelled PG graph published a result");
+        if (recovery_->scenario == PgAqeScenario::DirectJoin) {
+            require(recovery_->direct_join_prepared && recovery_->direct_join_receipt && recovery_->installed_result,
+                "direct Join did not finish its post-materialization decision and install the source graph");
+            const auto &effective = recovery_->installed_result;
+            const auto &plan = effective->plan();
+            size_t result_tasks = 0;
+            for (const auto &attempt : coordinator.attempts()) {
+                const auto &id = attempt.identity;
+                if (id.query_id != coordinator.query_id()) continue;
+                require(id.attempt_id == 0, "direct Join unexpectedly retried a Task");
+                if (id.stage_id == plan.result_stage && attempt.state == "selected") ++result_tasks;
+            }
+            const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(),
+                [&](const auto &value) { return value.id == plan.result_stage; });
+            require(stage != plan.stages.end() && result_tasks == stage->tasks.size(),
+                "direct Join did not select the effective Result task domain");
+            std::ofstream blocks(recovery_->root / "direct-join-expected-blocks.txt");
+            for (const auto &task : stage->tasks) {
+                require(task.inputs.size() == 2, "direct Join needs two Shuffle input domains");
+                for (const auto &input : task.inputs) {
+                    require(input.producer && input.shuffle, "direct Join requires actual shared-map read descriptors");
+                    const auto &source = recovery_->selected.at(input.producer->stage_id);
+                    const auto &read = *input.shuffle;
+                    require(read.map_begin == 0 && read.map_end == source->statistics.selected.size(),
+                        "direct Join fixture expects the complete mapper domain");
+                    for (const auto &map : source->blocks.producers)
+                        for (const auto &file : map->outputs)
+                            if (file.port == input.producer->port && file.rows && file.bytes &&
+                                    file.partition >= input.producer->partition && file.partition < read.bucket_end)
+                                blocks << task.id << ' ' << map->identity.stage_id << ' ' << map->identity.task_id
+                                    << ' ' << map->identity.attempt_id << ' ' << file.partition << '\n';
+                }
+            }
+            blocks.close();
+            require(bool(blocks), "could not record the effective EP Shuffle blocks");
+            std::cout << "PG_DIRECT_JOIN_AQE query=" << coordinator.query_id()
+                << " result_stage=" << plan.result_stage << " original=" << original->sha256()
+                << " effective=" << effective->sha256() << " installed=" << bool(recovery_->installed_result)
+                << " result_tasks=" << result_tasks << std::endl;
+            return result;
+        }
         if (recovery_->scenario == PgAqeScenario::ResultReadLoss || recovery_->scenario == PgAqeScenario::SiblingOrder) {
             require(recovery_->installed_result && result.remote_files.size() > 1,
                 "read failure fixture needs installed graph and multiple held Result partitions");
@@ -492,7 +554,8 @@ void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> file
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     NativeReadPlanningApplication application(runtime, context);
     auto lower = [&](const NativeQuery &query, uint32_t partitions, const std::string &, const PlanningCheck &check) {
-        auto preparation = prepare_native_read_query(query, partitions, native_entry_options(), true, false, true);
+        const bool direct_join = scenario == PgAqeScenario::DirectJoin;
+        auto preparation = prepare_native_read_query(query, partitions, native_entry_options(), true, direct_join, !direct_join);
         auto recovery = std::make_shared<Recovery>();
         recovery->root = root;
         recovery->scenario = scenario;
@@ -503,9 +566,13 @@ void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> file
             auto &join = options.session.planner.join_selection.join_selection;
             join.auto_broadcast_join_threshold = -1;
             join.adaptive_auto_broadcast_join_threshold = -1;
-            auto rule = c::NodeFactory<RewriteSharedBranches>::make(access);
-            options.session.adaptive_rules = c::NodeFactory<e::adaptive::AdaptiveRulesHolder>::make(access,
-                e::adaptive::AdaptiveRulesHolder::PhysicalRules{rule});
+            if (recovery->scenario == PgAqeScenario::DirectJoin) {
+                options.source_coalesced_aqe = true;
+            } else {
+                auto rule = c::NodeFactory<RewriteSharedBranches>::make(access);
+                options.session.adaptive_rules = c::NodeFactory<e::adaptive::AdaptiveRulesHolder>::make(access,
+                    e::adaptive::AdaptiveRulesHolder::PhysicalRules{rule});
+            }
             options.decorate_source_revision = [recovery](NativeAdaptiveRevisionDriverFactory driver) {
                 return [driver = std::move(driver), recovery](auto &owner, auto controller, auto base) {
                     return std::make_unique<RecoveryRevision>(driver(owner, controller, std::move(base)), recovery);

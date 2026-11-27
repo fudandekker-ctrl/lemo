@@ -167,6 +167,12 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 current=narrow->parent();
             }
         }
+        if (const auto join = e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(region.boundary)) {
+            for (auto input : {join->left_input(), join->right_input()}) {
+                const auto sort = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input);
+                if (sort && sort->sort_binding()) record_sort(sort);
+            }
+        }
         if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary); window_hash_reader(window))
             record_sort(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(window->parent()));
         if(const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(region.boundary))

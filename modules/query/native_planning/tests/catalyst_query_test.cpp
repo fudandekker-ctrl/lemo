@@ -1563,6 +1563,53 @@ void union_native_return_bridge(d::Connection &connection) {
     check(build_catalyst_query(connection,test::union_native_bridge_query(source,0))->output()[1]->data_type()==d::LogicalType::DECIMAL(38,0),
         "native UNION return binding must remain query-local after failure");
 }
+void union_aggregate_consumers(d::Connection &connection) {
+    const TableDefinition source({"union-aggregate-must-not-open.parquet"},
+        {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+    for(unsigned profile=0;profile<11;++profile) {
+        const auto query=test::union_aggregate_consumer_query(source,profile);
+        const auto plan=build_catalyst_query(connection,query);
+        size_t unions=0,aggregates=0,calls=0,exports=0,having=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto united=planning_cast<const c::Union>(node)) {
+                ++unions;check(united->output()[1]->data_type()==d::LogicalType::HUGEINT,
+                    "outer aggregate must consume the actual native UNION payload");
+            }
+            if(const auto aggregate=planning_cast<const c::Aggregate>(node)) {
+                ++aggregates;
+                check(aggregate->grouping_expressions().size()==(profile==1 || profile==6?0u:1u),
+                    "UNION consumer lost its original global/grouped domain");
+                for(const auto &group:aggregate->grouping_expressions())check(group->data_type()==d::LogicalType::BIGINT,
+                    "ordinary grouping must not turn the HUGEINT payload into a key");
+            }
+            if(const auto filter=planning_cast<const c::Filter>(node))
+                if(planning_cast<const c::Aggregate>(filter->child())) {
+                    ++having;check(filter->condition()->data_type()==d::LogicalType::BOOLEAN,
+                        "HAVING must bind against actual aggregate result slots");
+                }
+            for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &value) {
+                if(const auto call=planning_cast<const c::AggregateExpression>(value); call && planning_cast<const c::Aggregate>(node)) {
+                    ++calls;
+                    for(const auto &argument:call->aggregate_function()->children())
+                        check(argument->data_type()==d::LogicalType::HUGEINT,
+                            "SUM/MAX/COUNT arguments must retain native UNION types before state binding");
+                }
+                if(const auto cast=planning_cast<const c::Cast>(value))
+                    if(cast->child()->data_type()==d::LogicalType::HUGEINT && cast->data_type()==d::LogicalType::DECIMAL(38,0)) {
+                        ++exports;check(node==plan && cast->native_binding(),
+                            "public bridge must stay after Aggregate/HAVING, outside native UNION/state computation");
+                    }
+            });
+        });
+        check(unions==(profile==3?2u:1u) && aggregates==1 && calls==4 && exports==2 && having==1,
+            "UNION Aggregate/HAVING must retain all native calls, occurrences and final bridges");
+        const auto &schema=query.native_blocks.back().output_schema;
+        for(size_t i=0;i<schema.size();++i)check(plan->output()[i]->data_type()==decode_duckdb_type(schema[i].type),
+            "UNION aggregate changed its public result schema");
+        validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+    }
+}
 void source_free(d::Connection &connection) {
     TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
     test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
@@ -1584,7 +1631,7 @@ int main(int argc,char **argv) {
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
                 {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
-                 {"union_native_return_bridge",union_native_return_bridge},{"source_free",source_free}};
+                 {"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"source_free",source_free}};
             std::string failures;
             for(const auto &test:cases)try { test.second(connection); }
             catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }

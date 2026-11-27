@@ -1357,6 +1357,24 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
             for (const auto &input : parquet_parts)
                 runtime_inputs->register_parquet_parts(input.first,input.second);
+            if (lemo_query_trace_enabled()) for (const auto &input : *shared_routes) {
+                const auto index = input.first;
+                const auto &block = input.second.second;
+                const auto trace_input = [&](const std::string &path) {
+                    capture_log([&] {
+                        LogRecord record("worker", "shuffle_inputs", "DEBUG", "shuffle_block_link");
+                        record.context(task_log_context(spec.identity)).field("input_path", path)
+                            .field("producer_stage", block.producer.stage_id)
+                            .field("map_task", block.producer.task_id)
+                            .field("map_attempt", block.producer.attempt_id)
+                            .field("bucket", block.bucket);
+                        emit_log(std::cout, std::move(record));
+                    });
+                };
+                if (const auto *parts = runtime_inputs->parquet_parts(index)) {
+                    for (const auto &part : *parts) trace_input(part.first);
+                } else trace_input(runtime_inputs->location(index));
+            }
             const auto finish_inputs = [&] {
                 try {memory_prefetch->finish();window->finish();}
                 catch (const ShuffleFetchFailure &error) {

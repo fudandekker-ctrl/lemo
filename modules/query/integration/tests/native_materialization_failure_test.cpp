@@ -1,4 +1,5 @@
 #include "lemo/cli/native_materialization_failure.hpp"
+#include "lemo/plan/physical_types.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/transport/grpc.hpp"
@@ -61,6 +62,7 @@ void closed_stock_runtime_producers() {
     retained_original(std::runtime_error("stage failure"));
     retained_original(std::logic_error("stage state failure"));
     retained_original(std::invalid_argument("invalid output layout"));
+    retained_original(physical::InvalidPhysicalPlan("invalid candidate layout"));
     retained_original(std::system_error(std::make_error_code(std::errc::io_error), "native IO"));
     auto query_error = std::make_exception_ptr(DuckDBQueryError("engine execute failure", DuckDBQueryPhase::Execute, DUCKDB_ERROR_CONVERSION));
     retained_original<DuckDBQueryError>(query_error, [](const DuckDBQueryError &error) {

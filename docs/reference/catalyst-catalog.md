@@ -397,7 +397,7 @@ BoundCatalog是明确受限角色：元信息/namespace/View/function lookup全�
 
 覆盖foreign std::thread与已有binding恢复、取消、0A000、分片仅在toRDD消费及公共/存储metadata。测试刻意给不可读取文件名而只编译，证明规划不读数据，不把它写成PG/Worker数据验收；真实Worker数据证据归[RDD→EP合同](spark-plan.md#真实-sqlexecutionrdd--ep)。cluster SELECT resolver已在后续显式spark模式接入；真实PG验证状态见下段。完整SessionState/Builder、必要其它算子/零域及AQE仍缺。
 
-Coordinator `--planning-engine spark` 已将读SELECT resolver接到上述应用；默认duckdb与所有写/COW/rewrite/maintenance显式保原链，不以异常回退选择。query SQLConf由coordinator实际创建并显式配置限定七排除，partitions沿原1..4096预算；source分片复用原fixed/parquet/packing，runtime文件排除优化无consumer时不请求selector，保守读完整已固定域且保留逻辑Filter。原parquet_read_schema/read pin不清空、不新建，成功附原lifecycle、异常原finish(false)。source_layout callback尚无消费者，显式拒绝；不据路径scheme一律拒绝已准入存储。
+Coordinator `--planning-engine spark` 已将读SELECT resolver接到上述应用；默认读 SELECT 走 Spark，显式 duckdb 与所有写/COW/rewrite/maintenance 保留原链，不以异常回退选择。query SQLConf由coordinator实际创建并显式配置限定七排除，partitions沿原1..4096预算；source分片复用原fixed/parquet/packing，runtime文件排除优化无consumer时不请求selector，保守读完整已固定域且保留逻辑Filter。原parquet_read_schema/read pin不清空、不新建，成功附原lifecycle、异常原finish(false)。source_layout callback尚无消费者，显式拒绝；不据路径scheme一律拒绝已准入存储。
 
 它从真实PG wire进入新应用/原阶段/真实RDD/EP/网络Coordinator与Worker并回PG；四条分别11/3/9/0行，涵盖三源分片、重复文件、NULL、投影ordinal/quoted labels、非constant NULL组合零结果。Explain逐条证明真实SQLExecutionRDD和3 Task；跨整数宽度比较、Join/Agg均0A000，拒绝后再次读成功。当前实证是共享本地Parquet限定域，不升级Iceberg pin恢复、Shuffle、完整Session或AQE。
 
