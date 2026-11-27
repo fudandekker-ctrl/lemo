@@ -199,7 +199,7 @@ Table 默认 partitioning/properties 为空；schema 空时默认 columns 为空
 
 上述 CatalogV2Util 的 catalog 入参与 TableCatalog 返回值已沿当前规划 owner 接口使用帧内 `PlanningBorrow`，能力转换委托既有 `as_table_catalog`；调用方须在同一有效 owner 帧内消费，不保留外部 `shared_ptr<CatalogPlugin>`。此接口迁移未改变权限解析、历史读取分派及异常过滤顺序，尚未构建或运行验证。纯原生 CatalogTable/CatalogStatistics 继续保留值描述；`CatalogStatistics::to_plan_stats` 的属性输入改为帧内 `std::vector<AttributePtr>`，现有明确拒绝保持，统计转换范围仍归[目录统计合同](catalyst-rules.md#eliminate-view)。
 
-默认 schema create 按源抛必须 override 的 runtime 错误（C++ logic_error）；Column create 经下节 v2_columns_to_struct_type 委托 schema create；普通列及 comment/native 注解已可转换，JSON metadata/default 分支在调用目录前明确拒绝。purge 默认明确拒绝 UnsupportedAnalysisPath，源 SparkUnsupportedOperationException 的 `UNSUPPORTED_FEATURE.PURGE_TABLE` 结构化异常身份仍待迁移；不宣称默认DDL错误接口全部一致。
+默认 schema create 按源抛必须 override 的 runtime 错误（C++ logic_error）；Column create 经下节 v2_columns_to_struct_type 委托 schema create；普通列及 comment/native 注解已可转换，JSON metadata/冻结 default 注释由 [LP-BOUND-82](planning-kernel.md#bound-v2-column-metadata) 保留；坏 JSON/literal 在调用目录前拒绝，目录创建、默认值求值和 DML 执行仍未验证。purge 默认明确拒绝 UnsupportedAnalysisPath，源 SparkUnsupportedOperationException 的 `UNSUPPORTED_FEATURE.PURGE_TABLE` 结构化异常身份仍待迁移；不宣称默认DDL错误接口全部一致。
 
 实际核读上游 CatalogSuite:171–217（exists、load、typed missing、invalidate）及 DataSourceV2SQLSuite:3877–3882 的权限 override；源 fixture/SQL 测试不能代替本地生产验证。权限 trim/空项、two typed catches、默认历史拒绝边界的依据为已读源码，不声称上游有独立精确用例。[本地合同测试](../../modules/query/catalyst/tests/table_catalog_test.cpp)覆盖上述分派、属性默认、标识符保真、过滤差异、错误传播、历史不回退及 DDL 拒绝无副作用；fixture 仅返回完整 Table 描述，不读取真实存储。未运行 JVM、PG SQL、存储快照或 Task。
 
@@ -207,7 +207,7 @@ Table 默认 partitioning/properties 为空；schema 空时默认 columns 为空
 |---|---|
 | DataSourceV2Relation、RelationResolution / analysis、catalog | 永久批处理关系叶节点已见下节；cache/newInstance/load 的永久batch组合已有下节合同，仍缺生产目录与其他关系分支；按源产出有原生类型完整属性的 relation，保留 options/catalog/identifier 和身份刷新后再接分析入口 |
 | 生产 TableCatalog 与 PG/DuckDB 绑定 / catalog、frontend adapter、原生规划 | 组件有真实协议和分派，未提供生产load；须对接既有目录、权限及固定读取上下文，不接回旧整体规划器，不新增第二份目录权威 |
-| DDL 逆转换、TableChange 与高级对象 / catalog、原生语义适配 | 普通 Column→PlanSchema 与 comment/native 注解已有下节转换；JSON metadata/default 编码仍拒绝，须补其转换与整批变更测试；具体 TableChange 节点按源移植 |
+| DDL 逆转换、TableChange 与高级对象 / catalog、原生语义适配 | 普通 Column→PlanSchema 与 comment/native 注解已有下节转换，JSON metadata/冻结 default 注释见 LP-BOUND-82；DDL 逆转换、整批变更及实际执行仍待补验，不能由附件编码宣称默认值执行闭合；具体 TableChange 节点按源移植 |
 | purge 结构化默认异常 / errors、catalog | 目前明确unsupported，补源 SparkUnsupportedOperationException 身份和错误资源后替换；插件override能力不由该默认拒绝推断 |
 
 
@@ -218,9 +218,9 @@ Table 默认 partitioning/properties 为空；schema 空时默认 columns 为空
 
 隔离全图切换中，create 显式接收 Access，关系通过真实 NodeFactory/private GCArgs 构造；base prepare 保留 Origin、Leaf children、options 准备及 table/output 校验的原次序，nothrow 父链仅消费已准备值。Table、catalog 与输出属性是 Member；Identifier 只接受固定 IdentifierImpl 元数据值并由 prepare 重建内部控制块；options 为内部独占的 native 字符串 map，公开 options() 仍返回 const&。table/catalog 的实际对象身份、输出 ExprId、大小写及逐值 options 相等/hash 不变。ScanRelation 同样保留真实 relation/Scan Member 及可空的描述序列，不把 relation 改成普通 child；原无资格的非空 key-grouped/order 报告仍拒绝。
 
-Table、Column、Scan、Batch、InputPartition 与 ScanBuilder 的实际主 GC 链为唯一非虚主基。SupportsRead/SupportsMetadataColumns 与 TableCatalog/FunctionCatalog/SupportsNamespaces 是官方 cppgc Mixin 能力角色；具体实现显式以 Table 或 CatalogPlugin 为首个主 GC 基并合并 Trace，不能用 virtual GC 主基承接分配。Column::create 也显式接收 Access；ColumnDefaultValue 通过 Member 进入图并追踪 Literal；未定义实现的 IdentityColumnSpec 非空附件仍被拒绝，空附件保留 absence，未新增默认值编码、求值或生成列写入能力。本段是隔离源码状态，生产 provider/所有消费者及原夹具仍在同一迁移队列；本批未构建或测试，不引用旧 shared 制品作为 GC 证明。
+Table、Column、Scan、Batch、InputPartition 与 ScanBuilder 的实际主 GC 链为唯一非虚主基。SupportsRead/SupportsMetadataColumns 与 TableCatalog/FunctionCatalog/SupportsNamespaces 是官方 cppgc Mixin 能力角色；具体实现显式以 Table 或 CatalogPlugin 为首个主 GC 基并合并 Trace，不能用 virtual GC 主基承接分配。Column::create 也显式接收 Access；ColumnDefaultValue 通过 Member 进入图并追踪 Literal；未定义实现的 IdentityColumnSpec 非空附件仍被拒绝，空附件保留 absence，未新增默认值求值或生成列写入能力；schema 默认值注释编码后继见 [LP-BOUND-82](planning-kernel.md#bound-v2-column-metadata)。本段是隔离源码状态，生产 provider/所有消费者及原夹具仍在同一迁移队列；本批未构建或测试，不引用旧 shared 制品作为 GC 证明。
 
-create 从 Table.columns 经源 CatalogV2Util.v2ColumnsToStructType 机制产生字段，再构造 fresh AttributeReference。已移植普通字段、nullable、comment metadata 及完整 DuckDB native type/嵌套注解；原生类型适配保留 DuckDB 计算语义，不复制 Spark CharVarchar 的另一套计算类型。JSON metadata 和 default literal 编码尚未支持，转换时明确拒绝，不丢弃或降级。源 `CatalogV2Util.scala:529–559` 的逆转换不读取独立 generation/identity accessor，本实现同样不额外编码它们；不能由该转换推导生成列写入验证已完成。
+create 从 Table.columns 经源 CatalogV2Util.v2ColumnsToStructType 机制产生字段，再构造 fresh AttributeReference。已移植普通字段、nullable、comment metadata 及完整 DuckDB native type/嵌套注解；原生类型适配保留 DuckDB 计算语义，不复制 Spark CharVarchar 的另一套计算类型。普通列 JSON metadata 和已冻结 default literal 注释编码已按 [LP-BOUND-82](planning-kernel.md#bound-v2-column-metadata) 接入，错误 JSON/literal 仍明确拒绝；不求值 current default SQL，不据此开放 DML/default 回填执行。源 `CatalogV2Util.scala:529–559` 的逆转换不读取独立 generation/identity accessor，本实现同样不额外编码它们；不能由该转换推导生成列写入验证已完成。
 
 name 按源选择完整 catalog.identifier（QuotingUtils.scala 的 ASCII 标识符判断/反引号转义）或 table.name；fun_catalog 仅在 catalog 真实具备 FunctionCatalog 接口时返回。skip_schema_resolution 只反映 TableCapability.ACCEPT_ANY_SCHEMA。new_instance 只刷新输出 ExprId，保留 Table/catalog/identifier/options、native 类型及全部属性注解；clone 不刷新 ExprId。表达式改写必须保持 AttributeReference，树复制、相等/hash 与诊断输出包含关系 payload，table/catalog 以同 owner 的实际对象身份适配 JVM 引用。options 按 CaseInsensitiveStringMap 的标准化 entries 比较，诊断保留原始拼写。
 
@@ -231,7 +231,7 @@ name 按源选择完整 catalog.identifier（QuotingUtils.scala 的 ASCII 标识
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | RelationResolution load/cache/identity 组合 / analysis、catalog | 永久V2 batch load/cache/identity 已按[下节](#relation-resolution)接通，包括属性刷新、tags/Connect隔离及无负缓存；仍缺生产目录、临时View展开和完整time travel绑定 |
-| Metadata.fromJson 与 encodeDefaultValue / expressions、catalog、DuckDB 适配 | 有 JSON/default 的列明确拒绝；须按源恢复全部元数据和原生 literal SQL，不另写计算或忽略未知字段 |
+| 普通 Column JSON/default 注释 / catalog、DuckDB 适配 | LP-BOUND-82 已复用同一 JSON helper 并保 current/existence 区分、comment/default 覆盖及原生冻结 literal SQL，断言源码未运行；生产 provider、默认值回填/DML及完整组合执行仍未认证 |
 | MetadataColumn 与冲突列 / catalog、analysis | LP-BOUND-81 已接字段标记/JSON、冲突 rename/suppress、稳定 GC lazy 输出与实例身份，新增真实 AddMetadataColumns/GC 断言源码未运行；生产扫描/metadata join/dedup 执行仍待验证 |
 | Scan / SupportsRead / V2 统计 / connector、optimizer | 已实现未验证：实际Scan可通过SupportsReportStatistics报告独立optional rows/bytes；NativeFixedScan只消费固定catalog的已知且可表示行数，bytes未知走原默认值，列统计为空。下推前关系统计与完整字节估算仍未闭合 |
 
@@ -580,7 +580,7 @@ SerdeInfo 在构造时保留 STORED AS 与 INPUTFORMAT/OUTPUTFORMAT 不可同时
 <a id="staging-table-definition"></a>
 ## StagingTableCatalog / StagedTable（接口及默认重载）
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 两个 Java 接口全文对应 [staging_table_catalog.hpp](../../modules/query/catalyst/include/lemo/catalyst/catalog/staging_table_catalog.hpp)/[实现](../../modules/query/catalyst/src/catalog/staging_table_catalog.cpp) 和 [staged_table.hpp](../../modules/query/catalyst/include/lemo/catalyst/catalog/staged_table.hpp)。StagingTableCatalog 真实继承 TableCatalog 的受管 mixin，保留 stageCreate/stageReplace/stageCreateOrReplace 各 **StructType 与 Column[] 两重载**及 supportedCustomMetrics 默认空序列；没有用仅三项纯虚方法缩减原接口。deprecated schema 默认方法明确抛 mustOverrideOneMethod 对应 INTERNAL_ERROR 消息（native std::logic_error 适配，沿既有目录默认方法风格）；Column[] 默认方法读取 ColumnArray，调用既有 CatalogV2Util.v2_columns_to_struct_type，再虚调用 schema 重载，原 TransformArray 身份/Identifier/属性继续传递。此 converter 的 JSON/default 元数据分支仍明确 unsupported，不静默丢失；接口存在不证明全部 Column 默认值转换已支持。
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 两个 Java 接口全文对应 [staging_table_catalog.hpp](../../modules/query/catalyst/include/lemo/catalyst/catalog/staging_table_catalog.hpp)/[实现](../../modules/query/catalyst/src/catalog/staging_table_catalog.cpp) 和 [staged_table.hpp](../../modules/query/catalyst/include/lemo/catalyst/catalog/staged_table.hpp)。StagingTableCatalog 真实继承 TableCatalog 的受管 mixin，保留 stageCreate/stageReplace/stageCreateOrReplace 各 **StructType 与 Column[] 两重载**及 supportedCustomMetrics 默认空序列；没有用仅三项纯虚方法缩减原接口。deprecated schema 默认方法明确抛 mustOverrideOneMethod 对应 INTERNAL_ERROR 消息（native std::logic_error 适配，沿既有目录默认方法风格）；Column[] 默认方法读取 ColumnArray，调用既有 CatalogV2Util.v2_columns_to_struct_type，再虚调用 schema 重载，原 TransformArray 身份/Identifier/属性继续传递。此 converter 的 JSON/default 注释后继已由 LP-BOUND-82 保留；接口或 schema 注释存在不证明默认值求值、回填或表写入已支持。
 
 新接口使用真正 connector.Transform 的 [TransformArray](../../modules/query/catalyst/include/lemo/catalyst/catalog/transform_array.hpp)，与 ColumnArray 同属既有 MetadataArray，保留可变槽、重复/null 及 clone 新身份，不降为零占位或另一种表目录分区描述。其原型参数为 managed array，未顺带更改 TableCatalog 旧 create_table 的 partition 参数域；该既有差异见 [CreateTable 元数据边界](#create-table-metadata-definition)，不据新 staging 定义宣称整个 TableCatalog 接口完成 1:1。
 

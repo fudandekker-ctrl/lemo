@@ -83,6 +83,15 @@ public:
     unsigned metadata_reads()const{return metadata_.get<2>();}
 private:mutable Fields metadata_;
 };
+class MissingDefaultLiteral final : public ColumnDefaultValue {
+    struct GCArgs {ColumnDefaultValue::GCArgs base;};friend struct NodeFactory<MissingDefaultLiteral>;
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const connector::Literal> value) {
+        return {ColumnDefaultValue::prepare(access,"provider SQL",std::move(value))};
+    }
+public:
+    MissingDefaultLiteral(PlanningOwnerAccess &access,GCArgs &&args)noexcept:ColumnDefaultValue(access,std::move(args.base)){}
+    PlanningBorrow<const connector::Literal> get_value()const override{return {};}
+};
 class Functions final : public CatalogPlugin, public FunctionCatalog {
     struct GCArgs{std::tuple<> fields;};friend struct NodeFactory<Functions>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{}};}
@@ -100,6 +109,62 @@ private:PlanningFields<> fields_;
 // the private relation consuming constructor; public construction stays fallible.
 static_assert(!std::is_nothrow_move_constructible_v<CaseInsensitiveStringMap>);
 static_assert(std::is_nothrow_move_constructible_v<std::unique_ptr<const CaseInsensitiveStringMap>>);
+void column_metadata_contracts() {
+    auto access=CurrentAccess::get();
+    const auto list=duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
+    const auto annotations=TypeAnnotations::collection(list,false);
+    const auto json=R"({"comment":"json comment","nested":{"key":"value"},"array":[1,2],"null":null})";
+    const auto with_comment=Column::create(access,"quoted.name",AnnotatedType(list,annotations),false,std::string("column comment"),std::string(json));
+    const auto json_only=Column::create(access,"json_only",AnnotatedType(duckdb::LogicalType::BIGINT),true,std::nullopt,std::string(json));
+    const auto schema=CatalogV2Util::v2_columns_to_struct_type({with_comment,json_only});
+    check(schema.fields.size()==2 && schema.fields[0].name=="quoted.name" && schema.fields[0].data_type==list &&
+        !schema.fields[0].nullable && same_type_annotations(schema.fields[0].type_annotations,annotations) &&
+        schema.fields[0].metadata.get<std::string>("comment")=="column comment" &&
+        schema.fields[1].metadata.get<std::string>("comment")=="json comment" && schema.fields[1].nullable,
+        "ordinary Column JSON preserves ordered schema facts and explicit comment precedence");
+    check(schema.fields[0].metadata.get<Metadata>("nested").get<std::string>("key")=="value" &&
+        schema.fields[0].metadata.get<std::vector<int64_t>>("array")==std::vector<int64_t>({1,2}) &&
+        std::holds_alternative<std::monostate>(schema.fields[0].metadata.entries().at("null").value),
+        "ordinary Column JSON retains nested annotations, arrays and NULL");
+    const auto table=make<Data>();table->add_column(with_comment);table->add_column(json_only);
+    const auto relation=DataSourceV2Relation::create(access,table);
+    const auto instance=cast<const DataSourceV2Relation>(relation->new_instance());
+    check(relation->output()[0]->metadata()==schema.fields[0].metadata &&
+        instance->output()[0]->metadata()==relation->output()[0]->metadata() &&
+        instance->output()[0]->expr_id()!=relation->output()[0]->expr_id(),
+        "real V2 relation factory and newInstance preserve ordinary metadata while refreshing identities");
+    struct Default {duckdb::Value value;const char *sql;};
+    for(const auto &item:std::vector<Default>{{duckdb::Value::INTEGER(42),"42"},{duckdb::Value("O'Reilly"),"'O''Reilly'"},
+            {duckdb::Value(duckdb::LogicalType::INTEGER),"NULL::INTEGER"},
+            {duckdb::Value(duckdb::LogicalType::DATE),"NULL::DATE"},{duckdb::Value::DOUBLE(0.125),"0.125"}}) {
+        const auto literal=make<connector::LiteralValue>(item.value,AnnotatedType(item.value.type()));
+        const auto defaults=make<ColumnDefaultValue>("must_not_be_evaluated()",literal);
+        const auto column=Column::create(access,"d",AnnotatedType(item.value.type()),false,std::string("explicit"),defaults,
+            std::string(R"({"CURRENT_DEFAULT":"old current","EXISTS_DEFAULT":"old existence","comment":"old","custom":true})"));
+        const auto converted=CatalogV2Util::v2_columns_to_struct_type({column}).fields[0];
+        check(converted.metadata.get<std::string>("CURRENT_DEFAULT")=="must_not_be_evaluated()" &&
+            converted.metadata.get<std::string>("EXISTS_DEFAULT")==item.sql && converted.metadata.get<bool>("custom") &&
+            converted.metadata.get<std::string>("comment")=="explicit" && converted.data_type==item.value.type() && !converted.nullable,
+            "provided defaults overwrite JSON keys without evaluating SQL or changing field type/nullability");
+        const auto source=make<Data>();source->add_column(column);
+        check(DataSourceV2Relation::create(access,source)->output()[0]->metadata()==converted.metadata,
+            "frozen default metadata reaches actual LP source attributes");
+    }
+    const auto missing=make<MissingDefaultLiteral>(make<connector::LiteralValue>(duckdb::Value::INTEGER(1),AnnotatedType(duckdb::LogicalType::INTEGER)));
+    const auto malformed_default=Column::create(access,"bad default",AnnotatedType(duckdb::LogicalType::INTEGER),true,std::nullopt,missing,std::nullopt);
+    rejects<std::invalid_argument>([&]{CatalogV2Util::v2_columns_to_struct_type({malformed_default});},"missing provider default literal must reject before dereference");
+    const auto defaults_only_json=Column::create(access,"untouched",AnnotatedType(duckdb::LogicalType::BIGINT),true,std::nullopt,
+        std::string(R"({"CURRENT_DEFAULT":"provided current","EXISTS_DEFAULT":"provided existence"})"));
+    const auto untouched=CatalogV2Util::v2_columns_to_struct_type({defaults_only_json}).fields[0].metadata;
+    check(untouched.get<std::string>("CURRENT_DEFAULT")=="provided current" && untouched.get<std::string>("EXISTS_DEFAULT")=="provided existence",
+        "absent ColumnDefaultValue does not erase existing JSON defaults");
+    const auto empty=Column::create(access,"empty",AnnotatedType(duckdb::LogicalType::INTEGER),true,std::nullopt,std::string("{}"));
+    check(CatalogV2Util::v2_columns_to_struct_type({empty}).fields[0].metadata.empty(),"empty ordinary metadata is a supported empty map");
+    for(const auto &bad:std::vector<std::string>{"not JSON","[]",R"({"array":[1,"x"]})"}) {
+        const auto column=Column::create(access,"bad",AnnotatedType(duckdb::LogicalType::INTEGER),true,std::nullopt,bad);
+        rejects<std::invalid_argument>([&]{CatalogV2Util::v2_columns_to_struct_type({with_comment,column});},"invalid ordinary metadata cannot publish a partial schema");
+    }
+}
 void metadata_source_contracts() {
     using SQLConf=lemo::sql::internal::SQLConf;
     auto conf=SQLConf::create_native_safe();
@@ -250,7 +315,7 @@ void prepared_source_contracts() {
 int main() {
     try {
         lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &access){
-        prepared_source_contracts();metadata_source_contracts();
+        prepared_source_contracts();column_metadata_contracts();metadata_source_contracts();
         auto table = make<Data>();
         const auto type = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
         const auto annotation = TypeAnnotations::collection(type, false);
@@ -299,8 +364,8 @@ int main() {
         rejects<std::invalid_argument>([&] { CatalogV2Util::v2_columns_to_struct_type({Column::Ptr{}}); }, "null column rejected");
         auto unsupported = make<Data>();
         unsupported->add_column(Column::create(access,"json", AnnotatedType(duckdb::LogicalType::INTEGER), true,
-                                                     std::nullopt, std::string("{}")));
-        rejects<UnsupportedAnalysisPath>([&] { DataSourceV2Relation::create(access,unsupported); }, "metadata JSON not silently dropped");
+                                                     std::nullopt, std::string("not JSON")));
+        rejects<std::invalid_argument>([&] { DataSourceV2Relation::create(access,unsupported); }, "invalid metadata JSON must reject");
         const auto generated = Column::create(access,"g", AnnotatedType(duckdb::LogicalType::INTEGER), true,
                                               std::nullopt, std::string("x + 1"), std::nullopt);
         check(CatalogV2Util::v2_columns_to_struct_type({generated}).fields.at(0).metadata.empty(),

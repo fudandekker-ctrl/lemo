@@ -21,6 +21,7 @@
 #include "lemo/catalyst/catalog/functions/function.hpp"
 #include "lemo/catalyst/analysis/time_travel_spec.hpp"
 #include <optional>
+#include "lemo/catalyst/expressions/metadata.hpp"
 namespace lemo::catalyst {
 class CatalogV2Util {
 public:
@@ -28,6 +29,8 @@ public:
     static TableSpec::Properties with_default_ownership(TableSpec::Properties);
     static bool is_session_catalog(const PlanningBorrow<const CatalogPlugin> &);
     static PlanningBorrow<const UnboundFunction> load_function(const PlanningBorrow<const CatalogPlugin> &, const Identifier &);
+    // Shared source-column annotation decoding, not a row/value codec.
+    static Metadata parse_column_metadata(const std::string &);
     static PlanSchema v2_columns_to_struct_type(const std::vector<Column::Ptr> &);
     static TableCatalog::TablePtr get_table(const PlanningBorrow<const CatalogPlugin> &, const Identifier &,
         const std::optional<TimeTravelSpec> & = {}, const std::optional<std::string> &write_privileges = {});
