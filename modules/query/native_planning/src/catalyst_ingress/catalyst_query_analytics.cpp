@@ -57,17 +57,18 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             call.exclusion==NativeWindowExclusion::NoOthers && !call.start_offset && !call.end_offset &&
             !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar,
             "Catalyst ingress Window requires a basic whole-partition or prefix frame without offsets or exclusion");
-        // Owned PG references resolve by source occurrence/column ID to
-        // the actual immediate child attributes. Preserve complete tuple
-        // order and repetitions; display labels never select a key.
-        c::Expression::Children partitions;
-        for (const auto &key:call.partitions) {
-            require(key && key->kind==ExpressionKind::Column && key->children.empty(),
-                "Catalyst ingress Window PARTITION BY requires an actual direct input attribute");
+        // Resolve against the immediate child after Aggregate/HAVING. A
+        // group descriptor or aggregate marker may name its actual output
+        // slot; raw source columns and Window results cannot escape scope.
+        // Only actual Attributes qualify, never an unmaterialized expression.
+        const auto key_attribute=[&](const Expression &key) {
+            require(bool(key),"Catalyst ingress Window key is missing");
             auto attribute=access.cast<const c::AttributeReference>(scalar(key,input));
-            require(bool(attribute),"Catalyst ingress Window PARTITION BY has no actual input attribute");
-            partitions.push_back(std::move(attribute));
-        }
+            require(bool(attribute),"Catalyst ingress Window key requires an actual child output attribute");
+            return attribute;
+        };
+        c::Expression::Children partitions;
+        for (const auto &key:call.partitions) partitions.push_back(key_attribute(key));
         if(outputs.empty())common_partitions=partitions;
         require(common_partitions.size()==partitions.size(),
             "Catalyst ingress Window requires one common PARTITION BY specification");
@@ -77,10 +78,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         c::SortOrder::Ordering orders;
         c::Expression::Children internal_order;
         for (const auto &key:call.order) {
-            require(key.expression && key.expression->kind==ExpressionKind::Column && key.expression->children.empty(),
-                "Catalyst ingress Window ORDER requires an actual direct input attribute");
-            auto attribute=access.cast<const c::AttributeReference>(scalar(key.expression,input));
-            require(bool(attribute),"Catalyst ingress Window ORDER has no actual input attribute");
+            auto attribute=key_attribute(key.expression);
             orders.push_back(compiler.bind_order(c::NodeFactory<c::SortOrder>::make(access, attribute,
                 key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
                 key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())));

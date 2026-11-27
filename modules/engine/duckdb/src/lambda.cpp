@@ -12,6 +12,7 @@
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression/bound_conjunction_expression.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
+#include <duckdb/function/cast/cast_function_set.hpp>
 
 namespace lemo {
 namespace d = duckdb;
@@ -88,6 +89,44 @@ d::unique_ptr<d::Expression> bind_native_list_transform(d::Connection &connectio
     d::vector<d::unique_ptr<d::Expression>> captures) {
     return bind_list_lambda(connection, "list_transform", std::move(argument), std::move(body),
         parameter_count, std::move(captures));
+}
+d::unique_ptr<d::Expression> bind_native_list_sort(d::Connection &connection,
+    d::unique_ptr<d::Expression> argument, d::unique_ptr<d::Expression> comparator, bool allow_null_result,
+    d::vector<d::unique_ptr<d::Expression>> captures) {
+    if (!argument || !comparator || !comparator->GetReturnType().EqualsIncludingCollation(d::LogicalType::INTEGER))
+        throw std::invalid_argument("native comparator sort requires an argument and INTEGER comparator");
+    const auto original = argument->GetReturnType();
+    if (original.id() != d::LogicalTypeId::LIST && original.id() != d::LogicalTypeId::ARRAY)
+        throw std::invalid_argument("native comparator sort requires LIST/ARRAY input");
+    const auto element = original.id() == d::LogicalTypeId::LIST ? d::ListType::GetChildType(original) :
+        d::ArrayType::GetChildType(original);
+    const auto list_type = d::LogicalType::LIST(element);
+    if (original.id() == d::LogicalTypeId::ARRAY) {
+        connection.context->RunFunctionInTransaction([&] {
+            auto &casts = d::CastFunctionSet::Get(*connection.context);
+            if (casts.CanOverrideDefaultCast(original, list_type) || casts.CanOverrideDefaultCast(list_type, original))
+                throw std::invalid_argument("native comparator sort requires builtin ARRAY/LIST representation casts");
+        });
+        argument = bind_native_cast(connection, std::move(argument), list_type);
+    }
+    std::vector<d::LogicalType> slots{element, element};
+    for (const auto &capture : captures) {
+        if (!capture) throw std::invalid_argument("null native sort capture");
+        slots.push_back(capture->GetReturnType());
+    }
+    validate_lambda_body(*comparator, slots);
+    d::vector<d::unique_ptr<d::Expression>> arguments;
+    arguments.push_back(std::move(argument));
+    arguments.push_back(d::make_uniq<d::BoundLambdaExpression>(d::ExpressionType::LAMBDA,
+        d::LogicalType::LAMBDA, std::move(comparator), 2));
+    arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(allow_null_result)));
+    auto result = bind_native_scalar(connection, "main", "list_sort_lambda", std::move(arguments));
+    if (result->GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION ||
+        !result->GetReturnType().EqualsIncludingCollation(list_type))
+        throw std::invalid_argument("native comparator sort changed its input element type");
+    for (auto &capture : captures) result->Cast<d::BoundFunctionExpression>().GetChildrenMutable().push_back(std::move(capture));
+    if (original.id() == d::LogicalTypeId::ARRAY) result = bind_native_cast(connection, std::move(result), original);
+    return result;
 }
 d::unique_ptr<d::Expression> bind_native_list_filter(d::Connection &connection,
     d::unique_ptr<d::Expression> argument, d::unique_ptr<d::Expression> predicate, d::idx_t parameter_count,

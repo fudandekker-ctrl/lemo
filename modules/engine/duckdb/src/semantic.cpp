@@ -17,7 +17,9 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <stdexcept>
-#include <algorithm>
+#include <tuple>
+#include <duckdb/function/window/value_functions.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <unordered_map>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/expression_binder.hpp>
@@ -156,6 +158,44 @@ d::unique_ptr<d::Expression> bind_native_error(d::Connection &connection, d::uni
     require(bool(result), "native system error binding produced no expression");
     return result;
 }
+namespace {
+auto callbacks(const d::WindowFunctionCallbacks &f){return std::tie(f.bind,f.bounds,f.sharing,f.global,f.local,f.sink,f.finalize,f.evaluate,f.can_stream,f.streaming_state,f.stream,f.serialize,f.deserialize);}
+auto properties(const d::WindowFunctionProperties &p){return std::tie(p.stability,p.null_handling,p.errors,p.collation_handling,p.can_distinct,p.can_filter,p.can_order_by,p.can_exclude,p.can_ignore_nulls);}
+d::WindowFunction value_builtin(d::ExpressionType kind) {
+    if(kind==d::ExpressionType::WINDOW_LEAD)return d::LeadFun::GetFunction();
+    if(kind==d::ExpressionType::WINDOW_LAG)return d::LagFun::GetFunction();
+    if(kind==d::ExpressionType::WINDOW_LAST_VALUE)return d::LastValueFun::GetFunction();
+    if (kind == d::ExpressionType::WINDOW_NTH_VALUE) return d::NthValueFun::GetFunction();
+    throw std::invalid_argument("unsupported native value-window kernel");
+}
+} // namespace
+void validate_native_value_window_kernel(const d::BoundWindowExpression &window,const d::LogicalType &type,bool ignore,d::ExpressionType kind){
+    const auto expected=value_builtin(kind);const auto &fn=window.WindowFunction();
+    if(!fn || window.AggregateFunction() || fn->window_enum!=expected.window_enum ||
+        callbacks(fn->GetCallbacks())!=callbacks(expected.GetCallbacks()) || properties(fn->GetProperties())!=properties(expected.GetProperties()) ||
+        !window.GetReturnType().EqualsIncludingCollation(type) || window.IgnoreNulls()!=ignore || window.GetChildren().size()!=(kind==d::ExpressionType::WINDOW_LAST_VALUE?size_t(1):kind==d::ExpressionType::WINDOW_NTH_VALUE?size_t(2):size_t(3)))
+        throw std::invalid_argument("native NthValue is not the fixed builtin value-window implementation");
+}
+void validate_native_nth_value_window(const d::BoundWindowExpression &window) {
+    validate_native_value_window_kernel(window,window.GetReturnType(),window.IgnoreNulls(),d::ExpressionType::WINDOW_NTH_VALUE);
+    if(!window.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()) ||
+        window.GetChildren()[1]->GetReturnType()!=d::LogicalType::BIGINT)
+        throw std::invalid_argument("native NthValue Window argument types differ from its fixed kernel");
+}
+void validate_native_last_value_window(const d::BoundWindowExpression &window) {
+    validate_native_value_window_kernel(window,window.GetReturnType(),window.IgnoreNulls(),d::ExpressionType::WINDOW_LAST_VALUE);
+    if(!window.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()))
+        throw std::invalid_argument("native LastValue Window argument type changed");
+}
+void validate_native_lead_lag_window(const d::BoundWindowExpression &window) {
+    const auto kind=window.WindowFunction() && window.WindowFunction()->window_enum==d::ExpressionType::WINDOW_LEAD?
+        d::ExpressionType::WINDOW_LEAD:d::ExpressionType::WINDOW_LAG;
+    validate_native_value_window_kernel(window,window.GetReturnType(),window.IgnoreNulls(),kind);
+    if(!window.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()) ||
+        window.GetChildren()[1]->GetReturnType()!=d::LogicalType::BIGINT ||
+        !window.GetChildren()[2]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()))
+        throw std::invalid_argument("native Lead/Lag kernel argument types changed");
+}
 bool native_try_child_is_repeatable(d::Connection &connection, const d::Expression &expression) {
     d::shared_ptr<const d::ScalarFunction> error;
     connection.context->RunFunctionInTransaction([&] {
@@ -201,12 +241,9 @@ bool native_try_child_is_repeatable(d::Connection &connection, const d::Expressi
                 // an error-named UDF or volatile message does not qualify.
                 const bool pure_error = actual.GetName() == error->GetName() && !function->BindInfo() &&
                         actual.GetReturnType() == error->GetReturnType() &&
-                        actual.GetArguments().size() == error->GetSignature().GetParameterCount() &&
-                        std::equal(actual.GetArguments().begin(), actual.GetArguments().end(),
-                            error->GetSignature().GetParameters().begin(),
-                            [](const d::LogicalType &type, const d::FunctionParameter &parameter) {
-                                return type == parameter.GetType();
-                            }) &&
+                        actual.GetDefinition() &&
+                        actual.GetDefinition()->GetSignature().IsSameOverload(error->GetSignature()) &&
+                        actual.GetLogicalArguments() == d::vector<d::LogicalType>{d::LogicalType::VARCHAR} &&
                         actual.GetCallbacks() == error->GetCallbacks() &&
                         actual.GetProperties() == error->GetProperties() &&
                         function->GetChildren().size() == 1 &&
@@ -226,8 +263,7 @@ bool native_try_child_is_repeatable(d::Connection &connection, const d::Expressi
             // These nodes only inherit volatility from their children. Keep
             // the original rejection for unknown native volatile node kinds.
             switch (node.GetExpressionClass()) {
-            // DuckDB 2.0 casts and comparisons are function expressions,
-            // handled above rather than through their removed legacy classes.
+            // Bound casts and comparisons are scalar function expressions in DuckDB 2.0.
             case d::ExpressionClass::BOUND_CASE: case d::ExpressionClass::BOUND_CONJUNCTION:
             case d::ExpressionClass::BOUND_OPERATOR: break;
             default: if (node.IsVolatile()) return false; break;

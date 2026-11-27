@@ -28,8 +28,10 @@ struct SparkPlannerSettings {
     catalyst::CollapseProjectOptions scan_projection;
     std::optional<int32_t> leaf_node_default_parallelism;
     int32_t top_k_sort_fallback_threshold = std::numeric_limits<int32_t>::max() - 15;
+    // Captured by the query owner for aggregate and Window requirements.
+    bool require_all_cluster_keys = false;
     using Stored = std::tuple<JoinSelectionConfig::Stored, catalyst::CollapseProjectOptionsStored,
-        std::optional<int32_t>, int32_t>;
+        std::optional<int32_t>, int32_t, bool>;
     static Stored store(PlanningOwnerAccess &, const SparkPlannerSettings &);
     static SparkPlannerSettings read(PlanningOwnerAccess &, const Stored &);
 };

@@ -27,11 +27,11 @@ private:
     using StoredAggregates = std::vector<cppgc::Member<const catalyst::AggregateExpression>>;
     using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
     using Stored = std::tuple<std::optional<StoredExpressions>, bool, std::optional<int32_t>,
-        StoredNamed, StoredAggregates, StoredAttributes, int32_t, StoredNamed>;
+        StoredNamed, StoredAggregates, StoredAttributes, int32_t, StoredNamed, bool>;
     struct GCArgs { GCBase base; Stored fields; };
     struct Prepared { GCArgs args; };
     friend struct catalyst::NodeFactory<SortAggregateExec>;
-    static Prepared prepare(PlanningOwnerAccess &, std::optional<Expressions>, bool, std::optional<int32_t>, NamedList, AggregateList, Attributes, int32_t, NamedList, Ptr, catalyst::AliasProjectionOptions = {});
+    static Prepared prepare(PlanningOwnerAccess &, std::optional<Expressions>, bool, std::optional<int32_t>, NamedList, AggregateList, Attributes, int32_t, NamedList, Ptr, catalyst::AliasProjectionOptions = {}, bool = false);
 public:
     SortAggregateExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
     void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); }
@@ -40,6 +40,7 @@ public:
         return catalyst::FieldRead<std::optional<StoredExpressions>>::read(access, std::get<0>(fields_.get<0>()));
     }
     bool is_streaming() const override { return std::get<1>(fields_.get<0>()); }
+    bool require_all_cluster_keys_for_distribution() const override { return std::get<8>(fields_.get<0>()); }
     std::optional<int32_t> num_shuffle_partitions() const override { return std::get<2>(fields_.get<0>()); }
     NamedList grouping_expressions() const override {
         auto access = catalyst::CurrentAccess::get();

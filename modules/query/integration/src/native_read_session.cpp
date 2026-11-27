@@ -326,7 +326,10 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
         analyzer_settings(connection, catalog, hints, conf), options);
     auto optimizer = c::NodeFactory<ReadOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
         make_native_read_optimizer_settings(access, connection, catalog, hints, conf), connection);
-    auto planner_backend = make_native_read_planner_backend(access, connection, hints);
+    // Capture once from the actual query configuration. Physical property
+    // getters remain usable without a live Session or SQLConfRuntime host.
+    options.planner.require_all_cluster_keys = conf.get()->require_all_cluster_keys_for_distribution();
+    auto planner_backend = make_native_read_planner_backend(access, connection, hints, options.planner.require_all_cluster_keys);
     auto planner = c::NodeFactory<e::SparkPlanner>::make(access, options.planner, planner_backend, experimental);
     auto stored_options = options.store(access);
     return {c::qualify_native(std::move(connection)), access.member(catalog), access.member(hints), c::qualify_native(std::move(conf)),

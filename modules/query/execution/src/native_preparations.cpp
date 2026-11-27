@@ -17,6 +17,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/native_preparations.hpp"
+#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
@@ -45,7 +46,6 @@
 #include "lemo/catalyst/expressions/normalize_nan_and_zero.hpp"
 #include "lemo/catalyst/expressions/constraint_expressions.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
-#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
@@ -132,7 +132,7 @@ SparkPlan::Ptr retract_unsupported_window_candidates(const SparkPlan::Ptr &plan)
                 (native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                  !aggregate->is_distinct() && !aggregate->filter());
             const auto frame=expression?access.cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):nullptr;
-            if(!bound_function || !frame || frame->frame_type()!=c::RowFrame ||
+            if(!bound_function || !frame || !(frame->frame_type()==c::RowFrame) ||
                 !access.cast<const c::UnboundedPreceding>(frame->lower()) ||
                 !access.cast<const c::CurrentRow>(frame->upper()) ||
                 (!same_expressions(expression->window_spec()->partition_spec(),final->partition_spec()) &&
@@ -203,8 +203,7 @@ SparkPlan::Ptr materialize_window_partition_keys(const SparkPlan::Ptr &plan) {
                    !original->partition_spec()[i]->fast_equals(*window_partition_input(original_partitions[i])))
                     throw UnsupportedNativePreparation("Window partition specification differs from its actual input");
             auto spec=c::CurrentOrigin::with_origin(original->origin(),[&] {
-                return c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,
-                    c::SortOrder::Ordering(original->order_spec().begin(),original->order_spec().end()),
+                return c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,original->order_spec().to_vector(),
                     original->frame_specification(),original->native_binding());
             });
             spec->copy_tags_from(*original);
@@ -213,7 +212,7 @@ SparkPlan::Ptr materialize_window_partition_keys(const SparkPlan::Ptr &plan) {
         }
         auto input=c::NodeFactory<ProjectExec>::make(access,std::move(values),window_node->child());
         if(const auto logical=window_node->child()->logical_link())input->set_logical_link(logical);
-        auto prepared=c::NodeFactory<window::WindowExec>::make(access,std::move(windows),partitions,window_node->order_spec(),input);
+        auto prepared=c::NodeFactory<window::WindowExec>::make(access,std::move(windows),partitions,window_node->order_spec(),input,window_node->require_all_cluster_keys_for_distribution());
         prepared->copy_tags_from(*window_node);
         if(const auto logical=window_node->logical_link())prepared->set_logical_link(logical);
         ProjectExec::NamedList output;
@@ -615,7 +614,7 @@ SparkPlan::Ptr prepare_native_window_frames(const SparkPlan::Ptr &plan) {
             window::WindowExec::NamedList expressions;
             for(auto index:group.indices)expressions.push_back(rewritten[index]);
             result=c::NodeFactory<window::WindowExec>::make(access,std::move(expressions),
-                window_node->partition_spec(),window_node->order_spec(),result);
+                window_node->partition_spec(),window_node->order_spec(),result,window_node->require_all_cluster_keys_for_distribution());
         }
         ProjectExec::NamedList output;
         for(const auto &attribute:window_node->output())output.push_back(attribute);

@@ -1,6 +1,5 @@
 # Included from the project root; source paths remain root-relative.
 lemo_module(lemo_native_fragment
-  modules/query/native_fragment/src/value_window.cpp
   modules/query/native_fragment/src/metrics.cpp
   modules/query/native_fragment/src/fragment.cpp
   modules/query/native_fragment/src/fragment_sources.cpp

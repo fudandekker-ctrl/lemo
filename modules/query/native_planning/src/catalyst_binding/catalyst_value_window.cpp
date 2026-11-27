@@ -7,6 +7,7 @@
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -16,9 +17,9 @@ namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
 d::ExpressionType value_window_type(c::NativeValueWindowKind kind) {
-    if(kind==c::NativeValueWindowKind::Lead)return d::ExpressionType::WINDOW_LEAD;
-    if(kind==c::NativeValueWindowKind::Lag)return d::ExpressionType::WINDOW_LAG;
-    if(kind==c::NativeValueWindowKind::LastValue)return d::ExpressionType::WINDOW_LAST_VALUE;
+    if (kind == c::NativeValueWindowKind::Lead) return d::ExpressionType::WINDOW_LEAD;
+    if (kind == c::NativeValueWindowKind::Lag) return d::ExpressionType::WINDOW_LAG;
+    if (kind == c::NativeValueWindowKind::LastValue) return d::ExpressionType::WINDOW_LAST_VALUE;
     return d::ExpressionType::WINDOW_NTH_VALUE;
 }
 d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,const d::LogicalType &type,int32_t offset,bool ignore,c::NativeValueWindowKind kind=c::NativeValueWindowKind::NthValue){
@@ -35,7 +36,7 @@ d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,
         result=d::FunctionBinder(*connection.context).BindWindowFunction(entry,std::move(arguments),error,orders,arg_orders);
         if(!result)error.Throw();if(!result)throw std::logic_error("native NthValue binding returned no window");
         result->IgnoreNullsMutable()=ignore;result->WindowStartMutable()=d::WindowBoundary::UNBOUNDED_PRECEDING;
-        result->WindowEndMutable()=d::WindowBoundary::CURRENT_ROW_ROWS;validate_native_value_window(*result,type,ignore,value_window_type(kind));
+        result->WindowEndMutable()=d::WindowBoundary::CURRENT_ROW_ROWS;validate_native_value_window_kernel(*result,type,ignore,value_window_type(kind));
     });return result;
 }
 bool same_snapshot(const NativeExpressionSnapshot&a,const NativeExpressionSnapshot&b){return a.version==b.version && a.build==b.build && a.dialect_compatibility_mode==b.dialect_compatibility_mode && a.payload==b.payload && a.properties.type.EqualsIncludingCollation(b.properties.type) && a.properties.foldable==b.properties.foldable && a.properties.consistent==b.properties.consistent && a.properties.volatile_expression==b.properties.volatile_expression && a.properties.can_throw==b.properties.can_throw;}
@@ -62,7 +63,7 @@ public:
         auto current=bind_template(connection,stored_type(),stored_offset(),stored_ignore(),value_window_kind());
         if(!same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current)))throw std::invalid_argument("native NthValue binding environment changed; rebind required");
         auto restored=restore_native_expression(connection,stored_snapshot());auto *window=dynamic_cast<d::BoundWindowExpression*>(restored.get());
-        if(!window)throw std::invalid_argument("native NthValue restored a different expression family");validate_native_value_window(*window,stored_type(),stored_ignore(),value_window_type(value_window_kind()));
+        if(!window)throw std::invalid_argument("native NthValue restored a different expression family");validate_native_value_window_kernel(*window,stored_type(),stored_ignore(),value_window_type(value_window_kind()));
         restored.release();return d::unique_ptr<d::BoundWindowExpression>(window);
     }
 private:
@@ -148,7 +149,7 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_lead_lag_kernel(d::Connec
     const auto function=c::CurrentAccess::get().cast<const c::LeadLag>(expression.window_function());
     const auto frame=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression.window_spec()->frame_specification());
     if(!function || !function->binding_matches_input() || !expression.window_spec()->resolved() ||
-        expression.window_spec()->order_spec().empty() || !frame || frame->frame_type()!=c::RowFrame ||
+        expression.window_spec()->order_spec().empty() || !frame || !(frame->frame_type()==c::RowFrame) ||
         !frame->lower()->fast_equals(*function->offset()) || !frame->upper()->fast_equals(*function->offset()))
         throw std::invalid_argument("native Lead/Lag requires its actual analyzed ORDER and fake offset frame");
     const auto definition=c::CurrentAccess::get().cast<const Definition>(function->definition());

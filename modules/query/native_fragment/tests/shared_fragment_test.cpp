@@ -1,7 +1,7 @@
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/native_planning/hash_contract.hpp"
 #include "lemo/native_planning/task.hpp"
-#include "lemo/native_planning/value_window.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb.hpp>
 #include <iostream>
 #include <stdexcept>

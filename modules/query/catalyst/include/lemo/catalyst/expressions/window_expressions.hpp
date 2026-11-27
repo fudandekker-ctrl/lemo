@@ -38,7 +38,6 @@ public:
     enum class Kind { Rows, Range };
     explicit constexpr FrameType(Kind kind) : kind_(kind) {}
     bool operator==(FrameType other) const { return kind_ == other.kind_; }
-    bool operator!=(FrameType other) const { return !(*this == other); }
     NativeInputType input_type() const { return kind_ == Kind::Rows ? NativeInputType::exact(duckdb::LogicalType::BIGINT) : NativeInputType::numeric_or_interval(); }
     std::string sql() const { return kind_ == Kind::Rows ? "ROWS" : "RANGE"; }
 private:

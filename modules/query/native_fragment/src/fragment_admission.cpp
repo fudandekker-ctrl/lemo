@@ -2,7 +2,7 @@
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
 #include "lemo/native_planning/row_domain_binding.hpp"
-#include "lemo/native_planning/value_window.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include "lemo/native_planning/detail/row_domains.hpp"
 #include "builtin_identity.hpp"
 #include <duckdb/storage/statistics/numeric_stats.hpp>

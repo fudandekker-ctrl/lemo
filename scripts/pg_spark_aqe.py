@@ -85,6 +85,11 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
     enabled = case == 'spark-aqe'
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
+    if case == 'spark-shared-branches-rejection':
+        check_ordered_region(client, db, scan, endpoint, root, True, branches=True)
+        assert 'PG_SHARED_GRAPH_REJECTION rejected=1 original_tasks_selected=1 retries=0' in (root / 'coordinator.log').read_text()
+        print('PASS PG rejected graph: both original branches selected, zero retries, DuckDB row bags match', flush=True)
+        return
     if case == 'spark-shared-branches-recovery':
         return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, recovery=True)
     if case in ('spark-ordered-region', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches'):

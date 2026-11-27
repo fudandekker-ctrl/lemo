@@ -13,15 +13,20 @@ inline bool native_regression_aggregate(const std::string &name) {
 inline bool native_bitwise_aggregate(const std::string &name) {
     return name=="bit_and" || name=="bit_or" || name=="bit_xor";
 }
+inline bool native_extremum_by_aggregate(const std::string &name) {
+    // Spark MinBy/MaxBy retain NULL values at a non-NULL winning ordering.
+    return name=="arg_min_null" || name=="arg_max_null";
+}
 // Names and arity only: native Binder owns argument and result typing.
 inline void native_aggregate_contract(const std::string &name, size_t arguments, bool distinct) {
     if(name=="count_star") {
         if(arguments || distinct)throw std::invalid_argument("native count_star arguments/distinct");
         return;
     }
-    const bool pair=name=="covar_samp" || name=="covar_pop" || name=="corr" || native_regression_aggregate(name);
+    const bool pair=name=="covar_samp" || name=="covar_pop" || name=="corr" ||
+        native_regression_aggregate(name) || native_extremum_by_aggregate(name);
     const bool single=name=="count" || name=="sum" || name=="avg" || name=="min" || name=="max" ||
-        name=="stddev_samp" || name=="stddev_pop" || name=="var_samp" || name=="var_pop" ||
+        name=="stddev_samp" || name=="stddev_pop" || name=="var_samp" || name=="var_pop" || name=="kurtosis_pop" || name=="product" ||
         name=="bool_and" || name=="bool_or" || native_bitwise_aggregate(name);
     if((pair && arguments==2) || (single && arguments==1))return;
     throw std::invalid_argument("unsupported native aggregate name/arity");

@@ -937,33 +937,23 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 上述ingress/TakeOrdered夹具快照修正在collector b1274c931的四项寿命记录中构建及原完整场景运行通过，包含原非法Window拒绝、实际SortOrder方向/NULL/ordinal及TopK计算/恢复检查；原r5失败证据保留。该报告不关闭CollectLimit/TakeOrdered EP消费者断言或Worker清理崩溃。
 
 <a id="native-general-window-input"></a>
-### ranking Window 的真实 child 图交接（完整包方案，待确认）
+### Window 的真实 child 图交接（同块入口源码接通，未运行）
 
-2026-11-26 重新核对当前源码后，下一完整模块为 **已有 native ranking Window 的实际输入域**。不是重新翻译 WindowExec/WindowExecBase，也不以放宽入口替代 EP 接线。现有三种 ranking、canonical frame、直接分区/排序键及 native 定义资格保留；函数/类型覆盖仍为可插拔策略。当前包尚未改产品代码，固定源历史报告不支持本包能力。
+基线`519d8b97ac678ac4a2b43230cfdbea403a49604b`静态复核：旧“后端仍只准fixed scan、HashWindow Narrow只准format89、尚未改产品代码”结论已失效。已绑定LP的Window可沿真实child进入原准备/RDD/EP/Task；这不表示PG描述入口所有查询块组合已接通，也不表示运行通过。
 
-**实际依赖与缺口。** `native_planning/catalyst_query.cpp::Builder` 在构造前限制 Window 必须单个非聚合 input；其 window helper 只接受原输入 Column。`catalyst_optimizer_read.cpp::check_window` 还要求 Window 在根的 P/F 链内、下方为 fixed scan。`execution/query_execution.cpp::require_native_rdd_plan` 再要求实际 Sort→Single/Hash Shuffle→fixed scan；`spark_task/native_rdd_planning_bindings.cpp::window_parent_scope` 验证真实 Shuffle/分区/OneToOne 后仍拒绝非 fixed-source 父图。Region collector/compiler 对 Hash Window 只接受 Sort 下的该 Shuffle cutoff；`plan/typed_execution.cpp` 对 HashWindow 的 Narrow 输入只接受 format89 有序 WindowGroupLimit producer，并在最终端口资格中要求 candidate_window_narrow_reads 见证。入口、物理准备、RDD 与 EP 是同一个输入域问题，不能拆成多轮只改 guard。
+**已有消费者。** `execution/query_execution.cpp::require_native_rdd_plan`按实际child递归，保ValidateRequirements、函数/frame与直接键资格。`spark_task/native_rdd_planning_bindings.cpp::window_parent_scope`核真实parent/layout/分区，并分别处理实际Sort→Shuffle和已经满足分布的child；`NativeWindowBinding::direct_hash_input`将直接Shuffle路径与继承键域区分。`NativeWindowPlanningRDD::task_inputs`、Region collector与computed cutoff据此保留实际父计算，Final候选仍单独认证。EP的HashWindow Narrow读调用`native_tuple_layout`与`preserves_bucket`证明完整tuple/桶，再核全部发块的唯一/完整覆盖，不能只凭PP标签或相同schema放行。局部Window、排序、NULL、内存/spill仍归DuckDB，未引入新的Stage或Worker数据协议。
 
-**源合同。** 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实读 WindowExecBase.scala:27–51：输出为 child.output+window attributes，global 要求 AllTuples，partitioned 要求 ClusteredDistribution，排序为 partition keys ASC+orderSpec，输出透传实际 child 分布与顺序；WindowExec.scala:87–118 消费真实 child.execute()，经 mapPartitionsWithEvaluator/Index 执行，不规定 child 是 scan。EnsureRequirements.scala:64–82,182–214 在 child 已满足分布时直接保留该 child，否则才补 Exchange。因此 Join/聚合已满足 Hash、或 LocalTable/上游已满足 Single 时，**可以没有 Window 专属 Shuffle**；不能强制多加一次 Exchange 来迎合旧 native 模板。
+**正式入口接续。** `integration/native_read_planning.cpp::NativeReadPlanningApplication::compile`先build描述，再freeze frame/lower keys、Before校验、原Session/QE。此前更早的Builder拒绝无法由上述后端能力补救，本轮按已确认范围接续：
 
-拟按同一行为边界实现：
+- `native_planning/src/catalyst_ingress/catalyst_query_blocks.cpp::Builder::build_block`现保真实非空input及同块ORDER/slice门禁，移除仅单叶Join/非聚合限制；Join、Aggregate、HAVING各自在原有构建阶段完成，Window消费其真实child输出，不从SQL文本重解析。
+- `catalyst_query_analytics.cpp::Builder::window`以原scalar/visible域解析窗口键，再要求结果为实际Attribute；`__cspark_native_aggregate`沿已有aggregate_slots_解析，复合grouping沿group_outputs_匹配实际输出ExprId。无对应输出的raw列、越界/伪造槽和未物化计算表达式仍拒绝，不按名字或原始源列回退。
+- FROM派生块本来就递归构建并按输出槽重新分配作用域，单输入VALUES也已有入口，均保留。其LocalTable/recipe、空及零列输出消费者继续沿原资格，不据源码外推全部VALUES输入和运行行为。
 
-1. 输入 scope/LP：按已绑定 child 的实际 output/ExprId 适配 partition/order 与聚合输出槽，保 raw-input、aggregate、window slots 的可见阶段；FROM/Join/聚合/VALUES 等继续由各自已有资格验证，不扩名称/星号/View/类型推断。这个输入包保现有 common Window spec 与输出 consumer 资格；不同 spec 的分组提取及新 frame/function 不顺带扩展。
-2. 物理/RDD：沿原 EnsureRequirements 的真实结果，分别认证完整 Single、完整普通 Hash Shuffle、以及已有分布满足要求的实际 narrow child；绑定 immediate parent、input layout、真实 partition 映射和完整 keys/family，不能只凭 PP 标签或相等 schema 断言 native 可执行。Window 仍是一对一输入分片计算，局部窗口/内存/spill 归 DuckDB；不新增 Stage、计算器或物化。
-3. Region/EP/Task：collector、computed cutoff、完整 native fragment、producer→consumer 域证明成套接线，支持 Join/聚合等图通过原边界继续计算。Hash Narrow 必须能追到已认证 producer 的实际输出 tuple/桶归属；Single 必须完整覆盖实际 parent，NULL/重复/空域不造行。现有 format89 的专用见证保留，不能删条件就让所有 Narrow 取得资格。协议已有事实能完整证明时复用；不足时在原 Task/fragment owner 做明确版本化扩展，不挪用旧版本含义或另建通用 serde。
-4. 可选 WindowGroupLimit/属性复用：全窗口必须在这些优化关闭时合法。候选 Partial/Final 及其 ordered read 能完整证明才成组保留；后端不支持的候选应完整保守撤回、保持原 Window/Filter 与行袋，不能只安装一边、关闭必要排序/分布或偷偷加 Shuffle。原 rank/frame 资格不因此扩全。
-5. 失败和寿命：实际 binding/collection/Region owner 穿过原 QueryExecution/Task 冻结边界；输入错配、native 绑定失败、取消和 FetchFailed 仍交原所有者，不补新 Attempt/输出权威，不复活失效的旧 publication。AQE 新窗口重规划/更多 root shape 的整体接线仍归其原 owner，不借本包宣称完整 AQE 已验收。
+**本轮已确认实施范围。** 只接已有函数/共同spec/frame/类型资格下的同块Join→Window及Aggregate→HAVING→Window：Builder按真实child输出解析窗口参数、partition/order及聚合结果槽，保raw-input/group/aggregate/window的可见阶段、ExprId和最终投影；窗口键仍须解析成实际child Attribute，任意计算键/新函数/frame不顺带扩展。保留已有Join/聚合/VALUES自身资格，不重做规则、规划或执行后端。要求准备照实际分布运行：已满足Single/Hash时不强加Exchange，不满足时沿原EnsureRequirements；复用既有冻结binding/排序、lineage/桶/完整块覆盖，不以删除校验替代接通。不需要新公共描述、Stage或Worker数据协议。同块终端ORDER/LIMIT、无FROM、不同spec提取及更多函数属于独立后续，不纳入本输入包。
 
-**实施前的现有证明链细化（同包、仍待确认）。** 继续核读 typed_execution.cpp::native_tuple_layout/preserves_bucket 后确认：Narrow 读域并非只有 format89 可表示。通用 helper 已按真实 producer Stage/Task/output port 读取 fragment.output_lineage，把 consumer 的完整键元组映射到同一实际 source port，再递归追到 Hash Exchange 的 tuple/bucket 集合；每步核 bucket 身份与 Task partition，最终还走全部已发块的唯一/完整 Narrow coverage。普通 Join、保留侧 Join、直接可见 grouping keys 和 local Sort 已有对应 lineage producer；fragment.cpp 在恢复原生计算树时重算 retained_lineage/local_sort_lineage，并拒绝伪造的 source field/port。因此，**这些已有事实足够的普通直接键路径先复用现有协议**，不应为拆开 Window 的内部绑定就预定新 wire/Task 版本。现有 guard 限制的是 Window 对通用证明的消费入口，不能把删除 guard 等同于整包实现。
+已补断言源码：ingress核同块Join、grouping及aggregate-slot窗口键、真实HAVING Filter位于Aggregate与Window之间，拒绝raw列逃逸、越界槽及非Attribute键；正式compile在默认/可选清理关闭下核六类输入产物；现有双Worker聚合窗口用例追加这六类描述的独立SQL双向EXCEPT ALL袋对照，覆盖重复文件、Join NULL扩展及COUNT HAVING过滤，冻结产物不变。原父域/伪造lineage/缺桶/错端口拒绝继续由既有消费者承担，本轮没有新增其运行证据。仅新增断言源码不代表验证通过，运行仍待授权。跨Worker、取消/FetchFailed/迟到代、GC寿命与性能未由本次静态核查证明。
 
-同一 Window 需要明确区分两条路径：若原 EnsureRequirements 插入真实 Hash/Single Exchange，域证明在这个实际边界收口，下游不要求再把任意 Join/聚合 child 伪装成 scan，也不要求未保留的上游键取得 lineage；该 child 的计算合法性仍由其自身 compiler/EP 证明。若已有分布满足要求而没有新 Exchange，则必须消费实际 retained tuple 与完整 bucket coverage，不能仅拿 PP output_partitioning 当执行凭证。Single 的 complete_partition_reads 快判也不是单独的完整性证明，仍要保留后续 emitted/read_blocks 的实际块覆盖及重复读校验。无 lineage 的计算结果、未保留的 outer-join 侧、被删除/改写的键、无法认证的合并区间均不得获准；新事实确实不可表示时才进入原方案的版本化扩展，不用降级检查冒充复用。
-
-对应的 native binding 设计依赖也已定位：NativeWindowBinding 目前只存 actual Window/input layout/可选 NativeHashShuffleBinding，task_inputs、collector 和 fragment 选择用“hash_binding 非空”同时推断 partitioned Window 和 Sort 下真实 Shuffle。这在 source 允许的 narrow child 下不成立。完整包须把**已认证的输入域种类/键元组/layout**与**可选的真实 Shuffle 见证**分开，再同步修改所有消费者，不能为 narrow child 填一个假 Shuffle binding 或把 null binding 误认成 global Window。该对象只记录冻结计算/输入事实，不拥有选中输出、统计发布或 Attempt 状态。
-
-本次另实读 fragment_codec_test.cpp 中复合 Join retained capability、伪造 field/port、保留侧与 NULL-extended 侧的相关断言源码；未运行这些测试，也不将既有断言当成本包的执行证据。当前只细化原方案，未修改 native validator、binding 或任何生产门禁，未取得用户的新范围回复。
-
-影响 owner 为原 ingress/native read check、execution QueryExecution/准备、spark_task Window binding/collector/compiler，以及 plan 的 native tuple/完整读域校验；模块依赖仍沿原向下方向。该包会扩展目前只准 fixed-source/专用 candidate 的 native 输入合同，且是否需版本化 Task 证明须按实际可表示事实落定，先确认完整范围再改生产门禁。最小替代是继续明确拒绝非 fixed-source 图，成本最低但不推进 Window 与主干算子的组合，不能把它标成 Window 输入模块闭合。
-
-后续集中验收需含：PG Window over Join/聚合/VALUES、已有 Single/Hash 不增 Exchange 与不满足时的真实准备、可选属性复用和候选关闭/拒绝、正常/NULL/并列/空/重复、单/多 Worker 完整桶、假 lineage/缺 map/桶/错端口拒绝、取消/FetchFailed/迟到代及跨 frame/GC 寿命。仅实读上游 DataFrameWindowFunctionsSuite.scala:434–442 的窗口/聚合组合和1469–1477的相邻 Window 查询片段，其他 WindowGroupLimit/EnsureRequirements suite 尚未逐项核读；未执行任何测试、编译或独立 review。本方案证明当前缺口与下一依赖，不证明实现或运行通过。
+**固定源依据与差异。** 实读Spark4.0.1 commit`29434ea766b0fc3c3bf6eaadb43a8f931133649e`的WindowExecBase.scala、WindowExec.scala、EnsureRequirements.scala的分布已满足分支，以及Analyzer.scala::ExtractWindowExpressions的聚合/非聚合与HAVING路径：先Aggregate、再HAVING Filter、再Window和最终Project，Window不规定child必须scan；实读DataFrameWindowFunctionsSuite相关窗口/聚合片段，未运行上游suite。采用其阶段/作用域与完整分布排序约束，不迁JVM窗口循环；局部计算仍复用固定DuckDB原生构图。本轮已按确认范围修改源码及断言，未编译、未运行测试或runner；完整隔离快照独立静态复审已完成：一处前置validator异常文本断言已修正并复核，未发现剩余可操作问题；新增正向矩阵仅ROW_NUMBER，不能外推更多函数/类型。typed空域、取消恢复、GC寿命及性能仍待后续授权验证，不以本轮六类断言源码关闭父问题全部证据缺口。
 
 ### 全图迁移直接计算封装的固定源资格
 

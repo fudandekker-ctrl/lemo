@@ -26,5 +26,5 @@ namespace lemo {
 // implementation details of this module.
 execution::PlanningBorrow<const execution::SparkPlannerBackend> make_native_read_planner_backend(
     execution::PlanningOwnerAccess &, NativeReadConnectionAttachment,
-    execution::PlanningBorrow<const catalyst::HintErrorHandler>);
+    execution::PlanningBorrow<const catalyst::HintErrorHandler>, bool require_all_cluster_keys);
 } // namespace lemo

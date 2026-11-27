@@ -29,7 +29,7 @@ template<class Sequence> std::string show(const Sequence &expressions, size_t fi
     return result + ']';
 }
 }
-WindowExec::Prepared WindowExec::prepare(PlanningOwnerAccess &access, NamedList windows, Expressions partitions, catalyst::SortOrder::Ordering orders, Ptr child) {
+WindowExec::Prepared WindowExec::prepare(PlanningOwnerAccess &access, NamedList windows, Expressions partitions, catalyst::SortOrder::Ordering orders, Ptr child, bool require_all) {
     StoredExpressions stored_partitions;
     StoredOrdering stored_orders;
     stored_partitions.reserve(partitions.size());
@@ -49,7 +49,7 @@ WindowExec::Prepared WindowExec::prepare(PlanningOwnerAccess &access, NamedList 
         stored_windows.push_back(access.member(window));
     }
     return {{prepare_base(access, std::move(child)),
-        {std::move(stored_windows), std::move(stored_partitions), std::move(stored_orders)}}};
+        {std::move(stored_windows), std::move(stored_partitions), std::move(stored_orders), require_all}}};
 }
 WindowExec::WindowExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : WindowExecBase(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.fields))) {}
@@ -59,7 +59,7 @@ SparkPlan::Expressions WindowExec::expression_arguments() const {
 SparkPlan::Ptr WindowExec::copy_with_children(Children children) const {
     auto access = catalyst::CurrentAccess::get();
     if (children.size() != 1) throw std::invalid_argument("Window requires one child");
-    return catalyst::NodeFactory<WindowExec>::make(access, window_expressions(), partition_spec(), order_spec(), children[0]);
+    return catalyst::NodeFactory<WindowExec>::make(access, window_expressions(), partition_spec(), order_spec(), children[0], require_all_cluster_keys_for_distribution());
 }
 SparkPlan::Ptr WindowExec::copy_with_expressions(Expressions expressions) const {
     auto access = catalyst::CurrentAccess::get();
@@ -68,10 +68,11 @@ SparkPlan::Ptr WindowExec::copy_with_expressions(Expressions expressions) const 
     auto partitions = rewrite.rewrite(partition_spec());
     auto orders = rewrite.rewrite(order_spec());
     rewrite.require_consumed();
-    return catalyst::NodeFactory<WindowExec>::make(access, windows, partitions, orders, child());
+    return catalyst::NodeFactory<WindowExec>::make(access, windows, partitions, orders, child(), require_all_cluster_keys_for_distribution());
 }
 bool WindowExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const WindowExec &>(plan);
+    if(require_all_cluster_keys_for_distribution()!=other.require_all_cluster_keys_for_distribution())return false;
     if (window_expressions().size() != other.window_expressions().size() || partition_spec().size() != other.partition_spec().size() || order_spec().size() != other.order_spec().size()) return false;
     const auto left = expression_arguments(), right = other.expression_arguments();
     for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
@@ -79,6 +80,7 @@ bool WindowExec::same_parameters(const SparkPlan &plan) const {
 }
 size_t WindowExec::parameter_hash() const {
     size_t result = window_expressions().size(); result = result * 31 + partition_spec().size(); result = result * 31 + order_spec().size();
+    result = result * 31 + require_all_cluster_keys_for_distribution();
     for (const auto &expression : expression_arguments()) result = result * 31 + expression->hash_code();
     return result;
 }

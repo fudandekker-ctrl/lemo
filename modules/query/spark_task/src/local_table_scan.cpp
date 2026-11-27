@@ -39,7 +39,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_local_table_scan(duck
         while (remaining) {
             const auto take=static_cast<d::idx_t>(std::min<uint64_t>(remaining,STANDARD_VECTOR_SIZE));
             d::DataChunk witness;witness.Initialize(*connection.context,types);
-            witness.data[0].Reference(d::Value::BIGINT(1));
+            witness.data[0].Reference(d::Value::BIGINT(1), d::count_t(take));
             witness.SetCardinality(take);
             collection->Append(witness);
             remaining-=take;

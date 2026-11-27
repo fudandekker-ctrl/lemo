@@ -140,7 +140,7 @@ Worker 的资源配置契约归 `executor/resources.hpp`，`worker.hpp` 只声�
 
 `lemo_native_fragment` 的共享公开头归 query/native_fragment，完整查询与 Catalyst 接入头归 query/native_planning；共享实现和私有头统一位于 query/native_fragment/src，由同一独立目标唯一编译；对应共享库测试位于 query/native_fragment/tests。共享头经 lemo_native_fragment_headers 导出；完整规划头经 lemo_native_planning_headers 组合共享头，不能反向导出给 Worker。该共享库拥有两条规划路径共用的原生片段编译/恢复、Task 封装与文件输入适配、状态/分布事实、Range/Offset/Rank 适配及引擎实例初始化。它公开依赖既有 `lemo_plan` 与 `lemo_duckdb_semantics`，不依赖完整规划桥、Spark Task、Catalyst 或入口实现。`lemo_spark_task` 消费该共享库；`lemo_duckdb_planning` 单向消费它，继续拥有完整查询绑定、分析、NativePlanningSession、物理区域构造、物理过滤证明和原生 AQE/Exchange 复用。持有 Catalyst 受管图引用的 `aggregate_state_binding.cpp` 单独归 `lemo_native_state_binding`，公开依赖 `lemo_catalyst_duckdb` 与 `lemo_native_fragment`；Spark Task 和完整规划侧共用该上层证书适配，纯原生共享层不反向依赖它。入口仍可组装两条规划路径，完整产品不会因拆库而省掉其实际需要的实现。
 
-纯 DuckDB NthValue/LastValue/Lead/Lag 内核身份校验归共享层的 `value_window.hpp/.cpp`。Catalyst 绑定库单向调用该校验，Worker 片段准入也调用同一份实现；共享层不包含 Catalyst 窗口绑定头，校验条件、回调/属性/类型比较及异常消息保留。
+纯 DuckDB NthValue/LastValue/Lead/Lag 内核身份校验归 engine 的 `duckdb/semantic.hpp` 与 `semantic.cpp`。Catalyst 绑定和 Worker 片段准入调用同一份引擎校验；共享片段层不包含 Catalyst 窗口绑定头，不重复实现内核身份规则。
 
 共享 `fragment_compilation.hpp` 不声明全局查询规划；该声明归 `query_binding.hpp`，实现归 `query_binding.cpp`，沿用共享片段的同一版本和图校验。旧 `fragment.hpp` 保留兼容包含。共享 Runtime 的函数注册与私有绑定回调归 `runtime_functions.cpp`，不再从 query.cpp 取得初始化实现；原 Hash/比较事实归 `hash_contract.cpp`，不再从完整物理 builder 取得实现。函数名、校验顺序、格式字节、实例配置及状态所有权保持原合同。
 

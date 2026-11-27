@@ -352,15 +352,15 @@ Window::Candidates Window::apply(const catalyst::LogicalPlan::Ptr &plan) const {
     if (extracted->window_function_type != catalyst::WindowFunctionType::SQL)
         throw std::logic_error("Python WindowInPandas planning is not supported");
     return {catalyst::NodeFactory<window::WindowExec>::make(access, extracted->window_expressions, extracted->partition_spec,
-                                                extracted->order_spec, plan_later(extracted->child))};
+                                                extracted->order_spec, plan_later(extracted->child), require_all_)};
 }
 WindowGroupLimit::Candidates WindowGroupLimit::apply(const catalyst::LogicalPlan::Ptr &plan) const {
     auto access = catalyst::CurrentAccess::get();
     const auto logical = catalyst::CurrentAccess::get().cast<const catalyst::WindowGroupLimit>(plan);
     if (!logical) return {};
     auto partial = catalyst::NodeFactory<window::WindowGroupLimitExec>::make(access, logical->partition_spec(), logical->order_spec(),
-        logical->rank_like_function(), logical->limit(), window::WindowGroupLimitMode::Partial, plan_later(logical->child()));
+        logical->rank_like_function(), logical->limit(), window::WindowGroupLimitMode::Partial, plan_later(logical->child()), require_all_);
     return {catalyst::NodeFactory<window::WindowGroupLimitExec>::make(access, logical->partition_spec(), logical->order_spec(),
-        logical->rank_like_function(), logical->limit(), window::WindowGroupLimitMode::Final, std::move(partial))};
+        logical->rank_like_function(), logical->limit(), window::WindowGroupLimitMode::Final, std::move(partial), require_all_)};
 }
 } // namespace lemo::execution

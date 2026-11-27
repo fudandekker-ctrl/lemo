@@ -1144,6 +1144,33 @@ void ranking_window_ingress(d::Connection &connection) {
     rejects([&]{build_catalyst_query(connection,unknown,provider);},"");
     check(splits->value()==0,"Window ingress/Before proof planned fixed source partitions");
 }
+void window_child_ingress(d::Connection &connection) {
+    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}});
+    for(unsigned shape=0;shape<6;++shape) {
+        auto query=test::window_child_query(source,shape);
+        const auto project=planning_cast<const c::Project>(admitted_scalar_query(connection,query));
+        const auto window=project?planning_cast<const c::Window>(project->child()):execution::PlanningBorrow<const c::Window>{};
+        check(window && window->resolved(),"same-block child must reach an admitted actual Window");
+        const auto input=window->child()->output();
+        const c::AttributeSeq visible(input);
+        for(const auto &key:window->partition_spec()) {
+            const auto attribute=planning_cast<const c::AttributeReference>(key);
+            check(attribute && visible.index_of(attribute->expr_id())>=0,"Window partition escaped its actual child output");
+        }
+        if(shape>0 && shape<5) {
+            const auto having=planning_cast<const c::Filter>(window->child());
+            const auto aggregate=having?planning_cast<const c::Aggregate>(having->child()):execution::PlanningBorrow<const c::Aggregate>{};
+            check(aggregate && having->references().subset_of(aggregate->output_set()),
+                "same-block Window must follow actual Aggregate and HAVING");
+            auto bad=query;bad.native_blocks[0].windows[0].order[0].expression=test::query_column(bad,1,"v");
+            rejects([&]{build_readable_query(connection,bad);},"scope");
+            bad=query;bad.native_blocks[0].windows[0].order[0].expression=test::aggregate_reference({TypeKind::BigInt},2);
+            rejects([&]{build_readable_query(connection,bad);},"aggregate reference scope/signature");
+        }
+        auto bad=query;bad.native_blocks[0].windows[0].order[0].expression=integer_expression(1);
+        rejects([&]{build_readable_query(connection,bad);},"actual child output attribute");
+    }
+}
 void partitioned_ranking_window_ingress(d::Connection &connection) {
     const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true},
         {53,"payload",{TypeKind::BigInt},true}};
@@ -1449,7 +1476,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
-                {"ranking_window_ingress",ranking_window_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"source_free",source_free}};
             std::string failures;

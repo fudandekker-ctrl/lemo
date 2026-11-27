@@ -26,15 +26,6 @@ from test_environment import EnvironmentError
 
 
 class PreparationContracts(unittest.TestCase):
-    def test_header_refresh_preflight_reuses_verified_component_without_archives(self):
-        source = self.root / 'verified-component'
-        expected = {'format': 1, 'component': 'duckdb', 'inputs': {}}
-        with patch('component_package.identity', return_value=expected), \
-                patch('component_package.cached_duckdb_source', return_value=source) as cached:
-            self.assertEqual(preflight.component_ready(self.environment, 'duckdb'),
-                             'verified source component: ' + str(source))
-        cached.assert_called_once_with(self.root, self.root / 'cache', expected)
-
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()

@@ -44,6 +44,10 @@ private:
 
 struct Recovery {
     fs::path root;
+    bool reject_revision = false;
+    size_t rejection_receipts = 0;
+    std::shared_ptr<const ExecutionPlanSnapshot> rejected;
+
     std::map<uint32_t, std::shared_ptr<const Materialization>> selected;
     std::optional<TaskIdentity> removed;
     std::map<uint32_t, std::set<uint32_t>> branches;
@@ -141,13 +145,28 @@ public:
     }
     bool validate_prepared(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
-        return next_->validate_prepared(access, controller, std::move(base), std::move(proposed));
+        if (!next_->validate_prepared(access, controller, base, proposed)) return false;
+        if (!recovery_->reject_revision || recovery_->rejected) return true;
+        std::set<uint32_t> original;
+        for (const auto &stage : base->plan().stages) original.insert(stage.id);
+        size_t new_stages = 0;
+        for (const auto &stage : proposed->plan().stages)
+            if (!original.count(stage.id)) ++new_stages;
+        require(new_stages >= 2 && !recovery_->selected.empty(),
+            "fixture requires an admissible graph replacement after materialization");
+        recovery_->rejected = std::move(proposed);
+        return false;
     }
     void finish(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,
             std::shared_ptr<const ExecutionPlanSnapshot> proposed, bool installed) override {
         next_->finish(access, controller, base, proposed, installed);
-        if (installed) recovery_->lose_output(base->plan(), proposed->plan());
+        if (recovery_->reject_revision) {
+            require(!installed, "PG rejection fixture unexpectedly installed a candidate");
+            if (proposed == recovery_->rejected) ++recovery_->rejection_receipts;
+        } else if (installed) {
+            recovery_->lose_output(base->plan(), proposed->plan());
+        }
     }
     void validate_result_plan(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan) override {
         next_->validate_result_plan(access, plan);
@@ -166,7 +185,25 @@ public:
 
     DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition definition,
             QueryResultDelivery delivery) override {
+        const auto original = definition.plan;
         auto result = next_->execute(coordinator, std::move(definition), delivery);
+        if (recovery_->reject_revision) {
+            require(recovery_->rejected && recovery_->rejection_receipts == 1,
+                "expected one rejected graph installation receipt");
+            std::map<uint32_t, std::set<uint32_t>> expected, completed;
+            for (const auto &stage : original->plan().stages)
+                for (const auto &task : stage.tasks) expected[stage.id].insert(task.id);
+            for (const auto &attempt : coordinator.attempts()) {
+                const auto &id = attempt.identity;
+                if (id.query_id != coordinator.query_id()) continue;
+                require(expected.count(id.stage_id) && expected.at(id.stage_id).count(id.task_id) && id.attempt_id == 0,
+                    "rejected graph dispatched a new task or retried an original task");
+                if (attempt.state == "selected") completed[id.stage_id].insert(id.task_id);
+            }
+            require(completed == expected, "original graph did not select all tasks after rejection");
+            std::cout << "PG_SHARED_GRAPH_REJECTION rejected=1 original_tasks_selected=1 retries=0" << std::endl;
+            return result;
+        }
         require(recovery_->removed.has_value(), "PG query did not install two changed readers of a live shared Shuffle");
         const auto &lost = *recovery_->removed;
         size_t repairs = 0;
@@ -209,7 +246,7 @@ private:
 };
 } // namespace
 
-void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> files) {
+void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> files, bool reject_revision) {
     const TableDefinition orders(std::move(files), {{1, "user_id", {TypeKind::BigInt}}, {2, "amount", {TypeKind::BigInt}}});
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
@@ -219,6 +256,7 @@ void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> file
         auto preparation = prepare_native_read_query(query, partitions, native_entry_options(), true, false, true);
         auto recovery = std::make_shared<Recovery>();
         recovery->root = root;
+        recovery->reject_revision = reject_revision;
         auto configure = [production = std::move(preparation.configure), recovery](e::PlanningOwnerAccess &access) {
             auto options = production(access);
             // The native planner reads these settings when runtime statistics arrive.
