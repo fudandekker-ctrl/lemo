@@ -47,7 +47,7 @@ def bind_test_source(socket_path, relation, source, schema='business'):
 # Unknown/manual cases retain the full fixture rather than silently losing inputs.
 NATIVE_QUERY_CASES = ('native-query', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values')
 
-SPARK_READ_CASES = ('spark-read', 'spark-aqe', 'spark-aqe-off', 'spark-aqe-coalesce-off', 'spark-ordered-region', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches-recovery', 'spark-shared-branches-rejection', 'spark-shared-branches-install-abort', 'spark-shared-branches-install-cancel', 'spark-shared-branches')
+SPARK_READ_CASES = ('spark-read', 'spark-aqe', 'spark-aqe-off', 'spark-aqe-coalesce-off', 'spark-ordered-region', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches-recovery', 'spark-shared-branches-rejection', 'spark-shared-branches-install-abort', 'spark-shared-branches-install-cancel', 'spark-shared-branches-post-install-cancel', 'spark-shared-branches')
 
 FOCUSED_WITHOUT_TPCDS = frozenset({
     *SPARK_READ_CASES,
@@ -72,14 +72,15 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['spark-read','spark-aqe','spark-aqe-off','spark-aqe-coalesce-off', 'spark-ordered-region', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches-recovery', 'spark-shared-branches-rejection', 'spark-shared-branches-install-abort', 'spark-shared-branches-install-cancel', 'spark-shared-branches','distributed-global-windows','distributed-generators','distributed-order','distributed-limit','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'aggregate-operand-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['spark-read','spark-aqe','spark-aqe-off','spark-aqe-coalesce-off', 'spark-ordered-region', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches-recovery', 'spark-shared-branches-rejection', 'spark-shared-branches-install-abort', 'spark-shared-branches-install-cancel', 'spark-shared-branches-post-install-cancel', 'spark-shared-branches','distributed-global-windows','distributed-generators','distributed-order','distributed-limit','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'aggregate-operand-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--aqe-fixture', type=Path, help='Test master for the shared Shuffle recovery case')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('LEMO_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     rejection = args.case == 'spark-shared-branches-rejection'
     install_abort = args.case == 'spark-shared-branches-install-abort'
     install_cancel = args.case == 'spark-shared-branches-install-cancel'
-    recovery = rejection or install_abort or install_cancel or args.case == 'spark-shared-branches-recovery'
+    post_install_cancel = args.case == 'spark-shared-branches-post-install-cancel'
+    recovery = rejection or install_abort or install_cancel or post_install_cancel or args.case == 'spark-shared-branches-recovery'
     assert recovery == bool(args.aqe_fixture)
     # This correctness profile runs the original synchronous ExplainPlan path.
     # Measured native planning exceeds the PG metadata RPC default (500 ms).
@@ -183,6 +184,7 @@ def main():
         (root/'timing.json').write_text(json.dumps(report,indent=2)+'\n')
         print('TIMING resident '+json.dumps({'case':timing_case,**totals}),flush=True)
     children=[];logs=[];started=False;clients=[]
+    completion_gate = None
     def run(argv):
         p=subprocess.run(list(map(str,argv)),capture_output=True,text=True,timeout=30)
         if p.returncode:raise RuntimeError(str(argv)+'\n'+p.stdout+p.stderr)
@@ -459,16 +461,22 @@ def main():
             endpoint = start([args.aqe_fixture.resolve(), '--pg-shared-graph-rejection' if rejection
                               else '--pg-shared-graph-install-abort' if install_abort
                               else '--pg-shared-graph-install-cancel' if install_cancel
+                              else '--pg-shared-graph-post-install-cancel' if post_install_cancel
                               else '--pg-shared-graph-recovery', root,
                               *spark_source_files], 'coordinator')
         else:
             endpoint=start(master_args,'coordinator')
         master_process=children[-1]
         timing_phase('worker_start')
-        worker_endpoint=start([binary,'worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
+        registration_endpoint = endpoint
+        if post_install_cancel:
+            from pg_spark_aqe import LateCompletionGate
+            completion_gate = LateCompletionGate(endpoint, root)
+            registration_endpoint = completion_gate.proxy.endpoint
+        worker_endpoint=start([binary,'worker',registration_endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
         worker_processes=[worker_process]
         if args.case in SPARK_READ_CASES or args.case in NATIVE_QUERY_CASES or args.case in ('physical-boundary-contracts', 'physical-computation-contracts','physical-closed-inputs','physical-row-domains','physical-expression-keys','physical-input-reads','physical-order-demand','physical-result-contract','physical-multi-window','physical-hidden-order','physical-combinations','physical-operators-first-batch','physical-pipeline','native-query','native-values','native-relations','native-subqueries'):
-            start([binary,'worker',endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
+            start([binary,'worker',registration_endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
             worker_processes.append(children[-1])
         timing_phase('frontend_init')
         password=root/'password';password.write_text('resident-test-password\n');password.chmod(0o600)
@@ -570,7 +578,7 @@ def main():
         if recovery:
             from pg_spark_aqe import run_spark_aqe
             run_spark_aqe(client=client, query=query, db=db, source_files=spark_source_files,
-                          root=root, literal=literal, endpoint=endpoint, case=args.case)
+                          root=root, literal=literal, endpoint=endpoint, case=args.case, completion_gate=completion_gate)
             return
         bind_test_source(sockets/'.s.PGSQL.55439', 'items', 'items')
         if args.case in ('native-query-ordering', 'native-query-window-values'):
@@ -7259,5 +7267,7 @@ print(json.dumps(result))
             cleanup_frontend(root, frontend, succeeded=body_ok)
             cleanup_ok=True
         finally:
+            if completion_gate is not None:
+                completion_gate.proxy.close()
             timing_finish(body_ok,cleanup_ok)
 if __name__=='__main__':main()
