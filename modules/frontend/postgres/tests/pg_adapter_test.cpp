@@ -404,6 +404,11 @@ int main(){
                 const auto null_query=decode_native_query(lemo_pg_plan_wire(null_group.get()));
                 check(null_query.native_blocks[1].windows[0].start_expression->children[0]->kind==ExpressionKind::Null &&
                     lemo_pg_native_signature(group_wire.c_str(),null_group.get(),&error),"NULL GROUPS Cast stays in the ABI payload and preserves the existing parameter signature");
+                rank.frame_unit=1;Handle null_range(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(null_range),error.message);
+                const auto ranged=decode_native_query(lemo_pg_plan_wire(null_range.get()));
+                check(ranged.native_blocks[1].windows[0].frame_unit==NativeWindowFrameUnit::Range &&
+                    ranged.native_blocks[1].windows[0].start_expression->children[0]->kind==ExpressionKind::Null &&
+                    !lemo_pg_native_signature(group_wire.c_str(),null_range.get(),&error),"NULL RANGE preserves its typed payload and distinct frame-unit signature");
                 rank.frame_unit=0;rank.orders=saved_orders;rank.order=saved_order;
                 rank.start_expression=nullptr;rank.start_offset=4;compose.native_binder_types=saved_binder_types;
             }

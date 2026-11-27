@@ -858,12 +858,41 @@ ROWS 不放宽的结构断言，以及保留原 NULL payload 的 ABI/既有参�
 都未执行，更不构成 Catalyst LP/PG/PP 运行认证。依用户要求未编译、未运行测试；
 非恒定/一般 NULL 控制、EXCLUDE/日历及完整组合仍归 LP-BOUND-09/10。
 
+<a id="bound-null-range"></a>
+### 带类型的 NULL 数值 RANGE（LP-BOUND-57，LP 字段已接，下游拒绝，运行未验）
+
+固定 DuckDB 2.0.0 window_boundaries_state.cpp 的四个 NULL RANGE 端点分支取
+peer_begin/peer_end；bind_window_expression.cpp::BindRangeExpression 仍先绑定
+ORDER +/- offset 并统一端点/ORDER 类型，拒绝未定型 SQLNULL。故仅带类型的 NULL
+数值 Literal/Cast 进入本项；Cast 必须是 NULL-only 链、foldable/deterministic，
+实际原生结果必须仍为数值 NULL。一般表达式、字段/函数/子查询不因此提前求值。
+
+标准 SpecifiedWindowFrame(RangeFrame) 保留 NULL Literal 的实际类型，Preceding
+无需对 NULL 值求负。原 native RANGE 语义与 WindowSpec 的逐端算术资格继续
+登记；NULL 不能绕过不兼容 ORDER 类型，也不归零或无条件替换 CURRENT ROW。
+例如 BIGINT 的 2^53 与 2^53+1 在 NULL DOUBLE 偏移导致的 DOUBLE ORDER 提升后
+可能成为 peers，直接沿原 BIGINT ORDER 做 CURRENT ROW 会改变行域。保留类型，
+让既有下游资格和原生绑定负责这一区别；不伪造类型提升或安全 Cast 证明。
+
+此项只接 LP 构造字段，无 wire/provider/PP 改动。现有
+native_basic_window_frame_supported/native_range_window_preceding 不接受 NULL
+方向控制，read/Task 继续明确拒绝，不增加旧链 fallback，不宣称已可执行。
+GROUPS 固定 NULL 的零组距规则仍独立，ROWS NULL 和导航初始化边界不放宽。
+
+新增 ABI/codec、单端/双端、BIGINT/DOUBLE/DECIMAL 与 NULL Cast 类型、保留算术
+资格/不兼容 ORDER 拒绝、现有下游拒绝的断言源码；另写 DOUBLE ORDER 提升的原生
+SQL 反例，非 Catalyst LP 执行。核读固定 Spark SpecifiedWindowFrame，以及固定
+DuckDB Binder/边界实现、test_boundary_expr.test 的 peer 帧/NULL ROWS 边界。
+依用户要求未编译、运行任何测试或实际 PG/PP；原生窗口 NULL 执行资格、一般初始化、
+EXCLUDE/日历及完整组合仍归 LP-BOUND-09/10，父目标未关闭。
+
 <a id="bound-frozen-range-window"></a>
 ### 冻结数值 RANGE 到标准 Window
 
 PG 已绑定的 RANGE 数值字面量偏移映射到标准 SpecifiedWindowFrame(RangeFrame)：
 PRECEDING 用原生 UnaryMinus 对已知非负 Literal 取负，FOLLOWING 保值，特殊边界仍用标准节点。
-仅对字面量符号做原生常量转换，不求值任意 Cast/算术/子查询等控制表达式；NULL、负值、
+仅对字面量符号做原生常量转换，不求值任意 Cast/算术/子查询等控制表达式；
+带类型 NULL 的后继字段接线见 [LP-BOUND-57](#bound-null-range)，下游仍拒绝执行；负值、
 非有限浮点、日历描述和 EXCLUDE 明确拒绝。后续仍须补非字面量控制的初始化/错误时机，
 不能据本项关闭全部 RANGE。
 
@@ -2198,6 +2227,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-57 | 部分接线；NULL 数值 RANGE 的 LP 字段，下游拒绝，运行未验 | 保 NULL 端点类型与算术资格，不归零/偷换 peer 域；无 PP 扩展 | ABI/codec/两端/类型/错误 ORDER/原生反例与下游拒绝断言源码已补；执行资格及一般初始化仍归 LP-BOUND-09/10 |
 | LP-BOUND-56 | 已接线；固定 NULL GROUPS 控制，运行未验 | 仅 NULL Literal/Cast 归零到当前 peer；实际 Cast 结果认证，ROWS 拒绝不变 | ABI/codec/参数签名/双端/混合端及原生公式与 ROWS 拒绝断言源码已补；一般初始化、EXCLUDE/日历与执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-55 | 部分接线；固定 GROUPS，运行未验 | 标准 DenseRank/Project/HUGEINT RANGE 保完整 peer 距离、极值与隐藏身份，不扩 PP | ABI/codec/共享分离/多键NULL/极值/五函数/公式与拒绝断言源码已补；固定 NULL 见 LP-BOUND-56；一般初始化、EXCLUDE/日历及执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-54 | 已接线；固定 ROWS 的表达式载体，运行未验 | signed Literal/范围安全整数 Cast 链复用标准 BIGINT 帧；无 wire/PP 扩展 | ABI/codec/参数签名/极值/五函数/逆序及拒绝断言源码已补；固定 GROUPS 见 LP-BOUND-55；一般控制及 EXCLUDE 仍归 LP-BOUND-09/10 |
@@ -2232,7 +2262,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-25 | 已接线；冻结 FROM 序列的 ordinality，运行未验 | 复用 Range/Project、DuckDB HUGEINT 中间运算与原常量表/Union，保全局 1-based BIGINT ordinal；不新增 Generator/PP | 结构及标量对照断言含方向、NULL/空/零步长、INT64 边界、最大序号尾行与身份；ProjectSet、多生成器和动态相关域仍归 LP-BOUND-02/03/09 |
 | LP-BOUND-24 | 已接线；普通冻结 LIMIT/OFFSET，运行未验 | 标准 Global/LocalLimit/Offset 保独立非负 BIGINT 计数，原 int4 域不变；native 分析显式配置、宽统计与三条 int4 规则保守处理，不扩 PP | 结构断言含 int4/INT64 边界、零/无上界、混合及规则/统计/拒绝；动态计数、单遍 Resolver 和相关组合仍留 LP-BOUND-04/01 |
 | LP-BOUND-23 | 已接线；IN/NOT IN 比较类型，运行未验 | 标准 InSubquery/ListQuery/Project/Cast 按 DuckDB pair 类型对齐；RHS 槽继承真实 native 输出，保内部 HUGEINT 与明确 Cast | 已补 primitive/NULL/空集/NOT IN、tuple 类型与槽、两侧 SUM 及拒绝恢复断言源码；未执行完整子查询 LP，任意量词/类型全集仍归 LP-BOUND-01/07/10 |
-| LP-BOUND-22 | 已接线；冻结数值 RANGE，运行未验 | 标准 RANGE 保符号、两端实际数值类型及逆序空帧；逐端原生 ORDER 算术资格替代 Spark ORDER Cast，默认 Spark/ROWS 不变 | 已补小数/异类型、方向/NULL、资格失效重绑与明确拒绝断言源码；非字面量/初始化、日历、动态 GROUPS/EXCLUDE 仍归 LP-BOUND-09，不新增 PP |
+| LP-BOUND-22 | 已接线；冻结数值 RANGE，运行未验 | 标准 RANGE 保符号、两端实际数值类型及逆序空帧；逐端原生 ORDER 算术资格替代 Spark ORDER Cast，默认 Spark/ROWS 不变 | 已补小数/异类型、方向/NULL、资格失效重绑与明确拒绝断言源码；带类型 NULL 见 LP-BOUND-57；其它非字面量/初始化、日历、动态 GROUPS/EXCLUDE 仍归 LP-BOUND-09，不新增 PP |
 | LP-BOUND-21 | 已接线；静态 ROWS，运行未验 | 标准 SpecifiedWindowFrame 保 signed BIGINT 边界；显式原生 ROWS 语义承接逆序空帧，默认 Spark/RANGE 校验不变 | 结构断言含 12 类边界、五类函数、排序/无排序、复制重绑与 int4 外偏移；表达式载体见 LP-BOUND-54；固定 GROUPS 见 LP-BOUND-55；动态控制、EXCLUDE/RANGE 仍归 LP-BOUND-09，不新增 PP |
 | LP-BOUND-20 | 已接线；NthValue/Lead/Lag/NTile 控制，运行未验 | 冻结的合法 int4 控制复用标准节点；NTILE 用 Project/Cast 暴露 INTEGER；动态/NULL/非正/未冻结控制及 Lag 最小值用限定四函数的 PG 描述，参数不在 adapter 求值 | 结构断言含标准/PG 路由、可空控制、运行错误事实、导航默认值位置、忽略帧及多 spec 输出转换；特殊帧与 native/公开类型对齐仍归 LP-BOUND-07/09/10 |
 | LP-BOUND-19 | 已接线；first/last_value 标准映射，运行未验 | 复用 Spark First/Last 别名与已有原生绑定，固定 RESPECT NULLS；参数保调用内、基本 ROWS/RANGE 前缀与整分区帧、实际返回类型及公开桥保留 | 结构断言覆盖多类型、重复公开别名、NULL policy、参数位置与 SUM 的内部 HUGEINT；四种控制接线见 LP-BOUND-20；完整特殊帧仍归 LP-BOUND-09 |

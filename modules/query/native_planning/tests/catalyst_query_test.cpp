@@ -21,6 +21,7 @@
 #include "lemo/execution/limit.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/catalyst_analyzer_read.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
@@ -2315,7 +2316,7 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
     NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
     call.start=B::Preceding;call.start_expression=integer_expression(1);call.order={{test::query_column(query,1,"k"),false,false}};
     query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});
-    for(const auto &bad:std::vector<Expression>{integer_expression(-1),null_expression({TypeKind::BigInt}),real("inf"),
+    for(const auto &bad:std::vector<Expression>{integer_expression(-1),real("inf"),
             arithmetic_expression(ExpressionKind::Add,integer_expression(INT64_MAX),integer_expression(1))}) {
         auto changed=query;changed.native_blocks[0].windows[0].start_expression=bad;
         rejects([&]{build_catalyst_query(connection,changed);},"RANGE");
@@ -2328,6 +2329,45 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
         comparison_expression(">",test::query_column(query,1,"k"),integer_expression(0));
     rejects([&]{build_catalyst_query(connection,incompatible);},"qualified ORDER and offset arithmetic");
     check(build_catalyst_query(connection,query)->resolved(),"failed RANGE admission does not poison subsequent native binding");
+}
+void null_range_window_lp_ingress(d::Connection &connection) {
+    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
+    const auto fixture=[&](const Expression &offset,unsigned sides) {
+        auto query=test::scan_query_fixture("null_range",source);query.native_query_version=20;
+        NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
+        call.order={{test::query_column(query,1,"k"),false,true}};call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
+        call.start_expression=sides&1?offset:integer_expression(1);call.end_expression=sides&2?offset:integer_expression(1);
+        query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});return query;
+    };
+    const std::vector<Expression> nulls{null_expression({TypeKind::BigInt}),null_expression({TypeKind::Double}),
+        null_expression({TypeKind::Decimal,9,2}),cast_expression(null_expression({TypeKind::Integer}),{TypeKind::BigInt}),
+        cast_expression(null_expression({TypeKind::Varchar}),{TypeKind::Double})};
+    for(const auto &offset:nulls)for(unsigned sides:{1u,2u,3u}) {
+        const auto query=decode_native_query(encode_native_query(fixture(offset,sides)));
+        const auto plan=build_catalyst_query(connection,query);execution::PlanningBorrow<const c::WindowExpression> expression;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto window=planning_cast<const c::Window>(node))
+            expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());});
+        const auto spec=expression->window_spec();const auto frame=planning_cast<const c::SpecifiedWindowFrame>(spec->frame_specification());
+        check(plan->resolved() && frame && frame->native_range_semantics() && spec->binding_matches_input() && spec->native_binding()->accepted,
+            "NULL RANGE keeps the original arithmetic/type qualification on a standard frame");
+        check(spec->order_spec()[0]->data_type()==d::LogicalType::BIGINT,"NULL RANGE does not silently replace or erase the actual ORDER type");
+        const auto lower=planning_cast<const c::Literal>(frame->lower()),upper=planning_cast<const c::Literal>(frame->upper());
+        check(lower && upper && lower->value().IsNull()==bool(sides&1) && upper->value().IsNull()==bool(sides&2),"NULL RANGE preserves each endpoint independently rather than replacing both by zero");
+        if(sides&1)check(lower->data_type()==decode_duckdb_type(offset->type),"NULL lower endpoint retains its cast/result type");
+        if(sides&2)check(upper->data_type()==decode_duckdb_type(offset->type),"NULL upper endpoint retains its cast/result type");
+        check(!native_basic_window_frame_supported(*frame,true),"existing task window frame eligibility explicitly refuses NULL controls");
+        auto incompatible=query;incompatible.native_blocks[0].windows[0].order[0].expression=
+            comparison_expression(">",test::query_column(query,1,"k"),integer_expression(0));
+        rejects([&]{build_catalyst_query(connection,incompatible);},"qualified ORDER and offset arithmetic");
+    }
+    const std::string seed="WITH input(id,k) AS (VALUES (1,9007199254740992::BIGINT),(2,9007199254740993::BIGINT)) ";
+    auto typed=connection.Query(seed+"SELECT id,count(*) OVER (ORDER BY k RANGE BETWEEN NULL::DOUBLE PRECEDING AND NULL::DOUBLE FOLLOWING) FROM input ORDER BY id");
+    auto promoted=connection.Query(seed+"SELECT id,count(*) OVER (ORDER BY k::DOUBLE RANGE BETWEEN CURRENT ROW AND CURRENT ROW) FROM input ORDER BY id");
+    auto original=connection.Query(seed+"SELECT id,count(*) OVER (ORDER BY k RANGE BETWEEN CURRENT ROW AND CURRENT ROW) FROM input ORDER BY id");
+    check(!typed->HasError() && !promoted->HasError() && !original->HasError(),"native NULL RANGE peer-promotion oracles bind and execute");
+    auto a=typed->Fetch(),b=promoted->Fetch(),c=original->Fetch();check(a && b && c && a->size()==2 && b->size()==2 && c->size()==2,"peer-promotion oracle retains both BIGINT rows");
+    for(size_t row=0;row<2;++row)check(a->GetValue(1,row)==b->GetValue(1,row) && a->GetValue(1,row).GetValue<int64_t>()==2 &&
+        c->GetValue(1,row).GetValue<int64_t>()==1,"NULL DOUBLE RANGE can promote ORDER and merge peers, so unconditional CURRENT ROW normalization is invalid");
 }
 void window_scope_lp_ingress(d::Connection &connection) {
     NativeQuery source_free;source_free.native_query_version=19;source_free.native_root=1;source_free.relational=LogicalPlan{};
@@ -5384,7 +5424,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"merged_join_columns",merged_join_columns},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"groups_window_lp_ingress",groups_window_lp_ingress},{"groups_null_offsets",groups_null_offsets},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"groups_window_lp_ingress",groups_window_lp_ingress},{"groups_null_offsets",groups_null_offsets},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"null_range_window_lp_ingress",null_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"lateral_lp_ingress",lateral_lp_ingress},{"lateral_values_lp_ingress",lateral_values_lp_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;

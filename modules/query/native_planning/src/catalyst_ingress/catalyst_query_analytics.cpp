@@ -100,11 +100,22 @@ c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary,
     auto access = execution::CurrentAccess::get();
     require(bool(offset),"Catalyst ingress RANGE offset is missing");
     // Do not freeze arbitrary expressions or move their error/evaluation
-    // timing into adaptation. This increment consumes actual numeric literals.
-    const auto literal = access.cast<const c::Literal>(scalar(offset,{}));
-    require(literal && !literal->value().IsNull() && literal->data_type().IsNumeric(),
-        "Catalyst ingress RANGE requires a frozen nonnull numeric literal");
+    // timing into adaptation. Only numeric literals and NULL-only Cast chains
+    // enter this frozen boundary path.
+    const auto prepared=scalar(offset,{});
+    auto literal=access.cast<const c::Literal>(prepared);
+    if(!literal && frozen_null_literal(offset)) {
+        require(prepared->foldable() && prepared->deterministic(),"Catalyst ingress RANGE NULL Cast requires a frozen deterministic input");
+        auto value=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(prepared);
+        require(value.IsNull() && value.type().IsNumeric(),"Catalyst ingress RANGE Cast changed its frozen numeric NULL");
+        literal=c::NodeFactory<c::Literal>::make(access,std::move(value));
+    }
+    require(literal && literal->data_type().IsNumeric(),
+        "Catalyst ingress RANGE requires a frozen numeric literal or NULL Cast");
     const auto &value = literal->value();
+    // Keep the type: native ORDER/endpoint promotion can change peer groups.
+    // WindowSpec still authenticates the original ORDER +/- offset family.
+    if(value.IsNull())return literal;
     require(!d::ValueOperations::LessThan(value,d::Value::Numeric(literal->data_type(),0)),
         "Catalyst ingress RANGE offset must be nonnegative");
     if (literal->data_type() == d::LogicalType::FLOAT || literal->data_type() == d::LogicalType::DOUBLE)
