@@ -1400,6 +1400,36 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+<a id="bound-log10"></a>
+#### 单参数 LOG / LOG10：标准 Log10 与两个公开别名
+
+LP-BOUND-51 将 PG catalog 显式单参数 `log` / `log10` 接到同一标准 Log10
+和既有 unary-math provider。FUNC_ALIAS 保调用名，绑定/clone 后 pretty_name
+仍为 log 或 log10，func_name 与实际计算保持 log10；不接到自然对数 Log。
+实际核读固定 Spark 4.0.1 `mathExpressions.scala::Log10/UnaryLogExpression`
+和 MathExpressionsSuite.log10，保标准结构/复制/渐近线，不移植 ≤0 的 NULL 截断。
+
+固定 DuckDB 2.0.0 `numeric.cpp::Log10Fun/LogFun/Log10Operator/
+IEEELog10Operator/BindIEEEFloatingUnary` 明定单参数 log 与 log10 共用 base-ten
+内核，双参数 log 则是独立 base,x 重载；functions.json 和 test_pg_math.test
+的 log(100)/log10(100)=2 对照也已核读。两入口统一用 canonical log10 绑定，
+原生输入转换/DOUBLE 结果、NULL/NaN/Infinity 沿 kernel；IEEE 开启时零为
+负 Infinity、负数为 NaN，关闭时分别报原生错误。继承固定 IEEE/完整类型/
+kind/build/dialect/payload 资格，不保证与 Spark StrictMath 逐 bit 一致。
+
+固定 PostgreSQL REL_17_4 `pg_proc.dat` 的 log/log10 均有单参 float8/numeric
+重载；catalog SQL 包装不走用户函数展开（expand_sql_functions 只展开非 catalog），
+原 native preparation 继续观察真实 DOUBLE。显式公开 Cast 独立，错误 NUMERIC
+计算声明拒绝；不加占位例外，不收窄实际 SUM/HUGEINT 输入。NumericUnary
+只登记两个单参数合同；双参数 LOG 暂时明确拒绝，另需标准 Logarithm 接线，
+不把整个对数家族写成完成。无新 family、wire、依赖、内核、阶段或 PP。
+
+两入口新增 ABI/codec/analysis、别名/clone、自然与 base-ten 区分、固定100→2
+例、数值类型/小 Decimal、两 IEEE 模式的零/负/非有限/NULL/错误、动态列/
+原 compiler、COALESCE/宽 SUM 子查询及公开 Cast/声明/参数拒绝断言源码。
+依用户要求未编译、未运行测试/真实 PG/PP；旧 unary-math 证据不认证新入口，
+完整函数/类型与执行认证继续归 LP-BOUND-07/10，父目标未关闭。
+
 <a id="bound-ln"></a>
 #### LN：标准 Log 的自然对数入口
 
@@ -1408,7 +1438,7 @@ Log/UnaryLogExpression 和已有 unary-math provider。实际核读固定 Spark
 4.0.1 `mathExpressions.scala::UnaryLogExpression/Log` 与 MathExpressionsSuite.log：
 节点默认 prettyName=ln、funcName=log、渐近线0；保结构、复制和显示身份。
 实际函数固定为 DuckDB 自然对数 ln，不能按 funcName 误接其单参数 log/log10。
-不因此准入 PG log/dlog1/numeric_ln 等其它名字或多参数对数。
+LN 入口不混入其它底数；单参 PG log/log10 的独立 Log10 接线见 LP-BOUND-51，dlog1/numeric_ln 与多参对数不由 LN 放行。
 
 固定 DuckDB 2.0.0 `numeric.cpp::LnFun/LnOperator/IEEELnOperator/
 BindIEEEFloatingUnary`、`test_pg_math.test`、`test_invalid_math.test` 与
@@ -1989,6 +2019,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-51 | 已接线；单参 LOG/LOG10 标准 Log10，运行未验 | base-ten 原生 DOUBLE/IEEE 与公开别名；双参 LOG 仍拒绝 | 双入口 ABI/codec/analysis/特殊值/动态/宽 SUM/拒绝断言源码已补；双参 Logarithm、完整类型/运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-50 | 已接线；LN 标准 Log，运行未验 | 自然 ln 与 log10 明确区分，原生 DOUBLE/IEEE 域和冻结环境资格 | ABI/codec/analysis/模式与域错误/动态/宽 SUM/拒绝断言源码已补；完整函数/类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-49 | 已接线；ROUND primitive 完整 precision 与 Decimal foldable，运行未验 | 标准 ApplyFunctionExpression 专用原生证明与完整参数 binder 保 NULL/错误/顺序；冻结仍用 Round | ABI/codec/analysis/标量对照/动态参数/混合/宽 SUM/拒绝断言源码已补；原生不支持的动态 Decimal 拒绝，完整类型/运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-48 | 部分接线；ROUND 标准 Round，运行未验 | 已冻结 int4/NULL 精度与安全字面量 Cast；原生类型/进位/溢出和认证计算槽 | ABI/codec/analysis/原生对照/混合与宽 SUM/NULL和控制拒绝断言源码已补；普通数值/Decimal 控制的后续接线见 LP-BOUND-49，完整类型/运行仍归 LP-BOUND-07/10 |

@@ -610,6 +610,12 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         }
         return bind_native_round(connection_,c::NodeFactory<c::Round>::make(access,child,scale,true));
     }
+    if(value->kind==ExpressionKind::Scalar && (value->name=="log" || value->name=="log10")) {
+        require(value->children.size()==1,"Catalyst ingress unary LOG/LOG10 arity");
+        const auto node=c::NodeFactory<c::Log10>::make(access,scalar(value->children[0],visible));
+        node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
+        return bind_native_unary_math(connection_,node);
+    }
     if(value->kind==ExpressionKind::Scalar && value->name=="ln") {
         require(value->children.size()==1,"Catalyst ingress LN arity");
         return bind_native_unary_math(connection_,c::NodeFactory<c::Log>::make(access,scalar(value->children[0],visible)));
