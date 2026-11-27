@@ -286,23 +286,27 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
                 " selected_range=" + std::to_string(bool(request.range)));
     if(request.kind==PhysicalNodeKind::WindowGroupLimit) {
         require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialWindow,"native codec changed local window candidate domain");
-        if(encoded.fragment.format_version==89) {
+        if(encoded.fragment.format_version==89 || encoded.fragment.format_version==97) {
             const auto &spec=dynamic_cast<const WindowGroupLimitNode &>(*request.selected_node).parameters();
-            require(spec.function=="row_number" && spec.partition_keys.size()==1 && spec.limit>0,
-                "ordered candidate differs from its selected single-key ROW_NUMBER");
-            const auto &key=spec.partition_keys.front();
-            const auto input=std::find_if(request.inputs.begin(),request.inputs.end(),[&](const auto &value) {
-                return value.producer==key.output;
-            });
-            require(input!=request.inputs.end() && key.ordinal<input->schema.size() &&
-                key.ordinal<input->source_columns.size() && input->source_columns[key.ordinal].value==key.value,
-                "ordered candidate grouping key has no actual source slot");
-            const auto port=std::find_if(encoded.ports.begin(),encoded.ports.end(),[&](const auto &value) {
-                return value.physical_port==input->port;
-            });
-            require(port!=encoded.ports.end() && encoded.fragment.partitioning.keys==
-                std::vector<NativeHashKey>{{port->native_port,input->schema[key.ordinal].id}},
-                "ordered candidate native grouping differs from its selected physical key");
+            const bool general=encoded.fragment.format_version==97;
+            require(spec.limit>0 && (general || (spec.function=="row_number" && spec.partition_keys.size()==1)),
+                "ordered candidate differs from its selected ranking domain");
+            std::vector<NativeHashKey> keys;
+            for(const auto &key:spec.partition_keys) {
+                const auto input=std::find_if(request.inputs.begin(),request.inputs.end(),[&](const auto &value) {
+                    return value.producer==key.output;
+                });
+                require(input!=request.inputs.end() && key.ordinal<input->schema.size() &&
+                    key.ordinal<input->source_columns.size() && input->source_columns[key.ordinal].value==key.value,
+                    "ordered candidate grouping key has no actual source slot");
+                const auto port=std::find_if(encoded.ports.begin(),encoded.ports.end(),[&](const auto &value) {
+                    return value.physical_port==input->port;
+                });
+                require(port!=encoded.ports.end(),"ordered candidate lost its actual source port");
+                keys.push_back({port->native_port,input->schema[key.ordinal].id});
+            }
+            require(encoded.fragment.partitioning.keys==keys,
+                "ordered candidate native grouping differs from its selected physical tuple");
         }
     }
     if (request.kind == PhysicalNodeKind::PartitionedNestedLoopJoin)

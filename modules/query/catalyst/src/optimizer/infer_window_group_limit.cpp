@@ -31,10 +31,10 @@ int32_t previous_integer(int32_t value) {
     return result;
 }
 }
-InferWindowGroupLimit::GCArgs InferWindowGroupLimit::prepare(PlanningOwnerAccess &, InferWindowGroupLimitOptions options) {
+InferWindowGroupLimit::GCArgs InferWindowGroupLimit::prepare(PlanningOwnerAccess &access, InferWindowGroupLimitOptions options) {
     auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
     if (options.threshold < -1) throw std::invalid_argument("The threshold of window group limit must be -1, 0 or positive integer.");
-    return {std::move(rule_name), {options.threshold, options.top_k_sort_fallback_threshold}};
+    return {std::move(rule_name), {options.threshold, options.top_k_sort_fallback_threshold, access.member(options.backend)}};
 }
 std::optional<int32_t> InferWindowGroupLimit::extract_limits(const Expression::Ptr &condition, const AttributePtr &attr) const {
     if (!condition || !attr) throw std::invalid_argument("InferWindowGroupLimit extract_limits requires condition and attribute");
@@ -106,6 +106,8 @@ LogicalPlan::Ptr InferWindowGroupLimit::apply(const Ptr &plan) const {
             limit < options_value().top_k_sort_fallback_threshold) {
             replacement = Limit::apply([&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(limit)); }(), filter->child());
         } else {
+            const auto backend=options_value().backend;
+            if(backend && !backend->supports_window_group_limit(*window,selected.second))return {};
             auto bounded = [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowGroupLimit>::make(access, window->partition_spec(), window->order_spec(), selected.second, limit, window->child()); }();
             replacement = window->with_new_children({bounded});
         }

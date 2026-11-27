@@ -124,8 +124,9 @@ void validate_expand_binding(d::ClientContext &context, const d::BoundFunctionEx
 NativePartitionContract full_outer_stage_contract(d::Connection &,d::LogicalOperator &,uint32_t);
 NativePartitionContract replicate_rows_contract(d::LogicalOperator &root);
 NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOperator &root);
-bool window_candidate_graph(d::LogicalOperator &root, bool ordered_candidate = false);
-NativePartitionContract ordered_window_candidate_contract(d::LogicalOperator &root);
+bool window_candidate_graph(d::LogicalOperator &root, bool ordered_candidate = false, bool general_candidate = false);
+NativePartitionContract ordered_window_candidate_contract(d::LogicalOperator &root, bool general_candidate = false);
+std::vector<NativeOutputLineage> ordered_window_candidate_lineage(d::LogicalOperator &root);
 size_t offset_partition_functions(d::LogicalOperator &root);
 d::unique_ptr<d::Expression> offset_normalized(const d::Expression &expression, d::LogicalOperator &input);
 bool offset_same_expression(const d::Expression &a,d::LogicalOperator &a_input,

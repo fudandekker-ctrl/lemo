@@ -36,7 +36,8 @@ BASE_PATCHES = {
                '0017-lambda-comparator-list-sort.patch',
                '0018-collect-list-semantics.patch',
                '0019-collect-set-semantics.patch',
-               '0020-population-skewness.patch'),
+               '0020-population-skewness.patch',
+               '0021-last-state-merge-and-null-policy.patch'),
     'httpfs': ('0001-request-cancellation.patch',),
 }
 

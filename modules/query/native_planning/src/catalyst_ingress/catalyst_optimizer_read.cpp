@@ -37,6 +37,8 @@
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
@@ -520,6 +522,20 @@ void check_window_group_limit(const c::WindowGroupLimit &node, duckdb::Connectio
         require(order && access.cast<const c::AttributeReference>(order->child()),"native WindowGroupLimit requires direct order keys");
         check_expression(order,input,compiler,connection);
     }
+    // Reject a candidate before installation when a native ordering expands
+    // to a computed comparison key (e.g. collation). The complete Window can
+    // retain that existing capability; the candidate proof owns direct slots.
+    const auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,
+        c::NodeFactory<c::UnboundedPreceding>::make(access),c::NodeFactory<c::CurrentRow>::make(access));
+    const auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,node.partition_spec(),node.order_spec(),frame);
+    const auto expression=c::NodeFactory<c::WindowExpression>::make(access,function,spec);
+    const auto native=compile_native_ranking_window_expression(connection,*expression,c::AttributeSeq(input));
+    for(const auto &key:native->Partitions())
+        if(!dynamic_cast<const duckdb::BoundReferenceExpression *>(key.get()))
+            unsupported("native WindowGroupLimit requires prepared native partition slots");
+    for(const auto &order:native->OrderBy())
+        if(!dynamic_cast<const duckdb::BoundReferenceExpression *>(order.expression.get()))
+            unsupported("native WindowGroupLimit requires prepared native ordering slots");
 }
 void check_window(const c::Window &node, const LP &, duckdb::Connection &connection, c::OptimizerReadPhase) {
     // WindowExecBase accepts the real child; distribution and ordering are

@@ -20,11 +20,15 @@
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include "lemo/catalyst/expressions/nth_value.hpp"
 namespace lemo::catalyst {
+class Window;
 class OptimizeWindowFunctionsBackend : public execution::PlanningHeapObject {
 protected:
     explicit OptimizeWindowFunctionsBackend(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~OptimizeWindowFunctionsBackend() = default;
+    // Generic Spark rules keep their source domain; native backends may
+    // decline a candidate before installation while preserving full Window.
+    virtual bool supports_window_group_limit(const Window &, const Expression::Ptr &) const { return true; }
     virtual std::optional<bool> first_ignore_nulls(const AggregateFunction &) const = 0;
     virtual PlanningBorrow<const NthValue> bind_nth_value(const PlanningBorrow<const NthValue> &) const = 0;
 };

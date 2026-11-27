@@ -81,7 +81,8 @@ struct NativeFragment {
     bool state_window = false; // Explicit native combine_aggr Window capability.
     bool composition = false;
     bool window = false;
-    bool ordered_window_candidates = false; // format89 / Task100; pure single-key ROW_NUMBER candidates.
+    bool ordered_window_candidates = false; // format89 / Task100 retains its original narrow proof.
+    bool general_window_candidates = false; // format97 / Task107; ordered global or tuple ranking candidates.
     bool window_frames = false;
     bool any_join = false; // Complete-domain LogicalAnyJoin capability.
     bool set_operations = false; // Native INTERSECT/EXCEPT graph capability.
@@ -150,6 +151,7 @@ duckdb::LogicalOperator &native_collection_partition_scan(duckdb::LogicalOperato
 NativeFragment serialize_native_partial_groups_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_ordered_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
+NativeFragment serialize_native_general_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_ordered_join_fragment(duckdb::Connection &, NativeLogicalPlan &, bool left_outer = false, uint32_t existence = 0, uint32_t outer = 0);
 NativeFragment serialize_native_composite_join_fragment(duckdb::Connection &, NativeLogicalPlan &,
