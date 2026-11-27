@@ -17,6 +17,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/native_preparations.hpp"
+#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
@@ -202,7 +203,7 @@ SparkPlan::Ptr materialize_window_partition_keys(const SparkPlan::Ptr &plan) {
                    !original->partition_spec()[i]->fast_equals(*window_partition_input(original_partitions[i])))
                     throw UnsupportedNativePreparation("Window partition specification differs from its actual input");
             auto spec=c::CurrentOrigin::with_origin(original->origin(),[&] {
-                return c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,original->order_spec(),
+                return c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,original->order_spec().to_vector(),
                     original->frame_specification(),original->native_binding());
             });
             spec->copy_tags_from(*original);
@@ -558,7 +559,7 @@ SparkPlan::Ptr prepare_native_window_frames(const SparkPlan::Ptr &plan) {
             throw UnsupportedNativePreparation("Window frame splitting requires its actual prepared distribution and ordering");
         auto source=window_node->child();
         while(access.cast<const ProjectExec>(source) || access.cast<const FilterExec>(source) || access.cast<const SortExec>(source))
-            source=source->children().at(0);
+            source=source->children()[0];
         if(access.cast<const window::WindowGroupLimitExec>(source))
             throw UnsupportedNativePreparation("WindowGroupLimit cannot certify different complete Window frames");
         ProjectExec::NamedList values;
@@ -601,7 +602,7 @@ SparkPlan::Ptr prepare_native_window_frames(const SparkPlan::Ptr &plan) {
             // over that computed output, just as for ordered Window consumers.
             auto ordered_source=result;
             while(access.cast<const ProjectExec>(ordered_source) || access.cast<const FilterExec>(ordered_source))
-                ordered_source=ordered_source->children().at(0);
+                ordered_source=ordered_source->children()[0];
             if(access.cast<const window::WindowExec>(ordered_source) && !result->output_ordering().empty()) {
                 auto sorted=c::NodeFactory<SortExec>::make(access,result->output_ordering(),false,result);
                 if(const auto logical=result->logical_link())sorted->set_logical_link(logical);
