@@ -11,6 +11,9 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_leaf_math(duckdb::Connecti
 execution::PlanningBorrow<const catalyst::BinaryMathExpression> bind_native_binary_math(
     duckdb::Connection &, const execution::PlanningBorrow<const catalyst::BinaryMathExpression> &);
 duckdb::unique_ptr<duckdb::Expression> restore_native_binary_math(duckdb::Connection &, const catalyst::BinaryMathExpression &);
+// Rebind actual arguments so native constant-NULL pruning is retained.
+duckdb::unique_ptr<duckdb::Expression> compile_native_logarithm(duckdb::Connection &,
+    const catalyst::Logarithm &, std::vector<duckdb::unique_ptr<duckdb::Expression>>);
 execution::PlanningBorrow<const catalyst::Factorial> bind_native_factorial(
     duckdb::Connection &, const execution::PlanningBorrow<const catalyst::Factorial> &);
 duckdb::unique_ptr<duckdb::Expression> restore_native_factorial(duckdb::Connection &, const catalyst::Factorial &);

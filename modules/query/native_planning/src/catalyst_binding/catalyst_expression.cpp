@@ -528,6 +528,11 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             if(reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))throw std::logic_error("Native string unary argument layout differs");
             node=argument->Copy();
         });
+    } else if (const auto logarithm = access.cast<const c::Logarithm>(expression); logarithm && !logarithm->natural_log()) {
+        std::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(compile_child(logarithm->left()));
+        arguments.push_back(compile_child(logarithm->right()));
+        result = compile_native_logarithm(connection_, *logarithm, std::move(arguments));
     } else if (access.cast<const c::Like>(expression) || access.cast<const c::StringPredicate>(expression) ||
             access.cast<const c::MapFromArrays>(expression) || access.cast<const c::BinaryMathExpression>(expression)) {
         // Spark BinaryExpression evaluates right only for non-NULL left rows.

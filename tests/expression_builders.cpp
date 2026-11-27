@@ -149,8 +149,8 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
         for(auto &arg:args)arg=cast_expression(arg,common);
     }else if(contract.family==ScalarFamily::Absolute){
         require(numeric(args[0]->type),"ABS requires numeric input");result=scalar_signature(contract.native_name,args).result;
-    }else if(contract.family==ScalarFamily::NumericUnary || contract.family==ScalarFamily::NumericIntegral || contract.family==ScalarFamily::NumericSign){
-        require(numeric(args[0]->type),"numeric scalar requires numeric input");
+    }else if(contract.family==ScalarFamily::NumericLogarithm || contract.family==ScalarFamily::NumericUnary || contract.family==ScalarFamily::NumericIntegral || contract.family==ScalarFamily::NumericSign){
+        for(const auto &arg:args)require(numeric(arg->type),"numeric scalar requires numeric input");
         result=scalar_signature(contract.native_name,args).result;
     }else if(contract.family==ScalarFamily::Modulo){
         for(const auto &arg:args)require(numeric(arg->type) && arg->type.kind!=TypeKind::Float && arg->type.kind!=TypeKind::Double,"MOD requires integer or DECIMAL");
