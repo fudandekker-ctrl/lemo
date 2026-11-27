@@ -21,6 +21,10 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scala
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_like_function(
     duckdb::Connection &, std::vector<catalyst::AnnotatedType>);
 bool is_native_like_function(const catalyst::NativeScalarFunction &);
+// Fixed native text Substring definition; arguments are VARCHAR/BIGINT/BIGINT.
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_substring_function(
+    duckdb::Connection &, std::vector<catalyst::AnnotatedType>);
+bool is_native_substring_function(const catalyst::NativeScalarFunction &);
 // Empty optional means no key transformation is needed. Nonempty definitions
 // preserve the native collation key and must be paired with first(original).
 std::optional<catalyst::NativeCallablePtr> bind_native_grouping_callable(duckdb::Connection &, catalyst::AnnotatedType);

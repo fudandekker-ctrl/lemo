@@ -38,6 +38,11 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         (void)restore_native_collation_key(connection, *access.cast<const c::CollationKey>(expression));
     } else if (kind == typeid(c::Concat)) {
         (void)restore_native_concat(connection, *access.cast<const c::Concat>(expression));
+    } else if (kind == typeid(c::Substring)) {
+        const auto substring=access.cast<const c::Substring>(expression);
+        if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
+            throw std::invalid_argument("Substring requires its qualified native definition");
+        (void)restore_native_scalar_function(connection,*substring->function());
     } else if (kind == typeid(c::ApplyFunctionExpression)) {
         const auto function=access.cast<const c::ApplyFunctionExpression>(expression)->function();
         if(!function || !is_native_like_function(*function))return false;

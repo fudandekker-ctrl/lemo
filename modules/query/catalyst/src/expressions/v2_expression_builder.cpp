@@ -234,9 +234,11 @@ V V2ExpressionBuilder::generate(Expression::Ptr expression, bool is_predicate) c
     if (is<BitLength>(expression) && expression->children()[0]->data_type().id() == duckdb::LogicalTypeId::VARCHAR) return emit("BIT_LENGTH");
     if (is<DateAdd>(expression)) return emit("DATE_ADD");
     // No name-based fallback: missing source AST roles/adapters (remainder,
-    // Greatest, substring/overlay/trim/translate, datetime extract/diff/trunc,
+    // Greatest, overlay/trim/translate, datetime extract/diff/trunc,
     // crypto/padding, concrete source aggregate families and JVM scalar UDF
     // identity) remain unsupported, not fabricated GeneralScalarExpressions.
+    // Substring now has a source node; native count/zero/negative semantics
+    // still require connector qualification before any V2 pushdown.
     return {};
 }
 f::PredicatePtr PushablePredicate::unapply(Expression::Ptr expression, std::optional<bool> skip) {

@@ -2559,6 +2559,99 @@ void lateral_values_lp_ingress(d::Connection &connection) {
         }
     }
 }
+void substring_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar},bigint{TypeKind::BigInt};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto number=[&](int64_t value,DataType type=DataType{TypeKind::BigInt}) -> Expression {
+        BoundExpression literal{ExpressionKind::Integer,type,false};literal.integer=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto call=[&](std::vector<Expression> children) -> Expression {
+        BoundExpression expression{ExpressionKind::Scalar,varchar,true};expression.name="substring";expression.children=std::move(children);
+        return std::make_shared<const BoundExpression>(std::move(expression));
+    };
+    const auto query_for=[&](Expression expression) {
+        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {Expression input,pos;std::optional<Expression> len;std::string sql;};
+    const std::vector<Case> cases{
+        {text("example"),number(0),number(2),"substring('example',0,2)"},
+        {text("example"),number(2,{TypeKind::Integer}),number(3,{TypeKind::SmallInt}),"substring('example',2,3)"},
+        {text("example"),number(5),number(-3),"substring('example',5,-3)"},
+        {text("example"),number(-3),{},"substring('example',-3)"},
+        {text("example"),number(0),{},"substring('example',0)"},
+        {text("twoñ🦆end"),number(-4),number(3),"substring('twoñ🦆end',-4,3)"},
+        {text("abc"),number(1),number(0),"substring('abc',1,0)"},
+        {text("abc"),number(100),number(5),"substring('abc',100,5)"},
+        {null_expression(varchar),number(1),number(2),"substring(NULL::VARCHAR,1,2)"},
+        {text("abc"),null_expression(bigint),number(2),"substring('abc',NULL::BIGINT,2)"},
+        {text("abc"),number(1),null_expression(bigint),"substring('abc',1,NULL::BIGINT)"},
+        {text("abc"),number(4294967296LL),number(1),"substring('abc',4294967296::BIGINT,1)"},
+        {text("abc"),number(1),number(-4294967297LL),"substring('abc',1,-4294967297::BIGINT)"}};
+    for(const auto &item:cases) {
+        std::vector<Expression> inputs{item.input,item.pos};if(item.len)inputs.push_back(*item.len);
+        const auto plan=admitted_scalar_query(connection,query_for(call(inputs)));const auto expression=value_of(plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        const auto substring=planning_cast<const c::Substring>(expression);
+        check(substring && substring->binding_matches_input() && substring->children().size()==3 &&
+            substring->second()->data_type()==d::LogicalType::BIGINT && substring->third()->data_type()==d::LogicalType::BIGINT &&
+            substring->throwable(),"SUBSTRING keeps standard ternary shape and fallible native BIGINT binding");
+        if(!item.len)check(planning_cast<const c::Literal>(substring->third())->value().GetValue<int64_t>()==4294967295LL,
+            "omitted length follows fixed DuckDB binary executor, not Spark INT32_MAX");
+        auto reference=connection.Query("SELECT "+item.sql);
+        if(reference->HasError())rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);},"supported range");
+        else {
+            const auto chunk=reference->Fetch();check(chunk && chunk->size()==1,"SUBSTRING reference returns one row");
+            const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression),expected=chunk->GetValue(0,0);
+            check(actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.GetValue<std::string>()==expected.GetValue<std::string>()),
+                "SUBSTRING preserves DuckDB zero/negative/Unicode/NULL/error behavior");
+        }
+    }
+    auto query=test::scan_query_fixture("substring_source",TableDefinition({},{{1,"s",varchar,true},{2,"p",bigint,true},{3,"n",bigint,true}}));
+    test::query_outputs(query,{{"v",call({test::query_column(query,1,"s"),test::query_column(query,1,"p"),test::query_column(query,1,"n")})}});
+    const auto plan=admitted_scalar_query(connection,query);const auto substring=planning_cast<const c::Substring>(value_of(plan));
+    check(substring && substring->references().size()==3 && substring->nullable() && !substring->foldable(),"dynamic SUBSTRING retains three row inputs");
+    validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+    const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(substring);
+    check(compiled->GetReturnType()==d::LogicalType::VARCHAR,"dynamic SUBSTRING compiles through existing expression path");
+    const auto fields=planning_cast<const c::Project>(plan)->child()->output();
+    for(const auto &row:std::vector<std::vector<d::Value>>{{d::Value("twoñ🦆end"),d::Value::BIGINT(-4),d::Value::BIGINT(3)},
+            {d::Value("abc"),d::Value::BIGINT(0),d::Value::BIGINT(2)},
+            {d::Value("abc"),d::Value(d::LogicalType::BIGINT),d::Value::BIGINT(2)}}) {
+        auto closed=substring->transform([&](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr>{
+            if(const auto attribute=planning_cast<const c::AttributeReference>(node))for(size_t i=0;i<fields.size();++i)
+                if(attribute->expr_id()==fields[i]->expr_id())return c::Expression::Ptr(planning_node<c::Literal>(row[i]));
+            return {};
+        });
+        auto reference=connection.Query("SELECT substring("+row[0].ToSQLString()+","+row[1].ToSQLString()+","+row[2].ToSQLString()+")");
+        check(!reference->HasError(),"dynamic SUBSTRING oracle binds");const auto chunk=reference->Fetch();
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(closed),expected=chunk->GetValue(0,0);
+        check(actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.GetValue<std::string>()==expected.GetValue<std::string>()),
+            "SUBSTRING row inputs retain native value and NULL semantics after tree replacement");
+    }
+    const std::vector<c::AnnotatedType> types{c::AnnotatedType(d::LogicalType::VARCHAR),c::AnnotatedType(d::LogicalType::BIGINT),c::AnnotatedType(d::LogicalType::BIGINT)};
+    const auto ordinary=bind_native_scalar_function(connection,"main","substring",types);
+    const auto forged=planning_node<c::Substring>(substring->first(),substring->second(),substring->third(),ordinary);
+    check(!is_native_substring_function(*ordinary),"same-name generic binding cannot forge the intrinsic proof");
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(forged);},"qualified native definition");
+    const auto forged_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(forged,"v")},planning_cast<const c::Project>(plan)->child());
+    rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
+    rejects([&]{validate_native_optimizer_read_plan(connection,forged_plan,c::OptimizerReadPhase::After);},"qualified native definition");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("abc")})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),number(1)})));},"plain VARCHAR");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("abc"),text("regex")})));},"integral counts");
+    d::DuckDB isolated(nullptr);d::Connection environment(isolated);
+    const auto definition=bind_native_substring_function(environment,types);
+    auto changed=environment.Query("SET default_collation='nocase'");check(!changed->HasError(),"change isolated SUBSTRING binding environment");
+    rejects([&]{(void)restore_native_scalar_function(environment,*definition);},"default collation");
+}
 void like_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
@@ -3611,7 +3704,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

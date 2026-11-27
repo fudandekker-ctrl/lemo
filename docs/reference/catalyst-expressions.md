@@ -1153,6 +1153,15 @@ NamePlaceholder 为 unresolved、不可空、不可fold的 Unevaluable 叶子，
 普通DateAdd/Sub的可折叠字符串天数已接[独立StringLiteralCoercion](catalyst-rules.md#string-literal-type-coercion)：分析期由DuckDB严格转换/求值后生成INTEGER Literal，不能与ANSI保留运行期Cast的分支混同。非foldable字符串列保持原式，NULL结果和未核资格明确拒绝；完整默认Analyzer/生产接线仍缺，细节及待办归原规则owner。
 
 <a id="like-family"></a>
+## Substring：标准三元文本切片（仅源码）
+
+固定 Spark 4.0.1 `Substring` 的永久节点保 str/pos/len 三孩子、类型/NULL/
+身份/替换与 GC Trace；原生绑定保存不可变定义，不实现 C++ 字符串切片。
+PG bound 入口与 DuckDB BIGINT 计算适配、二参默认长度、零/负差异、专用
+证明及不支持域统一归 [LP-BOUND-35](planning-kernel.md#bound-substring)。
+当前 fixed DuckDB 仅文本签名，Spark BinaryType 结构域未接原生执行；V2
+connector pushdown 仍拒绝。新增断言源码未编译/运行，不代表执行认证。
+
 ## StringRegexExpression / Like / MultiLike：永久规划描述与执行门禁
 
 [永久节点](../../modules/query/catalyst/include/lemo/catalyst/expressions/regexp_expressions.hpp)及[实现](../../modules/query/catalyst/src/expressions/regexp_expressions.cpp)对应固定Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的`regexpExpressions.scala:45–92,145–217,292–448`。主线程与独立源码核对已实际读取这些基类/具体类、RegexpExpressionsSuite的Like/四类MultiLike与NULL/转义场景，以及完整LikeSimplificationSuite。JVM套件未运行，Scala regex/eval/codegen不移入C++规划器。

@@ -352,6 +352,26 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         }
         return children;
     };
+    if(value->kind==ExpressionKind::Scalar && value->name=="substring") {
+        require(value->children.size()==2 || value->children.size()==3,"Catalyst ingress SUBSTRING arity");
+        c::Expression::Children children;for(const auto &child:value->children)children.push_back(scalar(child,visible));
+        require(children[0]->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !children[0]->type_annotations(),
+            "Catalyst ingress SUBSTRING requires plain VARCHAR input");
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
+        for(size_t i=1;i<children.size();++i) {
+            require(children[i]->data_type().IsIntegral() && !children[i]->type_annotations(),
+                "Catalyst ingress SUBSTRING requires integral counts");
+            if(!children[i]->data_type().EqualsIncludingCollation(d::LogicalType::BIGINT)) {
+                consume_entries(1);children[i]=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,children[i],d::LogicalType::BIGINT));
+            }
+        }
+        if(children.size()==2) {
+            // Fixed DuckDB SubstringFunction uses UINT32_MAX for omitted length.
+            consume_entries(1);children.push_back(c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(std::numeric_limits<uint32_t>::max())));
+        }
+        std::vector<c::AnnotatedType> types;for(const auto &child:children)types.emplace_back(child->data_type(),child->type_annotations());
+        return c::NodeFactory<c::Substring>::make(access,children[0],children[1],children[2],bind_native_substring_function(connection_,std::move(types)));
+    }
     if(value->kind==ExpressionKind::Coalesce) {
         require(!value->children.empty(),"Catalyst ingress COALESCE requires at least one operand");
         c::Expression::Children children;

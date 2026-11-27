@@ -637,6 +637,19 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             });
     } else if (auto transform = access.cast<const c::TransformExpression>(expression)) {
         result = compile_child(transform->resolved_function());
+    } else if (auto substring = access.cast<const c::Substring>(expression)) {
+        if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
+            throw std::invalid_argument("Substring requires its qualified native definition");
+        result=restore_native_scalar_function(connection_,*substring->function());
+        std::vector<d::unique_ptr<d::Expression>> arguments;
+        for(const auto &child:substring->children())arguments.push_back(compile_child(child));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,
+            [&](d::BoundReferenceExpression &reference,d::unique_ptr<d::Expression> &node) {
+                if(reference.Index()>=arguments.size() ||
+                    !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
+                    throw std::invalid_argument("Native Substring slot/type mismatch");
+                node=arguments[reference.Index()]->Copy();
+            });
     } else if (auto apply = access.cast<const c::ApplyFunctionExpression>(expression)) {
         if (!apply->resolved()) throw std::invalid_argument("Native scalar arguments require rebinding");
         result = restore_native_scalar_function(connection_,*apply->function());

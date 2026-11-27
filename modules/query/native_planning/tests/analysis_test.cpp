@@ -46,6 +46,18 @@ NativeAnalysisRequest scalar(Expression value) {
     query.relational=LogicalPlan{};NativeQueryBlock block;block.output_schema={{1,"value",value->type,value->nullable}};block.projections={{"value",value}};
     query.native_blocks={block};return request;
 }
+void substring_analysis() {
+    BoundExpression text{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};text.name="twoñ🦆end";
+    for(bool omitted:{false,true})for(bool null_count:{false,true}) {
+        BoundExpression call{ExpressionKind::Scalar,{TypeKind::Varchar},null_count};call.name="substring";
+        call.children={std::make_shared<const BoundExpression>(text),null_count?null_expression({TypeKind::BigInt}):integer_expression(-4)};
+        if(!omitted)call.children.push_back(integer_expression(-2));
+        const auto request=scalar(observe(43,std::make_shared<const BoundExpression>(call)));
+        const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis(request)),{});
+        require(result.fields.size()==1 && result.fields[0].type.kernel_type=="VARCHAR" && result.expressions.size()==1 &&
+            result.expressions[0].id==43 && result.expressions[0].kernel_type=="VARCHAR","SUBSTRING metadata must retain native VARCHAR result with two/three/NULL counts");
+    }
+}
 void like_analysis() {
     const auto text=[](const char *value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
@@ -614,4 +626,4 @@ void contracts() {
     fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
 }
 }
-int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();lateral_analysis();text_length_analysis();concat_analysis();like_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();lateral_analysis();text_length_analysis();concat_analysis();like_analysis();substring_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

@@ -163,6 +163,11 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
     if (dynamic_cast<const c::Cast *>(&*expression)) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
     d::unique_ptr<d::Expression> native;
     if (const auto *function = dynamic_cast<const c::ApplyFunctionExpression *>(&*expression)) native = restore_native_scalar_function(connection, *function->function());
+    else if (const auto *substring = dynamic_cast<const c::Substring *>(&*expression)) {
+        if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
+            throw c::UnsupportedAnalysisPath("native conditional Substring requires qualified provider");
+        native=restore_native_scalar_function(connection,*substring->function());
+    }
     else if (const auto *unary = dynamic_cast<const c::UnaryArithmeticExpression *>(&*expression)) native = restore_native_unary_arithmetic(connection, *unary);
     else if (const auto *binary = dynamic_cast<const c::BinaryArithmetic *>(&*expression)) native = restore_native_binary_arithmetic(connection, *binary);
     else throw c::UnsupportedAnalysisPath("native conditional literal-sensitive binding probe requires qualified provider");

@@ -1391,6 +1391,38 @@ textanycat/anytextcat 作为前端身份依据。native BOOLEAN 等文本转换�
 以及零/多参数拒绝。依用户要求未编译、运行测试或真实 PG/PP 链路；SQL
 VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
+
+<a id="bound-substring"></a>
+#### SUBSTRING：标准三元节点与原生文本切片
+
+LP-BOUND-35 补固定 Spark `stringExpressions.scala::Substring` 的三元永久节点、
+输入类型检查、孩子替换/身份/Trace 和标准 NULL/foldable 结构；计算不移植
+UTF8String/ByteArray/Java codegen。PG 已有 text substring 的显式及 SQL
+`FROM/FOR` 描述，复用原 wire/元信息准入，不增加字段或协议版本。
+Adapter 将有符号整数控制显式 Cast 到 BIGINT；二参调用补 BIGINT
+`4294967295`，依据固定 DuckDB `SubstringFunction` 的省略长度分支，而非
+Spark 的 INT32_MAX。三个真实孩子保留，构造 LP 不提前求值。
+
+值/错误采用 DuckDB 2.0.0 `substring.cpp::SubstringStartEnd/SubstringUnicode/
+SubstringFunction/SubstringBind/SubstringFun`：零起点占一个位置、负长度向前
+取、负起点从末尾算、UTF-8 按码点，NULL 传播；控制越支持范围由原生报错。
+这与 Spark 的零起点、负长度和 int4 控制语义有意不同。实际核读固定 Spark
+`StringExpressionsSuite::Substring` 与 DuckDB `test_substring.test`、
+`test_substring_utf8.test`、`test_substring_oob.cpp`，不以概念近似代替源码。
+
+原 callable owner 提供专用私有证明，核对 system.main 内部 family、全
+callbacks/properties/signatures 和 VARCHAR/BIGINT/BIGINT 槽；恢复重绑比较
+快照，再核原生根形状。标准节点和两处 read/compiler 均要求该证明，同名
+通用 callable 不获资格。仅 plain VARCHAR、无 annotations/alias/collation、
+空 default_collation；固定 DuckDB family 无 BLOB 签名，BLOB/regex substring
+及其它非整数控制明确拒绝，不擅自加 binary 内核或 connector pushdown。
+
+断言源码包含 codec、标准节点、int4/int2 显式 Cast、二参默认、零/负/Unicode/
+NULL/边界错误、动态列编译及替换、原生 SQL 对照、同名伪造拒绝和环境变化；
+analysis 断言保 VARCHAR 元信息。依用户要求未编译/运行测试/真实 PG 或 PP
+执行；复用既有 scalar compiler，无 PP 改动。全集函数/类型与执行认证继续
+留 LP-BOUND-07/10，父目标未关闭。
+
 <a id="bound-like"></a>
 #### LIKE/NOT LIKE：固定字符与完整 ESCAPE 表达式
 
@@ -1441,6 +1473,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-35 | 已接线；SUBSTRING 标准三元节点，运行未验 | plain 文本与 BIGINT 控制接专用固定原生证明，二参默认按 DuckDB，保零/负/NULL/错误 | codec/节点/原生对照/动态与伪造拒绝断言源码已补；BLOB/regex/完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-34 | 已接线；LIKE/NOT LIKE 与完整 ESCAPE 表达式，运行未验 | 固定字符接标准 Like，其余三参接标准 ApplyFunctionExpression 的专用原生证明；Not 保未知逻辑 | metadata/ABI/codec/原生值与错误/NUL区别/同名拒绝及环境断言源码已补；其它regex/collation/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-33 | 已接线；CONCAT / text与bytea的 ||，运行未验 | 独立 scalar 身份接标准 Concat Function/Operator provider，保 NULL policy、实际参数 Cast 和 BLOB 域 | metadata/ABI签名/codec/LP/NULL/Unicode/变参/子查询与拒绝断言源码已补；完整函数类型和执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-32 | 已接线；BIT_LENGTH，运行未验 | PG 名称/scalar contract 接标准 BitLength，复用原生 UTF-8 字节/BLOB 内核和公开 INTEGER Cast | metadata/LP/Unicode字节对照、关系消费、NULL及arity拒绝断言源码已补；其它 scalar/类型与执行仍归 LP-BOUND-07/10 |
