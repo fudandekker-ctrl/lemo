@@ -22,9 +22,22 @@
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/runtime_replaceable.hpp"
 #include "lemo/catalyst/expressions/python_udf.hpp"
+#include "lemo/catalyst/expressions/python_udaf.hpp"
 #include "lemo/catalyst/expressions/python_udtf.hpp"
 
 namespace lemo::catalyst {
+std::string non_sql_expression_sql(const Expression::Ptr &expression) {
+    auto pretty = expression->transform([](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
+        auto access = CurrentAccess::get();
+        if (auto attribute = access.cast<const Attribute>(node)) return NodeFactory<PrettyAttribute>::make(access, *attribute);
+        if (auto alias = access.cast<const Alias>(node)) return NodeFactory<PrettyAttribute>::make(access, alias->sql(), alias->data_type());
+        if (auto function = dynamic_cast<const PythonFuncExpression *>(&*node))
+            return NodeFactory<PrettyPythonUDF>::make(access, function->name(), AnnotatedType{node->data_type(), node->type_annotations()},
+                Expression::Children(node->children().begin(), node->children().end()));
+        return {};
+    });
+    return pretty->simple_string();
+}
 Expression::Ptr use_pretty_expression(const Expression::Ptr &expression) {
     if (!expression) throw std::invalid_argument("null pretty expression");
     return expression->transform_down([](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
@@ -50,6 +63,8 @@ Expression::Ptr use_pretty_expression(const Expression::Ptr &expression) {
             return NodeFactory<PrettyAttribute>::make(access, to_pretty_sql(cast->child()), cast->data_type());
         if (const auto udf = access.cast<const PythonUDF>(e))
             return NodeFactory<PrettyAttribute>::make(access, udf->sql(), udf->data_type());
+        if (const auto udaf = access.cast<const PythonUDAF>(e))
+            return NodeFactory<PrettyAttribute>::make(access, udaf->sql(), udaf->data_type());
         if (const auto udtf = access.cast<const PythonUDTF>(e))
             return NodeFactory<PrettyAttribute>::make(access, udtf->sql(), udtf->data_type());
         return {};

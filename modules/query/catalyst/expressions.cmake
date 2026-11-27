@@ -6,6 +6,7 @@ lemo_module(lemo_catalyst_expressions
   modules/query/catalyst/src/errors/data_type_errors_base.cpp
   modules/query/catalyst/src/expressions/variable_reference.cpp
   modules/query/catalyst/src/expressions/expressions_evaluator.cpp
+  modules/query/catalyst/src/expressions/python_udaf.cpp
   modules/query/catalyst/src/expressions/python_udf.cpp
   modules/query/catalyst/src/expressions/python_udtf.cpp
   modules/query/catalyst/src/expressions/transform_expression.cpp

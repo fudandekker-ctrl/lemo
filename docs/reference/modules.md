@@ -1407,3 +1407,5 @@ CollectMetrics 的 `with_native_input` 视图及 traced 原 observation 引用�
 Catalyst/Execution 只允许引用该头，不依赖 common 日志后端。边界检查约束其标准头白名单；
 common/compilation_diagnostic.hpp 在原生适配与角色组装层连接已有 JSON 日志。
 跨线程只交接 LogContext 的原有值身份，范围与限制见[运行诊断](runtime-observability.md#查询编译失败诊断)。
+
+PythonUDAF 所需 `catalyst/expressions/python_udaf.hpp/.cpp`、UnevaluableAggregateFunc/PrettyPythonUDF 和 NonSQL 诊断分派归既有 `lemo_catalyst_expressions`；具体 PP `execution/python/aggregate_in_pandas_exec.hpp/.cpp` 归 `lemo_spark_execution`，仅依赖既有 Catalyst/SQLConf/PythonSQLMetrics。没有新模块或反向依赖；定义、mock 与验证边界见 [表达式 owner](catalyst-expressions.md#python-udaf-definition) 和 [PP owner](spark-plan.md#aggregate-in-pandas-definition)。
