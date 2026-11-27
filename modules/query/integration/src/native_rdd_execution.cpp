@@ -193,6 +193,13 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             validate_aggregate(aggregate);
             retain_window_input(aggregate->parent());
         }
+        // A key-only global merge can inherit the same complete Hash tuple.
+        // Seal both grouping phases and their actual source lineage even when
+        // EnsureRequirements correctly omits a redundant second Shuffle.
+        if(phase->distinct_key_merge() && phase->request().aggregate_expressions.empty() && phase->inherits_group_hash()) {
+            validate_aggregate(aggregate);
+            retain_window_input(aggregate);
+        }
     }
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());

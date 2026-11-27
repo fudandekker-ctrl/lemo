@@ -9,10 +9,10 @@ namespace lemo {
 // This supplies only the existing native integer set-key domain, not type coercion.
 catalyst::PlanningBorrow<const catalyst::Literal> native_null_safe_join_default_literal(
     const catalyst::Expression::Ptr &);
-// ALL lowering groups values directly and replicates a nonempty payload.
+// DISTINCT and ALL lowering group a nonempty tuple of actual scalar columns.
 // Authenticate direct scalar grouping and Hash equivalence in this connection,
-// including its default collation; DISTINCT join-key qualification is separate.
-bool native_all_set_key_attributes(duckdb::Connection &, const catalyst::LogicalPlan::Attributes &);
+// including its default collation; NULL-safe set Join keys qualify separately.
+bool native_direct_grouping_key_attributes(duckdb::Connection &, const catalyst::LogicalPlan::Attributes &);
 class NativeSetOperationBackend final : public catalyst::SetOperationBackend {
     using Fields = catalyst::PlanningFields<catalyst::QualifiedNative<NativePlanningConnection>>;
     struct GCArgs {

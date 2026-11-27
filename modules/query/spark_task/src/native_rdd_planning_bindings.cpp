@@ -658,7 +658,7 @@ void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanni
     const e::PlanningBorrow<const NativeAggregatePlanningRDD> &,NativeCountDistinctRole,
     const std::vector<e::PlanningBorrow<const c::NamedExpression>> &);
 e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_producer(
-        const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent,bool local_state_final=false) {
+        const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent,bool local_group_final=false) {
     auto access = e::CurrentAccess::get();
     const auto ordered_input=ordering_only_input(parent);
     const auto shuffle = access.cast<const NativeShuffledPlanningRDD>(ordered_input);
@@ -679,18 +679,19 @@ e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_produce
             require(key && shuffle->hash_binding()->input_ordinals()[i] == uint32_t(c::AttributeSeq(producer->region()->output()).index_of(key->expr_id())) &&
                 shuffle->hash_binding()->matches_key(i, *key), "DISTINCT Hash key identity/order differs");
         }
-    } else if(local_state_final) {
+    } else if(local_group_final) {
         const auto &phase=*producer->phase_binding();
         const auto request=phase.request();
-        require(phase.phase()==c::AggregateMode::Partial && !phase.states().empty(),
-            "local state Final requires its actual ordinary Partial producer");
+        require(phase.phase()==c::AggregateMode::Partial &&
+            (!phase.states().empty() || request.aggregate_expressions.empty()),
+            "local grouped Final requires its actual state or key-only Partial producer");
         if(parent->get_num_partitions()>1) {
             const auto hash=access.cast<const c::HashPartitioning>(parent->region()->output_partitioning());
             require(hash && hash->expressions().size()==request.grouping_expressions.size(),
-                "local state Final requires the complete ordered Hash grouping tuple");
+                "local grouped Final requires the complete ordered Hash grouping tuple");
             for(size_t i=0;i<hash->expressions().size();++i)
                 require(hash->expressions()[i]->semantic_equals(*request.grouping_expressions[i]),
-                    "local state Final Hash tuple differs from its actual Partial groups");
+                    "local grouped Final Hash tuple differs from its actual Partial groups");
         }
         validate_local_final_domain(parent,producer,NativeCountDistinctRole::GlobalKeys,request.grouping_expressions);
     } else {
@@ -701,9 +702,9 @@ e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_produce
 }
 void validate_distinct_producer(NativeCountDistinctRole role,
         const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent,
-        const e::PlanningBorrow<const NativeAggregatePlanningRDD> &producer,bool local_state_final=false) {
+        const e::PlanningBorrow<const NativeAggregatePlanningRDD> &producer,bool local_group_final=false) {
     if (role == NativeCountDistinctRole::GlobalKeys) {
-        require(global_distinct_keys_producer(parent,local_state_final) == producer, "DISTINCT local key producer changed");
+        require(global_distinct_keys_producer(parent,local_group_final) == producer, "DISTINCT local key producer changed");
     } else if (role == NativeCountDistinctRole::PartialCount) {
         const auto actual = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(parent);
         require(actual && actual == producer && actual->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
@@ -928,7 +929,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
                 key_only_complete=true;
             } else if (width && key_results) {
                 distinct_role = NativeCountDistinctRole::GlobalKeys;
-                distinct_producer = global_distinct_keys_producer(parent);
+                distinct_producer = global_distinct_keys_producer(parent,true);
                 const auto produced = distinct_producer->region()->output();
                 require(produced.size() == width, "DISTINCT global keys dropped part of the local key tuple");
                 for (size_t i = 0; i < width; ++i)
@@ -1291,8 +1292,11 @@ e::PlanningBorrow<const NativeAggregatePlanningRDD> NativeAggregatePhaseBinding:
     return e::CurrentAccess::get().local(std::get<17>(fields_.get<0>()));
 }
 bool NativeAggregatePhaseBinding::inherits_group_hash() const {
-    if(states().empty() || group_input_ordinals().empty() ||
-        (phase()!=c::AggregateMode::Partial && !(phase()==c::AggregateMode::Final && local_partial_producer())))return false;
+    const bool keys_only=request().aggregate_expressions.empty();
+    const bool key_merge=keys_only && distinct_key_merge() && bool(distinct_producer());
+    if((states().empty() && !keys_only) || group_input_ordinals().empty() ||
+        (phase()!=c::AggregateMode::Partial && !key_merge &&
+         !(phase()==c::AggregateMode::Final && local_partial_producer())))return false;
     const auto parent=input_layout()->owner();
     const auto hash=e::CurrentAccess::get().cast<const c::HashPartitioning>(parent->region()->output_partitioning());
     const auto groups=request().grouping_expressions;
@@ -1323,7 +1327,8 @@ void NativeAggregatePhaseBinding::validate_actual(const e::SparkPlan &node,
         validate_local_final_domain(layout->owner(), partial, distinct_role(), request().grouping_expressions);
     }
     validate_distinct_producer(distinct_role(), layout->owner(), distinct_producer(),
-        phase()==c::AggregateMode::Final && bool(local_partial_producer()));
+        (phase()==c::AggregateMode::Final && bool(local_partial_producer())) ||
+        (distinct_key_merge() && request().aggregate_expressions.empty()));
     if (is_sort_aggregate()) require(c::SortOrder::ordering_satisfies(node.children()[0]->output_ordering(), required_input_ordering()),
         "native SortAggregate input ordering changed after qualification");
 }

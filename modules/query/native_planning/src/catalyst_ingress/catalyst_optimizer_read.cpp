@@ -691,8 +691,8 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             if (phase!=c::OptimizerReadPhase::Before)
                 unsupported("native read DISTINCT must be lowered by the original Replace Operators batch");
             visit(distinct->child());
-            if (!native_distinct_key_attributes(distinct->child()->output()))
-                unsupported("native read DISTINCT requires its actual INTEGER/BIGINT result tuple");
+            if (!native_direct_grouping_key_attributes(connection, distinct->child()->output()))
+                unsupported("native read DISTINCT requires its qualified direct scalar grouping tuple");
             return; // Structural analysis only; the source optimizer owns lowering.
         }
         const auto intersect=c::CurrentAccess::get().cast<const c::Intersect>(node);
@@ -706,7 +706,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             const bool all = intersect ? intersect->is_all() : except->is_all();
             for (const auto &child : node->children()) {
                 const auto keys = child->output();
-                if (all ? !native_all_set_key_attributes(connection, keys) : !native_distinct_key_attributes(keys))
+                if (all ? !native_direct_grouping_key_attributes(connection, keys) : !native_distinct_key_attributes(keys))
                     unsupported("native read set operation requires qualified actual result keys");
             }
             return;

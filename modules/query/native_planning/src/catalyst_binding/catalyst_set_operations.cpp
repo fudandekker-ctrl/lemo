@@ -13,7 +13,7 @@ c::PlanningBorrow<const c::Literal> native_null_safe_join_default_literal(const 
     return c::NodeFactory<c::Literal>::make(access,
         duckdb::Value::Numeric(key->data_type(), int64_t(0)));
 }
-bool native_all_set_key_attributes(duckdb::Connection &connection, const c::LogicalPlan::Attributes &keys) {
+bool native_direct_grouping_key_attributes(duckdb::Connection &connection, const c::LogicalPlan::Attributes &keys) {
     if (keys.empty()) return false;
     auto access = c::CurrentAccess::get();
     CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
@@ -39,7 +39,7 @@ bool native_all_set_key_attributes(duckdb::Connection &connection, const c::Logi
     return true;
 }
 void NativeSetOperationBackend::validate_all_keys(const c::LogicalPlan::Attributes &keys) const {
-    if (!native_all_set_key_attributes(*owner(), keys))
+    if (!native_direct_grouping_key_attributes(*owner(), keys))
         throw std::invalid_argument("ALL set-operation keys require a nonempty qualified direct scalar grouping tuple");
 }
 
