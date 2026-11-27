@@ -165,7 +165,7 @@ def _cancel_after_install(client, endpoint, root, gate):
     print('PASS PG post-install cancellation: 57014, no result, Workers drained, late success ignored, zero dispatches or Shuffle recomputations after cancellation', flush=True)
 
 
-def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False, completion_gate=None):
+def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False, completion_gate=None, result_retention=False):
     aggregates = 'count(*),count(r.amount)' if shared else 'count(*)'
     sql = (f'SELECT l.amount,{aggregates} FROM business.orders l JOIN business.orders r '
            'ON l.user_id=r.user_id ' + ('' if shared else 'WHERE r.amount IS NOT NULL ') +
@@ -227,6 +227,38 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     assert any(stage.startswith('format 26 ') and
                '\nrequired_task_protocol 86\n' in stage
                for stage in plan.split(' native_fragment\n')[1:]), plan
+    if result_retention:
+        # The Execute reader stopped at the first CommandComplete. Drain the
+        # Portal through ReadyForQuery and reject any second delivery.
+        client.socket.sendall(packet(b'S'))
+        while True:
+            kind = client.receive(1)
+            size = struct.unpack('!I', client.receive(4))[0] - 4
+            payload = client.receive(size)
+            assert kind not in (b'C', b'D', b'E', b's'), (kind, payload)
+            if kind == b'Z':
+                break
+        log = (root / 'coordinator.log').read_text()
+        recovery_line = re.search(r'^PG_SHARED_GRAPH_RESULT_RETENTION result_retries=1 branches=2 shuffle_retries=0 '
+                                  r'stage=(\d+) task=(\d+) query=(\w+)$', log, re.MULTILINE)
+        assert recovery_line, log
+        stage, task, query_id = recovery_line.groups()
+        deadline = time.monotonic() + 5
+        while True:
+            complete, _, _ = (root / 'coordinator.log').read_text().rpartition('\n')
+            records = [json.loads(line) for line in complete.splitlines() if line.startswith('{')]
+            events = [event for event in records if event.get('query_id') == query_id]
+            publications = [event for event in events
+                            if event['event'] == 'query_state' and event['state'] == 'succeeded']
+            cursors = [event for event in events if event['event'] == 'result_cursor_opened']
+            assert len(publications) <= 1 and len(cursors) <= 1, events
+            if publications and cursors:
+                break
+            assert time.monotonic() < deadline, events
+            time.sleep(.02)
+        print(f'PASS PG Result retention: stage={stage} task={task} retried once, one publication, '
+              f'{len(rows)} rows match DuckDB, both branches and shared Shuffle retained', flush=True)
+        return
     if recovery:
         assert 'PG_SHARED_GRAPH_RECOVERY map_retries=1 selected_branches=2 stale_invalidations_replayed=1' in (root / 'coordinator.log').read_text()
         print('PASS PG shared Shuffle graph recovery: one map retry, stale invalidation ignored, both branches selected, DuckDB row bags match', flush=True)
@@ -282,6 +314,8 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
         assert 'PG_SHARED_GRAPH_REJECTION rejected=1 original_tasks_selected=1 retries=0' in (root / 'coordinator.log').read_text()
         print('PASS PG rejected graph: both original branches selected, zero retries, DuckDB row bags match', flush=True)
         return
+    if case == 'spark-shared-branches-result-retention':
+        return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, result_retention=True)
     if case == 'spark-shared-branches-recovery':
         return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, recovery=True)
     if case in ('spark-ordered-region', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches'):
