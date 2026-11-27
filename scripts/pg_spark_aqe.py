@@ -15,10 +15,11 @@ from test_pg_custom_scan import packet
 class LateCompletionGate:
     """Hold one real Worker success until PG cancellation has been accepted."""
 
-    def __init__(self, endpoint, root):
+    def __init__(self, endpoint, root, delayed_branch=None):
         from grpc_transport import ProxyServer
 
         self.ready = root / 'aqe-post-install-ready'
+        self.delayed_branch = delayed_branch
         self.held = threading.Event()
         self.lock = threading.Lock()
         self.request = None
@@ -31,7 +32,7 @@ class LateCompletionGate:
         if request.method != 'TaskStatusUpdates' or not self.ready.is_file():
             return forward(connection, request)
         query, _, *branches = self.ready.read_text().split()
-        stages = set(map(int, branches))
+        stages = set(map(int, branches if self.delayed_branch is None else [branches[self.delayed_branch]]))
         updates = request.message.updates
         intercepted = False
         with self.lock:
@@ -166,20 +167,84 @@ def _cancel_after_install(client, endpoint, root, gate):
     print('PASS PG post-install cancellation: 57014, no result, Workers drained, late success ignored, zero dispatches or Shuffle recomputations after cancellation', flush=True)
 
 
-def _check_result_read_loss(client, db, root, endpoint, previous, execute, reference):
+def _release_sibling(root, gate):
+    assert gate.held.wait(20), 'no successful Worker notice from the delayed branch'
+    query_id, producer, *branches = gate.ready.read_text().split()
+    assert len(branches) == 2, branches
+    held = int(branches[gate.delayed_branch])
+    leader = int(branches[1 - gate.delayed_branch])
+    assert gate.request.message.updates[0].identity.stage_id == held
+    history = root / 'master' / 'logs' / 'query-history.log'
+
+    def states():
+        complete, _, _ = history.read_text().rpartition('\n')
+        return [record for record in map(json.loads, complete.splitlines())
+                if record.get('query_id') == query_id and record['event'] == 'stage_state']
+
+    deadline = time.monotonic() + 20
+    while True:
+        events = states()
+        assert not any(event['stage_id'] == held and event['state'] == 'completed' for event in events), events
+        running = {event['stage_id'] for event in events if event['state'] == 'running'}
+        if {leader, held} <= running and any(event['stage_id'] == leader and event['state'] == 'completed'
+                                               for event in events):
+            first_completion = next(i for i, event in enumerate(events)
+                                    if event['stage_id'] == leader and event['state'] == 'completed')
+            assert {leader, held} <= {event['stage_id'] for event in events[:first_completion]
+                                     if event['state'] == 'running'}, events
+            break
+        assert time.monotonic() < deadline, events
+        time.sleep(.02)
+    gate.release()
+    return query_id, int(producer), leader, held, states
+
+
+def _assert_sibling_order(root, endpoint, proof, rows):
+    query_id, producer, leader, held, states = proof
+    log = (root / 'coordinator.log').read_text()
+    result = re.search(rf'^PG_SHARED_GRAPH_SIBLING_ORDER query={query_id} result_stage=(\d+) '
+                       r'preparations=([1-9]\d*) selected_tasks=(\d+)$', log, re.MULTILINE)
+    assert result, log
+    result_stage = int(result[1])
+    dispatch_log = root / 'master' / 'logs' / 'scheduling.log'
+    deadline = time.monotonic() + 5
+    while True:
+        completed = [event for event in states() if event['state'] == 'completed']
+        complete, _, _ = dispatch_log.read_text().rpartition('\n')
+        dispatches = [record for record in map(json.loads, complete.splitlines())
+                      if record.get('query_id') == query_id and record['event'] == 'dispatch']
+        if any(event['stage_id'] == result_stage for event in dispatches) and len(completed) >= 4:
+            break
+        assert time.monotonic() < deadline, (completed, dispatches)
+        time.sleep(.02)
+    assert [event['stage_id'] for event in completed] == [producer, leader, held, result_stage], completed
+    shared = [record for record in dispatches if record['stage_id'] == producer]
+    first_branch = min(record['sequence'] for record in dispatches if record['stage_id'] in (leader, held))
+    # A placement rejected before admission can select another Worker for
+    # Attempt 0. The installed branches must never redispatch the producer.
+    assert len({record['task_id'] for record in shared}) == completed[0]['round_selected_tasks'], shared
+    assert all(record['attempt_id'] == 0 and record['sequence'] < first_branch for record in shared), shared
+    executions = _worker_executions(endpoint)
+    assert sum(executions.values()) == int(result[3]), executions
+    print(f'PASS PG sibling completion order {leader}, {held}: both materializations observed before '
+          f'Result AQE prepare, each Stage completed once, {len(rows)} rows match DuckDB', flush=True)
+
+
+def _worker_executions(endpoint):
     from grpc_transport import call, channel
 
-    def worker_executions():
-        with channel(endpoint) as connection:
-            members = call(connection, 'Cluster', 'Members').members
-        assert len(members) == 2 and all(member.state == 'alive' for member in members), members
-        totals = {}
-        for member in members:
-            with channel(f'{member.endpoint.host}:{member.endpoint.port}') as connection:
-                assert call(connection, 'Transport', 'Health').incarnation == member.incarnation
-                totals[member.incarnation] = call(connection, 'Transport', 'Stats').executions
-        return totals
+    with channel(endpoint) as connection:
+        members = call(connection, 'Cluster', 'Members').members
+    assert len(members) == 2 and all(member.state == 'alive' for member in members), members
+    totals = {}
+    for member in members:
+        with channel(f'{member.endpoint.host}:{member.endpoint.port}') as connection:
+            assert call(connection, 'Transport', 'Health').incarnation == member.incarnation
+            totals[member.incarnation] = call(connection, 'Transport', 'Stats').executions
+    return totals
 
+
+def _check_result_read_loss(client, db, root, endpoint, previous, execute, reference):
     rows, errors, _, kind = client.read_until(b's')
     assert not errors and kind == b's' and len(rows) == 1, (rows, errors, kind)
     manifests = list((root / 'result-diagnostics').glob('*/result-remote.txt'))
@@ -233,7 +298,7 @@ def _check_result_read_loss(client, db, root, endpoint, previous, execute, refer
             break
         assert time.monotonic() < deadline, (selected_count, identities)
         time.sleep(.02)
-    initial_executions = worker_executions()
+    initial_executions = _worker_executions(endpoint)
 
     # Corrupt the next retained partition in place. It remains present so
     # cleanup must remove even the failed partition's lease artifact.
@@ -263,12 +328,24 @@ def _check_result_read_loss(client, db, root, endpoint, previous, execute, refer
     assert next(event for event in events if event['event'] == 'result_fetch_failed')['sqlstate'] == '08006'
     final_dispatches = dispatches()
     assert final_dispatches == initial_dispatches, (initial_dispatches, final_dispatches)
-    assert worker_executions() == initial_executions, initial_executions
+    assert _worker_executions(endpoint) == initial_executions, initial_executions
     observed = set(observe_queries(endpoint)) - previous
     assert observed == {manifests[0].parent.name}, observed
     assert client.query('SELECT 1')[:2] == ([['1']], [])
     print(f'PASS PG Result read loss: {len(rows)} rows before failure, SQLSTATE 08006, '
           f'no replay or task retries, cursor closed and {len(paths)} Result holds removed', flush=True)
+
+
+def _sync_after_result(client):
+    # The first CommandComplete has already been read.
+    client.socket.sendall(packet(b'S'))
+    while True:
+        kind = client.receive(1)
+        size = struct.unpack('!I', client.receive(4))[0] - 4
+        payload = client.receive(size)
+        assert kind not in (b'C', b'D', b'E', b's'), (kind, payload)
+        if kind == b'Z':
+            return
 
 
 def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False, completion_gate=None, result_retention=False, result_read_loss=False):
@@ -299,8 +376,11 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
                           execute(1 if result_read_loss else 0) + packet(b'H'))
     if result_read_loss:
         return _check_result_read_loss(client, db, root, endpoint, previous, execute, reference)
+    sibling_proof = None
     if completion_gate is not None:
-        return _cancel_after_install(client, endpoint, root, completion_gate)
+        if completion_gate.delayed_branch is None:
+            return _cancel_after_install(client, endpoint, root, completion_gate)
+        sibling_proof = _release_sibling(root, completion_gate)
     if cancel:
         deadline = time.monotonic() + 20
         log = root / 'coordinator.log'
@@ -338,17 +418,12 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     assert any(stage.startswith('format 26 ') and
                '\nrequired_task_protocol 86\n' in stage
                for stage in plan.split(' native_fragment\n')[1:]), plan
+    if sibling_proof is not None:
+        _sync_after_result(client)
+        _assert_sibling_order(root, endpoint, sibling_proof, rows)
+        return
     if result_retention:
-        # The Execute reader stopped at the first CommandComplete. Drain the
-        # Portal through ReadyForQuery and reject any second delivery.
-        client.socket.sendall(packet(b'S'))
-        while True:
-            kind = client.receive(1)
-            size = struct.unpack('!I', client.receive(4))[0] - 4
-            payload = client.receive(size)
-            assert kind not in (b'C', b'D', b'E', b's'), (kind, payload)
-            if kind == b'Z':
-                break
+        _sync_after_result(client)
         log = (root / 'coordinator.log').read_text()
         recovery_line = re.search(r'^PG_SHARED_GRAPH_RESULT_RETENTION result_retries=1 branches=2 shuffle_retries=0 '
                                   r'stage=(\d+) task=(\d+) query=(\w+)$', log, re.MULTILINE)
@@ -410,6 +485,9 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
     enabled = case == 'spark-aqe'
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
+    if case in ('spark-shared-branches-sibling-forward', 'spark-shared-branches-sibling-reverse'):
+        assert completion_gate is not None
+        return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, completion_gate=completion_gate)
     if case == 'spark-shared-branches-post-install-cancel':
         assert completion_gate is not None
         return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, completion_gate=completion_gate)

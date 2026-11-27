@@ -24,6 +24,8 @@ Spark 规划路径显式设置 `--query-exchange-reuse-enabled on` 后，普通�
 
 `pg_resident_shared_aqe_result_read_loss` 沿用同一条 PG SQL。Portal 先分批读取第一个已发布分区，夹具再破坏下一个 Worker 保留文件。用例检查后续 Execute 返回 `08006` 且没有重复或额外数据行，故障注入后无新增派发或补算，Master 游标及各 Worker 结果租约随后释放。
 
+`pg_resident_shared_aqe_sibling_forward` 和 `pg_resident_shared_aqe_sibling_reverse` 使用同一条 PG SQL。夹具暂存一个新分支的真实 Worker 成功通知，等另一分支在 Master 完成才转发。两种顺序分别检查 Result 的 AQE 准备只能在两个分支的物化齐备后进入、各 Stage 完成一次、两台 Worker 无重复执行，以及与 DuckDB 的完整行袋一致。
+
 换图后的 Join 沿实际 Shuffle 列位追踪直接引用和别名。引用校验沿用已有绑定规则，允许保守可空性和无关 qualifier 差异，继续核对 ExprId、类型及原输入位置。`UnionExec` 在 RDD 构造时对齐实际执行子节点，并验证子 RDD 身份和输出属性。
 
 ## PG 单 Hash source AQE 入口
