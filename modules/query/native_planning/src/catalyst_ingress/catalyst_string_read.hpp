@@ -53,6 +53,11 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         if(!replace->binding_matches_input() || !is_native_replace_function(*replace->function()))
             throw std::invalid_argument("StringReplace requires its qualified native definition");
         (void)restore_native_scalar_function(connection,*replace->function());
+    } else if (kind == typeid(c::StringTrim)) {
+        const auto trim=access.cast<const c::StringTrim>(expression);
+        if(!trim->binding_matches_input() || !is_native_trim_function(*trim->function()))
+            throw std::invalid_argument("StringTrim requires its qualified native definition");
+        (void)restore_native_scalar_function(connection,*trim->function());
     } else if (kind == typeid(c::Substring)) {
         const auto substring=access.cast<const c::Substring>(expression);
         if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))

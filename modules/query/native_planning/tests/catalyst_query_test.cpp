@@ -4283,6 +4283,116 @@ void ascii_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1)})));},"requires VARCHAR");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob})})));},"requires VARCHAR");
 }
+void trim_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto call=[&](std::vector<Expression> children) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name="btrim";value.children=std::move(children);
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {std::vector<Expression> args;std::string sql;std::optional<std::string> expected;};
+    const std::vector<Case> cases{
+        {{text(" aa  ")},"trim(' aa  ')","aa"},
+        {{text(" x ")},"trim(' x ')","x"},
+        {{text(" x ")},"trim(' x ')","x"},
+        {{text("\t x \n")},"trim(chr(9)||' x '||chr(10))","\t x \n"},
+        {{text(" x "),text(" ")},"trim(' x ',' ')"," x "},
+        {{text(" a "),text("")},"trim(' a ','')"," a "},
+        {{text("aabbXba"),text("ab")},"trim('aabbXba','ab')","X"},
+        {{text("花花世界花花"),text("花 ")},"trim('花花世界花花','花 ')","世界"},
+        {{text("éXeé"),text("é")},"trim('éXeé','é')","X"},
+        {{text("AbA"),text("a")},"trim('AbA','a')","AbA"},
+        {{text("")},"trim('')",""},
+        {{text("   ")},"trim('   ')",""},
+        {{null_expression(varchar)},"trim(NULL::VARCHAR)",{}},
+        {{null_expression(varchar),text("a")},"trim(NULL::VARCHAR,'a')",{}},
+        {{text("a"),null_expression(varchar)},"trim('a',NULL::VARCHAR)",{}},
+        {{text(""),null_expression(varchar)},"trim('',NULL::VARCHAR)",{}}};
+    for(const auto &item:cases) {
+        const auto plan=admitted_scalar_query(connection,query_for(call(item.args)));const auto expression=value_of(plan);
+        const auto trim=planning_cast<const c::StringTrim>(expression);
+        check(trim && trim->binding_matches_input() && trim->children().size()==item.args.size() &&
+            bool(trim->trim_str())==(item.args.size()==2) && trim->direction()=="BOTH","BTRIM retains standard source/optional trim shape");
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        auto reference=connection.Query("SELECT "+item.sql);check(!reference->HasError(),"native TRIM oracle binds");
+        const auto chunk=reference->Fetch();check(chunk && chunk->size()==1,"native TRIM oracle returns one row");
+        const auto expected=chunk->GetValue(0,0),actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+        check(actual.type()==d::LogicalType::VARCHAR && actual.IsNull()==expected.IsNull() && actual.IsNull()==!item.expected &&
+            (actual.IsNull() || (actual.GetValue<std::string>()==*item.expected && actual.GetValue<std::string>()==expected.GetValue<std::string>())),
+            "TRIM preserves Unicode Zs default, explicit character set, empty/NULL distinctions");
+    }
+    const auto invalid=cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar);
+    for(size_t error_slot=0;error_slot<2;++error_slot)for(bool with_null:{false,true}) {
+        std::vector<Expression> args{text("a"),text("a")};args[error_slot]=invalid;
+        std::vector<std::string> sql{"'a'","'a'"};sql[error_slot]="CAST(CAST('bad' AS DATE) AS VARCHAR)";
+        if(with_null) {args[1-error_slot]=null_expression(varchar);sql[1-error_slot]="NULL::VARCHAR";}
+        const auto expression=value_of(admitted_scalar_query(connection,query_for(call(args))));
+        auto reference=connection.Query("SELECT trim("+sql[0]+","+sql[1]+")");
+        check(reference->HasError()!=with_null,"native binary TRIM prunes conversion only with a NULL argument");
+        if(with_null)check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression).IsNull(),"TRIM preserves native NULL pruning in both argument positions");
+        else rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);},"date");
+    }
+    auto query=test::scan_query_fixture("trim_source",TableDefinition({},{{1,"s",varchar,true},{2,"chars",varchar,false}}));
+    for(bool explicit_chars:{false,true}) {
+        auto composite=query;std::vector<Expression> args{test::query_column(query,1,"s")};if(explicit_chars)args.push_back(test::query_column(query,1,"chars"));
+        const auto source_call=call(args);test::query_outputs(composite,{{"v",source_call}});
+        const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(composite)));const auto trim=planning_cast<const c::StringTrim>(value_of(plan));
+        check(trim && trim->references().size()==args.size() && trim->nullable() && !trim->foldable(),"row TRIM retains exact one/two source slots");
+        const auto fields=planning_cast<const c::Project>(plan)->child()->output();
+        check(CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(trim)->GetReturnType()==d::LogicalType::VARCHAR,"row TRIM uses existing native projection compiler");
+        for(const auto *consumer:{"in","least"}) {
+            auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("X")};
+            if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+            const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(combined_query)));
+            validate_native_optimizer_read_plan(connection,combined,c::OptimizerReadPhase::After);
+        }
+        const std::vector<c::AnnotatedType> types(args.size(),c::AnnotatedType(d::LogicalType::VARCHAR));
+        const auto ordinary=bind_native_scalar_function(connection,"main","trim",types);
+        const auto forged=planning_node<c::StringTrim>(c::Expression::Children(trim->children().begin(),trim->children().end()),ordinary);
+        rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(forged);},"qualified native definition");
+        const auto forged_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(forged,"v")},planning_cast<const c::Project>(plan)->child());
+        rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
+        rejects([&]{validate_native_optimizer_read_plan(connection,forged_plan,c::OptimizerReadPhase::After);},"qualified native definition");
+    }
+    const auto trim=planning_cast<const c::StringTrim>(value_of(admitted_scalar_query(connection,query_for(call({text("aXb"),text("ab")})))));
+    check(trim->sql()=="TRIM(BOTH 'ab' FROM 'aXb')","standard TRIM SQL printing keeps source/characters roles");
+    const auto closed=trim->with_new_children({planning_node<c::Literal>(d::Value(std::string(1,'\0')+"X"+std::string(1,'\0'))),planning_node<c::Literal>(d::Value(std::string(1,'\0')))});
+    check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(closed).GetValue<std::string>()=="X","explicit TRIM set handles embedded NUL fields by byte lengths");
+    const auto changed=planning_cast<const c::StringTrim>(trim->with_new_children({trim->src_str(),planning_node<c::Literal>(d::Value(""))}));
+    check(changed && changed->binding_matches_input() && !changed->fast_equals(*trim) &&
+        CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(changed).GetValue<std::string>()=="aXb","TRIM same-type copy preserves explicit empty set rather than omission");
+    const auto stale=trim->with_new_children({trim->src_str(),planning_node<c::Literal>(d::Value::INTEGER(1))});check(!stale->resolved(),"TRIM changed argument type requires rebinding");
+    const auto unbound=planning_node<c::StringTrim>(c::Expression::Children{planning_node<c::Literal>(d::Value(" x "))});
+    check(!unbound->resolved() && !unbound->trim_str(),"unbound unary StringTrim preserves omitted optional child");
+    rejects([&]{(void)planning_node<c::StringTrim>(c::Expression::Children{});},"one or two children");
+    BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
+    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
+    membership.children={call({std::make_shared<const BoundExpression>(marker)}),text("x")};
+    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text(" x ")}};subquery.native_blocks={child,root};
+    const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    check(value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::StringTrim>(node));}) &&
+        value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),"TRIM IN type probe preserves actual scalar-subquery source without compiling it");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),text("a"),text("a")})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),integer_expression(1)})));},"plain VARCHAR");
+    d::DuckDB isolated(nullptr);d::Connection environment(isolated);
+    const auto definition=bind_native_trim_function(environment,{{d::LogicalType::VARCHAR},{d::LogicalType::VARCHAR}});
+    auto setting=environment.Query("SET default_collation='nocase'");check(!setting->HasError(),"change isolated TRIM default collation");
+    (void)restore_native_scalar_function(environment,*definition);
+    const auto case_sensitive=planning_node<c::StringTrim>(c::Expression::Children{planning_node<c::Literal>(d::Value("AxA")),planning_node<c::Literal>(d::Value("a"))},definition);
+    check(CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(case_sensitive).GetValue<std::string>()=="AxA","plain explicit TRIM characters retain native case sensitivity under default nocase");
+}
 void replace_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
@@ -6017,7 +6127,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
