@@ -983,6 +983,66 @@ void run_aggregate(const Directory &directory) {
         check(encode_plan(compiled.query,"window-child-replay")==artifact,"same-block Window mutated its frozen artifact");
     }
 
+    for(unsigned profile=0;profile<8;++profile) {
+        auto query=test::window_terminal_query(fixed,profile);
+        auto conf=sql::internal::SQLConf::create_native_safe();conf->set_conf_string("spark.sql.adaptive.enabled","false");
+        auto compiled=application.compile(query,{{"window_terminal",fixed}},conf,[profile](e::PlanningOwnerAccess &access) {
+            NativeReadSessionOptions options;options.preparations.requirements.num_shuffle_partitions=2;
+            options.preparations.requirements.default_num_shuffle_partitions=2;
+            if(profile==7)options.planner.top_k_sort_fallback_threshold=1;
+            return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
+        },{p::PlanId(1000+profile),0},p::SessionId(1100+profile),[]{},query.native_blocks[0].output_schema);
+        const auto spec=std::string(profile==1?"PARTITION BY grp ":"")+"ORDER BY grp NULLS FIRST,key NULLS LAST";
+        const auto complete="SELECT grp k,key v,row_number() OVER ("+spec+") renamed_rank FROM "+scan;
+        std::string expected="SELECT "+std::string(profile==2?"k,v":"*")+" FROM ("+complete+") ranked";
+        if(!query.native_blocks[0].order.empty()) {
+            expected+=" ORDER BY renamed_rank "+std::string(profile==1 || profile==2?"DESC":"ASC")+" NULLS LAST";
+            if(profile==1)expected+=",k ASC NULLS FIRST,v ASC NULLS LAST";
+        }
+        const auto &block=query.native_blocks[0];
+        if(block.limit)expected+=" LIMIT "+std::to_string(*block.limit);
+        if(block.offset)expected+=" OFFSET "+std::to_string(block.offset);
+        const auto artifact=encode_plan(compiled.query,"window-terminal-replay");
+        test::RegisteredCoordinator coordinator(directory.path/("window-terminal-"+std::to_string(profile)),{first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(compiled.query);
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        if(profile==4 || profile==5) {
+            // SQL without ORDER BY chooses no particular row identities/order.
+            const auto total=oracle.query(complete).rows;
+            const auto count=profile==4?std::min<uint64_t>(3,total>1?total-1:0):total>2?total-2:0;
+            check(oracle.query(actual).rows==count && oracle.query("("+actual+") EXCEPT ALL ("+complete+")").rows==0,
+                "unordered Window slice changed cardinality or returned a foreign row bag");
+        } else {
+            // The ordered fixtures have a unique rank/group tie-breaker. Row
+            // positions distinguish an ordered result from only the same bag.
+            check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+"),"
+                "ep AS (SELECT row_number() OVER () position,* FROM e),ap AS (SELECT row_number() OVER () position,* FROM a) "
+                "(SELECT * FROM ep EXCEPT ALL SELECT * FROM ap) UNION ALL (SELECT * FROM ap EXCEPT ALL SELECT * FROM ep)").rows==0,
+                "Window terminal changed ordered slice, NULLs or hidden/public output columns");
+        }
+        check(encode_plan(compiled.query,"window-terminal-replay")==artifact,"Window terminal mutated its frozen artifact");
+    }
+
+    // Keep the existing public SUM bridge above TopK with its optional
+    // projection rule excluded. Only the qualified BIGINT grp is ordered.
+    auto bridge=test::window_terminal_bridge_query(fixed,0);
+    auto bridge_conf=sql::internal::SQLConf::create_native_safe();bridge_conf->set_conf_string("spark.sql.adaptive.enabled","false");
+    bridge_conf->set_conf_string("spark.sql.optimizer.excludedRules","org.apache.spark.sql.catalyst.optimizer.PushProjectionThroughLimit");
+    auto bridged=application.compile(bridge,{{"window_terminal",fixed}},bridge_conf,[](e::PlanningOwnerAccess &access) {
+        NativeReadSessionOptions options;options.preparations.requirements.num_shuffle_partitions=2;
+        options.preparations.requirements.default_num_shuffle_partitions=2;
+        return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
+            [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
+    },{p::PlanId(1200),0},p::SessionId(1201),[]{},bridge.native_blocks[0].output_schema);
+    test::RegisteredCoordinator bridge_run(directory.path/"window-terminal-bridge",{first.endpoint(),second.endpoint()});
+    const auto bridge_result=bridge_run.execute(bridged.query);
+    const auto expected="SELECT k,CAST(s AS DECIMAL(38,0)) s FROM (SELECT grp k,sum(key) OVER (PARTITION BY grp ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) s FROM "+scan+") w ORDER BY k NULLS FIRST LIMIT 3";
+    const auto actual="SELECT * FROM read_parquet("+sql_string(bridge_result.string())+")";
+    check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+        "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+        "SUM Window terminal lost the native result bridge with projection pushdown disabled");
+
 }
 
 void run(const Directory &directory) {

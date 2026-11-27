@@ -471,6 +471,55 @@ void default_pipeline_composition() {
             }
         }
         {
+            const TableDefinition source({"terminal-a-must-not-open.parquet","terminal-b-must-not-open.parquet"},
+                {{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}});
+            for(unsigned profile=0;profile<8;++profile) {
+                auto query=test::window_terminal_query(source,profile);
+                const auto configured=[configuration,profile](e::PlanningOwnerAccess &access) {
+                    auto result=configuration(access);result.session.preparations.requirements.num_shuffle_partitions=2;
+                    result.session.preparations.requirements.default_num_shuffle_partitions=2;
+                    if(profile==7)result.session.planner.top_k_sort_fallback_threshold=1;return result;
+                };
+                auto planned=application.compile(query,{{"window_terminal",source}},conf,configured,
+                    identity(),session_identity(),[]{},query.native_blocks[0].output_schema);
+                bool local=false,global=false;
+                std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                    if(fragment.topn) {
+                        const auto &topn=*fragment.topn;
+                        if(topn.role==NativeTopNRole::Local){local=true;check(topn.limit==4 && topn.offset==0,"Window TopK Candidate applied offset too early");}
+                        else {global=true;check(topn.limit==3 && topn.offset==(profile==6?100u:1u),"Window TopK Final lost its actual slice");}
+                    }
+                    if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                };
+                for(const auto &stage:planned.query.stages)if(stage.native_fragment)inspect(*stage.native_fragment);
+                check(planned.query.validation && planned.query.result_action_factory &&
+                    planned.public_schema.fields.size()==(profile==2?2u:3u),"Window terminal leaked hidden columns or lost formal output");
+                if(profile==1)check(local && global,"partitioned Window terminal must retain both TopK phases");
+                if(profile==2 || profile==6)check(global,"ordered Window terminal omitted its Global TopK");
+                if(profile==7)check(!local && !global,"TopK threshold fallback was bypassed for Window terminal");
+            }
+        }
+        {
+            const TableDefinition source({"bridge-a-must-not-open.parquet","bridge-b-must-not-open.parquet"},
+                {{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}});
+            for(unsigned mode=0;mode<4;++mode)for(bool push_projection:{false,true}) {
+                auto query=test::window_terminal_bridge_query(source,mode);
+                auto selected=sql::internal::SQLConf::create_native_safe();
+                auto excluded=conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("");
+                if(!push_projection){if(!excluded.empty())excluded+=',';excluded+="org.apache.spark.sql.catalyst.optimizer.PushProjectionThroughLimit";}
+                if(!excluded.empty())selected->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
+                const auto configured=[configuration](e::PlanningOwnerAccess &access) {
+                    auto result=configuration(access);result.session.preparations.requirements.num_shuffle_partitions=2;
+                    result.session.preparations.requirements.default_num_shuffle_partitions=2;return result;
+                };
+                auto planned=application.compile(query,{{"window_terminal",source}},selected,configured,
+                    identity(),session_identity(),[]{},query.native_blocks[0].output_schema);
+                check(planned.query.validation && planned.query.result_action_factory && planned.public_schema.fields.size()==2 &&
+                    planned.public_schema.fields[1].type==DataType{TypeKind::Decimal,38,0},
+                    "Window SUM public bridge must remain legal with full, prefix or empty retained ordering and projection pushdown disabled");
+            }
+        }
+        {
             const TableDefinition source({"wgl-source-a-must-not-open.parquet","wgl-source-b-must-not-open.parquet","wgl-source-c-must-not-open.parquet"},
                 {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
             auto window=test::scan_query_fixture("window_source",source);window.native_query_version=20;

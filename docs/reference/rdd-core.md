@@ -945,15 +945,34 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 
 **正式入口接续。** `integration/native_read_planning.cpp::NativeReadPlanningApplication::compile`先build描述，再freeze frame/lower keys、Before校验、原Session/QE。此前更早的Builder拒绝无法由上述后端能力补救，本轮按已确认范围接续：
 
-- `native_planning/src/catalyst_ingress/catalyst_query_blocks.cpp::Builder::build_block`现保真实非空input及同块ORDER/slice门禁，移除仅单叶Join/非聚合限制；Join、Aggregate、HAVING各自在原有构建阶段完成，Window消费其真实child输出，不从SQL文本重解析。
+- `native_planning/src/catalyst_ingress/catalyst_query_blocks.cpp::Builder::build_block`保真实非空input，移除仅单叶Join/非聚合限制；同块终端子句已按下节接续；Join、Aggregate、HAVING各自在原有构建阶段完成，Window消费其真实child输出，不从SQL文本重解析。
 - `catalyst_query_analytics.cpp::Builder::window`以原scalar/visible域解析窗口键，再要求结果为实际Attribute；`__cspark_native_aggregate`沿已有aggregate_slots_解析，复合grouping沿group_outputs_匹配实际输出ExprId。无对应输出的raw列、越界/伪造槽和未物化计算表达式仍拒绝，不按名字或原始源列回退。
 - FROM派生块本来就递归构建并按输出槽重新分配作用域，单输入VALUES也已有入口，均保留。其LocalTable/recipe、空及零列输出消费者继续沿原资格，不据源码外推全部VALUES输入和运行行为。
 
-**本轮已确认实施范围。** 只接已有函数/共同spec/frame/类型资格下的同块Join→Window及Aggregate→HAVING→Window：Builder按真实child输出解析窗口参数、partition/order及聚合结果槽，保raw-input/group/aggregate/window的可见阶段、ExprId和最终投影；窗口键仍须解析成实际child Attribute，任意计算键/新函数/frame不顺带扩展。保留已有Join/聚合/VALUES自身资格，不重做规则、规划或执行后端。要求准备照实际分布运行：已满足Single/Hash时不强加Exchange，不满足时沿原EnsureRequirements；复用既有冻结binding/排序、lineage/桶/完整块覆盖，不以删除校验替代接通。不需要新公共描述、Stage或Worker数据协议。同块终端ORDER/LIMIT、无FROM、不同spec提取及更多函数属于独立后续，不纳入本输入包。
+**本轮已确认实施范围。** 只接已有函数/共同spec/frame/类型资格下的同块Join→Window及Aggregate→HAVING→Window：Builder按真实child输出解析窗口参数、partition/order及聚合结果槽，保raw-input/group/aggregate/window的可见阶段、ExprId和最终投影；窗口键仍须解析成实际child Attribute，任意计算键/新函数/frame不顺带扩展。保留已有Join/聚合/VALUES自身资格，不重做规则、规划或执行后端。要求准备照实际分布运行：已满足Single/Hash时不强加Exchange，不满足时沿原EnsureRequirements；复用既有冻结binding/排序、lineage/桶/完整块覆盖，不以删除校验替代接通。不需要新公共描述、Stage或Worker数据协议。同块终端ORDER/LIMIT归下节独立接续；无FROM、不同spec提取及更多函数不纳入本输入包。
 
 已补断言源码：ingress核同块Join、grouping及aggregate-slot窗口键、真实HAVING Filter位于Aggregate与Window之间，拒绝raw列逃逸、越界槽及非Attribute键；正式compile在默认/可选清理关闭下核六类输入产物；现有双Worker聚合窗口用例追加这六类描述的独立SQL双向EXCEPT ALL袋对照，覆盖重复文件、Join NULL扩展及COUNT HAVING过滤，冻结产物不变。原父域/伪造lineage/缺桶/错端口拒绝继续由既有消费者承担，本轮没有新增其运行证据。仅新增断言源码不代表验证通过，运行仍待授权。跨Worker、取消/FetchFailed/迟到代、GC寿命与性能未由本次静态核查证明。
 
 **固定源依据与差异。** 实读Spark4.0.1 commit`29434ea766b0fc3c3bf6eaadb43a8f931133649e`的WindowExecBase.scala、WindowExec.scala、EnsureRequirements.scala的分布已满足分支，以及Analyzer.scala::ExtractWindowExpressions的聚合/非聚合与HAVING路径：先Aggregate、再HAVING Filter、再Window和最终Project，Window不规定child必须scan；实读DataFrameWindowFunctionsSuite相关窗口/聚合片段，未运行上游suite。采用其阶段/作用域与完整分布排序约束，不迁JVM窗口循环；局部计算仍复用固定DuckDB原生构图。本轮已按确认范围修改源码及断言，未编译、未运行测试或runner；完整隔离快照独立静态复审已完成：一处前置validator异常文本断言已修正并复核，未发现剩余可操作问题；新增正向矩阵仅ROW_NUMBER，不能外推更多函数/类型。typed空域、取消恢复、GC寿命及性能仍待后续授权验证，不以本轮六类断言源码关闭父问题全部证据缺口。
+
+<a id="native-window-terminal-clauses"></a>
+#### Window 后同块 ORDER BY／LIMIT／OFFSET（源码接通，未运行）
+
+基线`d7e96db420023fac8edcd41588324d8e8b787893`静态核查确认：Builder::build_block仍在含Window时拒绝同块order/has_slice/limit/offset，故正式入口尚未到达已有terminal处理；这不是缺少Sort、TopK或Collect算子。本轮已按确认范围撤下该终端门禁，保真实非空input及全部既有relational/function/frame资格；未编译/测试。
+
+已有`catalyst_query_blocks.cpp::Builder::terminal`以Window最终Project的child输出解析表达式：选中表达式匹配真实Alias定义并重用Project输出，缺失直接属性沿ResolveReferencesInSort::apply_bound补齐，隐藏计算键沿既有受限资格物化，末尾Project恢复公开schema。Window/aggregate marker均按已有visible ExprId解析，不以输出名称挑键。随后依次构造全局Sort、Offset、Limit；INTEGER边界及limit+offset溢出校验已有。`SpecialLimits`保留源匹配优先级及TopK阈值，已有TakeOrdered绑定把Candidate限制与Final offset/最终投影分开；Sort/Limit/Collect后端、Region cutoff及EP/Task均消费实际Window输出。Window自身partition/order仅保证局部域，不能直接替代显式全局ORDER。
+
+**已确认实施范围。** 只撤下Window块的终端order/slice前置限制，复用上述terminal、源SpecialLimits及原消费者，按实际ExprId/完整layout认证选中/隐藏窗口结果槽及既有直接排序键；不放宽函数/frame、WITH TIES、DISTINCT ordering或未认证计算键。保同块Join/聚合/HAVING的原阶段；offset只在Final应用，Candidate保留limit+offset候选，LIMIT 0走原空路径，阈值之外保普通Sort/Collect路径。不强制TopK，不新增Stage、公共描述、Worker数据协议或二次SQL规划。若实施时实际消费者仍有可达接缝，须连同绑定/输入/输出资格修完整机制，不只删除guard。
+
+已补八类断言源码：正式入口Window结果作为选中或隐藏order key、别名重命名/重复引用及隐藏列不泄露；升降序/NULL、LIMIT 0、OFFSET-only/超尾、INTEGER上界与加和越界、阈值内外及可选优化关闭；实际Window cutoff、完整布局、Candidate/Final范围及普通Sort/Collect交接。行序验证需独立SQL参考并给唯一tie-breaker；没有ORDER BY时只核基数/合法行袋，不把任意排名分片顺序写成固定SQL顺序。双Worker、取消/恢复/生命周期与性能仍需后续授权运行取证。
+
+**配套断言同步。** `native_planning/tests/catalyst_query_test.cpp::partitioned_ranking_window_ingress`两条非Attribute分区键负例此前匹配旧`PARTITION BY requires an actual direct input attribute`；前轮统一后的Builder::window现抛`Window key requires an actual child output attribute`。`rejects`按异常substring匹配，故该基线两条负例会失败（静态证明、未运行）。本包已同步到实际拒绝层，并把旧的同块终端拒绝断言改为正向作用域/Sort/隐藏列断言，不改产品资格或弱化非法输入拒绝；此项不是终端分页的运行失败证据。
+
+实读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的AstBuilder.scala::withQueryResultClauses（Sort/Offset/Limit顺序）、SparkStrategies.scala::SpecialLimits（组合优先、limit+offset与TopK阈值）及limit.scala::CollectLimitExec（真实child、局部候选、Single收集及最终skip）。沿用成熟分布式阶段与正确性约束，Task局部排序/切片仍归DuckDB；未运行上游suite，未据本轮静态核查声明默认入口或运行通过。
+
+本轮实现只复用已有terminal与实际消费者；新增ingress断言保窗口及Sort键visible身份、隐藏列恢复、越界槽/INTEGER边界拒绝；正式compile默认及关闭可选清理两组核八类产物，分区TopK核Local `limit=4/offset=0` 与Global `limit=3/offset=1`，阈值回退核没有TopK。双Worker断言源码用独立SQL验证有序结果位置，未指定ORDER的两个分页只核基数与原行袋成员；正向参数以BIGINT/ROW_NUMBER为主，追加SUM payload公开bridge，AQE关闭，隐藏键仅覆盖已有直接窗口结果槽，不外推任意计算键或类型。新增断言全部未编译/未运行，完整隔离快照独立静态复审已完成，未发现剩余可操作问题；取消/恢复/GC与性能证据仍开放。
+
+SUM配套入口修复：scalar_value已按aggregate_window_slots_认证聚合窗口槽，但外层scalar此前又将原生HUGEINT结果与PG暂定DECIMAL直接比较，在最终公开bridge前拒绝。本包令已认证的聚合Window marker与普通Aggregate marker同样复用真实类型；仍由原visible/ExprId与marker签名校验认证，ranking marker的严格类型检查保留，不提前强转计算结果。补四种已认证BIGINT选中/隐藏排序键搭配SUM payload、PushProjectionThroughLimit默认/排除的正式compile断言，以及排除该规则的独立SQL网络袋对照源码。SUM的HUGEINT不作为排序键；原TopK非codec scalar类型门禁、ordered-local完整映射及所有阶段校验均保留，没有扩展排序前缀或类型域。此为终端合法SUM结果路径的必要配套，不据此开放任意窗口表达式类型推断。
 
 ### 全图迁移直接计算封装的固定源资格
 

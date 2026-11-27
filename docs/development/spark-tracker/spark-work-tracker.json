@@ -3462,8 +3462,8 @@
       "published": false,
       "accepted": false,
       "delivery": "同块Join→Window及Aggregate→HAVING→Window入口源码已接，按实际child Attribute/ExprId解析aggregate/grouping窗口键；既有六类输入补ingress/正式compile/双Worker独立SQL断言源码。尚未编译运行，独立完整隔离快照静态复审完成，一处负例异常文本已修正复核，无剩余可操作问题。",
-      "next": "运行验收等待授权；静态复审不替代执行证据。同块ORDER/LIMIT、无FROM、不同spec及新函数/frame不属本包；其余生命周期/取消恢复与性能证据仍开放。",
-      "note": "复用已接Single/Hash/Narrow、冻结排序与lineage/完整读域；无新公共描述、Stage/Worker协议。原始列逃逸/越界槽/非Attribute键拒绝源码保留；默认/可选清理关闭是未运行compile断言，双Worker矩阵关闭AQE及候选推导，不外推完整生产或运行资格。独立复审正向矩阵仅ROW_NUMBER，分组HAVING后保留组较少，不外推其它函数、类型及复杂多组行为。",
+      "next": "Window同块ORDER BY/LIMIT/OFFSET源码已接，完整隔离静态复审已完成；运行验收等待授权。无FROM/新函数/frame及更宽输入域不在本包。",
+      "note": "复用已接Single/Hash/Narrow、冻结排序与lineage/完整读域；无新公共描述、Stage/Worker协议。原始列逃逸/越界槽/非Attribute键拒绝源码保留；默认/可选清理关闭是未运行compile断言，双Worker矩阵关闭AQE及候选推导，不外推完整生产或运行资格。独立复审正向矩阵仅ROW_NUMBER，分组HAVING后保留组较少，不外推其它函数、类型及复杂多组行为。d7e96db42终端guard已按确认范围移除，复用terminal/原Sort/TopK/Collect；八类ingress/正式compile/网络断言源码与两条过期异常文本已同步，均未编译/运行。范围及证据见rdd-core.md#native-window-terminal-clauses，独立完整隔离快照静态复审已完成，无剩余可操作问题。终端SUM payload配套修正scalar对已认证aggregate Window marker的重复PG暂定类型比较，保真实native类型直到公开bridge；排序键仍限原资格，不放宽HUGEINT/codec或ordered-local完整映射。新增PushProjectionThroughLimit默认/排除与SUM bridge断言源码，全部未运行。",
       "documents": [
         "docs/reference/rdd-core.md#native-general-window-input"
       ],
@@ -30683,8 +30683,8 @@
         "published": false,
         "accepted": false,
         "delivery": "同块Join→Window及Aggregate→HAVING→Window入口源码已接，按实际child Attribute/ExprId解析aggregate/grouping窗口键；既有六类输入补ingress/正式compile/双Worker独立SQL断言源码。尚未编译运行，独立完整隔离快照静态复审完成，一处负例异常文本已修正复核，无剩余可操作问题。",
-        "next": "运行验收等待授权；静态复审不替代执行证据。同块ORDER/LIMIT、无FROM、不同spec及新函数/frame不属本包；其余生命周期/取消恢复与性能证据仍开放。",
-        "note": "复用已接Single/Hash/Narrow、冻结排序与lineage/完整读域；无新公共描述、Stage/Worker协议。原始列逃逸/越界槽/非Attribute键拒绝源码保留；默认/可选清理关闭是未运行compile断言，双Worker矩阵关闭AQE及候选推导，不外推完整生产或运行资格。独立复审正向矩阵仅ROW_NUMBER，分组HAVING后保留组较少，不外推其它函数、类型及复杂多组行为。",
+        "next": "Window同块ORDER BY/LIMIT/OFFSET源码已接，完整隔离静态复审已完成；运行验收等待授权。无FROM/新函数/frame及更宽输入域不在本包。",
+        "note": "复用已接Single/Hash/Narrow、冻结排序与lineage/完整读域；无新公共描述、Stage/Worker协议。原始列逃逸/越界槽/非Attribute键拒绝源码保留；默认/可选清理关闭是未运行compile断言，双Worker矩阵关闭AQE及候选推导，不外推完整生产或运行资格。独立复审正向矩阵仅ROW_NUMBER，分组HAVING后保留组较少，不外推其它函数、类型及复杂多组行为。d7e96db42终端guard已按确认范围移除，复用terminal/原Sort/TopK/Collect；八类ingress/正式compile/网络断言源码与两条过期异常文本已同步，均未编译/运行。范围及证据见rdd-core.md#native-window-terminal-clauses，独立完整隔离快照静态复审已完成，无剩余可操作问题。终端SUM payload配套修正scalar对已认证aggregate Window marker的重复PG暂定类型比较，保真实native类型直到公开bridge；排序键仍限原资格，不放宽HUGEINT/codec或ordered-local完整映射。新增PushProjectionThroughLimit默认/排除与SUM bridge断言源码，全部未运行。",
         "documents": [
           "docs/reference/rdd-core.md#native-general-window-input"
         ],

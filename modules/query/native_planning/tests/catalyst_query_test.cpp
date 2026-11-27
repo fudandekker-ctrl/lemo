@@ -1115,8 +1115,6 @@ void ranking_window_ingress(d::Connection &connection) {
     });
     reject_query([](auto &bad){auto slot=std::make_shared<BoundExpression>(*window_slot(1));slot->type={TypeKind::Integer};test::query_outputs(bad,{{"bad",slot}});});
     reject_query([](auto &bad){bad.native_blocks[0].filter=comparison_expression(">",window_slot(1),integer_expression(0));});
-    reject_query([](auto &bad){bad.native_blocks[0].has_slice=true;bad.native_blocks[0].limit=2;});
-    reject_query([](auto &bad){bad.native_blocks[0].order={{test::query_column(bad,1,"k"),false,false}};});
     reject_query([](auto &bad){bad.native_blocks[0].aggregation=true;});
     // The real Before proof must still reject an invalid typed Window even
     // when a caller bypasses the DTO adapter. Do not weaken it for ingress.
@@ -1170,6 +1168,44 @@ void window_child_ingress(d::Connection &connection) {
         auto bad=query;bad.native_blocks[0].windows[0].order[0].expression=integer_expression(1);
         rejects([&]{build_readable_query(connection,bad);},"actual child output attribute");
     }
+}
+void window_terminal_ingress(d::Connection &connection) {
+    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}});
+    for(unsigned profile=0;profile<8;++profile) {
+        auto query=test::window_terminal_query(source,profile);
+        auto plan=admitted_scalar_query(connection,query);
+        check(plan->resolved() && plan->output().size()==(profile==2?2u:3u) &&
+            plan->exists([](const auto &node){return bool(planning_cast<const c::Window>(node));}),
+            "terminal clauses must retain actual Window and only the public output slots");
+        if(!query.native_blocks[0].order.empty())check(plan->exists([&](const auto &node) {
+            const auto sort=planning_cast<const c::Sort>(node);
+            if(!sort)return false;
+            check(sort->global() && sort->references().subset_of(sort->child()->output_set()),
+                "Window terminal Sort lost its actual visible key identities");
+            if(profile==2)check(sort->child()->output().size()==3,"hidden Window rank was not retained below Sort");
+            return true;
+        }),"ordered Window terminal lost its global Sort");
+    }
+    for(unsigned mode=0;mode<4;++mode) {
+        const auto plan=admitted_scalar_query(connection,test::window_terminal_bridge_query(source,mode));
+        check(plan->output()[1]->data_type()==d::LogicalType::DECIMAL(38,0),
+            "aggregate Window marker must retain its native type until the final public bridge");
+    }
+    auto repeated=test::window_terminal_query(source,0);
+    auto targets=repeated.native_blocks[0].projections;targets.push_back({"rank_again",targets.back().expression});
+    test::query_outputs(repeated,targets);
+    const auto repeated_plan=admitted_scalar_query(connection,repeated);
+    check(repeated_plan->output().size()==4 && repeated_plan->output()[2]->expr_id()!=repeated_plan->output()[3]->expr_id(),
+        "repeated Window result references must retain distinct public Alias identities");
+    auto upper=test::window_terminal_query(source,4);upper.native_blocks[0].offset=uint64_t(std::numeric_limits<int32_t>::max())-3;
+    check(admitted_scalar_query(connection,upper)->resolved(),"Window terminal must admit the exact INTEGER combined upper bound");
+    auto bad=test::window_terminal_query(source,4);bad.native_blocks[0].offset=uint64_t(std::numeric_limits<int32_t>::max());
+    rejects([&]{build_readable_query(connection,bad);},"terminal LIMIT plus OFFSET");
+    bad=test::window_terminal_query(source,5);bad.native_blocks[0].offset=uint64_t(std::numeric_limits<int32_t>::max())+1;
+    rejects([&]{build_readable_query(connection,bad);},"terminal OFFSET exceeds INTEGER bounds");
+    bad=test::window_terminal_query(source,2);auto foreign=std::make_shared<BoundExpression>(*bad.native_blocks[0].order[0].expression);
+    foreign->integer=2;bad.native_blocks[0].order[0].expression=foreign;
+    rejects([&]{build_readable_query(connection,bad);},"native window reference scope/signature");
 }
 void partitioned_ranking_window_ingress(d::Connection &connection) {
     const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true},
@@ -1253,8 +1289,8 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
     reject([](auto &bad){bad.native_blocks[0].windows[1].partitions.push_back(test::query_column(bad,1,"k"));},"one common PARTITION BY");
     // Direct-key admission is an adapter contract; these valid DTO expression
     // families must not turn this increment into a computed-key materializer.
-    reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=integer_expression(1);},"PARTITION BY requires an actual direct input attribute");
-    reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=comparison_expression("=",integer_expression(1),integer_expression(1));},"PARTITION BY requires an actual direct input attribute");
+    reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=integer_expression(1);},"Window key requires an actual child output attribute");
+    reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=comparison_expression("=",integer_expression(1),integer_expression(1));},"Window key requires an actual child output attribute");
     // Owned DTO validation independently authenticates input occurrence, field
     // signature and legal Window-reference scope before Builder runs.
     reject([](auto &bad){auto key=std::make_shared<BoundExpression>(*bad.native_blocks[0].windows[0].partitions[0]);key->relation_id=2;bad.native_blocks[0].windows[0].partitions[0]=key;},"native composition column scope");
@@ -1476,7 +1512,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
-                {"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"source_free",source_free}};
             std::string failures;

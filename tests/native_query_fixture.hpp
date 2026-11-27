@@ -131,4 +131,49 @@ inline NativeQuery window_child_query(const TableDefinition &source,unsigned sha
     query_outputs(query,outputs);return query;
 }
 
+// Terminal profiles: plain Sort, partitioned TopK, hidden rank TopK,
+// zero Limit, unordered slice, offset-only, offset past end, Sort fallback.
+inline NativeQuery window_terminal_query(const TableDefinition &source,unsigned profile) {
+    auto query=scan_query_fixture("window_terminal",source);query.native_query_version=20;
+    auto &block=query.native_blocks[0];
+    const auto key=query_column(query,1,source.schema[0].name);
+    const auto value=query_column(query,1,source.schema[1].name);
+    NativeQueryWindow window;window.function="row_number";window.type={TypeKind::BigInt};
+    if(profile==1)window.partitions={key};
+    window.order={{key,false,true},{value,false,false}};block.windows={window};
+    BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},false};slot.name="__cspark_native_window";slot.integer=1;
+    const auto rank=std::make_shared<const BoundExpression>(std::move(slot));
+    std::vector<BoundProjection> outputs{{"k",key},{"v",value}};
+    if(profile!=2)outputs.push_back({"renamed_rank",rank});
+    if(profile<3 || profile>5) {
+        block.order={{rank,profile==1 || profile==2,false}};
+        if(profile==1){block.order.push_back({key,false,true});block.order.push_back({value,false,false});}
+    }
+    if(profile) {
+        block.has_slice=true;
+        if(profile!=5)block.limit=profile==3?0:3;
+        block.offset=profile==6?100:profile==3?0:profile==5?2:1;
+    }
+    query_outputs(query,outputs);return query;
+}
+
+// SUM remains payload: only existing BIGINT keys qualify for ordering.
+// Hidden sort keys and the final public bridge retain their own scopes.
+inline NativeQuery window_terminal_bridge_query(const TableDefinition &source,unsigned mode) {
+    auto query=scan_query_fixture("window_terminal",source);query.native_query_version=20;
+    auto &block=query.native_blocks[0];const auto key=query_column(query,1,source.schema[0].name);
+    NativeQueryWindow sum;sum.function="sum";sum.type={TypeKind::Decimal,38,0};
+    sum.arguments={query_column(query,1,source.schema[1].name)};sum.partitions={key};
+    sum.end=NativeWindowBoundary::UnboundedFollowing;block.windows={sum};
+    BoundExpression slot{ExpressionKind::Scalar,sum.type,true};slot.name="__cspark_native_window";slot.integer=1;
+    const auto value=std::make_shared<const BoundExpression>(std::move(slot));
+    query_outputs(query,{{"k",key},{"s",value}});
+    const auto raw=query_column(query,1,source.schema[1].name);
+    block.order=mode==1?decltype(block.order){{raw,false,true}}:
+        mode==2?decltype(block.order){{key,false,true},{raw,false,true}}:
+        mode==3?decltype(block.order){{raw,false,true},{key,false,true}}:
+            decltype(block.order){{key,false,true}};
+    block.has_slice=true;block.limit=3;return query;
+}
+
 } // namespace lemo::test
