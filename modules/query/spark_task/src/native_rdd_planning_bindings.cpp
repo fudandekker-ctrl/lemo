@@ -1462,8 +1462,6 @@ e::PlanningBorrow<const c::HashPartitioning> window_hash_partitioning(
         const e::window::WindowExec &node, const NativeBatchPlanningRDD &parent) {
     auto access=e::CurrentAccess::get();
     const auto partitioning=parent.region()->output_partitioning();
-    if(parent.get_num_partitions()==1)
-        return c::NodeFactory<c::HashPartitioning>::make(access,node.partition_spec(),1);
     std::function<e::PlanningBorrow<const c::HashPartitioning>(c::PartitioningPtr)> find;
     find=[&](c::PartitioningPtr value)->e::PlanningBorrow<const c::HashPartitioning> {
         if(const auto collection=access.cast<const c::PartitioningCollection>(value)) {
@@ -1471,10 +1469,17 @@ e::PlanningBorrow<const c::HashPartitioning> window_hash_partitioning(
             return {};
         }
         const auto hash=access.cast<const c::HashPartitioning>(value);
-        if(!hash || hash->num_partitions()!=parent.get_num_partitions() ||
-            hash->expressions().size()!=node.partition_spec().size())return {};
-        for(size_t i=0;i<node.partition_spec().size();++i)
-            if(!hash->expressions()[i]->semantic_equals(*node.partition_spec()[i]))return {};
+        if(!hash || hash->num_partitions()!=parent.get_num_partitions() || hash->expressions().empty())return {};
+        if(node.require_all_cluster_keys_for_distribution()) {
+            if(hash->expressions().size()!=node.partition_spec().size())return {};
+            for(size_t i=0;i<node.partition_spec().size();++i)
+                if(!hash->expressions()[i]->semantic_equals(*node.partition_spec()[i]))return {};
+        } else {
+            const auto groups=node.partition_spec();
+            for(const auto &route:hash->expressions())
+                if(std::none_of(groups.begin(),groups.end(),
+                    [&](const auto &group){return route->semantic_equals(*group);}))return {};
+        }
         return hash;
     };
     return find(partitioning);
@@ -1585,34 +1590,33 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
                 dynamic_cast<const rdd::PartitionIdPassthrough *>(shuffle->dependency()->partitioner().get()),
                 "native Window partitioned ranking requires original Hash Shuffle");
             binding->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
-            require(binding->input_ordinals().size()==node.partition_spec().size(),
-                "native Window requires exact complete ordered Hash partition tuple");
-            for(size_t i=0;i<node.partition_spec().size();++i) {
-                const auto key=c::CurrentAccess::get().cast<const c::AttributeReference>(node.partition_spec()[i]);
-                require(key && key->expr_id()==binding->key_expr_ids()[i] && binding->matches_key(i,*key),
-                    "native Window partition key differs from exact Hash input occurrence");
-            }
+            require(bool(window_hash_partitioning(node,parent)),
+                "native Window actual Hash tuple does not satisfy its captured clustered requirement");
+            const auto groups=node.partition_spec();
+            for(size_t i=0;i<binding->input_ordinals().size();++i)
+                require(std::any_of(groups.begin(),groups.end(),[&](const auto &group) {
+                    const auto key=access.cast<const c::AttributeReference>(group);
+                    return key && binding->matches_key(i,*key);
+                }),"native Window route is not an authenticated logical grouping key");
         }
         return node.partition_spec().empty()?NativeHashShuffleBinding::Ptr{}:shuffle->hash_binding();
     }
     // Requirements may already be satisfied by a Join, aggregate or other
     // real child. Keep its immediate computed cutoff; the EP verifier proves
     // the full tuple/bucket lineage and complete Narrow coverage before Tasks.
-    if(node.partition_spec().empty()) {
-        require(parent.get_num_partitions()==1,"native global Window requires one complete actual partition");
-        return {};
-    }
+    if(parent.get_num_partitions()==1)return {};
+    require(!node.partition_spec().empty(),"native global Window requires one complete actual partition");
     const auto hash=window_hash_partitioning(node,parent);
     require(bool(hash),"native Window child has no matching complete native Hash tuple");
     const auto binding=sealed_hash?sealed_hash:c::NodeFactory<NativeHashShuffleBinding>::make(
         access,hash,parent.region()->output(),layout->storage_schema());
     binding->validate(*hash,parent.region()->output(),layout->storage_schema());
-    require(binding->input_ordinals().size()==node.partition_spec().size(),
-        "native Window inherited Hash tuple has different dimensions");
-    for(size_t i=0;i<node.partition_spec().size();++i) {
-        const auto key=c::CurrentAccess::get().cast<const c::AttributeReference>(node.partition_spec()[i]);
-        require(key && binding->matches_key(i,*key),"native Window inherited key differs from its actual child occurrence");
-    }
+    const auto groups=node.partition_spec();
+    for(size_t i=0;i<binding->input_ordinals().size();++i)
+        require(std::any_of(groups.begin(),groups.end(),[&](const auto &group) {
+            const auto key=access.cast<const c::AttributeReference>(group);
+            return key && binding->matches_key(i,*key);
+        }),"native Window inherited route is not an actual logical grouping key");
     return binding;
 }
 } // namespace

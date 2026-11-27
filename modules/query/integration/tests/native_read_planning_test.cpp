@@ -436,16 +436,58 @@ void default_pipeline_composition() {
                     planned.public_schema.fields[6].nullable,
                     "default/optional-off six aggregate windows require formal complete Single/Hash consumers and native nullable/type facts");
                 auto mixed=window;mixed.native_blocks[0].windows[0].end=profile?NativeWindowBoundary::UnboundedFollowing:NativeWindowBoundary::CurrentRow;
+                auto split=application.compile(mixed,{{"window_source",source}},conf,configuration,
+                    identity(),session_identity(),[]{},mixed.native_blocks[0].output_schema);
+                check(bool(split.query.validation),"mixed frames must use the existing mandatory frame preparation");
                 bool rejected=false;
-                try{(void)application.compile(mixed,{{"window_source",source}},conf,configuration,
-                    identity(),session_identity(),[]{},mixed.native_blocks[0].output_schema);}catch(const std::exception &){rejected=true;}
-                check(rejected,"mixed aggregate Window frames must not use the first function's EP frame");
                 auto bounded=window;bounded.native_blocks[0].windows[0].start=NativeWindowBoundary::Preceding;
                 bounded.native_blocks[0].windows[0].start_offset=1;
                 rejected=false;
                 try{(void)application.compile(bounded,{{"window_source",source}},conf,configuration,
                     identity(),session_identity(),[]{},bounded.native_blocks[0].output_schema);}catch(const std::exception &){rejected=true;}
                 check(rejected,"bounded aggregate Window is outside this profile");
+            }
+        }
+        {
+            const TableDefinition source({"group-a-must-not-open.parquet","group-b-must-not-open.parquet"},
+                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+            for(unsigned profile=0;profile<5;++profile)for(bool require_all:{false,true})for(bool grouped_optional_off:{false,true}) {
+                auto grouped=test::grouped_window_query(source,profile);
+                auto selected=sql::internal::SQLConf::create_native_safe();
+                selected->set_conf_string("spark.sql.adaptive.enabled","false");
+                selected->set_conf_string("spark.sql.requireAllClusterKeysForDistribution",require_all?"true":"false");
+                if(grouped_optional_off)selected->set_conf_string("spark.sql.optimizer.excludedRules",
+                    "org.apache.spark.sql.catalyst.optimizer.CollapseWindow,org.apache.spark.sql.catalyst.optimizer.TransposeWindow");
+                auto planned=application.compile(grouped,{{"window_source",source}},selected,configuration,
+                    identity(),session_identity(),[]{},grouped.native_blocks[0].output_schema);
+                size_t hashes=0;bool composite=false;
+                for(const auto &stage:planned.query.stages) {
+                    for(const auto &exchange:stage.exchanges)if(exchange.kind==ExchangeKind::Hash)++hashes;
+                    std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                        composite|=fragment.window && fragment.partitioning.keys.size()==2;
+                        if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                    };
+                    if(stage.native_fragment)inspect(*stage.native_fragment);
+                }
+                check(planned.query.validation && planned.public_schema.fields.size()==9,
+                    "grouped windows lost formal compile/public slot consumers");
+                if(profile==0 && grouped_optional_off)check(composite && hashes==(require_all?2u:1u),
+                    "captured clustered requirement must preserve Hash(grp) subset or add only its real required Exchange");
+                if(profile==0 && !require_all && grouped_optional_off) {
+                    auto wrong_route=planned.query;wrong_route.validation.reset();bool changed=false;
+                    for(auto &stage:wrong_route.stages)for(auto &exchange:stage.exchanges)
+                        if(exchange.kind==ExchangeKind::Hash) {
+                            exchange.key_fields={3};changed=true;
+                            // Keep a legal actual Hash(value) writer/read
+                            // contract; the Window G omits value.
+                            for(auto &task:stage.tasks)for(auto &output:task.output_ports)
+                                if(output.port==exchange.port)output.key_fields=exchange.key_fields;
+                        }
+                    bool rejected=false;try{validate_plan(wrong_route);}catch(const std::exception &error) {
+                        rejected=std::string(error.what()).find("Hash Window has no complete co-located grouping/bucket proof")!=std::string::npos;
+                    }
+                    check(changed && rejected,"Window must reject an otherwise legal real Hash route outside its logical group");
+                }
             }
         }
         {

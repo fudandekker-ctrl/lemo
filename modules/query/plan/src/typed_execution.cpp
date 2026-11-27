@@ -1043,6 +1043,76 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             }
             return *result;
         };
+        // A Window group G is co-located by any actual Hash route R contained
+        // in G. Keep native_tuple_layout exact for Join and other consumers.
+        // Missing lineage for an extra grouping key is not a route witness.
+        std::function<std::optional<NativeLayout>(const TaskView &,uint32_t,const std::vector<uint32_t> &,unsigned)> window_group_layout;
+        window_group_layout=[&](const TaskView &task,uint32_t port_id,const std::vector<uint32_t> &groups,unsigned depth)
+                ->std::optional<NativeLayout> {
+            require(depth<256 && !groups.empty(),"Window Hash lineage depth/key limit");
+            const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port_id;});
+            require(port!=task.input_ports.end() && !port->inputs.empty() && !port->read_group,
+                "Window Hash lineage requires one ordinary input domain");
+            if(port->kind==PartitionReadKind::Shuffle) {
+                const auto exchange=exchanges.find(port->exchange);
+                if(exchange==exchanges.end() || exchange->second.second.kind!=ExchangeKind::Hash)return {};
+                const auto &route=exchange->second.second.hash_fields();
+                if(route.empty() || std::any_of(route.begin(),route.end(),[&](auto field) {
+                    return std::find(groups.begin(),groups.end(),field)==groups.end();
+                }))return {};
+                return native_tuple_layout(task,port_id,route,depth+1);
+            }
+            if(port->kind!=PartitionReadKind::Narrow || port->exchange)return {};
+            std::optional<NativeLayout> result;
+            for(auto index:port->inputs) {
+                const auto &ref=task.inputs.at(index).producer;
+                require(ref && ref->port==0,"Window Hash lineage requires native producer");
+                const auto stage=stages.find(ref->stage_id);
+                require(stage!=stages.end(),"missing Window producer stage");
+                const auto *binding=stage->second->find_task(ref->task_id);
+                require(binding,"missing Window producer Task");
+                const TaskView parent{*stage->second,*binding};
+                const auto &fragment=plan_native_fragment(*stage->second,parent);
+                std::optional<NativeLayout> actual;
+                if(fragment.format_version==89) {
+                    // Preserve the candidate's specialized exact single-key
+                    // identity projection and complete original Hash proof.
+                    if(fragment.partitioning.keys.size()!=1 || fragment.sources.size()!=1)return {};
+                    const auto &source=fragment.sources.front();
+                    const auto field=fragment.partitioning.keys.front();
+                    const auto input=std::find_if(source.schema.begin(),source.schema.end(),[&](const auto &f){return f.id==field.field;});
+                    if(field.port!=source.port || input==source.schema.end())return {};
+                    const auto ordinal=size_t(input-source.schema.begin());
+                    if(ordinal>=fragment.output_schema.size())return {};
+                    const auto output=fragment.output_schema[ordinal].id;
+                    if(std::find(groups.begin(),groups.end(),output)==groups.end())return {};
+                    actual=native_tuple_layout(task,port_id,{output},depth+1);
+                    // native_tuple_layout already includes this whole Narrow
+                    // port; no weaker candidate route proof is introduced.
+                    return actual;
+                }
+                auto cached=lineage_indexes.emplace(&fragment,std::map<uint32_t,NativeHashKey>{});
+                if(cached.second)for(const auto &lineage:fragment.output_lineage)
+                    require(cached.first->second.emplace(lineage.output,lineage.source).second,"duplicate native output lineage");
+                std::map<uint32_t,std::vector<uint32_t>> candidates;
+                for(auto group:groups) {
+                    const auto lineage=cached.first->second.find(group);
+                    if(lineage!=cached.first->second.end())
+                        candidates[lineage->second.port].push_back(lineage->second.field);
+                }
+                for(const auto &candidate:candidates) {
+                    const auto proof=window_group_layout(parent,candidate.first,candidate.second,depth+1);
+                    if(!proof)continue;
+                    require(!actual || *actual==*proof,"Window grouping lineage mixed bucket ownership");
+                    actual=proof;
+                }
+                if(!actual)return {};
+                require(preserves_bucket(parent,*actual),"Window producer changed its actual Hash bucket");
+                require(!result || *result==*actual,"Window Narrow read mixed bucket ownership");
+                result=actual;
+            }
+            return result;
+        };
         const auto native_layout=[&](const TaskView &task,uint32_t port,uint32_t field,unsigned depth) {
             return native_tuple_layout(task,port,{field},depth);
         };
@@ -1193,16 +1263,14 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     require(port != task.input_ports.end(), "native keyed operator missing input");
                     require(contract.scope!=NativePartitionScope::HashJoin || contract.keys.size()==2 || plan_native_fragment(stage,task).format_version==60 ||
                         port->kind!=PartitionReadKind::Narrow,"composite Hash Join requires explicit Shuffle input");
-                    if(contract.scope==NativePartitionScope::HashWindow && port->kind==PartitionReadKind::Narrow) {
-                        require(!port->read_group && !port->inputs.empty(),"Hash Window Narrow read must be one ordinary domain");
-                        // Existing native output_lineage binds the full tuple
-                        // to actual producer ports. The recursive proof also
-                        // retains format89's specialized candidate checks.
-                        const auto actual=native_tuple_layout(task,key.port,expected,0);
-                        require(preserves_bucket(task,actual) && (!layout || *layout==actual),
-                            "Hash Window Narrow read changed bucket ownership");
-                        layout=actual;
-                        proved_window_narrow_reads.emplace(stage.id,task.id,port->port);continue;
+                    if(contract.scope==NativePartitionScope::HashWindow) {
+                        const auto actual=window_group_layout(task,key.port,expected,0);
+                        require(actual && preserves_bucket(task,*actual) && (!layout || *layout==*actual),
+                            "Hash Window has no complete co-located grouping/bucket proof");
+                        layout=*actual;
+                        if(port->kind==PartitionReadKind::Narrow)
+                            proved_window_narrow_reads.emplace(stage.id,task.id,port->port);
+                        continue;
                     }
                     if ((contract.scope==NativePartitionScope::HashJoin || (plan_native_fragment(stage,task).format_version==54 || plan_native_fragment(stage,task).format_version==56 || plan_native_fragment(stage,task).format_version==62)) && port->kind==PartitionReadKind::Narrow) {
                         const auto actual=native_tuple_layout(task,key.port,expected,0);

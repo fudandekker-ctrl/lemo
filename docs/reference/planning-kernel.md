@@ -383,7 +383,7 @@ WHERE、Join ON、HAVING 与投影共用原 scalar 入口及各自 visible 输�
 <a id="native-pg-ranking-window"></a>
 ### PG global ranking Window 到永久 LP
 
-兼容实现已接入，产品构建、限定C++/真实PG验证和独立修订复审已完成。只接受单SELECT block/单Existing fixed input、原WHERE和最终public Project；row_number/rank/dense_rank零参数native BIGINT、global空partitionSpec、同一非空direct input attribute ORDER（完整ASC/DESC/NULL标志），UP→CURRENT ROW的ROWS或同形RANGE，无offset/expression/calendar/exclusion。其余函数/PARTITION/mixed spec、GROUPS/其他frame、Aggregate/group/HAVING/join/多block/subquery/DISTINCT/ProjectSet和terminal ORDER/LIMIT/OFFSET组合明确拒绝；未扩大前端、DTO、wire或执行阶段。
+兼容实现已接入，产品构建、限定C++/真实PG验证和独立修订复审已完成。只接受单SELECT block/单Existing fixed input、原WHERE和最终public Project；row_number/rank/dense_rank零参数native BIGINT、global空partitionSpec、同一非空direct input attribute ORDER（完整ASC/DESC/NULL标志），UP→CURRENT ROW的ROWS或同形RANGE，无offset/expression/calendar/exclusion。该段限定运行证据仅覆盖原global ranking包；后继源码接入的PARTITION、Aggregate/HAVING/Join、terminal及同块不同规格分别见[RDD输入与分组合同](rdd-core.md#native-window-spec-grouping)，尚未取得对应运行证据。其它未准入函数、GROUPS/偏移frame等门禁保留；未扩大Worker协议或执行阶段。
 
 [Builder::window](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)在既有WHERE后构造原Window，保完整child（含隐藏ORDER字段），私有native binder绑定排名定义、actual内部Rank ORDER和canonical required ROWS；然后原最终Project按实际1-based slot属性裁列/重排/别名。Application在Session前已有OptimizerRead Before严格证明，因此不依赖稍后Analyzer补frame/order，不伪造analyzed标记。真正默认Analyzer/Optimizer/Planner/EnsureRequirements/RDD/EP仍按原路径运行，Single Shuffle/Sort由原准备拥有，不由adapter合成。
 

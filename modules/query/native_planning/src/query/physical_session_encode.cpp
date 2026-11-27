@@ -692,7 +692,8 @@ p::EncodedPhysicalFragment NativePlanningSession::Impl::encode(const p::Fragment
         require(bool(request.selected_node),"Window computation snapshot is missing");
         const auto &spec=dynamic_cast<const p::WindowNode &>(*request.selected_node).parameters();
         std::vector<NativeHashKey> expected;
-        if (spec.hash) for(const auto &key:p::window_routing_keys(spec)) expected.push_back({request.node.inputs.front().port,key.ordinal});
+        if(spec.hash)for(const auto &key:spec.routing_keys?spec.partition_keys:p::window_routing_keys(spec))
+            expected.push_back({request.node.inputs.front().port,key.ordinal});
         program->composite_window_keys=expected.size()>1;
         require(request.partition_keys==expected,"Window request changed selected partition key");
     }

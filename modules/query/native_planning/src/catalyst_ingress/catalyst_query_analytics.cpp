@@ -40,9 +40,25 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
     auto access = execution::CurrentAccess::get();
     const auto input=child->output();
     CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
-    c::Expression::Children common_partitions;
-    c::SortOrder::Ordering common_order;
+    struct Group {
+        c::Expression::Children partitions;
+        c::SortOrder::Ordering order;
+        c::WindowFunctionType type;
+        c::Window::WindowExpressions outputs;
+    };
+    std::vector<Group> groups;
+    c::Project::ProjectList ordinary(input.begin(),input.end());
+    std::vector<std::pair<c::Expression::Ptr,c::AttributePtr>> extracted;
     c::Window::WindowExpressions outputs;
+    const auto extract_argument=[&](const c::Expression::Ptr &argument)->c::Expression::Ptr {
+        if(argument->foldable())return argument;
+        if(const auto named=access.cast<const c::NamedExpression>(argument))return named->to_attribute();
+        const auto canonical=argument->canonicalized();
+        for(const auto &entry:extracted)if(entry.first->fast_equals(*canonical))return entry.second;
+        const auto alias=c::NodeFactory<c::Alias>::make(access,argument,"__native_window_arg_"+std::to_string(extracted.size()+1));
+        ordinary.push_back(alias);extracted.emplace_back(canonical,alias->to_attribute());
+        return alias->to_attribute();
+    };
     for (const auto &call:block.windows) {
         const bool ranking=call.function=="row_number" || call.function=="rank" || call.function=="dense_rank";
         const bool aggregate=call.function=="count_star" || call.function=="count" || call.function=="sum" ||
@@ -69,12 +85,6 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         };
         c::Expression::Children partitions;
         for (const auto &key:call.partitions) partitions.push_back(key_attribute(key));
-        if(outputs.empty())common_partitions=partitions;
-        require(common_partitions.size()==partitions.size(),
-            "Catalyst ingress Window requires one common PARTITION BY specification");
-        for(size_t i=0;i<partitions.size();++i)
-            require(common_partitions[i]->fast_equals(*partitions[i]),
-                "Catalyst ingress Window requires one common PARTITION BY specification");
         c::SortOrder::Ordering orders;
         c::Expression::Children internal_order;
         for (const auto &key:call.order) {
@@ -84,10 +94,6 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
                 key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())));
             internal_order.push_back(attribute);
         }
-        if (outputs.empty()) common_order=orders;
-        require(common_order.size()==orders.size(),"Catalyst ingress Window requires one common ORDER specification");
-        for (size_t i=0;i<orders.size();++i)
-            require(common_order[i]->fast_equals(*orders[i]),"Catalyst ingress Window requires one common ORDER specification");
         c::Expression::Ptr function;
         if(ranking) {
             execution::PlanningBorrow<const c::RankingWindowFunction> raw;
@@ -99,7 +105,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
                 "Catalyst ingress ranking Window result type disagrees with PG descriptor");
         } else {
             c::Expression::Children arguments;
-            for(const auto &argument:call.arguments)arguments.push_back(scalar(argument,input));
+            for(const auto &argument:call.arguments)arguments.push_back(extract_argument(scalar(argument,input)));
             const auto native=bind_native_catalyst_aggregate(connection_,call.function,std::move(arguments));
             function=c::NodeFactory<c::AggregateExpression>::make(access,native,c::AggregateMode::Complete,false,std::optional<c::Expression::Ptr>{});
         }
@@ -115,14 +121,33 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             c::NodeFactory<c::UnboundedPreceding>::make(access),end);
         auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,orders,frame);
         auto expression=c::NodeFactory<c::WindowExpression>::make(access,function,spec);
-        (void)compile_native_basic_window_expression(connection_,*expression,c::AttributeSeq(input));
+        c::LogicalPlan::Attributes bound_input;
+        for(const auto &named:ordinary)bound_input.push_back(named->to_attribute());
+        (void)compile_native_basic_window_expression(connection_,*expression,c::AttributeSeq(bound_input));
         auto alias=c::NodeFactory<c::Alias>::make(access, expression,"__native_window_"+std::to_string(window_slots_.size()+1));
-        window_slots_.push_back(alias->to_attribute());if(aggregate)aggregate_window_slots_.insert(window_slots_.size());outputs.push_back(std::move(alias));
+        window_slots_.push_back(alias->to_attribute());if(aggregate)aggregate_window_slots_.insert(window_slots_.size());
+        outputs.push_back(alias);
+        const auto type=c::window_function_type(function);
+        const auto same_spec=[&](const Group &group) {
+            if(group.type!=type || group.partitions.size()!=partitions.size() || group.order.size()!=orders.size())return false;
+            for(size_t i=0;i<partitions.size();++i)if(!group.partitions[i]->semantic_equals(*partitions[i]))return false;
+            for(size_t i=0;i<orders.size();++i)if(!group.order[i]->semantic_equals(*orders[i]))return false;
+            return true;
+        };
+        auto group=std::find_if(groups.begin(),groups.end(),same_spec);
+        if(group==groups.end())groups.push_back({std::move(partitions),std::move(orders),type,{alias}});
+        else group->outputs.push_back(alias);
     }
-    validate_native_basic_window_frames(outputs);
-    // Keep the complete actual child (including hidden ORDER columns).
-    // Only the final public Project may drop or rename these positions.
-    return c::NodeFactory<c::Window>::make(access, std::move(outputs),std::move(common_partitions),std::move(common_order),child);
+    c::LogicalPlan::Ptr result=child;
+    if(!extracted.empty())result=c::NodeFactory<c::Project>::make(access,std::move(ordinary),result);
+    for(auto &group:groups)result=c::NodeFactory<c::Window>::make(access,
+        std::move(group.outputs),std::move(group.partitions),std::move(group.order),result);
+    if(groups.size()==1 && extracted.empty())return result;
+    // Physical frame preparation splits heterogeneous frames. Restore the
+    // descriptor order here, independent of the stable specification groups.
+    c::Project::ProjectList projected(input.begin(),input.end());
+    for(const auto &output:outputs)projected.push_back(output->to_attribute());
+    return c::NodeFactory<c::Project>::make(access,std::move(projected),result);
 }
 
 c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {

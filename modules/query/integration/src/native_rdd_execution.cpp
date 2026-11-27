@@ -1143,7 +1143,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                     parent.schema==input_layout.storage_schema() &&
                     same_attributes(parent.layout->business_attributes(),input_layout.business_attributes()) &&
                     (binding.hash_binding() ? input.domain==p::ConsumptionDomain::CoPartitioned :
-                        (input.domain==p::ConsumptionDomain::Complete && actual.partition_spec().empty())),
+                        (input.domain==p::ConsumptionDomain::Complete && window->get_num_partitions()==1)),
                     "native Window lost its actual complete prepared input layout");
                 p::WindowSpec spec;
                 spec.functions={session,p::RegionId(next_region++)};description.regions.push_back(spec.functions);
@@ -1170,20 +1170,29 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                 };
                 frame_bound(frame->lower(),spec.start);frame_bound(frame->upper(),spec.end);
                 const auto &attributes=input_layout.business_attributes();const c::AttributeSeq scope(attributes);
+                const auto group_ref=[&](const c::Expression::Ptr &value) {
+                    const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(value);
+                    const auto ordinal=key?scope.index_of(key->expr_id()):-1;
+                    require(key && ordinal>=0 && matching_reference(*key,*attributes.at(size_t(ordinal))),
+                        "native Window logical key differs from its actual input occurrence");
+                    const auto slot=input_layout.business_to_storage().at(size_t(ordinal));
+                    return p::PhysicalValueRef{input.producer,slot,input.columns.at(slot).value};
+                };
+                for(const auto &key:actual.partition_spec()) {
+                    const auto ref=group_ref(key);spec.partition_keys.push_back(ref);
+                    request.partition_keys.push_back({0,ref.ordinal});
+                }
                 if(binding.hash_binding()) {
                     const auto &hash=*binding.hash_binding();
                     spec.hash=hash.hash().physical_contract();spec.buckets=uint32_t(window->get_num_partitions());
-                    require(hash.input_ordinals().size()==actual.partition_spec().size() &&
-                        (!window_reader || spec.buckets==uint32_t(window_reader->get_num_partitions())),
-                        "native Hash Window changed its complete tuple or bucket domain");
-                    for(size_t i=0;i<actual.partition_spec().size();++i) {
-                        const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(actual.partition_spec()[i]);
+                    require(!window_reader || spec.buckets==uint32_t(window_reader->get_num_partitions()),
+                        "native Hash Window changed its complete bucket domain");
+                    spec.routing_keys=p::PhysicalKey{};
+                    for(size_t i=0;i<hash.input_ordinals().size();++i) {
                         const auto ordinal=hash.input_ordinals()[i];
-                        require(key && ordinal<attributes.size() && hash.matches_key(i,*key) &&
-                            input_layout.business_to_storage().at(ordinal)==ordinal,
-                            "native Hash Window partition key differs from its original input occurrence");
-                        spec.partition_keys.push_back({input.producer,ordinal,input.columns.at(ordinal).value});
-                        request.partition_keys.push_back({0,ordinal});
+                        require(ordinal<attributes.size() && hash.matches_key(i,*attributes[ordinal]),
+                            "native Hash Window route differs from its original input occurrence");
+                        spec.routing_keys->push_back(group_ref(attributes[ordinal]));
                     }
                 }
                 for(const auto &order:actual.order_spec()) {
