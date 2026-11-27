@@ -691,7 +691,8 @@ class NightlyReport(unittest.TestCase):
             package = root/'prepared'
             package.mkdir()
             write(package/'state.json', {'status': 'prepared'})
-            write(package/'source-manifest.json', {'CMakeLists.txt': digest(root/'CMakeLists.txt')})
+            write(package/'source-manifest.json', {'CMakeLists.txt': digest(root/'CMakeLists.txt'),
+                  str(launcher.relative_to(root)): digest(launcher)})
             write(package/'release-manifest.json', {'files': {}})
             with self.assertRaisesRegex(ValueError, '缺少当前角色启动脚本'):
                 prepared_input(root, package)
@@ -701,6 +702,7 @@ class NightlyReport(unittest.TestCase):
             module.parent.mkdir(parents=True)
             module.write_text('add_library(worker_client INTERFACE)\n')
             manifest = {'CMakeLists.txt': digest(root/'CMakeLists.txt'),
+                        str(launcher.relative_to(root)): digest(launcher),
                         str(module.relative_to(root)): digest(module)}
             write(package/'source-manifest.json', manifest)
             self.assertEqual(prepared_input(root, package)[0], package)
