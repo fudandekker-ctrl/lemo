@@ -177,6 +177,7 @@ include(modules/query/integration/spark_read_application.cmake)
 include(modules/query/integration/query_data_adapter.cmake)
 include(modules/query/integration/metadata_maintenance.cmake)
 include(modules/query/integration/query_preparation.cmake)
+include(modules/query/integration/query_write_preparation.cmake)
 include(modules/application/program.cmake)
 # Guard the actual transitive link graph, not just directory names.
 function(lemo_forbid_dependencies target)
@@ -206,7 +207,7 @@ function(lemo_forbid_dependencies target)
     endforeach()
   endwhile()
 endfunction()
-set(lemo_role_targets lemo_query_preparation lemo_pg lemo_frontend_runtime lemo_master lemo_worker lemo_catalog lemo_table lemo_transaction lemo_spark_read_application lemo_query_compilation lemo_materialization_failure lemo_query_data_adapter lemo_duckdb_planning lemo_physical_optimizer)
+set(lemo_role_targets lemo_query_write_preparation lemo_catalog_client lemo_catalog_rpc lemo_query_preparation lemo_pg lemo_frontend_runtime lemo_master lemo_worker lemo_catalog lemo_table lemo_transaction lemo_spark_read_application lemo_query_compilation lemo_materialization_failure lemo_query_data_adapter lemo_duckdb_planning lemo_physical_optimizer)
 foreach(foundation lemo_native_state_binding lemo_native_fragment lemo_planning_owner lemo_native_source lemo_sql_configuration lemo_configuration lemo_catalyst_ingress lemo_scheduler_core lemo_rdd lemo_spark_execution lemo_catalyst lemo_catalyst_expressions lemo_catalyst_plans lemo_catalyst_optimizer lemo_catalyst_analysis lemo_cluster_client lemo_common lemo_storage_base lemo_transport lemo_query_protocol lemo_query_plan lemo_protocol lemo_plan lemo_duckdb_types lemo_duckdb_semantics lemo_catalyst_duckdb)
   lemo_forbid_dependencies(${foundation} ${lemo_role_targets} lemo_executor)
 endforeach()
@@ -245,7 +246,7 @@ lemo_forbid_dependencies(lemo_worker_client ${lemo_role_targets} lemo_executor)
 # Membership/resource authority and metadata codecs cannot link query execution.
 lemo_forbid_dependencies(lemo_cluster_membership lemo_master lemo_master_planning
   lemo_worker lemo_executor lemo_spark_execution lemo_spark_read_application)
-lemo_forbid_dependencies(lemo_table_metadata lemo_plan lemo_table lemo_master
+lemo_forbid_dependencies(lemo_internal_metadata lemo_plan lemo_table lemo_master
   lemo_worker lemo_spark_execution lemo_spark_read_application)
 lemo_forbid_dependencies(lemo_master lemo_frontend_runtime lemo_worker lemo_catalog lemo_table lemo_transaction lemo_spark_read_application)
 lemo_forbid_dependencies(lemo_worker lemo_frontend_runtime lemo_master lemo_catalog lemo_table lemo_transaction lemo_spark_read_application
@@ -253,6 +254,24 @@ lemo_forbid_dependencies(lemo_worker lemo_frontend_runtime lemo_master lemo_cata
 lemo_forbid_dependencies(lemo_catalog lemo_frontend_runtime lemo_master lemo_worker lemo_table lemo_transaction lemo_executor lemo_spark_read_application)
 lemo_forbid_dependencies(lemo_transaction lemo_frontend_runtime lemo_master lemo_worker lemo_spark_read_application
   lemo_plan lemo_table lemo_duckdb_planning lemo_spark_execution)
+
+# Legacy catalog contracts/codecs cannot regain RPC, store or engine dependencies.
+lemo_forbid_dependencies(lemo_catalog_model lemo_catalog lemo_catalog_client lemo_catalog_rpc lemo_catalog_wire
+  lemo_transport lemo_grpc_wire lemo_executor lemo_storage lemo_iceberg_references)
+lemo_forbid_dependencies(lemo_internal_metadata lemo_catalog lemo_catalog_client lemo_catalog_rpc lemo_catalog_wire
+  lemo_transport lemo_grpc_wire lemo_executor lemo_storage lemo_iceberg_references lemo_duckdb_types)
+lemo_forbid_dependencies(lemo_catalog lemo_catalog_client lemo_catalog_rpc lemo_catalog_wire lemo_transport)
+lemo_forbid_dependencies(lemo_catalog_client lemo_catalog lemo_catalog_rpc lemo_query_write_preparation
+  lemo_master lemo_worker lemo_executor lemo_storage lemo_table)
+lemo_forbid_dependencies(lemo_catalog_wire lemo_catalog lemo_catalog_client lemo_catalog_rpc
+  lemo_query_write_preparation lemo_master lemo_worker lemo_executor lemo_storage)
+lemo_forbid_dependencies(lemo_catalog_rpc lemo_catalog_client lemo_query_write_preparation
+  lemo_master lemo_worker lemo_executor lemo_storage lemo_table)
+lemo_forbid_dependencies(lemo_iceberg_references lemo_catalog lemo_catalog_client lemo_catalog_rpc
+  lemo_plan lemo_table lemo_master lemo_worker lemo_spark_read_application)
+lemo_forbid_public_dependencies(lemo_catalog_client lemo_catalog_wire lemo_transport lemo_grpc_wire)
+lemo_forbid_public_dependencies(lemo_catalog_rpc lemo_catalog lemo_catalog_wire lemo_transport lemo_grpc_wire)
+lemo_forbid_public_dependencies(lemo_iceberg_references lemo_executor)
 
 # Owned query values do not depend on their protobuf/RPC adapter targets.
 lemo_forbid_dependencies(lemo_query_protocol lemo_transport lemo_grpc_wire lemo_query_result_wire)
@@ -315,6 +334,15 @@ lemo_forbid_dependencies(lemo_native_rdd_lowering lemo_spark_read_application le
   lemo_query_data_adapter lemo_master lemo_worker)
 lemo_forbid_public_dependencies(lemo_native_rdd_lowering lemo_native_rdd_graph lemo_native_aqe_observer
   lemo_spark_task lemo_master_planning)
+
+# Write orchestration is composed by application; lower libraries cannot own it.
+foreach(owner lemo_master lemo_worker lemo_query_preparation lemo_query_compilation lemo_query_data_adapter
+    lemo_spark_read_application lemo_transaction lemo_catalog lemo_catalog_client lemo_catalog_rpc)
+  lemo_forbid_dependencies(${owner} lemo_query_write_preparation)
+endforeach()
+lemo_forbid_dependencies(lemo_query_write_preparation lemo_worker lemo_catalog lemo_catalog_rpc)
+lemo_forbid_public_dependencies(lemo_query_write_preparation lemo_master lemo_query_preparation lemo_query_data_adapter
+  lemo_catalog_client lemo_metadata_client lemo_transaction lemo_table lemo_master_planning lemo_transport)
 
 # Public consumers need planning contracts, never a planner or Session implementation.
 lemo_forbid_public_dependencies(lemo_query_compilation lemo_master_planning lemo_duckdb_planning)

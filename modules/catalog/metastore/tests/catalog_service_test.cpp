@@ -11,7 +11,10 @@
 #include <transport.grpc.pb.h>
 #include <grpcpp/generic/generic_stub.h>
 #include "lemo/worker/client.hpp"
-#include "lemo/catalog/catalog_service.hpp"
+#include "lemo/catalog/catalog.hpp"
+#include "lemo/catalog/catalog_client.hpp"
+#include "lemo/catalog/catalog_rpc_service.hpp"
+#include "lemo/transport/client.hpp"
 #include "lemo/catalog/metadata_model.hpp"
 #include <sstream>
 #include <sys/stat.h>

@@ -1,3 +1,7 @@
+#include "lemo/catalog/iceberg_references.hpp"
+#include "lemo/catalog/catalog.hpp"
+#include "lemo/catalog/catalog_client.hpp"
+#include "lemo/catalog/catalog_rpc_service.hpp"
 #include "lemo/common/environment.hpp"
 #include "../../../../tests/saved_artifact_fixture.hpp"
 #include "../../../../tests/schema_fixture.hpp"

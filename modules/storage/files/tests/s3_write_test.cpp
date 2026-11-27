@@ -1,3 +1,6 @@
+#include "lemo/catalog/catalog.hpp"
+#include "lemo/catalog/catalog_client.hpp"
+#include "lemo/catalog/catalog_rpc_service.hpp"
 #include "lemo/storage/s3_result.hpp"
 #include "../../../../tests/schema_fixture.hpp"
 // Read the platform declaration before DuckDB defines its internal __restrict macro.

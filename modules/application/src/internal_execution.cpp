@@ -1,3 +1,4 @@
+#include "lemo/catalog/catalog_client.hpp"
 #include "admin_commands.hpp"
 #include "lemo/transaction/internal.hpp"
 #include "lemo/catalog/metadata_model.hpp"

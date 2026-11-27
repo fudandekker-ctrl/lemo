@@ -1,47 +1,9 @@
 #pragma once
-#include "lemo/common/schema.hpp"
+#include "lemo/catalog/catalog_model.hpp"
 #include <filesystem>
 #include <optional>
-#include <stdexcept>
 
 namespace lemo {
-class CatalogConflict : public std::runtime_error {
-public:
-    using std::runtime_error::runtime_error;
-};
-// Only this definite head-CAS failure authorizes automatic append rebase.
-class CatalogRevisionConflict : public CatalogConflict {
-public:
-    using CatalogConflict::CatalogConflict;
-};
-// Catalog revision is not an Iceberg snapshot ID. Metadata URI identifies an
-// immutable table-format metadata object; interpreting it belongs to TableFormat.
-struct CatalogSnapshot {
-    std::string table_id;
-    std::string name;
-    int64_t revision = 0;
-    std::string metadata_uri;
-    Schema schema;
-};
-struct CatalogCommit {
-    std::string request_id;
-    std::string table_id;
-    std::string name;
-    int64_t expected_revision = 0; // Zero creates a previously absent table.
-    std::string metadata_uri;
-    Schema schema;
-};
-struct PublishedFile {
-    std::string uri;
-    int64_t bytes;
-    std::string sha256{}; // Empty only when reading or replaying a historical acknowledgement.
-};
-struct ReferenceIndex {
-    std::vector<std::string> roots;
-    std::vector<PublishedFile> groups; // Immutable one-level object -> leaf sets.
-};
-enum class WriteState { Prepared, Committed, Aborted };
-
 // Durable service backend. Each call owns a connection; concurrent callers use
 // SQLite transactions. The database must reside on a local filesystem.
 class CatalogStore {

@@ -1,9 +1,10 @@
 #pragma once
-#include "lemo/catalog/catalog_service.hpp"
+#include "lemo/catalog/catalog_model.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include <atomic>
 
 namespace lemo {
+class CatalogClient;
 // Publish a fresh reserved object and acknowledge its exact selected bytes.
 // Does not reserve, adopt existing objects, recover a prior upload or commit a table.
 // Caller retains source/reservation after PublicationUncertain, including cancellation.
