@@ -18,6 +18,32 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
         assert numeric_bag(query(body))==numeric_bag(expected.elements())
     finally:
         query('DROP FOREIGN TABLE business.orders_type_alias')
+    # RECURSIVE permits recursion but does not make an acyclic CTE recursive.
+    # Compare the owned descriptors at the real PG export boundary, without
+    # requiring a physical recursive execution path. PG topologically orders
+    # forward dependencies before the adapter sees the analyzed Query.
+    nonrecursive_with=[
+        ('WITH RECURSIVE x AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x',
+         'WITH x AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x'),
+        ('WITH RECURSIVE x AS MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x',
+         'WITH x AS MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x'),
+        ('WITH RECURSIVE x AS NOT MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x',
+         'WITH x AS NOT MATERIALIZED (SELECT user_id FROM business.native_values) SELECT user_id FROM x UNION ALL SELECT user_id FROM x'),
+        ('WITH RECURSIVE x AS (SELECT user_id FROM y), y AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x',
+         'WITH y AS (SELECT user_id FROM business.native_values), x AS (SELECT user_id FROM y) SELECT user_id FROM x'),
+        ('SELECT d.user_id FROM (WITH RECURSIVE x AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x) d',
+         'SELECT d.user_id FROM (WITH x AS (SELECT user_id FROM business.native_values) SELECT user_id FROM x) d')]
+    for body,reference in nonrecursive_with:
+        wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
+        expected_wire=query('SELECT lemo_compile('+literal(reference)+')')[0][0]
+        assert wire and wire==expected_wire,(body,wire,expected_wire)
+    recursive_definition='x(n) AS (SELECT user_id FROM business.native_values WHERE user_id=1 UNION ALL SELECT n+1 FROM x WHERE n<3)'
+    for body in [
+        'WITH RECURSIVE '+recursive_definition+' SELECT n FROM x',
+        'WITH RECURSIVE '+recursive_definition+' SELECT user_id FROM business.native_values',
+        'SELECT d.n FROM (WITH RECURSIVE '+recursive_definition+' SELECT n FROM x) d']:
+        rows,errors,_,_=client.query('SELECT lemo_compile('+literal(body)+')')
+        assert not rows and errors and errors[0]['C']=='0A000' and 'recursive CTE definition unsupported' in errors[0]['M'],(body,rows,errors)
     # Native query scopes retain bag, dedup and local ordering boundaries.
     composition_cases=[
         'SELECT d.user_id FROM (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM business.native_values) d',

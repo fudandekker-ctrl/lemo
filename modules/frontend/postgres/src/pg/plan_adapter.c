@@ -744,7 +744,8 @@ static QueryScope *query_scope(Query *query,QueryScope *parent,int depth) {
     if(depth>=64 || list_length(query->rtable)>256 || list_length(query->cteList)>256)lemo_pg_unsupported("query scope limits");
     scope=palloc0(sizeof(*scope));scope->query=query;scope->parent=parent;
     foreach(cell,query->cteList){CommonTableExpr *cte=lfirst(cell);QueryScope *body;
-        if(cte->cterecursive || !IsA(cte->ctequery,Query))lemo_pg_unsupported("invalid retained CTE");
+        if(cte->cterecursive)lemo_pg_unsupported("recursive CTE definition unsupported");
+        if(!IsA(cte->ctequery,Query))lemo_pg_unsupported("invalid retained CTE");
         body=query_scope((Query *)cte->ctequery,scope,depth+1);body->cte_name=cte->ctename;body->native_materialized=cte->ctematerialized==CTEMaterializeAlways ||
             (cte->ctematerialized==CTEMaterializeDefault && cte->cterefcount>1) ||
             contain_volatile_functions(cte->ctequery);scope->ctes=lappend(scope->ctes,body);
@@ -1440,7 +1441,10 @@ static uint32 native_append_block(NativeComposeBuild *build,LemoPgNativeBlock *b
 static void native_scope_permissions(QueryScope *scope,List **seen) {
     ListCell *cell;if(list_member_ptr(*seen,scope))return;*seen=lappend(*seen,scope);
     Query *q=scope->query;
-    if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->hasRecursive || q->rowMarks || q->resultRelation)native_unsupported("unsupported_statement","native composition requires nonrecursive read-only SELECT scopes");
+    /* hasRecursive records the WITH keyword, not a self-reference. query_scope
+     * has already rejected recursive definitions and self-referencing RTEs,
+     * including unused definitions; PG orders acyclic forward dependencies. */
+    if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->rowMarks || q->resultRelation)native_unsupported("unsupported_statement","native composition requires nonrecursive read-only SELECT scopes");
     {uint32 phase;(void)native_target_series(q,&phase);}
     if(q->hasRowSecurity)native_unsupported("unsupported_security","native row security is not supported");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);
