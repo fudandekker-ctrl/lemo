@@ -2,6 +2,7 @@
 // DAGScheduler.scala:516-542,646-735; Stage.scala:100-107; StageInfo.fromStage.
 #include "lemo/cli/native_job_compilation.hpp"
 #include "lemo/cli/metrics_completion.hpp"
+#include "lemo/query/compiled_query.hpp"
 #include "lemo/query/native_job.hpp"
 #include "lemo/plan/physical_nodes.hpp"
 #include "lemo/scheduler/native_stage_input.hpp"

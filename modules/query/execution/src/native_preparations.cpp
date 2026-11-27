@@ -670,12 +670,77 @@ PlanningBorrow<const catalyst::Rule<SparkPlan>> native_window_consumer_preparati
     auto access = c::CurrentAccess::get();
     return c::NodeFactory<PrepareNativeWindowConsumers>::make(access);
 }
+namespace {
+bool ordinary_aggregate_phase(const SparkPlan::Ptr &plan, c::AggregateMode mode) {
+    auto access = c::CurrentAccess::get();
+    const auto hash = access.cast<const aggregate::HashAggregateExec>(plan);
+    const auto sorted = access.cast<const aggregate::SortAggregateExec>(plan);
+    if (!hash && !sorted) return false;
+    const auto calls = hash ? hash->aggregate_expressions() : sorted->aggregate_expressions();
+    return !calls.empty() && std::all_of(calls.begin(), calls.end(), [mode](const auto &call) {
+        return call->mode() == mode && !call->is_distinct();
+    });
+}
+
+PlanningBorrow<const c::HashPartitioning> grouped_hash_route(
+        const c::PartitioningPtr &partitioning, const c::ClusteredDistribution &distribution) {
+    auto access = c::CurrentAccess::get();
+    if (const auto collection = access.cast<const c::PartitioningCollection>(partitioning)) {
+        for (const auto &candidate : collection->partitionings())
+            if (const auto route = grouped_hash_route(candidate, distribution)) return route;
+    }
+    const auto hash = access.cast<const c::HashPartitioning>(partitioning);
+    return hash && hash->satisfies(distribution) ? hash : nullptr;
+}
+
+SparkPlan::Ptr prepare_native_grouped_final_inputs(const SparkPlan::Ptr &plan) {
+    auto access = c::CurrentAccess::get();
+    return plan->transform_up([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
+        if (!ordinary_aggregate_phase(node, c::AggregateMode::Final)) return {};
+        const auto distribution = access.cast<const c::ClusteredDistribution>(node->required_child_distribution().at(0));
+        if (!distribution) return {};
+        auto partial = node->children()[0];
+        while (const auto sort = access.cast<const SortExec>(partial)) {
+            if (sort->global()) return {};
+            partial = sort->child();
+        }
+        if (!ordinary_aggregate_phase(partial, c::AggregateMode::Partial)) return {};
+        const auto route = grouped_hash_route(partial->output_partitioning(), *distribution);
+        if (!route || route->num_partitions() <= 1) return {};
+        auto source = partial->children()[0];
+        while (access.cast<const ProjectExec>(source) || access.cast<const FilterExec>(source) ||
+                access.cast<const SortExec>(source)) {
+            source = source->children()[0];
+        }
+        if (!access.cast<const joins::SortMergeJoinExec>(source)) return {};
+
+        // The ordered Join fragment certifies its input routes, but does not
+        // publish output field lineage. Re-establish the Final's grouped
+        // distribution through the ordinary requirements Exchange.
+        SparkPlan::Ptr input = c::NodeFactory<exchange::ShuffleExchangeExec>::make(access,
+            route, partial, exchange::ShuffleOrigin::ENSURE_REQUIREMENTS);
+        const auto ordering = node->required_child_ordering().at(0);
+        if (!c::SortOrder::ordering_satisfies(input->output_ordering(), ordering))
+            input = c::NodeFactory<SortExec>::make(access, ordering, false, input);
+        return node->with_new_children({input});
+    });
+}
+}
 SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     const NativeBatchPreparationOptions &options, catalyst::PlanChangeLogSettings logging) {
     validate_native_batch_preparation_input(plan, options);
     auto candidate=retract_unsupported_window_candidates(plan);
     auto result = QueryExecution::prepare_for_execution(build_native_batch_preparations(options), candidate,
         std::move(logging));
+    const auto grouped = prepare_native_grouped_final_inputs(result);
+    if (!grouped->fast_equals(*result) && !exchange::ValidateRequirements::validate(*grouped)) {
+        auto access = c::CurrentAccess::get();
+        auto requirements = c::NodeFactory<exchange::EnsureRequirements>::make(access,
+            options.optimize_out_repartition, exchange::EnsureRequirements::DistributionPtr{}, options.requirements);
+        result = requirements->apply(grouped);
+    } else {
+        result = grouped;
+    }
     if (options.exchange_reuse) {
         auto access = catalyst::CurrentAccess::get();
         auto rule = catalyst::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access, true, false, true);
