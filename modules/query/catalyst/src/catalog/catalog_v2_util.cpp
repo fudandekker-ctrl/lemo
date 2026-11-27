@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
+#include "lemo/catalyst/current_user_context.hpp"
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
 #include "lemo/catalyst/catalog/function_catalog.hpp"
 #include <stdexcept>
@@ -99,5 +100,34 @@ bool CatalogV2Util::is_session_catalog(const PlanningBorrow<const CatalogPlugin>
         if (c>='A' && c<='Z') c = static_cast<char>(c-'A'+'a');
     }
     return name == "spark_catalog";
+}
+TableSpec::Properties CatalogV2Util::with_default_ownership(TableSpec::Properties properties) {
+    properties.insert_or_assign(TableCatalog::PROP_OWNER, CurrentUserContext::get_current_user());
+    return properties;
+}
+TableSpec::Properties CatalogV2Util::convert_table_properties(TableSpec::Ptr spec) {
+    if (!spec) throw std::invalid_argument("null TableSpec");
+    auto properties = spec->properties();
+    const auto append = [&](const TableSpec::Properties &values) {
+        for (const auto &entry : values) properties.insert_or_assign(entry.first, entry.second);
+    };
+    append(spec->options());
+    for (const auto &entry : spec->options()) properties.insert_or_assign(std::string(TableCatalog::OPTION_PREFIX) + entry.first, entry.second);
+    if (auto serde = spec->serde()) {
+        if (auto formats = serde->format_classes()) {
+            properties.insert_or_assign("hive.input-format", formats->input());
+            properties.insert_or_assign("hive.output-format", formats->output());
+        }
+        if (serde->stored_as()) properties.insert_or_assign("hive.stored-as", *serde->stored_as());
+        if (serde->serde()) properties.insert_or_assign("hive.serde", *serde->serde());
+        for (const auto &entry : serde->serde_properties()) properties.insert_or_assign(std::string(TableCatalog::OPTION_PREFIX) + entry.first, entry.second);
+    }
+    if (spec->external()) properties.insert_or_assign(TableCatalog::PROP_EXTERNAL, "true");
+    const auto set = [&](const char *key, const std::optional<std::string> &value) { if (value) properties.insert_or_assign(key, *value); };
+    set(TableCatalog::PROP_PROVIDER, spec->provider());
+    set(TableCatalog::PROP_COMMENT, spec->comment());
+    set(TableCatalog::PROP_COLLATION, spec->collation());
+    set(TableCatalog::PROP_LOCATION, spec->location());
+    return with_default_ownership(std::move(properties));
 }
 } // namespace lemo::catalyst

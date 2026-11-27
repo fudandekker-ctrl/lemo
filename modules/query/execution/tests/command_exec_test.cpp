@@ -34,6 +34,8 @@
 #include "lemo/execution/datasources/v2/delete_from_table_exec.hpp"
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
 #include "lemo/execution/datasources/v2/alter_table_exec.hpp"
+#include "lemo/execution/datasources/v2/create_table_exec.hpp"
+#include "lemo/catalyst/current_user_context.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
@@ -1397,6 +1399,111 @@ void alter_table_definition(Borrow<Session> session) {
     }
     check(catalog->calls == 0 && other_catalog->calls == 0, "AlterTable definitions and mock perform no provider operation");
 }
+void create_table_definition(Borrow<Session> session) {
+    using Create = e::datasources::v2::CreateTableExec;
+    using Properties = c::TableSpec::Properties;
+    auto access = e::CurrentAccess::get();
+    auto catalog = make<DefinitionTableCatalog>("catalog");
+    auto capability = access.cast<const c::TableCatalog>(catalog);
+    auto identifier = c::Identifier::of({"nested", ""}, "T");
+    auto formats = make<c::FormatClasses>("input.Class", "output.Class");
+    check(formats->to_string() == "INPUTFORMAT input.Class OUTPUTFORMAT output.Class", "source FormatClasses rendering");
+    auto serde = make<c::SerdeInfo>(std::optional<std::string>{}, formats, std::optional<std::string>("serde.Class"),
+        Properties{{"dup", "serde"}, {"Path", "serdePath"}});
+    check(serde->describe() == "STORED AS INPUTFORMAT input.Class OUTPUTFORMAT output.Class ROW FORMAT SERDE serde.Class",
+        "source SerdeInfo format and row-format descriptors");
+    check(c::SerdeInfo::empty(access) == c::SerdeInfo::empty(access) && c::SerdeInfo::empty(access)->describe().empty(),
+        "source SerdeInfo.empty has one owner-local identity and empty metadata");
+    auto delimited = make<c::SerdeInfo>(std::optional<std::string>{}, c::FormatClasses::Ptr{}, std::optional<std::string>{}, Properties{{"field.delim", "|"}});
+    check(delimited->describe() == "ROW FORMAT DELIMITED", "serde properties alone select DELIMITED description");
+    auto stored_as = make<c::SerdeInfo>(std::optional<std::string>("parquet"));
+    check(stored_as->describe() == "STORED AS parquet ", "source stored-as description keeps its trailing space");
+    rejects<std::logic_error>([&] { make<c::SerdeInfo>(std::optional<std::string>("parquet"), formats); });
+    rejects<std::invalid_argument>([&] { serde->merge(serde); });
+    auto merged = serde->merge(delimited);
+    check(merged->serde_properties().at("field.delim") == "|" && merged->format_classes() == formats,
+        "SerdeInfo.merge preserves compatible metadata and disjoint properties");
+    auto serde_equal = make<c::SerdeInfo>(std::optional<std::string>{}, make<c::FormatClasses>("input.Class", "output.Class"),
+        std::optional<std::string>("serde.Class"), serde->serde_properties());
+    check(serde->equals(*serde_equal) && serde->hash_code() == serde_equal->hash_code(), "SerdeInfo and FormatClasses equality are value-based");
+    Properties props{{"dup", "property"}, {"option.dup", "propertyPrefixed"}, {"hive.input-format", "oldInput"},
+        {"hive.serde", "oldSerde"}, {"external", "oldExternal"}, {"provider", "oldProvider"},
+        {"comment", "oldComment"}, {"collation", "oldCollation"}, {"location", "oldLocation"}, {"owner", "spoofed"}, {"kept", "yes"}};
+    Properties options{{"dup", "option"}, {"option.dup", "nestedOption"}, {"provider", "optionProvider"}, {"Path", "optionPath"}};
+    auto spec = make<c::TableSpec>(props, std::optional<std::string>("parquet"), options,
+        std::optional<std::string>(""), std::optional<std::string>(""), std::optional<std::string>("UTF8_BINARY"), serde, true);
+    const auto *base = dynamic_cast<const c::TableSpecBase *>(&*spec);
+    check(base && base->properties() == props && base->provider() == spec->provider() && base->serde() == serde && base->external(),
+        "TableSpec retains all source TableSpecBase getters and independent options field");
+    auto relocated = spec->with_new_location(std::nullopt);
+    check(!relocated->location() && !relocated->equals(*spec) && relocated->options() == options && relocated->serde() == serde,
+        "withNewLocation changes only location and preserves None versus Some(empty)");
+    auto same_spec = make<c::TableSpec>(props, spec->provider(), options, spec->location(), spec->comment(), spec->collation(), serde_equal, true);
+    check(same_spec->equals(*spec) && same_spec->hash_code() == spec->hash_code(), "TableSpec recursively compares source value fields");
+    auto column = c::Column::create(access, "a", c::AnnotatedType(d::LogicalType::INTEGER), true);
+    auto other_column = c::Column::create(access, "b", c::AnnotatedType(d::LogicalType::VARCHAR), false);
+    auto columns = make<c::ColumnArray>(c::ColumnArray::Values{column});
+    auto reference = make<c::connector::FieldReference>(std::vector<std::string>{"a"});
+    auto transform = make<c::connector::ApplyTransform>("identity", c::connector::Expression::Children{reference});
+    Create::Partitioning transforms{transform, transform};
+    c::CurrentUserContext::Scope alice(std::string("pg_alice"));
+    auto plan = make<Create>(session, capability, identifier, columns, transforms, spec, true);
+    const auto &properties = plan->table_properties();
+    check(properties.at("dup") == "option" && properties.at("option.dup") == "serde" && properties.at("option.option.dup") == "nestedOption" &&
+        properties.at("Path") == "optionPath" && properties.at("option.Path") == "serdePath" && properties.at("kept") == "yes" &&
+        properties.at("hive.input-format") == "input.Class" && properties.at("hive.output-format") == "output.Class" && properties.at("hive.serde") == "serde.Class" &&
+        properties.at("external") == "true" && properties.at("provider") == "parquet" && properties.at("comment").empty() &&
+        properties.at("collation") == "UTF8_BINARY" && properties.at("location").empty() && properties.at("owner") == "pg_alice",
+        "eager property conversion follows source right-biased order and overrides owner with trusted current user");
+    check(plan->catalog() == capability && plan->identifier()->equals(*identifier) && plan->columns() == columns &&
+        plan->partitioning() == transforms && plan->table_spec() == spec && plan->ignore_if_exists() && plan->children().empty(),
+        "CreateTableExec preserves six source fields with connector transforms and mutable Column array identity");
+    check(plan->output().empty() && plan->produced_attributes().empty() && plan->references().empty() && plan->expressions().empty() &&
+        plan->metrics().empty() && plan->output_ordering().empty() && plan->required_child_distribution().empty(),
+        "CreateTable metadata is opaque to Catalyst expression traversal and keeps empty leaf defaults");
+    size_t visits = 0;
+    auto unchanged = plan->map_expressions([&](c::Expression::Ptr expression) { ++visits; return expression; });
+    check(visits == 0 && unchanged->fast_equals(*plan), "partition descriptors and TableSpec are not Catalyst expressions");
+    {
+        c::CurrentUserContext::Scope bob(std::string("pg_bob"));
+        auto copied = access.cast<const Create>(plan->clone());
+        check(copied && copied->columns() == columns && copied->table_properties().at("owner") == "pg_bob" &&
+            plan->table_properties().at("owner") == "pg_alice" && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code(),
+            "clone recomputes eager properties while derived owner stays outside source case identity");
+        columns->update(0, other_column);
+        check(copied->columns()->apply(0) == other_column && plan->columns()->apply(0) == other_column,
+            "source Column array remains shallow-shared across clones with mutable slots");
+    }
+    auto fresh_array = make<Create>(session, capability, identifier, columns->clone(), transforms, spec, true);
+    auto toggled = make<Create>(session, capability, identifier, columns, transforms, spec, false);
+    auto reordered = make<Create>(session, capability, identifier, columns, Create::Partitioning{transform}, spec, true);
+    check(!fresh_array->fast_equals(*plan) && !toggled->fast_equals(*plan) && !reordered->fast_equals(*plan),
+        "array identity, source ignore flag and partitioning sequence remain case parameters");
+    auto plain = make<c::TableSpec>(Properties{}, std::optional<std::string>{}, Properties{}, std::optional<std::string>{},
+        std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    auto some_empty = make<c::TableSpec>(Properties{}, std::optional<std::string>(""), Properties{}, std::optional<std::string>{},
+        std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::empty(access), false);
+    check(!plain->equals(*some_empty) && c::CatalogV2Util::convert_table_properties(plain) == Properties{{"owner", "pg_alice"}},
+        "None optional fields, empty properties and no serde do not invent metadata");
+    auto empty_columns = make<c::ColumnArray>(int32_t(0));
+    auto empty = make<Create>(session, capability, c::Identifier::of({}, ""), empty_columns, Create::Partitioning{}, plain, false);
+    check(empty->columns()->length() == 0 && empty->partitioning().empty(), "definition does not add a parser/schema nonempty restriction");
+    auto serde_spec = make<c::TableSpec>(Properties{}, std::optional<std::string>{}, Properties{}, std::optional<std::string>{},
+        std::optional<std::string>{}, std::optional<std::string>{}, stored_as, false);
+    check(c::CatalogV2Util::convert_table_properties(serde_spec).at("hive.stored-as") == "parquet", "stored-as metadata conversion remains distinct from format classes");
+    {
+        c::CurrentUserContext::Scope absent(std::nullopt);
+        rejects<std::logic_error>([&] { make<Create>(session, capability, identifier, columns, transforms, plain, false); });
+    }
+    for (auto candidate : std::vector<e::SparkPlan::Ptr>{plan, empty}) {
+        bool unsupported = false;
+        try { candidate->execute_collect(); } catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()) == "CreateTableExec execution is not implemented (definition-only translation)";
+        }
+        check(unsupported, "CreateTable mock rejects without catalog existence checks, provider calls or false success");
+    }
+    check(catalog->calls == 0, "definition construction, property conversion, clone and mock do not call catalog metadata");
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -1418,6 +1525,7 @@ void contracts(){
     delete_from_table_definition(session);
     rename_table_definition(session);
     alter_table_definition(session);
+    create_table_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
