@@ -131,7 +131,6 @@ class DeploymentContracts(unittest.TestCase):
                 metadata.write_text('metadata fixture')
                 launcher = release / 'modules/application/runtime/start_role.py'
                 launcher.parent.mkdir(parents=True, exist_ok=True)
-                launcher.parent.mkdir()
                 launcher.write_text('launcher fixture')
                 (release / 'manifest.json').write_text(json.dumps({
                     'files': {deploy.METADATA_BINARY: deploy.digest(metadata),
@@ -383,7 +382,7 @@ class DeploymentContracts(unittest.TestCase):
             self.assertEqual(args.prepare_target, ['lemo', 'lemo_pg'])
             self.assertEqual(args.tests, ['module_boundaries', 'metadata_runtime'])
             self.assertEqual(runner.features_for({'main': ['module_boundaries'], 'metadata': ['metadata_runtime'], 'auxiliary': []},
-                                                 commands, args.prepare_target), {'native', 'metadata'})
+                                                 commands, args.prepare_target), {'native', 'cppgc', 'metadata'})
         self.assertIn('deployment', runner.AUXILIARY)
 
     def test_prepare_target_records_module_digest(self):

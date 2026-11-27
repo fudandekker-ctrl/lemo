@@ -686,6 +686,7 @@ class NightlyReport(unittest.TestCase):
             (root/'CMakeLists.txt').touch()
             (root/'scripts').mkdir()
             launcher = root/'modules/application/runtime/start_role.py'
+            launcher.parent.mkdir(parents=True)
             launcher.write_text('fixture')
             package = root/'prepared'
             package.mkdir()
