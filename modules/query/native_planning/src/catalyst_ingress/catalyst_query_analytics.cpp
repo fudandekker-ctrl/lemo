@@ -32,6 +32,8 @@
 #include "lemo/duckdb/types.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/analysis/resolve_references_in_sort.hpp"
+#include <cmath>
+#include <duckdb/common/value_operations/value_operations.hpp>
 #include <map>
 #include <limits>
 #include <set>
@@ -67,6 +69,29 @@ c::Expression::Ptr row_window_boundary(NativeWindowBoundary boundary, uint64_t o
     throw std::invalid_argument("Catalyst ingress unknown ROWS boundary");
 }
 } // namespace
+
+c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary, const Expression &offset) {
+    if (boundary != NativeWindowBoundary::Preceding && boundary != NativeWindowBoundary::Following)
+        return row_window_boundary(boundary,0);
+    auto access = execution::CurrentAccess::get();
+    require(bool(offset),"Catalyst ingress RANGE offset is missing");
+    // Do not freeze arbitrary expressions or move their error/evaluation
+    // timing into adaptation. This increment consumes actual numeric literals.
+    const auto literal = access.cast<const c::Literal>(scalar(offset,{}));
+    require(literal && !literal->value().IsNull() && literal->data_type().IsNumeric(),
+        "Catalyst ingress RANGE requires a frozen nonnull numeric literal");
+    const auto &value = literal->value();
+    require(!d::ValueOperations::LessThan(value,d::Value::Numeric(literal->data_type(),0)),
+        "Catalyst ingress RANGE offset must be nonnegative");
+    if (literal->data_type() == d::LogicalType::FLOAT || literal->data_type() == d::LogicalType::DOUBLE)
+        require(std::isfinite(value.GetValue<double>()),"Catalyst ingress RANGE requires a finite numeric offset");
+    if (boundary == NativeWindowBoundary::Following) return literal;
+    const auto negative = bind_native_unary_arithmetic(connection_,c::NodeFactory<c::UnaryMinus>::make(access,literal));
+    // Only a known literal sign changes here; the native kernel owns decimal
+    // scale and numeric negation. No user expression or business row is run.
+    return c::NodeFactory<c::Literal>::make(access,
+        CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(negative));
+}
 
 c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
     auto access = execution::CurrentAccess::get();
@@ -116,8 +141,10 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             (call.end==NativeWindowBoundary::CurrentRow || call.end==NativeWindowBoundary::UnboundedFollowing) &&
             call.exclusion==NativeWindowExclusion::NoOthers && !call.start_offset && !call.end_offset &&
             !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar;
-        require(ignores_frame || static_rows || basic_range,
-            "Catalyst ingress Window requires a frozen ROWS or basic RANGE frame without exclusion");
+        const bool numeric_range=call.frame_unit==NativeWindowFrameUnit::Range &&
+            call.exclusion==NativeWindowExclusion::NoOthers && !call.start_calendar && !call.end_calendar;
+        require(ignores_frame || static_rows || numeric_range,
+            "Catalyst ingress Window requires a frozen ROWS or numeric RANGE frame without exclusion");
         // Resolve against the immediate child after Aggregate/HAVING. A
         // group descriptor or aggregate marker may name its actual output
         // slot; raw source columns and Window results cannot escape scope.
@@ -232,9 +259,21 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             require(frame->check_input_data_types().is_success(),
                 "Catalyst ingress invalid native ROWS frame boundaries");
         }
+        const bool prepare_range = !ignores_frame && numeric_range && !basic_range && !orders.empty();
+        if (prepare_range) {
+            frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RangeFrame,
+                range_window_boundary(call.start,call.start_expression),range_window_boundary(call.end,call.end_expression));
+            frame=frame->with_native_range_semantics();
+        }
         c::PlanningBorrow<const c::WindowFrame> actual_frame=frame;
         if(const auto offset=access.cast<const c::LeadLag>(function))actual_frame=offset->frame();
         auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,orders,actual_frame);
+        if (prepare_range) {
+            c::LogicalPlan::Attributes fields;
+            for (const auto &named : ordinary) fields.push_back(named->to_attribute());
+            spec=CatalystExpressionCompiler(connection_,c::AttributeSeq(fields)).bind_window_spec(spec);
+            require(spec->resolved(),"Catalyst ingress RANGE requires qualified ORDER and offset arithmetic");
+        }
         auto expression=c::NodeFactory<c::WindowExpression>::make(access,function,spec);
         // The LP carries bound functions and standard fields. Compiling a
         // whole task-local window is a later qualification responsibility.

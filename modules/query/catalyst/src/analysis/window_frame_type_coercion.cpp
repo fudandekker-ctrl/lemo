@@ -38,6 +38,9 @@ Expression::Ptr WindowFrameTypeCoercion::apply(const Expression::Ptr &expression
     if (!spec || spec->order_spec().size() != 1) return expression;
     const auto frame = CurrentAccess::get().cast<const SpecifiedWindowFrame>(spec->frame_specification());
     if (!frame || !(frame->frame_type() == RangeFrame)) return expression;
+    // DuckDB binds ORDER +/- each offset independently. Casting its numeric
+    // offsets to ORDER here can round away a fractional frame boundary.
+    if (frame->native_range_semantics()) return expression;
     const auto order = spec->order_spec()[0];
     const AnnotatedType target(order->data_type(), order->type_annotations());
     auto lower = create_boundary_cast(frame->lower(), target);

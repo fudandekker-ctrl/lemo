@@ -107,6 +107,35 @@ void specification_contracts(lemo::CatalystExpressionCompiler &compiler) {
     auto bound = compiler.bind_window_spec(raw);
     check(bound->resolved() && bound->binding_matches_input() && bound->native_binding()->accepted,
           "native RANGE addition and subtraction binding proves type compatibility");
+    auto native_frame = planning_node<SpecifiedWindowFrame>(RangeFrame,
+        planning_node<Literal>(d::Value::DOUBLE(1.5)), number(1))->with_native_range_semantics();
+    check(native_frame->resolved() && native_frame->native_range_semantics() && !native_frame->native_comparison(),
+        "native RANGE preserves independently typed bounds and empty frames without a fabricated comparison proof");
+    auto native_spec = compiler.bind_window_spec(planning_node<WindowSpecDefinition>(
+        Expression::Children{}, SortOrder::Ordering{order}, native_frame));
+    check(native_spec->resolved() && native_spec->binding_matches_input() &&
+        native_spec->native_binding()->offset_type==d::LogicalType::DOUBLE &&
+        native_spec->native_binding()->second_offset_type==d::LogicalType::BIGINT,
+        "native RANGE authenticates both actual offset types against ORDER");
+    auto first_only = native_spec->with_native_binding({d::LogicalType::INTEGER,d::LogicalType::DOUBLE,true});
+    mismatch(*first_only,"NATIVE_RANGE_FRAME_NOT_BOUND");
+    check(compiler.bind_window_spec(first_only)->resolved(),
+        "a proof for only the first type cannot authorize a differently typed second RANGE boundary");
+    const auto changed_frame = planning_node<SpecifiedWindowFrame>(RangeFrame,
+        planning_node<Literal>(d::Value::DOUBLE(1.5)), planning_node<Literal>(d::Value::INTEGER(1)))->with_native_range_semantics();
+    auto changed_children = snapshot(native_spec->children());changed_children.back() = changed_frame;
+    auto stale_second = planning_cast<const WindowSpecDefinition>(native_spec->with_new_children(changed_children));
+    mismatch(*stale_second,"NATIVE_RANGE_FRAME_NOT_BOUND");
+    auto rebound_second = compiler.bind_window_spec(stale_second);
+    check(rebound_second->resolved() && rebound_second->native_binding()->second_offset_type==d::LogicalType::INTEGER,
+        "changing only the second offset type invalidates its original native arithmetic qualification");
+    auto cloned_range = planning_cast<const SpecifiedWindowFrame>(native_frame->clone());
+    check(cloned_range && cloned_range->native_range_semantics() && cloned_range->fast_equals(*native_frame),
+        "native RANGE policy participates in immutable frame cloning and equality");
+    bool rejected_native_rows = false;
+    try { planning_node<SpecifiedWindowFrame>(RowFrame,number(1),number(2))->with_native_range_semantics(); }
+    catch (const std::invalid_argument &) { rejected_native_rows = true; }
+    check(rejected_native_rows,"native RANGE policy cannot alter ROWS validation");
     auto date = planning_node<AttributeReference>("date", d::LogicalType::DATE);
     auto date_spec = planning_node<WindowSpecDefinition>(Expression::Children{}, SortOrder::Ordering{
         planning_node<SortOrder>(date, SortDirection::ascending())}, frame);

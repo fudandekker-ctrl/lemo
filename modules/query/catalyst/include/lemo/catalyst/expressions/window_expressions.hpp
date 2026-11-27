@@ -150,11 +150,11 @@ class SpecifiedWindowFrame final : public BinaryLike<WindowFrame> {
 public:
 private:
     using StoredComparison = std::tuple<cppgc::Member<const Expression>, cppgc::Member<const Expression>, bool>;
-    using Fields = PlanningFields<QualifiedNative<FrameType>, std::optional<StoredComparison>, bool>;
+    using Fields = PlanningFields<QualifiedNative<FrameType>, std::optional<StoredComparison>, bool, bool>;
     struct GCArgs { PreparedOrigin origin; BinaryLike<WindowFrame>::PreparedChildren children; Fields fields; };
     struct Prepared { GCArgs args; };
     friend struct NodeFactory<SpecifiedWindowFrame>;
-    static Prepared prepare(PlanningOwnerAccess &, FrameType, Ptr, Ptr, std::optional<NativeFrameComparison> = {}, bool native_rows_allow_empty = false);
+    static Prepared prepare(PlanningOwnerAccess &, FrameType, Ptr, Ptr, std::optional<NativeFrameComparison> = {}, bool native_rows_allow_empty = false, bool native_range_semantics = false);
 public:
     SpecifiedWindowFrame(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : BinaryLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
@@ -173,12 +173,16 @@ public:
     // treats them as an empty frame; the PG adapter selects this explicitly.
     bool native_rows_allow_empty() const { return fields_.get<2>(); }
     PlanningBorrow<const SpecifiedWindowFrame> with_native_row_semantics() const;
+    // DuckDB binds each RANGE offset independently and permits empty frames.
+    // Keep this explicit so the default Spark coercion/checks remain intact.
+    bool native_range_semantics() const { return fields_.get<3>(); }
+    PlanningBorrow<const SpecifiedWindowFrame> with_native_range_semantics() const;
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "SpecifiedWindowFrame"; }
     std::string sql() const override;
     std::string arg_string(size_t) const override { return sql(); }
     std::string code_arguments() const override { return sql(); }
-    JsonFields json_fields() const override { return {{"frameType", quote_json(frame_type().sql())}, {"nativeRowsAllowEmpty", native_rows_allow_empty() ? "true" : "false"}}; }
+    JsonFields json_fields() const override { return {{"frameType", quote_json(frame_type().sql())}, {"nativeRowsAllowEmpty", native_rows_allow_empty() ? "true" : "false"}, {"nativeRangeSemantics", native_range_semantics() ? "true" : "false"}}; }
 protected:
     bool same_parameters(const Expression &) const override;
     size_t parameter_hash() const override;
@@ -190,9 +194,14 @@ private:
 struct NativeRangeFrameBinding {
     duckdb::LogicalType order_type, offset_type;
     bool accepted = false;
+    // Absent means all numeric boundaries use offset_type, preserving the
+    // original single-type proof. Native RANGE can have a second type.
+    std::optional<duckdb::LogicalType> second_offset_type;
     bool operator==(const NativeRangeFrameBinding &other) const {
         return accepted == other.accepted && order_type.EqualsIncludingCollation(other.order_type) &&
-            offset_type.EqualsIncludingCollation(other.offset_type);
+            offset_type.EqualsIncludingCollation(other.offset_type) &&
+            second_offset_type.has_value() == other.second_offset_type.has_value() &&
+            (!second_offset_type || second_offset_type->EqualsIncludingCollation(*other.second_offset_type));
     }
 };
 template<> struct NativeQualification<NativeRangeFrameBinding> {
@@ -200,11 +209,14 @@ template<> struct NativeQualification<NativeRangeFrameBinding> {
         validate(value);
         value.order_type = NativeQualification<duckdb::LogicalType>::prepare(std::move(value.order_type));
         value.offset_type = NativeQualification<duckdb::LogicalType>::prepare(std::move(value.offset_type));
+        if (value.second_offset_type)
+            value.second_offset_type = NativeQualification<duckdb::LogicalType>::prepare(std::move(*value.second_offset_type));
         return value;
     }
     static void validate(const NativeRangeFrameBinding &value) {
         NativeQualification<duckdb::LogicalType>::validate(value.order_type);
         NativeQualification<duckdb::LogicalType>::validate(value.offset_type);
+        if (value.second_offset_type) NativeQualification<duckdb::LogicalType>::validate(*value.second_offset_type);
     }
 };
 class WindowSpecDefinition final : public Unevaluable, public WindowSpec {

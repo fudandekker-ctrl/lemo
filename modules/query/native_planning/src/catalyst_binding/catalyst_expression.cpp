@@ -286,24 +286,30 @@ execution::PlanningBorrow<const c::WindowSpecDefinition> CatalystExpressionCompi
     const auto specified = access.cast<const c::SpecifiedWindowFrame>(result->frame_specification());
     if (!specified->children_resolved() || !result->order_spec()[0]->child()->resolved()) return result;
     const auto order_type = result->order_spec()[0]->data_type();
-    const auto offset_type = specified->value_boundary()[0]->data_type();
+    const auto boundaries = specified->value_boundary();
+    const auto offset_type = boundaries[0]->data_type();
     bool accepted = true;
-    for (const auto &operation : {std::string("+"), std::string("-")}) {
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(order_type, 0));
-        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(offset_type, 1));
-        try { bind_native_scalar(connection_, "main", operation, std::move(arguments), true); }
-        catch (const std::exception &error) {
-            // RunFunctionInTransaction preserves native ErrorData, but may
-            // rethrow it without the original C++ exception subclass.
-            const d::ErrorData native_error(error);
-            const auto subtype = native_error.ExtraInfo().find("error_subtype");
-            if (native_error.Type() != d::ExceptionType::BINDER || subtype == native_error.ExtraInfo().end() ||
-                subtype->second != "NO_MATCHING_FUNCTION") throw;
-            accepted = false; break;
+    for (const auto &boundary : boundaries) {
+        if (!accepted) break;
+        for (const auto &operation : {std::string("+"), std::string("-")}) {
+            d::vector<d::unique_ptr<d::Expression>> arguments;
+            arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(order_type, 0));
+            arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(boundary->data_type(), 1));
+            try { bind_native_scalar(connection_, "main", operation, std::move(arguments), true); }
+            catch (const std::exception &error) {
+                // RunFunctionInTransaction preserves native ErrorData, but may
+                // rethrow it without the original C++ exception subclass.
+                const d::ErrorData native_error(error);
+                const auto subtype = native_error.ExtraInfo().find("error_subtype");
+                if (native_error.Type() != d::ExceptionType::BINDER || subtype == native_error.ExtraInfo().end() ||
+                    subtype->second != "NO_MATCHING_FUNCTION") throw;
+                accepted = false; break;
+            }
         }
     }
-    return result->with_native_binding({order_type, offset_type, accepted});
+    c::NativeRangeFrameBinding binding{order_type, offset_type, accepted};
+    if (boundaries.size() == 2) binding.second_offset_type = boundaries[1]->data_type();
+    return result->with_native_binding(std::move(binding));
 }
 std::optional<c::AnnotatedType> CatalystExpressionCompiler::find_unpivot_type(const std::vector<c::AnnotatedType> &inputs) const {
     std::vector<d::LogicalType> types; for (const auto &input : inputs) types.push_back(input.native_type);

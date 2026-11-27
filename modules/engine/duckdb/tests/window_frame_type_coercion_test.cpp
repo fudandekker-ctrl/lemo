@@ -114,6 +114,17 @@ void qualification_failures_and_lifetime() {
     auto &casts=observations->casts; ordered.cast = CastSupport::CastFactory::make(access,std::make_tuple(bindings.cast,observations),[](PlanningOwnerAccess &,const std::tuple<CastSupport::CastFactory,PlanningBorrow<const Observations>> &c,E e,d::LogicalType t)->PlanningBorrow<const Cast>{++std::get<1>(c)->casts;return std::get<0>(c)(std::move(e),std::move(t));});
     rejects([&] { planning_node<WindowFrameTypeCoercion>(ordered)->apply(original); }, "upper failed");
     check(sequence.size() == 2 && casts == 1 && !planning_cast<const Cast>(frame(original)->lower()), "source lower-before-upper failure leaves original immutable");
+    auto fractional = planning_node<SpecifiedWindowFrame>(RangeFrame,
+        planning_node<Literal>(d::Value::DOUBLE(-1.5)),bigint(2))->with_native_range_semantics();
+    auto native_spec = planning_node<WindowSpecDefinition>(Expression::Children{},
+        SortOrder::Ordering{order(compiler,d::LogicalType::INTEGER)},fractional);
+    check(planning_node<WindowFrameTypeCoercion>()->apply(native_spec)==native_spec &&
+        planning_node<WindowFrameTypeCoercion>(bindings)->apply(native_spec)==native_spec,
+        "native RANGE offsets retain their actual types and fraction instead of acquiring Spark's ORDER cast");
+    const auto qualified_native = compiler.bind_window_spec(native_spec);
+    check(qualified_native->resolved() && qualified_native->binding_matches_input() &&
+        planning_cast<const SpecifiedWindowFrame>(qualified_native->frame_specification())->lower()->data_type()==d::LogicalType::DOUBLE,
+        "the native arithmetic binder consumes fractional offsets against an INTEGER order without narrowing");
     auto narrowing = spec({order(compiler,d::LogicalType::INTEGER)}, bigint(-1), current());
     rejects([&] { planning_node<WindowFrameTypeCoercion>(bindings)->apply(narrowing); }, "domain is not qualified");
     auto bad = compiler.bind_cast(planning_node<Cast>(planning_node<Literal>(d::Value("bad")),d::LogicalType::INTEGER));

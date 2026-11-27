@@ -27,15 +27,17 @@ bool special(const Expression::Ptr &e) { return dynamic_cast<const SpecialFrameB
 std::string sql_expr(const Expression &e) { return AnyTreeNode::quote_json(e.sql()); }
 }
 SpecifiedWindowFrame::Prepared SpecifiedWindowFrame::prepare(PlanningOwnerAccess &access, FrameType type,
-    Ptr lower, Ptr upper, std::optional<NativeFrameComparison> comparison, bool native_rows_allow_empty) {
+    Ptr lower, Ptr upper, std::optional<NativeFrameComparison> comparison, bool native_rows_allow_empty, bool native_range_semantics) {
     if (native_rows_allow_empty && !(type == RowFrame))
         throw std::invalid_argument("native empty-frame semantics requires ROWS");
+    if (native_range_semantics && !(type == RangeFrame))
+        throw std::invalid_argument("native RANGE semantics requires RANGE");
     auto origin = capture_origin();
     auto children = BinaryLike<WindowFrame>::prepare_children(access, Children{std::move(lower), std::move(upper)});
     std::optional<StoredComparison> stored;
     if (comparison) stored.emplace(comparison->lower ? access.member(comparison->lower) : cppgc::Member<const Expression>{},
         comparison->upper ? access.member(comparison->upper) : cppgc::Member<const Expression>{}, comparison->greater);
-    return {{std::move(origin), std::move(children), Fields(std::make_tuple(qualify_native(type), std::move(stored), native_rows_allow_empty))}};
+    return {{std::move(origin), std::move(children), Fields(std::make_tuple(qualify_native(type), std::move(stored), native_rows_allow_empty, native_range_semantics))}};
 }
 Expression::Children SpecifiedWindowFrame::value_boundary() const {
     Children result; for (const auto &e : children()) if (!special(e)) result.push_back(e); return result;
@@ -60,6 +62,9 @@ TypeCheckResult SpecifiedWindowFrame::check_input_data_types() const {
     if (dynamic_cast<const UnboundedFollowing *>(lower().operator->()) || dynamic_cast<const UnboundedPreceding *>(upper().operator->()))
         return mismatch("SPECIFIED_WINDOW_FRAME_INVALID_BOUND", {{"upper", sql_expr(*upper())}, {"lower", sql_expr(*lower())}});
     if (special(lower()) || special(upper())) return {};
+    // Native RANGE has no same-offset-type or lower<=upper obligation.
+    // Its per-bound ORDER arithmetic is authenticated by WindowSpecDefinition.
+    if (native_range_semantics()) return {};
     if (!lower()->data_type().EqualsIncludingCollation(upper()->data_type())) return mismatch("SPECIFIED_WINDOW_FRAME_DIFF_TYPES",
         {{"lower", sql_expr(*lower())}, {"upper", sql_expr(*upper())}, {"lowerType", lower()->data_type().ToString()}, {"upperType", upper()->data_type().ToString()}});
     if (!comparison_matches_input()) return {TypeCheckResult::Kind::Failure, "NATIVE_WINDOW_FRAME_COMPARISON_NOT_BOUND", {}};
@@ -68,23 +73,31 @@ TypeCheckResult SpecifiedWindowFrame::check_input_data_types() const {
 }
 PlanningBorrow<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_native_comparison(NativeFrameComparison binding) const {
     auto access = execution::CurrentAccess::get();
-    auto result = CurrentOrigin::with_origin(origin(), [&] { return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), std::move(binding), native_rows_allow_empty()); });
+    auto result = CurrentOrigin::with_origin(origin(), [&] { return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), std::move(binding), native_rows_allow_empty(), native_range_semantics()); });
     result->copy_tags_from(*this); return result;
 }
 PlanningBorrow<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_native_row_semantics() const {
     auto access = execution::CurrentAccess::get();
     auto result = CurrentOrigin::with_origin(origin(), [&] {
-        return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), native_comparison(), true);
+        return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), native_comparison(), true, native_range_semantics());
+    });
+    result->copy_tags_from(*this);
+    return result;
+}
+PlanningBorrow<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_native_range_semantics() const {
+    auto access = execution::CurrentAccess::get();
+    auto result = CurrentOrigin::with_origin(origin(), [&] {
+        return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), native_comparison(), native_rows_allow_empty(), true);
     });
     result->copy_tags_from(*this);
     return result;
 }
 Expression::Ptr SpecifiedWindowFrame::copy_with_children(Children c) const {
-    auto access = execution::CurrentAccess::get(); return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), c.at(0), c.at(1), native_comparison(), native_rows_allow_empty()); }
+    auto access = execution::CurrentAccess::get(); return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), c.at(0), c.at(1), native_comparison(), native_rows_allow_empty(), native_range_semantics()); }
 bool SpecifiedWindowFrame::same_parameters(const Expression &p) const {
-    const auto &other = static_cast<const SpecifiedWindowFrame &>(p); return frame_type() == other.frame_type() && native_rows_allow_empty() == other.native_rows_allow_empty() && native_comparison() == other.native_comparison();
+    const auto &other = static_cast<const SpecifiedWindowFrame &>(p); return frame_type() == other.frame_type() && native_rows_allow_empty() == other.native_rows_allow_empty() && native_range_semantics() == other.native_range_semantics() && native_comparison() == other.native_comparison();
 }
-size_t SpecifiedWindowFrame::parameter_hash() const { return std::hash<std::string>{}(frame_type().sql()) ^ (native_rows_allow_empty() ? 4 : 0) ^ (native_comparison() ? (native_comparison()->greater ? 2 : 1) : 0); }
+size_t SpecifiedWindowFrame::parameter_hash() const { return std::hash<std::string>{}(frame_type().sql()) ^ (native_rows_allow_empty() ? 4 : 0) ^ (native_range_semantics() ? 8 : 0) ^ (native_comparison() ? (native_comparison()->greater ? 2 : 1) : 0); }
 std::string SpecifiedWindowFrame::sql() const {
     const auto boundary = [](const Ptr &e) { return special(e) ? e->sql() : e->sql() + " FOLLOWING"; };
     return frame_type().sql() + " BETWEEN " + boundary(lower()) + " AND " + boundary(upper());
@@ -117,8 +130,15 @@ bool WindowSpecDefinition::binding_matches_input() const {
     const auto *frame = dynamic_cast<const SpecifiedWindowFrame *>(frame_specification().operator->());
     if (!frame || order_spec().size() != 1 || !frame->is_value_bound() || !native_binding()) return false;
     const auto values = frame->value_boundary();
-    return order_spec()[0]->child()->resolved() && values[0]->resolved() &&
-        order_spec()[0]->data_type().EqualsIncludingCollation(native_binding()->order_type) && values[0]->data_type().EqualsIncludingCollation(native_binding()->offset_type);
+    const auto binding = *native_binding();
+    if (!order_spec()[0]->child()->resolved() ||
+        !order_spec()[0]->data_type().EqualsIncludingCollation(binding.order_type) ||
+        (binding.second_offset_type && values.size() != 2)) return false;
+    for (size_t i = 0; i < values.size(); ++i) {
+        const auto &expected = i == 1 && binding.second_offset_type ? *binding.second_offset_type : binding.offset_type;
+        if (!values[i]->resolved() || !values[i]->data_type().EqualsIncludingCollation(expected)) return false;
+    }
+    return true;
 }
 TypeCheckResult WindowSpecDefinition::check_input_data_types() const {
     if (dynamic_cast<const UnspecifiedFrame *>(frame_specification().operator->())) throw std::logic_error("Cannot use an UnspecifiedFrame. This should have been converted during analysis.");
@@ -157,7 +177,11 @@ bool WindowSpecDefinition::same_parameters(const Expression &p) const {
 }
 size_t WindowSpecDefinition::parameter_hash() const {
     size_t hash = partition_spec().size() ^ (order_spec().size() << 4);
-    if (native_binding()) hash ^= size_t(native_binding()->order_type.Hash()) ^ size_t(native_binding()->offset_type.Hash()) ^ size_t(native_binding()->accepted);
+    if (native_binding()) {
+        const auto binding = *native_binding();
+        hash ^= size_t(binding.order_type.Hash()) ^ size_t(binding.offset_type.Hash()) ^ size_t(binding.accepted);
+        if (binding.second_offset_type) hash ^= size_t(binding.second_offset_type->Hash()) << 1;
+    }
     return hash;
 }
 std::string WindowSpecDefinition::sql() const {
