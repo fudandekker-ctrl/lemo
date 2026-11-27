@@ -668,11 +668,13 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
         if (!query_conf || !configure || !check_cancelled || !identity.plan || !session)
             throw std::invalid_argument("native read compilation requires actual configuration, source policy, identities and cancellation check");
         const auto request = PlanningRequestContext::capture(context_, query_conf);
+        NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
         auto construction = planning_heap_->export_root([&, fixed=std::move(fixed), configure=std::move(configure)](e::PlanningOwnerAccess &access) mutable {
             return native_read_errors([&] {
                 auto scope=request.activate_captured();
                 check_cancelled();
                 auto configuration=configure(access);
+                decorate_source_revision = std::move(configuration.decorate_source_revision);
                 auto connection=NativePlanningConnection::create(std::make_unique<duckdb::Connection>(runtime_->database()));
                 auto builder=configuration.split ? make_native_fixed_read_builder(access,std::move(fixed),configuration.split,
                     configuration.session.preparations.exchange_reuse) :
@@ -768,7 +770,7 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                         return false;
                     }();
                 result.query.result_action_factory=state->source_coalesced_aqe() || shared_hash ?
-                    state->session()->make_source_hash_result_action(result,state->query(),request) :
+                    state->session()->make_source_hash_result_action(result,state->query(),request,decorate_source_revision) :
                     single_hash ? state->session()->make_source_coalesced_result_action(result,state->query(),request) :
                     make_native_result_action_factory(access,result,rdd,state->session(),request);
                 if (shared_hash) capture_log([&] {

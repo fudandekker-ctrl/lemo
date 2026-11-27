@@ -10,7 +10,7 @@ from rpc_fixture import observe_queries
 from test_pg_custom_scan import packet
 
 
-def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False):
+def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False):
     aggregates = 'count(*),count(r.amount)' if shared else 'count(*)'
     sql = (f'SELECT l.amount,{aggregates} FROM business.orders l JOIN business.orders r '
            'ON l.user_id=r.user_id ' + ('' if shared else 'WHERE r.amount IS NOT NULL ') +
@@ -45,7 +45,10 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     assert any(stage.startswith('format 26 ') and
                '\nrequired_task_protocol 86\n' in stage
                for stage in plan.split(' native_fragment\n')[1:]), plan
-    if shared:
+    if recovery:
+        assert 'PG_SHARED_GRAPH_RECOVERY map_retries=1 selected_branches=2' in (root / 'coordinator.log').read_text()
+        print('PASS PG shared Shuffle graph recovery: one map retry, both branches selected, DuckDB row bags match', flush=True)
+    elif shared:
         joins = [stage for stage in plan.split(' native_fragment\n')[1:]
                  if '\nrequired_task_protocol 86\n' in stage]
         if branches:
@@ -73,7 +76,8 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     client.socket.sendall(packet(b'S'))
     _, errors, _, _ = client.read_until(b'Z')
     assert not errors, errors
-    print('PASS PG ordered Inner Join inside Region (Task86); DuckDB row bags match', flush=True)
+    if not recovery:
+        print('PASS PG ordered Inner Join inside Region (Task86); DuckDB row bags match', flush=True)
 
 
 def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, case):
@@ -81,6 +85,8 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
     enabled = case == 'spark-aqe'
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
+    if case == 'spark-shared-branches-recovery':
+        return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, recovery=True)
     if case in ('spark-ordered-region', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches'):
         return check_ordered_region(client, db, scan, endpoint, root, case != 'spark-ordered-region', grouped=case == 'spark-shared-grouping', branches=case == 'spark-shared-branches')
     evidence = []

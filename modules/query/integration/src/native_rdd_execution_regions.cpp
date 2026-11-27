@@ -525,7 +525,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         } else if(e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(boundary->region())) {
             const auto body=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary);
             require(body && native_full_outer_input(*current)==body,"Full BNLJ lost its actual complete-input phase");
-            NativeNarrowPlanningRDD::validate_input(body->region(),body->parent(),{},{},body->services(),body->context());
+            body->validate();
             if(current!=body) {
                 require(!region.steps.empty(),"Full BNLJ consumer lost its local steps");
                 gray.erase({scope,&*boundary});path.pop_back();region.parents={scoped_visit(body)};

@@ -1,3 +1,4 @@
+#include "native_rdd_compile_internal.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
@@ -396,6 +397,9 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
     auto stored_limit = access.member(limit_binding);
     auto core = std::shared_ptr<NativeNarrowRDD>(new NativeNarrowRDD(parent->native_core(), services.get()));
     return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_sort, stored_limit}};
+}
+void NativeNarrowPlanningRDD::validate() const {
+    validate_input(region(), parent(), sort_binding(), limit_binding(), services(), context());
 }
 NativeBatchPlanningRDD::Ptr NativeNarrowPlanningRDD::parent() const { return actual_parent(*this); }
 std::shared_ptr<NativeNarrowRDD> NativeNarrowPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeNarrowRDD>(native_core()); }
@@ -817,7 +821,7 @@ void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent,bool complete_b
     }
     const auto full=access.cast<const NativeNarrowPlanningRDD>(leaf);
     const bool full_stage=full && access.cast<const e::joins::FullOuterStageExec>(full->region());
-    if(full_stage)NativeNarrowPlanningRDD::validate_input(full->region(),full->parent(),{},{},full->services(),full->context());
+    if(full_stage)full->validate();
     const bool supported=full_stage || access.cast<const NativeDataSourcePlanningRDD>(leaf) ||
         access.cast<const NativeRangePlanningRDD>(leaf) || access.cast<const NativeWindowPlanningRDD>(leaf) ||
         access.cast<const NativeAggregatePlanningRDD>(leaf) || access.cast<const NativeJoinPlanningRDD>(leaf) ||
@@ -968,8 +972,10 @@ bool NativeJoinPlanningRDD::matches_hash_input_key(Ptr input,
                     !c::same_type_annotations(expressions[ordinal]->type_annotations(), attribute->type_annotations())) return false;
             auto alias = access.cast<const c::Alias>(expressions[ordinal]);
             auto original = access.cast<const c::AttributeReference>(alias ? alias->child() : c::Expression::Ptr(expressions[ordinal]));
-            if (!original || !original->fast_equals(*child[ordinal])) return false;
-            attribute = original;
+            if (!original || !native_rdd_compile_detail::same_key_reference(*original, *child[ordinal]))
+                return false;
+            attribute = access.cast<const c::AttributeReference>(child[ordinal]);
+            if (!attribute) return false;
         }
         input = narrow->parent();
     }

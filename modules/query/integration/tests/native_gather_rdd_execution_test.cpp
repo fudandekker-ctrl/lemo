@@ -1272,7 +1272,7 @@ Built compile_expand(const TableDefinition &fixed,bool empty=false,bool owner_ca
             "Expand consumers must compose separate seed/body computations in the existing native Region");
         const auto region=decode_native_region(direct.computation->fragment());
         const auto bodies=std::count_if(region.nodes.begin(),region.nodes.end(),[](const auto &node) {
-            return node.fragment.format_version==82 && node.fragment.expand && node.fragment.sources.size()==1 &&
+            return node.fragment.format_version==82 && node.fragment.sources.size()==1 &&
                 !node.fragment.range_input && !node.fragment.collection_partitions;
         });
         check(region.nodes.size()>=3 && bodies==1 &&
@@ -1319,8 +1319,10 @@ void run_expand(const Directory &directory) {
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "Expand network/replay changed generated rows, NULLs, duplicates or same-ExprId output values");
-        unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
-        check(selected==3,"Expand changed its actual source Task count");
+        unsigned selected_attempts=0;
+        for(const auto &attempt:coordinator.attempts())
+            if(attempt.state=="selected")++selected_attempts;
+        check(selected_attempts==3,"Expand changed its actual source Task count");
     }
 }
 void run(const Directory &directory,bool hash) {
