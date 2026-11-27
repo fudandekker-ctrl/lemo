@@ -1442,3 +1442,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 `execution/serialize_from_object_exec.hpp/.cpp` 归 `lemo_spark_execution`，沿既有 ObjectConsumer/ReferenceAllColumns/CodegenSupport 和 Catalyst NamedExpression 受管字段依赖，无新库、RDD/Task 执行、值 codec 或状态权威；见[PP owner](spark-plan.md#serialize-from-object-definition)。
+
+
+现有 `execution/objects.hpp/.cpp` 的 DeserializeToObjectExec 组合原 CodegenSupport，仍归 `lemo_spark_execution`；旧 unary/producer 根与 native backend 函数体保留，parent Member 只由组合 Trace 纳入原规划堆。没有新依赖、数据路径或执行阶段；见[定义补齐 owner](spark-plan.md#deserialize-codegen-definition)。

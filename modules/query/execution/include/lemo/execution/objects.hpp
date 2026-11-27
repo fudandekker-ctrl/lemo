@@ -18,11 +18,12 @@
 // commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/object_producer_exec.hpp"
+#include "lemo/execution/codegen_support.hpp"
 namespace lemo::execution {
 // The source single-object output uses native types/expressions here. JVM safe
 // row generation and object codecs are not introduced into the Task pipeline.
-class DeserializeToObjectExec final : public ObjectProducingExecNode<UnaryExecNode> {
-    using Shape = ObjectProducingExecNode<UnaryExecNode>;
+class DeserializeToObjectExec final : public CodegenSupportNode<ObjectProducingExecNode<UnaryExecNode>> {
+    using Shape = CodegenSupportNode<ObjectProducingExecNode<UnaryExecNode>>;
     struct GCArgs { GCBase base; std::tuple<cppgc::Member<const catalyst::Expression>, cppgc::Member<const catalyst::Attribute>> fields; };
     friend struct catalyst::NodeFactory<DeserializeToObjectExec>;
     static GCArgs prepare(PlanningOwnerAccess &, catalyst::Expression::Ptr, catalyst::AttributePtr, Ptr);
@@ -32,6 +33,8 @@ public:
     catalyst::Expression::Ptr deserializer() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     catalyst::AttributePtr output_obj_attr() const override { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
+    InputRDDs input_rdds() const override;
+    std::string do_consume(Context &, const ExprCodes &, ExprCode) const override;
     std::string node_name() const override { return "DeserializeToObject"; }
     std::string arg_string(size_t n) const override { return deserializer()->simple_string(n); }
     std::string code_arguments() const override { return arg_string(25); }
@@ -44,7 +47,9 @@ protected:
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override { return deserializer()->hash_code() * 31U + output_obj_attr()->hash_code(); }
     PlanningRDD::Ptr do_execute() const override;
+    std::string do_produce(Context &) const override;
 private:
+    CodegenSupport::Ptr child_codegen() const;
     catalyst::PlanningFields<cppgc::Member<const catalyst::Expression>, cppgc::Member<const catalyst::Attribute>> fields_;
 };
 } // namespace lemo::execution

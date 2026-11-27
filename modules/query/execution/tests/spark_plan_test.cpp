@@ -1450,6 +1450,56 @@ void input_rdd_codegen_definition() {
     }
 }
 
+void deserialize_codegen_definition() {
+    using Deserialize = e::DeserializeToObjectExec;
+    using Attributes = e::SparkPlan::Attributes;
+    static_assert(std::is_base_of_v<e::UnaryExecNode, Deserialize> && std::is_base_of_v<e::ObjectProducerExec, Deserialize> &&
+        std::is_base_of_v<e::CodegenSupport, Deserialize> && !std::is_base_of_v<e::ObjectConsumerExec, Deserialize>);
+    static_assert(std::is_convertible_v<const Deserialize *, const e::SparkPlan *> && std::is_convertible_v<const Deserialize *, const e::PlanningHeapObject *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Deserialize &>().do_consume(std::declval<e::CodegenSupport::Context &>(), {}, {})), std::string>);
+    auto input = make<c::AttributeReference>("deserializer input", duckdb::LogicalType::BIGINT, false);
+    auto unused = make<c::AttributeReference>("unused", duckdb::LogicalType::VARCHAR, true);
+    auto object = make<c::AttributeReference>("deserialized object", duckdb::LogicalType::BOOLEAN, true);
+    auto child = make<CodegenDefinitionProbe>(e::SparkPlan::Children{}, Attributes{input, unused});
+    auto plan = make<Deserialize>(input, object, child); auto access = e::CurrentAccess::get();
+    auto codegen = access.cast<const e::CodegenSupport>(plan);
+    check(codegen && access.same_identity(codegen, plan) && plan->deserializer() == input && plan->output_obj_attr() == object &&
+        plan->child() == child && plan->output() == Attributes{object} && plan->produced_attributes() == c::AttributeSet(object),
+        "existing three fields and producer/unary family remain intact with the actual CodegenSupport role and single root");
+    check(plan->references() == c::AttributeSet(input) && plan->used_inputs() == c::AttributeSet(input) && plan->support_codegen() &&
+        plan->expressions().size() == 2 && plan->metrics().empty(),
+        "default usedInputs follows true expression references and does not become ReferenceAllColumns or a single-input consumer");
+    const auto reads = child->input_rdd_reads();
+    check(plan->input_rdds().empty() && child->input_rdd_reads() == reads + 1 && !plan->need_copy_result(),
+        "new inputRDDs actually delegates to the child codegen role and inherited copy requirement remains unary delegation");
+    auto copying = make<e::SampleExec>(0.0, 1.0, true, int64_t(5), child);
+    check(make<Deserialize>(input, object, copying)->need_copy_result(), "deserialization does not override child's true copy requirement");
+    auto copy = cast<Deserialize>(plan->clone());
+    check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && cast<e::CodegenSupport>(copy) &&
+        copy->used_inputs() == c::AttributeSet(input), "copy keeps all source fields/roles and source default codegen references");
+    check(!make<Deserialize>(unused, object, child)->fast_equals(*plan) &&
+        !make<Deserialize>(input, input, child)->fast_equals(*plan) &&
+        !make<Deserialize>(input, object, copying)->fast_equals(*plan), "three original fields remain independent structural keys");
+    auto empty = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{}));
+    auto over_empty = make<Deserialize>(c::Literal::true_literal(), object, empty);
+    check(over_empty->output() == Attributes{object} && over_empty->used_inputs().empty(),
+        "DeserializeToObject allows zero/multiple input columns; it does not inherit ObjectConsumer's assertion");
+    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(input, c::SortDirection::ascending())}, false,
+        make<e::CoalesceExec>(1, make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{input, unused}))));
+    auto replaced = cast<Deserialize>(plan->with_new_children({ordered}));
+    check(replaced && cast<e::CodegenSupport>(replaced) && replaced->deserializer() == input && replaced->output_obj_attr() == object &&
+        bool(cast<c::SinglePartition>(replaced->output_partitioning())) && replaced->output_ordering().empty(),
+        "child replacement preserves new role and source partition-only delegation with no invented ordering");
+    bool cast_failed = false;
+    try { replaced->input_rdds(); } catch (const std::bad_cast &) { cast_failed = true; }
+    check(cast_failed, "native children not yet composed with CodegenSupport fail source cast instead of returning fake inputs");
+    auto mapped = cast<Deserialize>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == input ? c::Expression::Ptr(unused) : expression;
+    }));
+    check(mapped && mapped->used_inputs() == c::AttributeSet(unused) && mapped->output_obj_attr() == object && cast<e::CodegenSupport>(mapped),
+        "expression rewrite retains concrete roles and refreshes codegen usedInputs from rewritten deserializer");
+}
+
 void serialize_from_object_definition() {
     using Serialize = e::SerializeFromObjectExec;
     using Serializer = Serialize::Serializer;
@@ -1720,6 +1770,7 @@ void script_io_schema_definition() {
         schema.input_row_format_map().apply("TOK_TABLEROWFORMATFIELD") == "|", "physical schema owns its input snapshot and is not an alias of the mutable native logical descriptor");
 }
 void run() {
+    deserialize_codegen_definition();
     serialize_from_object_definition();
     blocking_codegen_definition();
     input_rdd_codegen_definition();
