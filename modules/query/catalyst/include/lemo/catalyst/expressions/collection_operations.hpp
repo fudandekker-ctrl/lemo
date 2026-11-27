@@ -605,35 +605,46 @@ protected:
     }
 };
 // Fixed Spark collectionOperations.scala; native local execution owns values.
-class Reverse final : public InputTypesExpression<UnaryExpression> {
-    using Shape = InputTypesExpression<UnaryExpression>;
-    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+class Reverse final : public ImplicitCastInputTypesExpression<UnaryExpression> {
+    using Shape = ImplicitCastInputTypesExpression<UnaryExpression>;
+    using Fields = PlanningFields<cppgc::Member<const NativeScalarFunction>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
     friend struct NodeFactory<Reverse>;
-    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child) {
-        return {capture_origin(), UnaryLike<Expression>::prepare_children(access, {child})};
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child, PlanningBorrow<const NativeScalarFunction> function = {}) {
+        return {capture_origin(), UnaryLike<Expression>::prepare_children(access, {child}), Fields(std::make_tuple(access.member(function)))};
     }
 public:
     Reverse(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+        : Shape(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    PlanningBorrow<const NativeScalarFunction> function() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<0>()); }
+    bool binding_matches_input() const;
+    void Trace(cppgc::Visitor *v) const override { Shape::Trace(v);fields_.Trace(v); }
     InputTypes input_types() const override { return {NativeInputType::one_of({NativeInputType::string(), NativeInputType::array()})}; }
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
     bool nullable() const override { return child()->nullable(); }
     bool null_intolerant() const override { return true; }
-    bool throwable() const override { return true; }
+    bool deterministic() const override { return (!function() || (binding_matches_input() && function()->deterministic())) && Expression::deterministic(); }
+    bool foldable() const override { return deterministic() && child()->foldable(); }
+    bool throwable() const override { return function() ? (!binding_matches_input() || function()->throwable() || Expression::throwable()) : true; }
     std::string node_name() const override { return "Reverse"; }
     std::string pretty_name() const override { return "reverse"; }
     std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
 protected:
-    bool same_parameters(const Expression &) const override { return true; }
-    size_t parameter_hash() const override { return 0; }
+    bool same_parameters(const Expression &other) const override {
+        const auto &node=static_cast<const Reverse &>(other);
+        return bool(function())==bool(node.function()) && (!function() || function()->equals(*node.function()));
+    }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
     Ptr copy_with_children(Children children) const override {
         auto access = execution::CurrentAccess::get();
-        return NodeFactory<Reverse>::make(access, children.at(0));
+        return NodeFactory<Reverse>::make(access, children.at(0), function());
     }
+private:
+    const Fields fields_;
 };
 // Fixed Spark collectionOperations.scala; native local execution owns values.
 class Flatten final : public InputTypesExpression<UnaryExpression> {

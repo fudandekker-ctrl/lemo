@@ -386,7 +386,13 @@ TypeCheckResult ArrayMax::check_input_data_types() const {
         return {TypeCheckResult::Kind::Failure, "ArrayMax requires a prepared array", {}};
     return check_array_search(type, data_type(), true);
 }
+bool Reverse::binding_matches_input() const {
+    return function() && child()->resolved() &&
+        function()->input_types()==std::vector<AnnotatedType>{{child()->data_type(),child()->type_annotations()}} &&
+        function()->result_type()==AnnotatedType{child()->data_type(),child()->type_annotations()};
+}
 TypeCheckResult Reverse::check_input_data_types() const {
+    if(function() && !binding_matches_input())return {TypeCheckResult::Kind::Failure,"NATIVE_REVERSE_BINDING_CHANGED",{}};
     const auto id = child()->data_type().id();
     if (id != duckdb::LogicalTypeId::VARCHAR && id != duckdb::LogicalTypeId::LIST && id != duckdb::LogicalTypeId::ARRAY)
         return {TypeCheckResult::Kind::Failure, "Reverse requires a prepared string or array", {}};

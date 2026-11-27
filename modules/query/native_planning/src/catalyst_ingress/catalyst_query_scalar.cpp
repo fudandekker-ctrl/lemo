@@ -3,6 +3,7 @@
 #include "catalyst_lateral_read.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 #include "lemo/catalyst/expressions/math_expressions.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
 #include <duckdb/main/connection.hpp>
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
@@ -571,6 +572,14 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         auto definition=bind_native_left_function(connection_,{{str->data_type(),str->type_annotations()},{len->data_type(),len->type_annotations()}});
         consume_entries(1);
         return c::NodeFactory<c::Left>::make(access,str,len,std::move(definition));
+    }
+    if(value->kind==ExpressionKind::Scalar && value->name=="reverse") {
+        require(value->children.size()==1,"Catalyst ingress REVERSE arity");
+        auto str=scalar(value->children[0],visible);
+        require(str->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !str->type_annotations(),
+            "Catalyst ingress REVERSE requires plain VARCHAR input");
+        auto definition=bind_native_reverse_function(connection_,{{str->data_type(),str->type_annotations()}});
+        return c::NodeFactory<c::Reverse>::make(access,str,std::move(definition));
     }
     if(value->kind==ExpressionKind::Scalar && value->name=="right") {
         require(value->children.size()==2,"Catalyst ingress RIGHT arity");

@@ -218,6 +218,12 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         (void)restore_native_scalar_function(connection,*right->function());
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
+    if(const auto *reverse=dynamic_cast<const c::Reverse *>(&*expression); reverse && reverse->function()) {
+        if(!reverse->binding_matches_input() || !is_native_reverse_function(*reverse->function()))
+            throw c::UnsupportedAnalysisPath("native conditional Reverse requires qualified provider");
+        (void)restore_native_scalar_function(connection,*reverse->function());
+        return d::make_uniq<d::BoundReferenceExpression>(type,0);
+    }
     if(const auto *chr=dynamic_cast<const c::Chr *>(&*expression)) {
         (void)restore_native_string_unary(connection,*chr);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);

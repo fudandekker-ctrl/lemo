@@ -603,6 +603,16 @@ Size 保留 INTEGER 返回类型和显式 legacySizeOfNull（默认 false）；�
 [collection_creators_test.cpp::map_parts](../../modules/engine/duckdb/tests/collection_creators_test.cpp)在既有 catalyst_collection_creators 中验证 NULL/空/NULL 值/嵌套 Struct、两个节点不同身份、复制与换子后类型/引用、完整字段注释、非法标量拒绝，以及非法重复/NULL Map key 的原生错误不被包装消除。真实 DataChunk flat/dictionary 输入含重复选择与 NULL，逐行对照 DuckDB SQL 结果；常量路径通过已有原生 compiler/evaluator。固定 DuckDB 对应 map tests 作为其向量/NULL 能力来源；同后端 SQL oracle 是编译接线对照，不是 Spark JVM 执行对照。未运行上游 suites，未证明默认函数注册、完整 Task、PG SQL 或分布式执行。
 
 
+### Reverse 的 PG 文本接线
+
+标准 [Reverse](../../modules/query/catalyst/include/lemo/catalyst/expressions/collection_operations.hpp)
+保源 ImplicitCastInputTypes 标记，可携带专用原生定义，保一元孩子、child 类型/annotations、NULL 性和复制身份。
+[LP-BOUND-73](planning-kernel.md#bound-reverse) 的 PG 文本入口采用固定 DuckDB ReverseFun
+的字素簇规则；现有无定义的 Spark 码点/数组 adapter 保持独立路径。定义由 GC Member
+跟踪并参与身份，不能把已绑定节点换子或规范化成码点语义；两 read/类型探针/编译器
+认证私有资格。已补值/组合字符/连续反转/NULL/错误/行槽/子查询与伪造拒绝断言源码，
+未编译、未执行，不表示集合函数家族或 PG 执行已验。实际上游与剩余边界见同一 owner。
+
 ## UpdateFields and field operations
 
 [StructFieldsOperation/WithField/DropField/UpdateFields](../../modules/query/catalyst/include/lemo/catalyst/expressions/update_fields.hpp)及[实现](../../modules/query/catalyst/src/expressions/update_fields.cpp)按固定 Spark 4.0.1 `complexTypeCreator.scala` 中对应定义移植；已全文核读这四个类、UpdateFields companion/helper、OptimizeWithFieldsSuite 和 complexTypesSuite 中基础/嵌套 UpdateFields、同源/异源字段提取与多输出案例。[SimplifyExtractValueOps](catalyst-rules.md#simplifyextractvalueops)已接入独立规则和原生对照；[OptimizeUpdateFields / ReplaceUpdateFieldsExpression](catalyst-rules.md#optimize-update-fields) 已接入源规则及专属两规则测试批次，Optimize并进入[Substitution六规则](catalyst-rules.md#substitution-batch)部件；其余默认分析/优化批次仍待完成。

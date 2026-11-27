@@ -886,6 +886,41 @@ DuckDB Binder/边界实现、test_boundary_expr.test 的 peer 帧/NULL ROWS 边�
 依用户要求未编译、运行任何测试或实际 PG/PP；原生窗口 NULL 执行资格、一般初始化、
 EXCLUDE/日历及完整组合仍归 LP-BOUND-09/10，父目标未关闭。
 
+<a id="bound-reverse"></a>
+### REVERSE / Reverse（LP-BOUND-73，源码已接，运行未验）
+
+本项补已有 reverse 单参数白名单，Builder 使用标准 Reverse/UnaryExpression 与源 ImplicitCastInputTypes 标记，
+保 child、同型/同 annotations 输出及 child nullable/nullIntolerant。原节点新增
+可选原生定义，以 GC Member 跟踪并参加身份、复制、换子绑定有效性和原生计算属性；
+未提供定义的现有字符串码点/数组适配仍走原路径。PG 文本入口只接 plain VARCHAR，
+使用专用 DuckDB ReverseFun，BLOB/特殊 annotations/其余未合格化输入明确拒绝。
+不改 parser/描述版本、不扩 PP，SDK 复用既有 core string 头。
+
+保留差异：Spark UTF8String.reverse 按码点反转，DuckDB 非 ASCII 路径使用
+Utf8Proc::GraphemeClusters 按字素簇反转，ASCII 走固定原生快速路径。因此组合字符
+保持原生字素簇；以独立的前导组合字符为例，反转后可与相邻字符重新结合，连续两次
+反转不保证回到原值，不增加 double-Reverse 消除规则。已绑定与现有码点适配的
+函数身份不同，换子/规范化不能静默丢掉定义；LP 不实现第二套字符串计算。
+
+专用 provider 核 system.main.reverse 的 internal 单 overload、ReverseFun 固定
+VARCHAR -> VARCHAR 签名/callbacks/properties、唯一原生槽和结果类型；恢复时重绑
+类型模板比较 build/dialect/payload，再认证恢复内核。编译仅把真实参数替换到原生
+单槽，NULL/空串/错误保原生求值。compiler、两 read 与共同类型探针统一资格；
+两 read 即使因子查询/聚合延后实际编译，也先认证私有定义，探针只用计算 VARCHAR
+slot，不提前编译真实子查询。generic reverse/upper 同型定义明确拒绝。
+
+实际上游证据：Spark 4.0.1 固定提交 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的
+collectionOperations.scala::Reverse、UTF8String.java::reverse、StringFunctionsSuite.scala
+的 string reverse function；DuckDB 2.0.0 固定包 reverse.cpp::ReverseFun/
+StrReverseASCII/StrReverseUnicode、test_reverse.test、utf8proc_wrapper.cpp/.hpp、
+utf8proc.cpp 的 grapheme break（GB9 等）、core string 头、function.hpp 及
+function_binder.cpp。采用 Spark 节点结构，PG 文本输入的实际字符单元按 DuckDB 适配。
+
+reverse_lp_ingress 断言源码覆盖 codec、独立值/原生对照、组合字符/连续反转、NULL/
+空串/错误/NUL、真实行槽、绑定和码点路径身份、换子/失效、IN/LEAST、真实标量子查询
+探针及其 read 门禁、generic/错误输入拒绝。未编译、未执行测试；不据此声明 PG
+运行、GC 运行、全类型/组合完成，完整边界仍归 LP-BOUND-07/10。
+
 <a id="bound-right"></a>
 ### RIGHT / Right（LP-BOUND-72，源码已接，运行未验）
 
@@ -2817,9 +2852,10 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
 | LP-BOUND-05 | 未实现目标；来源描述，入口拒绝已静态核对 | 标准 Sample 字段/输出/校验已承接；实际业务 foreign-table 在固定 PG parse analysis 即拒绝 TABLESAMPLE，非当前静默忽略缺陷；adapter/DTO 仍无 method/args/repeatable | [逐项证据与拒绝边界](#bound-sample-admission)；新增具体诊断/嵌套/空消费者断言源码未运行；实际接线需保方法/表达式/种子，SYSTEM 不冒充行采样 |
 | LP-BOUND-06 | 部分接线+未实现目标；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；真实递归缺描述且入口明确拒绝，无自引用 WITH RECURSIVE 复用普通 CTE（LP-BOUND-58）；SEARCH/CYCLE 与完整相关/易变组合未闭合 | 先按固定 PG CTE 和 Spark Def/Ref/Loop 合同明确递归描述/作用域扩展及必要确认，再补 adapter/LP 接线与结构断言；不把节点定义当入口完成 |
-| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72；仍缺 concat_ws/date_extract/trunc/mod/reverse 共 5 名；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
+| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73；仍缺 concat_ws/date_extract/trunc/mod 共 4 名；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-73 | 已接线；REVERSE 标准 Reverse，运行未验 | 单参数/同型/NULL 与专用原生字素簇定义，保留现有码点/数组路径身份；两 read 与探针先认证，不扩协议/PP | codec/独立值/组合字符/连续反转/空串/NULL/错误/行槽/换子/组合/子查询与伪造拒绝断言源码已补；全类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-72 | 已接线；RIGHT 标准 Right/RuntimeReplaceable，运行未验 | 双参数/默认 If 与 Substring 图，私有原生 BIGINT replacement 保负数及极值，LEFT/RIGHT 提取前校验方向；不扩协议/PP | codec/独立值/码点/NULL/错误/行槽/真正规则/canonical/组合/子查询/未解析构造与伪造拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-71 | 已接线；LEFT 标准 Left/RuntimeReplaceable，运行未验 | 双参数/默认 Substring 结构，绑定为专用原生 replacement 保 BIGINT/负长度，旧 replacement 规则后仍认证；不扩协议/PP | codec/独立值/负数/码点/NULL/错误/行槽/真正规则/canonical/组合/子查询及伪造拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-70 | 已接线；RPAD 标准 StringRPad，运行未验 | 三元/默认空格，原生 INTEGER 资格与固定右填充/NULL 裁剪/错误；不扩协议/PP | codec/独立值/Unicode/长度资格/空 pad与容量错误/列/组合/子查询及错误方向拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |

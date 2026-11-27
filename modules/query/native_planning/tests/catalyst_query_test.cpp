@@ -4400,6 +4400,101 @@ void left_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),integer_expression(2)})));},"plain VARCHAR");
 }
+void reverse_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto call=[&](std::vector<Expression> children) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name="reverse";value.children=std::move(children);
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {Expression str;std::string sql;std::optional<std::string> expected;};
+    const std::vector<Case> cases{
+        {text(""),"reverse('')",""},
+        {text("abc"),"reverse('abc')","cba"},
+        {text("MotörHead"),"reverse('MotörHead')","daeHrötoM"},
+        {text("é界"),"reverse('é界')","界é"},
+        {text("́a"),"reverse('́a')","á"},
+        {call({text("́a")}),"reverse(reverse('́a'))","á"},
+        {null_expression(varchar),"reverse(NULL::VARCHAR)",{}}};
+    for(const auto &item:cases) {
+        const auto plan=admitted_scalar_query(connection,query_for(call({item.str})));const auto expression=value_of(plan);
+        const auto reverse=planning_cast<const c::Reverse>(expression);
+        check(reverse && reverse->function() && reverse->binding_matches_input() && reverse->children().size()==1 &&
+            reverse->data_type()==d::LogicalType::VARCHAR && dynamic_cast<const c::ImplicitCastInputTypes *>(&*reverse),"REVERSE keeps the standard unary/type identity with native definition");
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+        auto reference=connection.Query("SELECT "+item.sql);check(!reference->HasError(),"native REVERSE oracle binds");const auto chunk=reference->Fetch();
+        check(chunk && chunk->size()==1,"native REVERSE oracle returns one row");const auto expected=chunk->GetValue(0,0);
+        check(actual.IsNull()==!item.expected && actual.IsNull()==expected.IsNull() &&
+            (actual.IsNull() || (actual.GetValue<std::string>()==*item.expected && actual.GetValue<std::string>()==expected.GetValue<std::string>())),
+            "REVERSE preserves independent grapheme/empty/NULL expectations, including non-involution");
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+    }
+    auto query=test::scan_query_fixture("reverse_source",TableDefinition({},{{1,"s",varchar,true}}));
+    const auto source_call=call({test::query_column(query,1,"s")});test::query_outputs(query,{{"v",source_call}});
+    const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+    const auto reverse=planning_cast<const c::Reverse>(value_of(plan));const auto fields=planning_cast<const c::Project>(plan)->child()->output();
+    const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(reverse);
+    const auto *function=dynamic_cast<const d::BoundFunctionExpression *>(compiled.get());
+    const auto *slot=function && function->GetChildren().size()==1?dynamic_cast<const d::BoundReferenceExpression *>(function->GetChildren()[0].get()):nullptr;
+    check(slot && slot->Index()==0 && reverse->references().size()==1 && !reverse->foldable() && reverse->nullable(),
+        "REVERSE compiles its actual row operand once to the qualified native unary kernel");
+    const auto unbound=planning_node<c::Reverse>(planning_node<c::Literal>(d::Value("é界")));
+    check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(unbound).GetValue<std::string>()=="界́e",
+        "existing source Reverse retains its distinct codepoint adapter");
+    const auto changed=planning_cast<const c::Reverse>(reverse->with_new_children({planning_node<c::Literal>(d::Value("é界"))}));
+    check(changed->binding_matches_input() && changed->function()->equals(*reverse->function()) &&
+        !changed->fast_equals(*unbound) && !changed->canonicalized()->fast_equals(*unbound->canonicalized()) &&
+        CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(changed).GetValue<std::string>()=="界é",
+        "REVERSE copies retain their native grapheme semantics");
+    const auto nul=changed->with_new_children({planning_node<c::Literal>(d::Value(std::string(1,'\0')+"ab"))});
+    check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(nul).GetValue<std::string>()==std::string("ba",2)+std::string(1,'\0'),
+        "REVERSE preserves embedded NUL with explicit byte lengths");
+    const auto stale=reverse->with_new_children({planning_node<c::Literal>(d::Value::INTEGER(1))});
+    check(!stale->resolved(),"REVERSE refuses changed child types until rebinding");
+    for(const auto *consumer:{"in","least"}) {
+        auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("a")};
+        if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+        validate_native_optimizer_read_plan(connection,admitted_scalar_query(connection,decode_native_query(encode_native_query(combined_query))),c::OptimizerReadPhase::After);
+    }
+    const std::vector<c::AnnotatedType> types{{d::LogicalType::VARCHAR}};
+    for(const auto *name:{"reverse","upper"}) {
+        const auto ordinary=bind_native_scalar_function(connection,"main",name,types);
+        const auto forged=planning_node<c::Reverse>(reverse->child(),ordinary);
+        rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(forged);},"qualified native definition");
+        const auto forged_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(forged,"v")},planning_cast<const c::Project>(plan)->child());
+        rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
+        rejects([&]{validate_native_optimizer_read_plan(connection,forged_plan,c::OptimizerReadPhase::After);},"qualified native definition");
+    }
+    BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
+    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({std::make_shared<const BoundExpression>(marker)}),text("á")};
+    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("́a")}};subquery.native_blocks={child,root};
+    const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    c::Expression::Ptr nested_reverse;
+    value_of(combined)->foreach([&](const c::Expression::Ptr &node){if(planning_cast<const c::Reverse>(node))nested_reverse=node;});
+    check(nested_reverse && nested_reverse->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),
+        "REVERSE binding probes defer genuine scalar-subquery operands");
+    const auto forged=planning_node<c::Reverse>(nested_reverse->children()[0],bind_native_scalar_function(connection,"main","reverse",types));
+    const auto forged_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(forged,"v")},planning_cast<const c::Project>(combined)->child());
+    rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
+    rejects([&]{validate_native_optimizer_read_plan(connection,forged_plan,c::OptimizerReadPhase::After);},"qualified native definition");
+    const auto invalid=value_of(admitted_scalar_query(connection,query_for(call({cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar)}))));
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(invalid);},"date field format");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),text("b")})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob})})));},"plain VARCHAR");
+}
 void right_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar},bigint{TypeKind::BigInt};
     const auto text=[&](const std::string &value) -> Expression {
@@ -6800,7 +6895,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
