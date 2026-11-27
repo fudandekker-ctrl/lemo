@@ -2,6 +2,9 @@
 #include "lemo/duckdb/types.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/expressions/regexp_expressions.hpp"
 #include "lemo/catalyst/expressions/string_expressions.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
@@ -2556,6 +2559,99 @@ void lateral_values_lp_ingress(d::Connection &connection) {
         }
     }
 }
+void like_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto call=[](bool negate,Expression input,Expression pattern,std::optional<Expression> escape={}) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,{TypeKind::Boolean},true};value.name=negate?"not_like":"like";
+        value.children={input,pattern};if(escape)value.children.push_back(*escape);
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {Expression input,pattern;std::optional<Expression> escape;std::string input_sql,pattern_sql,escape_sql;bool fixed;};
+    const auto sql=[](const std::string &value){return d::Value(value).ToSQLString();};
+    const std::vector<Case> cases{
+        {text("a_b"),text("a\\_b"),{},sql("a_b"),sql("a\\_b"),sql("\\"),true},
+        {text("花🦆"),text("__"),{},sql("花🦆"),sql("__"),sql("\\"),true},
+        {text("a_b"),text("a!_b"),text("!"),sql("a_b"),sql("a!_b"),sql("!"),true},
+        {text("a_b"),text("a_b"),text(""),sql("a_b"),sql("a_b"),sql(""),false},
+        {text("abc"),text("%"),null_expression(varchar),sql("abc"),sql("%"),"NULL::VARCHAR",false},
+        {null_expression(varchar),text("%"),{},"NULL::VARCHAR",sql("%"),sql("\\"),true},
+        {text("abc"),text("abc#"),text("#"),sql("abc"),sql("abc#"),sql("#"),true},
+        {text("xyz"),text("abc#"),text("#"),sql("xyz"),sql("abc#"),sql("#"),true},
+        {text("abc"),text("%"),text("é"),sql("abc"),sql("%"),sql("é"),false},
+        {text("abc"),text("%"),text("**"),sql("abc"),sql("%"),sql("**"),false}};
+    for(bool negate:{false,true})for(const auto &item:cases) {
+        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",call(negate,item.input,item.pattern,item.escape)}});query=decode_native_query(encode_native_query(query));
+        const auto plan=admitted_scalar_query(connection,query);validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        auto expression=value_of(plan);const auto core=negate?planning_cast<const c::Not>(expression)->child():expression;
+        if(item.fixed)check(bool(planning_cast<const c::Like>(core)),"default/ASCII constant ESCAPE uses the standard Like node");
+        else {
+            const auto function=planning_cast<const c::ApplyFunctionExpression>(core);
+            check(function && function->children().size()==3 && is_native_like_function(*function->function()),
+                "non-character ESCAPE keeps all three children in the qualified standard function expression");
+        }
+        auto reference=connection.Query(std::string("SELECT ")+(negate?"not_like_escape(":"like_escape(")+
+            item.input_sql+","+item.pattern_sql+","+item.escape_sql+")");
+        if(reference->HasError()) {
+            rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);},"escape");
+        } else {
+            const auto chunk=reference->Fetch();check(chunk && chunk->size()==1,"LIKE reference returns one row");const auto expected=chunk->GetValue(0,0);
+            const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+            check(actual.type()==d::LogicalType::BOOLEAN && actual.IsNull()==expected.IsNull() &&
+                (actual.IsNull() || actual.GetValue<bool>()==expected.GetValue<bool>()),"LIKE/NOT LIKE value, NULL and error behavior match DuckDB");
+        }
+    }
+    auto query=test::scan_query_fixture("like_source",TableDefinition({},{{1,"s",varchar,true},{2,"p",varchar,true},{3,"e",varchar,true}}));
+    const auto subject=test::query_column(query,1,"s"),pattern=test::query_column(query,1,"p"),escape=test::query_column(query,1,"e");
+    test::query_outputs(query,{{"v",call(false,subject,pattern,escape)}});
+    const auto plan=admitted_scalar_query(connection,query);validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+    const auto function=planning_cast<const c::ApplyFunctionExpression>(value_of(plan));
+    check(function && function->children().size()==3 && function->references().size()==3,"dynamic ESCAPE retains three actual input fields");
+    const auto fields=planning_cast<const c::Project>(plan)->child()->output();
+    struct Row {std::string subject,pattern,escape,sql_subject,sql_pattern,sql_escape;};
+    const std::string nul(1,'\0');
+    const std::vector<Row> rows{
+        {"a_b","a!_b","!",sql("a_b"),sql("a!_b"),sql("!")},
+        {"abc","%","",sql("abc"),sql("%"),sql("")},
+        {"%",nul+"%",nul,sql("%"),"chr(0)||'%'","chr(0)"},
+        {"%",nul+"%","",sql("%"),"chr(0)||'%'",sql("")},
+        {nul+"abc",nul+"%","","chr(0)||'abc'","chr(0)||'%'",sql("")}};
+    for(const auto &row:rows) {
+        const std::vector<std::string> values{row.subject,row.pattern,row.escape};
+        auto closed=function->transform([&](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr>{
+            if(const auto attribute=planning_cast<const c::AttributeReference>(node))for(size_t i=0;i<fields.size();++i)
+                if(attribute->expr_id()==fields[i]->expr_id())return c::Expression::Ptr(planning_node<c::Literal>(d::Value(values[i])));
+            return {};
+        });
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(closed);
+        auto reference=connection.Query("SELECT like_escape("+row.sql_subject+","+row.sql_pattern+","+row.sql_escape+")");
+        check(!reference->HasError(),"dynamic LIKE reference binds");const auto chunk=reference->Fetch();
+        check(chunk && chunk->size()==1 && actual.GetValue<bool>()==chunk->GetValue(0,0).GetValue<bool>(),
+            "dynamic native escape preserves the distinction between an empty escape and a NUL byte");
+    }
+    const auto ordinary=bind_native_scalar_function(connection,"main","like_escape",std::vector<c::AnnotatedType>(3,c::AnnotatedType(d::LogicalType::VARCHAR)));
+    check(ordinary->debug_name()==function->function()->debug_name() && !is_native_like_function(*ordinary),"a generic same-name callable does not acquire LIKE admission");
+    const auto untrusted=planning_node<c::ApplyFunctionExpression>(ordinary,c::Expression::Children(function->children().begin(),function->children().end()));
+    const auto forged=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(untrusted,"v")},planning_cast<const c::Project>(plan)->child());
+    rejects([&]{validate_native_analyzer_read_plan(connection,forged);},"expression family is not yet supported");
+    rejects([&]{validate_native_optimizer_read_plan(connection,forged,c::OptimizerReadPhase::Before);},"expression family is not yet supported");
+    auto invalid=query;auto wrong=*call(false,subject,pattern);wrong.children.pop_back();
+    test::query_outputs(invalid,{{"v",std::make_shared<const BoundExpression>(std::move(wrong))}});
+    rejects([&]{build_readable_query(connection,invalid);},"native scalar function arity");
+    test::query_outputs(invalid,{{"v",call(false,integer_expression(1),pattern,escape)}});
+    rejects([&]{build_readable_query(connection,invalid);},"VARCHAR");
+    d::DuckDB local_database(nullptr);d::Connection changed(local_database);
+    const auto qualified=bind_native_like_function(changed,std::vector<c::AnnotatedType>(3,c::AnnotatedType(d::LogicalType::VARCHAR)));
+    auto setting=changed.Query("SET default_collation='nocase'");check(!setting->HasError(),"set isolated LIKE collation fixture");
+    rejects([&]{(void)restore_native_scalar_function(changed,*qualified);},"empty default collation");
+}
 void concat_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar},blob{TypeKind::Blob};
     const auto text=[&](const std::string &value) -> Expression {
@@ -3515,7 +3611,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

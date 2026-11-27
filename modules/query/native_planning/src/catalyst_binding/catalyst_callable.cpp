@@ -3,6 +3,14 @@
 #include "lemo/catalyst/expressions/python_udf.hpp"
 #include "lemo/catalyst/expressions/named_argument_expression.hpp"
 #include "lemo/native_planning/planning_native_snapshot.hpp"
+#include <duckdb/common/error_data.hpp>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
+#include <duckdb/function/function_binder.hpp>
+#include <duckdb/function/scalar/string_functions.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/main/settings.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -26,16 +34,55 @@ void qualify_native_scalar_udf(const catalyst::PythonUDF &udf) {
     }
 }
 namespace {
+void qualify_like_template(const duckdb::Expression &expression) {
+    const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
+    const auto expected=duckdb::LikeEscapeFun::GetFunction();
+    if(!function || function->GetChildren().size()!=3 || function->BindInfo() ||
+        !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN) ||
+        !(function->Function().GetCallbacks()==expected.GetCallbacks()) ||
+        !(function->Function().GetProperties()==expected.GetProperties()))
+        throw std::invalid_argument("LIKE callable differs from the fixed native builtin");
+    for(size_t i=0;i<3;++i) {
+        const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
+        if(!slot || slot->Index()!=i || !slot->GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR))
+            throw std::invalid_argument("LIKE callable argument slot/type changed");
+    }
+}
+duckdb::unique_ptr<duckdb::Expression> like_template(duckdb::Connection &connection,
+        const std::vector<catalyst::AnnotatedType> &arguments) {
+    if(arguments.size()!=3)throw std::invalid_argument("LIKE callable requires three inputs");
+    for(const auto &argument:arguments)
+        if(argument.annotations || !argument.native_type.EqualsIncludingCollation(duckdb::LogicalType::VARCHAR))
+            throw std::invalid_argument("LIKE callable requires plain VARCHAR inputs");
+    duckdb::unique_ptr<duckdb::Expression> expression;
+    connection.context->RunFunctionInTransaction([&] {
+        if(!duckdb::Settings::Get<duckdb::DefaultCollationSetting>(*connection.context).empty())
+            throw std::invalid_argument("LIKE callable requires an empty default collation");
+        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
+            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("like_escape")));
+        const auto expected=duckdb::LikeEscapeFun::GetFunction();
+        if(!entry.internal || entry.functions.Size()!=1)throw std::invalid_argument("LIKE callable builtin family changed");
+        const auto &actual=entry.functions.GetFunctionByOffset(0);
+        if(!(actual->GetCallbacks()==expected.GetCallbacks()) || !(actual->GetProperties()==expected.GetProperties()) ||
+            !actual->GetSignature().IsSameOverload(expected.GetSignature()))
+            throw std::invalid_argument("LIKE callable requires the fixed native builtin");
+        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> slots;
+        for(size_t i=0;i<3;++i)slots.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(arguments[i].native_type,i));
+        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
+        expression=binder.BindScalarFunction(entry,std::move(slots),error);if(!expression)error.Throw();
+    });
+    qualify_like_template(*expression);return expression;
+}
 class NativeExpressionFunction final : public catalyst::NativeScalarFunction {
-    using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string, catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>, catalyst::QualifiedNative<NativeExpressionSnapshot>>;
+    using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string, catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>, catalyst::QualifiedNative<NativeExpressionSnapshot>, bool>;
     struct GCArgs { Fields fields; };
     friend struct catalyst::NodeFactory<NativeExpressionFunction>;
-    static GCArgs prepare(catalyst::PlanningOwnerAccess &, std::string name, std::vector<catalyst::AnnotatedType> arguments, NativeExpressionSnapshot snapshot) {
+    static GCArgs prepare(catalyst::PlanningOwnerAccess &, std::string name, std::vector<catalyst::AnnotatedType> arguments, NativeExpressionSnapshot snapshot, bool like_intrinsic=false) {
         auto identity = catalyst::ExprId::new_expr_id();
         auto stored_arguments = catalyst::qualify_native(std::move(arguments));
         auto result = catalyst::qualify_native(catalyst::AnnotatedType(snapshot.properties.type));
         auto stored_snapshot = catalyst::qualify_native(std::move(snapshot));
-        return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_arguments), std::move(result), std::move(stored_snapshot)))};
+        return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_arguments), std::move(result), std::move(stored_snapshot), like_intrinsic))};
     }
 public:
     NativeExpressionFunction(catalyst::PlanningOwnerAccess &access, GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access), fields_(std::move(args.fields)) {}
@@ -43,11 +90,12 @@ public:
     std::vector<catalyst::AnnotatedType> input_types() const override { return fields_.get<2>().get(); }
     const catalyst::AnnotatedType &result_type() const override { return fields_.get<3>().get(); }
     const std::string &debug_name() const override { return fields_.get<1>(); }
+    bool like_intrinsic() const { return fields_.get<5>(); }
     bool deterministic() const override { return fields_.get<4>().get().properties.consistent && !fields_.get<4>().get().properties.volatile_expression; }
     bool throwable() const override { return fields_.get<4>().get().properties.can_throw; }
     bool equals(const catalyst::NativeScalarFunction &other) const override {
         const auto *native = dynamic_cast<const NativeExpressionFunction *>(&other);
-        return native && fields_.get<0>() == native->fields_.get<0>() && fields_.get<1>() == native->fields_.get<1>() && fields_.get<2>().get() == native->fields_.get<2>().get() && fields_.get<3>().get() == native->fields_.get<3>().get() &&
+        return native && like_intrinsic()==native->like_intrinsic() && fields_.get<0>() == native->fields_.get<0>() && fields_.get<1>() == native->fields_.get<1>() && fields_.get<2>().get() == native->fields_.get<2>().get() && fields_.get<3>().get() == native->fields_.get<3>().get() &&
             fields_.get<4>().get().version == native->fields_.get<4>().get().version && fields_.get<4>().get().dialect_compatibility_mode == native->fields_.get<4>().get().dialect_compatibility_mode &&
             fields_.get<4>().get().build == native->fields_.get<4>().get().build && fields_.get<4>().get().payload == native->fields_.get<4>().get().payload;
     }
@@ -111,6 +159,16 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scala
     auto access = execution::CurrentAccess::get();
     return catalyst::NodeFactory<NativeExpressionFunction>::make(access, schema + "." + name, std::move(arguments), std::move(snapshot));
 }
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_like_function(duckdb::Connection &connection,
+        std::vector<catalyst::AnnotatedType> arguments) {
+    auto expression=like_template(connection,arguments);auto snapshot=snapshot_native_expression(connection,*expression);
+    auto access=execution::CurrentAccess::get();
+    return catalyst::NodeFactory<NativeExpressionFunction>::make(access,"main.like_escape",std::move(arguments),std::move(snapshot),true);
+}
+bool is_native_like_function(const catalyst::NativeScalarFunction &function) {
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);
+    return native && native->like_intrinsic();
+}
 std::optional<catalyst::NativeCallablePtr> bind_native_grouping_callable(duckdb::Connection &connection, catalyst::AnnotatedType argument) {
     auto prepared = prepare_native_grouping_key(connection,
         duckdb::make_uniq<duckdb::BoundReferenceExpression>(argument.native_type,0));
@@ -165,8 +223,18 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         // evaluation, vector selection, lambda state and definition serde.
         return bind_native_scalar(connection, "main", "invoke", std::move(arguments));
     }
-    if (const auto *scalar = dynamic_cast<const NativeExpressionFunction *>(&function))
-        return restore_native_expression(connection, scalar->snapshot());
+    if (const auto *scalar = dynamic_cast<const NativeExpressionFunction *>(&function)) {
+        if(scalar->like_intrinsic()) {
+            auto current=like_template(connection,scalar->input_types());
+            const auto checked=snapshot_native_expression(connection,*current);const auto &stored=scalar->snapshot();
+            if(checked.version!=stored.version || checked.build!=stored.build || checked.payload!=stored.payload ||
+                checked.dialect_compatibility_mode!=stored.dialect_compatibility_mode)
+                throw std::invalid_argument("LIKE callable binding environment changed");
+        }
+        auto restored=restore_native_expression(connection,scalar->snapshot());
+        if(scalar->like_intrinsic())qualify_like_template(*restored);
+        return restored;
+    }
     const auto *native = dynamic_cast<const NativeExpressionCallable *>(&function);
     if (!native) throw std::invalid_argument("unported native scalar function definition provider");
     if (native->grouping()) {

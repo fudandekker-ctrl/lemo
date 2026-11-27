@@ -5,6 +5,8 @@
 #include "lemo/native_planning/catalyst_concat.hpp"
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
 #include "lemo/native_planning/catalyst_collation.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include <typeinfo>
 
 namespace lemo::native_read_detail {
@@ -36,6 +38,10 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         (void)restore_native_collation_key(connection, *access.cast<const c::CollationKey>(expression));
     } else if (kind == typeid(c::Concat)) {
         (void)restore_native_concat(connection, *access.cast<const c::Concat>(expression));
+    } else if (kind == typeid(c::ApplyFunctionExpression)) {
+        const auto function=access.cast<const c::ApplyFunctionExpression>(expression)->function();
+        if(!function || !is_native_like_function(*function))return false;
+        (void)restore_native_scalar_function(connection,*function);
     } else if (kind == typeid(c::Upper) || kind == typeid(c::Lower)) {
         (void)restore_native_case_conversion(connection, *access.cast<const c::CaseConversionExpression>(expression));
     } else {

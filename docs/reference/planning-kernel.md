@@ -1391,6 +1391,39 @@ textanycat/anytextcat 作为前端身份依据。native BOOLEAN 等文本转换�
 以及零/多参数拒绝。依用户要求未编译、运行测试或真实 PG/PP 链路；SQL
 VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
+<a id="bound-like"></a>
+#### LIKE/NOT LIKE：固定字符与完整 ESCAPE 表达式
+
+LP-BOUND-34 接既有 `like` / `not_like` 的二/三参数 bound 描述。缺省反斜杠和
+单字节 ASCII Literal ESCAPE 复用标准 `Like` 与原生 provider；NOT LIKE 用
+标准 `Not` 保三值逻辑。空/NULL/动态或非 ASCII ESCAPE 不能塞进 Spark 的
+固定 Char 字段，故用已有标准 `ApplyFunctionExpression` 保存全部三个孩子，
+仅绑定固定 DuckDB `like_escape` builtin，再由同一 Not 表达否定。没有新增
+LP 类、wire 字段/版本、regex 内核、PP 或通用 UDF 准入。
+
+三参数工厂位于已有 callable provider：内部私有类别标记只能由专用工厂发布，
+不是 debug_name 资格。绑定及恢复核对 system.main 内部目录、完整 builtin
+callback/properties/signature、BOOLEAN 结果和三个 VARCHAR 原始槽；两处
+read validator 只接受该私有证明。原通用 scalar factory 即使绑定同名函数也
+不获此 read 准入。原 generic callable 的其它绑定/恢复路径不变。
+输入仍要求 plain VARCHAR、无注释/alias/collation，default_collation 为空；
+恢复重绑和快照检查保留环境约束，不提前求值模式、escape 或子查询。
+
+实际核读固定 Spark 4.0.1 `regexpExpressions.scala::Like` /
+`expressionToEscapeChar`（只接受单字符字面量）及 `RegexpExpressionsSuite`；
+动态形状采用同版本 `ApplyFunctionExpression.scala` 的真实参数/类型/NULL/
+foldable 结构，不移植 InternalRow 或 JVM 执行。值/错误依据 DuckDB 2.0.0
+`like.cpp::GetEscapeChar/LikeEscapeFunction/LikeEscapeFun` 的原生三参执行和
+`test_like.test` / `test_like_escape.test`：空 escape 与 NUL byte 不同，NULL
+返回未知，多字节 escape 及被访问到的尾 escape 由原生报错，提前失配可为
+FALSE，不能预先扫描模式统一抛错，也不沿用 Spark Java regex 限制。
+
+断言源码含默认/ASCII 标准 Like、空/NULL/动态三参、UTF-8、非法 escape/
+尾模式/提前失配、NOT、行输入替换后的 NUL/空 escape 独立 SQL 对照、
+BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境变更。
+依用户要求未编译/运行测试或实际 PG/PP 执行；ILIKE/RLIKE、完整 collation/
+函数/类型及运行认证继续留 LP-BOUND-07/10，不据此关闭整个 regex 家族。
+
 <a id="bound-pg-lp-gaps"></a>
 #### 真实缺口与下一交付单元
 
@@ -1408,6 +1441,7 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-34 | 已接线；LIKE/NOT LIKE 与完整 ESCAPE 表达式，运行未验 | 固定字符接标准 Like，其余三参接标准 ApplyFunctionExpression 的专用原生证明；Not 保未知逻辑 | metadata/ABI/codec/原生值与错误/NUL区别/同名拒绝及环境断言源码已补；其它regex/collation/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-33 | 已接线；CONCAT / text与bytea的 ||，运行未验 | 独立 scalar 身份接标准 Concat Function/Operator provider，保 NULL policy、实际参数 Cast 和 BLOB 域 | metadata/ABI签名/codec/LP/NULL/Unicode/变参/子查询与拒绝断言源码已补；完整函数类型和执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-32 | 已接线；BIT_LENGTH，运行未验 | PG 名称/scalar contract 接标准 BitLength，复用原生 UTF-8 字节/BLOB 内核和公开 INTEGER Cast | metadata/LP/Unicode字节对照、关系消费、NULL及arity拒绝断言源码已补；其它 scalar/类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-31 | 已接线；派生 LATERAL 中的相关 VALUES，运行未验 | v24 完整 parent/prefix 保行内 OuterReference；标准逐行 Project/Union 不求值，前端使用整图分析 | codec/ABI/分析/捕获/重复/NULL/单行及拒绝断言源码已补；直接 VALUES/函数 lateral、完整类型与执行仍归 LP-BOUND-03/07/10 |

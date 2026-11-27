@@ -673,6 +673,8 @@ Sum 的 nullable=true/defaultResult=None；结果类型由 DuckDB 实际绑定�
 <a id="apply-function-expression"></a>
 ## ApplyFunctionExpression 与原生标量定义
 
+PG bound LIKE 的完整 escape 表达式也使用同一标准节点，但 read 准入只限专用固定 builtin 证明，见 [LP-BOUND-34](planning-kernel.md#bound-like)；不放开通用 UDF。该接线未编译或运行。
+
 [ApplyFunctionExpression](../../modules/query/catalyst/include/lemo/catalyst/expressions/apply_function_expression.hpp)及[实现](../../modules/query/catalyst/src/expressions/apply_function_expression.cpp)按固定 Spark 4.0.1 `ApplyFunctionExpression.scala` 移植规划节点。function 声明输入类型序列、结果类型/NULL 性、名称及确定性；节点保留源 UserDefinedExpression / ImplicitCastInputTypes 角色，供 PullOutNondeterministic、EliminateSorts 及类型规则实际识别；deterministic 合并所有 children，foldable 为 deterministic 且所有孩子 foldable，不因 throwable 自动取消折叠。复制保留 function 定义身份并替换完整 children，覆盖零参数及多参数的长期描述。实际读取 `DataSourceV2FunctionSuite.scala` 的 SPARK-37957/44930：函数或任一参数非确定性向外传播，确定性 strlen('abc') 可折叠；上游 suite 未运行。
 
 [NativeScalarFunction / NativeScalarCallable](../../modules/query/catalyst/include/lemo/catalyst/expressions/native_callable.hpp)提供后端定义元信息，无 Connection、函数指针、行状态或求值方法。已有 unary callable 为通用接口的特化，保留对象节点调用合同；不同定义不凭同名/同签名当作相等。Apply 节点检查完整参数序列、精确原生类型及嵌套 annotations；类型/数量改写不符时未解析，等待分析阶段明确原生重绑/转换，而非自行计算或静默改类型。完整 ImplicitCastInputTypes 分析批次仍未迁入。
@@ -1159,7 +1161,7 @@ StringRegexExpression保留BinaryExpression/Predicate/ImplicitCastInputTypes角�
 
 LIKE_FAMLIY原枚举、ExprId引用、结构/语义比较及hash、with_new_children/clone和原Origin/tag保留；with_new_patterns产生同一具体类的新节点并保存child和Origin/tag。Like escape完整16bit进入身份/code/JSON；BMP SQL/display复用Literal字符串展示，孤立surrogate无法无损显示为原生UTF8 SQL，明确拒绝sql/simple_string，仍能复制并显示数值元信息。MultiLike.sql沿源继承Expression.sql，只展示child，不是可恢复完整计划或执行SQL；patterns由arg/code/JSON保留。未将这种源展示边界当作丢失构造身份。
 
-真实内部消费者是Project/Filter与既有Expression/QueryPlan树、AttributeSet、类型检查/剪枝、canonical/semantic身份。原始未绑定节点仍由CatalystExpressionCompiler明确拒绝；新增[Like原生接缝](../../modules/query/native_planning/src/catalyst_binding/catalyst_like.cpp)及[compiler](../../modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp)消费合格不可变provider，当前plain资格已有本批集中验证。单Like使用固定DuckDB三参like_escape保留默认/自定义ASCII escape，而非误用无默认escape的两参LIKE。输入限定精确plain VARCHAR、无annotations/alias、default_collation为空，未资格域明确拒绝；没有扩大PG/函数注册或默认Optimizer入口。
+真实内部消费者是Project/Filter与既有Expression/QueryPlan树、AttributeSet、类型检查/剪枝、canonical/semantic身份。原始未绑定节点仍由CatalystExpressionCompiler明确拒绝；新增[Like原生接缝](../../modules/query/native_planning/src/catalyst_binding/catalyst_like.cpp)及[compiler](../../modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp)消费合格不可变provider，当前plain资格已有本批集中验证。单Like使用固定DuckDB三参like_escape保留默认/自定义ASCII escape，而非误用无默认escape的两参LIKE。输入限定精确plain VARCHAR、无annotations/alias、default_collation为空，未资格域明确拒绝；PG bound LIKE/NOT LIKE 的接线与三参数适配续接见 [LP-BOUND-34](planning-kernel.md#bound-like)，不据本节旧验证认证该入口；默认 unresolved function/Optimizer 组装域不因此闭合。
 
 四Multi节点保持原类；backend在同一原生表达式中构造list_extract(list_transform(list_value(input), lambda x: CASE WHEN x IS NULL THEN NULL ELSE 多模式原生三值AND/OR END),1)。非NULL空集合ALL/NotLikeAll为true、ANY/NotLikeAny为false；NULL输入仍NULL，NotLike逐pattern否定；输入只有list_value的一个外部槽位，lambda局部x可以重复引用但不重复计算原child。这是DuckDB内部标量组合，不是关系算子间导出/导入/物化。所有匹配、向量/内存及局部状态归DuckDB，无C++逐行matcher/regex或数据codec。
 
@@ -1172,7 +1174,7 @@ LIKE_FAMLIY原枚举、ExprId引用、结构/语义比较及hash、with_new_chil
 | expressions/native / Like完整原生执行 | 后续LikeSimplification和Task compiler实际需要二元Like及四类MultiLike的完整输入与输出合同；需DuckDB独占匹配/局部状态并核绑定环境、collation、escape、NULL/空/错误及重执行。plain原生provider已实现并有真实原生执行/Task消费证据；完整collation/多字节escape/annotations与其它类型仍缺资格，不以C++ regex或共享逐值serde补洞 |
 | optimizer / LikeSimplification原规则 | 固定`expressions.scala:751–837`五种普通模式与四Multi分支、cheap-child、balanced predicate及获批资格已在[真实Rule](catalyst-rules.md#like-simplification-qualification)实现并验证；原Operator默认组仍拒绝，剩余资格/域待办归该owner |
 | qualification / native与源改写资格 | 固定 DuckDB 2.0.0 的 `like.cpp`已核归档摘要与bootstrap固定声明一致；两参LIKE无默认escape，三参like_escape仅接受≤1字节escape；不能直接绑定两参冒充源默认反斜杠。现有StringPredicate原生collation准备不一致，不能假定Like→EndsWith等在所有collation等价。原规则prefix.length+suffix.length采用Java UTF16长度，而Length采用numChars；补充平面长度、普通prefixsuffix复制volatile输入和NULL消除已有[真实资格反例及获批适配](catalyst-rules.md#like-simplification-qualification)，不再仅称静态风险；未证明Spark默认链有缺陷。其余Multi/非法残留模式错误域继续核证；对应Rule及获批保护已实施，额外域仍按原owner补齐 |
-| expressions/frontend / parser与展示边界 | expressionToEscapeChar常量提取/诊断、ILike/RLike其它家族、PG/函数注册及全collation域未由此迁入；沿实际调用方独立补齐，不能借新节点名声称SQL已可用。孤立surrogate SQL展示属语言适配未支持域，身份保留；不扩成新数据codec |
+| expressions/frontend / parser与展示边界 | PG bound Like/NotLike 及非固定 escape 已按 LP-BOUND-34 接线；Spark parser 的 expressionToEscapeChar 诊断、ILike/RLike其它家族、默认函数注册及全collation域未因此闭合。孤立surrogate SQL展示属语言适配未支持域，身份保留；不扩成新数据codec |
 
 独立代理逐文件核对新增节点、测试、注册及固定源，未发现可操作问题；共享checkout独立上下文审阅，未声称源码/机器隔离。不据新增节点数量计算模块完成度，LP/表达式和Optimizer仍为移植中，原PushFoldable等已记录语义失败不因本批通过消失。
 

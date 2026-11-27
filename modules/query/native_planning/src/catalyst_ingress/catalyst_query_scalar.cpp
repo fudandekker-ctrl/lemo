@@ -12,6 +12,9 @@
 #include "lemo/native_planning/catalyst_type_coercion.hpp"
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
 #include "lemo/native_planning/catalyst_concat.hpp"
+#include "lemo/native_planning/catalyst_like.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/native_planning/catalyst_string_unary.hpp"
 #include "lemo/plan/native_subquery.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
@@ -382,6 +385,31 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             result=c::NodeFactory<c::CaseWhen>::make(access,branches,results.back());
         }
         require(!result->check_input_data_types().is_failure(),"Catalyst ingress CASE result types are not aligned");
+        return result;
+    }
+    if(value->kind==ExpressionKind::Scalar && (value->name=="like" || value->name=="not_like")) {
+        require(value->children.size()==2 || value->children.size()==3,"Catalyst ingress LIKE arity");
+        auto left=scalar(value->children[0],visible),pattern=scalar(value->children[1],visible);
+        c::Expression::Ptr result;
+        std::optional<char16_t> fixed;
+        c::Expression::Ptr escape;
+        if(value->children.size()==2)fixed=u'\\';
+        else {
+            escape=scalar(value->children[2],visible);
+            if(const auto literal=access.cast<const c::Literal>(escape)) {
+                if(literal->data_type()==d::LogicalType::VARCHAR && !literal->value().IsNull()) {
+                    const auto text=literal->value().GetValue<std::string>();
+                    if(text.size()==1 && static_cast<unsigned char>(text[0])<=0x7f)fixed=static_cast<char16_t>(static_cast<unsigned char>(text[0]));
+                }
+            }
+        }
+        if(fixed)result=bind_native_like(connection_,c::NodeFactory<c::Like>::make(access,left,pattern,*fixed));
+        else {
+            c::Expression::Children children{left,pattern,escape};std::vector<c::AnnotatedType> types;
+            for(const auto &child:children)types.emplace_back(child->data_type(),child->type_annotations());
+            result=c::NodeFactory<c::ApplyFunctionExpression>::make(access,bind_native_like_function(connection_,std::move(types)),std::move(children));
+        }
+        if(value->name=="not_like") {consume_entries(1);result=c::NodeFactory<c::Not>::make(access,result);}
         return result;
     }
     if(value->kind==ExpressionKind::Scalar && (value->name=="concat" || value->name=="concat_operator")) {

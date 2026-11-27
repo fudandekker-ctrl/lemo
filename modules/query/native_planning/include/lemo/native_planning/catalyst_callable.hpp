@@ -16,6 +16,11 @@ catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &, const std
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scalar_function(
     duckdb::Connection &, const std::string &schema, const std::string &name,
     std::vector<catalyst::AnnotatedType> arguments);
+// Qualified three-argument LIKE builtin for SQL escape expressions that the
+// fixed-char standard Like node cannot represent. No generic UDF admission.
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_like_function(
+    duckdb::Connection &, std::vector<catalyst::AnnotatedType>);
+bool is_native_like_function(const catalyst::NativeScalarFunction &);
 // Empty optional means no key transformation is needed. Nonempty definitions
 // preserve the native collation key and must be paired with first(original).
 std::optional<catalyst::NativeCallablePtr> bind_native_grouping_callable(duckdb::Connection &, catalyst::AnnotatedType);
