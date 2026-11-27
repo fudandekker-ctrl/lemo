@@ -1448,6 +1448,26 @@ void duckdb_aggregate_output_types(d::Connection &connection) {
     for (const auto &name:{"min","max"})
         verify(name,{TypeKind::Decimal,7,2},{TypeKind::Decimal,38,2},d::LogicalType::DECIMAL(7,2));
     verify("sum",{TypeKind::BigInt},{TypeKind::Decimal,38,0},d::LogicalType::HUGEINT);
+
+    const DataType numeric{TypeKind::Decimal,38,0};
+    auto arithmetic_query=test::scan_query_fixture("numeric_aggregate",TableDefinition({},{{1,"v",{TypeKind::BigInt},true}}));
+    auto &block=arithmetic_query.native_blocks[0];
+    block.aggregation=true;
+    block.aggregates={{"sum",numeric,{test::query_column(arithmetic_query,1,"v")},false,{}}};
+    BoundExpression add{ExpressionKind::Add,numeric,true};
+    add.children={test::aggregate_reference(numeric,1),integer_expression(1)};
+    test::query_outputs(arithmetic_query,{{"total",std::make_shared<const BoundExpression>(add)}});
+    const auto public_result=planning_cast<const c::Project>(build_catalyst_query(connection,arithmetic_query));
+    const auto native_result=planning_cast<const c::Project>(public_result->child());
+    const auto native_add=planning_cast<const c::Add>(planning_cast<const c::Alias>(native_result->project_list()[0])->child());
+    check(native_add && native_add->binding_matches_input() && planning_cast<const c::Literal>(native_add->right()) &&
+        native_add->right()->data_type()==d::LogicalType::HUGEINT && native_add->data_type()==d::LogicalType::HUGEINT &&
+        public_result->output()[0]->data_type()==d::LogicalType::DECIMAL(38,0),
+        "integer SUM arithmetic freezes its widened literal and keeps native HUGEINT until the public result");
+    add.type={TypeKind::Decimal,37,0};
+    test::query_outputs(arithmetic_query,{{"total",std::make_shared<const BoundExpression>(add)}});
+    rejects([&]{build_catalyst_query(connection,arithmetic_query);},"scalar type disagrees with PG descriptor");
+
 }
 // Preserve heterogeneous operands exactly as the PG producer does. The older
 // comparison_expression fixture already inserts casts and cannot expose this
@@ -1668,6 +1688,53 @@ void union_window_consumers(d::Connection &connection) {
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
     }
 }
+void union_join_consumers(d::Connection &connection) {
+    const TableDefinition source({"union-join-must-not-open.parquet"},
+        {{1,"grp",{TypeKind::BigInt},false},{2,"key",{TypeKind::BigInt},false},{3,"value",{TypeKind::BigInt},true}});
+    for(unsigned profile=0;profile<12;++profile)
+    for(auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
+        const auto query=test::union_join_consumer_query(source,profile,kind);
+        const auto plan=build_catalyst_query(connection,query);
+        size_t unions=0,joins=0,exports=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto united=planning_cast<const c::Union>(node)) {
+                ++unions;check(united->output()[1]->data_type()==d::LogicalType::HUGEINT,
+                    "Join must consume the actual UNION payload without the public bridge");
+            }
+            if(const auto join=planning_cast<const c::Join>(node)) {
+                ++joins;check(join->left()->output().size()==3 && join->right()->output().size()==3,
+                    "UNION Join must keep the full independent left/right layouts");
+                for(const auto &l:join->left()->output())for(const auto &r:join->right()->output())
+                    check(l->expr_id()!=r->expr_id(),"repeated UNION recipes must have independent Join input identities");
+                const auto &outer=query.native_blocks.back();
+                for(size_t side=0;side<2;++side) {
+                    const auto attrs=side?join->right()->output():join->left()->output();
+                    for(size_t i=0;i<attrs.size();++i) {
+                        const auto &field=outer.inputs[side].schema[i];
+                        check(attrs[i]->data_type()==(field.name=="w" && !((profile==1 && side==1) || (profile==2 && side==0))?
+                            d::LogicalType::HUGEINT:decode_duckdb_type(field.type)),"Join changed its actual per-side native type");
+                        const bool extended=kind==NativeJoinKind::Full || (side==0?kind==NativeJoinKind::Right:kind==NativeJoinKind::Left);
+                        check(join->output()[side*3+i]->nullable()==(attrs[i]->nullable() || extended),
+                            "UNION outer Join must preserve the original NULL extension boundary");
+                    }
+                }
+            }
+            for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &value) {
+                if(const auto cast=planning_cast<const c::Cast>(value))
+                    if(cast->child()->data_type()==d::LogicalType::HUGEINT && cast->data_type()==d::LogicalType::DECIMAL(38,0)) {
+                        ++exports;check(node==plan && cast->native_binding(),"public bridge must stay above UNION and Join/ON computation");
+                    }
+            });
+        });
+        check(joins==1 && unions==(profile==1 || profile==2?1u:profile==4?3u:2u) && exports==(profile==1 || profile==2?1u:2u),
+            "UNION Join lost its independent occurrences or final public bridges");
+        const auto &schema=query.native_blocks.back().output_schema;
+        for(size_t i=0;i<schema.size();++i)check(plan->output()[i]->data_type()==decode_duckdb_type(schema[i].type) &&
+            plan->output()[i]->nullable()==schema[i].nullable,"UNION Join changed its public type/nullability contract");
+        validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+    }
+}
 void source_free(d::Connection &connection) {
     TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
     test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
@@ -1689,7 +1756,7 @@ int main(int argc,char **argv) {
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
                 {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
-                 {"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"source_free",source_free}};
+                 {"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;
             for(const auto &test:cases)try { test.second(connection); }
             catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }

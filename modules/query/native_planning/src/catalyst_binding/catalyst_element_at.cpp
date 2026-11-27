@@ -463,6 +463,63 @@ Native bind_native_array_join(d::Connection &connection, Native array, Native de
     for (auto index : captures) args.push_back(reference(input_types[index], index));
     return invoke(connection, std::move(outer), std::move(args));
 }
+Native bind_native_array_compact(d::Connection &connection, Native array) {
+    if (!array) throw std::invalid_argument("ArrayCompact requires its array");
+    const auto original = array->GetReturnType();
+    if (original.id() != d::LogicalTypeId::LIST && original.id() != d::LogicalTypeId::ARRAY)
+        throw std::invalid_argument("ArrayCompact requires a prepared array");
+    const auto output = original.id() == d::LogicalTypeId::LIST ? original :
+        d::LogicalType::LIST(d::ArrayType::GetChildType(original));
+    const auto element = d::ListType::GetChildType(output);
+    auto predicate = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NOT_NULL, d::LogicalType::BOOLEAN);
+    predicate->GetChildrenMutable().push_back(reference(element, 0));
+    array = bind_native_cast(connection, std::move(array), output);
+    return bind_native_list_filter(connection, std::move(array), std::move(predicate), 1);
+}
+Native bind_native_sort_array(d::Connection &connection, Native array, Native ascending,
+        const std::vector<d::LogicalType> &input_types) {
+    if (!array || !ascending) throw std::invalid_argument("SortArray requires both operands");
+    const auto type = array->GetReturnType();
+    if ((type.id() != d::LogicalTypeId::LIST && type.id() != d::LogicalTypeId::ARRAY) ||
+            !ascending->GetReturnType().EqualsIncludingCollation(d::LogicalType::BOOLEAN))
+        throw std::invalid_argument("SortArray requires a prepared array and BOOLEAN direction");
+    const auto element = type.id() == d::LogicalTypeId::LIST ? d::ListType::GetChildType(type) : d::ArrayType::GetChildType(type);
+    std::vector<d::idx_t> captures;
+    input_references(*ascending, [&](d::BoundReferenceExpression &ref) {
+        const auto index = ref.Index();
+        if (index >= input_types.size() || !ref.GetReturnType().EqualsIncludingCollation(input_types[index]))
+            throw std::invalid_argument("SortArray direction differs from lexical input layout");
+        if (std::find(captures.begin(), captures.end(), index) == captures.end()) captures.push_back(index);
+    });
+    input_references(*ascending, [&](d::BoundReferenceExpression &ref) {
+        ref.IndexMutable() = captures.size() - 1 -
+            (std::find(captures.begin(), captures.end(), ref.Index()) - captures.begin());
+    });
+    // Native comparator slots are [right,left,direction capture]. The same
+    // recursive NULL-first key used by ArrayMin/Max preserves nested ordering.
+    auto left = array_extremum_order_key(connection, reference(element, 1));
+    auto right = array_extremum_order_key(connection, reference(element, 0));
+    auto less = bind_native_comparison(connection, left->Copy(), right->Copy(), d::ExpressionType::COMPARE_LESSTHAN);
+    auto greater = bind_native_comparison(connection, std::move(left), std::move(right), d::ExpressionType::COMPARE_GREATERTHAN);
+    Native positive = d::make_uniq<d::BoundCaseExpression>(reference(d::LogicalType::BOOLEAN, 2),
+        constant(d::Value::INTEGER(1)), constant(d::Value::INTEGER(-1)));
+    Native negative = d::make_uniq<d::BoundCaseExpression>(reference(d::LogicalType::BOOLEAN, 2),
+        constant(d::Value::INTEGER(-1)), constant(d::Value::INTEGER(1)));
+    Native comparator = d::make_uniq<d::BoundCaseExpression>(std::move(greater), std::move(positive), constant(d::Value::INTEGER(0)));
+    comparator = d::make_uniq<d::BoundCaseExpression>(std::move(less), std::move(negative), std::move(comparator));
+    d::vector<Native> sort_captures; sort_captures.push_back(reference(d::LogicalType::BOOLEAN, 0));
+    auto sorted = bind_native_list_sort(connection, reference(type, 1), std::move(comparator), false, std::move(sort_captures));
+    Native body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(d::LogicalType::BOOLEAN, 0)),
+        constant(d::Value(type)), std::move(sorted));
+    d::vector<Native> inner;
+    inner.push_back(reference(type, captures.size())); inner.push_back(std::move(ascending));
+    auto selected = invoke(connection, std::move(body), std::move(inner));
+    Native guarded = d::make_uniq<d::BoundCaseExpression>(null_test(reference(type, captures.size())),
+        constant(d::Value(type)), std::move(selected));
+    d::vector<Native> outer; outer.push_back(std::move(array));
+    for (auto capture : captures) outer.push_back(reference(input_types[capture], capture));
+    return invoke(connection, std::move(guarded), std::move(outer));
+}
 Native bind_native_array_insert(d::Connection &connection, Native array, Native position, Native item,
         bool legacy, const std::vector<d::LogicalType> &input_types) {
     if (!array || !position || !item) throw std::invalid_argument("array insertion requires all three operands");

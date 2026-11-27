@@ -234,8 +234,14 @@ def main():
             actual_join = Counter(map(tuple, query(grouped_join)))
             assert actual_join == expected_join, (grouped_join, actual_join, expected_join)
             if a.native_planning:
+                sum_sql = 'SELECT SUM(amount)+1 FROM business.input'
+                rows, errors, description, _ = client.query(sum_sql)
+                assert not errors and rows == [['41']], (sum_sql, rows, errors)
+                assert description and struct.unpack_from('!H', description)[0] == 1, description
+                field_offset = description.index(b'\0', 2) + 1
+                _, _, type_oid, _, typmod, _ = struct.unpack_from('!IhIhih', description, field_offset)
+                assert (type_oid, typmod) == (1700, (38 << 16) + 4), (type_oid, typmod)
                 for sql, expected_rows in [
-                    ('SELECT SUM(amount)+1 FROM business.input', [['41']]),
                     ('SELECT SUM(amount) FROM business.input WHERE false', [[None]]),
                     ('SELECT SUM(amount) FROM business.input WHERE user_id=2', [[None]]),
                     ('SELECT s+1 FROM (SELECT SUM(amount) AS s FROM business.input) q', [['41']]),

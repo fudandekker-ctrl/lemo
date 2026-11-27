@@ -137,7 +137,7 @@ PG 已解析的排序表达式不应在 master 中重新解释为列序号，参
 
 对应既有 DuckDB 2.0.0 依据为 `group_by_node.hpp`、`transform_expression.cpp`、`base_select_binder.cpp::BindGroupingFunction`、`plan_aggregate.cpp`、`physical_hash_aggregate.cpp`、`radix_partitioned_hashtable.cpp`、`grouping_sets_optimizer.cpp`，及 `grouping.test/multiple_empty_grouping_sets.test`。PG 17.4 `expand_grouping_sets` 保留集合语义；Spark v4.0.1 `Analyzer.scala::ResolveGroupingAnalytics` 的 Expand/nullable/位图机制仅为语义对照，本项目不移植本地 Expand 内核。可选分布策略及关闭后的保守路径统一见[优化器策略](optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。
 
-GroupingSets 展开后的 CTE/UNION/聚合可能产生原生 HUGEINT 中间值。DuckDB 2.0.0 `sum.cpp::GetSumAggregateNoOverflow` 允许整数 SUM 返回 HUGEINT；不能为跨边界方便而提前窄化。候选边界须核对可无损交接的内部布局与公开 Schema，保留最终 CAST 和合法完整区域回退，具体合同见[内部宽整数与已展开 GroupingSets](../design/planning/operators.md#内部宽整数与已展开-groupingsets)。以上归位既有源码依据，未重新审计或运行上游测试；历史小规模计时和测试轮次不作为当前制品证据。
+GroupingSets 展开后的 CTE/UNION/聚合可能产生原生 HUGEINT 中间值。DuckDB 2.0.0 `sum.cpp::GetSumAggregateNoOverflow` 允许整数 SUM 返回 HUGEINT；不能为跨边界方便而提前窄化。由 DuckDB 绑定为 HUGEINT 的加减乘保留宽整数，PG 的 NUMERIC(38,0) 描述由公开结果边界落实。候选边界须核对可无损交接的内部布局与公开 Schema，保留最终 CAST 和合法完整区域回退，具体合同见[内部宽整数与已展开 GroupingSets](../design/planning/operators.md#内部宽整数与已展开-groupingsets)。以上归位既有源码依据，未重新审计或运行上游测试；历史小规模计时和测试轮次不作为当前制品证据。
 
 ## 窗口帧、取值与绑定依据
 
