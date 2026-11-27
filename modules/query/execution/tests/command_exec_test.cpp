@@ -26,6 +26,7 @@
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/refresh_table_exec.hpp"
+#include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
@@ -765,6 +766,61 @@ void refresh_table_definition(Borrow<Session> session) {
     rejects<std::invalid_argument>([&] { make<Refresh>(session, capability, std::shared_ptr<const c::Identifier>{}, callback); });
     rejects<std::invalid_argument>([&] { make<Refresh>(session, capability, ident, e::UnitFunction0::Ptr{}); });
 }
+void drop_table_definition(Borrow<Session> session) {
+    using Drop = e::datasources::v2::DropTableExec;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Drop>);
+    static_assert(std::is_same_v<decltype(std::declval<const Drop &>().run()), e::CollectedPlanResult::Ptr>,
+        "DropTable source run is public, unlike most other V2 commands");
+    auto access = e::CurrentAccess::get();
+    auto catalog = make<DefinitionTableCatalog>("catalog");
+    auto capability = access.cast<const c::TableCatalog>(catalog);
+    auto callback = make<DefinitionUnitFunction>(catalog);
+    auto ident = c::Identifier::of({"a.b", "MixedCase"}, "TableName");
+    auto plan = make<Drop>(session, capability, ident, true, true, callback);
+    check(access.same_identity(plan->catalog(), catalog) && plan->ident()->equals(*ident) &&
+        plan->if_exists() && plan->purge() && plan->invalidate_cache() == callback &&
+        plan->children().empty() && plan->output().empty() && plan->expressions().empty() &&
+        plan->produced_attributes().empty() && plan->references().empty(),
+        "DropTable preserves its five source fields and empty leaf/output/expression contracts");
+    auto copied = access.cast<const Drop>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() &&
+        access.same_identity(copied->catalog(), catalog) && copied->ident()->equals(*ident) &&
+        copied->if_exists() && copied->purge() && copied->invalidate_cache() == callback && copied->session() == session,
+        "DropTable clone keeps both flags, callback/catalog identities, identifier value and inherited Session");
+    auto same = make<Drop>(session, capability, c::Identifier::of({"a.b", "MixedCase"}, "TableName"), true, true, callback);
+    auto other_catalog = make<DefinitionTableCatalog>("catalog");
+    auto other_identity = make<Drop>(session, access.cast<const c::TableCatalog>(other_catalog), ident, true, true, callback);
+    auto other_ident = make<Drop>(session, capability, c::Identifier::of({"a", "b", "MixedCase"}, "TableName"), true, true, callback);
+    auto another_function = make<DefinitionUnitFunction>(catalog);
+    auto other_callback = make<Drop>(session, capability, ident, true, true, another_function);
+    check(same->fast_equals(*plan) && same->hash_code() == plan->hash_code() &&
+        !other_identity->fast_equals(*plan) && !other_ident->fast_equals(*plan) && !other_callback->fast_equals(*plan),
+        "DropTable compares identifiers by value and catalog/invalidation callbacks by identity");
+    for (bool if_exists : {false, true}) for (bool purge : {false, true}) {
+        auto variant = make<Drop>(session, capability, ident, if_exists, purge, callback);
+        check(variant->if_exists() == if_exists && variant->purge() == purge &&
+            variant->fast_equals(*plan) == (if_exists && purge), "DropTable ifExists and purge remain independent source parameters");
+        bool unsupported = false;
+        try { variant->run(); }
+        catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()).find("DropTableExec execution is not implemented") != std::string::npos;
+        }
+        check(unsupported, "DropTable public run explicitly mocks every flag combination");
+    }
+    int expression_visits = 0;
+    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
+    check(expression_visits == 0 && mapped->fast_equals(*plan), "DropTable has no expression-valued constructor fields");
+    bool unsupported = false;
+    try { plan->execute_collect(); }
+    catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()).find("DropTableExec execution is not implemented") != std::string::npos;
+    }
+    check(unsupported && catalog->calls == 0 && other_catalog->calls == 0 && callback->calls == 0 && another_function->calls == 0,
+        "DropTable command entry and direct run mocks never inspect/delete tables or invalidate caches");
+    rejects<std::invalid_argument>([&] { make<Drop>(session, Borrow<c::TableCatalog>{}, ident, false, false, callback); });
+    rejects<std::invalid_argument>([&] { make<Drop>(session, capability, std::shared_ptr<const c::Identifier>{}, false, false, callback); });
+    rejects<std::invalid_argument>([&] { make<Drop>(session, capability, ident, false, false, e::UnitFunction0::Ptr{}); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -778,6 +834,7 @@ void contracts(){
     create_namespace_definition(session);
     describe_namespace_definition(session);
     refresh_table_definition(session);
+    drop_table_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
