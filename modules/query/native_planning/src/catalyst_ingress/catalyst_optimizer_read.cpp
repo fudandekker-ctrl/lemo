@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_set_operations.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/native_planning/catalyst_map.hpp"
 #include "lemo/catalyst/expressions/element_at.hpp"
@@ -698,13 +699,16 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         const auto except=c::CurrentAccess::get().cast<const c::Except>(node);
         if (intersect || except) {
             if (phase == c::OptimizerReadPhase::After)
-                unsupported("native read DISTINCT set operation must be lowered by the original Replace Operators batch");
+                unsupported("native read set operation must be lowered by the original Replace Operators batch");
             for (const auto &child:node->children()) visit(child);
             require(node->resolved() && !node->is_streaming(),
-                "native read DISTINCT set operation requires aligned, separate bound input occurrences");
-            if (!native_distinct_key_attributes(node->children()[0]->output()) ||
-                    !native_distinct_key_attributes(node->children()[1]->output()))
-                unsupported("native read DISTINCT set operation requires its actual INTEGER/BIGINT result tuple");
+                "native read set operation requires aligned, separate bound input occurrences");
+            const bool all = intersect ? intersect->is_all() : except->is_all();
+            for (const auto &child : node->children()) {
+                const auto keys = child->output();
+                if (all ? !native_all_set_key_attributes(keys) : !native_distinct_key_attributes(keys))
+                    unsupported("native read set operation requires qualified actual result keys");
+            }
             return;
         }
         if (exact<c::Union>(*node)) {
