@@ -658,6 +658,12 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         std::vector<d::unique_ptr<d::Expression>> arguments;
         for(const auto &child:repeat->children())arguments.push_back(compile_child(child));
         result=compile_native_repeat_function(connection_,*repeat->function(),std::move(arguments));
+    } else if (auto instr = access.cast<const c::StringInstr>(expression)) {
+        if(!instr->binding_matches_input() || !is_native_instr_function(*instr->function()))
+            throw std::invalid_argument("StringInstr requires its qualified native definition");
+        std::vector<d::unique_ptr<d::Expression>> arguments;
+        for(const auto &child:instr->children())arguments.push_back(compile_child(child));
+        result=compile_native_instr_function(connection_,*instr->function(),std::move(arguments));
     } else if (auto substring = access.cast<const c::Substring>(expression)) {
         if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
             throw std::invalid_argument("Substring requires its qualified native definition");

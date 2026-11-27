@@ -43,6 +43,11 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         if(!repeat->binding_matches_input() || !is_native_repeat_function(*repeat->function()))
             throw std::invalid_argument("StringRepeat requires its qualified native definition");
         (void)restore_native_scalar_function(connection,*repeat->function());
+    } else if (kind == typeid(c::StringInstr)) {
+        const auto instr=access.cast<const c::StringInstr>(expression);
+        if(!instr->binding_matches_input() || !is_native_instr_function(*instr->function()))
+            throw std::invalid_argument("StringInstr requires its qualified native definition");
+        (void)restore_native_scalar_function(connection,*instr->function());
     } else if (kind == typeid(c::Substring)) {
         const auto substring=access.cast<const c::Substring>(expression);
         if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))

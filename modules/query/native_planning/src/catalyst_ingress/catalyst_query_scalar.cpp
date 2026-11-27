@@ -557,6 +557,20 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         if(greatest)return bind_native_greatest(connection_,c::NodeFactory<c::Greatest>::make(access,children));
         return bind_native_least(connection_,c::NodeFactory<c::Least>::make(access,children));
     }
+    if(value->kind==ExpressionKind::Scalar && value->name=="strpos") {
+        require(value->children.size()==2,"Catalyst ingress STRPOS arity");
+        auto str=scalar(value->children[0],visible),substr=scalar(value->children[1],visible);
+        for(const auto &child:{str,substr})
+            require(child->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !child->type_annotations(),
+                "Catalyst ingress STRPOS requires plain VARCHAR inputs");
+        auto definition=bind_native_instr_function(connection_,{
+            {str->data_type(),str->type_annotations()},{substr->data_type(),substr->type_annotations()}});
+        auto result=c::NodeFactory<c::StringInstr>::make(access,str,substr,std::move(definition));
+        // Match the established TextPosition alias in the native analysis Binder.
+        consume_entries(1);
+        return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
+            c::NodeFactory<c::Cast>::make(access,result,d::LogicalType::INTEGER));
+    }
     if(value->kind==ExpressionKind::Scalar && value->name=="repeat") {
         require(value->children.size()==2,"Catalyst ingress REPEAT arity");
         auto str=scalar(value->children[0],visible),times=scalar(value->children[1],visible);

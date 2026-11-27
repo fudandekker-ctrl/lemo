@@ -60,6 +60,23 @@ TypeCheckResult StringRepeat::check_input_data_types() const {
     if(!binding_matches_input())return {TypeCheckResult::Kind::Failure,"NATIVE_STRING_REPEAT_NOT_BOUND",{}};
     return {};
 }
+bool StringInstr::binding_matches_input() const {
+    if(!function() || !children_resolved())return false;
+    std::vector<AnnotatedType> types;
+    for(const auto &child:children())types.emplace_back(child->data_type(),child->type_annotations());
+    return function()->input_types()==types && function()->result_type()==AnnotatedType{data_type(),type_annotations()};
+}
+StringInstr::InputTypes StringInstr::input_types() const {
+    if(function()) {
+        InputTypes result;for(const auto &type:function()->input_types())result.push_back(NativeInputType::exact(type.native_type));return result;
+    }
+    return {NativeInputType::string(),NativeInputType::string()};
+}
+TypeCheckResult StringInstr::check_input_data_types() const {
+    const auto result=Base::check_input_data_types();if(result.is_failure())return result;
+    if(!binding_matches_input())return {TypeCheckResult::Kind::Failure,"NATIVE_STRING_INSTR_NOT_BOUND",{}};
+    return {};
+}
 bool CaseConversionExpression::binding_matches_input() const {
     if(!this->function() || !child()->resolved() || this->function()->kind()!=kind())return false;
     const auto inputs=this->function()->input_types();

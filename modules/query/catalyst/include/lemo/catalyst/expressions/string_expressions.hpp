@@ -247,6 +247,51 @@ protected:
 private:
     const Fields fields_;
 };
+// Spark StringInstr shape; the native definition retains its BIGINT result.
+// PG strpos has a separate, explicitly bound INTEGER alias boundary.
+class StringInstr final : public ImplicitCastInputTypesExpression<BinaryExpression> {
+    using Base = ImplicitCastInputTypesExpression<BinaryExpression>;
+    using Fields = PlanningFields<cppgc::Member<const NativeScalarFunction>>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; Fields fields; };
+    friend struct NodeFactory<StringInstr>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr str, Ptr substr,
+            PlanningBorrow<const NativeScalarFunction> function = {}) {
+        auto origin=capture_origin();
+        auto children=BinaryLike<Expression>::prepare_children(access,{str,substr});
+        return {std::move(origin),std::move(children),Fields(std::make_tuple(access.member(function)))};
+    }
+public:
+    StringInstr(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
+    PlanningBorrow<const NativeScalarFunction> function() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<0>()); }
+    bool binding_matches_input() const;
+    InputTypes input_types() const override;
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override { return function()?function()->result_type().native_type:duckdb::LogicalType::INTEGER; }
+    TypeAnnotationsPtr type_annotations() const override { return function()?function()->result_type().annotations:TypeAnnotationsPtr{}; }
+    bool null_intolerant() const override { return true; }
+    bool deterministic() const override { return binding_matches_input() && function()->deterministic() && Expression::deterministic(); }
+    bool foldable() const override { return deterministic() && BinaryExpression::foldable(); }
+    bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
+    std::string node_name() const override { return "StringInstr"; }
+    std::string pretty_name() const override { return "instr"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code()+","+right()->as_code(); }
+    JsonFields json_fields() const override { return {{"str",left()->to_json()},{"substr",right()->to_json()}}; }
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
+protected:
+    Ptr copy_with_children(Children children) const override {
+        if(children.size()!=2)throw std::invalid_argument("StringInstr arity");
+        auto access=execution::CurrentAccess::get();return NodeFactory<StringInstr>::make(access,children[0],children[1],function());
+    }
+    bool same_parameters(const Expression &other) const override {
+        const auto &node=static_cast<const StringInstr &>(other);
+        return bool(function())==bool(node.function()) && (!function() || function()->equals(*node.function()));
+    }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
+private:
+    const Fields fields_;
+};
 enum class CaseConversionKind { Upper, Lower };
 class NativeCaseConversionDefinition : public NativeScalarFunction {
 protected:
