@@ -1,6 +1,7 @@
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/object_hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/merging_sessions_exec.hpp"
+#include "lemo/execution/aggregate/updating_sessions_exec.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
@@ -312,9 +313,77 @@ void merging_sessions_definition() {
     rejects([&] { plan->execute(); }, "MergingSessionsExec execution is not implemented");
     rejects([&] { no_groups->execute(); }, "MergingSessionsExec execution is not implemented");
 }
+void updating_sessions_definition() {
+    using Update = agg::UpdatingSessionsExec;
+    static_assert(std::is_base_of_v<e::UnaryExecNode, Update>);
+    static_assert(!std::is_base_of_v<agg::BaseAggregateExec<>, Update>);
+    auto key = attr("update_key"), payload = attr("update_payload");
+    auto window = make<c::AttributeReference>("window", d::LogicalType::STRUCT({{"start", d::LogicalType::TIMESTAMP}, {"end", d::LogicalType::TIMESTAMP}}));
+    auto cosmetic = window->with_name("same_id_other_name");
+    check(!cosmetic->fast_equals(*window) && cosmetic->semantic_equals(*window), "fixture distinguishes structural and semantic session equality");
+    auto descending = make<c::SortOrder>(key, c::SortDirection::descending());
+    auto partitioning = make<c::HashPartitioning>(c::Expression::Children{key}, 4);
+    auto child = make<Input>(Attrs{window, key, payload, payload}, partitioning, c::SortOrder::Ordering{descending});
+    auto plan = make<Update>(false, std::optional<int32_t>(99), Attrs{window, key, cosmetic, window, key}, window, child);
+    check(!plan->is_streaming() && plan->num_shuffle_partitions() == std::optional<int32_t>(99) &&
+        plan->grouping_expression() == Attrs({window, key, cosmetic, window, key}) && plan->session_expression() == window && plan->child() == child,
+        "UpdatingSessions preserves five raw source parameters without filtering the public grouping field");
+    const auto ordering = plan->required_child_ordering()[0];
+    check(ordering.size() == 3 && ordering[0]->child() == key && ordering[1]->child() == key && ordering[2]->child() == window &&
+        ordering[0]->is_ascending() && ordering[0]->null_ordering() == c::NullOrdering::nulls_first(),
+        "filterNot semanticEquals removes all session references, including differently named attributes, and retains duplicate regular keys");
+    const auto required = cast<c::ClusteredDistribution>(plan->required_child_distribution()[0]);
+    check(required && required->clustering() == c::Expression::Children({key, key}) && !required->required_num_partitions() &&
+        !required->require_all_cluster_keys(), "batch distribution uses filtered keys and does not impose the streaming partition-count field");
+    check(plan->output() == child->output() && plan->output_partitioning() == partitioning && plan->output_ordering().empty() &&
+        !child->output_ordering().empty(), "source output and partitioning pass through while output ordering retains the SparkPlan default");
+    check(plan->expressions().size() == 6 && plan->references() == c::AttributeSet::from_expressions({window, key}) &&
+        !plan->references().contains(*payload) && plan->produced_attributes().empty() && plan->metrics().empty(),
+        "derived fields are not repeated Product expressions; no ReferenceAllColumns, producer or metrics trait is invented");
+    auto global = make<Update>(false, std::nullopt, Attrs{window, cosmetic, window}, window, child);
+    auto empty = make<Update>(false, std::nullopt, Attrs{}, window, child);
+    auto streaming_global = make<Update>(true, std::nullopt, Attrs{cosmetic}, window, child);
+    check(bool(cast<c::AllTuples>(global->required_child_distribution()[0])) &&
+        bool(cast<c::AllTuples>(empty->required_child_distribution()[0])) &&
+        bool(cast<c::AllTuples>(streaming_global->required_child_distribution()[0])) && global->required_child_ordering()[0].size() == 1,
+        "empty filtered keys select AllTuples before the streaming-count check and still require the session ordering key");
+    auto absent = make<Update>(false, std::nullopt, Attrs{key}, window, child);
+    check(absent->required_child_ordering()[0].size() == 2, "the source constructor does not require the session expression to occur in grouping");
+    auto strict = make<Update>(false, std::optional<int32_t>(99), plan->grouping_expression(), window, child, true);
+    check(cast<c::ClusteredDistribution>(strict->required_child_distribution()[0])->require_all_cluster_keys() &&
+        strict->fast_equals(*plan) && strict->hash_code() == plan->hash_code(), "native configuration snapshot affects the distribution but not source case-class identity");
+    auto other_count = make<Update>(false, std::optional<int32_t>(100), plan->grouping_expression(), window, child);
+    auto other_window = make<c::AttributeReference>("window", window->data_type());
+    auto other_session_field = make<Update>(false, std::optional<int32_t>(99), plan->grouping_expression(), other_window, child);
+    check(!other_count->fast_equals(*plan) && !other_session_field->fast_equals(*plan), "raw count and independent session expression participate in the source key");
+    auto clone = cast<Update>(plan->clone());
+    check(clone && clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->required_child_ordering()[0].size() == 3,
+        "clone preserves source fields and recomputes both derived descriptors");
+    auto new_child = make<Input>(Attrs{key, window}, make<c::UnknownPartitioning>(2));
+    auto replaced = cast<Update>(strict->with_new_children({new_child}));
+    check(replaced && replaced->output() == new_child->output() && replaced->output_partitioning()->num_partitions() == 2 &&
+        cast<c::ClusteredDistribution>(replaced->required_child_distribution()[0])->require_all_cluster_keys(),
+        "child copy preserves native configuration and gets new child output/partitioning");
+    auto rewritten = cast<Update>(plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
+        if (expr->fast_equals(*window)) return cosmetic;
+        return {};
+    }));
+    check(rewritten && rewritten->session_expression()->name() == "same_id_other_name" && rewritten->required_child_ordering()[0].size() == 3,
+        "Attribute-only expression fields retain their type and semantic filtering is recomputed");
+    rejects([&] { plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
+        if (expr->fast_equals(*key)) return alias(key, "wrong_field_kind"); return {};
+    }); }, "incompatible type");
+    auto missing_stream_count = make<Update>(true, std::nullopt, Attrs{key, window}, window, child);
+    auto stateful = make<Update>(true, std::optional<int32_t>(4), Attrs{key, window}, window, child);
+    rejects([&] { missing_stream_count->required_child_distribution(); }, "Expected to set the number");
+    rejects([&] { stateful->required_child_distribution(); }, "outside the batch Task backend");
+    rejects([&] { plan->execute(); }, "UpdatingSessionsExec execution is not implemented");
+    rejects([&] { empty->execute(); }, "UpdatingSessionsExec execution is not implemented");
+}
 void run() {
     object_hash_definition();
     merging_sessions_definition();
+    updating_sessions_definition();
     auto k = attr("key"), value = attr("value"), old_input = attr("old_input"), current_input = attr("current_input"), buffer = attr("buffer");
     auto fn = make<Function>(value, c::AggregateFunction::BufferAttributes{buffer}, c::AggregateFunction::BufferAttributes{current_input});
     auto partial = make<c::AggregateExpression>(fn, c::AggregateMode::Partial, false);
