@@ -1,6 +1,7 @@
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/native_planning/hash_contract.hpp"
 #include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/value_window.hpp"
 #include <duckdb.hpp>
 #include <iostream>
 #include <stdexcept>
@@ -14,6 +15,10 @@ int main() {
     try {
         // Link only the shared native library: initialization must not reach
         // the complete query/physical planner through an implementation symbol.
+        void (*volatile nth)(const duckdb::BoundWindowExpression &) = &lemo::validate_native_nth_value_window;
+        void (*volatile last)(const duckdb::BoundWindowExpression &) = &lemo::validate_native_last_value_window;
+        void (*volatile navigation)(const duckdb::BoundWindowExpression &) = &lemo::validate_native_lead_lag_window;
+        check(nth && last && navigation, "shared window validators must link without Catalyst binding");
         auto runtime = lemo::NativePlanningRuntime::create_native_safe();
         duckdb::Connection connection(runtime->database());
         auto result = connection.Query("SELECT __cspark_public_sum_result(42::HUGEINT), __cspark_bigint_to_text(42::BIGINT)");

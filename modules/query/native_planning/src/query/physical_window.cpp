@@ -1,6 +1,6 @@
 #include <duckdb/main/connection.hpp>
 #include "physical_window.hpp"
-#include "../shared/window_limit.hpp"
+#include "lemo/native_planning/detail/window_limit.hpp"
 #include "lemo/native_planning/state.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>

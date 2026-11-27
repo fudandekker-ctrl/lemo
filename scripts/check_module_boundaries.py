@@ -29,6 +29,7 @@ ALLOWED = {
     "optimizer": {"optimizer", "plan", "common"},
     "runtime_filter": {"runtime_filter", "master", "plan", "protocol", "common"},
     "native_planning": {"planning_heap", "native_planning", "common", "protocol", "plan", "duckdb", "catalyst", "sql", "configuration"},
+    "native_fragment": {"native_fragment", "common", "protocol", "plan", "duckdb"},
     "storage_formats": {"storage_formats", "storage", "common", "executor"},
     "storage": {"storage", "common", "executor"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
@@ -46,6 +47,8 @@ ALLOWED = {
 for dependencies in ALLOWED.values():
     if "protocol" in dependencies:
         dependencies.add("query_protocol")
+    if "native_planning" in dependencies:
+        dependencies.add("native_fragment")
 INCLUDE = re.compile(r'^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>)', re.MULTILINE)
 MODULES = {
     "planning_owner": Path("modules/foundation/planning_memory/owner"),
@@ -128,7 +131,7 @@ def owner(path):
             relative = Path("src") / name / relative.relative_to(module / "src")
             break
         if relative.is_relative_to(module / "include"):
-            if name == "query_protocol":
+            if name in {"query_protocol", "native_fragment"}:
                 return name
             relative = relative.relative_to(module)
             break
@@ -202,7 +205,7 @@ def main():
                 # Metrics exchange carries an opaque engine-owned batch; RDD only stores the receipt.
                 metrics_receipt = source_owner == "rdd" and name == "lemo/common/task_metrics_state.hpp"
                 # Only the native metrics tap may observe the actual RDD TaskContext.
-                metrics_tap = (source == ROOT / MODULES["native_planning"] / "src/fragment/metrics.cpp"
+                metrics_tap = (source == ROOT / MODULES["native_fragment"] / "src/metrics.cpp"
                                and name == "lemo/rdd/task_context.hpp")
                 # V2 write preparation uses the existing config exception identity.
                 write_exception = (source == ROOT / MODULES["execution"] / "src/datasources/v2/v2_writes.cpp"

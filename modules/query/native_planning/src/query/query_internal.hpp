@@ -1,5 +1,5 @@
 #pragma once
-#include "../shared/runtime_functions.hpp"
+#include "lemo/native_planning/detail/runtime_functions.hpp"
 #include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/plan/native_query.hpp"
 #include "lemo/native_planning/query.hpp"

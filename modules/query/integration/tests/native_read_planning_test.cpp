@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/native_read_session.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/execution/experimental_methods.hpp"

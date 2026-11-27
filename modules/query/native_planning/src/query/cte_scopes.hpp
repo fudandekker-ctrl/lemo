@@ -1,6 +1,6 @@
 #pragma once
 #include "lemo/native_planning/task.hpp"
-#include "../shared/row_domains.hpp"
+#include "lemo/native_planning/detail/row_domains.hpp"
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>

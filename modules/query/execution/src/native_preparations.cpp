@@ -45,6 +45,7 @@
 #include "lemo/catalyst/expressions/normalize_nan_and_zero.hpp"
 #include "lemo/catalyst/expressions/constraint_expressions.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
@@ -202,7 +203,8 @@ SparkPlan::Ptr materialize_window_partition_keys(const SparkPlan::Ptr &plan) {
                    !original->partition_spec()[i]->fast_equals(*window_partition_input(original_partitions[i])))
                     throw UnsupportedNativePreparation("Window partition specification differs from its actual input");
             auto spec=c::CurrentOrigin::with_origin(original->origin(),[&] {
-                return c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,original->order_spec(),
+                return c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,
+                    c::SortOrder::Ordering(original->order_spec().begin(),original->order_spec().end()),
                     original->frame_specification(),original->native_binding());
             });
             spec->copy_tags_from(*original);
@@ -558,7 +560,7 @@ SparkPlan::Ptr prepare_native_window_frames(const SparkPlan::Ptr &plan) {
             throw UnsupportedNativePreparation("Window frame splitting requires its actual prepared distribution and ordering");
         auto source=window_node->child();
         while(access.cast<const ProjectExec>(source) || access.cast<const FilterExec>(source) || access.cast<const SortExec>(source))
-            source=source->children().at(0);
+            source=source->children()[0];
         if(access.cast<const window::WindowGroupLimitExec>(source))
             throw UnsupportedNativePreparation("WindowGroupLimit cannot certify different complete Window frames");
         ProjectExec::NamedList values;
@@ -601,7 +603,7 @@ SparkPlan::Ptr prepare_native_window_frames(const SparkPlan::Ptr &plan) {
             // over that computed output, just as for ordered Window consumers.
             auto ordered_source=result;
             while(access.cast<const ProjectExec>(ordered_source) || access.cast<const FilterExec>(ordered_source))
-                ordered_source=ordered_source->children().at(0);
+                ordered_source=ordered_source->children()[0];
             if(access.cast<const window::WindowExec>(ordered_source) && !result->output_ordering().empty()) {
                 auto sorted=c::NodeFactory<SortExec>::make(access,result->output_ordering(),false,result);
                 if(const auto logical=result->logical_link())sorted->set_logical_link(logical);

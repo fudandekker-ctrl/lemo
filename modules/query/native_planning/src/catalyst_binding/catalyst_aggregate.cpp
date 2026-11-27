@@ -50,7 +50,7 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
             auto functions=name=="bit_and"?d::BitAndFun::GetFunctions():
                 name=="bit_or"?d::BitOrFun::GetFunctions():d::BitXorFun::GetFunctions();
             auto builtin=*functions.GetFunctionByArguments(*connection.context,{types[0].native_type});
-            builtin.SetName(name);
+            builtin.SetName(d::Identifier(name));
             result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
         });
         return result;
@@ -69,7 +69,7 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
             name=="regr_r2"?d::RegrR2Fun::GetFunction():
             name=="regr_sxx"?d::RegrSXXFun::GetFunction():
             name=="regr_syy"?d::RegrSYYFun::GetFunction():d::RegrSXYFun::GetFunction();
-        builtin.SetName(name);
+        builtin.SetName(d::Identifier(name));
         d::unique_ptr<d::BoundAggregateExpression> result;
         connection.context->RunFunctionInTransaction([&] {
             result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
@@ -148,7 +148,7 @@ d::unique_ptr<d::BoundAggregateExpression> bind_statistical_template(d::Connecti
         if(name=="avg") {
             auto functions=d::AvgFun::GetFunctions();
             auto builtin=*functions.GetFunctionByArguments(*connection.context,inputs);
-            builtin.SetName(name);
+            builtin.SetName(d::Identifier(name));
             result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
         } else {
             // Caller proves numeric arity before entering the direct DOUBLE
@@ -159,7 +159,7 @@ d::unique_ptr<d::BoundAggregateExpression> bind_statistical_template(d::Connecti
                 name=="var_pop"?d::VarPopFun::GetFunction():
                 name=="covar_samp"?d::CovarSampFun::GetFunction():
                 name=="covar_pop"?d::CovarPopFun::GetFunction():d::CorrFun::GetFunction();
-            builtin.SetName(name);
+            builtin.SetName(d::Identifier(name));
             result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
         }
     });
@@ -193,7 +193,7 @@ class Definition final : public c::NativeAggregateDefinition {
         std::optional<c::QualifiedNative<d::LogicalType>> stored_raw;
         if (raw_sum_type) stored_raw.emplace(c::qualify_native(*raw_sum_type));
         return {Fields(std::make_tuple(std::move(name), std::move(stored_arguments), std::move(stored_result), nullable,
-            stored_default, std::move(stored_facts), std::move(stored_function), std::move(stored_state), count_role, builtin_sum, std::move(stored_raw), last_ignore_nulls)))};
+            stored_default, std::move(stored_facts), std::move(stored_function), std::move(stored_state), count_role, builtin_sum, std::move(stored_raw), last_ignore_nulls))};
     }
 public:
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeAggregateDefinition(access), fields_(std::move(args.fields)) {}

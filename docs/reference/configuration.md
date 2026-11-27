@@ -135,7 +135,7 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 | `--iceberg-partition-pruning` | `query_iceberg_partition_pruning_enabled` | on/off；默认 on | 固定 Iceberg 分区裁剪 |
 | `--iceberg-join-partition-pruning` | `query_iceberg_join_partition_pruning_enabled` | on/off；默认 on | Join 驱动裁剪 |
 
-`--native-optimizer-rule` 当前接受以下 12 个名称；默认和关闭后的行为由[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)维护，注册见 [optimizer.cpp](../../modules/query/native_planning/src/fragment/optimizer.cpp)。
+`--native-optimizer-rule` 当前接受以下 12 个名称；默认和关闭后的行为由[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)维护，注册见 [optimizer.cpp](../../modules/query/native_fragment/src/optimizer.cpp)。
 
 ```text
 filter-pushdown  unused-columns  join-order  build-side-probe-side

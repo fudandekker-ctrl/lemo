@@ -63,6 +63,10 @@ def component_ready(environment, name):
                 if directory.is_symlink() or not native_package.verify(directory, expected):
                     raise RuntimeError('Cached ' + name + ' component modified: ' + str(directory))
                 return str(directory)
+            if name == 'duckdb':
+                source = package.cached_duckdb_source(environment.root, cache, expected)
+                if source is not None:
+                    return 'verified source component: ' + str(source)
             for receipt in sorted(cache.glob('*/package.json')):
                 if package.old_component_matches(environment.root, receipt.parent, name, expected):
                     return 'verified legacy component: ' + str(receipt.parent / name)

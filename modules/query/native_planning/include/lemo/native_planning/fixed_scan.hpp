@@ -1,6 +1,6 @@
 #pragma once
 #include "lemo/native_planning/catalyst_query.hpp"
-#include "lemo/plan/source_partitions.hpp"
+#include "lemo/native_planning/fixed_split_provider.hpp"
 
 namespace lemo {
 // The only constructor takes the pure value catalog. Its internal control block
@@ -19,19 +19,9 @@ template<> struct NativeQualification<::lemo::NativeFixedCatalogValue> {
     static ::lemo::NativeFixedCatalogValue prepare(::lemo::NativeFixedCatalogValue value) { return value; }
     static void validate(const ::lemo::NativeFixedCatalogValue &) {}
 };
-// These exact descriptors contain only native strings, integers, optionals and
-// vectors. Qualification does not add a second source-domain validation policy.
-template<> struct NativeQualification<std::vector<physical::SourceRange>> {
-    static std::vector<physical::SourceRange> prepare(std::vector<physical::SourceRange> value) { return value; }
-    static void validate(const std::vector<physical::SourceRange> &) {}
-};
-template<> struct NativeQualification<physical::PhysicalSourcePartition> {
-    static physical::PhysicalSourcePartition prepare(physical::PhysicalSourcePartition value) { return value; }
-    static void validate(const physical::PhysicalSourcePartition &) {}
-};
+
 }
 namespace lemo {
-using NativeFixedSplitProvider = catalyst::PlanningClosure<std::vector<physical::PhysicalSourcePartition>(physical::SourcePartitionDomain)>;
 // Immutable planning facts. SourceId/ValueId and executable readers remain with
 // the later lowerer. Only the same actual input is referenced by scan/partitions.
 class NativeFixedInput final : public execution::PlanningHeapObject {

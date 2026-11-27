@@ -181,6 +181,37 @@ def producer(environment, name, expected):
     return source
 
 
+def cached_duckdb_source(root, cache, expected):
+    """Re-export declarations from a sealed component with identical binary inputs."""
+    from duckdb_package import source_compatible
+    parent = cache / 'components-v1' / 'duckdb'
+    if (parent.parent.is_symlink() or parent.is_symlink() or
+            not parent.resolve().is_relative_to(cache.resolve())):
+        raise kit.PackageError('DuckDB source component path uses a symlink or escapes cache')
+    def binary_inputs(record):
+        if not isinstance(record, dict) or not isinstance(record.get('inputs'), dict):
+            raise ValueError('Invalid component identity')
+        return dict(record, inputs={key: value for key, value in record['inputs'].items()
+                                    if key != 'headers'})
+    for candidate in sorted(parent.glob('*')):
+        if not candidate.is_dir() or candidate.is_symlink():
+            continue
+        try:
+            recorded = json.loads((candidate / 'package.json').read_text())['identity']
+            compatible = (candidate.name == kit.key_for(recorded) and
+                          binary_inputs(recorded) == binary_inputs(expected))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if not compatible:
+            continue
+        if (any(path.is_symlink() for path in candidate.rglob('*')) or
+                not kit.verify(candidate, recorded) or
+                not source_compatible(root, candidate, expected['inputs']['toolchain'])):
+            raise kit.PackageError('Compatible DuckDB component failed integrity checks: ' + str(candidate))
+        return candidate
+    return None
+
+
 def acquire(environment, cache, name, prepare):
     started = time.monotonic()
     root, args = environment.root, environment.args
@@ -205,11 +236,12 @@ def acquire(environment, cache, name, prepare):
         with directory.with_suffix('.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if not reusable():
-                source = None
-                for manifest in sorted(cache.glob('*/package.json')):
-                    if old_component_matches(root, manifest.parent, name, expected):
-                        source = manifest.parent / name
-                        break
+                source = cached_duckdb_source(root, cache, expected) if name == 'duckdb' else None
+                if source is None:
+                    for manifest in sorted(cache.glob('*/package.json')):
+                        if old_component_matches(root, manifest.parent, name, expected):
+                            source = manifest.parent / name
+                            break
                 kit.preflight()
                 if source is None:
                     source = producer(environment, name, expected)

@@ -2,7 +2,7 @@
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
 #include "lemo/native_planning/row_domain_binding.hpp"
-#include "../shared/row_domains.hpp"
+#include "lemo/native_planning/detail/row_domains.hpp"
 #include "builtin_identity.hpp"
 #include <duckdb/storage/statistics/numeric_stats.hpp>
 #include <duckdb/storage/statistics/base_statistics.hpp>
@@ -21,7 +21,7 @@
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include <duckdb/planner/operator/logical_unnest.hpp>
 #include <duckdb/planner/expression/bound_unnest_expression.hpp>
-#include "../shared/window_limit.hpp"
+#include "lemo/native_planning/detail/window_limit.hpp"
 #include "lemo/native_planning/state.hpp"
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_limit.hpp>

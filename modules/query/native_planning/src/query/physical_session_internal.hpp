@@ -3,7 +3,7 @@
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "physical_closed.hpp"
 #include "physical_window.hpp"
-#include "../shared/row_domain_types.hpp"
+#include "lemo/native_planning/detail/row_domain_types.hpp"
 #include <duckdb/optimizer/column_binding_replacer.hpp>
 #include <duckdb/planner/bound_result_modifier.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>

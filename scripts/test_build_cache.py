@@ -108,6 +108,42 @@ class Contracts(unittest.TestCase):
             with self.assertRaisesRegex(native_package.PackageError, 'corrupt cache'):
                 package.duckdb_source(env, 'fixed')
 
+    def test_component_duckdb_header_refresh_uses_only_verified_binary_inputs(self):
+        import component_package as package
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); cache = root / 'cache'
+            old = {'format': 1, 'component': 'duckdb', 'layout': 1,
+                   'inputs': {'toolchain': 'fixed', 'sources': 'recipe', 'headers': {'old': 'pin'}}}
+            expected = dict(old, inputs=dict(old['inputs'], headers={'new': 'pin'}))
+            source = cache / 'components-v1/duckdb' / native_package.key_for(old)
+            source.mkdir(parents=True); (source / 'libduckdb.so').write_bytes(b'fixed binary')
+            native_package.seal(source, old)
+            before = (source / 'package.json').read_bytes()
+            env = SimpleNamespace(root=root, args=SimpleNamespace(build_type='Debug'), component_package_info={})
+            def copy(env, producer, target, name):
+                self.assertEqual(producer, source)
+                (target / 'libduckdb.so').write_bytes((producer / 'libduckdb.so').read_bytes())
+            with patch('duckdb_package.source_compatible', return_value=True), \
+                    patch.object(package, 'identity', return_value=expected), \
+                    patch.object(package, 'producer', side_effect=AssertionError('must reuse')) as producer, \
+                    patch.object(package, 'copy_component', side_effect=copy), \
+                    patch.object(native_package, 'preflight'):
+                self.assertEqual(package.cached_duckdb_source(root, cache, expected), source)
+                incompatible = dict(expected, inputs=dict(expected['inputs'], sources='changed recipe'))
+                self.assertIsNone(package.cached_duckdb_source(root, cache, incompatible))
+                target = package.acquire(env, cache, 'duckdb', True)
+                self.assertNotEqual(target, source)
+                self.assertTrue(native_package.verify(target, expected))
+                self.assertEqual(env.component_package_info['duckdb']['status'], 'imported')
+                producer.assert_not_called()
+                self.assertEqual((source / 'package.json').read_bytes(), before)
+                binary = source / 'libduckdb.so'; binary.chmod(0o644); binary.write_bytes(b'corrupted')
+                # Restrict lookup to the old component to exercise its rejection.
+                with patch.object(Path, 'glob', return_value=iter([source])):
+                    with self.assertRaisesRegex(native_package.PackageError, 'integrity'):
+                        package.cached_duckdb_source(root, cache, expected)
+
     def test_component_duckdb_repackages_sealed_install_without_copying_old_manifest(self):
         import component_package as package
         import hashlib
@@ -883,6 +919,9 @@ class Contracts(unittest.TestCase):
             target = root / 'consumer'; target.mkdir()
             aggregate = 'extension/json/include/json_functions.hpp'
             self.assertIn(aggregate, native_package.DUCKDB_SOURCE_HEADERS)
+            for name in ('regression_functions.hpp', 'algebraic_functions.hpp'):
+                self.assertIn('extension/core_functions/include/core_functions/aggregate/' + name,
+                              native_package.DUCKDB_SOURCE_HEADERS)
             headers = {relative: ('fixed upstream declarations: ' + relative).encode()
                        for relative in native_package.DUCKDB_SOURCE_HEADERS}
             archive = producer / f'v{native_package.DUCKDB_VERSION}-source.tar.gz'

@@ -3,7 +3,7 @@
 #include "lemo/native_planning/physical.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/native_planning/distribution.hpp"
-#include "../shared/row_domains.hpp"
+#include "lemo/native_planning/detail/row_domains.hpp"
 #include "cte_scopes.hpp"
 #include "evaluation_demand.hpp"
 #include "physical_builder.hpp"

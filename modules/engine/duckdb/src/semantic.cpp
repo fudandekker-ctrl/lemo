@@ -17,6 +17,7 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <stdexcept>
+#include <algorithm>
 #include <unordered_map>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/expression_binder.hpp>
@@ -200,7 +201,12 @@ bool native_try_child_is_repeatable(d::Connection &connection, const d::Expressi
                 // an error-named UDF or volatile message does not qualify.
                 const bool pure_error = actual.GetName() == error->GetName() && !function->BindInfo() &&
                         actual.GetReturnType() == error->GetReturnType() &&
-                        actual.GetArguments() == error->GetArguments() &&
+                        actual.GetArguments().size() == error->GetSignature().GetParameterCount() &&
+                        std::equal(actual.GetArguments().begin(), actual.GetArguments().end(),
+                            error->GetSignature().GetParameters().begin(),
+                            [](const d::LogicalType &type, const d::FunctionParameter &parameter) {
+                                return type == parameter.GetType();
+                            }) &&
                         actual.GetCallbacks() == error->GetCallbacks() &&
                         actual.GetProperties() == error->GetProperties() &&
                         function->GetChildren().size() == 1 &&
@@ -220,8 +226,9 @@ bool native_try_child_is_repeatable(d::Connection &connection, const d::Expressi
             // These nodes only inherit volatility from their children. Keep
             // the original rejection for unknown native volatile node kinds.
             switch (node.GetExpressionClass()) {
-            case d::ExpressionClass::BOUND_CASE: case d::ExpressionClass::BOUND_CAST:
-            case d::ExpressionClass::BOUND_COMPARISON: case d::ExpressionClass::BOUND_CONJUNCTION:
+            // DuckDB 2.0 casts and comparisons are function expressions,
+            // handled above rather than through their removed legacy classes.
+            case d::ExpressionClass::BOUND_CASE: case d::ExpressionClass::BOUND_CONJUNCTION:
             case d::ExpressionClass::BOUND_OPERATOR: break;
             default: if (node.IsVolatile()) return false; break;
             }

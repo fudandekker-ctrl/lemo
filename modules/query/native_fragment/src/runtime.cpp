@@ -1,5 +1,5 @@
 #include "lemo/native_planning/runtime.hpp"
-#include "../shared/runtime_functions.hpp"
+#include "lemo/native_planning/detail/runtime_functions.hpp"
 #include "lemo/duckdb/builtin_identity.hpp"
 #include "lemo/native_planning/optimizer.hpp"
 #include <duckdb.hpp>

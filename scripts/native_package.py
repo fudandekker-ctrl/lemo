@@ -135,6 +135,10 @@ def export_archive(directory, archive):
 # exact archive bytes, except the explicitly pinned adapter-patched declaration.
 # Never synthesize ABI declarations or modify a reused kit/producer.
 DUCKDB_SOURCE_HEADERS = {
+    'extension/core_functions/include/core_functions/aggregate/regression_functions.hpp':
+        '6ec9f97edc8f9979663fa4d944cc51d38a4b8027905c975eac9065147cc6039c',
+    'extension/core_functions/include/core_functions/aggregate/algebraic_functions.hpp':
+        '6471d1f3f615af40f2af89d4919f31d44aea36f861e919ca71ceda30e549f04f',
     'extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp':
         'e47fee727f122a04888240814ff68b2b92e0cb4c9da626b842096115a0732dee',
     'extension/core_functions/include/core_functions/scalar/generic_functions.hpp':
