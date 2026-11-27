@@ -1400,6 +1400,37 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+<a id="bound-ln"></a>
+#### LN：标准 Log 的自然对数入口
+
+LP-BOUND-50 将 PG catalog 显式 `ln` 及 NumericUnary 一参数合同接到标准
+Log/UnaryLogExpression 和已有 unary-math provider。实际核读固定 Spark
+4.0.1 `mathExpressions.scala::UnaryLogExpression/Log` 与 MathExpressionsSuite.log：
+节点默认 prettyName=ln、funcName=log、渐近线0；保结构、复制和显示身份。
+实际函数固定为 DuckDB 自然对数 ln，不能按 funcName 误接其单参数 log/log10。
+不因此准入 PG log/dlog1/numeric_ln 等其它名字或多参数对数。
+
+固定 DuckDB 2.0.0 `numeric.cpp::LnFun/LnOperator/IEEELnOperator/
+BindIEEEFloatingUnary`、`test_pg_math.test`、`test_invalid_math.test` 与
+`ieee_floating_points.test` 是值/错误依据。实际 numeric 输入由原生 binder
+转 DOUBLE，结果 DOUBLE；正数/NULL/NaN/Infinity 沿内核。IEEE 模式零为
+负 Infinity、负数为 NaN；关闭时零/负数报原生错误。Spark 对 ≤0 的 NULL
+截断不加入本项目计算，也不承诺 StrictMath 逐 bit 一致。
+
+固定 PostgreSQL REL_17_4 `pg_proc.dat` 有 float8/numeric ln overload；
+native preparation 观察并声明真实 DOUBLE。内层不沿用 PG numeric 返回型，
+不新增通用 NUMERIC 占位例外；外部显式 Cast 和最终输出继续强校验。实际
+SUM 子查询的 HUGEINT 输入保留到 provider 内转换，不提前插入公开 DECIMAL
+bridge 或编译子查询。原私有 provider 的 IEEE/kind/完整类型/build/dialect/
+payload 冻结和恢复校验复用，无新 family、协议、内核、阶段、依赖或 PP。
+
+新增 ABI/codec/analysis、Log/clone 显示身份、原生自然/base-ten 区分、数值
+类型、两 IEEE 模式的值/域错误、±0/NaN/Infinity/NULL、小 Decimal、动态列/
+原 compiler、COALESCE 与宽 SUM 子查询、环境变化/公开 Cast/坏声明和
+参数/文本拒绝断言源码。依用户要求未编译、未运行测试或真实 PG/PP；旧
+unary-math 证据不认证新入口。完整函数/类型与运行认证仍归 LP-BOUND-07/10，
+父目标未关闭。
+
 <a id="bound-round-controls"></a>
 #### ROUND：普通数值的完整精度参数与原生绑定期 NULL 剪枝
 
@@ -1958,6 +1989,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-50 | 已接线；LN 标准 Log，运行未验 | 自然 ln 与 log10 明确区分，原生 DOUBLE/IEEE 域和冻结环境资格 | ABI/codec/analysis/模式与域错误/动态/宽 SUM/拒绝断言源码已补；完整函数/类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-49 | 已接线；ROUND primitive 完整 precision 与 Decimal foldable，运行未验 | 标准 ApplyFunctionExpression 专用原生证明与完整参数 binder 保 NULL/错误/顺序；冻结仍用 Round | ABI/codec/analysis/标量对照/动态参数/混合/宽 SUM/拒绝断言源码已补；原生不支持的动态 Decimal 拒绝，完整类型/运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-48 | 部分接线；ROUND 标准 Round，运行未验 | 已冻结 int4/NULL 精度与安全字面量 Cast；原生类型/进位/溢出和认证计算槽 | ABI/codec/analysis/原生对照/混合与宽 SUM/NULL和控制拒绝断言源码已补；普通数值/Decimal 控制的后续接线见 LP-BOUND-49，完整类型/运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-47 | 已接线；EXP 标准 Exp，运行未验 | 原生 DOUBLE、std::exp 溢出/下溢与冻结环境资格，不另造单调性 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；完整函数/类型与运行仍归 LP-BOUND-07/10 |
