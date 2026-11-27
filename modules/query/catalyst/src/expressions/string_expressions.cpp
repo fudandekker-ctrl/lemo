@@ -125,6 +125,33 @@ TypeCheckResult StringTrim::check_input_data_types() const {
     if(!binding_matches_input())return {TypeCheckResult::Kind::Failure,"NATIVE_STRING_TRIM_NOT_BOUND",{}};
     return {};
 }
+StringTrimLeft::GCArgs StringTrimLeft::prepare(PlanningOwnerAccess &access, Children children,
+        PlanningBorrow<const NativeScalarFunction> function) {
+    if(children.size()!=1 && children.size()!=2)throw std::invalid_argument("StringTrimLeft requires one or two children");
+    auto origin=capture_origin();std::vector<cppgc::Member<const Expression>> stored;
+    for(const auto &child:children) {
+        if(!child)throw std::invalid_argument("null StringTrimLeft child");
+        stored.push_back(access.member(child));
+    }
+    return {std::move(origin),Fields(std::make_tuple(std::move(stored),access.member(function)))};
+}
+bool StringTrimLeft::binding_matches_input() const {
+    if(!function() || !children_resolved())return false;
+    std::vector<AnnotatedType> types;
+    for(const auto &child:children())types.emplace_back(child->data_type(),child->type_annotations());
+    return function()->input_types()==types && function()->result_type()==AnnotatedType{data_type(),type_annotations()};
+}
+StringTrimLeft::InputTypes StringTrimLeft::input_types() const {
+    if(function()) {
+        InputTypes result;for(const auto &type:function()->input_types())result.push_back(NativeInputType::exact(type.native_type));return result;
+    }
+    return InputTypes(children().size(),NativeInputType::string());
+}
+TypeCheckResult StringTrimLeft::check_input_data_types() const {
+    const auto result=Base::check_input_data_types();if(result.is_failure())return result;
+    if(!binding_matches_input())return {TypeCheckResult::Kind::Failure,"NATIVE_STRING_TRIM_LEFT_NOT_BOUND",{}};
+    return {};
+}
 bool CaseConversionExpression::binding_matches_input() const {
     if(!this->function() || !child()->resolved() || this->function()->kind()!=kind())return false;
     const auto inputs=this->function()->input_types();

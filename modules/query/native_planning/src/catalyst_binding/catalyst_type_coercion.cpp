@@ -178,6 +178,13 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
+    if(const auto *ltrim=dynamic_cast<const c::StringTrimLeft *>(&*expression)) {
+        if(!ltrim->binding_matches_input() || !is_native_ltrim_function(*ltrim->function()))
+            throw c::UnsupportedAnalysisPath("native conditional StringTrimLeft requires qualified provider");
+        (void)restore_native_scalar_function(connection,*ltrim->function());
+        // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
+        return d::make_uniq<d::BoundReferenceExpression>(type,0);
+    }
     if(const auto *chr=dynamic_cast<const c::Chr *>(&*expression)) {
         (void)restore_native_string_unary(connection,*chr);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);

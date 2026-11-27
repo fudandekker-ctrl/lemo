@@ -676,6 +676,12 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         std::vector<d::unique_ptr<d::Expression>> arguments;
         for(const auto &child:trim->children())arguments.push_back(compile_child(child));
         result=compile_native_trim_function(connection_,*trim->function(),std::move(arguments));
+    } else if (auto ltrim = access.cast<const c::StringTrimLeft>(expression)) {
+        if(!ltrim->binding_matches_input() || !is_native_ltrim_function(*ltrim->function()))
+            throw std::invalid_argument("StringTrimLeft requires its qualified native definition");
+        std::vector<d::unique_ptr<d::Expression>> arguments;
+        for(const auto &child:ltrim->children())arguments.push_back(compile_child(child));
+        result=compile_native_ltrim_function(connection_,*ltrim->function(),std::move(arguments));
     } else if (auto substring = access.cast<const c::Substring>(expression)) {
         if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
             throw std::invalid_argument("Substring requires its qualified native definition");

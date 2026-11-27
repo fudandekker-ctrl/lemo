@@ -570,6 +570,19 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         auto definition=bind_native_trim_function(connection_,std::move(types));
         return c::NodeFactory<c::StringTrim>::make(access,std::move(children),std::move(definition));
     }
+    if(value->kind==ExpressionKind::Scalar && value->name=="ltrim") {
+        require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress LTRIM arity");
+        c::Expression::Children children;
+        std::vector<c::AnnotatedType> types;
+        for(const auto &descriptor:value->children) {
+            auto child=scalar(descriptor,visible);
+            require(child->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !child->type_annotations(),
+                "Catalyst ingress LTRIM requires plain VARCHAR inputs");
+            types.emplace_back(child->data_type(),child->type_annotations());children.push_back(std::move(child));
+        }
+        auto definition=bind_native_ltrim_function(connection_,std::move(types));
+        return c::NodeFactory<c::StringTrimLeft>::make(access,std::move(children),std::move(definition));
+    }
     if(value->kind==ExpressionKind::Scalar && value->name=="replace") {
         require(value->children.size()==3,"Catalyst ingress REPLACE arity");
         c::Expression::Children children;
