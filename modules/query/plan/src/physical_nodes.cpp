@@ -209,6 +209,11 @@ void PhysicalNode::validate_replacement_inputs(const InputPorts &replacement) co
     }
 }
 
+PhysicalKey aggregate_routing_keys(const AggregateSpec &spec) {
+    if(!spec.hash)return {};
+    return spec.routing_keys?*spec.routing_keys:spec.groups;
+}
+
 PhysicalKey window_routing_keys(const WindowSpec &spec) {
     if(!spec.hash) return {};
     if(spec.routing_keys)return *spec.routing_keys;
@@ -433,6 +438,9 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (const auto *a = aggregate_spec(frozen)) {
         const auto &b = *aggregate_spec(selected);
         if (!(a->computation == b.computation) || !same_keys(a->groups,b.groups) || a->states.size() != b.states.size()) return false;
+        if(bool(a->routing_keys)!=bool(b.routing_keys) ||
+            (a->routing_keys && (!same_keys(*a->routing_keys,*b.routing_keys) ||
+             a->buckets!=b.buckets || !a->hash || !b.hash || !same_hash_contract(*a->hash,*b.hash))))return false;
         for (size_t i = 0; i < a->states.size(); ++i) {
             const auto &x = a->states[i]; const auto &y = b.states[i];
             if (x.engine_version != y.engine_version || x.function_identity != y.function_identity ||
@@ -696,6 +704,15 @@ void validate_parameters(const ClosedSubquerySpec &spec, const NodeDescription &
 }
 void validate_parameters(const AggregateSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
     check_region(spec.computation, node); check_keys(spec.groups, node);
+    require(!spec.routing_keys || spec.hash.has_value(),"aggregate Single cannot declare Hash routing keys");
+    if(spec.routing_keys) {
+        require(!spec.routing_keys->empty(),"aggregate routing tuple is empty");
+        check_keys(*spec.routing_keys,node);check_buckets(spec.buckets);
+        for(const auto &route:*spec.routing_keys)
+            require(std::any_of(spec.groups.begin(),spec.groups.end(),
+                [&](const auto &group){return same_key(route,group);}),"aggregate route is outside its logical grouping tuple");
+        check_hash(*spec.hash,*spec.routing_keys,node);
+    }
     if (kind==PhysicalNodeKind::PartialAggregate && spec.states.empty()) {
         require(!spec.groups.empty(), "local grouping requires nonempty keys");
         require(node.outputs.front().columns.size()==spec.groups.size(), "local grouping has non-key output");
@@ -706,8 +723,11 @@ void validate_parameters(const AggregateSpec &spec, const NodeDescription &node,
     if (spec.groups.empty() && kind != PhysicalNodeKind::PartialAggregate) check_complete_domain(node);
     if (kind == PhysicalNodeKind::CompleteAggregate && !spec.groups.empty()) {
         check_buckets(spec.buckets);
-        require(bool(spec.hash), "complete grouped aggregate has no selected hash layout");
-        check_hash(*spec.hash, spec.groups, node);
+        if(spec.hash)check_hash(*spec.hash,aggregate_routing_keys(spec),node);
+        else {
+            require(spec.buckets==1,"complete grouped Single aggregate has multiple buckets");
+            check_complete_domain(node);
+        }
     }
     if (kind == PhysicalNodeKind::PartialAggregate || kind == PhysicalNodeKind::MergeAggregate ||
         kind == PhysicalNodeKind::CompleteAggregate) {

@@ -911,7 +911,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
     };
     // HashWindow Narrow permissions require proved full tuple/bucket lineage.
     // Node ids also cover Region leaves.
-    std::set<std::tuple<uint32_t,uint32_t,uint32_t>> proved_window_narrow_reads;
+    std::set<std::tuple<uint32_t,uint32_t,uint32_t>> proved_window_narrow_reads, proved_aggregate_narrow_reads;
     {
         // A local candidate fragment never exposes a terminal result. Its sole
         // edge must be paired with the exact global ordering and complete domain.
@@ -1043,11 +1043,11 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             }
             return *result;
         };
-        // A Window group G is co-located by any actual Hash route R contained
-        // in G. Keep native_tuple_layout exact for Join and other consumers.
+        // Window and aggregate groups G are co-located by any actual Hash
+        // route R contained in G. Keep Join's native_tuple_layout exact.
         // Missing lineage for an extra grouping key is not a route witness.
-        std::function<std::optional<NativeLayout>(const TaskView &,uint32_t,const std::vector<uint32_t> &,unsigned)> window_group_layout;
-        window_group_layout=[&](const TaskView &task,uint32_t port_id,const std::vector<uint32_t> &groups,unsigned depth)
+        std::function<std::optional<NativeLayout>(const TaskView &,uint32_t,const std::vector<uint32_t> &,unsigned)> native_group_layout;
+        native_group_layout=[&](const TaskView &task,uint32_t port_id,const std::vector<uint32_t> &groups,unsigned depth)
                 ->std::optional<NativeLayout> {
             require(depth<256 && !groups.empty(),"Window Hash lineage depth/key limit");
             const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port_id;});
@@ -1101,7 +1101,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                         candidates[lineage->second.port].push_back(lineage->second.field);
                 }
                 for(const auto &candidate:candidates) {
-                    const auto proof=window_group_layout(parent,candidate.first,candidate.second,depth+1);
+                    const auto proof=native_group_layout(parent,candidate.first,candidate.second,depth+1);
                     if(!proof)continue;
                     require(!actual || *actual==*proof,"Window grouping lineage mixed bucket ownership");
                     actual=proof;
@@ -1204,39 +1204,22 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                         }), "Union local requires independent source reads");
                     continue;
                 }
-                if(plan_native_fragment(stage,task).format_version==62) {
-                    std::vector<uint32_t> fields;for(const auto &key:contract.keys)fields.push_back(key.field);
-                    const auto actual=native_tuple_layout(task,contract.keys.front().port,fields,0);
-                    require(preserves_bucket(task,actual),
-                        "aggregate tuple output changed logical bucket identity");
-                }
-                if((plan_native_fragment(stage,task).format_version==54 || plan_native_fragment(stage,task).format_version==56)) {
+                const auto aggregate_format=plan_native_fragment(stage,task).format_version;
+                if(aggregate_format==54 || aggregate_format==56 || aggregate_format==62) {
+                    // Partial states retain only authentic grouping lineage;
+                    // no aggregate buffer can stand in for a route column.
+                    std::map<uint32_t,std::vector<uint32_t>> grouping;
+                    for(const auto &key:contract.keys)grouping[key.port].push_back(key.field);
+                    if(grouping.empty())for(const auto &lineage:plan_native_fragment(stage,task).output_lineage)
+                        grouping[lineage.source.port].push_back(lineage.source.field);
+                    require(!grouping.empty(),"aggregate output lacks Hash grouping lineage");
                     std::optional<NativeLayout> retained;
-                    for(const auto &lineage:plan_native_fragment(stage,task).output_lineage) {
-                        const auto actual=native_layout(task,lineage.source.port,lineage.source.field,0);
-                        const auto expected = task.partition_id.value_or(task.id);
-                        if (!preserves_bucket(task,actual) || (retained && *retained != actual)) {
-                            std::ostringstream detail;
-                            detail << "typed execution plan: aggregate output changed logical bucket identity"
-                                   << " stage=" << stage.evidence.original.id << " node=" << stage.id
-                                   << " computation=" << stage.definition.identity << " task=" << task.id
-                                   << " variant=" << task.native_variant
-                                   << " scope=" << unsigned(contract.scope)
-                                   << " outer_partition=" << expected
-                                   << " published=" << task.publishes_output
-                                   << " input_port=" << lineage.source.port << " input_field=" << lineage.source.field
-                                   << " input_bucket_count=" << actual.first << " input_buckets=";
-                            size_t shown = 0;
-                            for (auto bucket : actual.second) {
-                                if (shown++ == 8) { detail << "..."; break; }
-                                detail << bucket << ',';
-                            }
-                            if (retained) detail << " retained_bucket_count=" << retained->first;
-                            throw std::invalid_argument(detail.str());
-                        }
+                    for(const auto &group:grouping) {
+                        const auto actual=native_group_layout(task,group.first,group.second,0);
+                        require(actual && preserves_bucket(task,*actual) && (!retained || *retained==*actual),
+                            "aggregate output changed its actual co-located Hash domain");
                         retained=actual;
                     }
-                    require(retained.has_value(),"aggregate output lacks Hash lineage");
                 }
                 if (contract.scope == NativePartitionScope::PartialGroups || contract.scope==NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal || (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty())) continue;
                 const bool complete = complete_partition_reads(stage,task);
@@ -1263,13 +1246,17 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     require(port != task.input_ports.end(), "native keyed operator missing input");
                     require(contract.scope!=NativePartitionScope::HashJoin || contract.keys.size()==2 || plan_native_fragment(stage,task).format_version==60 ||
                         port->kind!=PartitionReadKind::Narrow,"composite Hash Join requires explicit Shuffle input");
-                    if(contract.scope==NativePartitionScope::HashWindow) {
-                        const auto actual=window_group_layout(task,key.port,expected,0);
+                    if(contract.scope==NativePartitionScope::HashWindow || contract.scope==NativePartitionScope::HashAggregate) {
+                        const auto actual=native_group_layout(task,key.port,expected,0);
                         require(actual && preserves_bucket(task,*actual) && (!layout || *layout==*actual),
-                            "Hash Window has no complete co-located grouping/bucket proof");
+                            contract.scope==NativePartitionScope::HashWindow?
+                            "Hash Window has no complete co-located grouping/bucket proof":
+                            "Hash Aggregate has no complete co-located grouping/bucket proof");
                         layout=*actual;
-                        if(port->kind==PartitionReadKind::Narrow)
-                            proved_window_narrow_reads.emplace(stage.id,task.id,port->port);
+                        if(port->kind==PartitionReadKind::Narrow) {
+                            if(contract.scope==NativePartitionScope::HashWindow)proved_window_narrow_reads.emplace(stage.id,task.id,port->port);
+                            else proved_aggregate_narrow_reads.emplace(stage.id,task.id,port->port);
+                        }
                         continue;
                     }
                     if ((contract.scope==NativePartitionScope::HashJoin || (plan_native_fragment(stage,task).format_version==54 || plan_native_fragment(stage,task).format_version==56 || plan_native_fragment(stage,task).format_version==62)) && port->kind==PartitionReadKind::Narrow) {
@@ -1606,8 +1593,8 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 // narrow coverage check below proves it reads every parent block.
                 const bool row_narrow = port.kind == PartitionReadKind::Narrow && (contract.scope == NativePartitionScope::UnionLocal || contract.scope == NativePartitionScope::PartialGroups || contract.scope==NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal ||
                     (contract.scope == NativePartitionScope::HashJoin && (!port.read_group || has_native_partition_domains(stage))) ||
-                    (contract.scope == NativePartitionScope::HashWindow &&
-                        proved_window_narrow_reads.count({stage.id,task.id,port.port})) ||
+                    (contract.scope == NativePartitionScope::HashWindow && proved_window_narrow_reads.count({stage.id,task.id,port.port})) ||
+                    (contract.scope == NativePartitionScope::HashAggregate && proved_aggregate_narrow_reads.count({stage.id,task.id,port.port})) ||
                     (plan_native_fragment(stage,task).format_version==54 || plan_native_fragment(stage,task).format_version==56 || plan_native_fragment(stage,task).format_version==62) ||
                     (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || probe ||
                     (range_route && port.port==plan_native_fragment(stage, task).range->data_port) ||

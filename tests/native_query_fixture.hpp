@@ -179,6 +179,42 @@ inline NativeQuery window_terminal_query(const TableDefinition &source,unsigned 
     query_outputs(query,outputs);return query;
 }
 
+// Window outputs are ordinary columns of a derived block. Profiles:
+// 0 ordered prefix groups, 1 non-prefix inherited route, 2 actual Single,
+// 3 unrelated groups (new Hash), 4 global aggregate, 5 native SUM type bridge,
+// 6 HAVING removes every group, 7 hidden group keys, 8 empty input/global COUNT.
+inline NativeQuery window_aggregate_consumer_query(const TableDefinition &source,unsigned profile) {
+    auto query=scan_query_fixture("window_aggregate",source);query.native_query_version=20;
+    auto &inner=query.native_blocks[0];const auto input_outputs=inner.projections;
+    NativeQueryWindow window;window.function=profile==5?"sum":"row_number";
+    window.type=profile==5?DataType{TypeKind::Decimal,38,0}:DataType{TypeKind::BigInt};
+    const auto grp=query_column(query,1,"grp"),key=query_column(query,1,"key"),value=query_column(query,1,"value");
+    if(profile!=2)window.partitions={grp};
+    if(profile==5) {window.arguments={value};window.end=NativeWindowBoundary::UnboundedFollowing;}
+    else window.order={{grp,false,true},{key,false,true},{value,false,true}};
+    inner.windows={window};
+    if(profile==8)inner.filter=comparison_expression("=",integer_expression(0),integer_expression(1));
+    BoundExpression marker{ExpressionKind::Scalar,window.type,profile==5};marker.name="__cspark_native_window";marker.integer=1;
+    auto outputs=input_outputs;outputs.push_back({"w",std::make_shared<const BoundExpression>(marker)});query_outputs(query,outputs);
+    const auto schema=inner.output_schema;inner.parent=2;
+    NativeQueryBlock outer;outer.inputs={{0,1,"ranked",schema}};outer.aggregation=true;
+    const auto g=bind_column(1,"ranked",schema,"grp"),k=bind_column(1,"ranked",schema,"key"),w=bind_column(1,"ranked",schema,"w");
+    if(profile!=4 && profile!=8)outer.groups=profile==3?std::vector<Expression>{k}:
+        profile==1?std::vector<Expression>{k,g}:std::vector<Expression>{g,k};
+    outer.aggregates={{"max",window.type,{w},false,{}},{"count_star",{TypeKind::BigInt},{},false,{}}};
+    std::vector<BoundProjection> selected;
+    for(size_t i=0;profile!=7 && i<outer.groups.size();++i)selected.push_back({"g"+std::to_string(i),outer.groups[i]});
+    const auto maximum=aggregate_reference(window.type,1,true),count=aggregate_reference({TypeKind::BigInt},2,false);
+    selected.push_back({"maximum",maximum});selected.push_back({"n",count});
+    outer.having=profile==8?comparison_expression("=",count,integer_expression(0)):
+        comparison_expression(">",maximum,integer_expression(profile==6?100000:1));
+    query.native_blocks.push_back(std::move(outer));query.native_root=2;
+    auto &block=query.native_blocks.back();block.projections=std::move(selected);
+    for(const auto &projection:block.projections)block.output_schema.push_back({uint32_t(block.output_schema.size()+1),projection.name,
+        projection.expression->type,projection.expression->nullable});
+    return query;
+}
+
 // SUM remains payload: only existing BIGINT keys qualify for ordering.
 // Hidden sort keys and the final public bridge retain their own scopes.
 inline NativeQuery window_terminal_bridge_query(const TableDefinition &source,unsigned mode) {

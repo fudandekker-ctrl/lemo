@@ -64,8 +64,10 @@ e::PlanningBorrow<const NativeShuffledPlanningRDD> final_hash_input(const Native
     const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent);
     if(!shuffle || !shuffle->hash_binding())return {};
     const auto hash=e::CurrentAccess::get().cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
-    require(hash && shuffle->hash_binding()->input_ordinals()==phase->group_input_ordinals(),
-        "native Final lineage grouping differs from its actual Hash Shuffle");
+    require(bool(hash),"native Final lineage lost its actual Hash Shuffle");
+    for(auto route:shuffle->hash_binding()->input_ordinals())
+        require(std::find(phase->group_input_ordinals().begin(),phase->group_input_ordinals().end(),route)!=phase->group_input_ordinals().end(),
+            "native Final lineage route is outside its complete grouping tuple");
     shuffle->handle()->validate(shuffle->dependency());
     shuffle->hash_binding()->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
     return shuffle;

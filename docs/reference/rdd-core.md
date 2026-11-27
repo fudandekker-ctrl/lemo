@@ -955,6 +955,41 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 
 **固定源依据与差异。** 实读Spark4.0.1 commit`29434ea766b0fc3c3bf6eaadb43a8f931133649e`的WindowExecBase.scala、WindowExec.scala、EnsureRequirements.scala的分布已满足分支，以及Analyzer.scala::ExtractWindowExpressions的聚合/非聚合与HAVING路径：先Aggregate、再HAVING Filter、再Window和最终Project，Window不规定child必须scan；实读DataFrameWindowFunctionsSuite相关窗口/聚合片段，未运行上游suite。采用其阶段/作用域与完整分布排序约束，不迁JVM窗口循环；局部计算仍复用固定DuckDB原生构图。本轮已按确认范围修改源码及断言，未编译、未运行测试或runner；完整隔离快照独立静态复审已完成：一处前置validator异常文本断言已修正并复核，未发现剩余可操作问题；新增正向矩阵仅ROW_NUMBER，不能外推更多函数/类型。typed空域、取消恢复、GC寿命及性能仍待后续授权验证，不以本轮六类断言源码关闭父问题全部证据缺口。
 
+<a id="native-window-aggregate-consumers"></a>
+#### Window 结果到上层 Aggregate/HAVING
+
+源码起点`6c3ce9d3c05e30f68f480878bf7f3c737cc2fa25`；本轮已获授权同时处理路由子集与Single grouped Complete。本包源码与断言已接入，未编译、未运行测试或runner，完整隔离快照独立静态复审已完成，未发现可操作问题；不代表运行验收。原CORE-GENERAL-WINDOW-INPUT仍保留运行、取消恢复/GC及性能证据缺口。
+
+**范围检查点。** 派生查询入口已有：内块Window输出按真实Attribute/ExprId给外块，外层Aggregate/HAVING按自己的visible域绑定；内部保native类型，最外公开输出才沿原HUGEINT→DECIMAL桥。完整同域Hash、Single的普通Partial/Final及真实新Shuffle已有消费者，不重做Builder、HAVING算法或聚合内核，也不开放同一查询层的嵌套Window聚合。真实缺口是：源允许R⊆G省Shuffle时，local Final/Complete及inherits_group_hash仍强求完整同序元组；真实Single进入grouped Complete时，integration合成Hash(G)，与Single物理事实不符。
+
+| 本轮子项 | 源码完成条件 | 尚未完成的证据 |
+|---|---|---|
+| 路由子集 | actual父域、状态Partial/Final/排序Complete、PP与native lineage/EP消费同一真实R，完整G及状态签名不改 | 未运行正式入口或跨Worker |
+| Single grouped Complete | 实际Single与完整读域保留，非空G不再要求伪Hash；源替换规则关闭仍保Partial/Final | 未运行空输入、NULL及原排序物化 |
+| 配套边界 | HAVING只读聚合输出；别名/原槽/公开类型桥保持；未知来源、state作为路由、错桶/不完整读域拒绝 | 断言源码与静态复审不代替运行、恢复/GC或性能 |
+
+**Master描述与消费者。** `AggregateSpec.groups`始终是完整有序G；新增可选`routing_keys`仅记录实际输入Hash的R。与Window的旧prefix约定不同，Aggregate缺省仍表示完整groups，原重复单键兼容分支保留；不从缺省字段猜子集。显式R非空、每项为G中同一producer/ordinal/ValueId，check_hash核原类型/比较/ABI/桶，保顺序及重复；无hash不得携R。新事实进入参数校验与冻结计算等价性。Partial仍是状态更新，不因此冒充Final scalar；state不能充当路由键。
+
+冻结NativeAggregatePhaseBinding沿原actual request/input_layout推导真实group_hash_partitioning，支持已有PartitioningCollection候选，未新增可变路由权威。普通group merge共享helper、local Final的实际Partial状态/分区身份、真实Shuffle reader、Complete均按R属于G认证；原ValidateRequirements继续先核捕获的query分布要求。requireAll=true时仍消费原源规则准备的真实Exchange，不改配置、不强加Shuffle。源允许的排序替换/规则关闭分支保持，状态函数/定义/布局/原FILTER与原排序恢复不变。
+
+PP完整输入要求使用R+实际Hash(R)，输出只保真正可见R；Partial的Any输入要求保留，只透传已认证真实分布。grouped Complete可选真实Single（hash为空、buckets=1、Complete域），不声明Hash(G)。integration由真实父分区及Hash表达式/布局构造R，不用G重新计算路由。Master Complete codec请求仍用全G；Worker现有HashAggregate多键合同及Single完整读域足够，无新增Worker字段、格式版本、Stage类型或DuckDB补丁。
+
+EP将已有Window colocation内部helper复用于受资格的聚合分组输入；Join原exact helper不变。formats54/56/62沿完整分组或已认证group output_lineage追真实R，保所有实际输入同桶、preserves_bucket及唯一/完整块覆盖；Partial的所有state身份与Final配对另由原绑定核验。普通HashAggregate可直接证明完整G由真实R同域，只有证明成功的Narrow才取得消费资格；多键Partial仍保现有composite lineage能力。native恢复继续从真实体复算分组/lineage并严格核合同，没有metadata覆盖native body或另一个planner后备。
+
+**断言依据检查点（全部仅源码）。**
+
+| 触发 / 正式位置 | 预期与独立依据 |
+|---|---|
+| Window保Hash(grp)，外GROUP BY grp,key或key,grp | requireAll=false保已有一层Hash；true由EnsureRequirements增加完整G的真实Hash；依据固定partitioning.satisfies0/BaseAggregateExec |
+| global Window输出Single，外分组有序 | ReplaceHashWithSortAgg启用且满足原排序时有Complete、无Partial；关闭保Partial/Final；两者不制造Hash Shuffle。依据AggUtils与替换规则及上游suite |
+| 外分组key与原路由grp无关 | 必须有新的真实Hash(key)，不能用相同分区数或父元数据冒充 |
+| Master显式非前缀R、Single Complete | physical断言核G原序/真实Hash(R)、冻结不同路由不等价、空/错域/错Value/无Hash路由拒绝及Single拒绝多桶 |
+| 正式Window→上层Aggregate→HAVING | 九类输入×替换开关×requireAll：NULL/重复、HAVING空结果、隐藏分组键、空输入global COUNT、global aggregate和SUM payload最外公开桥；独立DuckDB SQL双向EXCEPT ALL核袋，保冻结artifact不变 |
+
+完整隔离快照独立复审覆盖实现、现有消费者、全部断言源码和本轮owner/覆盖账；隐藏G及空输入增量已复核，未发现可操作问题，不将静态结论写成执行通过。空输入场景允许优化器合法消去Window，不能据此称已经运行Window内核。测试的替换开关同时配置实际NativeReadSession preparation选项，不能只设SQLConf便宣称已触发legacy native准备。新正向入口矩阵以BIGINT排序/分组及已有聚合为主，SUM的HUGEINT只作已有payload/聚合参数，不开放HUGEINT分组/排序或更多窗口函数/frame。本轮不含DISTINCT家族的新专项资格、Python、JSON/CSV、Rand门禁变化、宽类型或恢复机制扩展；共享group merge helper按同一完整组域约束配套修改，未据此宣称专项运行通过。
+
+**上游依据及差异。** 固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实读AggUtils.planAggregateWithoutDistinct的Partial→Final及buffer identity，BaseAggregateExec.requiredChildDistribution/inputAttributes，HashPartitioningLike.satisfies0、EnsureRequirements已满足分支，ReplaceHashWithSortAgg的两种替换及其Suite开关断言；WindowExecBase与DataFrameWindowFunctionsSuite相关作用域片段。保规则条件、源配置/顺序、Partial/Final/Complete职责及完整域；不迁JVM循环。DuckDB2.0.0的原窗口/聚合绑定与state export/combine、现有任务内核/恢复继续承担局部计算，本轮未改DuckDB内核，也未重读其全部内核测试或宣称全部上游机制验收完成。
+
 <a id="native-window-spec-grouping"></a>
 #### 同块不同 Window 规格分组
 

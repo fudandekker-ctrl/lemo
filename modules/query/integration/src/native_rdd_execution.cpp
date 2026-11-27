@@ -193,6 +193,9 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             validate_aggregate(aggregate);
             retain_window_input(aggregate->parent());
         }
+        if(phase->phase()==c::AggregateMode::Complete && phase->inherits_group_hash()) {
+            validate_aggregate(aggregate);retain_window_input(aggregate->parent());
+        }
         // A global grouping merge (with or without ordinary aggregate states)
         // can inherit the complete Hash tuple. Seal both phases and their
         // actual source when EnsureRequirements omits a redundant Shuffle.
@@ -1233,27 +1236,27 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                 }
                 if(final_aggregate && aggregate_shuffle && aggregate_shuffle->hash_binding() && !spec.groups.empty())
                     spec.hash=aggregate_shuffle->hash_binding()->hash().physical_contract();
-                if((complete_aggregate || single_shuffle_final) && !spec.groups.empty()) {
-                    std::vector<duckdb::LogicalType> types;
-                    for(const auto &group:phase.request().grouping_expressions)types.push_back(group->data_type());
-                    spec.hash=native_physical::NativeHashContract(std::move(types)).physical_contract();
-                }
-                if (local_final_aggregate && aggregate->get_num_partitions() > 1) {
-                    const auto partial = phase.local_partial_producer();
-                    const auto global_keys = partial->phase_binding()->distinct_producer();
-                    if(global_keys) {
-                        const auto reader = e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(global_keys->parent());
-                        require(reader && reader->hash_binding() && reader->get_num_partitions() == aggregate->get_num_partitions(),
-                            "local DISTINCT Final lost its actual Hash routing producer");
-                        spec.hash = reader->hash_binding()->hash().physical_contract();
-                    } else {
-                        require(phase.inherits_group_hash() && partial->phase_binding()->inherits_group_hash(),
-                            "local state Final lost its complete inherited Hash grouping tuple");
-                        std::vector<duckdb::LogicalType> types;
-                        for(const auto &group:phase.request().grouping_expressions)types.push_back(group->data_type());
-                        spec.hash=native_physical::NativeHashContract(std::move(types)).physical_contract();
+                // Preserve the real input route. A complete Single input
+                // carries no invented Hash(G), even with nonempty groups.
+                if(!spec.groups.empty() && aggregate->parent()->get_num_partitions()==1)spec.hash.reset();
+                const auto actual_hash=phase.group_hash_partitioning();
+                if(actual_hash && (complete_aggregate || final_aggregate || phase.inherits_group_hash())) {
+                    const auto attrs=input_layout.business_attributes();const c::AttributeSeq scope(attrs);
+                    spec.routing_keys=p::PhysicalKey{};std::vector<duckdb::LogicalType> types;
+                    for(const auto &route:actual_hash->expressions()) {
+                        const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(route);
+                        const auto ordinal=key?scope.index_of(key->expr_id()):-1;
+                        require(key && ordinal>=0 && matching_reference(*key,*attrs.at(size_t(ordinal))),
+                            "aggregate actual route differs from its frozen input occurrence");
+                        const auto slot=input_slot(uint32_t(ordinal));
+                        spec.routing_keys->push_back({input.producer,slot,input.columns.at(slot).value});
+                        types.push_back(key->data_type());
                     }
+                    spec.hash=native_physical::NativeHashContract(std::move(types)).physical_contract();
+                    spec.buckets=uint32_t(aggregate->parent()->get_num_partitions());
                 }
+                if(local_final_aggregate && aggregate->get_num_partitions()>1)
+                    require(spec.routing_keys.has_value(),"local state Final lost its authenticated inherited Hash route");
                 const auto &slots=final_aggregate?phase.buffer_input_ordinals():phase.buffer_output_ordinals();
                 for(size_t i=0;!complete_aggregate && i<phase.states().size();++i) {
                     const auto &state=*phase.states()[i];
