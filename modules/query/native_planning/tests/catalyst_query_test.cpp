@@ -2094,6 +2094,94 @@ void typed_rows_window_lp_ingress(d::Connection &connection) {
     auto dynamic=make_query(integer_expression(1),integer_expression(1));dynamic.native_blocks[0].windows[0].start_expression=test::query_column(dynamic,1,"k");
     rejects([&]{(void)build_catalyst_query(connection,dynamic);},"frozen integral literal");
 }
+void groups_window_lp_ingress(d::Connection &connection) {
+    using B=NativeWindowBoundary;
+    const TableDefinition source({},{{1,"p",{TypeKind::BigInt},false},{2,"k",{TypeKind::BigInt},true},
+        {3,"s",{TypeKind::Integer},true},{4,"v",{TypeKind::BigInt},true}});
+    const auto fixture=[&]() {
+        auto query=test::scan_query_fixture("groups_frame",source);query.native_query_version=20;
+        NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Groups;
+        call.partitions={test::query_column(query,1,"p")};call.order={{test::query_column(query,1,"k"),true,true},{test::query_column(query,1,"s"),false,false}};
+        call.start=B::Preceding;call.end=B::Following;call.start_offset=1;call.end_offset=1;
+        query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});return query;
+    };
+    struct Frame {B start,end;uint64_t lower,upper;};
+    const std::vector<Frame> frames{{B::CurrentRow,B::CurrentRow,0,0},{B::Preceding,B::Following,1,1},
+        {B::Preceding,B::Preceding,2,1},{B::Following,B::Following,3,1},
+        {B::Following,B::Following,uint64_t(INT64_MAX),uint64_t(INT64_MAX)},
+        {B::UnboundedPreceding,B::UnboundedFollowing,0,0}};
+    for(const auto &bounds:frames)for(bool typed:{false,true}) {
+        auto query=fixture();auto &call=query.native_blocks[0].windows[0];call.start=bounds.start;call.end=bounds.end;
+        call.start_offset=bounds.lower;call.end_offset=bounds.upper;
+        if(typed) {
+            if(call.start==B::Preceding || call.start==B::Following){call.start_expression=integer_expression(int64_t(bounds.lower));call.start_offset=0;}
+            if(call.end==B::Preceding || call.end==B::Following){call.end_expression=integer_expression(int64_t(bounds.upper));call.end_offset=0;}
+        }
+        const auto plan=build_catalyst_query(connection,decode_native_query(encode_native_query(query)));
+        size_t windows=0,ranks=0;execution::PlanningBorrow<const c::Window> consumer;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto window=planning_cast<const c::Window>(node)) {
+                ++windows;const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());
+                if(planning_cast<const c::DenseRank>(expression->window_function())) {
+                    ++ranks;check(window->order_spec().size()==2 && !window->order_spec()[0]->direction().is_ascending() &&
+                        window->order_spec()[0]->null_ordering().is_nulls_first() && !window->order_spec()[1]->null_ordering().is_nulls_first(),"peer rank retains every original direction and NULL ordering");
+                } else consumer=window;
+            }
+        });
+        check(plan->resolved() && windows==2 && ranks==1 && consumer && plan->missing_input().empty(),"GROUPS uses standard peer DenseRank and one consuming Window with closed field scopes");
+        const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(consumer->window_expressions()[0])->child());
+        const auto spec=expression->window_spec();const auto frame=planning_cast<const c::SpecifiedWindowFrame>(spec->frame_specification());
+        check(frame && frame->native_range_semantics() && !frame->native_rows_allow_empty() && spec->resolved() &&
+            spec->order_spec().size()==1 && spec->order_spec()[0]->data_type()==d::LogicalType::HUGEINT &&
+            spec->order_spec()[0]->direction().is_ascending(),"GROUPS counts peers with an ascending HUGEINT ordinal RANGE");
+        for(const auto &offset:frame->value_boundary())check(offset->data_type()==d::LogicalType::HUGEINT,"GROUPS extreme boundary arithmetic cannot overflow signed BIGINT");
+        check(plan->output().size()==1 && plan->output()[0]->name()=="n" && plan->output()[0]->data_type()==d::LogicalType::BIGINT,"helper rank and ordinal stay outside public output");
+    }
+    // Independent native SQL checks the peer-distance equivalence. This is
+    // an oracle for the formula, not execution of the constructed Catalyst LP.
+    for(const auto &bounds:frames) {
+        const auto boundary=[](B value,uint64_t count,bool wide) {
+            if(value==B::UnboundedPreceding)return std::string("UNBOUNDED PRECEDING");
+            if(value==B::UnboundedFollowing)return std::string("UNBOUNDED FOLLOWING");
+            if(value==B::CurrentRow)return std::string("CURRENT ROW");
+            return std::to_string(count)+(wide?"::HUGEINT":"::BIGINT")+(value==B::Preceding?" PRECEDING":" FOLLOWING");
+        };
+        const std::string seed="WITH input(id,p,k,s) AS (VALUES (1,1,3,1),(2,1,3,1),(3,1,2,1),(4,1,NULL,0),(5,1,NULL,0),(6,2,5,NULL),(7,2,5,NULL),(8,2,4,1)) ";
+        const std::string keys="PARTITION BY p ORDER BY k DESC NULLS FIRST,s ASC NULLS LAST";
+        auto native=connection.Query(seed+"SELECT id,count(*) OVER ("+keys+" GROUPS BETWEEN "+boundary(bounds.start,bounds.lower,false)+" AND "+boundary(bounds.end,bounds.upper,false)+") FROM input ORDER BY id");
+        auto ordinal=connection.Query(seed+",ranked AS (SELECT *,dense_rank() OVER ("+keys+")::HUGEINT peer FROM input) SELECT id,count(*) OVER (PARTITION BY p ORDER BY peer RANGE BETWEEN "+boundary(bounds.start,bounds.lower,true)+" AND "+boundary(bounds.end,bounds.upper,true)+") FROM ranked ORDER BY id");
+        check(!native->HasError() && !ordinal->HasError(),"native GROUPS and ordinal RANGE oracle queries bind and execute");
+        auto left=native->Fetch(),right=ordinal->Fetch();
+        check(left && right && left->size()==8 && right->size()==8,"GROUPS oracle retains every duplicate and NULL-key row");
+        for(size_t row=0;row<8;++row)for(size_t col=0;col<2;++col)
+            check(left->GetValue(col,row)==right->GetValue(col,row),"ordinal RANGE matches native GROUPS peers, clipping, empty and extreme frames");
+    }
+    auto shared=fixture();auto &block=shared.native_blocks[0];const auto seed=block.windows[0];
+    for(const auto *name:{"avg","first_value","last_value","nth_value"}) {
+        auto call=seed;call.function=name;call.type={call.function=="avg"?TypeKind::Double:TypeKind::BigInt};call.arguments={test::query_column(shared,1,"v")};
+        if(call.function=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{TypeKind::Integer}));block.windows.push_back(call);
+    }
+    std::vector<BoundProjection> selected;
+    for(size_t i=0;i<block.windows.size();++i){auto marker=std::make_shared<BoundExpression>(*window_slot(i+1));marker->type=block.windows[i].type;selected.push_back({"w"+std::to_string(i),marker});}
+    test::query_outputs(shared,selected);const auto shared_plan=build_catalyst_query(connection,shared);
+    size_t ranks=0;shared_plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto window=planning_cast<const c::Window>(node))for(const auto &output:window->window_expressions())
+        if(planning_cast<const c::DenseRank>(planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(output)->child())->window_function()))++ranks;});
+    check(ranks==1 && shared_plan->output().size()==5 && shared_plan->resolved(),"aggregate/value GROUPS calls reuse an identical peer definition while preserving public order");
+    auto different=fixture();auto other=different.native_blocks[0].windows[0];other.order[0].descending=false;
+    different.native_blocks[0].windows.push_back(other);test::query_outputs(different,{{"a",window_slot(1)},{"b",window_slot(2)}});
+    size_t distinct_ranks=0;const auto different_plan=build_catalyst_query(connection,different);
+    different_plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto window=planning_cast<const c::Window>(node))for(const auto &output:window->window_expressions())
+        if(planning_cast<const c::DenseRank>(planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(output)->child())->window_function()))++distinct_ranks;});
+    check(distinct_ranks==2 && different_plan->resolved() && different_plan->missing_input().empty(),"different peer orders never share an ordinal definition");
+    auto bad=fixture();bad.native_blocks[0].windows[0].order.clear();rejects([&]{build_catalyst_query(connection,bad);},"native GROUPS requires ordering");
+    bad=fixture();bad.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Group;rejects([&]{build_catalyst_query(connection,bad);},"without exclusion");
+    bad=fixture();bad.native_blocks[0].windows[0].start=B::Following;bad.native_blocks[0].windows[0].end=B::CurrentRow;bad.native_blocks[0].windows[0].end_offset=0;
+    rejects([&]{build_catalyst_query(connection,bad);},"native ROWS boundary order");
+    for(const auto &offset:std::vector<Expression>{null_expression({TypeKind::BigInt}),arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1))}) {
+        bad=fixture();bad.native_blocks[0].windows[0].start_offset=0;bad.native_blocks[0].windows[0].start_expression=offset;
+        rejects([&]{build_catalyst_query(connection,bad);},"frozen integral literal");
+    }
+}
 void frozen_range_window_lp_ingress(d::Connection &connection) {
     using B=NativeWindowBoundary;
     const auto decimal=[](const std::string &text) -> Expression {
@@ -5254,7 +5342,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"merged_join_columns",merged_join_columns},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"groups_window_lp_ingress",groups_window_lp_ingress},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"lateral_lp_ingress",lateral_lp_ingress},{"lateral_values_lp_ingress",lateral_values_lp_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;

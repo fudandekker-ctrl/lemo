@@ -5,6 +5,7 @@
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include <algorithm>
+#include <iterator>
 #include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -133,6 +134,29 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         consume_entries(1);ordinary.push_back(alias);extracted.emplace_back(canonical,alias->to_attribute());
         return alias->to_attribute();
     };
+    struct PeerGroup {
+        c::Expression::Children partitions;
+        c::SortOrder::Ordering order;
+        execution::PlanningBorrow<const c::Alias> rank,wide;
+    };
+    std::vector<PeerGroup> peer_groups;
+    const auto frozen_count=[&](NativeWindowBoundary boundary,uint64_t legacy,const Expression &offset) {
+        if (!offset) return legacy;
+        require(!legacy && (boundary==NativeWindowBoundary::Preceding || boundary==NativeWindowBoundary::Following),
+            "Catalyst ingress window frame expression requires a value boundary without a legacy count");
+        const auto expected=frozen_row_literal(offset);
+        require(expected.has_value(),"Catalyst ingress window frame requires a frozen integral literal or range-safe Cast");
+        require(*expected>=0,"Catalyst ingress window frame offset must be nonnegative");
+        const auto native=scalar(offset,{});
+        require(native->foldable() && native->deterministic(),"Catalyst ingress window frame Cast requires a frozen deterministic input");
+        // Use the real bound Cast, not a host-language conversion.
+        // A provider that changes the proven literal value is refused.
+        const auto value=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(native);
+        require(!value.IsNull() && value.type().IsIntegral() && value.GetValue<int64_t>()==*expected,
+            "Catalyst ingress window frame Cast changed its frozen integer value");
+        return static_cast<uint64_t>(*expected);
+    };
+
     for (const auto &call:block.windows) {
         const bool ranking=call.function=="row_number" || call.function=="rank" || call.function=="dense_rank" ||
             call.function=="percent_rank" || call.function=="cume_dist";
@@ -152,6 +176,8 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             "Catalyst ingress Window requires a canonical ranking, first/last value or native aggregate instruction");
         const bool static_rows=call.frame_unit==NativeWindowFrameUnit::Rows &&
             call.exclusion==NativeWindowExclusion::NoOthers && !call.start_calendar && !call.end_calendar;
+        const bool static_groups=call.frame_unit==NativeWindowFrameUnit::Groups &&
+            call.exclusion==NativeWindowExclusion::NoOthers && !call.start_calendar && !call.end_calendar;
         const bool basic_range=call.frame_unit==NativeWindowFrameUnit::Range &&
             call.start==NativeWindowBoundary::UnboundedPreceding &&
             (call.end==NativeWindowBoundary::CurrentRow || call.end==NativeWindowBoundary::UnboundedFollowing) &&
@@ -159,8 +185,8 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar;
         const bool numeric_range=call.frame_unit==NativeWindowFrameUnit::Range &&
             call.exclusion==NativeWindowExclusion::NoOthers && !call.start_calendar && !call.end_calendar;
-        require(ignores_frame || static_rows || numeric_range,
-            "Catalyst ingress Window requires a frozen ROWS or numeric RANGE frame without exclusion");
+        require(ignores_frame || static_rows || static_groups || numeric_range,
+            "Catalyst ingress Window requires a frozen ROWS/GROUPS or numeric RANGE frame without exclusion");
         // Resolve against the immediate child after Aggregate/HAVING. A
         // group descriptor or aggregate marker may name its actual output
         // slot; raw source columns and Window results cannot escape scope.
@@ -268,22 +294,6 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         if (!ignores_frame && static_rows) {
             // Preserve the complete signed frame in LP. Backend eligibility
             // (including its current int4 offset domain) is checked later.
-            const auto frozen_count=[&](NativeWindowBoundary boundary,uint64_t legacy,const Expression &offset) {
-                if (!offset) return legacy;
-                require(!legacy && (boundary==NativeWindowBoundary::Preceding || boundary==NativeWindowBoundary::Following),
-                    "Catalyst ingress ROWS expression requires a value boundary without a legacy count");
-                const auto expected=frozen_row_literal(offset);
-                require(expected.has_value(),"Catalyst ingress ROWS requires a frozen integral literal or range-safe Cast");
-                require(*expected>=0,"Catalyst ingress ROWS offset must be nonnegative");
-                const auto native=scalar(offset,{});
-                require(native->foldable() && native->deterministic(),"Catalyst ingress ROWS Cast requires a frozen deterministic input");
-                // Use the real bound Cast, not a host-language conversion.
-                // A provider that changes the proven literal value is refused.
-                const auto value=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(native);
-                require(!value.IsNull() && value.type().IsIntegral() && value.GetValue<int64_t>()==*expected,
-                    "Catalyst ingress ROWS Cast changed its frozen integer value");
-                return static_cast<uint64_t>(*expected);
-            };
             const auto lower=frozen_count(call.start,call.start_offset,call.start_expression);
             const auto upper=frozen_count(call.end,call.end_offset,call.end_expression);
             frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,
@@ -292,6 +302,49 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             frame=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).bind_window_frame(frame);
             require(frame->check_input_data_types().is_success(),
                 "Catalyst ingress invalid native ROWS frame boundaries");
+        }
+        const bool prepare_groups=!ignores_frame && static_groups;
+        if(prepare_groups) {
+            require(!call.order.empty(),"Catalyst ingress GROUPS requires ORDER BY");
+            require(unsigned(call.start)<=3 && unsigned(call.end)>=1 && unsigned(call.start)<=unsigned(call.end),
+                "Catalyst ingress invalid GROUPS boundary order");
+            const auto lower=frozen_count(call.start,call.start_offset,call.start_expression);
+            const auto upper=frozen_count(call.end,call.end_offset,call.end_expression);
+            for(auto count:{lower,upper})require(count<=uint64_t(INT64_MAX),"Catalyst ingress GROUPS offset exceeds BIGINT bounds");
+            auto peer_order=orders;
+            const auto same_peer=[&](const PeerGroup &peer) {
+                if(peer.partitions.size()!=partitions.size() || peer.order.size()!=peer_order.size())return false;
+                for(size_t i=0;i<partitions.size();++i)if(!partitions[i]->semantic_equals(*peer.partitions[i]))return false;
+                for(size_t i=0;i<peer_order.size();++i)if(!peer_order[i]->semantic_equals(*peer.order[i]))return false;
+                return true;
+            };
+            auto peer=std::find_if(peer_groups.begin(),peer_groups.end(),same_peer);
+            if(peer==peer_groups.end()) {
+                c::Expression::Children rank_keys;
+                for(const auto &order:peer_order)rank_keys.push_back(order->child());
+                const auto rank_function=bind_native_ranking_window(connection_,c::NodeFactory<c::DenseRank>::make(access,rank_keys));
+                const auto rank_frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,
+                    c::NodeFactory<c::UnboundedPreceding>::make(access),c::NodeFactory<c::CurrentRow>::make(access));
+                const auto rank_spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,peer_order,rank_frame);
+                const auto rank=c::NodeFactory<c::Alias>::make(access,c::NodeFactory<c::WindowExpression>::make(access,rank_function,rank_spec),
+                    "__native_peer_rank_"+std::to_string(peer_groups.size()+1));
+                const auto wide_cast=CatalystExpressionCompiler(connection_,c::AttributeSeq({rank->to_attribute()})).bind_cast(
+                    c::NodeFactory<c::Cast>::make(access,rank->to_attribute(),d::LogicalType::HUGEINT));
+                const auto wide=c::NodeFactory<c::Alias>::make(access,wide_cast,"__native_peer_order_"+std::to_string(peer_groups.size()+1));
+                consume_entries(4);peer_groups.push_back({partitions,peer_order,rank,wide});peer=std::prev(peer_groups.end());
+            }
+            const auto ordinal=peer->wide->to_attribute();
+            orders={CatalystExpressionCompiler(connection_,c::AttributeSeq({ordinal})).bind_order(
+                c::NodeFactory<c::SortOrder>::make(access,ordinal,c::SortDirection::ascending(),c::NullOrdering::nulls_first()))};
+            const auto group_boundary=[&](NativeWindowBoundary boundary,uint64_t count) -> c::Expression::Ptr {
+                const auto value=row_window_boundary(boundary,count);
+                if(const auto literal=access.cast<const c::Literal>(value))
+                    return c::NodeFactory<c::Literal>::make(access,literal->value().DefaultCastAs(d::LogicalType::HUGEINT));
+                return value;
+            };
+            frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RangeFrame,
+                group_boundary(call.start,lower),group_boundary(call.end,upper));
+            frame=frame->with_native_range_semantics();
         }
         const bool prepare_range = !ignores_frame && numeric_range && !basic_range && !orders.empty();
         if (prepare_range) {
@@ -302,9 +355,10 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         c::PlanningBorrow<const c::WindowFrame> actual_frame=frame;
         if(const auto offset=access.cast<const c::LeadLag>(function))actual_frame=offset->frame();
         auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,orders,actual_frame);
-        if (prepare_range) {
+        if (prepare_range || prepare_groups) {
             c::LogicalPlan::Attributes fields;
             for (const auto &named : ordinary) fields.push_back(named->to_attribute());
+            for (const auto &peer : peer_groups) fields.push_back(peer.wide->to_attribute());
             spec=CatalystExpressionCompiler(connection_,c::AttributeSeq(fields)).bind_window_spec(spec);
             require(spec->resolved(),"Catalyst ingress RANGE requires qualified ORDER and offset arithmetic");
         }
@@ -337,9 +391,15 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
     }
     c::LogicalPlan::Ptr result=child;
     if(!extracted.empty())result=c::NodeFactory<c::Project>::make(access,std::move(ordinary),result);
+    for(const auto &peer:peer_groups) {
+        result=c::NodeFactory<c::Window>::make(access,c::Window::WindowExpressions{peer.rank},peer.partitions,peer.order,result);
+        const auto output=result->output();c::Project::ProjectList projected(output.begin(),output.end());
+        projected.push_back(peer.wide);consume_entries(2+projected.size());
+        result=c::NodeFactory<c::Project>::make(access,std::move(projected),result);
+    }
     for(auto &group:groups)result=c::NodeFactory<c::Window>::make(access,
         std::move(group.outputs),std::move(group.partitions),std::move(group.order),result);
-    if(groups.size()==1 && extracted.empty() && output_conversions.empty())return result;
+    if(groups.size()==1 && extracted.empty() && output_conversions.empty() && peer_groups.empty())return result;
     // Physical frame preparation splits heterogeneous frames. Restore the
     // descriptor order here, independent of the stable specification groups.
     c::Project::ProjectList projected(input.begin(),input.end());

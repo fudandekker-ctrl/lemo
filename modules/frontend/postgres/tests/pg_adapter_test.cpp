@@ -382,6 +382,8 @@ int main(){
             Handle changed_offset(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(changed_offset) && lemo_pg_native_signature(frame_wire.c_str(),changed_offset.get(),&error),"frame parameter value changed structural signature");
             {
                 const auto saved_binder_types=compose.native_binder_types;compose.native_binder_types=1;
+                const auto saved_orders=rank.orders;const auto *saved_order=rank.order;
+                LemoPgOrder typed_order{&id,0,0};rank.orders=1;rank.order=&typed_order;
                 LemoPgExpr literal{LEMO_PG_INTEGER,5,0,0,0,"2",nullptr};const LemoPgExpr *args[]={&literal};
                 LemoPgExpr offset{LEMO_PG_CAST,0,0,0,1,nullptr,args};rank.start_expression=&offset;rank.start_offset=0;
                 Handle typed(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(typed),error.message);
@@ -392,6 +394,12 @@ int main(){
                     bound.start_expression->children[0]->integer==2,"PG ROWS ABI retains the typed literal Cast expression carrier");
                 literal.value="3";Handle changed(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);
                 check(bool(changed) && lemo_pg_native_signature(typed_wire.c_str(),changed.get(),&error),"typed ROWS values retain the existing parameter signature contract");
+                rank.frame_unit=2;Handle group(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(group),error.message);
+                const auto grouped=decode_native_query(lemo_pg_plan_wire(group.get()));
+                check(grouped.native_blocks[1].windows[0].frame_unit==NativeWindowFrameUnit::Groups &&
+                    grouped.native_blocks[1].windows[0].start_expression && !lemo_pg_native_signature(typed_wire.c_str(),group.get(),&error),
+                    "typed GROUPS retains its frame unit and cannot masquerade as the ROWS cache signature");
+                rank.frame_unit=0;rank.orders=saved_orders;rank.order=saved_order;
                 rank.start_expression=nullptr;rank.start_offset=4;compose.native_binder_types=saved_binder_types;
             }
             LemoPgOrder window_order{&id,0,0};rank.orders=1;rank.order=&window_order;rank.frame_unit=2;rank.exclusion=3;
