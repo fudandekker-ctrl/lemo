@@ -469,7 +469,7 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 
 入口为 PG 已解析、绑定的 query block。`Builder::terminal` 消费该块已经形成的 Project/Join/Aggregate/集合输出，移除单非聚合输入的拓扑限制。ORDER BY 描述经原 scalar 适配后按实际 Alias.child 的语义身份匹配公开输出，保留选中 Alias 的 ExprId；已准入的投影表达式、常量和聚合结果槽可沿同一匹配消费，不按名称或位置重新解析。仅用于 ORDER BY 的 COUNT 槽也计入真实聚合消费者：PG 的 resjunk target 已提供该 marker，槽位使用检查移到 terminal 构造之后，不制造额外聚合。
 
-未公开的键仍限真实当前作用域 AttributeReference 或原已资格 BIGINT 加减键，复用 `ResolveReferencesInSort::apply_bound` 补列和外层原输出投影。聚合后的排序不能穿透 Aggregate 捕获未分组输入；DISTINCT 不补隐藏列以改变去重域。加减键仍受原单输入资格约束，不因移除拓扑限制而开放 Join/Aggregate 算术。Window terminal、一般隐藏计算键及未资格类型/函数保持拒绝。
+未公开的键仍限真实当前作用域 AttributeReference 或原已资格 BIGINT 加减键，复用 `ResolveReferencesInSort::apply_bound` 补列和外层原输出投影。聚合后的排序不能穿透 Aggregate 捕获未分组输入；DISTINCT 不补隐藏列以改变去重域。加减键仍受原单输入资格约束，不因移除拓扑限制而开放 Join/Aggregate 算术。Window terminal 已沿[同块窗口终端 owner](rdd-core.md#native-window-terminal-clauses)接续源码，尚未编译/运行；一般隐藏计算键及未资格类型/函数仍受各自既有门禁。
 
 PG 把只有 GROUP BY 的块也标为 aggregation；非空既有 INTEGER/BIGINT 分组元组现在复用[原 key-only Aggregate 链](spark-plan.md#native-key-only-distinct)，不再强制函数指令或注入假 COUNT。空键且无函数的全局聚合、无函数 grouping sets 仍拒绝；普通 COUNT、已有受限 grouping sets 与实际输出作用域认证不变。
 

@@ -112,6 +112,39 @@ private:
     mutable PlanningFields<cppgc::Member<const NamedLambdaVariable>, cppgc::Member<const NamedLambdaVariable>> variables_;
 };
 // Source higherOrderFunctions.scala; planning/binding only. DuckDB owns evaluation.
+// Fixed Spark ArraySort: comparator arguments retain element NULL facts.
+// The NULL-result policy is captured in the bound LP, never read by a Worker.
+class ArraySort final : public ArrayBasedSimpleHigherOrderFunction {
+    struct GCArgs { PreparedOrigin origin; BinaryLike<HigherOrderFunction>::PreparedChildren children; std::tuple<bool> fields; };
+    friend struct NodeFactory<ArraySort>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr argument, Ptr function, bool allow_null_result = false) {
+        return {capture_origin(), BinaryLike<HigherOrderFunction>::prepare_children(access, {argument, function}), {allow_null_result}};
+    }
+public:
+    ArraySort(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : ArrayBasedSimpleHigherOrderFunction(access, std::move(args.origin), std::move(args.children)),
+          allow_null_result_(std::move(args.fields)) {}
+    bool allow_null_comparison_result() const { return allow_null_result_.get<0>(); }
+    bool throwable() const override { return true; }
+    duckdb::LogicalType data_type() const override { return argument()->data_type(); }
+    TypeAnnotationsPtr type_annotations() const override { return argument()->type_annotations(); }
+    NativeInputType function_type() const override { return NativeInputType::exact(duckdb::LogicalType::INTEGER); }
+    std::string node_name() const override { return "array_sort"; }
+    std::string arg_string(size_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code() + ", " + (allow_null_comparison_result() ? "true" : "false"); }
+    JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}, {"allowNullComparisonResult", allow_null_comparison_result() ? "true" : "false"}}; }
+protected:
+    PlanningBorrow<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
+    Ptr copy_with_children(Children children) const override {
+        auto access = CurrentAccess::get();
+        return NodeFactory<ArraySort>::make(access, children.at(0), children.at(1), allow_null_comparison_result());
+    }
+    bool same_parameters(const Expression &other) const override { return allow_null_comparison_result() == static_cast<const ArraySort &>(other).allow_null_comparison_result(); }
+    size_t parameter_hash() const override { return allow_null_comparison_result(); }
+private:
+    PlanningFields<bool> allow_null_result_;
+};
+
 class ArrayFilter final : public ArrayBasedSimpleHigherOrderFunction {
     struct GCArgs { PreparedOrigin origin; BinaryLike<HigherOrderFunction>::PreparedChildren children; };
     friend struct NodeFactory<ArrayFilter>;
@@ -279,6 +312,44 @@ protected:
     size_t parameter_hash() const override { return 0; }
 };
 
+// Fixed higherOrderFunctions.scala MapZipWith: one common key type, distinct
+// value types and nullable value parameters for keys absent on either side.
+class MapZipWith final : public TernaryLike<HigherOrderFunction> {
+    struct GCArgs { PreparedOrigin origin; TernaryLike<HigherOrderFunction>::PreparedChildren children; };
+    friend struct NodeFactory<MapZipWith>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, Ptr function) {
+        return {capture_origin(), TernaryLike<HigherOrderFunction>::prepare_children(access, {left, right, function})};
+    }
+public:
+    MapZipWith(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TernaryLike<HigherOrderFunction>(access, std::move(args.origin), std::move(args.children)) {}
+    Ptr left() const { return first(); }
+    Ptr right() const { return second(); }
+    Ptr function() const { return third(); }
+    Children arguments() const override { return {left(), right()}; }
+    InputTypes argument_types() const override { return {NativeInputType::map(), NativeInputType::map()}; }
+    Children functions() const override { return {function()}; }
+    InputTypes function_types() const override { return {NativeInputType::any()}; }
+    Ptr function_for_eval() const { return functions_for_eval()[0]; }
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    TypeCheckResult check_input_data_types() const override;
+    std::string node_name() const override { return "map_zip_with"; }
+    std::string arg_string(size_t limit) const override { return left()->simple_string(limit) + ", " + right()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string code_arguments() const override { return left()->as_code() + ", " + right()->as_code() + ", " + function()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}, {"function", function()->to_json()}}; }
+protected:
+    PlanningBorrow<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
+    Ptr copy_with_children(Children children) const override {
+        auto access = CurrentAccess::get();
+        return NodeFactory<MapZipWith>::make(access, children.at(0), children.at(1), children.at(2));
+    }
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+private:
+    AnnotatedType key_type() const;
+};
+
 class MapFilter final : public MapBasedSimpleHigherOrderFunction {
     struct GCArgs { PreparedOrigin origin; BinaryLike<HigherOrderFunction>::PreparedChildren children; };
     friend struct NodeFactory<MapFilter>;
@@ -303,6 +374,44 @@ protected:
     }
     bool same_parameters(const Expression &other) const override { return true; }
     size_t parameter_hash() const override { return 0; }
+};
+
+// Bound LP captures the duplicate-key policy; native Task restoration never
+// reads a session-global SQLConf. DuckDB owns both map validation and folding.
+class TransformKeys final : public MapBasedSimpleHigherOrderFunction {
+    struct GCArgs {
+        PreparedOrigin origin;
+        BinaryLike<HigherOrderFunction>::PreparedChildren children;
+        std::tuple<bool> fields;
+    };
+    friend struct NodeFactory<TransformKeys>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr argument, Ptr function, bool last_win = false) {
+        return {capture_origin(), BinaryLike<HigherOrderFunction>::prepare_children(access, {argument, function}), {last_win}};
+    }
+public:
+    TransformKeys(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : MapBasedSimpleHigherOrderFunction(access, std::move(args.origin), std::move(args.children)),
+          last_win_(std::move(args.fields)) {}
+    bool last_win() const { return last_win_.get<0>(); }
+    bool stateful() const override { return true; }
+    bool throwable() const override { return true; }
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    TypeCheckResult check_input_data_types() const override;
+    std::string node_name() const override { return "transform_keys"; }
+    std::string arg_string(size_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code() + ", " + (last_win() ? "true" : "false"); }
+    JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}, {"lastWin", last_win() ? "true" : "false"}}; }
+protected:
+    PlanningBorrow<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
+    Ptr copy_with_children(Children children) const override {
+        auto access = CurrentAccess::get();
+        return NodeFactory<TransformKeys>::make(access, children.at(0), children.at(1), last_win());
+    }
+    bool same_parameters(const Expression &other) const override { return last_win() == static_cast<const TransformKeys &>(other).last_win(); }
+    size_t parameter_hash() const override { return last_win(); }
+private:
+    PlanningFields<bool> last_win_;
 };
 
 // Fixed higherOrderFunctions.scala:974-1009; native evaluation is external.

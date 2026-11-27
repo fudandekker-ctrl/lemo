@@ -3662,8 +3662,10 @@ int main(int argc,char **argv) {
             return internal::config::EnvProvider{}.get(key);
         }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         auto root=util::ThreadContext::bind_root();
-        if (argc == 6 && std::string(argv[1]) == "--pg-shared-graph-recovery") {
-            lemo::test::run_pg_aqe_recovery_master(argv[2], {argv[3], argv[4], argv[5]});
+        if (argc == 6 && (std::string(argv[1]) == "--pg-shared-graph-recovery" ||
+                         std::string(argv[1]) == "--pg-shared-graph-rejection")) {
+            lemo::test::run_pg_aqe_recovery_master(argv[2], {argv[3], argv[4], argv[5]},
+                std::string(argv[1]) == "--pg-shared-graph-rejection");
             return 0;
         }
         Directory directory;

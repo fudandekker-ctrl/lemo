@@ -6,7 +6,14 @@
 #include <string>
 #include <optional>
 
+namespace duckdb { class BoundWindowExpression; }
+
 namespace lemo {
+void validate_native_value_window_kernel(const duckdb::BoundWindowExpression &, const duckdb::LogicalType &,
+    bool ignore_nulls, duckdb::ExpressionType);
+void validate_native_lead_lag_window(const duckdb::BoundWindowExpression &);
+void validate_native_last_value_window(const duckdb::BoundWindowExpression &);
+void validate_native_nth_value_window(const duckdb::BoundWindowExpression &);
 // Mirrors native UnpivotResolveTypes: ordered type merge and NormalizeType.
 // Incompatible types return no result; engine/configuration failures propagate.
 std::optional<duckdb::LogicalType> find_native_unpivot_type(duckdb::Connection &, const std::vector<duckdb::LogicalType> &);
@@ -115,6 +122,11 @@ int32_t native_expression_dialect(duckdb::Connection &);
 duckdb::unique_ptr<duckdb::Expression> bind_native_list_transform(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> body,
     duckdb::idx_t parameter_count, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
+// Stable comparator sort. Native body slots [right element,left element,captures...].
+// Preserve LIST/ARRAY representation; NULL comparator results reject unless allowed.
+duckdb::unique_ptr<duckdb::Expression> bind_native_list_sort(duckdb::Connection &,
+    duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> comparator,
+    bool allow_null_result, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
 // Same lexical layout; keep only TRUE predicates and preserve the input LIST's
 // element type/order. Fixed ARRAY and implicit non-BOOLEAN predicates reject.
 duckdb::unique_ptr<duckdb::Expression> bind_native_list_filter(duckdb::Connection &,

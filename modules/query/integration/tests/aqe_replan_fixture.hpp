@@ -31,6 +31,6 @@ inline execution::SparkPlan::Ptr rewrite_aqe_hash_cuts(
     });
 }
 
-void run_pg_aqe_recovery_master(const std::filesystem::path &, std::vector<std::filesystem::path>);
+void run_pg_aqe_recovery_master(const std::filesystem::path &, std::vector<std::filesystem::path>, bool reject_revision);
 
 } // namespace lemo::test

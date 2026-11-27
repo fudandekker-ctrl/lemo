@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/expressions/higher_order_functions.hpp"
 #include <unordered_map>
+#include <duckdb/common/type_visitor.hpp>
 
 namespace lemo::catalyst {
 ExpectsInputTypes::InputTypes HigherOrderFunction::input_types() const {
@@ -244,6 +245,20 @@ ArrayAggregate::JsonFields ArrayAggregate::json_fields() const {
     return {{"argument", argument()->to_json()}, {"zero", zero()->to_json()},
         {"merge", merge()->to_json()}, {"finish", finish()->to_json()}};
 }
+PlanningBorrow<const HigherOrderFunction> ArraySort::bind_internal(const BindFunction &binder) const {
+    const auto type = argument()->data_type();
+    const auto element = type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) :
+        type.id() == duckdb::LogicalTypeId::ARRAY ? duckdb::ArrayType::GetChildType(type) :
+        throw std::invalid_argument("ArraySort requires native LIST/ARRAY input");
+    const auto facts = argument()->type_annotations();
+    validate_type_annotations(type, facts);
+    const auto parameter = std::make_pair(AnnotatedType(element,
+        facts ? facts->children().at(0) : TypeAnnotationsPtr{}), !facts || facts->contains_null().value_or(true));
+    auto bound = binder(function(), {parameter, parameter});
+    if (!bound) throw std::logic_error("ArraySort lambda binder returned null");
+    auto access = CurrentAccess::get();
+    return NodeFactory<ArraySort>::make(access, argument(), bound, allow_null_comparison_result());
+}
 PlanningBorrow<const HigherOrderFunction> ZipWith::bind_internal(const BindFunction &binder) const {
     ArgumentTypes parameters;
     for (const auto &argument : arguments()) {
@@ -259,6 +274,83 @@ PlanningBorrow<const HigherOrderFunction> ZipWith::bind_internal(const BindFunct
     if (!bound) throw std::logic_error("native ZipWith lambda binder returned null");
     auto access = CurrentAccess::get();
     return NodeFactory<ZipWith>::make(access, left(), right(), bound);
+}
+TypeCheckResult MapZipWith::check_input_data_types() const {
+    const auto check = check_argument_data_types();
+    if (check.is_failure()) return check;
+    if (!duckdb::MapType::KeyType(left()->data_type()).EqualsIncludingCollation(
+            duckdb::MapType::KeyType(right()->data_type())))
+        return {TypeCheckResult::Kind::Failure, "MapZipWith requires identically typed prepared keys", {}};
+    return {};
+}
+AnnotatedType MapZipWith::key_type() const {
+    const auto check = check_input_data_types();
+    if (check.is_failure()) throw std::invalid_argument(check.message);
+    std::vector<AnnotatedType> keys;
+    for (const auto &argument : arguments()) {
+        const auto type = argument->data_type();
+        const auto facts = argument->type_annotations();
+        validate_type_annotations(type, facts);
+        keys.emplace_back(duckdb::MapType::KeyType(type), facts ? facts->children().at(0) : TypeAnnotationsPtr{});
+    }
+    // Native key representation is identical; only nested NULL facts merge.
+    return AnnotatedType(keys[0].native_type, merge_common_type_annotations(keys[0].native_type, keys));
+}
+duckdb::LogicalType MapZipWith::data_type() const {
+    return duckdb::LogicalType::MAP(key_type().native_type, function()->data_type());
+}
+TypeAnnotationsPtr MapZipWith::type_annotations() const {
+    return TypeAnnotations::map(data_type(), function()->nullable(), key_type().annotations, function()->type_annotations());
+}
+PlanningBorrow<const HigherOrderFunction> MapZipWith::bind_internal(const BindFunction &binder) const {
+    ArgumentTypes parameters{{key_type(), false}};
+    for (const auto &argument : arguments()) {
+        const auto facts = argument->type_annotations();
+        parameters.emplace_back(AnnotatedType(duckdb::MapType::ValueType(argument->data_type()),
+            facts ? facts->children().at(1) : TypeAnnotationsPtr{}), true);
+    }
+    auto bound = binder(function(), parameters);
+    if (!bound) throw std::logic_error("MapZipWith lambda binder returned null");
+    auto access = CurrentAccess::get();
+    return NodeFactory<MapZipWith>::make(access, left(), right(), bound);
+}
+duckdb::LogicalType TransformKeys::data_type() const {
+    const auto type = argument()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::MAP)
+        throw std::invalid_argument("TransformKeys requires native MAP input");
+    return duckdb::LogicalType::MAP(function()->data_type(), duckdb::MapType::ValueType(type));
+}
+TypeAnnotationsPtr TransformKeys::type_annotations() const {
+    const auto type = argument()->data_type();
+    const auto facts = argument()->type_annotations();
+    validate_type_annotations(type, facts);
+    return TypeAnnotations::map(data_type(), !facts || facts->contains_null().value_or(true),
+        function()->type_annotations(), facts ? facts->children().at(1) : TypeAnnotationsPtr{});
+}
+TypeCheckResult TransformKeys::check_input_data_types() const {
+    const auto check = check_argument_data_types();
+    if (check.is_failure()) return check;
+    if (duckdb::TypeVisitor::Contains(function()->data_type(), [](const duckdb::LogicalType &type) {
+            return type.id() == duckdb::LogicalTypeId::MAP || type.id() == duckdb::LogicalTypeId::VARIANT;
+        }))
+        return {TypeCheckResult::Kind::DataTypeMismatch, "INVALID_MAP_KEY_TYPE",
+            {{"keyType", function()->data_type().ToString()}}};
+    return {};
+}
+PlanningBorrow<const HigherOrderFunction> TransformKeys::bind_internal(const BindFunction &binder) const {
+    const auto type = argument()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::MAP)
+        throw std::invalid_argument("TransformKeys requires native MAP input");
+    const auto facts = argument()->type_annotations();
+    validate_type_annotations(type, facts);
+    ArgumentTypes parameters{
+        {AnnotatedType(duckdb::MapType::KeyType(type), facts ? facts->children().at(0) : TypeAnnotationsPtr{}), false},
+        {AnnotatedType(duckdb::MapType::ValueType(type), facts ? facts->children().at(1) : TypeAnnotationsPtr{}),
+            !facts || facts->contains_null().value_or(true)}};
+    auto bound = binder(function(), parameters);
+    if (!bound) throw std::logic_error("TransformKeys lambda binder returned null");
+    auto access = CurrentAccess::get();
+    return NodeFactory<TransformKeys>::make(access, argument(), bound, last_win());
 }
 PlanningBorrow<const HigherOrderFunction> MapFilter::bind_internal(const BindFunction &binder) const {
     auto access = CurrentAccess::get();

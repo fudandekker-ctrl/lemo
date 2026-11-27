@@ -7,7 +7,7 @@
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
-#include <duckdb/function/window/value_functions.hpp>
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -16,20 +16,11 @@
 namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
-auto callbacks(const d::WindowFunctionCallbacks &f){return std::tie(f.bind,f.bounds,f.sharing,f.global,f.local,f.sink,f.finalize,f.evaluate,f.can_stream,f.streaming_state,f.stream,f.serialize,f.deserialize);}
-auto properties(const d::WindowFunctionProperties &p){return std::tie(p.stability,p.null_handling,p.errors,p.collation_handling,p.can_distinct,p.can_filter,p.can_order_by,p.can_exclude,p.can_ignore_nulls);}
-d::WindowFunction value_builtin(c::NativeValueWindowKind kind) {
-    if(kind==c::NativeValueWindowKind::Lead)return d::LeadFun::GetFunction();
-    if(kind==c::NativeValueWindowKind::Lag)return d::LagFun::GetFunction();
-    if(kind==c::NativeValueWindowKind::LastValue)return d::LastValueFun::GetFunction();
-    return d::NthValueFun::GetFunction();
-}
-void validate(const d::BoundWindowExpression &window,const d::LogicalType &type,bool ignore,c::NativeValueWindowKind kind=c::NativeValueWindowKind::NthValue){
-    const auto expected=value_builtin(kind);const auto &fn=window.WindowFunction();
-    if(!fn || window.AggregateFunction() || fn->window_enum!=expected.window_enum ||
-        callbacks(fn->GetCallbacks())!=callbacks(expected.GetCallbacks()) || properties(fn->GetProperties())!=properties(expected.GetProperties()) ||
-        !window.GetReturnType().EqualsIncludingCollation(type) || window.IgnoreNulls()!=ignore || window.GetChildren().size()!=(kind==c::NativeValueWindowKind::LastValue?size_t(1):kind==c::NativeValueWindowKind::NthValue?size_t(2):size_t(3)))
-        throw std::invalid_argument("native NthValue is not the fixed builtin value-window implementation");
+d::ExpressionType value_window_type(c::NativeValueWindowKind kind) {
+    if (kind == c::NativeValueWindowKind::Lead) return d::ExpressionType::WINDOW_LEAD;
+    if (kind == c::NativeValueWindowKind::Lag) return d::ExpressionType::WINDOW_LAG;
+    if (kind == c::NativeValueWindowKind::LastValue) return d::ExpressionType::WINDOW_LAST_VALUE;
+    return d::ExpressionType::WINDOW_NTH_VALUE;
 }
 d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,const d::LogicalType &type,int32_t offset,bool ignore,c::NativeValueWindowKind kind=c::NativeValueWindowKind::NthValue){
     d::unique_ptr<d::BoundWindowExpression> result;
@@ -45,7 +36,7 @@ d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,
         result=d::FunctionBinder(*connection.context).BindWindowFunction(entry,std::move(arguments),error,orders,arg_orders);
         if(!result)error.Throw();if(!result)throw std::logic_error("native NthValue binding returned no window");
         result->IgnoreNullsMutable()=ignore;result->WindowStartMutable()=d::WindowBoundary::UNBOUNDED_PRECEDING;
-        result->WindowEndMutable()=d::WindowBoundary::CURRENT_ROW_ROWS;validate(*result,type,ignore,kind);
+        result->WindowEndMutable()=d::WindowBoundary::CURRENT_ROW_ROWS;validate_native_value_window_kernel(*result,type,ignore,value_window_type(kind));
     });return result;
 }
 bool same_snapshot(const NativeExpressionSnapshot&a,const NativeExpressionSnapshot&b){return a.version==b.version && a.build==b.build && a.dialect_compatibility_mode==b.dialect_compatibility_mode && a.payload==b.payload && a.properties.type.EqualsIncludingCollation(b.properties.type) && a.properties.foldable==b.properties.foldable && a.properties.consistent==b.properties.consistent && a.properties.volatile_expression==b.properties.volatile_expression && a.properties.can_throw==b.properties.can_throw;}
@@ -72,7 +63,7 @@ public:
         auto current=bind_template(connection,stored_type(),stored_offset(),stored_ignore(),value_window_kind());
         if(!same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current)))throw std::invalid_argument("native NthValue binding environment changed; rebind required");
         auto restored=restore_native_expression(connection,stored_snapshot());auto *window=dynamic_cast<d::BoundWindowExpression*>(restored.get());
-        if(!window)throw std::invalid_argument("native NthValue restored a different expression family");validate(*window,stored_type(),stored_ignore(),value_window_kind());
+        if(!window)throw std::invalid_argument("native NthValue restored a different expression family");validate_native_value_window_kernel(*window,stored_type(),stored_ignore(),value_window_type(value_window_kind()));
         restored.release();return d::unique_ptr<d::BoundWindowExpression>(window);
     }
 private:
@@ -112,28 +103,8 @@ private:
     std::shared_ptr<d::Connection> connection() const { return fields_.get<0>().get().get(); }
 };
 }
-void validate_native_nth_value_window(const d::BoundWindowExpression &window) {
-    validate(window,window.GetReturnType(),window.IgnoreNulls());
-    if(!window.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()) ||
-        window.GetChildren()[1]->GetReturnType()!=d::LogicalType::BIGINT)
-        throw std::invalid_argument("native NthValue Window argument types differ from its fixed kernel");
-}
 d::unique_ptr<d::BoundWindowExpression> bind_native_last_value_window(d::Connection &connection,const d::LogicalType &type,bool ignore) {
     return bind_template(connection,type,0,ignore,c::NativeValueWindowKind::LastValue);
-}
-void validate_native_last_value_window(const d::BoundWindowExpression &window) {
-    validate(window,window.GetReturnType(),window.IgnoreNulls(),c::NativeValueWindowKind::LastValue);
-    if(!window.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()))
-        throw std::invalid_argument("native LastValue Window argument type changed");
-}
-void validate_native_lead_lag_window(const d::BoundWindowExpression &window) {
-    const auto kind=window.WindowFunction() && window.WindowFunction()->window_enum==d::ExpressionType::WINDOW_LEAD?
-        c::NativeValueWindowKind::Lead:c::NativeValueWindowKind::Lag;
-    validate(window,window.GetReturnType(),window.IgnoreNulls(),kind);
-    if(!window.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()) ||
-        window.GetChildren()[1]->GetReturnType()!=d::LogicalType::BIGINT ||
-        !window.GetChildren()[2]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()))
-        throw std::invalid_argument("native Lead/Lag kernel argument types changed");
 }
 execution::PlanningBorrow<const c::LeadLag> bind_native_lead_lag(d::Connection &connection,const execution::PlanningBorrow<const c::LeadLag> &function) {
     auto access=c::CurrentAccess::get();
@@ -178,7 +149,7 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_lead_lag_kernel(d::Connec
     const auto function=c::CurrentAccess::get().cast<const c::LeadLag>(expression.window_function());
     const auto frame=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression.window_spec()->frame_specification());
     if(!function || !function->binding_matches_input() || !expression.window_spec()->resolved() ||
-        expression.window_spec()->order_spec().empty() || !frame || frame->frame_type()!=c::RowFrame ||
+        expression.window_spec()->order_spec().empty() || !frame || !(frame->frame_type()==c::RowFrame) ||
         !frame->lower()->fast_equals(*function->offset()) || !frame->upper()->fast_equals(*function->offset()))
         throw std::invalid_argument("native Lead/Lag requires its actual analyzed ORDER and fake offset frame");
     const auto definition=c::CurrentAccess::get().cast<const Definition>(function->definition());

@@ -266,7 +266,7 @@ c::LogicalPlan::Ptr lower_native_grouping_sets(d::Connection &connection, const 
         }
         if (analytics && prepared && c::BaseGroupingSets::distinct_group_by_exprs(raw_groups).size() > 64)
             throw c::QueryCompilationErrors::grouping_size_too_large_error(64);
-        const auto groups = c::GroupingAnalytics::unapply(aggregate->grouping_expressions().to_vector());
+        const auto groups = c::GroupingAnalytics::unapply(aggregate->grouping_expressions());
         if (!groups) return working == node ? std::optional<LP>{} : std::optional<LP>{working};
         if (groups->group_by_exprs.size() > 64) throw c::QueryCompilationErrors::grouping_size_too_large_error(64);
         const auto empty_sets = std::count_if(groups->selected_group_by_exprs.begin(), groups->selected_group_by_exprs.end(),

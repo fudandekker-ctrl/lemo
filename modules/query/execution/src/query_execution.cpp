@@ -404,7 +404,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 if(common_frame && !common_frame->fast_equals(*frame))
                     throw UnsupportedQueryExecutionPath("native Window requires one common actual frame");
                 common_frame=frame;
-                if(candidate && (frame->frame_type()!=c::RowFrame || !prefix ||
+                if(candidate && (!(frame->frame_type()==c::RowFrame) || !prefix ||
                     !plan_cast<const c::UnboundedPreceding>(frame->lower())))
                     throw UnsupportedQueryExecutionPath("WindowGroupLimit can feed only expanding ROWS-prefix functions");
                 if(candidate && function) {

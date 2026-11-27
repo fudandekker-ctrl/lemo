@@ -3259,7 +3259,7 @@
       "accepted": false,
       "delivery": "63b34fc2a 已推送远端main；仅源码交付，未编译/测试/独立review。",
       "next": "按真实下游依赖推进一般Join/分组Aggregate的Range资格与优化关闭fallback，保原物理属性和运行时权威。",
-      "note": "真实Alias匹配及bound补列；COUNT仅ORDER BY也记录消费；非空整数纯分组无需假COUNT；LIMIT0/offset-only/ALL及INTEGER bounds。隐藏复杂键、Window terminal和无函数空键/grouping sets仍拒绝；旧拒绝断言未改。",
+      "note": "真实Alias匹配及bound补列；COUNT仅ORDER BY也记录消费；非空整数纯分组无需假COUNT；LIMIT0/offset-only/ALL及INTEGER bounds。隐藏复杂键及无函数空键/grouping sets仍受原资格限制；Window terminal已在后继包接续源码，旧终端拒绝断言已同步，未编译/运行，见rdd-core.md#native-window-terminal-clauses。",
       "documents": [
         "docs/reference/planning-kernel.md#bound-terminal-output-scope"
       ],
@@ -30480,7 +30480,7 @@
         "accepted": false,
         "delivery": "63b34fc2a 已推送远端main；仅源码交付，未编译/测试/独立review。",
         "next": "按真实下游依赖推进一般Join/分组Aggregate的Range资格与优化关闭fallback，保原物理属性和运行时权威。",
-        "note": "真实Alias匹配及bound补列；COUNT仅ORDER BY也记录消费；非空整数纯分组无需假COUNT；LIMIT0/offset-only/ALL及INTEGER bounds。隐藏复杂键、Window terminal和无函数空键/grouping sets仍拒绝；旧拒绝断言未改。",
+        "note": "真实Alias匹配及bound补列；COUNT仅ORDER BY也记录消费；非空整数纯分组无需假COUNT；LIMIT0/offset-only/ALL及INTEGER bounds。隐藏复杂键及无函数空键/grouping sets仍受原资格限制；Window terminal已在后继包接续源码，旧终端拒绝断言已同步，未编译/运行，见rdd-core.md#native-window-terminal-clauses。",
         "documents": [
           "docs/reference/planning-kernel.md#bound-terminal-output-scope"
         ],
