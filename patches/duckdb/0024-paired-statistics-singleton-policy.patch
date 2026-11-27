@@ -1,0 +1,123 @@
+--- a/extension/core_functions/aggregate/algebraic/covar.cpp
++++ b/extension/core_functions/aggregate/algebraic/covar.cpp
+@@ -1,7 +1,25 @@
+ #include "core_functions/aggregate/algebraic_functions.hpp"
+ #include "core_functions/aggregate/algebraic/covar.hpp"
++#include <limits>
+ 
+ namespace duckdb {
++
++namespace {
++
++// Keep the native paired updates, merge and state export. Empty remains NULL;
++// only the explicit legacy singleton result differs from covar_samp.
++struct CovarSampNanOperation : CovarSampOperation {
++	template <class TARGET_TYPE, class STATE>
++	static void Finalize(STATE &state, TARGET_TYPE &target, AggregateFinalizeData &finalize_data) {
++		if (state.count == 1) {
++			target = std::numeric_limits<TARGET_TYPE>::quiet_NaN();
++			return;
++		}
++		CovarSampOperation::Finalize<TARGET_TYPE, STATE>(state, target, finalize_data);
++	}
++};
++
++} // namespace
+ 
+ AggregateFunction CovarPopFun::GetFunction() {
+ 	auto fun = AggregateFunction::BinaryAggregate<CovarState, double, double, double, CovarPopOperation>(
+@@ -19,4 +37,13 @@
+ 	return fun;
+ }
+ 
++AggregateFunction CovarSampNanFun::GetFunction() {
++	auto fun = AggregateFunction::BinaryAggregate<CovarState, double, double, double, CovarSampNanOperation>(
++	    LogicalType::DOUBLE, LogicalType::DOUBLE, LogicalType::DOUBLE);
++	fun.GetSignature().GetParameter(0).SetName("y");
++	fun.GetSignature().GetParameter(1).SetName("x");
++	fun.SetFallible();
++	return fun;
++}
++
+ } // namespace duckdb
+--- a/extension/core_functions/aggregate/algebraic/corr.cpp
++++ b/extension/core_functions/aggregate/algebraic/corr.cpp
+@@ -6,6 +6,23 @@
+ 
+ namespace duckdb {
+ 
++namespace {
++
++// Capture Spark's default singleton policy without changing native CORR or
++// the regression kernels that reuse its updates and state.
++struct CorrNullOperation : CorrOperation {
++	template <class TARGET_TYPE, class STATE>
++	static void Finalize(STATE &state, TARGET_TYPE &target, AggregateFinalizeData &finalize_data) {
++		if (state.cov_pop.count == 1) {
++			finalize_data.ReturnNull();
++			return;
++		}
++		CorrOperation::Finalize<TARGET_TYPE, STATE>(state, target, finalize_data);
++	}
++};
++
++} // namespace
++
+ AggregateFunction CorrFun::GetFunction() {
+ 	auto fun = AggregateFunction::BinaryAggregate<CorrState, double, double, double, CorrOperation>(
+ 	    LogicalType::DOUBLE, LogicalType::DOUBLE, LogicalType::DOUBLE);
+@@ -13,4 +30,13 @@
+ 	fun.GetSignature().GetParameter(1).SetName("x");
+ 	return fun;
+ }
++AggregateFunction CorrNullFun::GetFunction() {
++	auto fun = AggregateFunction::BinaryAggregate<CorrState, double, double, double, CorrNullOperation>(
++	    LogicalType::DOUBLE, LogicalType::DOUBLE, LogicalType::DOUBLE);
++	fun.GetSignature().GetParameter(0).SetName("y");
++	fun.GetSignature().GetParameter(1).SetName("x");
++	fun.SetFallible();
++	return fun;
++}
++
+ } // namespace duckdb
+--- a/extension/core_functions/aggregate/algebraic/functions.json
++++ b/extension/core_functions/aggregate/algebraic/functions.json
+@@ -26,6 +26,20 @@
+         "parameters": "y,x",
+         "description": "Returns the sample covariance for non-NULL pairs in a group.",
+         "example": "(SUM(x*y) - SUM(x) * SUM(y) / COUNT(*)) / (COUNT(*) - 1)",
++        "type": "aggregate_function"
++    },
++    {
++        "name": "corr_null",
++        "parameters": "y,x",
++        "description": "Pearson correlation with NULL for a singleton pair.",
++        "example": "corr_null(y,x)",
++        "type": "aggregate_function"
++    },
++    {
++        "name": "covar_samp_nan",
++        "parameters": "y,x",
++        "description": "Sample covariance with NaN for a singleton pair.",
++        "example": "covar_samp_nan(y,x)",
+         "type": "aggregate_function"
+     },
+     {
+--- a/src/include/duckdb/main/extension_entries.hpp
++++ b/src/include/duckdb/main/extension_entries.hpp
+@@ -285,6 +285,7 @@
+     {"collect_list", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"collect_set", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"corr", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
++    {"corr_null", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"cos", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"cosh", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"cot", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+@@ -292,6 +293,7 @@
+     {"countif", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"covar_pop", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"covar_samp", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
++    {"covar_samp_nan", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"create_fts_boolean_query_macros", "fts", CatalogType::PRAGMA_FUNCTION_ENTRY},
+     {"create_fts_index", "fts", CatalogType::PRAGMA_FUNCTION_ENTRY},
+     {"current_database", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},

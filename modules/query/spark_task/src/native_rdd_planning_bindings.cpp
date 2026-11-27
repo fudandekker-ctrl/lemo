@@ -657,6 +657,23 @@ e::PlanningBorrow<const NativeBatchPlanningRDD> ordering_only_input(
 void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanningRDD> &,
     const e::PlanningBorrow<const NativeAggregatePlanningRDD> &,NativeCountDistinctRole,
     const std::vector<e::PlanningBorrow<const c::NamedExpression>> &);
+e::PlanningBorrow<const c::HashPartitioning> aggregate_group_hash(
+        const NativeBatchPlanningRDD &parent, const c::Expression::Children &groups) {
+    auto access=e::CurrentAccess::get();
+    std::function<e::PlanningBorrow<const c::HashPartitioning>(c::PartitioningPtr)> find;
+    find=[&](c::PartitioningPtr value)->e::PlanningBorrow<const c::HashPartitioning> {
+        if(const auto collection=access.cast<const c::PartitioningCollection>(value)) {
+            for(const auto &child:collection->partitionings())if(const auto hash=find(child))return hash;
+            return {};
+        }
+        const auto hash=access.cast<const c::HashPartitioning>(value);
+        if(!hash || hash->num_partitions()!=parent.get_num_partitions() || hash->expressions().empty())return {};
+        for(const auto &route:hash->expressions())
+            if(std::none_of(groups.begin(),groups.end(),[&](const auto &group){return route->semantic_equals(*group);}))return {};
+        return hash;
+    };
+    return find(parent.region()->output_partitioning());
+}
 e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_producer(
         const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent,bool local_group_final=false) {
     auto access = e::CurrentAccess::get();
@@ -670,14 +687,17 @@ e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_produce
         "DISTINCT global keys require their actual local key producer");
     if (shuffle) {
         const auto hash = access.cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
-        require(hash && shuffle->hash_binding() && shuffle->hash_binding()->input_ordinals().size() == producer->phase_binding()->group_input_ordinals().size() &&
-            hash->num_partitions() == shuffle->get_num_partitions(), "DISTINCT keys require a complete Hash Shuffle");
+        require(hash && shuffle->hash_binding() && hash->num_partitions() == shuffle->get_num_partitions(),
+            "DISTINCT keys require their actual complete Hash Shuffle");
         shuffle->handle()->validate(shuffle->dependency());
         shuffle->hash_binding()->validate(*hash, producer->region()->output(), shuffle->input_schema());
-        for (size_t i = 0; i < producer->phase_binding()->group_input_ordinals().size(); ++i) {
-            const auto key = access.cast<const c::AttributeReference>(producer->region()->output()[i]);
-            require(key && shuffle->hash_binding()->input_ordinals()[i] == uint32_t(c::AttributeSeq(producer->region()->output()).index_of(key->expr_id())) &&
-                shuffle->hash_binding()->matches_key(i, *key), "DISTINCT Hash key identity/order differs");
+        const auto produced=producer->region()->output();
+        for(size_t i=0;i<shuffle->hash_binding()->input_ordinals().size();++i) {
+            const auto ordinal=shuffle->hash_binding()->input_ordinals()[i];
+            require(ordinal<producer->phase_binding()->group_input_ordinals().size(),
+                "group merge Hash route references an aggregate buffer");
+            const auto key=access.cast<const c::AttributeReference>(produced.at(ordinal));
+            require(key && shuffle->hash_binding()->matches_key(i,*key),"group merge Hash route identity differs");
         }
     } else if(local_group_final) {
         const auto &phase=*producer->phase_binding();
@@ -686,12 +706,9 @@ e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_produce
             (!phase.states().empty() || request.aggregate_expressions.empty()),
             "local grouped Final requires its actual state or key-only Partial producer");
         if(parent->get_num_partitions()>1) {
-            const auto hash=access.cast<const c::HashPartitioning>(parent->region()->output_partitioning());
-            require(hash && hash->expressions().size()==request.grouping_expressions.size(),
-                "local grouped Final requires the complete ordered Hash grouping tuple");
-            for(size_t i=0;i<hash->expressions().size();++i)
-                require(hash->expressions()[i]->semantic_equals(*request.grouping_expressions[i]),
-                    "local grouped Final Hash tuple differs from its actual Partial groups");
+            const c::Expression::Children groups(request.grouping_expressions.begin(),request.grouping_expressions.end());
+            require(bool(aggregate_group_hash(*parent,groups)),
+                "local grouped Final requires its actual Hash route within complete grouping keys");
         }
         validate_local_final_domain(parent,producer,NativeCountDistinctRole::GlobalKeys,request.grouping_expressions);
     } else {
@@ -842,15 +859,8 @@ void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanni
     require(current->size() == produced->size() && !produced->empty(),
         "local Final changed its actual Partial partition domain");
     if (parent->get_num_partitions() != 1) {
-        const auto hash = access.cast<const c::HashPartitioning>(partial->region()->output_partitioning());
-        require(hash && !groups.empty() && !hash->expressions().empty() &&
-            hash->num_partitions() == partial->get_num_partitions(),
-            "local grouped Final requires a complete native Hash domain");
-        for (const auto &key : hash->expressions()) {
-            bool found = false;
-            for (const auto &group : groups) found |= key->semantic_equals(*group);
-            require(found, "local Final partitions by a key outside its grouping tuple");
-        }
+        require(!groups.empty() && bool(aggregate_group_hash(*partial,c::Expression::Children(groups.begin(),groups.end()))),
+            "local grouped Final requires a real co-located Hash grouping domain");
     }
     for (size_t i = 0; i < current->size(); ++i)
         require(current->at(i) == produced->at(i) && current->at(i)->index() == int32_t(i),
@@ -1211,13 +1221,13 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
                     shuffle->get_num_partitions()==1 && !shuffle->hash_binding(),"native global Final requires actual Single Shuffle domain");
             } else {
                 const auto hash=access.cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
-                require(hash && shuffle->hash_binding() && shuffle->hash_binding()->input_ordinals()==groups,
-                    "native grouped Final requires complete qualified Hash grouping occurrences");
+                require(hash && shuffle->hash_binding(),"native grouped Final requires its actual qualified Hash reader");
                 shuffle->hash_binding()->validate(*hash,partial->region()->output(),shuffle->input_schema());
-                for(size_t i=0;i<groups.size();++i)
-                    require(access.cast<const c::AttributeReference>(input[groups[i]]) &&
-                        shuffle->hash_binding()->matches_key(i,*access.cast<const c::AttributeReference>(input[groups[i]])),
-                        "native Final Hash key identity differs");
+                for(size_t i=0;i<shuffle->hash_binding()->input_ordinals().size();++i)
+                    require(std::any_of(groups.begin(),groups.end(),[&](auto slot) {
+                        const auto key=access.cast<const c::AttributeReference>(input[slot]);
+                        return key && shuffle->hash_binding()->matches_key(i,*key);
+                    }),"native Final Hash route is outside its complete grouping tuple");
             }
         }
     }
@@ -1236,11 +1246,9 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         } else if (access.cast<const c::SinglePartition>(partitioning))
             require(parent->get_num_partitions()==1,"native Complete Single metadata differs from actual partition domain");
         else {
-            const auto hash=access.cast<const c::HashPartitioning>(partitioning);
-            require(hash && hash->num_partitions()==parent->get_num_partitions() &&
-                hash->expressions().size()==groups.size(),"native Complete requires actual complete Single/Hash grouping domain");
-            for (size_t i=0;i<groups.size();++i) require(hash->expressions()[i]->semantic_equals(*request.grouping_expressions[i]),
-                "native Complete Hash grouping identity differs");
+            const c::Expression::Children keys(request.grouping_expressions.begin(),request.grouping_expressions.end());
+            require(parent->get_num_partitions()==1 || bool(aggregate_group_hash(*parent,keys)),
+                "native Complete requires actual complete Single or co-located Hash grouping domain");
         }
     }
     revalidate_prepared(connection, node, actual, states, function_input_buffers);
@@ -1298,19 +1306,19 @@ e::PlanningBorrow<const NativeAggregatePlanningRDD> NativeAggregatePhaseBinding:
 e::PlanningBorrow<const NativeAggregatePlanningRDD> NativeAggregatePhaseBinding::distinct_producer() const {
     return e::CurrentAccess::get().local(std::get<17>(fields_.get<0>()));
 }
+e::PlanningBorrow<const c::HashPartitioning> NativeAggregatePhaseBinding::group_hash_partitioning() const {
+    const auto parent=input_layout()->owner();
+    if(parent->get_num_partitions()<=1)return {};
+    const auto groups=request().grouping_expressions;
+    return aggregate_group_hash(*parent,c::Expression::Children(groups.begin(),groups.end()));
+}
 bool NativeAggregatePhaseBinding::inherits_group_hash() const {
     const bool keys_only=request().aggregate_expressions.empty();
     const bool group_merge=phase()==c::AggregateMode::PartialMerge && distinct_key_merge() && bool(distinct_producer());
     if((states().empty() && !keys_only) || group_input_ordinals().empty() ||
-        (phase()!=c::AggregateMode::Partial && !group_merge &&
+        (phase()!=c::AggregateMode::Partial && phase()!=c::AggregateMode::Complete && !group_merge &&
          !(phase()==c::AggregateMode::Final && local_partial_producer())))return false;
-    const auto parent=input_layout()->owner();
-    const auto hash=e::CurrentAccess::get().cast<const c::HashPartitioning>(parent->region()->output_partitioning());
-    const auto groups=request().grouping_expressions;
-    if(!hash || parent->get_num_partitions()<=1 || hash->num_partitions()!=parent->get_num_partitions() ||
-        hash->expressions().size()!=groups.size())return false;
-    for(size_t i=0;i<groups.size();++i)if(!hash->expressions()[i]->semantic_equals(*groups[i]))return false;
-    return true;
+    return bool(group_hash_partitioning());
 }
 void NativeAggregatePhaseBinding::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
 void NativeAggregatePhaseBinding::validate(const e::aggregate::HashAggregateExec &node,

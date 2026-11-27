@@ -399,7 +399,7 @@ public:
         auto r = one(node.inputs().front().port);
         if (!spec.groups.empty()) {
             r.distribution.kind = DistributionKind::Clustered;
-            r.distribution.keys = spec.groups;
+            r.distribution.keys = spec.hash?aggregate_routing_keys(spec):spec.groups;
             r.distribution.partitions = spec.buckets;
             r.distribution.hash = spec.hash;
         }
@@ -407,15 +407,21 @@ public:
         if (c.children) {
             require(distribution_satisfies(child(node, c), r.distribution), "aggregate input domain is incomplete");
             if (single(child(node, c))) establish_single(c);
-            else if(!spec.groups.empty()) retain_hash(node,child(node,c),c.output,true,&spec.groups);
+            else if(!spec.groups.empty()) {
+                const auto route=spec.routing_keys?*spec.routing_keys:spec.groups;
+                retain_hash(node,child(node,c),c.output,true,&route);
+            }
         }
     }
     void visit(const PartialAggregateNode &node, VisitContext &ctx) override {
         auto &c = context(ctx);
         c.requirements = {any(node.inputs().front().port)};
         if (c.children && single(child(node, c))) establish_single(c);
-        if(c.children && !single(child(node,c)) && !node.parameters().groups.empty())
-            retain_hash(node,child(node,c),c.output,true,&node.parameters().groups);
+        if(c.children && !single(child(node,c)) && !node.parameters().groups.empty()) {
+            const auto &spec=node.parameters();
+            const auto route=spec.routing_keys?*spec.routing_keys:spec.groups;
+            retain_hash(node,child(node,c),c.output,true,&route);
+        }
         // Partial output state roles/signatures remain those of the selected Spec.
     }
     static void aggregate_states(const PhysicalNode &node, const AggregateSpec &spec, ContractContext &c) {
@@ -423,17 +429,20 @@ public:
         if (!spec.groups.empty()) {
             require(spec.hash.has_value() || spec.buckets == 1, "grouped state aggregate has no selected Hash contract");
             r.distribution.kind = DistributionKind::Clustered;
-            r.distribution.keys = spec.groups;
+            r.distribution.keys = spec.hash?aggregate_routing_keys(spec):spec.groups;
             r.distribution.partitions = spec.buckets;
             r.distribution.hash = spec.hash;
-            if (spec.groups.size() == 1 && spec.hash && spec.hash->key_types.size() == 2)
+            if (!spec.routing_keys && spec.groups.size() == 1 && spec.hash && spec.hash->key_types.size() == 2)
                 r.distribution.key_match = KeyMatch::RepeatedSingleKey;
         }
         c.requirements = {r};
         if (c.children) {
             require(distribution_satisfies(child(node, c), r.distribution), "aggregate state input domain is incomplete");
             if (single(child(node, c))) establish_single(c);
-            else if(!spec.groups.empty()) retain_hash(node,child(node,c),c.output,true,&spec.groups);
+            else if(!spec.groups.empty()) {
+                const auto route=spec.routing_keys?*spec.routing_keys:spec.groups;
+                retain_hash(node,child(node,c),c.output,true,&route);
+            }
         }
     }
     void visit(const MergeAggregateNode &node, VisitContext &ctx) override {

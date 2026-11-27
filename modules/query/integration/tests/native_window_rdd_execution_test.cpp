@@ -991,6 +991,37 @@ void run_aggregate(const Directory &directory) {
             "grouped Window changed original descriptor order, frames, NULLs or duplicate bags");
         check(encode_plan(compiled.query,"window-groups-replay")==artifact,"grouped Window mutated its frozen artifact");
     }
+    // Opposite composition direction: derived Window -> Aggregate -> HAVING.
+    // Raw source SQL defines expected; typed compilation is never the oracle.
+    for(unsigned profile=0;profile<9;++profile)for(bool replace:{false,true})for(bool require_all:{false,true}) {
+        auto query=test::window_aggregate_consumer_query(fixed,profile);
+        auto conf=sql::internal::SQLConf::create_native_safe();conf->set_conf_string("spark.sql.adaptive.enabled","false");
+        conf->set_conf_string("spark.sql.execution.replaceHashWithSortAgg",replace?"true":"false");
+        conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution",require_all?"true":"false");
+        auto compiled=application.compile(query,{{"window_aggregate",fixed}},conf,[replace](e::PlanningOwnerAccess &access) {
+            NativeReadSessionOptions options;options.preparations.replace_hash_with_sort_aggregate=replace;options.preparations.requirements.num_shuffle_partitions=2;
+            options.preparations.requirements.default_num_shuffle_partitions=2;
+            return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
+        },{p::PlanId(1500+profile*4+replace*2+require_all),0},p::SessionId(1600+profile*4+replace*2+require_all),[]{},query.native_blocks.back().output_schema);
+        const auto window=profile==5?"sum(value) OVER (PARTITION BY grp ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)":
+            std::string("row_number() OVER (")+(profile==2?"":"PARTITION BY grp ")+"ORDER BY grp NULLS FIRST,key NULLS FIRST,value NULLS FIRST)";
+        const auto group=profile==4 || profile==8?"":profile==3?"key":profile==1?"key,grp":"grp,key";
+        const auto expected=std::string("SELECT ")+(profile==4 || profile==7 || profile==8?"":std::string(group)+",")+
+            (profile==5?"CAST(max(w) AS DECIMAL(38,0))":"max(w)")+",count(*) FROM (SELECT grp,key,value,"+window+
+            " w FROM "+scan+(profile==8?" WHERE FALSE":"")+") ranked"+(profile==4 || profile==8?"":" GROUP BY "+std::string(group))+
+            (profile==8?" HAVING count(*)=0":std::string(" HAVING max(w)>")+(profile==6?"100000":"1"));
+        const auto artifact=encode_plan(compiled.query,"window-aggregate-replay");
+        test::RegisteredCoordinator coordinator(directory.path/("window-aggregate-"+std::to_string(profile)+"-"+std::to_string(replace)+"-"+std::to_string(require_all)),
+            {first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(compiled.query);
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "Window to Aggregate/HAVING changed the independent NULL/duplicate/empty/type-bridge bag");
+        check(encode_plan(compiled.query,"window-aggregate-replay")==artifact,"outer aggregate mutated its frozen Window artifact");
+    }
+
     // Same-block input composition, using the full native read application.
     // Expected bags are independent SQL over the original duplicate files.
     for(unsigned shape=0;shape<6;++shape) {

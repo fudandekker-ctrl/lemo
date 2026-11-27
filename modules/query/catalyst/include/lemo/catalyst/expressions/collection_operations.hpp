@@ -20,8 +20,99 @@
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include "lemo/catalyst/expressions/conditional_expression.hpp"
 #include "lemo/catalyst/expressions/native_callable.hpp"
+#include "lemo/catalyst/expressions/predicates.hpp"
 
 namespace lemo::catalyst {
+// Fixed Spark collectionOperations.scala; operands are already type-prepared.
+class ArraysOverlap final : public InputTypesExpression<Predicate<BinaryExpression>> {
+    using Shape = InputTypesExpression<Predicate<BinaryExpression>>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArraysOverlap>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr array, Ptr value) {
+        return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {array, value})};
+    }
+public:
+    ArraysOverlap(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::array(), NativeInputType::array()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
+    bool nullable() const override;
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArraysOverlap"; }
+    std::string pretty_name() const override { return "arrays_overlap"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArraysOverlap>::make(access, children.at(0), children.at(1));
+    }
+};
+// Fixed Spark collectionOperations.scala; operands are already type-prepared.
+class ArrayContains final : public InputTypesExpression<Predicate<BinaryExpression>> {
+    using Shape = InputTypesExpression<Predicate<BinaryExpression>>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayContains>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr array, Ptr value) {
+        return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {array, value})};
+    }
+public:
+    ArrayContains(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::array(), NativeInputType::any()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
+    bool nullable() const override;
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayContains"; }
+    std::string pretty_name() const override { return "array_contains"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArrayContains>::make(access, children.at(0), children.at(1));
+    }
+};
+// Fixed Spark collectionOperations.scala; operands are already type-prepared.
+class ArrayPosition final : public InputTypesExpression<BinaryExpression> {
+    using Shape = InputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayPosition>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr array, Ptr value) {
+        return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {array, value})};
+    }
+public:
+    ArrayPosition(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::array(), NativeInputType::any()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BIGINT; }
+    bool nullable() const override;
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayPosition"; }
+    std::string pretty_name() const override { return "array_position"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArrayPosition>::make(access, children.at(0), children.at(1));
+    }
+};
 class MapKeys final : public InputTypesExpression<UnaryExpression> {
     struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
     struct Prepared { GCArgs args; };

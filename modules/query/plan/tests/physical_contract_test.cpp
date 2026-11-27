@@ -886,6 +886,33 @@ void aggregate_retained_hash_contract() {
     p::CompleteAggregateNode hidden_groups(hidden_tuple,tuple_spec);
     check(hidden_groups.derive_output_properties({{0,tuple_input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
         "aggregate retained a partially visible tuple");
+    auto subset=tuple_spec;std::reverse(subset.groups.begin(),subset.groups.end());
+    subset.hash=hash;subset.routing_keys=spec.groups;
+    p::CompleteAggregateNode subset_complete(tuple_description,subset);
+    p::PartialAggregateNode subset_partial(tuple_description,subset);
+    check(subset_complete.required_inputs()[0].distribution.keys.size()==1 && subset_complete.parameters().groups[0].ordinal==1,
+        "aggregate confused full ordered groups and a non-prefix actual route");
+    check(subset_complete.derive_output_properties({{0,input}}).at(0).partitioning.keys.size()==1 &&
+        subset_partial.derive_output_properties({{0,input}}).at(0).partitioning.hash->key_types.size()==1,
+        "aggregate invented full-group Hash after inheriting a subset route");
+    auto absent=subset;absent.routing_keys.reset();
+    rejects([&]{p::CompleteAggregateNode bad(tuple_description,absent);},"legacy aggregate guessed a non-prefix route");
+    auto malformed=subset;malformed.routing_keys=p::PhysicalKey{};
+    rejects([&]{p::CompleteAggregateNode bad(tuple_description,malformed);},"aggregate accepted empty explicit route");
+    malformed=subset;malformed.groups.resize(1);
+    rejects([&]{p::CompleteAggregateNode bad(tuple_description,malformed);},"aggregate accepted route outside groups");
+    malformed=subset;malformed.routing_keys->front().value=p::ValueId(12345);
+    rejects([&]{p::CompleteAggregateNode bad(tuple_description,malformed);},"aggregate accepted forged route identity");
+    malformed=subset;malformed.hash.reset();malformed.buckets=1;
+    rejects([&]{p::CompleteAggregateNode bad(tuple_description,malformed);},"Single aggregate accepted fake route");
+    auto single_groups=tuple_spec;single_groups.hash.reset();single_groups.buckets=1;
+    auto single_desc=tuple_description;single_desc.inputs.front().domain=p::ConsumptionDomain::Complete;
+    p::CompleteAggregateNode grouped_single(single_desc,single_groups);
+    p::OutputProperties complete_input;complete_input.partitioning.kind=p::PartitioningKind::Single;complete_input.partitioning.partitions=1;
+    check(grouped_single.derive_output_properties({{0,complete_input}}).at(0).partitioning.kind==p::PartitioningKind::Single,
+        "grouped Complete must accept actual Single without manufacturing Hash");
+    rejects([&]{(void)grouped_single.derive_output_properties({{0,input}});},"grouped Single Complete accepted multiple buckets");
+    check(!p::same_region_computation(tuple_complete,subset_complete),"frozen aggregate ignored actual routing facts");
     auto repeated = input;
     repeated.partitioning.keys.push_back(repeated.partitioning.keys.front());
     repeated.partitioning.hash->key_types.push_back(fields[0].type);

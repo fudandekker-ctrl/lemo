@@ -491,6 +491,38 @@ void default_pipeline_composition() {
             }
         }
         {
+            const TableDefinition source({"outer-agg-a-must-not-open.parquet","outer-agg-b-must-not-open.parquet"},
+                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+            for(unsigned profile=0;profile<9;++profile)for(bool replace:{false,true})for(bool require_all:{false,true}) {
+                auto query=test::window_aggregate_consumer_query(source,profile);
+                auto selected=sql::internal::SQLConf::create_native_safe();selected->set_conf_string("spark.sql.adaptive.enabled","false");
+                selected->set_conf_string("spark.sql.execution.replaceHashWithSortAgg",replace?"true":"false");
+                selected->set_conf_string("spark.sql.requireAllClusterKeysForDistribution",require_all?"true":"false");
+                const auto configured=[configuration,replace](e::PlanningOwnerAccess &access) {
+                    auto result=configuration(access);result.session.preparations.replace_hash_with_sort_aggregate=replace;
+                    result.session.preparations.requirements.num_shuffle_partitions=2;
+                    result.session.preparations.requirements.default_num_shuffle_partitions=2;return result;
+                };
+                auto planned=application.compile(query,{{"window_aggregate",source}},selected,configured,
+                    identity(),session_identity(),[]{},query.native_blocks.back().output_schema);
+                size_t hashes=0,partials=0;
+                std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                    partials+=fragment.partitioning.scope==NativePartitionScope::PartialAggregate;
+                    if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                };
+                for(const auto &stage:planned.query.stages) {
+                    for(const auto &exchange:stage.exchanges)hashes+=exchange.kind==ExchangeKind::Hash;
+                    if(stage.native_fragment)inspect(*stage.native_fragment);
+                }
+                check(planned.query.validation && planned.public_schema.fields.size()==query.native_blocks.back().output_schema.size(),
+                    "derived Window to Aggregate/HAVING lost its actual formal artifact");
+                if(profile==1)check(hashes==(require_all?2u:1u),"outer aggregate must preserve the captured subset/full grouping branch");
+                if(profile==2)check(hashes==0 && (replace?partials==0:partials>0),
+                    "Single grouped Complete must keep the actual replacement phase and avoid Hash Shuffle");
+                if(profile==3)check(hashes==2,"unrelated aggregate groups require the source's actual new Hash domain");
+            }
+        }
+        {
             const TableDefinition source({"child-a-must-not-open.parquet","child-b-must-not-open.parquet"},
                 {{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}});
             const auto configured=[configuration](e::PlanningOwnerAccess &access) {

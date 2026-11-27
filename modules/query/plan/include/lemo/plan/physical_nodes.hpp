@@ -106,6 +106,7 @@ bool single_group_aggregate(const PhysicalNode &);
 const PhysicalKey *aggregate_group_keys(const PhysicalNode &);
 bool ordinary_group_aggregate(const PhysicalNode &);
 bool ordinary_hash_window(const PhysicalNode &);
+PhysicalKey aggregate_routing_keys(const AggregateSpec &);
 PhysicalKey window_routing_keys(const WindowSpec &);
 PhysicalKey distinct_routing_keys(const DistinctSpec &);
 PhysicalKey distinct_routing_keys(const OrderedDistinctSpec &);

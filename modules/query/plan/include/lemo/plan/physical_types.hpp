@@ -332,7 +332,10 @@ struct AggregateSpec {
     RegionRef computation;
     std::vector<AggregateStateSignature> states;
     uint32_t buckets = 2;
-    std::optional<HashContract> hash; // Selected layout for complete grouped aggregation.
+    std::optional<HashContract> hash; // Actual layout of complete grouped input.
+    // Master-only actual Hash tuple; absent retains the legacy complete groups.
+    // Native aggregate computation/state signatures always retain all groups.
+    std::optional<PhysicalKey> routing_keys;
 };
 struct GroupingSetsSpec {
     AggregateSpec aggregate;
