@@ -2,6 +2,9 @@
 #include "lemo/execution/objects.hpp"
 #include "lemo/execution/object_consumer_exec.hpp"
 #include "lemo/execution/datasources/v2/supports_v1_write.hpp"
+#include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/catalyst/planning_sql_conf.hpp"
 #include "lemo/execution/multi_result_exec.hpp"
 #include "lemo/execution/datasources/v2/explain_only_spark_plan.hpp"
 #include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
@@ -564,6 +567,148 @@ void supports_v1_write_definition() {
     }
     check(unsupported && role->plan() == logical, "default V1 write explicitly rejects before constructing a Dataset or invoking a provider");
 }
+class MergeDefinitionSession final : public e::QueryExecutionSession {
+    using GCArgs = std::tuple<c::QualifiedNative<c::NativeSQLConfLease>>;
+    friend struct c::NodeFactory<MergeDefinitionSession>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {c::qualify_native(c::NativeSQLConfLease::create())}; }
+public:
+    MergeDefinitionSession(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : QueryExecutionSession(access), fields_(std::move(args)) {}
+    std::shared_ptr<const lemo::sql::internal::SQLConf> sql_conf() const override { return fields_.get<0>().get().get(); }
+    void case_sensitive(bool value) const { fields_.get<0>().get().get()->set_conf_string("spark.sql.caseSensitive", value ? "true" : "false"); }
+    struct Scope final : ActiveScope {
+        explicit Scope(std::shared_ptr<lemo::sql::internal::SQLConf> conf) : scope(std::move(conf)) {}
+        lemo::sql::internal::SQLConf::ExistingScope scope;
+    };
+    std::unique_ptr<ActiveScope> activate() const override { return std::make_unique<Scope>(fields_.get<0>().get().get()); }
+    e::PlanningBorrow<const c::Analyzer> analyzer() const override { throw std::logic_error("merge definition fixture has no Analyzer"); }
+    e::PlanningBorrow<const c::Optimizer> optimizer() const override { throw std::logic_error("merge definition fixture has no Optimizer"); }
+    e::PlanningBorrow<const e::SparkPlanner> planner() const override { throw std::logic_error("merge definition fixture has no planner"); }
+    LogicalRules plan_normalization_rules() const override { return {}; }
+    bool unsupported_operation_check_enabled() const override { return false; }
+    void check_for_batch(LogicalPtr) const override {}
+    void analysis_error(e::QueryExecution::Ptr, c::PlanningFailure::Ptr) const override { throw std::logic_error("merge definition fixture has no analysis"); }
+    void Trace(cppgc::Visitor *visitor) const override { QueryExecutionSession::Trace(visitor); fields_.Trace(visitor); }
+private:
+    c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>> fields_;
+};
+void merge_rows_definition() {
+    using Merge = e::datasources::v2::MergeRowsExec;
+    using Instructions = Merge::Instructions;
+    using Attributes = e::SparkPlan::Attributes;
+    static_assert(std::is_base_of_v<e::UnaryExecNode, Merge>);
+    auto conf = lemo::sql::internal::SQLConf::create_native_safe();
+    lemo::sql::internal::SQLConf::ExistingScope scope(conf);
+    check(!e::QueryExecutionSession::active_session(), "merge definition fixture uses SQLConf fallback without a fabricated Session");
+    conf->set_conf_string("spark.sql.caseSensitive", "false");
+    auto source = make<c::AttributeReference>("source", duckdb::LogicalType::BOOLEAN);
+    auto target = make<c::AttributeReference>("target", duckdb::LogicalType::BOOLEAN);
+    auto payload = make<c::AttributeReference>("payload", duckdb::LogicalType::INTEGER);
+    auto produced = make<c::AttributeReference>("produced", duckdb::LogicalType::INTEGER);
+    auto row_upper = make<c::AttributeReference>("__ROW_ID", duckdb::LogicalType::BIGINT);
+    auto row_lower = make<c::AttributeReference>("__row_id", duckdb::LogicalType::BIGINT);
+    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{source, target, payload, row_upper, row_lower}));
+    auto keep = make<c::MergeRows::Keep>(source, c::Expression::Children{payload, produced});
+    auto discard = make<c::MergeRows::Discard>(target);
+    auto split = make<c::MergeRows::Split>(source, c::Expression::Children{payload}, c::Expression::Children{produced});
+    auto plan = make<Merge>(source, target, Instructions{keep, keep}, Instructions{discard}, Instructions{split},
+        true, Attributes{payload, produced, produced}, leaf);
+    check(plan->is_source_row_present() == source && plan->is_target_row_present() == target && plan->child() == leaf &&
+        plan->check_cardinality() && plan->matched_instructions() == Instructions{keep, keep} &&
+        plan->not_matched_instructions() == Instructions{discard} && plan->not_matched_by_source_instructions() == Instructions{split} &&
+        plan->output() == Attributes{payload, produced, produced}, "MergeRows retains all eight fields, instruction groups, order and duplicate slots");
+    auto expressions = plan->expressions();
+    check(expressions.size() == 9 && expressions[0] == source && expressions[1] == target && expressions[2] == keep &&
+        expressions[3] == keep && expressions[4] == discard && expressions[5] == split && expressions[6] == payload,
+        "source Product expression traversal retains group order before output attributes");
+    auto refs = plan->references();
+    check(refs == c::AttributeSet(source).added(target).added(payload).added(row_upper) &&
+        plan->produced_attributes() == c::AttributeSet(produced),
+        "references add the first resolver-matched ROW_ID and subtract produced output from all presence/instruction/output expressions");
+    check(plan->metrics().empty() && plan->output_ordering().empty() &&
+        bool(cast<c::UnknownPartitioning>(plan->output_partitioning())) &&
+        bool(cast<c::UnspecifiedDistribution>(plan->required_child_distribution()[0])) &&
+        plan->required_child_ordering().size() == 1 && plan->required_child_ordering()[0].empty(),
+        "MergeRows introduces no metrics, output ordering/partitioning or input requirement overrides");
+    auto property_plan = cast<Merge>(plan->with_new_children({make<e::CoalesceExec>(1, leaf)}));
+    check(bool(cast<c::UnknownPartitioning>(property_plan->output_partitioning())), "SinglePartition child is not promoted into an unsupported MergeRows output guarantee");
+    auto copied = cast<Merge>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code(), "clone preserves source identity and ordered group boundaries");
+    auto regrouped = make<Merge>(source, target, Instructions{keep}, Instructions{keep, discard}, Instructions{split},
+        true, Attributes{payload, produced, produced}, leaf);
+    auto toggled = make<Merge>(source, target, Instructions{keep, keep}, Instructions{discard}, Instructions{split},
+        false, Attributes{payload, produced, produced}, leaf);
+    check(!regrouped->fast_equals(*plan) && !toggled->fast_equals(*plan),
+        "equal flat expressions cannot erase source group boundaries or checkCardinality");
+    auto changed = cast<Merge>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == produced ? c::Expression::Ptr(payload) : expression;
+    }));
+    check(changed && changed->output() == Attributes{payload, payload, payload} && changed->produced_attributes().empty(),
+        "output expression rewrite rebuilds derived attributes rather than retaining a previous cache");
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == keep ? c::Expression::Ptr(source) : expression;
+    }); });
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == produced ? c::Expression::Ptr(c::Literal::true_literal()) : expression;
+    }); });
+    auto no_row = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{source, target, payload}));
+    auto missing = cast<Merge>(plan->with_new_children({no_row}));
+    check(missing && missing->output() == plan->output(), "missing row ID does not reject construction or output inspection");
+    rejects([&] { missing->references(); });
+    auto unchecked = make<Merge>(source, target, Instructions{}, Instructions{}, Instructions{}, false, Attributes{payload}, no_row);
+    check(unchecked->references() == c::AttributeSet(source).added(target).added(payload), "disabled cardinality does not require ROW_ID");
+    auto remapped = cast<Merge>(plan->with_new_children({make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{produced, row_lower}))}));
+    check(remapped->produced_attributes() == c::AttributeSet(payload) && remapped->references().contains(*row_lower) &&
+        !remapped->references().contains(*row_upper), "child copy reconstructs both source transient lazy caches");
+    conf->set_conf_string("spark.sql.caseSensitive", "true");
+    check(plan->references().contains(*row_upper), "successful lazy references remain cached after SQLConf changes");
+    auto cold = cast<Merge>(plan->clone());
+    check(cold->references().contains(*row_lower) && !cold->references().contains(*row_upper) && cold->fast_equals(*plan),
+        "clone starts with cold references and uses current resolver while SQLConf stays outside source case identity");
+    auto upper_only = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{row_upper}));
+    auto retry = make<Merge>(source, target, Instructions{}, Instructions{}, Instructions{}, true, Attributes{}, upper_only);
+    rejects([&] { retry->references(); });
+    conf->set_conf_string("spark.sql.caseSensitive", "false");
+    check(retry->references().contains(*row_upper), "failed lazy reference initialization is retried without publishing partial cache");
+    for (const auto &name : std::vector<std::string>{"__row_İd", "__row_ıd"}) {
+        auto unicode = make<c::AttributeReference>(name, duckdb::LogicalType::BIGINT);
+        auto unicode_leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{unicode}));
+        auto unicode_plan = make<Merge>(source, target, Instructions{}, Instructions{}, Instructions{}, true, Attributes{}, unicode_leaf);
+        check(unicode_plan->references().contains(*unicode), "ROW_ID resolver retains Java dotted/dotless-I equivalence");
+        conf->set_conf_string("spark.sql.caseSensitive", "true");
+        rejects([&] { unicode_plan->clone()->references(); });
+        conf->set_conf_string("spark.sql.caseSensitive", "false");
+    }
+    auto original_session = make<MergeDefinitionSession>();
+    original_session->case_sensitive(false);
+    e::PlanningBorrow<const Merge> captured;
+    {
+        auto active = original_session->activate_query();
+        captured = make<Merge>(source, target, Instructions{}, Instructions{}, Instructions{}, true, Attributes{}, leaf);
+    }
+    auto other_session = make<MergeDefinitionSession>();
+    other_session->case_sensitive(true);
+    e::PlanningBorrow<const Merge> adopted;
+    auto without_session = make<Merge>(source, target, Instructions{}, Instructions{}, Instructions{}, true, Attributes{}, leaf);
+    {
+        auto active = other_session->activate_query();
+        check(captured->references().contains(*row_upper) && captured->clone()->references().contains(*row_upper),
+            "construction Session owns resolver choice and survives copies under another active Session");
+        adopted = cast<Merge>(without_session->clone());
+    }
+    check(adopted->references().contains(*row_lower), "copy of a null-Session source captures the current Session as source makeCopy does");
+    original_session->case_sensitive(true);
+    check(captured->clone()->references().contains(*row_lower), "captured Session SQLConf is read lazily, not frozen as a constructor Boolean");
+    auto empty = make<Merge>(c::Literal::true_literal(), c::Literal::true_literal(), Instructions{}, Instructions{}, Instructions{}, false, Attributes{}, no_row);
+    check(empty->simple_string() == "MergeRowsExec[]" && empty->references().empty() && empty->produced_attributes().empty(),
+        "empty groups and output are valid and source simpleString preserves the explicit Exec suffix");
+    rejects([&] { make<Merge>(source, target, Instructions{e::PlanningBorrow<const c::MergeRows::Instruction>{}}, Instructions{}, Instructions{}, false, Attributes{}, no_row); });
+    bool unsupported = false;
+    try { empty->execute(); }
+    catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()) == "MergeRowsExec execution is not implemented (definition-only translation)";
+    }
+    check(unsupported, "MergeRows refuses execution instead of planning predicates, starting a child iterator or applying instructions");
+}
 void run() {
     multi_result_definition();
     explain_only_definition();
@@ -572,6 +717,7 @@ void run() {
     object_producer_definition();
     object_consumer_definition();
     supports_v1_write_definition();
+    merge_rows_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");
