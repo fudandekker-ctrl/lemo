@@ -710,7 +710,7 @@ void validate_distinct_producer(NativeCountDistinctRole role,
         require(actual && actual == producer && actual->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
             !actual->phase_binding()->group_input_ordinals().empty(), "DISTINCT COUNT lost its complete deduplicated key input");
         const auto source = actual->phase_binding()->input_layout()->owner();
-        validate_distinct_producer(NativeCountDistinctRole::GlobalKeys, source, actual->phase_binding()->distinct_producer());
+        validate_distinct_producer(NativeCountDistinctRole::GlobalKeys, source, actual->phase_binding()->distinct_producer(),true);
     } else if (role == NativeCountDistinctRole::FinalCount) {
         require(producer && producer->phase_binding()->distinct_role() == NativeCountDistinctRole::PartialCount,
             "DISTINCT Final lost its actual prepared COUNT Partial");
@@ -1007,7 +1007,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         }
         e::PlanningBorrow<const NativeAggregatePlanningRDD> source;
         if (call->mode()==c::AggregateMode::PartialMerge) {
-            source=mixed ? access.cast<const NativeAggregatePlanningRDD>(parent) : global_distinct_keys_producer(parent);
+            source=mixed ? access.cast<const NativeAggregatePlanningRDD>(parent) : global_distinct_keys_producer(parent,true);
         } else if (call->mode()==c::AggregateMode::Final) {
             const auto ordered=ordering_only_input(parent);
             const auto shuffle=access.cast<const NativeShuffledPlanningRDD>(ordered);
@@ -1043,7 +1043,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     if (regular_keys && phase == c::AggregateMode::Partial) {
         distinct_role = NativeCountDistinctRole::LocalKeys;
     } else if (regular_keys && (phase == c::AggregateMode::PartialMerge || phase == c::AggregateMode::Final)) {
-        const auto producer = global_distinct_keys_producer(parent,phase==c::AggregateMode::Final);
+        const auto producer = global_distinct_keys_producer(parent,true);
         require(producer->phase_binding()->group_input_ordinals().size() == groups.size() &&
             producer->phase_binding()->states().size() == request.aggregate_expressions.size(),
             "native grouped merge lost its complete key/state producer");
@@ -1069,7 +1069,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
                 "multi-DISTINCT counters require their actual global key producer");
             for (size_t i = 0; i < request.grouping_expressions.size(); ++i)
                 require(request.grouping_expressions[i]->fast_equals(*input[i]), "multi-DISTINCT counters changed their grouping tuple");
-            validate_distinct_producer(NativeCountDistinctRole::GlobalKeys,producer->parent(),producer->phase_binding()->distinct_producer());
+            validate_distinct_producer(NativeCountDistinctRole::GlobalKeys,producer->parent(),producer->phase_binding()->distinct_producer(),true);
             multi_distinct_upper = true;
         }
     }
@@ -1293,9 +1293,9 @@ e::PlanningBorrow<const NativeAggregatePlanningRDD> NativeAggregatePhaseBinding:
 }
 bool NativeAggregatePhaseBinding::inherits_group_hash() const {
     const bool keys_only=request().aggregate_expressions.empty();
-    const bool key_merge=keys_only && distinct_key_merge() && bool(distinct_producer());
+    const bool group_merge=phase()==c::AggregateMode::PartialMerge && distinct_key_merge() && bool(distinct_producer());
     if((states().empty() && !keys_only) || group_input_ordinals().empty() ||
-        (phase()!=c::AggregateMode::Partial && !key_merge &&
+        (phase()!=c::AggregateMode::Partial && !group_merge &&
          !(phase()==c::AggregateMode::Final && local_partial_producer())))return false;
     const auto parent=input_layout()->owner();
     const auto hash=e::CurrentAccess::get().cast<const c::HashPartitioning>(parent->region()->output_partitioning());
@@ -1328,7 +1328,7 @@ void NativeAggregatePhaseBinding::validate_actual(const e::SparkPlan &node,
     }
     validate_distinct_producer(distinct_role(), layout->owner(), distinct_producer(),
         (phase()==c::AggregateMode::Final && bool(local_partial_producer())) ||
-        (distinct_key_merge() && request().aggregate_expressions.empty()));
+        (phase()==c::AggregateMode::PartialMerge && distinct_key_merge()));
     if (is_sort_aggregate()) require(c::SortOrder::ordering_satisfies(node.children()[0]->output_ordering(), required_input_ordering()),
         "native SortAggregate input ordering changed after qualification");
 }

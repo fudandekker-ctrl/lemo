@@ -193,10 +193,10 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             validate_aggregate(aggregate);
             retain_window_input(aggregate->parent());
         }
-        // A key-only global merge can inherit the same complete Hash tuple.
-        // Seal both grouping phases and their actual source lineage even when
-        // EnsureRequirements correctly omits a redundant second Shuffle.
-        if(phase->distinct_key_merge() && phase->request().aggregate_expressions.empty() && phase->inherits_group_hash()) {
+        // A global grouping merge (with or without ordinary aggregate states)
+        // can inherit the complete Hash tuple. Seal both phases and their
+        // actual source when EnsureRequirements omits a redundant Shuffle.
+        if(phase->phase()==c::AggregateMode::PartialMerge && phase->distinct_key_merge() && phase->inherits_group_hash()) {
             validate_aggregate(aggregate);
             retain_window_input(aggregate);
         }
