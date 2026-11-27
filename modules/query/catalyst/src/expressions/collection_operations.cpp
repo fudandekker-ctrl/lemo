@@ -96,6 +96,43 @@ TypeAnnotationsPtr map_part_annotations(const Expression::Ptr &child, const duck
     return TypeAnnotations::collection(result, true, annotations ? annotations->children().at(ordinal) : TypeAnnotationsPtr{});
 }
 }
+TypeCheckResult MapEntries::check_input_data_types() const {
+    if (child()->data_type().id() != duckdb::LogicalTypeId::MAP)
+        return {TypeCheckResult::Kind::Failure, "MapEntries requires a prepared MAP", {}};
+    return {};
+}
+duckdb::LogicalType MapEntries::data_type() const {
+    const auto type = child()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::MAP) throw std::invalid_argument("MapEntries requires a prepared MAP");
+    return duckdb::LogicalType::LIST(duckdb::LogicalType::STRUCT({
+        {"key", duckdb::MapType::KeyType(type)}, {"value", duckdb::MapType::ValueType(type)}}));
+}
+TypeAnnotationsPtr MapEntries::type_annotations() const {
+    const auto input = child()->data_type(), output = data_type();
+    const auto facts = child()->type_annotations();
+    const bool value_nullable = !facts || facts->contains_null().value_or(true);
+    const auto key_facts = facts ? facts->children().at(0) : TypeAnnotationsPtr{};
+    const auto value_facts = facts ? facts->children().at(1) : TypeAnnotationsPtr{};
+    auto entry = TypeAnnotations::struct_type(duckdb::ListType::GetChildType(output), {
+        {"key", duckdb::MapType::KeyType(input), false, {}, key_facts},
+        {"value", duckdb::MapType::ValueType(input), value_nullable, {}, value_facts}});
+    return TypeAnnotations::collection(output, false, std::move(entry));
+}
+MapContainsKey::InputTypes MapContainsKey::input_types() const {
+    const auto type = left()->data_type();
+    if (type.id() != duckdb::LogicalTypeId::MAP) return {};
+    return {NativeInputType::map(), NativeInputType::exact(duckdb::MapType::KeyType(type))};
+}
+TypeCheckResult MapContainsKey::check_input_data_types() const {
+    const auto map = left()->data_type(), key = right()->data_type();
+    if (key.id() == duckdb::LogicalTypeId::SQLNULL)
+        return {TypeCheckResult::Kind::DataTypeMismatch, "NULL_TYPE", {{"functionName", "`map_contains_key`"}}};
+    if (map.id() != duckdb::LogicalTypeId::MAP || !duckdb::MapType::KeyType(map).EqualsIncludingCollation(key))
+        return {TypeCheckResult::Kind::DataTypeMismatch, "MAP_FUNCTION_DIFF_TYPES",
+            {{"functionName", "`map_contains_key`"}, {"dataType", "MAP"},
+             {"leftType", map.ToString()}, {"rightType", key.ToString()}}};
+    return check_array_set(duckdb::LogicalType::LIST(key));
+}
 SortArray::GCArgs SortArray::prepare(PlanningOwnerAccess &access, Ptr array, Ptr ascending) {
     if (!ascending) ascending = NodeFactory<Literal>::make(access, duckdb::Value::BOOLEAN(true));
     return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {array, ascending})};

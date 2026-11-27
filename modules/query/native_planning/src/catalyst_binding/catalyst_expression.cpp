@@ -1593,6 +1593,20 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         arguments.push_back(std::move(keys));
         arguments.push_back(std::move(values));
         result = bind_native_scalar(connection_, "main", "map", std::move(arguments));
+    } else if (auto entries = access.cast<const c::MapEntries>(expression)) {
+        if (!entries->resolved() || !entries->check_input_data_types().is_success())
+            throw std::invalid_argument("MapEntries requires a prepared MAP");
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(compile_child(entries->child()));
+        result = bind_native_scalar(connection_, "main", "map_entries", std::move(arguments));
+    } else if (auto contains = access.cast<const c::MapContainsKey>(expression)) {
+        if (!contains->resolved() || !contains->check_input_data_types().is_success())
+            throw std::invalid_argument("MapContainsKey requires identical prepared MAP/key types");
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(compile_child(contains->left()));
+        auto keys = bind_native_scalar(connection_, "main", "map_keys", std::move(arguments));
+        auto key = compile_child(contains->right());
+        result = bind_native_array_search(connection_, NativeArraySearchKind::Contains, std::move(keys), std::move(key), scope.slots);
     } else if (auto keys = access.cast<const c::MapKeys>(expression)) {
         d::vector<d::unique_ptr<d::Expression>> arguments;
         arguments.push_back(compile_child(keys->child()));
