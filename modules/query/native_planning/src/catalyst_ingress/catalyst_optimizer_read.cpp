@@ -376,7 +376,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         if (!contains_planning_subquery(expression) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
             compile_in_scope(expression);
-    } else if (exact<c::Reverse>(*expression) || exact<c::Flatten>(*expression) || exact<c::ArraysOverlap>(*expression) || exact<c::ArrayContains>(*expression) || exact<c::ArrayPosition>(*expression) ||
+    } else if (exact<c::ArrayRemove>(*expression) || exact<c::ArrayRepeat>(*expression) || exact<c::Slice>(*expression) || exact<c::Reverse>(*expression) || exact<c::Flatten>(*expression) || exact<c::ArraysOverlap>(*expression) || exact<c::ArrayContains>(*expression) || exact<c::ArrayPosition>(*expression) ||
             exact<c::GetArrayItem>(*expression) || exact<c::GetMapValue>(*expression) ||
             exact<c::ElementAt>(*expression)) {
         require(expression->resolved() && !expression->check_input_data_types().is_failure(),

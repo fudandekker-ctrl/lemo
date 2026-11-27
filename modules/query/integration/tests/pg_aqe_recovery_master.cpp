@@ -77,7 +77,7 @@ struct Recovery {
         }
         for (const auto &[producer, branches] : readers) {
             if (branches.size() != 2) continue;
-            if (scenario == PgAqeScenario::ResultRetentionLoss) {
+            if (scenario == PgAqeScenario::ResultRetentionLoss || scenario == PgAqeScenario::ResultReadLoss) {
                 shared_producer = producer;
                 for (const auto &stage : installed.plan().stages)
                     if (branches.count(stage.id))
@@ -231,7 +231,7 @@ public:
         next_->finish(access, controller, base, proposed, installed);
         if (recovery_->scenario == PgAqeScenario::PostInstallCancel) {
             if (installed) recovery_->report_installed_branches(*base, *proposed);
-        } else if (recovery_->scenario == PgAqeScenario::ResultRetentionLoss) {
+        } else if (recovery_->scenario == PgAqeScenario::ResultRetentionLoss || recovery_->scenario == PgAqeScenario::ResultReadLoss) {
             if (installed && !recovery_->installed_result) {
                 recovery_->report_installed_branches(*base, *proposed);
                 require(recovery_->shared_producer.has_value(), "installed Result fixture needs two fresh shared Shuffle readers");
@@ -336,6 +336,30 @@ public:
         }
         require(recovery_->scenario != PgAqeScenario::InstallCancel && recovery_->scenario != PgAqeScenario::PostInstallCancel,
             "cancelled PG graph published a result");
+        if (recovery_->scenario == PgAqeScenario::ResultReadLoss) {
+            require(recovery_->installed_result && result.remote_files.size() > 1,
+                "read failure fixture needs installed graph and multiple held Result partitions");
+            const auto &plan = recovery_->installed_result->plan();
+            std::map<uint32_t, std::set<uint32_t>> expected = recovery_->branches, selected;
+            for (const auto &stage : plan.stages)
+                if (stage.id == *recovery_->shared_producer || stage.id == plan.result_stage)
+                    for (const auto &task : stage.tasks) expected[stage.id].insert(task.id);
+            size_t selected_tasks = 0;
+            for (const auto &attempt : coordinator.attempts()) {
+                const auto &id = attempt.identity;
+                if (id.query_id != coordinator.query_id()) continue;
+                require(id.attempt_id == 0, "read failure fixture requires an unretried published graph");
+                if (attempt.state == "selected") {
+                    ++selected_tasks;
+                    if (expected.count(id.stage_id)) selected[id.stage_id].insert(id.task_id);
+                }
+            }
+            require(selected == expected, "read failure fixture requires both branches and shared Shuffle to finish");
+            std::cout << "PG_SHARED_GRAPH_RESULT_READ query=" << coordinator.query_id()
+                << " result_stage=" << recovery_->installed_result->plan().result_stage
+                << " shuffle_stage=" << *recovery_->shared_producer << " selected_tasks=" << selected_tasks << std::endl;
+            return result;
+        }
         if (recovery_->scenario == PgAqeScenario::ResultRetentionLoss) {
             require(recovery_->removed && recovery_->installed_result, "no installed Result output was removed");
             const auto &lost = *recovery_->removed;

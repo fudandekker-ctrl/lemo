@@ -193,12 +193,138 @@ Native bind_native_flatten(d::Connection &connection, Native input) {
     d::vector<Native> args; args.push_back(std::move(input));
     return invoke(connection, std::move(body), std::move(args));
 }
+Native bind_native_slice(d::Connection &connection, Native array, Native start, Native length,
+        const std::vector<d::LogicalType> &input_types) {
+    if (!array || !start || !length) throw std::invalid_argument("native Slice requires all three operands");
+    const auto array_type = array->GetReturnType();
+    if ((array_type.id() != d::LogicalTypeId::LIST && array_type.id() != d::LogicalTypeId::ARRAY) ||
+        !start->GetReturnType().EqualsIncludingCollation(d::LogicalType::INTEGER) ||
+        !length->GetReturnType().EqualsIncludingCollation(d::LogicalType::INTEGER))
+        throw std::invalid_argument("native Slice requires an array and prepared INTEGER controls");
+    const auto output = array_type.id() == d::LogicalTypeId::LIST ? array_type :
+        d::LogicalType::LIST(d::ArrayType::GetChildType(array_type));
+    std::vector<d::idx_t> captures;
+    const auto collect = [&](Native &argument) {
+        input_references(*argument, [&](d::BoundReferenceExpression &ref) {
+            const auto index = ref.Index();
+            if (index >= input_types.size() || !ref.GetReturnType().EqualsIncludingCollation(input_types[index]))
+                throw std::invalid_argument("Slice control reference differs from its lexical input layout");
+            if (std::find(captures.begin(), captures.end(), index) == captures.end()) captures.push_back(index);
+        });
+    };
+    collect(start); collect(length);
+    const auto remap = [&](Native &argument, d::idx_t offset) {
+        input_references(*argument, [&](d::BoundReferenceExpression &ref) {
+            ref.IndexMutable() = offset + captures.size() - 1 -
+                (std::find(captures.begin(), captures.end(), ref.Index()) - captures.begin());
+        });
+    };
+    remap(start, 0); remap(length, 1);
+    // Final frame: [length, start, array]. Only value slots are reused below.
+    const auto start_value = [&] { return bind_native_cast(connection, reference(d::LogicalType::INTEGER, 1), d::LogicalType::BIGINT); };
+    const auto length_value = [&] { return bind_native_cast(connection, reference(d::LogicalType::INTEGER, 0), d::LogicalType::BIGINT); };
+    const auto size = [&] { return call(connection, "array_length", reference(array_type, 2)); };
+    const auto arithmetic = [&](const char *name, Native left, Native right) {
+        d::vector<Native> args; args.push_back(std::move(left)); args.push_back(std::move(right));
+        return bind_native_scalar(connection, "main", name, std::move(args), true);
+    };
+    auto index = d::make_uniq<d::BoundCaseExpression>(
+        d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_LESSTHAN, start_value(), constant(d::Value::BIGINT(0))),
+        arithmetic("+", start_value(), size()), arithmetic("-", start_value(), constant(d::Value::BIGINT(1))));
+    auto remaining = arithmetic("-", size(), index->Copy());
+    // Adopt fixed Spark codegen's clipped result length. Widening arithmetic
+    // avoids the interpreted startIndex+length Int overflow at large controls.
+    auto count = d::make_uniq<d::BoundCaseExpression>(
+        d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHAN, length_value(), remaining->Copy()),
+        std::move(remaining), length_value());
+    d::vector<Native> slice;
+    slice.push_back(reference(array_type, 2));
+    slice.push_back(arithmetic("+", index->Copy(), constant(d::Value::BIGINT(1))));
+    slice.push_back(arithmetic("+", index->Copy(), std::move(count)));
+    Native body = bind_native_cast(connection, bind_native_scalar(connection, "main", "array_slice", std::move(slice)), output);
+    d::vector<Native> empty;
+    empty.push_back(reference(array_type, 2)); empty.push_back(constant(d::Value::BIGINT(0))); empty.push_back(constant(d::Value::BIGINT(0)));
+    auto outside = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR,
+        d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_LESSTHAN, index->Copy(), constant(d::Value::BIGINT(0))),
+        d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHANOREQUALTO, index->Copy(), size()));
+    body = d::make_uniq<d::BoundCaseExpression>(std::move(outside),
+        bind_native_cast(connection, bind_native_scalar(connection, "main", "array_slice", std::move(empty)), output), std::move(body));
+    body = d::make_uniq<d::BoundCaseExpression>(
+        d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_LESSTHAN, length_value(), constant(d::Value::BIGINT(0))),
+        execution_error(connection, output, "INVALID_PARAMETER_VALUE.LENGTH: slice length must be nonnegative"), std::move(body));
+    body = d::make_uniq<d::BoundCaseExpression>(
+        d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_EQUAL, start_value(), constant(d::Value::BIGINT(0))),
+        execution_error(connection, output, "INVALID_PARAMETER_VALUE.START: slice start must not be zero"), std::move(body));
+    body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(d::LogicalType::INTEGER, 0)), constant(d::Value(output)), std::move(body));
+    d::vector<Native> length_args;
+    length_args.push_back(reference(array_type, captures.size() + 1));
+    length_args.push_back(reference(d::LogicalType::INTEGER, 0)); length_args.push_back(std::move(length));
+    auto selected = invoke(connection, std::move(body), std::move(length_args));
+    auto start_body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(d::LogicalType::INTEGER, 0)),
+        constant(d::Value(output)), std::move(selected));
+    d::vector<Native> start_args;
+    start_args.push_back(reference(array_type, captures.size()));
+    for (d::idx_t i = 0; i < captures.size(); ++i) start_args.push_back(reference(input_types[captures[i]], captures.size() - 1 - i));
+    start_args.push_back(std::move(start));
+    auto with_start = invoke(connection, std::move(start_body), std::move(start_args));
+    auto outer = d::make_uniq<d::BoundCaseExpression>(null_test(reference(array_type, captures.size())),
+        constant(d::Value(output)), std::move(with_start));
+    d::vector<Native> args; args.push_back(std::move(array));
+    for (auto index : captures) args.push_back(reference(input_types[index], index));
+    return invoke(connection, std::move(outer), std::move(args));
+}
+Native bind_native_array_repeat(d::Connection &connection, Native element, Native count,
+        const std::vector<d::LogicalType> &input_types) {
+    if (!element || !count || !count->GetReturnType().EqualsIncludingCollation(d::LogicalType::INTEGER))
+        throw std::invalid_argument("native ArrayRepeat requires an element and prepared INTEGER count");
+    const auto element_type = element->GetReturnType();
+    const auto output = d::LogicalType::LIST(element_type);
+    std::vector<d::idx_t> captures;
+    input_references(*element, [&](d::BoundReferenceExpression &ref) {
+        const auto index = ref.Index();
+        if (index >= input_types.size() || !ref.GetReturnType().EqualsIncludingCollation(input_types[index]))
+            throw std::invalid_argument("ArrayRepeat element reference differs from lexical input layout");
+        if (std::find(captures.begin(), captures.end(), index) == captures.end()) captures.push_back(index);
+    });
+    input_references(*element, [&](d::BoundReferenceExpression &ref) {
+        ref.IndexMutable() = captures.size() - 1 -
+            (std::find(captures.begin(), captures.end(), ref.Index()) - captures.begin());
+    });
+    // Inner frame [element,count]. Even a zero/negative count evaluates the
+    // element once, as source eval does; NULL elements are valid fill values.
+    auto nonnegative = d::make_uniq<d::BoundCaseExpression>(
+        d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_LESSTHAN,
+            reference(d::LogicalType::INTEGER, 1), constant(d::Value::INTEGER(0))),
+        constant(d::Value::INTEGER(0)), reference(d::LogicalType::INTEGER, 1));
+    d::vector<Native> resize;
+    resize.push_back(constant(d::Value::LIST(element_type, {})));
+    resize.push_back(std::move(nonnegative)); resize.push_back(reference(element_type, 0));
+    auto filled = bind_native_cast(connection, bind_native_scalar(connection, "main", "list_resize", std::move(resize)), output);
+    d::vector<Native> fill_args;
+    fill_args.push_back(reference(d::LogicalType::INTEGER, captures.size())); fill_args.push_back(std::move(element));
+    Native body = invoke(connection, std::move(filled), std::move(fill_args));
+    // Fixed Spark eval checks count and its Int.MaxValue-15 allocation limit
+    // before evaluating the element. JVM codegen's eager-element path differs;
+    // the native lowering deliberately retains the eval contract.
+    auto too_large = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHAN,
+        reference(d::LogicalType::INTEGER, captures.size()), constant(d::Value::INTEGER(std::numeric_limits<int32_t>::max() - 15)));
+    body = d::make_uniq<d::BoundCaseExpression>(std::move(too_large),
+        execution_error(connection, output, "array_repeat exceeds the source array element-count domain"), std::move(body));
+    body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(d::LogicalType::INTEGER, captures.size())),
+        constant(d::Value(output)), std::move(body));
+    d::vector<Native> args; args.push_back(std::move(count));
+    for (auto index : captures) args.push_back(reference(input_types[index], index));
+    return invoke(connection, std::move(body), std::move(args));
+}
 Native bind_native_array_search(d::Connection &connection, NativeArraySearchKind kind, Native array, Native value,
         const std::vector<d::LogicalType> &input_types) {
     if (!array || !value) throw std::invalid_argument("native array search requires both operands");
     const auto array_type = array->GetReturnType(), value_type = value->GetReturnType();
     const bool position = kind == NativeArraySearchKind::Position;
-    const auto output_type = position ? d::LogicalType::BIGINT : d::LogicalType::BOOLEAN;
+    const bool removing = kind == NativeArraySearchKind::Remove;
+    const auto output_type = position ? d::LogicalType::BIGINT : removing ?
+        (array_type.id() == d::LogicalTypeId::LIST ? array_type : d::LogicalType::LIST(d::ArrayType::GetChildType(array_type))) :
+        d::LogicalType::BOOLEAN;
     std::vector<d::idx_t> captures;
     input_references(*value, [&](d::BoundReferenceExpression &ref) {
         const auto index = ref.Index();
@@ -216,7 +342,24 @@ Native bind_native_array_search(d::Connection &connection, NativeArraySearchKind
         return bind_native_scalar(connection, "main", name, std::move(args));
     };
     Native body;
-    if (kind == NativeArraySearchKind::Overlap) {
+    if (removing) {
+        if (value_type.id() == d::LogicalTypeId::SQLNULL) {
+            // A NullType needle still evaluates once under the left guard,
+            // then returns NULL; no invalid NullType comparison is needed.
+            body = constant(d::Value(output_type));
+        } else {
+            // IS DISTINCT FROM keeps NULL elements for a non-NULL needle,
+            // while native recursive comparison owns nested/NaN/collation keys.
+            auto keep = bind_native_comparison(connection, reference(value_type, 0), reference(value_type, 1),
+                d::ExpressionType::COMPARE_DISTINCT_FROM);
+            d::vector<Native> lambda_captures;
+            lambda_captures.push_back(reference(value_type, 0));
+            const auto list_type = d::LogicalType::LIST(value_type);
+            auto filtered = bind_native_list_filter(connection,
+                bind_native_cast(connection, reference(array_type, 1), list_type), std::move(keep), 1, std::move(lambda_captures));
+            body = bind_native_cast(connection, std::move(filtered), output_type);
+        }
+    } else if (kind == NativeArraySearchKind::Overlap) {
         const auto element = array_type.id() == d::LogicalTypeId::LIST ?
             d::ListType::GetChildType(array_type) : d::ArrayType::GetChildType(array_type);
         Native hit, missed;

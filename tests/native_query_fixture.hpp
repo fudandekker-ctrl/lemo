@@ -215,6 +215,37 @@ inline NativeQuery window_aggregate_consumer_query(const TableDefinition &source
     return query;
 }
 
+// DISTINCT after an actual Window, in the existing qualified BIGINT domain.
+// 0 inherited Hash subset; 1 reordered/aliased keys; 2 Single;
+// 3 hidden original route (real new Hash); 4 nullable MAX; 5 runtime empty.
+inline NativeQuery window_distinct_consumer_query(const TableDefinition &source,unsigned profile) {
+    auto query=scan_query_fixture("window_set",source);query.native_query_version=20;
+    auto &block=query.native_blocks[0];
+    NativeQueryWindow window;window.function=profile==4?"max":"count_star";window.type={TypeKind::BigInt};
+    if(profile!=2)window.partitions={query_column(query,1,"grp")};
+    if(profile==4)window.arguments={query_column(query,1,"value")};
+    window.end=NativeWindowBoundary::UnboundedFollowing;block.windows={window};
+    BoundExpression marker{ExpressionKind::Scalar,window.type,profile==4};marker.name="__cspark_native_window";marker.integer=1;
+    const auto value=std::make_shared<const BoundExpression>(marker);
+    const auto group=query_column(query,1,profile==3?"key":"grp");
+    query_outputs(query,profile==1?std::vector<BoundProjection>{{"w",value},{"g",group}}:
+        std::vector<BoundProjection>{{"g",group},{"w",value}});
+    if(profile==5)block.filter=comparison_expression(">",query_column(query,1,"value"),integer_expression(100000));
+    block.distinct=true;return query;
+}
+// Source set rules own all rewriting. The branches keep their Window outputs
+// and native occurrences; the right branch changes its source bag before Window.
+inline NativeQuery window_set_consumer_query(const TableDefinition &source,NativeQueryKind kind,unsigned profile) {
+    auto query=window_distinct_consumer_query(source,profile==1?2:profile==2?4:profile==5?1:0);
+    auto left=query.native_blocks[0];left.distinct=false;left.parent=3;auto right=left;
+    right.filter=comparison_expression(">",query_column(query,1,"value"),integer_expression(15));
+    if(profile==2)right.filter=comparison_expression("=",query_column(query,1,"key"),integer_expression(1));
+    if(profile==3 || profile==4)(profile==3?right:left).filter=
+        comparison_expression(">",query_column(query,1,"value"),integer_expression(100000));
+    NativeQueryBlock operation;operation.kind=kind;operation.left=1;operation.right=2;operation.output_schema=left.output_schema;
+    query.native_blocks={left,right,operation};query.native_root=3;return query;
+}
+
 // Existing derived-block contract; no SQL parsing or second planner.
 // 0 both Window; 1/8 one side; 2 complete Single; 3 composite tuple;
 // 4 unrelated Join key (real new Exchange); 5/10 empty runtime side;

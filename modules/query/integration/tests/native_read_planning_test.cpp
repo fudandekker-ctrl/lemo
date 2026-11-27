@@ -25,6 +25,7 @@
 #include "lemo/master/coordinator.hpp"
 #include "lemo/execution/spark_optimizer.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/native_planning/task.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <unistd.h>
@@ -520,6 +521,82 @@ void default_pipeline_composition() {
                 if(profile==2)check(hashes==0 && (replace?partials==0:partials>0),
                     "Single grouped Complete must keep the actual replacement phase and avoid Hash Shuffle");
                 if(profile==3)check(hashes==2,"unrelated aggregate groups require the source's actual new Hash domain");
+            }
+        }
+        {
+            const TableDefinition source({"window-set-a-must-not-open.parquet","window-set-b-must-not-open.parquet"},
+                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+            for(bool replace:{false,true})for(bool require_all:{false,true}) {
+                auto selected=sql::internal::SQLConf::create_native_safe();selected->set_conf_string("spark.sql.adaptive.enabled","false");
+                selected->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
+                selected->set_conf_string("spark.sql.execution.replaceHashWithSortAgg",replace?"true":"false");
+                selected->set_conf_string("spark.sql.requireAllClusterKeysForDistribution",require_all?"true":"false");
+                const auto configured=[configuration,replace](e::PlanningOwnerAccess &access) {
+                    auto result=configuration(access);result.session.preparations.replace_hash_with_sort_aggregate=replace;
+                    result.session.planner.join_selection.join_selection.auto_broadcast_join_threshold=-1;
+                    result.session.preparations.requirements.num_shuffle_partitions=2;
+                    result.session.preparations.requirements.default_num_shuffle_partitions=2;return result;
+                };
+                for(unsigned profile=0;profile<6;++profile) {
+                    auto query=test::window_distinct_consumer_query(source,profile);
+                    auto planned=application.compile(query,{{"window_set",source}},selected,configured,
+                        identity(),session_identity(),[]{},query.native_blocks[0].output_schema);
+                    size_t hashes=0,inherited=0;std::optional<NativeTaskFragment> certified;
+                    std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                        if(fragment.partitioning.scope==NativePartitionScope::PartialGroups && !fragment.output_lineage.empty()) {
+                            ++inherited;certified=fragment;
+                            check(fragment.format_version==62 && fragment.partitioning.keys.size()==2 && fragment.output_lineage.size()==2,
+                                "inherited grouping-only Partial must retain full G and direct native lineage with its existing composite codec");
+                        }
+                        if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                    };
+                    for(const auto &stage:planned.query.stages) {
+                        for(const auto &exchange:stage.exchanges)hashes+=exchange.kind==ExchangeKind::Hash;
+                        if(stage.native_fragment)inspect(*stage.native_fragment);
+                    }
+                    check(planned.query.validation && planned.public_schema.fields.size()==2,"Window DISTINCT lost its formal result");
+                    if(profile==2)check(hashes==0,"Single Window DISTINCT must retain Complete input without synthetic Hash");
+                    else if(profile==3)check(hashes==2,"Window DISTINCT with hidden route requires its actual new Hash Exchange");
+                    else check(hashes==(require_all?2u:1u),"Window DISTINCT must preserve the captured subset/full grouping branch");
+                    if(!replace && !require_all && profile!=2 && profile!=3)
+                        check(inherited>0,"co-located Window DISTINCT must authenticate its grouping-only Partial before local Final");
+                    if(profile==4 && !replace && !require_all && !exclude_optional) {
+                        check(certified.has_value(),"lineage negative requires an actual inherited grouping-only Partial");
+                        duckdb::DuckDB database(nullptr);duckdb::Connection receiver(database);
+                        (void)restore_native_task_plan(receiver,*certified);
+                        auto forged=*certified;
+                        check(forged.output_lineage.front().source.field!=forged.output_lineage.back().source.field,
+                            "lineage negative must start from distinct same-type nullable input slots");
+                        forged.output_lineage.front().source.field=forged.output_lineage.back().source.field;
+                        bool rejected=false;try{(void)restore_native_task_plan(receiver,forged);}catch(const std::exception &error) {
+                            rejected=std::string(error.what()).find("native output lineage differs from actual computation")!=std::string::npos;
+                        }
+                        check(rejected,"Worker must re-prove grouping lineage against its native body, not trust same-type metadata");
+                    }
+                }
+                for(auto kind:{NativeQueryKind::UnionAll,NativeQueryKind::UnionDistinct,NativeQueryKind::IntersectDistinct,
+                        NativeQueryKind::ExceptDistinct,NativeQueryKind::IntersectAll,NativeQueryKind::ExceptAll})
+                for(unsigned profile=0;profile<6;++profile) {
+                    if((replace || require_all) && profile>1)continue;
+                    auto query=test::window_set_consumer_query(source,kind,profile);
+                    auto planned=application.compile(query,{{"window_set",source}},selected,configured,
+                        identity(),session_identity(),[]{},query.native_blocks[2].output_schema);
+                    size_t hashes=0,windows=0,replications=0;
+                    std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                        windows+=fragment.window;replications+=fragment.format_version==94;
+                        if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                    };
+                    for(const auto &stage:planned.query.stages) {
+                        for(const auto &exchange:stage.exchanges)hashes+=exchange.kind==ExchangeKind::Hash;
+                        if(stage.native_fragment)inspect(*stage.native_fragment);
+                    }
+                    check(planned.query.validation && windows>0 && planned.public_schema.fields.size()==2,
+                        "set operation must consume actual computed Window branches through the formal entry");
+                    if(kind==NativeQueryKind::UnionAll)check(hashes==(profile==1?0u:2u),
+                        "UnionAll must preserve each Window occurrence without adding Hash materialization");
+                    if(kind==NativeQueryKind::IntersectAll || kind==NativeQueryKind::ExceptAll)
+                        check(replications>0,"ALL multiplicities must reach the existing ReplicateRows Task consumer");
+                }
             }
         }
         {

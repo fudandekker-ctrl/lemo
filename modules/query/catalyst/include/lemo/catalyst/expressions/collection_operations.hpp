@@ -23,6 +23,104 @@
 #include "lemo/catalyst/expressions/predicates.hpp"
 
 namespace lemo::catalyst {
+// Fixed Spark ArrayRemove; comparison types have already been prepared.
+class ArrayRemove final : public InputTypesExpression<BinaryExpression> {
+    using Shape = InputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayRemove>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr array, Ptr value) {
+        return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {array, value})};
+    }
+public:
+    ArrayRemove(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::array(), NativeInputType::any()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayRemove"; }
+    std::string pretty_name() const override { return "array_remove"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArrayRemove>::make(access, children.at(0), children.at(1));
+    }
+};
+// Fixed Spark ArrayRepeat.eval: count first; a NULL count skips the element.
+class ArrayRepeat final : public InputTypesExpression<BinaryExpression> {
+    using Shape = InputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayRepeat>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr element, Ptr count) {
+        return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {element, count})};
+    }
+public:
+    ArrayRepeat(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::any(), NativeInputType::exact(duckdb::LogicalType::INTEGER)}; }
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::LIST(left()->data_type()); }
+    TypeAnnotationsPtr type_annotations() const override {
+        return TypeAnnotations::collection(data_type(), left()->nullable(), left()->type_annotations());
+    }
+    bool nullable() const override { return right()->nullable(); }
+    // A NULL element is repeated; it does not make the array itself NULL.
+    bool null_intolerant() const override { return false; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayRepeat"; }
+    std::string pretty_name() const override { return "array_repeat"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArrayRepeat>::make(access, children.at(0), children.at(1));
+    }
+};
+// Fixed Spark collectionOperations.scala Slice, with prepared INTEGER controls.
+class Slice final : public InputTypesExpression<TernaryExpression> {
+    using Shape = InputTypesExpression<TernaryExpression>;
+    struct GCArgs { PreparedOrigin origin; TernaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<Slice>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr array, Ptr start, Ptr length) {
+        return {capture_origin(), TernaryLike<Expression>::prepare_children(access, {array, start, length})};
+    }
+public:
+    Slice(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    Ptr x() const { return first(); }
+    Ptr start() const { return second(); }
+    Ptr length() const { return third(); }
+    InputTypes input_types() const override {
+        return {NativeInputType::array(), NativeInputType::exact(duckdb::LogicalType::INTEGER),
+            NativeInputType::exact(duckdb::LogicalType::INTEGER)};
+    }
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "Slice"; }
+    std::string pretty_name() const override { return "slice"; }
+    std::string arg_string(size_t fields) const override { return x()->simple_string(fields) + ", " + start()->simple_string(fields) + ", " + length()->simple_string(fields); }
+    std::string code_arguments() const override { return x()->as_code() + "," + start()->as_code() + "," + length()->as_code(); }
+    JsonFields json_fields() const override { return {{"x", x()->to_json()}, {"start", start()->to_json()}, {"length", length()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<Slice>::make(access, children.at(0), children.at(1), children.at(2));
+    }
+};
 // Fixed Spark collectionOperations.scala; native local execution owns values.
 class Reverse final : public InputTypesExpression<UnaryExpression> {
     using Shape = InputTypesExpression<UnaryExpression>;
