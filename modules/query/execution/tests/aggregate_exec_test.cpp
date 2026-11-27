@@ -1,8 +1,29 @@
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/object_hash_aggregate_exec.hpp"
+#include "lemo/catalyst/planning_sql_conf.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
+namespace lemo::object_aggregate_definition_test {
+inline util::CallSite call_site() { return {"object aggregate definition", "object aggregate definition fixture"}; }
+class ContextLease final {
+public:
+    static ContextLease create() { return ContextLease(NativeSparkContext::create_native_safe(call_site)); }
+    const std::shared_ptr<NativeSparkContext> &get() const { return context_; }
+private:
+    explicit ContextLease(std::shared_ptr<NativeSparkContext> context) : context_(std::move(context)) {}
+    std::shared_ptr<NativeSparkContext> context_;
+};
+}
+namespace lemo::catalyst {
+template<> struct NativeQualification<object_aggregate_definition_test::ContextLease> {
+    static void validate(const object_aggregate_definition_test::ContextLease &value) {
+        if (!NativeSparkContext::is_native_safe(value.get())) throw std::invalid_argument("invalid native fixture context");
+    }
+};
+}
 namespace {
 namespace c = lemo::catalyst; namespace e = lemo::execution; namespace agg = e::aggregate; namespace d = duckdb;
 using lemo::test::physical::make;
@@ -118,7 +139,110 @@ private:
     e::PlanningBorrow<const agg::SortAggregateExec> plan() const { return c::CurrentAccess::get().local(fields_.get<0>()); }
     c::PlanningFields<cppgc::Member<const agg::SortAggregateExec>> fields_;
 };
+class ObjectAggregateSession final : public e::QueryExecutionSession {
+    using GCArgs = std::tuple<c::QualifiedNative<c::NativeSQLConfLease>, c::QualifiedNative<lemo::object_aggregate_definition_test::ContextLease>>;
+    friend struct c::NodeFactory<ObjectAggregateSession>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) {
+        return {c::qualify_native(c::NativeSQLConfLease::create()), c::qualify_native(lemo::object_aggregate_definition_test::ContextLease::create())};
+    }
+public:
+    ObjectAggregateSession(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : QueryExecutionSession(access), fields_(std::move(args)) {}
+    std::shared_ptr<const lemo::sql::internal::SQLConf> sql_conf() const override { return fields_.get<0>().get().get(); }
+    std::shared_ptr<lemo::SparkContext> spark_context() const override {
+        ++context_calls;
+        if (fail_context) throw std::runtime_error("fixture context failure");
+        return fields_.get<1>().get().get();
+    }
+    struct Scope final : ActiveScope {
+        explicit Scope(std::shared_ptr<lemo::sql::internal::SQLConf> conf) : scope(std::move(conf)) {}
+        lemo::sql::internal::SQLConf::ExistingScope scope;
+    };
+    std::unique_ptr<ActiveScope> activate() const override { return std::make_unique<Scope>(fields_.get<0>().get().get()); }
+    e::PlanningBorrow<const c::Analyzer> analyzer() const override { throw std::logic_error("definition fixture has no Analyzer"); }
+    e::PlanningBorrow<const c::Optimizer> optimizer() const override { throw std::logic_error("definition fixture has no Optimizer"); }
+    e::PlanningBorrow<const e::SparkPlanner> planner() const override { throw std::logic_error("definition fixture has no planner"); }
+    LogicalRules plan_normalization_rules() const override { return {}; }
+    LogicalPtr use_cached_data(LogicalPtr plan) const override { return plan; }
+    bool unsupported_operation_check_enabled() const override { return false; }
+    void check_for_batch(LogicalPtr) const override {}
+    void analysis_error(e::QueryExecution::Ptr, c::PlanningFailure::Ptr) const override { throw std::logic_error("definition fixture has no analysis"); }
+    void Trace(cppgc::Visitor *visitor) const override { QueryExecutionSession::Trace(visitor); fields_.Trace(visitor); }
+    mutable int context_calls = 0;
+    mutable bool fail_context = false;
+private:
+    c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>, c::QualifiedNative<lemo::object_aggregate_definition_test::ContextLease>> fields_;
+};
+void object_hash_definition() {
+    using Object = agg::ObjectHashAggregateExec;
+    static_assert(std::is_base_of_v<agg::BaseAggregateExec<>, Object>);
+    auto key = attr("object_key"), value = attr("object_value"), buffer = attr("object_buffer"), incoming = attr("object_input_buffer");
+    auto fn = make<Function>(value, c::AggregateFunction::BufferAttributes{buffer}, c::AggregateFunction::BufferAttributes{incoming});
+    auto complete = make<c::AggregateExpression>(fn, c::AggregateMode::Complete, false);
+    auto input = make<Input>(Attrs{key, value}, make<c::HashPartitioning>(c::Expression::Children{key}, 4));
+    auto build = [&] { return make<Object>(c::Expression::Children{key}, false, std::optional<int32_t>(4), Names{key}, AExprs{complete}, Attrs{value}, 3, Names{key}, input); };
+    auto without_session = build();
+    auto first_session = make<ObjectAggregateSession>(), other_session = make<ObjectAggregateSession>();
+    e::PlanningBorrow<const Object> plan;
+    { auto active = first_session->activate_query(); plan = build(); }
+    check(plan->node_name() == "ObjectHashAggregate" && plan->child() == input && plan->required_child_distribution_expressions()->size() == 1 &&
+        !plan->is_streaming() && plan->num_shuffle_partitions() == std::optional<int32_t>(4) && plan->grouping_expressions() == Names{key} &&
+        plan->aggregate_expressions() == AExprs{complete} && plan->aggregate_attributes() == Attrs{value} && plan->initial_input_buffer_offset() == 3 &&
+        plan->result_expressions() == Names{key}, "ObjectHashAggregate retains all nine raw source parameters");
+    check(plan->all_attributes() == Attrs({key, value, buffer, value, incoming}),
+        "source allAttributes appends child, buffers, aggregate attributes and all input buffers even in Complete mode");
+    check(plan->output() == Attrs{key} && plan->output_ordering().empty() && plan->required_child_ordering()[0].empty() &&
+        bool(cast<c::ClusteredDistribution>(plan->required_child_distribution()[0])) && first_session->context_calls == 0,
+        "ObjectHash uses partition-only BaseAggregate planning defaults and metrics remain cold");
+    auto converted = plan->to_sort_aggregate();
+    check(converted->child() == input && converted->aggregate_expressions() == AExprs{complete} && converted->initial_input_buffer_offset() == 3,
+        "inherited toSortAggregate preserves source common fields without installing the replacement rule");
+    auto no_requirement = make<Object>(std::nullopt, false, std::nullopt, Names{}, AExprs{}, Attrs{}, 0, Names{}, input);
+    auto global = make<Object>(c::Expression::Children{}, false, std::nullopt, Names{}, AExprs{}, Attrs{}, 0, Names{}, input);
+    check(!no_requirement->fast_equals(*global) && bool(cast<c::UnspecifiedDistribution>(no_requirement->required_child_distribution()[0])) &&
+        bool(cast<c::AllTuples>(global->required_child_distribution()[0])), "None and Some(empty) remain distinct distribution fields");
+    auto shifted = make<Object>(c::Expression::Children{key}, false, std::optional<int32_t>(4), Names{key}, AExprs{complete}, Attrs{value}, 4, Names{key}, input);
+    check(!shifted->fast_equals(*plan) && without_session->fast_equals(*plan) && without_session->hash_code() == plan->hash_code(),
+        "offset participates in source identity while captured Session does not");
+    const auto hash = plan->hash_code();
+    first_session->fail_context = true;
+    rejects([&] { plan->metrics(); }, "fixture context failure");
+    first_session->fail_context = false;
+    e::metric::SQLMetricMap values;
+    e::PlanningBorrow<const Object> copied;
+    { auto active = other_session->activate_query(); values = plan->metrics(); copied = cast<Object>(plan->clone()); }
+    check(values.size() == 4 && values.at("numOutputRows")->metric_type() == "sum" && values.at("aggTime")->metric_type() == "timing" &&
+        values.at("spillSize")->metric_type() == "size" && values.at("numTasksFallBacked")->metric_type() == "sum" &&
+        values.at("aggTime")->name() == std::optional<std::string>("time in aggregation build") && values.at("spillSize")->is_registered() &&
+        first_session->context_calls == 2 && other_session->context_calls == 0, "lazy metrics retry failure and register four source metrics in the construction Session");
+    check(plan->metrics().at("numOutputRows") == values.at("numOutputRows") && first_session->context_calls == 2 &&
+        plan->hash_code() == hash && copied->fast_equals(*plan) && copied->hash_code() == hash,
+        "metrics are cached outside source structural identity and clone preserves all source keys");
+    auto copy_metrics = copied->metrics();
+    check(copy_metrics.at("numOutputRows") != values.at("numOutputRows") && first_session->context_calls == 3 && other_session->context_calls == 0,
+        "clone gets a cold metric cache and retains the original actual Session");
+    { auto active = other_session->activate_query(); rejects([&] { without_session->metrics(); }, "construction Session"); }
+    { auto active = other_session->activate_query();
+      auto recaptured = cast<Object>(without_session->clone());
+      check(recaptured->metrics().size() == 4 && other_session->context_calls == 1,
+          "SparkPlan.makeCopy with no captured Session follows the current active construction Session"); }
+
+    check(plan->simple_string(0).find("ObjectHashAggregate(keys=") == 0 && plan->simple_string(0).find("more fields") != std::string::npos &&
+        plan->simple_string().find("output=") == std::string::npos && plan->verbose_string().find("output=") != std::string::npos,
+        "simple and verbose diagnostics preserve source labels and truncation roles");
+    auto changed_input = make<Input>(Attrs{key, value}, make<c::UnknownPartitioning>(2));
+    auto replaced = cast<Object>(plan->with_new_children({changed_input}));
+    check(replaced && replaced->child() == changed_input && replaced->aggregate_expressions() == AExprs{complete}, "child copy retains source fields");
+    auto rewritten = cast<Object>(plan->transform_expressions_down([&](const Expr &expression) -> std::optional<Expr> {
+        if (expression->fast_equals(*key)) return key->with_name("renamed_object_key");
+        return {};
+    }));
+    check(rewritten && rewritten->grouping_expressions()[0]->name() == "renamed_object_key" && rewritten->initial_input_buffer_offset() == 3 &&
+        rewritten->aggregate_expressions()[0]->result_id() == complete->result_id(), "expression rewriting retains field types and non-expression keys");
+    rejects([&] { plan->execute(); }, "ObjectHashAggregateExec execution is not implemented");
+    rejects([&] { global->execute(); }, "ObjectHashAggregateExec execution is not implemented");
+}
 void run() {
+    object_hash_definition();
     auto k = attr("key"), value = attr("value"), old_input = attr("old_input"), current_input = attr("current_input"), buffer = attr("buffer");
     auto fn = make<Function>(value, c::AggregateFunction::BufferAttributes{buffer}, c::AggregateFunction::BufferAttributes{current_input});
     auto partial = make<c::AggregateExpression>(fn, c::AggregateMode::Partial, false);
