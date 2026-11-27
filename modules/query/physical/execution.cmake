@@ -5,6 +5,7 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/command/v2/set_variable_exec.cpp
   modules/query/execution/src/command/v2/create_variable_exec.cpp
   modules/query/execution/src/script_transformation_io_schema.cpp
+  modules/query/execution/src/spark_script_transformation_exec.cpp
   modules/query/execution/src/python/python_sql_metrics.cpp
   modules/query/execution/src/python/aggregate_in_pandas_exec.cpp
   modules/query/execution/src/python/window_in_pandas_exec.cpp

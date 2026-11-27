@@ -1424,3 +1424,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 `catalyst/connector/write/physical_write_info.hpp` 与 `physical_write_info_impl.hpp` 沿 LogicalWriteInfo 同归 Catalyst 描述层，复用 PlanningHeapObject/PlanningFields，无新增依赖；它们是写入 PP 的必要元数据抽象，见[接口 owner](catalyst-catalog.md#physical-write-info-definition)。未引入 Task 数据类型、codec 或提交权威。
+
+
+`execution/base_script_transformation_exec.hpp`、`spark_script_transformation_exec.hpp/.cpp` 与既有 ScriptTransformationIOSchema 同归 `lemo_spark_execution`，只沿 SparkPlan/Catalyst 元数据依赖。运行进程、流、Hadoop/iterator/thread 仅是不透明签名域，未引入 JVM/外部库、Task codec 或实际执行；见[PP owner](spark-plan.md#script-transformation-definition)。
