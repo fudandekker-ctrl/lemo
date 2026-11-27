@@ -1684,8 +1684,15 @@ static void native_refresh_scope_bindings(QueryScope *scope,List **seen){
     native_refresh_cte_declarations(scope);native_refresh_query_bindings(scope);
 }
 static void *native_describe_scope(QueryScope *scope,PlanContext *context,bool observe);
+/* A VALUES expression belongs to its query's lexical scope even when the
+ * VALUES RTE itself is not marked lateral (an enclosing subquery is). */
+static bool native_values_outer_reference(Node *node,void *unused){
+    if(!node || IsA(node,Query))return false;check_stack_depth();
+    if(IsA(node,Var))return ((Var *)node)->varlevelsup>0;
+    return expression_tree_walker(node,native_values_outer_reference,unused);
+}
 static void native_prepare_values_rte(ParseState *pstate,QueryScope *scope,RangeTblEntry *r){
-    if(query_has_sublink((Node *)r->values_lists,NULL)){
+    if(query_has_sublink((Node *)r->values_lists,NULL) || native_values_outer_reference((Node *)r->values_lists,NULL)){
         uint32 width=list_length(r->coltypes);PlanContext context;memset(&context,0,sizeof(context));context.native_values_probe_scope=scope;context.native_values_probe=r;context.native_values_probe_ids=palloc0(sizeof(uint32)*width);
         LemoPgField *fields=palloc0(sizeof(*fields)*width);bool *found=palloc0(sizeof(bool)*width);void *volatile result=native_describe_scope(scope,&context,false);
         PG_TRY();{

@@ -41,6 +41,21 @@ int main(){
             auto truncated=wire;const auto offset=truncated.find("input_lateral 1");check(offset!=std::string::npos);
             truncated.replace(offset,std::string("input_lateral 1").size(),"input_lateral 2");rejects([&]{decode_native_query(truncated);});
         }
+        for(bool left:{false,true}) {
+            const auto query=test::lateral_values_query_fixture(left);const auto wire=encode_native_query(query);
+            const auto decoded=decode_native_query(wire);
+            check(decoded.native_query_version==24 && encode_native_query(decoded)==wire &&
+                decoded.native_blocks[0].inputs[0].rows.size()==4 && !decoded.native_blocks[0].inputs[0].lateral);
+            auto old=query;old.native_query_version=23;old.native_blocks[1].inputs[1].lateral=false;
+            rejects([&]{encode_native_query(old);});
+            auto self=query;auto marker=std::make_shared<BoundExpression>(*self.native_blocks[0].inputs[0].rows[0][0]);
+            marker->children={bind_column(2,"r",self.native_blocks[1].inputs[1].schema,"copy")};
+            self.native_blocks[0].inputs[0].rows[0][0]=marker;rejects([&]{encode_native_query(self);});
+            auto local=query;local.native_blocks[0].inputs[0].rows[0][0]=local.native_blocks[0].projections[0].expression;
+            rejects([&]{encode_native_query(local);});
+            auto analysis=query;analysis.native_analysis_only=true;
+            check(decode_native_analysis(encode_native_analysis({analysis})).query.native_blocks[0].inputs[0].rows.size()==4);
+        }
         {
             const auto cardinality = [](int64_t start, int64_t end, int64_t step) {
                 return integer_series_cardinality(std::vector<Expression>{

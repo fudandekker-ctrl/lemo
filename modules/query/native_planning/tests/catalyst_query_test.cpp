@@ -2501,6 +2501,60 @@ void lateral_lp_ingress(d::Connection &connection) {
         child->missing_input().empty(),
         "nested lateral boundaries distinguish external fields from values produced inside the RHS");
 }
+void lateral_values_lp_ingress(d::Connection &connection) {
+    for(bool left:{false,true}) {
+        auto query=test::lateral_values_query_fixture(left);
+        query=decode_native_query(encode_native_query(query));
+        const auto plan=admitted_scalar_query(connection,query);
+        const auto project=planning_cast<const c::Project>(plan);
+        const auto join=project?planning_cast<const c::LateralJoin>(project->child()):execution::PlanningBorrow<const c::LateralJoin>{};
+        check(join && join->right()->outer_attrs().size()==1 && join->missing_input().empty() &&
+            join->right()->outer_attrs()[0]->semantic_equals(*join->left()->output()[0]),
+            "lateral VALUES captures the actual eligible left field once across duplicate rows");
+        check(plan->output().size()==2 && plan->output()[1]->nullable(),
+            "lateral VALUES retains row NULL and LEFT null-extension output facts");
+        const auto rhs=join->right()->plan();execution::PlanningBorrow<const c::Union> rows;
+        rhs->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto value=planning_cast<const c::Union>(node))rows=value;});
+        check(rows && rows->children().size()==4 && !rhs->exists([](const c::LogicalPlan::Ptr &node){
+            return bool(planning_cast<const c::LocalRelation>(node)) || bool(planning_cast<const c::ResolvedInlineTable>(node));}),
+            "correlated VALUES uses four ordinary row Projects and UNION ALL without constant materialization");
+        for(size_t i=0;i<rows->children().size();++i) {
+            const auto row=planning_cast<const c::Project>(rows->children()[i]);
+            check(row && planning_cast<const c::OneRowRelation>(row->child()),"each lateral VALUES row keeps its own one-row evaluation domain");
+            const auto alias=planning_cast<const c::Alias>(row->project_list()[0]);
+            if(i<2) {
+                const auto outer=planning_cast<const c::OuterReference>(alias->child());
+                check(outer && outer->expr_id()==join->left()->output()[0]->expr_id(),"both duplicate rows retain the actual outer identity");
+            } else if(i==2) {
+                const auto null=planning_cast<const c::Literal>(alias->child());
+                check(null && null->value().IsNull(),"typed NULL row remains a row rather than disappearing");
+            }
+        }
+        check(rows->children()[0]->output()[0]->expr_id()!=rows->children()[1]->output()[0]->expr_id(),
+            "duplicate VALUES rows have independent output occurrences");
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered LateralJoin");
+        auto single=query;single.native_blocks[0].inputs[0].rows.resize(1);
+        const auto one=planning_cast<const c::Project>(admitted_scalar_query(connection,single));
+        const auto one_join=planning_cast<const c::LateralJoin>(one->child());
+        check(one_join && !one_join->right()->plan()->exists([](const c::LogicalPlan::Ptr &node){return bool(planning_cast<const c::Union>(node));}),
+            "one correlated VALUES row needs no invented Union or new node");
+        // Keep another marked occurrence so a nonlateral capture failure
+        // cannot be hidden by the separate v24 version/flag consistency gate.
+        auto illegal=query;auto &root=illegal.native_blocks[1];root.inputs[1].lateral=false;
+        auto other=root.inputs[1];other.lateral=true;other.alias="r2";root.inputs.push_back(other);
+        root.joins.push_back({3,0,0,NativeJoinKind::Inner,{}});root.joins.push_back({0,3,4,NativeJoinKind::Inner,root.joins[2].condition});root.join_root=5;
+        rejects([&]{build_readable_query(connection,illegal);},"LATERAL reference escapes its legal left prefix");
+        for(auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}) {
+            auto invalid=query;invalid.native_blocks[1].joins.back().kind=kind;
+            for(size_t i=0;i<invalid.native_blocks[1].projections.size();++i) {
+                auto column=*invalid.native_blocks[1].projections[i].expression;column.nullable=true;
+                invalid.native_blocks[1].projections[i].expression=std::make_shared<const BoundExpression>(std::move(column));
+                invalid.native_blocks[1].output_schema[i].nullable=true;
+            }
+            rejects([&]{build_readable_query(connection,invalid);},"LATERAL reference escapes its legal left prefix");
+        }
+    }
+}
 void text_length_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar},blob{TypeKind::Blob},integer{TypeKind::Integer};
     const auto text=[&](const std::string &value) -> Expression {
@@ -3381,7 +3435,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
                 {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
-                {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"lateral_lp_ingress",lateral_lp_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
+                {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"lateral_lp_ingress",lateral_lp_ingress},{"lateral_values_lp_ingress",lateral_values_lp_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;
             try { ordinal_series_lp_ingress(NativePlanningConnection::create(std::make_unique<d::Connection>(database))); }

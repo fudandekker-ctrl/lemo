@@ -47,6 +47,16 @@ int main(){
                 lemo_pg_native_signature(wire.c_str(),adapted.get(),&error),"LATERAL ABI flag/version/signature lost");
             inputs[1].lateral=2;Handle forged(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!forged,"invalid lateral ABI flag accepted");
             inputs[1].lateral=1;blocks[0].parent=0;Handle owner(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!owner,"lateral input with a different lexical owner accepted");
+            blocks[0].parent=2;LemoPgNativeInput rows{};rows.alias="rows";rows.kind=1;rows.fields=1;rows.schema=&output_field;
+            const LemoPgExpr *cells[]={&captured,&captured};rows.rows=2;rows.values=cells;
+            LemoPgNativeJoin leaf{};leaf.source=1;
+            LemoPgExpr selected{LEMO_PG_COLUMN,5,1,1,0,nullptr,nullptr};LemoPgOutput values_output{"copy",&selected};
+            blocks[0].inputs=1;blocks[0].input=&rows;blocks[0].joins=blocks[0].join_root=1;blocks[0].join=&leaf;blocks[0].target=&values_output;
+            Handle values(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(values),error.message);
+            const std::string values_wire=lemo_pg_plan_wire(values.get());const auto decoded_values=decode_native_query(values_wire);
+            check(decoded_values.native_query_version==24 && decoded_values.native_blocks[0].inputs[0].rows.size()==2 &&
+                decoded_values.native_blocks[0].inputs[0].rows[0][0]->name=="__cspark_native_outer_ref" &&
+                lemo_pg_native_signature(values_wire.c_str(),values.get(),&error),"lateral VALUES ABI rows/captures/signature lost");
         }
         LemoPgField joined_schema[]={{1,5,0,0,1,"left_id"},{2,5,0,0,1,"right_id"}};
         LemoPgNativeInput joined_inputs[]={{1,0,2,"s1",source_fields.data()},{2,0,2,"s2",source_fields.data()}};

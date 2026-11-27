@@ -48,6 +48,20 @@ inline NativeQuery lateral_query_fixture(bool left_outer = false) {
     root.output_schema.push_back({2,"copy",key->type,left_outer});
     query.native_query_version=24;query.native_root=2;query.native_blocks={child,root};return query;
 }
+// PG LATERAL (VALUES ...) has a lateral derived Query, whose inner VALUES
+// RTE holds outer Vars rather than current-level references or a lateral flag.
+inline NativeQuery lateral_values_query_fixture(bool left_outer=false) {
+    auto query=lateral_query_fixture(left_outer);
+    auto &child=query.native_blocks[0];const auto outer=child.projections[0].expression;
+    NativeQueryInput rows;rows.kind=NativeQueryInputKind::Values;rows.alias="rows";
+    rows.schema={{1,"copy",{TypeKind::BigInt},true}};
+    rows.rows={{outer},{outer},{null_expression({TypeKind::BigInt})},{integer_expression(-1)}};
+    child.inputs={rows};child.joins={{1,0,0,NativeJoinKind::Inner,{}}};child.join_root=1;
+    child.projections={{"copy",bind_column(1,"rows",rows.schema,"copy")}};child.output_schema=rows.schema;
+    auto &root=query.native_blocks[1];root.inputs[1].schema=child.output_schema;
+    root.projections[1].expression=bind_column(2,"r",child.output_schema,"copy");root.output_schema[1].nullable=true;
+    return query;
+}
 // Profile 0: whole partition; 1: ROWS prefix; 2: RANGE peer prefix.
 inline NativeQuery basic_aggregate_window_query(const TableDefinition &source,bool partitioned,unsigned profile) {
     auto query=scan_query_fixture("window_source",source);query.native_query_version=20;

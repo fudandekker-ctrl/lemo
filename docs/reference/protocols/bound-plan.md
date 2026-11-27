@@ -31,7 +31,10 @@ v24（内层 composition 16）在每个 input 的现有 generator 描述后增�
 `input_lateral 0|1`。至少一个 input 标记 lateral 才使用 v24；v9–v23 不写该字段，
 解码保持默认 false。v24 可同时携带 v23 WITH TIES 等既有字段，不改变其意义。
 标记只允许 Existing/nonmaterialized derived query，子块 parent 必须是当前 owner；
-不把普通输入隐式变成 lateral，也不允许借此开放相关 VALUES/整数序列。
+不把普通输入隐式变成 lateral，也不允许直接给 VALUES/整数序列 input 加该标记。
+派生 query 内的 VALUES 单元可以保原有 parent/depth 的显式 OuterReference；
+它们仍由同一完整图前缀校验授权，不改变上述 input kind 合同，接线见
+[LP-BOUND-31](../planning-kernel.md#bound-lateral-values)。
 
 当前 owner 的外部引用只可捕获 Join 树给出的合法左侧前缀。自身、未来输入、
 非 lateral 派生输入对当前 owner 的捕获，以及 RIGHT/FULL 的非法左侧依赖均拒绝。

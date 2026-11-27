@@ -281,7 +281,10 @@ void validate_native_composition(const NativeQuery &p) {
                     require(p.native_query_version>=22 && b.project_set && allow_series && !count && e->integer==1 && !e->relation_id && !e->column_id && e->type==b.project_set->generator.type,"native ProjectSet output marker");break;
                 }
                 if(e->name=="__cspark_native_outer_ref") {
-                    require(p.native_query_version>=20 && !in_values && count==1 && e->integer>0 && e->integer<=64 && e->children[0] && e->children[0]->kind==E::Column && e->type==e->children[0]->type && !e->relation_id && !e->column_id,"native outer reference signature");
+                    // A v24 derived query may contain correlated VALUES rows.
+                    // These keep lexical parent/depth and still pass the full
+                    // derived-input prefix authorization below.
+                    require(p.native_query_version>=20 && (!in_values || p.native_query_version>=24) && count==1 && e->integer>0 && e->integer<=64 && e->children[0] && e->children[0]->kind==E::Column && e->type==e->children[0]->type && !e->relation_id && !e->column_id,"native outer reference signature");
                     auto owner=uint32_t(id);for(int64_t n=0;n<e->integer;++n){owner=p.native_blocks.at(owner-1).parent;require(owner,"native outer reference depth");}
                     const auto &column=e->children[0];const auto &ancestor=p.native_blocks.at(owner-1);
                     require(column->children.empty() && column->relation_id && column->relation_id<=ancestor.inputs.size(),"native outer reference input");

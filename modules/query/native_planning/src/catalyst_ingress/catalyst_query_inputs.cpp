@@ -55,8 +55,9 @@ c::LogicalPlan::Ptr Builder::values(const NativeQueryInput &input) {
         c::Expression::Children expressions;
         expressions.reserve(row.size());
         for (size_t i=0;i<row.size();++i) {
-            // Each cell has an empty field scope. A bound query reference
-            // cannot capture a preceding input, aggregate or Window slot.
+            // A cell has no local input/aggregate/Window scope. Explicit
+            // v24 OuterReferences use the enclosing derived query's real
+            // lexical captures and stay nonfoldable row expressions.
             auto value=scalar(row[i],{});
             const auto type=output[i]->data_type();
             if (!value->data_type().EqualsIncludingCollation(type)) {

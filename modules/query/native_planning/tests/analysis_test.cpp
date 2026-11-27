@@ -74,6 +74,10 @@ void lateral_analysis() {
         const auto result=analyze_native_query({query},{{table.table,table.definition}});
         require(result.fields.size()==2 && result.fields[0].type.kernel_type=="BIGINT" &&
             result.fields[1].type.kernel_type=="BIGINT","v24 lateral Binder analysis lost actual output types");
+        auto values=test::lateral_values_query_fixture(left);values.native_analysis_only=true;
+        const auto rows=analyze_native_query(decode_native_analysis(encode_native_analysis({values})),{{table.table,table.definition}});
+        require(rows.fields.size()==2 && rows.fields[1].type.kernel_type=="BIGINT",
+            "lateral VALUES analysis must bind row references inside the original full lexical graph");
     }
 }
 void zero_column_analysis() {
