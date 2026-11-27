@@ -529,13 +529,21 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
     // LP Window may contain several valid frames. The mandatory physical
     // preparation splits them after requirements, preserving one frame per EP
     // computation; each actual function/spec is authenticated below.
+    const auto partition_input=[](const Expr &key) -> Expr {
+        auto access=c::CurrentAccess::get();
+        const auto known=access.cast<const c::KnownFloatingPointNormalized>(key);
+        const auto normalized=known?access.cast<const c::NormalizeNaNAndZero>(known->child()):nullptr;
+        if(normalized && normalized->binding_matches_input() &&
+            access.cast<const c::AttributeReference>(normalized->child())) return normalized->child();
+        return key;
+    };
     const auto candidate=c::CurrentAccess::get().cast<const c::WindowGroupLimit>(node.child());
     if(candidate) {
         check_window_group_limit(*candidate,connection);
         require(node.partition_spec().size()==candidate->partition_spec().size() &&
             candidate->order_spec().size()==node.order_spec().size(),"native WindowGroupLimit differs from its Window specification");
         for(size_t i=0;i<node.partition_spec().size();++i)
-            require(candidate->partition_spec()[i]->fast_equals(*node.partition_spec()[i]),"native WindowGroupLimit PARTITION differs from Window");
+            require(candidate->partition_spec()[i]->fast_equals(*partition_input(node.partition_spec()[i])),"native WindowGroupLimit PARTITION differs from Window");
         for(size_t i=0;i<node.order_spec().size();++i)
             require(candidate->order_spec()[i]->fast_equals(*node.order_spec()[i]),"native WindowGroupLimit ORDER differs from Window");
     }
@@ -549,8 +557,9 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
             unsupported("native read Window requires unique actual input/result ExprIds");
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input));
     for(const auto &partition:node.partition_spec()) {
-        if(!c::CurrentAccess::get().cast<const c::AttributeReference>(partition))
-            unsupported("native Window requires actual direct partition attributes");
+        if(!c::CurrentAccess::get().cast<const c::AttributeReference>(partition_input(partition)) ||
+                !partition->resolved() || !partition->deterministic() || partition->throwable())
+            unsupported("native Window requires direct or qualified normalized partition slots");
         check_expression(partition,input,compiler,connection);
     }
     for(const auto &order:node.order_spec()) check_expression(order,input,compiler,connection);
@@ -561,7 +570,8 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         if(!expression || expression->window_spec()->partition_spec().size()!=node.partition_spec().size())
             unsupported("native read Window requires named native ranking expressions with the actual partition tuple");
         for(size_t i=0;i<node.partition_spec().size();++i)
-            require(expression->window_spec()->partition_spec()[i]->fast_equals(*node.partition_spec()[i]),
+            require(expression->window_spec()->partition_spec()[i]->fast_equals(*node.partition_spec()[i]) ||
+                    expression->window_spec()->partition_spec()[i]->fast_equals(*partition_input(node.partition_spec()[i])),
                 "native Window expression partition tuple differs from its actual node");
         const auto &orders=expression->window_spec()->order_spec();
         require(orders.size()==node.order_spec().size(),"native Window expression ORDER differs from its actual node");

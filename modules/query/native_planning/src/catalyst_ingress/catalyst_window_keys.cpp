@@ -2,6 +2,8 @@
 #include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/normalize_nan_and_zero.hpp"
+#include "lemo/catalyst/expressions/constraint_expressions.hpp"
 #include <map>
 #include <limits>
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -45,10 +47,23 @@ c::LogicalPlan::Ptr lower_native_window_keys(const LP &plan) {
         if (!window || window->is_streaming() || window->window_expressions().empty()) return unchanged();
         auto partitions = window->partition_spec();
         auto orders = window->order_spec();
+        // Preserve the source-normalized partition tuple until physical
+        // preparation can retract unsupported inferred candidate pairs. ORDER
+        // slots still need preparing here when FoldablePropagation inlines them.
+        const auto partition_input = [&](const Expr &key) -> Expr {
+            const auto known = access.cast<const c::KnownFloatingPointNormalized>(key);
+            const auto normalized = known ? access.cast<const c::NormalizeNaNAndZero>(known->child()) : nullptr;
+            if (normalized && normalized->binding_matches_input() &&
+                access.cast<const c::AttributeReference>(normalized->child())) return normalized->child();
+            return key;
+        };
         const auto needs_slot = [&](const Expr &key) {
             return !access.cast<const c::AttributeReference>(key);
         };
-        bool needed = std::any_of(partitions.begin(), partitions.end(), needs_slot);
+        const auto partition_needs_slot = [&](const Expr &key) {
+            return needs_slot(key) && partition_input(key) == key;
+        };
+        bool needed = std::any_of(partitions.begin(), partitions.end(), partition_needs_slot);
         for (const auto &order : orders) needed |= needs_slot(order->child());
         if (!needed) return unchanged();
         const auto eligible = [&](const Expr &key) {
@@ -72,7 +87,7 @@ c::LogicalPlan::Ptr lower_native_window_keys(const LP &plan) {
             slots.emplace_back(key, attribute);
             return attribute;
         };
-        for (auto &key : partitions) key = materialize(key);
+        for (auto &key : partitions) if (partition_needs_slot(key)) key = materialize(key);
         for (auto &order : orders)
             if (needs_slot(order->child())) order = c::NodeFactory<c::SortOrder>::make(access,
                 materialize(order->child()), order->direction(), order->null_ordering(),
@@ -107,7 +122,8 @@ c::LogicalPlan::Ptr lower_native_window_keys(const LP &plan) {
             require(original->partition_spec().size() == original_partitions.size() &&
                 original->order_spec().size() == original_orders.size(), "native Window expression specification differs from its node");
             for (size_t i = 0; i < original_partitions.size(); ++i)
-                require(original->partition_spec()[i]->fast_equals(*original_partitions[i]),
+                require(original->partition_spec()[i]->fast_equals(*original_partitions[i]) ||
+                    original->partition_spec()[i]->fast_equals(*partition_input(original_partitions[i])),
                     "native Window expression PARTITION differs from its node");
             for (size_t i = 0; i < original_orders.size(); ++i)
                 require(original->order_spec()[i]->fast_equals(*original_orders[i]),
@@ -125,13 +141,16 @@ c::LogicalPlan::Ptr lower_native_window_keys(const LP &plan) {
             require(candidate_partitions.size() == original_partitions.size() && candidate_orders.size() == original_orders.size(),
                 "native WindowGroupLimit key specification differs from its Window");
             for (size_t i = 0; i < original_partitions.size(); ++i)
-                require(candidate_partitions[i]->fast_equals(*original_partitions[i]),
+                require(candidate_partitions[i]->fast_equals(*original_partitions[i]) ||
+                    candidate_partitions[i]->fast_equals(*partition_input(original_partitions[i])),
                     "native WindowGroupLimit PARTITION differs from its Window");
             for (size_t i = 0; i < original_orders.size(); ++i)
                 require(candidate_orders[i]->fast_equals(*original_orders[i]),
                     "native WindowGroupLimit ORDER differs from its Window");
             auto input = c::NodeFactory<c::Project>::make(access, std::move(projects), candidate->child());
-            auto bounded = c::NodeFactory<c::WindowGroupLimit>::make(access, partitions, orders,
+            auto bounded_partitions = partitions;
+            for (auto &key : bounded_partitions) key = partition_input(key);
+            auto bounded = c::NodeFactory<c::WindowGroupLimit>::make(access, bounded_partitions, orders,
                 rewrite_rank(candidate->rank_like_function()), candidate->limit(), input);
             bounded->copy_tags_from(*candidate);
             child = bounded;
