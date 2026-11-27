@@ -22,6 +22,7 @@
 #include "lemo/execution/datasources/v2/describe_column_exec.hpp"
 #include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
+#include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
@@ -490,6 +491,79 @@ void drop_namespace_definition(Borrow<Session> session) {
     check(expression_visits == 0 && mapped->fast_equals(*plan), "DropNamespace exposes no expressions to rewrite");
     rejects<std::invalid_argument>([&] { make<Drop>(session, Borrow<c::CatalogPlugin>{}, parts, false, false); });
 }
+class DefinitionNamespaceCatalog final : public c::CatalogPlugin, public c::SupportsNamespaces {
+    using GCArgs = std::tuple<std::string>;
+    friend struct c::NodeFactory<DefinitionNamespaceCatalog>;
+    static GCArgs prepare(e::PlanningOwnerAccess &, std::string name) { return {std::move(name)}; }
+public:
+    DefinitionNamespaceCatalog(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : CatalogPlugin(access), fields_(std::move(args)) {}
+    void initialize(std::string, c::CaseInsensitiveStringMap) const override { ++calls; }
+    std::string name() const override { ++calls; return fields_.get<0>(); }
+    std::vector<Namespace> list_namespaces() const override { ++calls; return {}; }
+    std::vector<Namespace> list_namespaces(const Namespace &) const override { ++calls; return {}; }
+    Properties load_namespace_metadata(const Namespace &) const override { ++calls; return {}; }
+    void create_namespace(const Namespace &, const Properties &) const override { ++calls; }
+    void alter_namespace(const Namespace &, const std::vector<std::shared_ptr<const c::NamespaceChange>> &) const override { ++calls; }
+    bool drop_namespace(const Namespace &, bool) const override { ++calls; return false; }
+    void Trace(cppgc::Visitor *visitor) const override {
+        CatalogPlugin::Trace(visitor); SupportsNamespaces::Trace(visitor); fields_.Trace(visitor);
+    }
+    mutable int calls = 0;
+private:
+    c::PlanningFields<std::string> fields_;
+};
+void alter_namespace_set_properties_definition(Borrow<Session> session) {
+    using Alter = e::datasources::v2::AlterNamespaceSetPropertiesExec;
+    using Properties = std::map<std::string, std::string>;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Alter>);
+    auto access = e::CurrentAccess::get();
+    auto catalog = make<DefinitionNamespaceCatalog>("catalog");
+    auto capability = access.cast<const c::SupportsNamespaces>(catalog);
+    const std::vector<std::string> parts{"a.b", "MixedCase", "a.b"};
+    Properties props{{"Key", ""}, {"key", "value"}};
+    auto plan = make<Alter>(session, capability, parts, props);
+    props["key"] = "changed outside the plan";
+    check(access.same_identity(plan->catalog(), catalog) && plan->namespace_parts() == parts &&
+        plan->props().size() == 2 && plan->props().at("Key").empty() && plan->props().at("key") == "value" &&
+        plan->children().empty() && plan->output().empty() && plan->expressions().empty() &&
+        plan->produced_attributes().empty() && plan->references().empty(),
+        "AlterNamespaceSetProperties keeps its capability view, ordered namespace and immutable case-sensitive map fields");
+    auto copied = access.cast<const Alter>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() &&
+        access.same_identity(copied->catalog(), catalog) && copied->session() == session && copied->props() == plan->props(),
+        "AlterNamespaceSetProperties clone keeps catalog identity, inherited Session and all source parameters");
+    Properties reordered;
+    reordered.emplace("key", "value"); reordered.emplace("Key", "");
+    auto same_map = make<Alter>(session, capability, parts, reordered);
+    check(same_map->fast_equals(*plan) && same_map->hash_code() == plan->hash_code(),
+        "AlterNamespaceSetProperties map equality/hash do not depend on insertion history");
+    auto other_catalog = make<DefinitionNamespaceCatalog>("catalog");
+    auto other_identity = make<Alter>(session, access.cast<const c::SupportsNamespaces>(other_catalog), parts, reordered);
+    auto other_namespace = make<Alter>(session, capability, std::vector<std::string>{"MixedCase", "a.b", "a.b"}, reordered);
+    auto other_properties = make<Alter>(session, capability, parts, Properties{{"key", "value"}});
+    auto other_value = make<Alter>(session, capability, parts, Properties{{"Key", ""}, {"key", "different"}});
+    check(!other_identity->fast_equals(*plan) && !other_namespace->fast_equals(*plan) &&
+        !other_properties->fast_equals(*plan) && !other_value->fast_equals(*plan),
+        "AlterNamespaceSetProperties structural equality includes catalog identity, namespace sequence, map keys and values");
+    auto empty = make<Alter>(session, capability, std::vector<std::string>{}, Properties{});
+    check(empty->namespace_parts().empty() && empty->props().empty(),
+        "AlterNamespaceSetProperties retains supplied empty collections without introducing parser validation");
+    int expression_visits = 0;
+    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
+    check(expression_visits == 0 && mapped->fast_equals(*plan), "namespace and properties are not expression fields");
+    for (auto candidate : {plan, empty}) {
+        bool unsupported = false;
+        try { candidate->execute_collect(); }
+        catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()).find("AlterNamespaceSetPropertiesExec execution is not implemented") != std::string::npos;
+        }
+        check(unsupported, "AlterNamespaceSetProperties mock refuses both nonempty and empty updates");
+    }
+    check(catalog->calls == 0 && other_catalog->calls == 0,
+        "AlterNamespaceSetProperties definition operations and mock neither read nor mutate the catalog");
+    rejects<std::invalid_argument>([&] { make<Alter>(session, Borrow<c::SupportsNamespaces>{}, parts, Properties{}); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -499,6 +573,7 @@ void contracts(){
     describe_column_definition(session);
     show_table_properties_definition(session);
     drop_namespace_definition(session);
+    alter_namespace_set_properties_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
