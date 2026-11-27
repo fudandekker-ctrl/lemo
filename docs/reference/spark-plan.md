@@ -283,7 +283,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | LimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala:36 | UnaryExecNode |
 | BaseLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala:192 | LimitExec, CodegenSupport |
 | ObjectProducerExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:49 | SparkPlan |
-| ObjectConsumerExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:63 | UnaryExecNode, ReferenceAllColumns |
+| [ObjectConsumerExec](#object-consumer-definition) | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:63 | UnaryExecNode, ReferenceAllColumns |
 | EvalPythonExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/EvalPythonExec.scala:61 | UnaryExecNode |
 | EvalPythonUDTFExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/EvalPythonUDTFExec.scala:37 | UnaryExecNode |
 | FlatMapCoGroupsInBatchExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/FlatMapCoGroupsInBatchExec.scala:34 | SparkPlan, BinaryExecNode, PythonSQLMetrics |
@@ -2219,3 +2219,14 @@ C++ [节点定义](../../modules/query/execution/include/lemo/execution/datasour
 源 DataType 采用本项目已有 `AnnotatedType(native_type, annotations)`：对象类型 getter 直接取属性的 DuckDB 类型和嵌套规划注解，不构造 JVM 对象类型、编码器或另一套计算类型。现有 [DeserializeToObjectExec](../../modules/query/execution/include/lemo/execution/objects.hpp)使用 `ObjectProducingExecNode<UnaryExecNode>`，删除重复默认实现，保留三个 case 参数、公开 outputObjAttr、原 Unary 复制、孩子分布委托和受管字段。其 output_object_type 返回值由裸 LogicalType 改为 AnnotatedType；已检索现有源内调用，没有生产使用该 getter 的调用方。RDD backend 调用及既有明确拒绝边界不变。该节点所需 CodegenSupport、其他 producer/consumer 节点的定义组合和对象执行仍未补齐，不能据此声明 DeserializeToObjectExec 的全部源 trait 已 1:1 完成。
 
 已核读源 DeserializeToObjectExec、ExternalRDDScanExec 的实际 trait 组合与输出对象类型消费，以及 DatasetSuite 的 map 类型改变和 SPARK-15381 引用案例；上游端到端 Dataset 执行未运行，也不是本次实现内容。[定义断言](../../modules/query/execution/tests/spark_plan_test.cpp)覆盖抽象接口和真实类型组合、leaf/unary 实例共享默认合同、单输出字段身份/NULL 性/qualifier、嵌套类型注解、覆写 output 后独立 produced/type getter、属性读取不执行、现有节点引用与 clone/hash。probe 的执行体明确抛 mock 错误，仅为夹具；本 trait 自身仍是抽象执行边界。C++ 断言按用户要求**未编译、未运行**；文档、模块边界及独立静态 review 另行记录。本项未替换四个自定义 PP，也未关闭对象算子族的生产执行待办。
+
+<a id="object-consumer-definition"></a>
+### ObjectConsumerExec 定义边界
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `objects.scala:63–66` 和 `ReferenceAllColumns.scala:30–34`，以及源 SerializeFromObjectExec、MapPartitionsExec 的实际 consumer / producer 组合。[ObjectConsumerExec](../../modules/query/execution/include/lemo/execution/object_consumer_exec.hpp)保留 `UnaryExecNode with ReferenceAllColumns[SparkPlan]` 组合、构造时 `child.output.length == 1` 和非 final `inputObjectType` 默认接口；类型使用与 ObjectProducerExec 相同的 AnnotatedType，直接读取当前孩子唯一属性的 native type 和嵌套注解。源 trait 没有额外 case 字段、表达式、输出定义、执行体、分布或排序覆盖；没有以孩子属性委托替换 SparkPlan 的 UnknownPartitioning 默认值。
+
+构造断言在 GC 分配前的 prepare 完成，失败用 native invalid_argument 对应源 AssertionError；受保护的专用 GCBase 只能经该检查取得，构造器不接受普通 unchecked unary 准备值。检查依据是输出槽数，两个相同 ExprId 的槽仍应拒绝；只要求一列，不增加 JVM ObjectType、行值是否为 null 或编码器检查。数据行 NULL、顶层产品对象 NULL 的 Dataset 行为属于相应 encoder/计算实现，本抽象没有承接。合法节点的孩子复制仍必须由具体节点重新构造并执行同一检查；inputObjectType 不新增缓存字段。
+
+本项同步校正已有 [ReferenceAllColumns 共享默认合同](catalyst-query-plan.md#reference-all-columns-definition)：按源惰性缓存实际孩子 outputSet 的并集，忽略可覆写的 input_set、表达式和 produced 集；冷读取失败不发布缓存，成功值由 AttributeSetStored 留在受管图并由 Trace 追踪，新节点重建时重新初始化。沿用既有 transformUpWithNewOutput 的真实 marker 判别，不增加按名称判断。该共享修订影响已有 LP ObjectConsumer 和 QueryPlan 夹具，尚无生产对象 consumer PP；不把定义存在当作对象执行支持。
+
+已核读 DatasetSuite 的 SPARK-15381 引用、collect/first/take encoder 使用以及 flat null 与 top-level product null 案例；QueryPlanSuite 的连续属性更新和 NULL 性传播案例用于邻接重建合同核对，没有运行这些 JVM 测试。[PP 定义断言](../../modules/query/execution/tests/spark_plan_test.cpp)使用明确 mock 的 producer+consumer 夹具，覆盖真实组合/单一 SparkPlan 基类、input/output 类型区别、单对象全引用、clone/孩子替换后新类型和新 references、零列/多列/重复槽/空孩子拒绝及属性检查不执行孩子。[QueryPlan 断言](../../modules/query/catalyst/tests/query_plan_test.cpp)补覆写 input_set 不改变 references、首次惰性读取、重复读取不再遍历及孩子重建不携带旧缓存。上述 C++ 断言按用户要求**未编译、未运行**；仅执行文档/模块边界脚本和独立静态 review。ObjectConsumerExec 是抽象 PP 角色，未新增 SerializeFromObjectExec、MapPartitionsExec 的具体定义或执行，也未替换四个自定义 PP。

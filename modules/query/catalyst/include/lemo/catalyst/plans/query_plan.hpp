@@ -501,8 +501,23 @@ private:
 };
 template<class BasePlan> class ReferenceAllColumns : public BasePlan, public detail::ReferenceAllColumnsMarker {
 public:
-    AttributeSet references() const final { return this->input_set(); }
+    AttributeSet references() const final {
+        auto &slot = references_.template get<0>();
+        auto access = CurrentAccess::get();
+        if (!slot) {
+            std::vector<AttributeSet> sets;
+            for (const auto &child : this->children()) sets.push_back(child->output_set());
+            auto stored = FieldCodec<AttributeSet>::store(access, AttributeSet::from_attribute_sets(sets));
+            if (!slot) slot.emplace(std::move(stored));
+        }
+        return FieldRead<AttributeSetStored>::read(access, *slot);
+    }
+    void Trace(cppgc::Visitor *visitor) const override { BasePlan::Trace(visitor); references_.Trace(visitor); }
 protected:
     using BasePlan::BasePlan;
+private:
+    // ReferenceAllColumns.scala's transient final lazy val. Do not delegate to
+    // the overridable input_set() or retain an owner-local AttributeSet facade.
+    mutable PlanningFields<std::optional<AttributeSetStored>> references_{std::tuple<std::optional<AttributeSetStored>>{}};
 };
 } // namespace lemo::catalyst

@@ -1,5 +1,6 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/objects.hpp"
+#include "lemo/execution/object_consumer_exec.hpp"
 #include "lemo/execution/multi_result_exec.hpp"
 #include "lemo/execution/datasources/v2/explain_only_spark_plan.hpp"
 #include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
@@ -392,12 +393,110 @@ void object_producer_definition() {
     catch (const std::logic_error &error) { unsupported = std::string(error.what()).find("ObjectProducerProbe execution is not implemented") != std::string::npos; }
     check(unsupported && state->rows() == 1, "ObjectProducer supplies no executor or fabricated result for its fixture");
 }
+// Source-style consumer + producer composition; this fixture defines no
+// MapPartitions callback and performs no object/row conversion.
+class ObjectConsumerProbe final : public e::ObjectProducingExecNode<e::ObjectConsumerExec> {
+    using Shape = e::ObjectProducingExecNode<e::ObjectConsumerExec>;
+    struct GCArgs { GCBase base; std::tuple<cppgc::Member<const c::Attribute>, cppgc::Member<const State>> fields; };
+    friend struct c::NodeFactory<ObjectConsumerProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, c::AttributePtr output, Ptr child, State::Ptr state) {
+        if (!output || !state) throw std::invalid_argument("object consumer probe requires output and state");
+        return {e::ObjectConsumerExec::prepare_base(access, child), {access.member(output), access.member(state)}};
+    }
+public:
+    ObjectConsumerProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    std::string node_name() const override { return "ObjectConsumerProbe"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    c::AttributePtr output_obj_attr() const override { return c::CurrentAccess::get().local(fields_.get<0>()); }
+    Expressions expression_arguments() const override { return {output_obj_attr()}; }
+    Ptr copy_with_children(Children children) const override {
+        if (children.size() != 1) throw std::invalid_argument("object consumer probe requires one child");
+        return make<ObjectConsumerProbe>(output_obj_attr(), children[0], state());
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        if (expressions.size() != 1) throw std::invalid_argument("object consumer probe expression arity");
+        auto output = c::CurrentAccess::get().cast<const c::Attribute>(expressions[0]);
+        if (!output) throw std::invalid_argument("object consumer probe requires output attribute");
+        return make<ObjectConsumerProbe>(output, child(), state());
+    }
+    bool same_parameters(const SparkPlan &other) const override {
+        return output_obj_attr()->fast_equals(*static_cast<const ObjectConsumerProbe &>(other).output_obj_attr());
+    }
+    size_t parameter_hash() const override { return output_obj_attr()->hash_code(); }
+    e::PlanningRDD::Ptr do_execute() const override {
+        ++state()->rows();
+        throw std::logic_error("ObjectConsumerProbe execution is not implemented (definition-only fixture)");
+    }
+private:
+    State::Ptr state() const { return c::CurrentAccess::get().local(fields_.get<1>()); }
+    c::PlanningFields<cppgc::Member<const c::Attribute>, cppgc::Member<const State>> fields_;
+};
+void object_consumer_definition() {
+    using Consumer = e::ObjectConsumerExec;
+    static_assert(std::is_abstract_v<Consumer>);
+    static_assert(std::is_base_of_v<e::UnaryExecNode, Consumer>);
+    static_assert(std::is_base_of_v<c::ReferenceAllColumns<e::UnaryExecNode>, Consumer>);
+    static_assert(std::is_base_of_v<e::ObjectProducerExec, ObjectConsumerProbe>);
+    static_assert(std::is_convertible_v<const ObjectConsumerProbe *, const e::SparkPlan *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Consumer &>().input_object_type()), c::AnnotatedType>);
+    const auto native_type = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
+    auto annotations = c::TypeAnnotations::collection(native_type, false);
+    auto input = make<c::AttributeReference>("input_object", native_type, true, c::Metadata{}, c::ExprId::new_expr_id(),
+        std::vector<std::string>{}, annotations);
+    auto output = make<c::AttributeReference>("output_object", duckdb::LogicalType::BIGINT, false);
+    auto input_state = make<State>(), consumer_state = make<State>();
+    auto child = make<ObjectProducerProbe>(input, input_state);
+    auto plan = make<ObjectConsumerProbe>(output, child, consumer_state);
+    check(plan->child() == child && plan->children().size() == 1 && plan->input_object_type() == c::AnnotatedType(native_type, annotations) &&
+        plan->output_object_type() == c::AnnotatedType(duckdb::LogicalType::BIGINT) && plan->output() == e::SparkPlan::Attributes{output},
+        "ObjectConsumer reads its child's native type and annotations independently of the produced object type");
+    check(plan->references() == c::AttributeSet(input) && plan->produced_attributes() == c::AttributeSet(output) &&
+        plan->expressions().size() == 1 && plan->missing_input().empty(),
+        "ReferenceAllColumns consumes the single child object even though expression fields only describe the output object");
+    auto copied = cast<ObjectConsumerProbe>(plan->clone());
+    check(copied && copied->child() == child && copied->references() == plan->references() && copied->input_object_type() == plan->input_object_type() &&
+        copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code(), "consumer clone preserves source input/output roles and checked child shape");
+    auto other_input = make<c::AttributeReference>("new_input", duckdb::LogicalType::VARCHAR, false);
+    auto replacement = make<ObjectProducerProbe>(other_input, input_state);
+    auto changed = cast<ObjectConsumerProbe>(plan->with_new_children({replacement}));
+    check(changed && changed->input_object_type() == c::AnnotatedType(duckdb::LogicalType::VARCHAR) &&
+        changed->references() == c::AttributeSet(other_input) && changed->output() == plan->output(),
+        "child replacement rechecks the single object field and gets fresh input type and lazy references");
+    auto single_child = make<e::CoalesceExec>(1, child);
+    auto over_single = make<ObjectConsumerProbe>(output, single_child, consumer_state);
+    check(bool(cast<c::SinglePartition>(single_child->output_partitioning())) &&
+        bool(cast<c::UnknownPartitioning>(over_single->output_partitioning())),
+        "ObjectConsumer keeps SparkPlan's unknown partitioning default instead of introducing child delegation");
+    auto empty = make<Probe>("consumer_empty");
+    auto duplicate = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{input, input}));
+    auto multiple = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{input, other_input}));
+    rejects([&] { make<ObjectConsumerProbe>(output, empty, consumer_state); });
+    rejects([&] { make<ObjectConsumerProbe>(output, duplicate, consumer_state); });
+    rejects([&] { make<ObjectConsumerProbe>(output, multiple, consumer_state); });
+    rejects([&] { make<ObjectConsumerProbe>(output, e::SparkPlan::Ptr{}, consumer_state); });
+    rejects([&] { plan->with_new_children({empty}); });
+    rejects([&] { plan->with_new_children({duplicate}); });
+    rejects([&] { plan->with_new_children({}); });
+    rejects([&] { plan->with_new_children({child, child}); });
+    check(input_state->rows() == 0 && input_state->prepares() == 0 && consumer_state->rows() == 0 && empty->state()->rows() == 0 &&
+        bool(cast<c::UnknownPartitioning>(plan->output_partitioning())) && plan->output_ordering().empty(),
+        "input shape/type/reference checks do not execute children or add object-consumer partition/order guarantees");
+    bool unsupported = false;
+    try { plan->execute(); }
+    catch (const std::logic_error &error) { unsupported = std::string(error.what()).find("ObjectConsumerProbe execution is not implemented") != std::string::npos; }
+    check(unsupported && consumer_state->rows() == 1 && input_state->rows() == 0, "abstract consumer supplies no execution or conversion body");
+}
 void run() {
     multi_result_definition();
     explain_only_definition();
     attach_distributed_sequence_definition();
     row_to_columnar_definition();
     object_producer_definition();
+    object_consumer_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");

@@ -14,7 +14,7 @@
 | 同文件：transformUpWithNewOutput / rewriteAttrs | 同上 | 子节点映射只作用于对应父路径；相关引用过滤、冲突拒绝、连续映射转接、输出裁剪；父引用保留自己的名称/nullable/metadata/qualifier，接收新类型和 ExprId；递归更新子查询 OuterReference |
 | 同文件：canonicalized / doCanonicalize / sameResult / normalizeExpressions | 同上 | 先 canonical children；按输入首个 ordinal 归一引用 ID，Alias 输出顺序编号并去名称；嵌套 Alias ID 归零；归一子查询外部引用；保留来源参数；单独标记 canonical 计划，不能把原对象改成 canonical |
 | `sql/catalyst/.../expressions/subquery.scala`：PlanExpression | [plan_expression.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/plan_expression.hpp) | 包装计划不成为普通表达式 child；PLAN_EXPRESSION 与内部计划 pattern 合并；确定性同时依赖表达式孩子和内部计划；withNewPlan |
-| `sql/catalyst/.../plans/ReferenceAllColumns.scala` | QueryPlan 的 ReferenceAllColumns mixin | references 来自子节点输出；输出映射改写跳过无必要的当前引用替换，避免对未解析形状强取 references |
+| `sql/catalyst/.../plans/ReferenceAllColumns.scala` | QueryPlan 的 ReferenceAllColumns mixin | final lazy references 来自实际子节点 outputSet 的并集，不调用可覆写的 input_set；输出映射改写跳过无必要的当前引用替换，避免对未解析形状强取 references |
 | `sql/catalyst/.../expressions/package.scala`：AttributeSeq.indexOf / toStructType | normalizeExpressions 和 PlanSchema | 同一 ExprId 多次出现时取首个 ordinal；schema 保留名称、DuckDB 类型、NULL 性及编译注释；allAttributes 不做长期缓存 |
 | `core/.../util/BestEffortLazyVal.scala`、`TransientBestEffortLazyVal.scala` | [best_effort_lazy_val.hpp](../../modules/query/catalyst/include/lemo/catalyst/util/best_effort_lazy_val.hpp) | 计算期间不持初始化锁；可并发计算但只发布一份对象；失败不缓存、空值拒绝；普通变体成功后释放计算闭包，transient 变体保留计算定义 |
 
@@ -77,3 +77,10 @@ C++排序使用已有结构hash，不要求数值与JVM hashCode一致；hash碰
 
 
 `QueryPlanNode`为源`QueryPlan[_]`提供C++存在类型视图：as_tree_node返回原对象的AnyTreeNode视图，LP/PP继续继承相同QueryPlan模板，没有第二棵树、复制或执行状态。[LogicalQueryStage](spark-aqe.md)借此在Catalyst侧声明typed physical-plan角色，由execution侧持有实际SparkPlan，避免反向模块依赖。
+
+<a id="reference-all-columns-definition"></a>
+## ReferenceAllColumns 共享定义合同
+
+随 [ObjectConsumerExec 定义](spark-plan.md#object-consumer-definition)核对固定 Spark 4.0.1 的 `ReferenceAllColumns.scala` 后，修正原 C++ mixin 每次调用虚拟 input_set 的简化实现。源为 transient、final lazy references，直接合并 `children.flatMap(_.outputSet)`，不能受子类另行覆写 input_set 的影响；它也不是表达式引用减 produced 的通用分支。当前实现将成功计算的结果存入独立 optional AttributeSetStored，Trace 同时访问实际 BasePlan 和该受管缓存；不把 owner-local AttributeSet facade 存入节点。初始化失败时缓存保持未发布，合法重建节点得到冷缓存，结构相等/hash 不包含此 lazy 状态。已有 LP ObjectConsumer、QueryPlan 夹具和新增 PP ObjectConsumerExec 均使用同一源 trait，不另开 PP 专用替代实现。
+
+既有 marker 和 transformUpWithNewOutput 的跳过逻辑保持原职责。[query_plan_test.cpp](../../modules/query/catalyst/tests/query_plan_test.cpp)的未解析输出夹具新增自定义 input_set、孩子访问计数和缓存重建断言；这些新增 C++ 断言**未编译、未运行**，不复用旧制品的测试结果作为本次验证。文档/模块边界脚本和独立静态审查另行记录；本修订不表示全部 QueryPlan 或真实对象数据路径已验收。

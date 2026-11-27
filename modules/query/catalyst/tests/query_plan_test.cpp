@@ -251,8 +251,10 @@ private:
     Children children_value() const { return std::get<0>(values()); }
 public:
     UnresolvedAllColumns(PlanningOwnerAccess &access,GCArgs &&args)noexcept:ReferenceAllColumns<Plan>(access,std::move(args.origin)),fields_(std::move(args.fields)){}
-    void Trace(cppgc::Visitor *v)const override{ReferenceAllColumns<Plan>::Trace(v);fields_.Trace(v);}
-    PlanningChildrenView<const Plan> children() const override { return this->member_view(std::get<0>(fields_.get<0>())); }
+    void Trace(cppgc::Visitor *v)const override{ReferenceAllColumns<Plan>::Trace(v);fields_.Trace(v);child_reads_.Trace(v);}
+    PlanningChildrenView<const Plan> children() const override { ++child_reads_.get<0>(); return this->member_view(std::get<0>(fields_.get<0>())); }
+    int child_reads() const { return child_reads_.get<0>(); }
+    AttributeSet input_set() const override { return {}; }
     Attrs output() const override { throw std::runtime_error("output unresolved"); }
     std::string node_name() const override { return "UnresolvedAllColumns"; }
     std::string arg_string(size_t) const override { return {}; }
@@ -266,6 +268,7 @@ protected:
     size_t parameter_hash() const override { return 0; }
 private:
     PlanningFields<Stored> fields_;
+    mutable PlanningFields<int> child_reads_{std::tuple<int>{0}};
 };
 Ptr relation(std::string source, AttributePtr a) { return make<Relation>(std::move(source), Attrs{std::move(a)}); }
 Ptr project(AttributePtr a, Ptr child) { return make<Project>(Exprs{std::move(a)}, std::move(child)); }
@@ -505,6 +508,12 @@ void output_rewrite_contracts() {
         throw std::runtime_error("must be skipped");
     }, [](const Ptr &) { return true; }) == root, "skip condition stops subtree");
     auto unresolved = make<UnresolvedAllColumns>(relation("unresolved_child", a));
+    const auto cold_reads = unresolved->child_reads();
+    check(unresolved->references() == AttributeSet(a) && unresolved->input_set().empty() && unresolved->child_reads() > cold_reads,
+        "ReferenceAllColumns reads child outputSet directly, independently of an overridden inputSet");
+    const auto cached_reads = unresolved->child_reads();
+    check(unresolved->references() == AttributeSet(a) && unresolved->child_reads() == cached_reads,
+        "ReferenceAllColumns is a lazy value and does not traverse children again after initialization");
     check(unresolved->transform_up_with_new_output([](const Ptr &) -> std::optional<std::pair<Ptr, Plan::AttrMapping>> { return {}; }) == unresolved,
         "empty mappings must not query unresolved output");
     auto transformed_unresolved = unresolved->transform_up_with_new_output([&](const Ptr &p) -> std::optional<std::pair<Ptr, Plan::AttrMapping>> {
@@ -512,6 +521,7 @@ void output_rewrite_contracts() {
         return {};
     }, [](const Ptr &) { return false; }, [](const Ptr &p) { return !dynamic_cast<const UnresolvedAllColumns *>(&*p); });
     check(transformed_unresolved->children()[0]->output()[0]->expr_id() == b->expr_id(), "ReferenceAllColumns and canGetOutput=false");
+    check(transformed_unresolved->references() == AttributeSet(b), "a rebuilt ReferenceAllColumns node has a fresh lazy reference cache");
 }
 void canonicalization_contracts() {
     auto a = attr("A", 91), b = attr("b", 81);
