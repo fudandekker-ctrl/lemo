@@ -1120,6 +1120,80 @@ void joins(d::Connection &connection) {
     auto lhs_table=planning_cast<const NativeQueryTable>(lhs_scan->table()),rhs_table=planning_cast<const NativeQueryTable>(rhs_scan->table());
     check(lhs_table->relation().id==rhs_table->relation().id && lhs_alias->output()[0]->expr_id()!=rhs_alias->output()[0]->expr_id(),"same global source used twice still has distinct local occurrence identities");
 }
+// PG buildMergedJoinVar/flatten_join_alias_vars produce these owned shapes.
+// This exercises their LP consumption, not the PG parser or alias flattener.
+void merged_join_columns(d::Connection &connection) {
+    const Schema left_schema{{17,"k",{TypeKind::Integer},false},{29,"v",{TypeKind::BigInt},false}};
+    const Schema right_schema{{17,"k",{TypeKind::BigInt},false},{29,"v",{TypeKind::BigInt},false}};
+    const TableCatalog tables{{"left",TableDefinition({},left_schema)},{"right",TableDefinition({},right_schema)}};
+    for(auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
+        auto query=test::join_query_fixture(tables,"left","right",kind);query.native_query_version=20;
+        const auto column=[&](uint32_t input,const char *name) -> Expression {
+            auto value=*test::query_column(query,input,name);
+            value.nullable=input==1?(kind==NativeJoinKind::Right || kind==NativeJoinKind::Full):
+                (kind==NativeJoinKind::Left || kind==NativeJoinKind::Full);
+            return std::make_shared<const BoundExpression>(value);
+        };
+        const auto left=column(1,"k"),right=column(2,"k");
+        query.native_blocks[0].joins.back().condition=comparison_expression("=",left,right);
+        const auto cast_left=cast_expression(left,{TypeKind::BigInt});
+        Expression key_value;
+        if(kind==NativeJoinKind::Full) {
+            BoundExpression merged{ExpressionKind::Coalesce,{TypeKind::BigInt},true};merged.children={cast_left,right};
+            key_value=std::make_shared<const BoundExpression>(merged);
+        } else key_value=kind==NativeJoinKind::Left?cast_left:right;
+        // PG prefers an uncoerced Var for INNER, left for LEFT, right for RIGHT,
+        // and COALESCE for FULL. Public duplicate names remain positional.
+        test::query_outputs(query,{{"k",key_value},{"v",column(1,"v")},{"v",column(2,"v")}});
+        const auto wire=encode_native_query(query);query=decode_native_query(wire);check(encode_native_query(query)==wire,"merged Join columns survive the owned codec");
+        const auto plan=admitted_scalar_query(connection,query);validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        const auto project=planning_cast<const c::Project>(plan);const auto join=planning_cast<const c::Join>(project->child());
+        check(join && join->duplicate_resolved() && project->output().size()==3 && project->output()[1]->name()=="v" &&
+            project->output()[2]->name()=="v" && project->output()[1]->expr_id()!=project->output()[2]->expr_id(),"merged key and duplicate public payload names preserve output positions and identities");
+        const auto output=join->output();
+        for(size_t i=0;i<output.size();++i)check(output[i]->nullable()==(i<2?
+            kind==NativeJoinKind::Right || kind==NativeJoinKind::Full:kind==NativeJoinKind::Left || kind==NativeJoinKind::Full),"outer extension belongs to actual Join output fields");
+        const auto merged=planning_cast<const c::Alias>(project->project_list()[0])->child();
+        check(merged->data_type()==d::LogicalType::BIGINT,"merged key retains its real common type");
+        if(kind==NativeJoinKind::Full) {
+            const auto coalesce=planning_cast<const c::Coalesce>(merged);check(bool(coalesce),"FULL merged key stays standard Coalesce");
+            const auto left_cast=planning_cast<const c::Cast>(coalesce->children()[0]);
+            const auto left_key=left_cast?planning_cast<const c::AttributeReference>(left_cast->child()):execution::PlanningBorrow<const c::AttributeReference>{};
+            const auto right_key=planning_cast<const c::AttributeReference>(coalesce->children()[1]);
+            check(left_key && right_key && left_key->nullable() && right_key->nullable() && left_key->expr_id()==output[0]->expr_id() &&
+                right_key->expr_id()==output[2]->expr_id(),"FULL merged key uses null-extended actual fields rather than base schema facts");
+            check(CatalystExpressionCompiler(connection,c::AttributeSeq(output)).compile(coalesce)->GetReturnType()==d::LogicalType::BIGINT,"merged key compiles against both actual Join fields");
+            auto access=execution::CurrentAccess::get();
+            const auto literal=[&](d::Value value) {return c::NodeFactory<c::Literal>::make(access,std::move(value));};
+            CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+            auto unmatched=coalesce->with_new_children({literal(d::Value(d::LogicalType::BIGINT)),literal(d::Value::BIGINT(7))});
+            check(compiler.evaluate_constant(unmatched).GetValue<int64_t>()==7,"FULL merged expression retains a right-only key");
+            auto both_null=coalesce->with_new_children({literal(d::Value(d::LogicalType::BIGINT)),literal(d::Value(d::LogicalType::BIGINT))});
+            check(compiler.evaluate_constant(both_null).IsNull(),"two NULL keys remain NULL");
+            // A second FULL USING expands to nested Coalesce, without creating
+            // a fake local input for the first join's merged column.
+            auto nested=query;auto &block=nested.native_blocks[0];
+            nested.relational->relations.push_back({3,"third","t",TableDefinition({},right_schema)});
+            block.inputs.push_back({3,0,"t",right_schema});
+            auto third_column=*bind_column(3,"t",right_schema,"k");third_column.nullable=true;
+            const Expression third=std::make_shared<const BoundExpression>(third_column);
+            block.joins.push_back({3,0,0,NativeJoinKind::Inner,{}});
+            block.joins.push_back({0,3,4,NativeJoinKind::Full,comparison_expression("=",key_value,third)});block.join_root=5;
+            BoundExpression outer_key{ExpressionKind::Coalesce,{TypeKind::BigInt},true};outer_key.children={key_value,third};
+            test::query_outputs(nested,{{"k",std::make_shared<const BoundExpression>(outer_key)}});
+            const auto nested_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(nested)));
+            const auto nested_project=planning_cast<const c::Project>(nested_plan);
+            const auto nested_key=planning_cast<const c::Coalesce>(planning_cast<const c::Alias>(nested_project->project_list()[0])->child());
+            check(nested_key && nested_key->references().size()==3 && planning_cast<const c::Coalesce>(nested_key->children()[0]) &&
+                nested_plan->missing_input().empty(),"chained FULL merged keys retain three actual input identities and nested Coalesce");
+            validate_native_optimizer_read_plan(connection,nested_plan,c::OptimizerReadPhase::After);
+        } else {
+            const auto cast=planning_cast<const c::Cast>(merged);
+            const auto selected=planning_cast<const c::AttributeReference>(cast?cast->child():merged);
+            check(selected && selected->expr_id()==output[kind==NativeJoinKind::Left?0:2]->expr_id(),"merged key chooses the PG-bound side without rebinding by name");
+        }
+    }
+}
 // PG exports canonical instructions only after its actual OID/namespace admission.
 // These fixtures exercise the owned instruction adapter, not that PG admission.
 void aggregates(d::Connection &connection) {
@@ -5126,7 +5200,7 @@ int main(int argc,char **argv) {
                 {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
-                {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
+                {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"merged_join_columns",merged_join_columns},{"aggregates",aggregates},
                 {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"lateral_lp_ingress",lateral_lp_ingress},{"lateral_values_lp_ingress",lateral_values_lp_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};

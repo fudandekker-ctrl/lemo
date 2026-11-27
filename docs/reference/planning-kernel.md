@@ -1137,7 +1137,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | RTE_RELATION + 已绑定列 | DataSourceV2Relation + SubqueryAlias；按 occurrence/field ID 找 Attribute | 已接 mapped source；TABLESAMPLE 描述缺失，不能算所有关系来源完整 |
 | targetList / Var / resjunk | Project/Alias，按位置给公开输出；隐藏键在内部携带 | 已接非空投影；同名列不按名称重绑；零列 Project 已补准入（见 LP-BOUND-11）；最终类型/NULL 注释及全部类型仍未闭合 |
 | quals / HAVING | 分别在 Aggregate 前后 Filter | 已接；组后只能引用组/聚合实际输出 |
-| JoinExpr / USING / NATURAL / comma FROM | 标准 Join；PG 已绑定等值条件/合并列应落到条件和 Project；comma 用 Inner+TRUE | 四类 Join 有接线；所有 USING/NATURAL、外连接合并列组合尚未逐项证明，不将有分支写成全覆盖 |
+| JoinExpr / USING / NATURAL / comma FROM | 标准 Join；PG 已绑定等值条件/合并列应落到条件和 Project；comma 用 Inner+TRUE | 四类 Join 有接线；[绑定后合并列的结构断言](#bound-merged-join-columns)已补，未运行；PG parser/alias 展开、全部 USING/NATURAL 组合与执行仍未全证 |
 | RTE_SUBQUERY | 子 Builder 独立身份，再按父输入位置映射 | 已接；深层 scope/类型注释是剩余核对项 |
 | LATERAL subquery | LateralSubquery/OuterReference + LateralJoin | v24 派生输入及复合/嵌套 RHS 已接 LP（LP-BOUND-27），内部相关 VALUES 见 LP-BOUND-31；普通 lateral VALUES SQL 复用该派生路径；函数 lateral 仍拒绝，运行未验，完整降低与执行另行资格核验 |
 | UNION/INTERSECT/EXCEPT、ALL | 按位置 Project 对齐后用标准集合节点；UNION DISTINCT 为 Distinct(Union) | 六种集合 kind 均使用标准节点；全部列的 DuckDB 共同类型绑定覆盖六种 kind（LP-BOUND-14），公开不兼容明确拒绝；运行未验 |
@@ -1158,6 +1158,33 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | Const/Param/OpExpr/FuncExpr/CASE/COALESCE/NullTest 等 | Literal、Cast、标准表达式或 provider 函数身份；不保存 SQL 文本重解析 | 部分：已登记标量 fallback 到 ApplyFunctionExpression；未登记函数、常量依赖绑定、数组/复合/域/排序规则和全部 PG 节点未完成全量映射 |
 | RowMark / RLS / securityQuals / security_barrier | 先界定是否排除锁定查询；安全条件及求值隔离不能消失 | 当前明确拒绝，非“已支持”；RLS/安全 View 仍是关系 SELECT 的覆盖边界，不能以无 PP 自动归为不适用 |
 | DDL / 事务 / 管理 / 修改型 CTE / INSERT 等 | 不适用本次只读批处理关系查询目标 | 仅此类明确排除；INSERT 既有实现不在此次补齐范围 |
+
+<a id="bound-merged-join-columns"></a>
+#### USING/NATURAL 合并列的绑定后 Join 合同（断言源码已补，运行未验）
+
+此项补 LP-BOUND-10 的结构断言，不新增 Join 形状或改变入口准入。固定 Spark
+4.0.1 `basicLogicalOperators.scala::Join.computeOutput` 与
+`Analyzer.scala::ResolveNaturalAndUsingJoin/commonNaturalJoinProcessing` 保 outer
+两侧 NULL 扩展，FULL 合并键使用标准 Coalesce；PlanParserSuite 保四类 USING/
+NATURAL Join 解析。PG REL_17_4 `parse_clause.c::buildMergedJoinVar` 先确定共同
+类型，INNER 优先未强转 Var、LEFT 取左、RIGHT 取右、FULL 用 Coalesce；
+`regress/sql/join.sql` 保同名列、别名、四类连接与连锁 FULL USING 示例。
+DuckDB 2.0.0 `bind_joinref.cpp` 在各侧作用域绑定 USING 比较并按连接类型标记
+null-extended。实际名解析与 PG/DuckDB 类型差异仍归各自边界，不重复跑 Spark
+未解析 UsingJoin/NaturalJoin 来解释已经绑定的 PG 树。
+
+现有 `owned_expr` 在当前 query 与外部 owner 分别用 flatten_join_alias_vars
+展开 JOIN Var；后续列继续按 occurrence/field ID 绑定。`Builder::scalar_value`
+从真实 visible Join output 返回属性，因此保留 outer NULL 扩展和实际类型，
+不能直接返回仍带 base schema 非空事实的 attributes_ 记录。Cast/Coalesce 保
+已绑定结果，最终 Project 保公开顺序、重名与独立输出身份。
+
+`merged_join_columns` 新增 codec、Analyzer/Optimizer Before/After 断言：
+INTEGER/BIGINT 四类合并键选择、Cast 后的真实字段、FULL 两侧可空身份、同名
+payload 输出、原生标量编译、两次 FULL 的嵌套 Coalesce/三来源域。右侧独有键与
+全 NULL 的值断言仅在替换成常量后的 Coalesce 上求值，不执行 Join。夹具是已经
+展开的 PG 描述，不能证明真实 PG parser/flatten_join_alias_vars 的运行；按用户
+要求未编译、运行任何测试或 PG/PP 链路，缺少运行证据，不关闭 LP-BOUND-10。
 
 #### 第二层的表达式与类型边界
 
@@ -2134,7 +2161,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-13 | 已接线；Aggregate/grouping，运行未验 | 保留声明键序与完整集合列表，接 HAVING、多参数 GROUPING、key-only/空全局 Aggregate；不扩协议 | 标准节点/位序结构断言与静态审查；聚合函数/类型、grouping-id 位宽及共享求值组合仍归 LP-BOUND-07/10，不等同于全域完成 |
 | LP-BOUND-12 | 已接线；VALUES，运行未验 | 标准 inline-table 的 foldable 合同保留；PG 非恒定行用 Project/OneRowRelation/Union，evaluator 仅决定可选常量物化 | 结构断言与静态审查；派生 LATERAL 相关行见 LP-BOUND-31，其余 lateral 域归 LP-BOUND-03，未知函数/类型归 LP-BOUND-07；不以 PP 能力作为准入条件 |
 | LP-BOUND-11 | 已接线；描述/输出，运行未验 | PG 零列 SELECT 复用既有 Project/OneRowRelation；去掉输出/派生 Schema 非空门禁，保留存储及来源 Schema 校验 | 独立交付零列查询、派生输入及零列集合操作的 DTO/ABI/LP 接线；结构断言已补、静态审查，不编译不运行；执行不在本子项范围 |
-| LP-BOUND-10 | 证据缺口；组合与输出合同 | 节点字段已映射不等于所有 PG 组合等价；复杂 Join/隐藏字段/注释/CTE 共享尚未全证 | 针对各映射补结构级输入/输出/作用域断言及静态审查；遵守不编译、不运行测试，不用 PP/执行阻止 LP 接入 |
+| LP-BOUND-10 | 证据缺口；组合与输出合同 | 节点字段已映射不等于所有 PG 组合等价；绑定后 Join 合并列结构断言已补未运行；复杂 Join/隐藏字段/注释/CTE 共享尚未全证 | 针对各映射补结构级输入/输出/作用域断言及静态审查；遵守不编译、不运行测试，不用 PP/执行阻止 LP 接入 |
 
 对账本身不追认任意量化子查询或其它草稿已完成。既有未提交改动保留，
 不以这份清单追认其全部正确或全部已交付。后续逐算子采用“固定标准节点合同 →
