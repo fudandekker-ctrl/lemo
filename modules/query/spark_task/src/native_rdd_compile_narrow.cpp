@@ -34,7 +34,7 @@ NativeRDDCompiledRegion compile_native_full_outer_stage_body(const NativeNarrowP
         const std::optional<Schema> &output_storage) {
     const auto actual=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(rdd.region());
     require(actual && rdd.parent(),"Full BNLJ phase body lost its actual owner");
-    NativeNarrowPlanningRDD::validate_input(rdd.region(),rdd.parent(),{},{},rdd.services(),rdd.context());
+    rdd.validate();
     auto input_layout=native_rdd_output_layout(rdd.parent(),input_storage);input_layout->validate(*rdd.parent(),input_storage);
     NativeTaskSource source{1,"__native_full_bnlj_complete_input",input_storage};
     auto session=rdd.planning_services()->open_compile_session();require(bool(session),"Full BNLJ phase compile session unavailable");
@@ -58,7 +58,7 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
     const auto actual = access.cast<const e::ExpandExec>(rdd.region());
     const auto replicate = access.cast<const e::ReplicateRowsExec>(rdd.region());
     require((actual || replicate) && rdd.parent(), "Expand body requires its actual unary RDD owner");
-    NativeNarrowPlanningRDD::validate_input(rdd.region(), rdd.parent(), {}, {}, rdd.services(), rdd.context());
+    rdd.validate();
     auto input_layout = native_rdd_output_layout(rdd.parent(), input_storage);
     input_layout->validate(*rdd.parent(), input_storage);
     NativeTaskSource source; source.port = 1; source.identity = "__native_expand_seed_output";

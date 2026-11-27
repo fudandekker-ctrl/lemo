@@ -10,20 +10,10 @@ namespace lemo::catalyst {
 // is supplied. A native expression owner must supply its real immutable shape,
 // metadata, copy/GC contract and execution qualification before producing one.
 // Matching a display name or a generic callable never confers these roles.
-class Base64 {
-public:
-    virtual ~Base64() = default;
-    virtual bool chunk_base64() const = 0;
-};
-class TryEval { public: virtual ~TryEval() = default; };
-class GetDateField { public: virtual ~GetDateField() = default; };
-class LastDay { public: virtual ~LastDay() = default; };
 class ExtractIntervalPart { public: virtual ~ExtractIntervalPart() = default; };
 class ArraySetLike { public: virtual ~ArraySetLike() = default; };
 class AddMonths { public: virtual ~AddMonths() = default; };
 class DateAddYMInterval { public: virtual ~DateAddYMInterval() = default; };
-class DateDiff { public: virtual ~DateDiff() = default; };
-class FindInSet { public: virtual ~FindInSet() = default; };
 class DateAddInterval {
 public:
     virtual ~DateAddInterval() = default;

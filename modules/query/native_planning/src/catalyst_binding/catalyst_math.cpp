@@ -201,6 +201,7 @@ public:
     void Trace(cppgc::Visitor *v) const override { c::NativeRoundDefinition::Trace(v); fields_.Trace(v); }
     c::RoundKind kind() const override { return stored_kind(); }
     bool ansi_enabled() const override { return stored_ansi(); }
+    const d::Value &prepared_scale() const { return stored_scale_value(); }
     bool accepts_scale(const c::Expression &scale) const override {
         if (scale.fast_equals(*stored_scale())) return true;
         const auto *literal=dynamic_cast<const c::Literal *>(&scale);
@@ -506,5 +507,24 @@ d::unique_ptr<d::Expression> restore_native_round(d::Connection &connection,cons
     const auto *definition=expression.binding_matches_input()?dynamic_cast<const RoundDefinition *>(expression.function().operator->()):nullptr;
     if (!definition) throw std::invalid_argument("RoundBase requires a valid native definition provider");
     return definition->restore(connection);
+}
+execution::PlanningBorrow<const c::RoundBase> freeze_native_round_scale(d::Connection &connection,
+        const execution::PlanningBorrow<const c::RoundBase> &expression) {
+    const auto *definition = expression && expression->binding_matches_input()
+        ? dynamic_cast<const RoundDefinition *>(expression->function().operator->()) : nullptr;
+    if (!definition) throw std::invalid_argument("RoundBase requires a valid native definition provider");
+    // Authenticate the cached kernel/environment, without compiling or
+    // evaluating the original scale expression or rebinding its value.
+    (void)definition->restore(connection);
+    auto access = execution::CurrentAccess::get();
+    if (access.cast<const c::Literal>(expression->scale())) return expression;
+    auto scale = c::CurrentOrigin::with_origin(expression->scale()->origin(), [&] {
+        return c::NodeFactory<c::Literal>::make(access, definition->prepared_scale(),
+            expression->scale()->type_annotations());
+    });
+    auto result = access.cast<const c::RoundBase>(expression->with_new_children({expression->child(), scale}));
+    if (!result || !result->binding_matches_input())
+        throw std::logic_error("RoundBase cached scale normalization changed the native binding");
+    return result;
 }
 } // namespace lemo

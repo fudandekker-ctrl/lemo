@@ -211,11 +211,6 @@ class NativeNarrowPlanningRDD final : public NativeBatchPlanningRDD {
     struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeSortBinding>, cppgc::Member<const NativeLimitBinding>> fields; };
     friend struct catalyst::NodeFactory<NativeNarrowPlanningRDD>;
     friend class NativeSparkPlanRDDBackend;
-    friend NativeRDDCompiledRegion compile_native_full_outer_stage_body(const NativeNarrowPlanningRDD &,const Schema &,
-    const std::optional<Schema> &output_storage = {});
-execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_full_outer_input(const NativeBatchPlanningRDD &);
-NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD &,
-        const Schema &, const std::optional<Schema> &);
     static void validate_input(execution::SparkPlan::Ptr, Ptr, NativeSortBinding::Ptr, NativeLimitBinding::Ptr,
         const std::shared_ptr<const NativeRDDPlanningServices> &, const std::shared_ptr<SparkContext> &);
     static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr, Ptr,
@@ -223,6 +218,7 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
 public:
     NativeNarrowPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : NativeBatchPlanningRDD(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    void validate() const;
     Ptr parent() const;
     std::shared_ptr<NativeNarrowRDD> typed_core() const;
     NativeSortBinding::Ptr sort_binding() const;
@@ -458,6 +454,9 @@ struct NativeRDDCompiledRegion {
 Schema native_rdd_task_output_schema(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
+NativeRDDCompiledRegion compile_native_full_outer_stage_body(const NativeNarrowPlanningRDD &,
+    const Schema &input_storage, const std::optional<Schema> &output_storage = {});
+execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_full_outer_input(const NativeBatchPlanningRDD &);
 // The body always retains Format82's single typed-input/nonempty STRUCT proof.
 // A zero-business-output body exposes only a private marker schema and has no
 // public output_layout; only its ordinary output consumer signs that layout.
@@ -478,13 +477,19 @@ NativeRDDCompiledRegion compile_native_coalesced_output(const NativeCoalescedPla
 execution::PlanningBorrow<const NativeCoalescedPlanningRDD> native_coalesced_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeUnionPlanningRDD> native_union_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeWindowPlanningRDD> native_window_input(const NativeBatchPlanningRDD &);
+// Public computed consumers may read a collection Final, never its map Candidate.
+void qualify_native_collection_final_output(const NativeBatchPlanningRDD &);
 // Complete-input cutoff for Expand and the set-only ReplicateRows consumer.
 execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const NativeBatchPlanningRDD &);
 // Semantic lineage, distinct from the P/F-only compilation cutoff lookup.
 bool native_expand_in_local_lineage(const NativeBatchPlanningRDD &);
 std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_mapping(const NativeNarrowPlanningRDD &);
+// A zero-business-column input needs an owning index for the public output
+// projection, so row-domain retention cannot expose its private witness.
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_window(duckdb::Connection &, const execution::window::WindowExec &,
-    duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::TableIndex);
+    duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::TableIndex,
+    std::optional<duckdb::TableIndex> zero_input_projection = {},
+    std::optional<duckdb::TableIndex> value_input_projection = {});
 } // namespace lemo
 
 namespace lemo::execution::window { class WindowGroupLimitExec; }

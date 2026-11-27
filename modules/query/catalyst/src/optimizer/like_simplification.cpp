@@ -70,16 +70,15 @@ Pattern classify(const std::string &pattern, char16_t escape_char) {
     return {};
 }
 
-void require_safe_input(const Expr &input) {
-    if (!input->deterministic() || input->throwable())
-        throw UnsupportedLikeSimplificationPath("LikeSimplification input elimination or duplication requires deterministic nonthrowing input");
+bool safe_input(const Expr &input) {
+    return input->deterministic() && !input->throwable();
 }
-void require_prefix_suffix(const Pattern &pattern) {
-    if (pattern.kind != PatternKind::StartsAndEndsWith) return;
-    if (pattern.supplementary)
-        throw UnsupportedLikeSimplificationPath("LikeSimplification prefix/suffix UTF-16 threshold is not qualified for supplementary characters");
-    if (pattern.utf16_length > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
-        throw UnsupportedLikeSimplificationPath("LikeSimplification source Int threshold exceeds the qualified metadata domain");
+bool qualified_prefix_suffix(const Pattern &pattern) {
+    // Keep the native LIKE when Java's UTF-16 threshold cannot be reused by
+    // native character Length. Ineligibility is not a broken binding.
+    return pattern.kind != PatternKind::StartsAndEndsWith ||
+        (!pattern.supplementary &&
+         pattern.utf16_length <= static_cast<size_t>(std::numeric_limits<int32_t>::max()));
 }
 
 class Rewriter : public PredicateHelper {
@@ -91,33 +90,30 @@ public:
             if (!literal || literal->data_type().id() != duckdb::LogicalTypeId::VARCHAR) return {};
             if (literal->value().IsNull()) {
                 // Source checks NULL before checking the escape character.
-                require_safe_input(like->left());
+                if (!safe_input(like->left())) return {};
                 validate_source(like);
                 return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::BOOLEAN)); }();
             }
             const auto pattern = classify(literal->value().GetValue<std::string>(), like->escape_char());
             if (pattern.kind == PatternKind::None) return {};
-            if (pattern.kind == PatternKind::StartsAndEndsWith) {
-                require_safe_input(like->left());
-                require_prefix_suffix(pattern);
-            }
+            if (!qualified_prefix_suffix(pattern) ||
+                    (pattern.kind == PatternKind::StartsAndEndsWith && !safe_input(like->left())))
+                return {};
             validate_source(like);
             return replacement(like->left(), pattern);
         }
         const auto multi = CurrentAccess::get().cast<const MultiLikeBase>(expression);
-        if (!multi || !CollapseProject::is_cheap(multi->child())) return {};
+        if (!multi || !CollapseProject::is_cheap(multi->child()) || !safe_input(multi->child())) return {};
         MultiLikeBase::Patterns remaining;
         std::vector<Pattern> matched;
         for (const auto &pattern : multi->patterns()) {
             const auto candidate = pattern ? classify(*pattern, u'\\') : Pattern{};
-            if (candidate.kind == PatternKind::None) remaining.push_back(pattern);
+            if (candidate.kind == PatternKind::None || !qualified_prefix_suffix(candidate)) remaining.push_back(pattern);
             else matched.push_back(candidate);
         }
         // Empty/all-NULL/fully unsimplifiable collections retain identity and
         // do not demand services or qualification for a rewrite that won't run.
         if (matched.empty()) return {};
-        require_safe_input(multi->child());
-        for (const auto &pattern : matched) require_prefix_suffix(pattern);
         const bool all = matches_all(*multi);
         validate_source(multi);
         Expression::Children replacements;

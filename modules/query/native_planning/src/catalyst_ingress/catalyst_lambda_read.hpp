@@ -26,24 +26,28 @@ struct LambdaReadScope {
     }
 };
 
-inline execution::PlanningBorrow<const catalyst::SimpleHigherOrderFunction>
+inline execution::PlanningBorrow<const catalyst::HigherOrderFunction>
 native_read_higher_order(const catalyst::Expression::Ptr &expression) {
     auto access = execution::CurrentAccess::get();
     if (!access.cast<const catalyst::ArrayTransform>(expression) &&
         !access.cast<const catalyst::ArrayFilter>(expression) &&
         !access.cast<const catalyst::ArrayExists>(expression) &&
+        !access.cast<const catalyst::ArrayForAll>(expression) &&
+        !access.cast<const catalyst::ArrayAggregate>(expression) &&
+        !access.cast<const catalyst::ZipWith>(expression) &&
         !access.cast<const catalyst::MapFilter>(expression) &&
         !access.cast<const catalyst::TransformValues>(expression)) return {};
-    return access.cast<const catalyst::SimpleHigherOrderFunction>(expression);
+    return access.cast<const catalyst::HigherOrderFunction>(expression);
 }
 
 inline LambdaReadScope make_lambda_read_scope(
-        const execution::PlanningBorrow<const catalyst::SimpleHigherOrderFunction> &higher,
-        const LambdaReadScope *parent) {
+        const execution::PlanningBorrow<const catalyst::HigherOrderFunction> &higher,
+        size_t function_index, const LambdaReadScope *parent) {
     auto access = execution::CurrentAccess::get();
     if (!higher->resolved() || higher->check_input_data_types().is_failure())
         throw std::invalid_argument("native read requires a resolved higher-order expression with valid input types");
-    const auto lambda = access.cast<const catalyst::LambdaFunction>(higher->function());
+    const auto selected = higher->functions().at(function_index);
+    const auto lambda = access.cast<const catalyst::LambdaFunction>(selected);
     if (!lambda) throw std::invalid_argument("native read requires an actual bound LambdaFunction");
     LambdaReadScope scope{parent, {}};
     for (const auto &argument : lambda->arguments()) {
@@ -59,7 +63,8 @@ inline LambdaReadScope make_lambda_read_scope(
     // data, and the fresh wrapper is not installed into the input plan.
     (void)higher->bind([&](const catalyst::Expression::Ptr &function,
             const catalyst::HigherOrderFunction::ArgumentTypes &expected) {
-        if (function != higher->function() || expected.size() != scope.parameters.size())
+        if (function != selected) return access.cast<const catalyst::LambdaFunction>(function);
+        if (expected.size() != scope.parameters.size())
             throw std::invalid_argument("native read lambda arity differs from its higher-order input");
         for (size_t i = 0; i < expected.size(); ++i) {
             const auto &parameter = scope.parameters[i];

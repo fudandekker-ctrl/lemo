@@ -14,6 +14,8 @@
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include <duckdb/planner/expression/expression_barrier.hpp>
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/expressions/bitwise_expressions.hpp"
+#include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
@@ -50,6 +52,10 @@
 #include <duckdb/common/type_visitor.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/function/cast/cast_function_set.hpp>
+#include <duckdb/function/function_binder.hpp>
+#include <duckdb/function/scalar/string_functions.hpp>
+#include <duckdb/function/scalar/list_functions.hpp>
+#include <duckdb/main/settings.hpp>
 
 namespace lemo {
 namespace c = catalyst;
@@ -102,7 +108,13 @@ struct CatalystExpressionCompiler::CompilationScope {
     d::vector<d::unique_ptr<d::Expression>> native_captures;
 };
 d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile(const c::Expression::Ptr &expression) const {
-    if (!expression || !expression->resolved()) throw std::invalid_argument("Catalyst native compilation requires a resolved expression");
+    if (!expression) throw std::invalid_argument("Catalyst native compilation requires a resolved expression");
+    if (!expression->resolved()) {
+        std::string message = "Catalyst native compilation requires a resolved expression";
+        // Unresolved children may not expose a computational type yet.
+        if (expression->children_resolved()) message += ": " + expression->check_input_data_types().message;
+        throw std::invalid_argument(message);
+    }
     CompilationScope scope;
     for (size_t i = 0; i < input_.size(); ++i) scope.slots.push_back(input_[i]->data_type());
     return compile_bound(c::BindReferences::bind_reference(expression, input_), scope);
@@ -319,6 +331,9 @@ execution::PlanningBorrow<const c::CreateNamedStruct> CatalystExpressionCompiler
     if (!expression || !expression->children_resolved()) throw std::invalid_argument("native struct binding requires resolved children");
     const auto check = expression->check_input_data_types();
     if (check.is_success() || check.message != "NATIVE_NAMED_STRUCT_NOT_BOUND") return expression;
+    const auto original = expression->native_binding();
+    if (original && original->result_annotations)
+        throw std::invalid_argument("native struct rebinding cannot discard its explicit output schema");
     c::NativeNamedStructBinding binding;
     binding.name_expressions = expression->name_exprs();
     std::vector<std::string> names;
@@ -458,15 +473,6 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         });
     } else if (auto math = access.cast<const c::LeafMathExpression>(expression)) {
         result = restore_native_leaf_math(connection_, *math);
-    } else if (auto math = access.cast<const c::BinaryMathExpression>(expression)) {
-        result = restore_native_binary_math(connection_, *math);
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for (const auto &child : math->children()) arguments.push_back(compile_child(child));
-        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
-            if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
-                throw std::logic_error("Native binary math argument layout differs");
-            node = arguments[reference.Index()]->Copy();
-        });
     } else if (auto string_unary = access.cast<const c::Length>(expression)) {
         result=restore_native_string_unary(connection_,*string_unary);const auto argument=compile_child(string_unary->child());
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
@@ -497,18 +503,54 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             if(reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))throw std::logic_error("Native string unary argument layout differs");
             node=argument->Copy();
         });
-    } else if (auto like = access.cast<const c::Like>(expression)) {
-        if (!like->binding_matches_input())
-            throw std::invalid_argument("Unsupported Catalyst expression in native compiler: Like requires native binding");
-        result = restore_native_like(connection_, *like);
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for (const auto &child : like->children()) arguments.push_back(compile_child(child));
+    } else if (access.cast<const c::Like>(expression) || access.cast<const c::StringPredicate>(expression) ||
+            access.cast<const c::MapFromArrays>(expression) || access.cast<const c::BinaryMathExpression>(expression)) {
+        // Spark BinaryExpression evaluates right only for non-NULL left rows.
+        // Native scalar functions otherwise evaluate both children for a mixed
+        // batch, so put the real operands in nested native invocation scopes.
+        if (const auto like = access.cast<const c::Like>(expression))
+            result = restore_native_like(connection_, *like);
+        else if (const auto predicate = access.cast<const c::StringPredicate>(expression))
+            result = restore_native_string_predicate(connection_, *predicate);
+        else if (const auto math = access.cast<const c::BinaryMathExpression>(expression))
+            result = restore_native_binary_math(connection_, *math);
+        else {
+            const auto arrays = access.cast<const c::MapFromArrays>(expression);
+            if (!arrays->binding_matches_input()) throw std::invalid_argument("MapFromArrays input requires rebinding");
+            result = restore_native_map_function(connection_, *arrays->definition());
+        }
+        const auto result_type = expression->data_type();
+        const auto children = expression->children();
+        if (children.size() != 2 || !result->GetReturnType().EqualsIncludingCollation(result_type))
+            throw std::logic_error("native NULL-intolerant binary layout changed");
+        const auto left_type = children[0]->data_type();
+        const auto right_type = children[1]->data_type();
+        auto left = compile_child(children[0]);
+        CompilationScope left_scope;
+        left_scope.parent = &scope;
+        left_scope.slots = {left_type};
+        auto right = compile_bound(children[1], left_scope);
+        // The inner invocation receives [right, already-evaluated left].
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
-            if (reference.Index() >= arguments.size() ||
-                !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
-                throw std::logic_error("Native Like argument layout differs");
-            node = arguments[reference.Index()]->Copy();
+            const auto index = reference.Index();
+            if (index > 1 || !reference.GetReturnType().EqualsIncludingCollation(index == 0 ? left_type : right_type))
+                throw std::logic_error("native NULL-intolerant binary argument layout differs");
+            node = d::make_uniq<d::BoundReferenceExpression>(reference.GetReturnType(), index == 0 ? 1 : 0);
         });
+        const auto guard = [&](const d::LogicalType &input_type, d::unique_ptr<d::Expression> body) {
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(input_type, 0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(result_type)), std::move(body));
+        };
+        d::vector<d::unique_ptr<d::Expression>> captures;
+        captures.push_back(d::make_uniq<d::BoundReferenceExpression>(left_type, 0));
+        auto operation = bind_native_lambda_invoke(connection_, std::move(right),
+            guard(right_type, std::move(result)), std::move(captures));
+        result = bind_native_lambda_invoke(connection_, std::move(left),
+            guard(left_type, std::move(operation)), std::move(left_scope.native_captures));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+            result = d::ExpressionBarrier::Wrap(std::move(result));
     } else if (auto like = access.cast<const c::MultiLikeBase>(expression)) {
         if (!like->binding_matches_input())
             throw std::invalid_argument("Unsupported Catalyst expression in native compiler: MultiLike requires native binding");
@@ -524,30 +566,14 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             node = argument->Copy();
         });
         if (external_references != 1) throw std::logic_error("Native MultiLike requires exactly one input evaluation");
-    } else if (auto predicate = access.cast<const c::StringPredicate>(expression)) {
-        result=restore_native_string_predicate(connection_,*predicate);
-        std::vector<d::unique_ptr<d::Expression>> arguments;for(const auto &child:predicate->children())arguments.push_back(compile_child(child));
-        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
-            if(reference.Index()>=arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))throw std::logic_error("Native string predicate argument layout differs");
-            node=arguments[reference.Index()]->Copy();
-        });
-    } else if (dynamic_cast<const c::MapSort *>(expression.operator->()) || dynamic_cast<const c::MapFromArrays *>(expression.operator->())) {
-        execution::PlanningBorrow<const c::NativeMapFunctionDefinition> function;
-        if (auto sort = access.cast<const c::MapSort>(expression)) {
-            if (!sort->binding_matches_input()) throw std::invalid_argument("MapSort input requires rebinding");
-            function = sort->definition();
-        } else {
-            auto arrays = access.cast<const c::MapFromArrays>(expression);
-            if (!arrays->binding_matches_input()) throw std::invalid_argument("MapFromArrays input requires rebinding");
-            function = arrays->definition();
-        }
-        result = restore_native_map_function(connection_, *function);
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for (const auto &child : expression->children()) arguments.push_back(compile_child(child));
+    } else if (auto sort = access.cast<const c::MapSort>(expression)) {
+        if (!sort->binding_matches_input()) throw std::invalid_argument("MapSort input requires rebinding");
+        result = restore_native_map_function(connection_, *sort->definition());
+        const auto argument = compile_child(sort->child());
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
-            if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
-                throw std::invalid_argument("native MAP function argument layout differs");
-            node = arguments[reference.Index()]->Copy();
+            if (reference.Index() != 0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))
+                throw std::invalid_argument("native MapSort argument layout differs");
+            node = argument->Copy();
         });
     } else if (auto key = access.cast<const c::CollationKey>(expression)) {
         result=restore_native_collation_key(connection_,*key);
@@ -679,33 +705,157 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto predicate = compile_bound(filter->function_for_eval(), local);
         result = bind_native_list_filter(connection_, std::move(argument), std::move(predicate),
             parameter_count, std::move(local.native_captures));
-    } else if (auto exists = access.cast<const c::ArrayExists>(expression)) {
-        if (!exists->check_argument_data_types().is_success())
-            throw std::invalid_argument("ArrayExists native compilation requires valid LIST/ARRAY input");
-        const auto lambda = access.cast<const c::LambdaFunction>(exists->function());
+    } else if (auto zip = access.cast<const c::ZipWith>(expression)) {
+        if (!zip->check_argument_data_types().is_success())
+            throw std::invalid_argument("ZipWith requires two LIST/ARRAY arguments");
+        const auto lambda = access.cast<const c::LambdaFunction>(zip->function());
+        if (!lambda || lambda->arguments().size() != 2)
+            throw std::invalid_argument("ZipWith requires a binary lambda");
+        std::vector<execution::PlanningBorrow<const c::NamedLambdaVariable>> parameters;
+        (void)zip->bind([&](const c::Expression::Ptr &function, const c::HigherOrderFunction::ArgumentTypes &expected) {
+            if (function != zip->function() || expected.size() != 2)
+                throw std::invalid_argument("ZipWith lambda differs from its bound input contract");
+            for (size_t i = 0; i < expected.size(); ++i) {
+                const auto variable = access.cast<const c::NamedLambdaVariable>(lambda->arguments()[i]);
+                if (!variable || !variable->nullable() ||
+                    !variable->data_type().EqualsIncludingCollation(expected[i].first.native_type) ||
+                    !c::same_type_annotations(variable->type_annotations(), expected[i].first.annotations))
+                    throw std::invalid_argument("ZipWith lambda parameter must retain its nullable padded element type");
+                for (const auto &previous : parameters) if (previous->expr_id() == variable->expr_id())
+                    throw std::invalid_argument("ZipWith lambda parameters share an identity");
+                parameters.push_back(variable);
+            }
+            return lambda;
+        });
+        auto left = compile_child(zip->left());
+        const auto left_type = left->GetReturnType();
+        CompilationScope left_scope;
+        left_scope.parent = &scope; left_scope.slots = {left_type};
+        auto right = compile_bound(zip->right(), left_scope);
+        const auto right_type = right->GetReturnType();
+        CompilationScope right_scope;
+        right_scope.parent = &left_scope; right_scope.slots = {right_type, left_type};
+        // Slot 1 is an already-computed left array, not a second evaluation.
+        right_scope.native_captures.push_back(d::make_uniq<d::BoundReferenceExpression>(left_type, 0));
+        d::vector<d::unique_ptr<d::Expression>> inputs;
+        inputs.push_back(d::make_uniq<d::BoundReferenceExpression>(left_type, 1));
+        inputs.push_back(d::make_uniq<d::BoundReferenceExpression>(right_type, 0));
+        inputs.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false)));
+        auto zipped = bind_native_scalar(connection_, "main", "list_zip", std::move(inputs));
+        const auto entry_type = d::ListType::GetChildType(zipped->GetReturnType());
+        if (!d::StructType::IsStruct(entry_type) || d::StructType::GetChildCount(entry_type) != 2)
+            throw std::invalid_argument("ZipWith native zip lost its two positional elements");
+        CompilationScope local;
+        local.parent = &right_scope; local.slots = {entry_type};
+        for (size_t i = 0; i < parameters.size(); ++i) {
+            if (!d::StructType::GetChildType(entry_type, i).EqualsIncludingCollation(parameters[i]->data_type()))
+                throw std::invalid_argument("ZipWith native zip changed an input element type");
+            d::vector<d::unique_ptr<d::Expression>> fields;
+            fields.push_back(d::make_uniq<d::BoundReferenceExpression>(entry_type, 0));
+            fields.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(int32_t(i + 1))));
+            local.parameters.push_back({parameters[i], bind_native_scalar(connection_, "main", "struct_extract_at", std::move(fields))});
+        }
+        auto body = compile_bound(zip->function_for_eval(), local);
+        auto transformed = bind_native_list_transform(connection_, std::move(zipped), std::move(body), 1,
+            std::move(local.native_captures));
+        const auto null_guard = [&](const d::LogicalType &type, d::unique_ptr<d::Expression> value) {
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(zip->data_type())), std::move(value));
+        };
+        auto right_invocation = bind_native_lambda_invoke(connection_, std::move(right),
+            null_guard(right_type, std::move(transformed)), std::move(right_scope.native_captures));
+        // Spark evaluates right only after a non-NULL left, and evaluates the
+        // body only after both containers are non-NULL. list_zip itself treats
+        // a NULL array as empty, so it must stay inside both native CASE guards.
+        result = bind_native_lambda_invoke(connection_, std::move(left),
+            null_guard(left_type, std::move(right_invocation)), std::move(left_scope.native_captures));
+    } else if (auto aggregate = access.cast<const c::ArrayAggregate>(expression)) {
+        if (!aggregate->check_input_data_types().is_success())
+            throw std::invalid_argument("ArrayAggregate requires compatible argument and accumulator types");
+        const auto merge = access.cast<const c::LambdaFunction>(aggregate->merge());
+        const auto finish = access.cast<const c::LambdaFunction>(aggregate->finish());
+        if (!merge || !finish || merge->arguments().size() != 2 || finish->arguments().size() != 1)
+            throw std::invalid_argument("ArrayAggregate requires separate binary merge and unary finish lambdas");
+        std::vector<execution::PlanningBorrow<const c::NamedLambdaVariable>> merge_parameters, finish_parameters;
+        (void)aggregate->bind([&](const c::Expression::Ptr &function, const c::HigherOrderFunction::ArgumentTypes &expected) {
+            const auto lambda = access.cast<const c::LambdaFunction>(function);
+            if (!lambda || lambda->arguments().size() != expected.size())
+                throw std::invalid_argument("ArrayAggregate lambda parameter arity differs");
+            auto &parameters = function == aggregate->merge() ? merge_parameters : finish_parameters;
+            for (size_t i = 0; i < expected.size(); ++i) {
+                const auto parameter = access.cast<const c::NamedLambdaVariable>(lambda->arguments()[i]);
+                if (!parameter || !parameter->data_type().EqualsIncludingCollation(expected[i].first.native_type) ||
+                    (expected[i].second && !parameter->nullable()) ||
+                    !c::same_type_annotations(parameter->type_annotations(), expected[i].first.annotations))
+                    throw std::invalid_argument("ArrayAggregate lambda type/NULL facts differ from its input");
+                for (const auto &previous : parameters) if (previous->expr_id() == parameter->expr_id())
+                    throw std::invalid_argument("ArrayAggregate lambda parameters share an identity");
+                parameters.push_back(parameter);
+            }
+            return lambda;
+        });
+        auto argument = compile_child(aggregate->argument());
+        const auto array_type = argument->GetReturnType();
+        const auto element_type = array_type.id() == d::LogicalTypeId::LIST ? d::ListType::GetChildType(array_type) :
+            d::ArrayType::GetChildType(array_type);
+        const auto accumulator_type = aggregate->zero()->data_type();
+        CompilationScope guarded;
+        guarded.parent = &scope; guarded.slots = {array_type};
+        auto initial = compile_bound(aggregate->zero(), guarded);
+        CompilationScope merging;
+        merging.parent = &guarded; merging.slots = {element_type, accumulator_type};
+        merging.parameters.push_back({merge_parameters[0], d::make_uniq<d::BoundReferenceExpression>(accumulator_type, 1)});
+        merging.parameters.push_back({merge_parameters[1], d::make_uniq<d::BoundReferenceExpression>(element_type, 0)});
+        auto body = compile_bound(aggregate->functions_for_eval()[0], merging);
+        auto reduced = bind_native_list_fold(connection_, d::make_uniq<d::BoundReferenceExpression>(array_type, 0),
+            std::move(initial), std::move(body), std::move(merging.native_captures));
+        CompilationScope finishing;
+        finishing.parent = &guarded; finishing.slots = {accumulator_type};
+        finishing.parameters.push_back({finish_parameters[0], d::make_uniq<d::BoundReferenceExpression>(accumulator_type, 0)});
+        auto finished_body = compile_bound(aggregate->functions_for_eval()[1], finishing);
+        auto finished = bind_native_lambda_invoke(connection_, std::move(reduced), std::move(finished_body),
+            std::move(finishing.native_captures));
+        auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+        is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(array_type, 0));
+        auto guarded_body = d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+            d::make_uniq<d::BoundConstantExpression>(d::Value(aggregate->data_type())), std::move(finished));
+        // The actual array is evaluated once. NULL skips zero/merge/finish;
+        // empty arrays evaluate zero then finish, and every reached state is
+        // owned by DuckDB's sequential reduce rather than planner row storage.
+        result = bind_native_lambda_invoke(connection_, std::move(argument), std::move(guarded_body),
+            std::move(guarded.native_captures));
+    } else if (access.cast<const c::ArrayExists>(expression) || access.cast<const c::ArrayForAll>(expression)) {
+        const auto exists = access.cast<const c::ArrayExists>(expression);
+        const auto higher = access.cast<const c::SimpleHigherOrderFunction>(expression);
+        if (!higher->check_argument_data_types().is_success())
+            throw std::invalid_argument("array quantifier native compilation requires valid LIST/ARRAY input");
+        const auto lambda = access.cast<const c::LambdaFunction>(higher->function());
         if (!lambda || lambda->arguments().size() != 1 ||
             !lambda->data_type().EqualsIncludingCollation(d::LogicalType::BOOLEAN))
-            throw std::invalid_argument("ArrayExists requires a BOOLEAN lambda with one element parameter");
+            throw std::invalid_argument("array quantifier requires a BOOLEAN lambda with one element parameter");
         const auto element = access.cast<const c::NamedLambdaVariable>(lambda->arguments()[0]);
-        const auto facts = exists->argument()->type_annotations();
-        c::validate_type_annotations(exists->argument()->data_type(), facts);
-        auto argument = compile_child(exists->argument());
+        const auto facts = higher->argument()->type_annotations();
+        c::validate_type_annotations(higher->argument()->data_type(), facts);
+        auto argument = compile_child(higher->argument());
         const auto type = argument->GetReturnType();
         const auto element_type = type.id() == d::LogicalTypeId::LIST ? d::ListType::GetChildType(type) :
             d::ArrayType::GetChildType(type);
         if (!element || !element->data_type().EqualsIncludingCollation(element_type) ||
-            element->nullable() != (!facts || facts->contains_null().value_or(true)) ||
+            ((!facts || facts->contains_null().value_or(true)) && !element->nullable()) ||
             !c::same_type_annotations(element->type_annotations(), facts ? facts->children().at(0) : c::TypeAnnotationsPtr{}))
-            throw std::invalid_argument("ArrayExists lambda parameter differs from its native input layout");
+            throw std::invalid_argument("array quantifier lambda parameter differs from its native input layout");
         CompilationScope local;
         local.parent = &scope;
         // Reserve the original reducer's state slot before captures. Only the
         // element is a Spark lambda parameter; no planner-owned runtime state.
         local.slots = {element_type, d::LogicalType::BOOLEAN};
         local.parameters.push_back({element, d::make_uniq<d::BoundReferenceExpression>(element_type, 0)});
-        auto predicate = compile_bound(exists->function_for_eval(), local);
-        result = bind_native_list_exists(connection_, std::move(argument), std::move(predicate),
-            exists->follow_three_valued_logic(), std::move(local.native_captures));
+        auto predicate = compile_bound(higher->function_for_eval(), local);
+        result = exists ? bind_native_list_exists(connection_, std::move(argument), std::move(predicate),
+            exists->follow_three_valued_logic(), std::move(local.native_captures)) :
+            bind_native_list_for_all(connection_, std::move(argument), std::move(predicate), std::move(local.native_captures));
     } else if (auto filter = access.cast<const c::MapFilter>(expression)) {
         if (!filter->check_argument_data_types().is_success())
             throw std::invalid_argument("MapFilter native compilation requires valid MAP input");
@@ -751,6 +901,113 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         d::vector<d::unique_ptr<d::Expression>> map_arguments;
         map_arguments.push_back(std::move(filtered));
         result = bind_native_scalar(connection_, "main", "map_from_entries", std::move(map_arguments));
+    } else if (auto attempt = access.cast<const c::TryArithmeticExpression>(expression)) {
+        if(!attempt->resolved())throw std::invalid_argument("TRY arithmetic wrapper requires a bound replacement");
+        result=compile_child(attempt->replacement());
+    } else if (auto attempt = access.cast<const c::TryEval>(expression)) {
+        if(!attempt->resolved())throw std::invalid_argument("TryEval requires a resolved child");
+        auto child=compile_child(attempt->child());
+        // Native vector-to-row retry cannot repeat volatile work or scalar
+        // subqueries. The fixed pure-throw error kernel has a separate native
+        // repeatability proof; its optimizer volatility flag stays unchanged.
+        // Binding and contract errors remain outside this runtime boundary.
+        if(child->HasSubquery() || !native_try_child_is_repeatable(connection_, *child))
+            throw std::invalid_argument("TryEval native execution does not admit subqueries or volatile expressions");
+        auto native=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_TRY,child->GetReturnType());
+        native->GetChildrenMutable().push_back(std::move(child));
+        result=std::move(native);
+    } else if (auto base64 = access.cast<const c::Base64>(expression)) {
+        result=compile_bound(base64->replacement(),scope);
+    } else if (auto base64 = access.cast<const c::Base64Encode>(expression)) {
+        if(!base64->resolved() || base64->child()->data_type().HasAlias() ||
+            base64->child()->data_type().HasExtensionInfo() || base64->child()->type_annotations())
+            throw std::invalid_argument("Base64 native execution requires prepared BLOB input");
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        auto input=compile_child(base64->child());
+        // Bind against a value slot, as for other fixed native intrinsics.
+        // Catalog NULL folding must not turn this computed VARCHAR into a
+        // STRING_LITERAL binding merely because the original input is NULL.
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::BLOB,0));
+        auto encoded=bind_native_scalar(connection_,"main","to_base64",std::move(arguments));
+        if(encoded->GetReturnType()!=d::LogicalType::VARCHAR)
+            throw std::logic_error("Base64 native encoding changed its VARCHAR result");
+        if(!base64->chunk_base64())result=std::move(encoded);
+        else {
+            // MIME output is ASCII. Native regexp chunks it into consecutive
+            // groups of at most 76 bytes, then native string_agg inserts CRLF
+            // only between groups. Neither operation evaluates the input again.
+            d::vector<d::unique_ptr<d::Expression>> chunks;
+            chunks.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,0));
+            chunks.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(".{1,76}")));
+            auto split=bind_native_scalar(connection_,"main","regexp_extract_all",std::move(chunks));
+            d::vector<d::unique_ptr<d::Expression>> join;
+            join.push_back(std::move(split));
+            join.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("string_agg")));
+            join.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("\r\n")));
+            auto joined=bind_native_scalar(connection_,"main","list_aggregate",std::move(join));
+            if(joined->GetReturnType()!=d::LogicalType::VARCHAR)
+                throw std::logic_error("Base64 native MIME join changed its VARCHAR result");
+            // string_agg over zero chunks is NULL, but encoding an empty BLOB
+            // returns an empty string. Preserve NULL input separately below.
+            auto nonempty=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE,d::LogicalType::VARCHAR);
+            nonempty->GetChildrenMutable().push_back(std::move(joined));
+            nonempty->GetChildrenMutable().push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("")));
+            auto is_null=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,0));
+            auto body=d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR)),std::move(nonempty));
+            result=bind_native_lambda_invoke(connection_,std::move(encoded),std::move(body));
+        }
+        result=bind_native_lambda_invoke(connection_,std::move(input),std::move(result));
+    } else if (auto find = access.cast<const c::FindInSet>(expression)) {
+        if(!find->resolved())throw std::invalid_argument("FindInSet requires prepared string inputs");
+        for(const auto &child:find->children()) {
+            const auto type=child->data_type();
+            if(!type.EqualsIncludingCollation(d::LogicalType::VARCHAR) || type.HasAlias() || type.HasExtensionInfo() || child->type_annotations())
+                throw std::invalid_argument("FindInSet native execution requires binary VARCHAR inputs");
+        }
+        if(!d::Settings::Get<d::DefaultCollationSetting>(*connection_.context).empty())
+            throw std::invalid_argument("FindInSet binary native execution requires an empty default collation");
+        auto word=compile_child(find->left());
+        CompilationScope word_scope;word_scope.parent=&scope;word_scope.slots={d::LogicalType::VARCHAR};
+        auto set=compile_bound(find->right(),word_scope);
+        const auto intrinsic=[&](d::ScalarFunction prototype,const char *name,
+                d::vector<d::unique_ptr<d::Expression>> arguments) {
+            d::unique_ptr<d::Expression> value;
+            connection_.context->RunFunctionInTransaction([&] {
+                prototype.SetName(name);
+                d::FunctionBinder binder(*connection_.context);
+                value=binder.BindScalarFunction(prototype,std::move(arguments),false);
+            });
+            if(!value)throw std::logic_error("FindInSet intrinsic binding returned no expression");
+            return value;
+        };
+        d::vector<d::unique_ptr<d::Expression>> split_args;
+        split_args.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,0));
+        split_args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(",")));
+        auto fields=intrinsic(d::StringSplitFun::GetFunction(),d::StringSplitFun::Name,std::move(split_args));
+        d::vector<d::unique_ptr<d::Expression>> search_args;
+        search_args.push_back(std::move(fields));
+        search_args.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,1));
+        auto position=intrinsic(d::ListPositionFun::GetFunction(),d::ListPositionFun::Name,std::move(search_args));
+        if(position->GetReturnType()!=d::LogicalType::INTEGER)
+            throw std::logic_error("FindInSet native position changed its INTEGER result");
+        auto absent=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE,d::LogicalType::INTEGER);
+        absent->GetChildrenMutable().push_back(std::move(position));
+        absent->GetChildrenMutable().push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(0)));
+        const auto guard=[&](d::unique_ptr<d::Expression> body) {
+            auto is_null=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::INTEGER)),std::move(body));
+        };
+        d::vector<d::unique_ptr<d::Expression>> captures;
+        captures.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,0));
+        auto searched=bind_native_lambda_invoke(connection_,std::move(set),guard(std::move(absent)),std::move(captures));
+        // BinaryExpression evaluates left once and skips right on NULL. Keep
+        // both guards outside coalesce: NULL inputs are not an absent match.
+        // A comma-containing word cannot equal any individual split field.
+        result=bind_native_lambda_invoke(connection_,std::move(word),guard(std::move(searched)),std::move(word_scope.native_captures));
     } else if (auto transform = access.cast<const c::TransformValues>(expression)) {
         if (!transform->check_argument_data_types().is_success())
             throw std::invalid_argument("TransformValues native compilation requires valid MAP argument");
@@ -823,6 +1080,227 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                 throw std::invalid_argument("native unary math argument differs from bound input");
             node = child->Copy();
         });
+    } else if (auto shift = access.cast<const c::BitShiftOperation>(expression)) {
+        if (!shift->resolved()) throw std::invalid_argument("bit shift requires prepared INTEGER/BIGINT target and INTEGER count");
+        for (const auto &child : shift->children()) {
+            const auto type = child->data_type();
+            if (type.HasAlias() || type.HasExtensionInfo() || child->type_annotations())
+                throw std::invalid_argument("bit shift native execution requires qualified unannotated inputs");
+        }
+        auto target = compile_child(shift->left());
+        const auto type = target->GetReturnType();
+        CompilationScope target_scope;
+        target_scope.parent = &scope;
+        target_scope.slots = {type};
+        auto count = compile_bound(shift->right(), target_scope);
+        // JVM shifts use only the low 5/6 count bits, including for negative
+        // counts. Inner frame: [count, already-computed target].
+        d::vector<d::unique_ptr<d::Expression>> mask;
+        mask.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::INTEGER, 0));
+        mask.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(type == d::LogicalType::INTEGER ? 31 : 63)));
+        auto distance = bind_native_binary_intrinsic(connection_, c::BinaryArithmeticKind::BitwiseAnd, std::move(mask));
+        d::unique_ptr<d::Expression> value = d::make_uniq<d::BoundReferenceExpression>(type, 1);
+        const bool bit_string = shift->kind() != c::BitShiftKind::Right;
+        if (bit_string) {
+            // Native BIT casts preserve the full 32/64-bit representation.
+            // BIT shifts truncate/fill at that width, unlike signed native
+            // left shift, which rejects negatives and arithmetic overflow.
+            value = bind_native_cast(connection_, std::move(value), d::LogicalType::BIT);
+        } else {
+            distance = bind_native_cast(connection_, std::move(distance), type);
+        }
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(std::move(value));
+        arguments.push_back(std::move(distance));
+        auto body = bind_native_scalar(connection_, "main", shift->kind() == c::BitShiftKind::Left ? "<<" : ">>", std::move(arguments), true);
+        if (bit_string) {
+            if (body->GetReturnType() != d::LogicalType::BIT) throw std::logic_error("native BIT shift result changed");
+            body = bind_native_cast(connection_, std::move(body), type);
+        }
+        if (body->GetReturnType() != type) throw std::logic_error("native bit shift public result width changed");
+        const auto guard = [&](const d::LogicalType &input_type, d::unique_ptr<d::Expression> operation) {
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(input_type, 0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(type)), std::move(operation));
+        };
+        d::vector<d::unique_ptr<d::Expression>> captures;
+        captures.push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+        auto operation = bind_native_lambda_invoke(connection_, std::move(count), guard(d::LogicalType::INTEGER, std::move(body)), std::move(captures));
+        result = bind_native_lambda_invoke(connection_, std::move(target), guard(type, std::move(operation)), std::move(target_scope.native_captures));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+            result = d::ExpressionBarrier::Wrap(std::move(result));
+    } else if (auto bit = access.cast<const c::BitwiseGet>(expression)) {
+        if (!bit->resolved()) throw std::invalid_argument("BitwiseGet requires prepared target and INTEGER position");
+        for (const auto &child : bit->children()) {
+            const auto type = child->data_type();
+            if (type.HasAlias() || type.HasExtensionInfo() || child->type_annotations())
+                throw std::invalid_argument("BitwiseGet native execution requires qualified unannotated inputs");
+        }
+        auto target = compile_child(bit->left());
+        const auto target_type = target->GetReturnType();
+        CompilationScope target_scope;
+        target_scope.parent = &scope;
+        target_scope.slots = {target_type};
+        auto position = compile_bound(bit->right(), target_scope);
+        // Inner frame: [position, already-computed target]. Range checking
+        // uses the original target width, before its native BIGINT promotion.
+        const auto pos = [&] { return d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::INTEGER, 0); };
+        auto negative = bind_native_comparison(connection_, pos(),
+            d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(0)), d::ExpressionType::COMPARE_LESSTHAN);
+        auto past_end = bind_native_comparison(connection_, pos(),
+            d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(bit->bit_size())), d::ExpressionType::COMPARE_GREATERTHANOREQUALTO);
+        auto invalid = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR,
+            std::move(negative), std::move(past_end));
+        d::vector<d::unique_ptr<d::Expression>> message;
+        message.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(
+            "INVALID_PARAMETER_VALUE.BIT_POSITION_RANGE: " + bit->pretty_name() + " pos=")));
+        message.push_back(bind_native_cast(connection_, pos(), d::LogicalType::VARCHAR));
+        message.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("; expected 0 <= pos < " + std::to_string(bit->bit_size()))));
+        auto error = bind_native_cast(connection_, bind_native_error(connection_,
+            bind_native_scalar(connection_, "main", "concat", std::move(message))), d::LogicalType::TINYINT);
+        d::vector<d::unique_ptr<d::Expression>> shifted;
+        shifted.push_back(bind_native_cast(connection_, d::make_uniq<d::BoundReferenceExpression>(target_type, 1), d::LogicalType::BIGINT));
+        shifted.push_back(bind_native_cast(connection_, pos(), d::LogicalType::BIGINT));
+        auto value = bind_native_scalar(connection_, "main", ">>", std::move(shifted), true);
+        if (value->GetReturnType() != d::LogicalType::BIGINT)
+            throw std::logic_error("BitwiseGet native shift result differs from BIGINT");
+        d::vector<d::unique_ptr<d::Expression>> masked;
+        masked.push_back(std::move(value));
+        masked.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+        value = bind_native_binary_intrinsic(connection_, c::BinaryArithmeticKind::BitwiseAnd, std::move(masked));
+        value = bind_native_cast(connection_, std::move(value), d::LogicalType::TINYINT);
+        d::unique_ptr<d::Expression> body = d::make_uniq<d::BoundCaseExpression>(std::move(invalid), std::move(error), std::move(value));
+        const auto guard = [&](const d::LogicalType &type, d::unique_ptr<d::Expression> operation) {
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::TINYINT)), std::move(operation));
+        };
+        d::vector<d::unique_ptr<d::Expression>> captures;
+        captures.push_back(d::make_uniq<d::BoundReferenceExpression>(target_type, 0));
+        auto operation = bind_native_lambda_invoke(connection_, std::move(position), guard(d::LogicalType::INTEGER, std::move(body)), std::move(captures));
+        result = bind_native_lambda_invoke(connection_, std::move(target), guard(target_type, std::move(operation)), std::move(target_scope.native_captures));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+            result = d::ExpressionBarrier::Wrap(std::move(result));
+    } else if (access.cast<const c::BitwiseNot>(expression) || access.cast<const c::BitwiseCount>(expression)) {
+        const auto child = expression->children()[0];
+        const auto type = child->data_type();
+        if (!expression->resolved() || type.HasAlias() || type.HasExtensionInfo() || child->type_annotations())
+            throw std::invalid_argument("native unary bitwise execution requires prepared unannotated inputs");
+        auto slot = d::make_uniq<d::BoundReferenceExpression>(type, 0);
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        d::unique_ptr<d::Expression> body;
+        if (access.cast<const c::BitwiseNot>(expression)) {
+            arguments.push_back(std::move(slot));
+            body = bind_native_scalar(connection_, "main", "~", std::move(arguments), true);
+        } else {
+            // Spark Long.bitCount sign-extends all signed input widths. Native
+            // bit_count uses the argument's own width, so prepare BIGINT first.
+            // The same native cast maps Boolean to 0/1 without a row evaluator.
+            arguments.push_back(bind_native_cast(connection_, std::move(slot), d::LogicalType::BIGINT));
+            body = bind_native_scalar(connection_, "main", "bit_count", std::move(arguments));
+            if (body->GetReturnType() != d::LogicalType::TINYINT)
+                throw std::logic_error("native BIGINT bit count result differs from TINYINT");
+            body = bind_native_cast(connection_, std::move(body), d::LogicalType::INTEGER);
+        }
+        if (!body->GetReturnType().EqualsIncludingCollation(expression->data_type()))
+            throw std::logic_error("native unary bitwise public result type changed");
+        result = bind_native_lambda_invoke(connection_, compile_child(child), std::move(body));
+    } else if (auto last = access.cast<const c::LastDay>(expression)) {
+        const auto type = last->child()->data_type();
+        if (!last->resolved() || type != d::LogicalType::DATE || type.HasAlias() ||
+                type.HasExtensionInfo() || last->child()->type_annotations())
+            throw std::invalid_argument("LastDay native execution requires prepared DATE input");
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0));
+        auto body = bind_native_scalar(connection_, "main", "last_day", std::move(arguments));
+        if (body->GetReturnType() != d::LogicalType::DATE)
+            throw std::logic_error("LastDay native result differs from DATE");
+        result = bind_native_lambda_invoke(connection_, compile_child(last->child()), std::move(body));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+            result = d::ExpressionBarrier::Wrap(std::move(result));
+    } else if (auto difference = access.cast<const c::DateDiff>(expression)) {
+        if (!difference->resolved()) throw std::invalid_argument("DateDiff requires prepared DATE inputs");
+        for (const auto &child : difference->children()) {
+            const auto type = child->data_type();
+            if (type != d::LogicalType::DATE || type.HasAlias() || type.HasExtensionInfo() || child->type_annotations())
+                throw std::invalid_argument("DateDiff native execution requires qualified DATE inputs");
+        }
+        auto end = compile_child(difference->end_date());
+        CompilationScope end_scope;
+        end_scope.parent = &scope;
+        end_scope.slots = {d::LogicalType::DATE};
+        auto start = compile_bound(difference->start_date(), end_scope);
+        // The inner invoke frame is [start, already-computed end]. Native
+        // subtraction owns day arithmetic, including its sentinel behavior.
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 1));
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0));
+        auto body = bind_native_binary_intrinsic(connection_, c::BinaryArithmeticKind::Subtract, std::move(arguments));
+        if (body->GetReturnType() != d::LogicalType::BIGINT)
+            throw std::logic_error("DateDiff native subtraction result differs from BIGINT");
+        body = bind_native_cast(connection_, std::move(body), d::LogicalType::INTEGER);
+        const auto guard = [&](d::unique_ptr<d::Expression> value) {
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::INTEGER)), std::move(value));
+        };
+        d::vector<d::unique_ptr<d::Expression>> captures;
+        captures.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0));
+        auto operation = bind_native_lambda_invoke(connection_, std::move(start), guard(std::move(body)), std::move(captures));
+        // Source BinaryExpression skips start when end is NULL, and skips
+        // arithmetic when start is NULL. Each non-NULL operand executes once.
+        result = bind_native_lambda_invoke(connection_, std::move(end), guard(std::move(operation)), std::move(end_scope.native_captures));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+            result = d::ExpressionBarrier::Wrap(std::move(result));
+    } else if (auto field = access.cast<const c::GetDateField>(expression)) {
+        const auto input_type=field->child()->data_type();
+        if(!field->resolved() || input_type!=d::LogicalType::DATE || input_type.HasAlias() ||
+            input_type.HasExtensionInfo() || field->child()->type_annotations())
+            throw std::invalid_argument("date field native execution requires prepared DATE input");
+        const char *name=nullptr;
+        switch(field->kind()) {
+        case c::DateFieldKind::Year:name="year";break;
+        case c::DateFieldKind::YearOfWeek:name="isoyear";break;
+        case c::DateFieldKind::Quarter:name="quarter";break;
+        case c::DateFieldKind::Month:name="month";break;
+        case c::DateFieldKind::DayOfMonth:name="day";break;
+        case c::DateFieldKind::DayOfYear:name="dayofyear";break;
+        case c::DateFieldKind::DayOfWeek:name="dayofweek";break;
+        case c::DateFieldKind::WeekDay:name="isodow";break;
+        case c::DateFieldKind::WeekOfYear:name="week";break;
+        case c::DateFieldKind::MonthName:name="monthname";break;
+        case c::DateFieldKind::DayName:name="dayname";break;
+        }
+        if(!name)throw std::invalid_argument("date field native kind is not supported");
+        auto input=compile_child(field->child());
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE,0));
+        auto value=bind_native_scalar(connection_,"main",name,std::move(arguments));
+        const bool text=field->kind()==c::DateFieldKind::MonthName || field->kind()==c::DateFieldKind::DayName;
+        if(text) {
+            if(value->GetReturnType()!=d::LogicalType::VARCHAR)throw std::logic_error("date name native result differs from VARCHAR");
+            // Native fixed English calendar names; the source requests their
+            // three-letter abbreviations. Infinity/NULL propagation stays native.
+            d::vector<d::unique_ptr<d::Expression>> prefix;
+            prefix.push_back(std::move(value));
+            prefix.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(3)));
+            value=bind_native_scalar(connection_,"main","left",std::move(prefix));
+        } else {
+            if(value->GetReturnType()!=d::LogicalType::BIGINT)throw std::logic_error("date field native result differs from BIGINT");
+            if(field->kind()==c::DateFieldKind::DayOfWeek || field->kind()==c::DateFieldKind::WeekDay) {
+                d::vector<d::unique_ptr<d::Expression>> shifted;
+                shifted.push_back(std::move(value));
+                shifted.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+                value=bind_native_binary_intrinsic(connection_,field->kind()==c::DateFieldKind::DayOfWeek?
+                    c::BinaryArithmeticKind::Add:c::BinaryArithmeticKind::Subtract,std::move(shifted));
+            }
+            value=bind_native_cast(connection_,std::move(value),d::LogicalType::INTEGER);
+        }
+        if(value->GetReturnType()!=field->data_type())throw std::logic_error("date field public result type changed");
+        result=bind_native_lambda_invoke(connection_,std::move(input),std::move(value));
     } else if (auto date = access.cast<const c::DateAdd>(expression)) {
         if (!date->resolved()) throw std::invalid_argument("DateAdd requires DATE and prepared day count");
         result = bind_native_date_days(connection_, false, compile_child(date->start_date()), compile_child(date->days()));
@@ -833,17 +1311,48 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow()) result=d::ExpressionBarrier::Wrap(std::move(result));
     } else if (auto arithmetic = access.cast<const c::BinaryArithmetic>(expression)) {
         result = restore_native_binary_arithmetic(connection_, *arithmetic);
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        for (const auto &child : arithmetic->children()) arguments.push_back(compile_child(child));
-        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
-            if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
-                throw std::invalid_argument("native binary arithmetic slot differs from bound input");
-            node = arguments[reference.Index()]->Copy();
-        });
-        // Filters/Join predicates must retain checked arithmetic in their
-        // candidate-row domain. This includes nested and non-offset arithmetic.
-        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && arithmetic->eval_mode()==c::EvalMode::Ansi && result->CanThrow())
-            result=d::ExpressionBarrier::Wrap(std::move(result));
+        if(arithmetic->eval_mode()==c::EvalMode::Try || c::is_bitwise_arithmetic(arithmetic->kind())) {
+            // Spark BinaryArithmetic evaluates each operand before entering
+            // its TRY block. Freeze those values in separate invoke frames;
+            // only the native operation on references may be retried/caught.
+            // Fixed LEGACY bitwise nodes use the same NULL/operand order but
+            // their restored operation has no TRY wrapper.
+            const auto output_type=result->GetReturnType();
+            auto left=compile_child(arithmetic->left());
+            const auto left_type=left->GetReturnType();
+            CompilationScope left_scope;left_scope.parent=&scope;left_scope.slots={left_type};
+            auto right=compile_bound(arithmetic->right(),left_scope);
+            const auto right_type=right->GetReturnType();
+            d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node) {
+                const auto index=reference.Index();
+                if(index>1 || !reference.GetReturnType().EqualsIncludingCollation(index?right_type:left_type))
+                    throw std::invalid_argument("native guarded arithmetic slot differs from bound operand");
+                // The inner frame is [right, already-computed left].
+                node=d::make_uniq<d::BoundReferenceExpression>(reference.GetReturnType(),index?0:1);
+            });
+            const auto guard=[&](const d::LogicalType &type,d::unique_ptr<d::Expression> body) {
+                auto is_null=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);
+                is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(type,0));
+                return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                    d::make_uniq<d::BoundConstantExpression>(d::Value(output_type)),std::move(body));
+            };
+            d::vector<d::unique_ptr<d::Expression>> captures;
+            captures.push_back(d::make_uniq<d::BoundReferenceExpression>(left_type,0));
+            auto operation=bind_native_lambda_invoke(connection_,std::move(right),guard(right_type,std::move(result)),std::move(captures));
+            result=bind_native_lambda_invoke(connection_,std::move(left),guard(left_type,std::move(operation)),std::move(left_scope.native_captures));
+        } else {
+            d::vector<d::unique_ptr<d::Expression>> arguments;
+            for (const auto &child : arithmetic->children()) arguments.push_back(compile_child(child));
+            d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
+                if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
+                    throw std::invalid_argument("native binary arithmetic slot differs from bound input");
+                node = arguments[reference.Index()]->Copy();
+            });
+            // Filters/Join predicates must retain checked arithmetic in their
+            // candidate-row domain. This includes nested and non-offset arithmetic.
+            if ((preserve_checked_arithmetic_ || scope.boolean_context()) && arithmetic->eval_mode()==c::EvalMode::Ansi && result->CanThrow())
+                result=d::ExpressionBarrier::Wrap(std::move(result));
+        }
     } else if (auto arithmetic = access.cast<const c::UnaryArithmeticExpression>(expression)) {
         result = restore_native_unary_arithmetic(connection_, *arithmetic);
         auto child = compile_child(arithmetic->child());
@@ -926,11 +1435,61 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         const auto rebound = bind_in(in);
         if (!(rebound->native_binding() == in->native_binding())) throw std::invalid_argument("In native binding changed after analysis");
         d::vector<d::unique_ptr<d::Expression>> children;
-        // Current empty-list behavior never evaluates its value expression.
-        // Still compile it to validate its description/environment, then let
-        // native lowering discard it. No planning-time evaluation occurs.
+        // Compile all descriptions even for an empty list or an unreachable
+        // candidate; this validates bindings without evaluating query values.
         for (const auto &child : in->children()) children.push_back(compile_child(child));
-        result = bind_native_in(connection_, std::move(children), in->legacy_null_in_empty_behavior());
+        const auto facts = *rebound->native_binding();
+        bool eager_safe = facts.consistent && !facts.volatile_expression && !facts.can_throw;
+        for (size_t i = 1; i < children.size(); ++i)
+            eager_safe = eager_safe && children[i]->IsConsistent() && !children[i]->IsVolatile() && !children[i]->CanThrow();
+        if (in->list().empty() || eager_safe) {
+            // Total, pure candidates have no observable skipped work. Keep the
+            // native IN operator, including its normal optimizer/hash lowering.
+            result = bind_native_in(connection_, std::move(children), in->legacy_null_in_empty_behavior());
+        } else {
+            // Spark predicates.scala In evaluates value once, then reaches each
+            // candidate in order until a match; NULL value skips the whole list.
+            // Only native CASE/invoke/IN compute values. Scope captures below
+            // are references to existing inputs, never eager candidate results.
+            const auto type = in->value()->data_type();
+            auto value = std::move(children[0]);
+            CompilationScope value_scope;
+            value_scope.parent = &scope;
+            value_scope.slots = {type};
+            d::vector<d::unique_ptr<d::Expression>> candidates;
+            for (const auto &candidate : in->list()) candidates.push_back(compile_bound(candidate, value_scope));
+            d::unique_ptr<d::Expression> remaining = d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false));
+            for (size_t i = candidates.size(); i > 0; --i) {
+                d::vector<d::unique_ptr<d::Expression>> pair;
+                pair.push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+                pair.push_back(std::move(candidates[i - 1]));
+                auto matched = bind_native_in(connection_, std::move(pair), in->legacy_null_in_empty_behavior());
+                // The continuation executes inside [match, outer slots...].
+                // Native iterators leave nested lambda-local references alone.
+                d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(remaining, [&](auto &reference, auto &node) {
+                    if (reference.Index() >= value_scope.slots.size() ||
+                            !reference.GetReturnType().EqualsIncludingCollation(value_scope.slots[reference.Index()]))
+                        throw std::logic_error("ordered IN continuation input layout differs");
+                    node = d::make_uniq<d::BoundReferenceExpression>(reference.GetReturnType(), reference.Index() + 1);
+                });
+                auto match_slot = [] { return d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::BOOLEAN, 0); };
+                auto otherwise = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR,
+                    match_slot(), std::move(remaining));
+                auto body = d::make_uniq<d::BoundCaseExpression>(match_slot(),
+                    d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true)), std::move(otherwise));
+                d::vector<d::unique_ptr<d::Expression>> captures;
+                for (size_t slot = 0; slot < value_scope.slots.size(); ++slot)
+                    captures.push_back(d::make_uniq<d::BoundReferenceExpression>(value_scope.slots[slot], slot));
+                remaining = bind_native_lambda_invoke(connection_, std::move(matched), std::move(body), std::move(captures));
+            }
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+            auto body = d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::BOOLEAN)), std::move(remaining));
+            result = bind_native_lambda_invoke(connection_, std::move(value), std::move(body), std::move(value_scope.native_captures));
+            if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+                result = d::ExpressionBarrier::Wrap(std::move(result));
+        }
     } else if (auto negation = access.cast<const c::Not>(expression)) {
         auto native = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_NOT,d::LogicalType::BOOLEAN);
         native->GetChildrenMutable().push_back(compile_child(negation->child()));
@@ -980,10 +1539,14 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         result = bind_native_array_item(connection_, std::move(child), std::move(ordinal),
             scope.slots, item->fail_on_error());
     } else if (auto map = access.cast<const c::GetMapValue>(expression)) {
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        arguments.push_back(compile_child(map->child()));
-        arguments.push_back(compile_child(map->key()));
-        result = bind_native_scalar(connection_, "main", "map_extract_value", std::move(arguments));
+        // GetMapValue and MAP ElementAt share source NULL/missing-key
+        // semantics. Reuse the existing scoped adapter so a NULL map skips a
+        // failing or volatile key expression instead of evaluating both eagerly.
+        auto collection = compile_child(map->child());
+        auto key = compile_child(map->key());
+        const auto lookup = c::NodeFactory<c::ElementAt>::make(access, map->child(), map->key(),
+            c::PlanningBorrow<const c::Literal>{}, false);
+        result = bind_native_element_at(connection_, *lookup, std::move(collection), std::move(key), scope.slots);
     } else if (auto field = access.cast<const c::GetArrayStructFields>(expression)) {
         const auto input_type = field->child()->data_type();
         if (input_type.id() != d::LogicalTypeId::LIST && input_type.id() != d::LogicalTypeId::ARRAY)

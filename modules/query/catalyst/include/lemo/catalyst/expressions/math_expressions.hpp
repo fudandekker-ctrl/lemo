@@ -22,6 +22,62 @@
 #include "lemo/catalyst/expressions/support_query_context.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 namespace lemo::catalyst {
+enum class BitShiftKind { Left, Right, RightUnsigned };
+template<BitShiftKind Kind> class BitShiftExpression;
+class BitShiftOperation : public ImplicitCastInputTypesExpression<BinaryExpression> {
+    using Shape = ImplicitCastInputTypesExpression<BinaryExpression>;
+    template<BitShiftKind> friend class BitShiftExpression;
+    BitShiftOperation(PlanningOwnerAccess &access, PreparedOrigin &&origin, PreparedChildren &&children) noexcept
+        : Shape(access, std::move(origin), std::move(children)) {}
+public:
+    virtual BitShiftKind kind() const = 0;
+    virtual std::string symbol() const = 0;
+    InputTypes input_types() const override {
+        return {NativeInputType::one_of({NativeInputType::exact(duckdb::LogicalType::INTEGER),
+            NativeInputType::exact(duckdb::LogicalType::BIGINT)}), NativeInputType::exact(duckdb::LogicalType::INTEGER)};
+    }
+    duckdb::LogicalType data_type() const override { return left()->data_type(); }
+    bool nullable() const override { return true; }
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string sql() const override {
+        const auto alias = get_tag_value(TreeNodeTag<std::string>{"functionAliasName"});
+        if (alias && *alias == symbol()) return "(" + left()->sql() + " " + symbol() + " " + right()->sql() + ")";
+        return Expression::sql();
+    }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+};
+template<BitShiftKind Kind> class BitShiftExpression final : public BitShiftOperation {
+    static_assert(Kind == BitShiftKind::Left || Kind == BitShiftKind::Right || Kind == BitShiftKind::RightUnsigned,
+        "closed bit shift kind");
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
+    friend struct NodeFactory<BitShiftExpression>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr left, Ptr right) {
+        auto origin = capture_origin();
+        auto children = BinaryLike<Expression>::prepare_children(access, Children{std::move(left), std::move(right)});
+        return {std::move(origin), std::move(children)};
+    }
+public:
+    BitShiftExpression(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : BitShiftOperation(access, std::move(args.origin), std::move(args.children)) {}
+    BitShiftKind kind() const override { return Kind; }
+    std::string symbol() const override { return Kind == BitShiftKind::Left ? "<<" : Kind == BitShiftKind::Right ? ">>" : ">>>"; }
+    std::string node_name() const override { return Kind == BitShiftKind::Left ? "ShiftLeft" : Kind == BitShiftKind::Right ? "ShiftRight" : "ShiftRightUnsigned"; }
+protected:
+    Ptr copy_with_children(Children children) const override {
+        if (children.size() != 2) throw std::invalid_argument("bit shift child arity");
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<BitShiftExpression>::make(access, children[0], children[1]);
+    }
+};
+using ShiftLeft = BitShiftExpression<BitShiftKind::Left>;
+using ShiftRight = BitShiftExpression<BitShiftKind::Right>;
+using ShiftRightUnsigned = BitShiftExpression<BitShiftKind::RightUnsigned>;
 enum class UnaryMathKind { Acos, Asin, Atan, Cbrt, Ceil, Cos, Sec, Cosh, Acosh, Exp, Expm1, Floor, Log, Log2, Log10, Log1p, Rint, Signum, Sin, Csc, Sinh, Asinh, Sqrt, Tan, Cot, Tanh, Atanh, ToDegrees, ToRadians };
 const char *unary_math_source_name(UnaryMathKind);
 class NativeUnaryMathDefinition : public NativeScalarFunction {

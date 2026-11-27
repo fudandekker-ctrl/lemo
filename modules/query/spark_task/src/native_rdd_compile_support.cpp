@@ -89,6 +89,25 @@ void qualify_take_ordered_final_output(const NativeTakeOrderedPlanningRDD &rdd) 
 }
 } // namespace native_rdd_compile_detail
 
+void qualify_native_collection_final_output(const NativeBatchPlanningRDD &rdd) {
+    auto access = e::CurrentAccess::get();
+    if (const auto collect = access.cast<const NativeCollectLimitPlanningRDD>(rdd.self())) {
+        const auto actual = access.cast<const e::CollectLimitExec>(rdd.region());
+        require(actual && collect->phase_binding() && collect->phase_binding()->scope() == NativeCollectLimitScope::Final,
+            "native Collect computed output requires its actual Final phase");
+        collect->phase_binding()->validate(*actual, *collect->parent());
+    } else if (const auto tail = access.cast<const NativeCollectTailPlanningRDD>(rdd.self())) {
+        const auto actual = access.cast<const e::CollectTailExec>(rdd.region());
+        require(actual && tail->phase_binding() && tail->phase_binding()->scope() == NativeCollectTailScope::Final,
+            "native Tail computed output requires its actual Final phase");
+        tail->phase_binding()->validate(*actual, *tail->parent());
+    } else throw std::invalid_argument("native collection output requires an actual Collect or Tail RDD");
+    const auto layout = native_rdd_output_layout(rdd.self());
+    layout->validate(rdd, native_rdd_task_output_schema(rdd));
+    require(rdd.get_num_partitions() == 1 && same_attributes(layout->business_attributes(), rdd.region()->output()),
+        "native collection Final output differs from its actual public singleton result");
+}
+
 namespace native_rdd_compile_detail {
 bool same_key_reference(const c::Attribute &reference, const c::Attribute &input) {
     // FinishAnalysis removes SubqueryAlias nodes without rewriting reference
@@ -143,7 +162,7 @@ void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD
     }
     if (const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(rdd)) {
         window->validate();
-        if(window->window_binding()->hash_binding() && !e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()))
+        if(window->window_binding()->direct_hash_input())
             collect_correspondence(window->parent(),node->children()[0],result,leaves_only);
         else result.push_back({node->children()[0],window->parent()});
         return;

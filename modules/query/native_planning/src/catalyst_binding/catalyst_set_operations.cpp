@@ -1,22 +1,54 @@
 #include "lemo/native_planning/catalyst_set_operations.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/distribution.hpp"
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 namespace lemo {
 namespace c = catalyst;
 c::PlanningBorrow<const c::Literal> native_null_safe_join_default_literal(const c::Expression::Ptr &key) {
     if (!key || !key->resolved() || key->data_type().HasAlias() || key->type_annotations() ||
-            (key->data_type() != duckdb::LogicalType::INTEGER && key->data_type() != duckdb::LogicalType::BIGINT))
-        throw std::invalid_argument("native NULL-safe Join default requires its qualified INTEGER/BIGINT key");
+            !native_join_hash_type(key->data_type(), true) || key->data_type()==duckdb::LogicalType::UUID ||
+            key->data_type()==duckdb::LogicalType::TIMESTAMP_TZ)
+        throw std::invalid_argument("native NULL-safe Join default requires a qualified scalar key");
+    const auto type=key->data_type();
+    auto value=type.id()==duckdb::LogicalTypeId::VARCHAR?duckdb::Value(std::string{}):
+        type.id()==duckdb::LogicalTypeId::BLOB?duckdb::Value::BLOB_RAW(std::string{}):
+        duckdb::Value::Numeric(type,int64_t(0));
+    // The paired IsNull component distinguishes NULL from a real zero/empty
+    // value. Keep the native type, including DECIMAL width and scale.
+    if(value.IsNull() || !value.type().EqualsIncludingCollation(type))
+        throw std::invalid_argument("native NULL-safe Join sentinel changed its type or NULL contract");
     auto access = c::CurrentAccess::get();
-    return c::NodeFactory<c::Literal>::make(access,
-        duckdb::Value::Numeric(key->data_type(), int64_t(0)));
+    return c::NodeFactory<c::Literal>::make(access,std::move(value));
+}
+bool native_direct_grouping_key_attributes(duckdb::Connection &connection, const c::LogicalPlan::Attributes &keys) {
+    if (keys.empty()) return false;
+    auto access = c::CurrentAccess::get();
+    CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+    for (const auto &key : keys) {
+        if (!key || !access.cast<const c::AttributeReference>(key) || !key->resolved()) return false;
+        const auto type = key->data_type();
+        if (!native_join_hash_type(type, true) || type.HasAlias() || key->type_annotations() ||
+                type.id() == duckdb::LogicalTypeId::UUID || type.id() == duckdb::LogicalTypeId::TIMESTAMP_TZ)
+            return false;
+        // Match the actual Planner/RDD direct scalar grouping domain. A plain
+        // VARCHAR may still require a session-default collation transform.
+        const auto equality = compiler.bind_equality(c::NodeFactory<c::EqualTo>::make(access, key, key));
+        const auto &facts = equality->native_binding();
+        if (!facts || !facts->consistent || facts->volatile_expression || facts->can_throw)
+            throw std::invalid_argument("set-operation equality is inconsistent or observable");
+        auto grouped = prepare_native_grouping_key(connection,
+            duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0));
+        const auto *reference = dynamic_cast<const duckdb::BoundReferenceExpression *>(grouped.key.get());
+        if (grouped.requires_representative || !facts->non_null_inputs_produce_non_null || !reference ||
+                reference->Index() != 0 || !reference->GetReturnType().EqualsIncludingCollation(type))
+            return false;
+    }
+    return true;
 }
 void NativeSetOperationBackend::validate_all_keys(const c::LogicalPlan::Attributes &keys) const {
-    for (const auto &key : keys) {
-        const auto type = key->data_type();
-        if (!type.IsIntegral() || type.HasAlias())
-            throw std::invalid_argument("ALL set-operation key domain requires native representative-value equivalence qualification");
-    }
+    if (!native_direct_grouping_key_attributes(*owner(), keys))
+        throw std::invalid_argument("ALL set-operation keys require a nonempty qualified direct scalar grouping tuple");
 }
 
 execution::PlanningBorrow<const c::AggregateFunction> NativeSetOperationBackend::first(c::Expression::Ptr e) const { return bind_native_first(*owner(), std::move(e), false); }

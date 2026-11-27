@@ -7,7 +7,7 @@ namespace e = execution;
 namespace c = catalyst;
 namespace d = duckdb;
 using Correspondence = std::vector<NativeRDDTaskInput>;
-enum class NativeRegionLineage { None, LocalSort, HashShuffle, FinalAggregate };
+enum class NativeRegionLineage { None, LocalSort, HashShuffle, FinalAggregate, HashOutput };
 void require(bool value,const char *message);
 bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right);
 bool same_native_output_slot(const NativeBatchPlanningRDD &owner, size_t left, size_t right);
@@ -36,6 +36,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         const std::optional<Schema> &storage_schema,NativeRegionLineage lineage);
 NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregatePlanningRDD &rdd,
         const std::optional<Schema> &storage_schema,NativeRegionLineage lineage);
-void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Attributes &input);
+void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Attributes &input,
+    bool allow_equivalent_attributes = false);
 void metadata(const e::window::WindowExec &node);
 } // namespace lemo::native_rdd_compile_detail

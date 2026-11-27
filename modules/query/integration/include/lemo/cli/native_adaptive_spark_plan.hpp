@@ -95,6 +95,7 @@ protected:
     execution::SparkPlan::Ptr prepared_shuffle_stage(execution::SparkPlan::Ptr) const override;
     bool can_restore_admitted_read(execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec>) const override;
     PhysicalRules preprocessing_rules() const override;
+    PhysicalRules query_stage_preparation_rules() const override;
     void validate_reoptimized_plan(execution::SparkPlan::Ptr) const override;
     execution::SparkPlan::Ptr exchange_with_child(execution::PlanningBorrow<const execution::exchange::Exchange>, execution::SparkPlan::Ptr) const override;
     execution::SparkPlan::Ptr apply_post_stage_creation_rules(execution::SparkPlan::Ptr, bool) const override;

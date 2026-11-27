@@ -21,6 +21,7 @@
 #include "lemo/catalyst/expressions/complex_type_creator.hpp"
 #include "lemo/catalyst/expressions/conditional_expression.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include <limits>
 
@@ -79,6 +80,14 @@ Expression::Ptr ConstantFolding::constant_folding(const Expression::Ptr &express
         const auto rows = subquery->plan()->max_rows();
         if (rows && *rows == 0) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access,
             duckdb::Value(subquery->data_type()), subquery->type_annotations()); }();
+    }
+    if (const auto math = CurrentAccess::get().cast<const BinaryMathExpression>(expression);
+            math && math->binding_matches_input() && math->natural_log()) {
+        // The native ln binding authenticates the EulerNumber left-node
+        // identity. Preserve that analyzed marker rather than changing the
+        // frozen ln kernel into a general log(base, value) after folding E.
+        auto rewritten = math->with_new_children({math->left(), constant_folding(math->right(), conditional)});
+        return rewritten->foldable() ? try_fold(rewritten, conditional) : rewritten;
     }
     auto rewritten = expression->map_children([&](const auto &child) { return constant_folding(child, conditional); });
     return rewritten->foldable() ? try_fold(rewritten, conditional) : rewritten;

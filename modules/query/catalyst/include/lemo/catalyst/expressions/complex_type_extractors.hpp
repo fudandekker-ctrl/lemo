@@ -95,6 +95,7 @@ public:
     GetArrayStructFields(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : ExtractValueExpression<UnaryExpression>(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     const StructField &field() const { return fields_.get<0>().get(); }
+    TypeCheckResult check_input_data_types() const override;
     int32_t ordinal() const { return fields_.get<1>(); }
     int32_t num_fields() const { return fields_.get<2>(); }
     bool contains_null() const { return fields_.get<3>(); }

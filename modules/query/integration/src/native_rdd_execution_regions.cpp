@@ -58,7 +58,7 @@ bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::A
 }
 
 e::PlanningBorrow<const NativeShuffledPlanningRDD> window_hash_reader(const e::PlanningBorrow<const NativeWindowPlanningRDD> &window) {
-    if(!window || !window->window_binding()->hash_binding())return {};
+    if(!window || !window->window_binding()->direct_hash_input())return {};
     window->validate();
     if(e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()))return {};
     const auto inputs=window->task_inputs();
@@ -220,9 +220,9 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
     const auto hash=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region());
     const auto merge=e::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(join->region());
     require(physical && !physical->is_skew_join() &&
-        ((merge && (e::CurrentAccess::get().cast<const c::Inner>(merge->join_type()) || e::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()) ||
+        ((merge && (e::CurrentAccess::get().cast<const c::InnerLike>(merge->join_type()) || e::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()) ||
             e::CurrentAccess::get().cast<const c::RightOuter>(merge->join_type()) || e::CurrentAccess::get().cast<const c::FullOuter>(merge->join_type()) || c::LeftSemiOrAnti::unapply(merge->join_type()))) ||
-         (hash && (e::CurrentAccess::get().cast<const c::Inner>(hash->join_type()) ||
+         (hash && (e::CurrentAccess::get().cast<const c::InnerLike>(hash->join_type()) ||
             e::CurrentAccess::get().cast<const c::LeftOuter>(hash->join_type()) ||
             (e::CurrentAccess::get().cast<const c::RightOuter>(hash->join_type()) && hash->build_side()==c::BuildLeft) ||
             e::CurrentAccess::get().cast<const c::FullOuter>(hash->join_type()) ||
@@ -355,7 +355,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 physical=physical->children()[0];boundary=coalesced->parent();continue;
             }
             if (const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(boundary);
-                    collect && find_native_partition_input(*collect)) {
+                    collect && boundary==current && find_native_partition_input(*collect)) {
                 require(boundary==current && region.steps.empty(), "source Collect must be its actual phase root");
                 const auto actual=e::CurrentAccess::get().cast<const e::CollectLimitExec>(physical);
                 require(bool(actual), "source Collect lost its actual physical phase");
@@ -455,7 +455,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 local->scan()->fast_equals(*physical) && local->dependencies()->empty(),
                 "native LocalTableScan EP requires its actual leaf");
             const auto count=local->slice_count();const auto parallelism=local->leaf_node_default_parallelism();
-            require((!physical->output().empty() || !count) && !local->scan()->get_stream() &&
+            require(!local->scan()->get_stream() &&
                 local->slice_offset()==0 && (!local->native_data() || count==local->native_data()->row_count()) &&
                 count==local->scan()->row_count() &&
                 (!count || parallelism>0),
@@ -482,18 +482,16 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 region.parents={scoped_visit(reader?reader->parent():candidate->parent())};
             }
         } else if (const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(boundary)) {
-            require((current==root || (current==window && native_window_input(*root)==window)) &&
-                native_window_input(*current)==window,
+            require(native_window_input(*current)==window,
                 "native Window EP requires its actual deterministic Project/Filter root chain");
             window->validate();one_to_one(window,window->parent());
             const auto actual=e::CurrentAccess::get().cast<const e::window::WindowExec>(physical);
             require(actual && window->window_binding(),"native Window EP lost its actual binding");
             const auto hash_reader=window_hash_reader(window);
             if(hash_reader)validate_shuffle(hash_reader);
-            require(hash_reader || e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()) || (actual->partition_spec().empty() &&
-                bool(e::CurrentAccess::get().cast<const c::SinglePartition>(actual->child()->output_partitioning())) &&
+            require(window->window_binding()->hash_binding() || (actual->partition_spec().empty() &&
                 window->get_num_partitions()==1 && window->parent()->get_num_partitions()==1),
-                "native Window EP requires its actual complete Single or ordinary Hash parent");
+                "native Window EP requires its actual complete Single or authenticated Hash parent");
             window->window_binding()->validate(*actual,*window->parent());
             require((window->window_binding()->input_layout()->owner() ? &*window->window_binding()->input_layout()->owner() : nullptr)==(window->parent() ? &*window->parent() : nullptr),
                 "native Window EP input layout belongs to another RDD");
@@ -527,7 +525,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         } else if(e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(boundary->region())) {
             const auto body=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary);
             require(body && native_full_outer_input(*current)==body,"Full BNLJ lost its actual complete-input phase");
-            NativeNarrowPlanningRDD::validate_input(body->region(),body->parent(),{},{},body->services(),body->context());
+            body->validate();
             if(current!=body) {
                 require(!region.steps.empty(),"Full BNLJ consumer lost its local steps");
                 gray.erase({scope,&*boundary});path.pop_back();region.parents={scoped_visit(body)};
@@ -575,19 +573,35 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 region.parents={scoped_visit(reader->parent())};
             } else if(!find_native_partition_input(*topk->parent()))region.parents={scoped_visit(topk->parent())};
         } else if (const auto tail=e::CurrentAccess::get().cast<const NativeCollectTailPlanningRDD>(boundary)) {
-            require(current == boundary && region.steps.empty(), "Tail phases cannot acquire unrelated local steps");
             one_to_one(tail, tail->parent());
             const auto actual = e::CurrentAccess::get().cast<const e::CollectTailExec>(tail->region());
             require(actual && tail->phase_binding(), "Tail lost its actual typed phase");
             tail->phase_binding()->validate(*actual, *tail->parent());
-            region.parents = {scoped_visit(tail->parent())};
+            if(current!=tail) {
+                qualify_native_collection_final_output(*tail);
+                for(const auto &step:region.steps)
+                    require(::lemo::is_native_projection(step) || e::CurrentAccess::get().cast<const e::FilterExec>(step),
+                        "Tail Final cutoff requires actual Project/Filter consumers");
+                gray.erase({scope,&*tail});path.pop_back();region.parents={scoped_visit(tail)};
+            } else {
+                require(region.steps.empty(), "Tail phase acquired unrelated local steps");
+                region.parents={scoped_visit(tail->parent())};
+            }
         } else if (const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(boundary)) {
-            require(current == boundary && region.steps.empty(), "native Collect phases cannot acquire unrelated local steps");
             one_to_one(collect,collect->parent());
             const auto actual=e::CurrentAccess::get().cast<const e::CollectLimitExec>(collect->region());
             require(actual && collect->phase_binding(), "native Collect requires its actual typed phase");
             collect->phase_binding()->validate(*actual,*collect->parent());
-            region.parents={scoped_visit(collect->parent())};
+            if(current!=collect) {
+                qualify_native_collection_final_output(*collect);
+                for(const auto &step:region.steps)
+                    require(::lemo::is_native_projection(step) || e::CurrentAccess::get().cast<const e::FilterExec>(step),
+                        "Collect Final cutoff requires actual Project/Filter consumers");
+                gray.erase({scope,&*collect});path.pop_back();region.parents={scoped_visit(collect)};
+            } else {
+                require(region.steps.empty(), "Collect phase acquired unrelated local steps");
+                region.parents={scoped_visit(collect->parent())};
+            }
         } else if (const auto cartesian=e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(boundary)) {
             validate_cartesian(cartesian);
             if(current!=cartesian) {

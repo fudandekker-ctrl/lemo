@@ -69,9 +69,19 @@ void validate_native_batch_preparation_output(const SparkPlan::Ptr &,
 // use prepare_native_batch_plan so capability and physical checks cannot be
 // forgotten. EnsureRequirements is present even with all optional cleanup off.
 NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPreparationOptions & = {});
-// Existing native slot adaptation, shared by ordinary and adaptive preparation.
+// Native Join orientation/key-slot adaptation, shared by ordinary and adaptive preparation.
 // Idempotent; it retains public output identities and runs before requirements.
 SparkPlan::Ptr prepare_native_expression_keys(const SparkPlan::Ptr &);
+// After physical requirements/cleanup, split mixed frames into existing
+// WindowExec operators over one argument projection at the prepared input.
+// The final projection preserves the original public output and identities.
+SparkPlan::Ptr prepare_native_window_frames(const SparkPlan::Ptr &);
+PlanningBorrow<const catalyst::Rule<SparkPlan>> native_window_frame_preparation();
+// Window publishes source PP ordering, but its native materialized output does
+// not certify EP ordering. Restore a real local Sort before an ordered Limit.
+// Run after source cleanup, including AQE preparations/optimizations.
+SparkPlan::Ptr prepare_native_window_consumers(const SparkPlan::Ptr &);
+PlanningBorrow<const catalyst::Rule<SparkPlan>> native_window_consumer_preparation();
 // Safe bounded entry: preflight -> mandatory native expression-key slots ->
 // source fold/logging -> postflight. Slot preparation is independent of optional rules.
 // No arbitrary rule injection; QueryExecution retains phase/tracker ownership

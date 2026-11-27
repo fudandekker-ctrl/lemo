@@ -48,4 +48,10 @@ Expression::Ptr DateTimeOperationsTypeCoercion::apply(const Expression::Ptr &exp
 Expression::Ptr AnsiDateTimeOperationsTypeCoercion::apply(const Expression::Ptr &expression) const {
     return coerce_date_start(expression, false, [this](auto child, auto type) { return cast(std::move(child), std::move(type)); });
 }
+Expression::Ptr AnsiGetDateFieldOperationsTypeCoercion::apply(const Expression::Ptr &expression) const {
+    if (!expression) throw std::invalid_argument("null date field coercion expression");
+    const auto field = CurrentAccess::get().cast<const GetDateField>(expression);
+    if (!field || !timestamp_type(field->child()->data_type())) return expression;
+    return expression->with_new_children({cast(field->child(), duckdb::LogicalType::DATE)});
+}
 } // namespace lemo::catalyst

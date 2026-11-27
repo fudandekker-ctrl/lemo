@@ -12,10 +12,12 @@
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
+#include <duckdb/function/lambda_functions.hpp>
 #include <duckdb/function/scalar/generic_common.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <stdexcept>
+#include <unordered_map>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/expression_binder.hpp>
 #include <duckdb/planner/binder.hpp>
@@ -23,6 +25,8 @@
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_case_expression.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_lambda_expression.hpp>
 
 namespace lemo {
 namespace d = duckdb;
@@ -134,6 +138,107 @@ d::unique_ptr<d::Expression> bind_native_scalar(d::Connection &connection,
     });
     require(bool(result), "native semantic binding produced no expression");
     return result;
+}
+d::unique_ptr<d::Expression> bind_native_error(d::Connection &connection, d::unique_ptr<d::Expression> message) {
+    require(message && message->GetReturnType() == d::LogicalType::VARCHAR, "native error requires a VARCHAR message");
+    d::unique_ptr<d::Expression> result;
+    connection.context->RunFunctionInTransaction([&] {
+        auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
+            d::QualifiedName("system", "main", "error"));
+        auto function = entry.functions.GetFunctionByArguments(*connection.context, {d::LogicalType::VARCHAR});
+        require(bool(function), "native system error overload is unavailable");
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(std::move(message));
+        d::FunctionBinder binder(*connection.context);
+        result = binder.BindScalarFunction(function, std::move(arguments), false);
+    });
+    require(bool(result), "native system error binding produced no expression");
+    return result;
+}
+bool native_try_child_is_repeatable(d::Connection &connection, const d::Expression &expression) {
+    d::shared_ptr<const d::ScalarFunction> error;
+    connection.context->RunFunctionInTransaction([&] {
+        auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
+            d::QualifiedName("system", "main", "error"));
+        error = entry.functions.GetFunctionByArguments(*connection.context, {d::LogicalType::VARCHAR});
+    });
+    require(bool(error), "native TRY requires its system error identity");
+    std::unordered_map<std::string, d::ScalarFunctionSet> lambda_functions;
+    const auto propagated_lambda_volatility = [&](const d::BoundScalarFunction &actual) {
+        const auto &name = actual.GetName().GetIdentifierName();
+        // These fixed stateless wrappers propagate their executable lambda's
+        // volatility at bind/restore time. Qualify their native identity before
+        // distinguishing that propagation from intrinsically volatile work.
+        if (name != "invoke" && name != "list_transform" && name != "list_filter" && name != "list_reduce") return false;
+        auto found = lambda_functions.find(name);
+        if (found == lambda_functions.end()) {
+            connection.context->RunFunctionInTransaction([&] {
+                auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
+                    d::QualifiedName("system", "main", actual.GetName()));
+                found = lambda_functions.emplace(name, entry.functions).first;
+            });
+        }
+        for (const auto &prototype : found->second.functions) {
+            if (prototype->GetStability() == d::FunctionStability::VOLATILE ||
+                    !(actual.GetCallbacks() == prototype->GetCallbacks())) continue;
+            auto properties = actual.GetProperties();
+            properties.stability = prototype->GetStability();
+            if (properties == prototype->GetProperties()) return true;
+        }
+        return false;
+    };
+    const auto repeatable = [&](const auto &self, const d::Expression &node) -> bool {
+        if (node.GetExpressionClass() == d::ExpressionClass::BOUND_SUBQUERY) return false;
+        const auto *function = dynamic_cast<const d::BoundFunctionExpression *>(&node);
+        const bool has_lambda = function && function->Function().HasBindLambdaCallback();
+        if (function) {
+            const auto &actual = function->Function();
+            if (actual.GetStability() == d::FunctionStability::VOLATILE) {
+                // error.cpp marks this pure throw volatile to prevent folding
+                // and movement. Preserve that flag in the actual plan. Only
+                // identical native callbacks/properties/signature qualify;
+                // an error-named UDF or volatile message does not qualify.
+                const bool pure_error = actual.GetName() == error->GetName() && !function->BindInfo() &&
+                        actual.GetReturnType() == error->GetReturnType() &&
+                        actual.GetArguments() == error->GetArguments() &&
+                        actual.GetCallbacks() == error->GetCallbacks() &&
+                        actual.GetProperties() == error->GetProperties() &&
+                        function->GetChildren().size() == 1 &&
+                        function->GetChildren()[0]->GetReturnType() == d::LogicalType::VARCHAR;
+                if (!pure_error && !(has_lambda && propagated_lambda_volatility(actual))) return false;
+            }
+            if (has_lambda) {
+                if (!function->BindInfo()) return false;
+                const auto body = function->BindInfo()->Cast<d::LambdaFunctionData>().GetLambdaExpression();
+                if (body && !self(self, *body)) return false;
+            }
+        } else if (const auto *lambda = dynamic_cast<const d::BoundLambdaExpression *>(&node)) {
+            if (!lambda->LambdaExpr() || !self(self, *lambda->LambdaExpr())) return false;
+            for (const auto &capture : lambda->Captures()) if (!self(self, *capture)) return false;
+            return true;
+        } else {
+            // These nodes only inherit volatility from their children. Keep
+            // the original rejection for unknown native volatile node kinds.
+            switch (node.GetExpressionClass()) {
+            case d::ExpressionClass::BOUND_CASE: case d::ExpressionClass::BOUND_CAST:
+            case d::ExpressionClass::BOUND_COMPARISON: case d::ExpressionClass::BOUND_CONJUNCTION:
+            case d::ExpressionClass::BOUND_OPERATOR: break;
+            default: if (node.IsVolatile()) return false; break;
+            }
+        }
+        bool safe = true;
+        d::ExpressionIterator::EnumerateChildren(node, [&](const d::Expression &child) {
+            // The executable body was checked through LambdaFunctionData,
+            // as in native IsVolatile. Do not walk its retained serde copy
+            // twice at every nesting level; captures remain real arguments.
+            const auto *lambda = has_lambda ? dynamic_cast<const d::BoundLambdaExpression *>(&child) : nullptr;
+            if (lambda) {
+                for (const auto &capture : lambda->Captures()) if (!self(self, *capture)) safe = false;
+            } else if (!self(self, child)) safe = false;
+        });
+        return safe;
+    };
+    return repeatable(repeatable, expression);
 }
 d::unique_ptr<d::Expression> bind_native_struct(d::Connection &connection, const std::vector<std::string> &names,
     d::vector<d::unique_ptr<d::Expression>> values) {

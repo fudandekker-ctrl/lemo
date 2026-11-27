@@ -16,7 +16,15 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/expressions/string_expressions.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 namespace lemo::catalyst {
+Base64::GCArgs Base64::prepare(PlanningOwnerAccess &access, Ptr child, std::optional<bool> chunk) {
+    const bool selected=chunk?*chunk:sql::internal::SQLConf::get()->chunk_base64_string_enabled();
+    auto origin=capture_origin();
+    const auto replacement=NodeFactory<Base64Encode>::make(access,child,selected);
+    auto children=UnaryLike<RuntimeReplaceable>::prepare_children(access,Children{std::move(child)});
+    return {std::move(origin),std::move(children),Fields(std::make_tuple(access.member(replacement)))};
+}
 bool CaseConversionExpression::binding_matches_input() const {
     if(!this->function() || !child()->resolved() || this->function()->kind()!=kind())return false;
     const auto inputs=this->function()->input_types();

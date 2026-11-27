@@ -1,0 +1,260 @@
+#include "aqe_replan_fixture.hpp"
+#include "lemo/cli/native_adaptive_result_action.hpp"
+#include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
+#include "lemo/master/materialization.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/native_planning/analysis.hpp"
+#include "lemo/plan/source_binding.hpp"
+#include <algorithm>
+#include <map>
+#include <set>
+#include <filesystem>
+#include <iostream>
+#include <thread>
+
+namespace lemo::test {
+namespace fs = std::filesystem;
+namespace e = execution;
+namespace c = catalyst;
+
+namespace {
+void require(bool condition, const char *message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+class RewriteSharedBranches final : public c::Rule<e::SparkPlan> {
+    struct GCArgs {};
+    friend struct c::NodeFactory<RewriteSharedBranches>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+
+public:
+    RewriteSharedBranches(e::PlanningOwnerAccess &access, GCArgs &&) noexcept
+        : Rule(access, std::string("fixture.rewriteSharedBranches"), true) {}
+
+    Ptr apply(const Ptr &plan) const override {
+        return rewrites_ ? plan : rewrite_aqe_hash_cuts(plan, rewrites_);
+    }
+
+private:
+    mutable size_t rewrites_ = 0;
+};
+
+struct Recovery {
+    fs::path root;
+    std::map<uint32_t, std::shared_ptr<const Materialization>> selected;
+    std::optional<TaskIdentity> removed;
+    std::map<uint32_t, std::set<uint32_t>> branches;
+
+    void lose_output(const ExecutionPlan &base, const ExecutionPlan &installed) {
+        if (removed) return;
+        std::set<uint32_t> original;
+        for (const auto &stage : base.stages) original.insert(stage.id);
+        std::map<uint32_t, std::set<uint32_t>> readers;
+        for (const auto &stage : installed.stages) {
+            if (original.count(stage.id)) continue;
+            for (const auto &task : stage.tasks)
+                for (const auto &input : task.inputs)
+                    if (input.producer && original.count(input.producer->stage_id))
+                        readers[input.producer->stage_id].insert(stage.id);
+        }
+        for (const auto &[producer, changed] : readers) {
+            auto materialization = selected.find(producer);
+            if (changed.size() != 2 || materialization == selected.end()) continue;
+            std::vector<uint32_t> maps;
+            std::vector<const PlanStage *> consumers;
+            for (const auto &stage : installed.stages) {
+                if (stage.id == producer)
+                    for (const auto &task : stage.tasks) maps.push_back(task.id);
+                if (changed.count(stage.id)) consumers.push_back(&stage);
+            }
+            std::sort(maps.begin(), maps.end());
+            for (const auto &manifest : materialization->second->blocks.producers) {
+                const auto map = std::lower_bound(maps.begin(), maps.end(), manifest->identity.task_id);
+                require(map != maps.end() && *map == manifest->identity.task_id, "selected map is absent from retained producer");
+                const auto slot = static_cast<uint32_t>(map - maps.begin());
+                for (const auto &file : manifest->outputs) {
+                    if (!file.rows || !file.bytes) continue;
+                    const auto reads_file = [&](const PlanStage *stage) {
+                        for (const auto &task : stage->tasks)
+                            for (const auto &input : task.inputs) {
+                                if (!input.producer || input.producer->stage_id != manifest->identity.stage_id ||
+                                        input.producer->port != file.port) continue;
+                                if (input.shuffle) {
+                                    if (input.shuffle->map_begin <= slot && slot < input.shuffle->map_end &&
+                                            input.producer->partition <= file.partition &&
+                                            file.partition < input.shuffle->bucket_end) return true;
+                                } else if (input.producer->partition == file.partition &&
+                                        input.producer->task_id == manifest->identity.task_id) return true;
+                            }
+                        return false;
+                    };
+                    if (!std::all_of(consumers.begin(), consumers.end(), reads_file)) continue;
+                    for (const auto *worker : {"worker", "native-worker"}) {
+                        for (const auto &session : fs::directory_iterator(root / worker)) {
+                            const auto path = session.path() / "tasks" / remote_task_key(manifest->identity) /
+                                "output" / output_file_name(file.port, file.partition);
+                            if (!fs::is_regular_file(path)) continue;
+                            require(fs::remove(path), "could not remove selected shared Shuffle output");
+                            removed = manifest->identity;
+                            for (const auto *stage : consumers)
+                                for (const auto &task : stage->tasks) branches[stage->id].insert(task.id);
+                            return;
+                        }
+                    }
+                }
+            }
+            throw std::runtime_error("retained shared Shuffle has no selected file-backed output");
+        }
+    }
+};
+
+class RecoveryRevision final : public NativeAdaptiveRevisionDriver {
+public:
+    RecoveryRevision(std::unique_ptr<NativeAdaptiveRevisionDriver> next, std::shared_ptr<Recovery> recovery)
+        : next_(std::move(next)), recovery_(std::move(recovery)) {}
+
+    bool needs_result_admission() const override { return next_->needs_result_admission(); }
+    void set_replanning_enabled(bool enabled) override { next_->set_replanning_enabled(enabled); }
+    void completed(uint32_t stage, std::shared_ptr<const Materialization> result) override {
+        recovery_->selected[stage] = result;
+        next_->completed(stage, std::move(result));
+    }
+    void invalidated(const TaskIdentity &task) override {
+        recovery_->selected.erase(task.stage_id);
+        next_->invalidated(task);
+    }
+    bool result_submitted(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
+            e::adaptive::StageMaterializationSubmission::Ptr result) override {
+        return next_->result_submitted(access, controller, result);
+    }
+    std::optional<bool> take_result_admission() override { return next_->take_result_admission(); }
+    e::SparkPlan::Ptr result_fallback(e::PlanningOwnerAccess &access) const override {
+        return next_->result_fallback(access);
+    }
+    std::unique_ptr<SourceAdaptiveRevision> prepare(e::PlanningOwnerAccess &access,
+            NativeAdaptiveSparkPlanExec::NativePtr controller, std::shared_ptr<const ExecutionPlanSnapshot> base,
+            uint32_t stage, uint32_t parallelism) override {
+        return next_->prepare(access, controller, std::move(base), stage, parallelism);
+    }
+    bool validate_prepared(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
+            std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+        return next_->validate_prepared(access, controller, std::move(base), std::move(proposed));
+    }
+    void finish(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
+            std::shared_ptr<const ExecutionPlanSnapshot> base,
+            std::shared_ptr<const ExecutionPlanSnapshot> proposed, bool installed) override {
+        next_->finish(access, controller, base, proposed, installed);
+        if (installed) recovery_->lose_output(base->plan(), proposed->plan());
+    }
+    void validate_result_plan(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan) override {
+        next_->validate_result_plan(access, plan);
+    }
+    void close(std::exception_ptr error) override { next_->close(error); }
+
+private:
+    std::unique_ptr<NativeAdaptiveRevisionDriver> next_;
+    std::shared_ptr<Recovery> recovery_;
+};
+
+class RecoveryAction final : public ResultAction {
+public:
+    RecoveryAction(std::unique_ptr<ResultAction> next, std::shared_ptr<Recovery> recovery)
+        : next_(std::move(next)), recovery_(std::move(recovery)) {}
+
+    DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition definition,
+            QueryResultDelivery delivery) override {
+        auto result = next_->execute(coordinator, std::move(definition), delivery);
+        require(recovery_->removed.has_value(), "PG query did not install two changed readers of a live shared Shuffle");
+        const auto &lost = *recovery_->removed;
+        size_t repairs = 0;
+        bool repaired = false, fetched = false;
+        std::map<uint32_t, std::set<uint32_t>> completed;
+        for (const auto &attempt : coordinator.attempts()) {
+            const auto &id = attempt.identity;
+            if (id.query_id != lost.query_id) continue;
+            if (id.stage_id == lost.stage_id && id.attempt_id > 0) {
+                ++repairs;
+                repaired |= id.task_id == lost.task_id && attempt.state == "selected";
+            }
+            if (!recovery_->branches.count(id.stage_id)) continue;
+            fetched |= attempt.state == "fetch_failed";
+            if (attempt.state == "selected") completed[id.stage_id].insert(id.task_id);
+        }
+        require(repairs == 1 && repaired && fetched && completed == recovery_->branches,
+            "PG recovery must retry the lost map once and select both installed branches");
+        std::cout << "PG_SHARED_GRAPH_RECOVERY map_retries=" << repairs
+            << " selected_branches=" << completed.size() << std::endl;
+        return result;
+    }
+
+private:
+    std::unique_ptr<ResultAction> next_;
+    std::shared_ptr<Recovery> recovery_;
+};
+
+class RecoveryActionFactory final : public ResultActionFactory {
+public:
+    RecoveryActionFactory(std::shared_ptr<const ResultActionFactory> next, std::shared_ptr<Recovery> recovery)
+        : next_(std::move(next)), recovery_(std::move(recovery)) {}
+    std::unique_ptr<ResultAction> create() const override {
+        return std::make_unique<RecoveryAction>(next_->create(), recovery_);
+    }
+
+private:
+    std::shared_ptr<const ResultActionFactory> next_;
+    std::shared_ptr<Recovery> recovery_;
+};
+} // namespace
+
+void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> files) {
+    const TableDefinition orders(std::move(files), {{1, "user_id", {TypeKind::BigInt}}, {2, "amount", {TypeKind::BigInt}}});
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    NativeReadPlanningApplication application(runtime, context);
+    auto lower = [&](const NativeQuery &query, uint32_t partitions, const std::string &, const PlanningCheck &check) {
+        auto preparation = prepare_native_read_query(query, partitions, native_entry_options(), true, false, true);
+        auto recovery = std::make_shared<Recovery>();
+        recovery->root = root;
+        auto configure = [production = std::move(preparation.configure), recovery](e::PlanningOwnerAccess &access) {
+            auto options = production(access);
+            // The native planner reads these settings when runtime statistics arrive.
+            // Keep both Join readers on the shared Hash domain in this fixture.
+            auto &join = options.session.planner.join_selection.join_selection;
+            join.auto_broadcast_join_threshold = -1;
+            join.adaptive_auto_broadcast_join_threshold = -1;
+            auto rule = c::NodeFactory<RewriteSharedBranches>::make(access);
+            options.session.adaptive_rules = c::NodeFactory<e::adaptive::AdaptiveRulesHolder>::make(access,
+                e::adaptive::AdaptiveRulesHolder::PhysicalRules{rule});
+            options.decorate_source_revision = [recovery](NativeAdaptiveRevisionDriverFactory driver) {
+                return [driver = std::move(driver), recovery](auto &owner, auto controller, auto base) {
+                    return std::make_unique<RecoveryRevision>(driver(owner, controller, std::move(base)), recovery);
+                };
+            };
+            return options;
+        };
+        auto execution = application.compile(query, {{"orders", orders}}, std::move(preparation.conf), configure,
+            preparation.identity, preparation.session, check, query.native_blocks.at(query.native_root - 1).output_schema);
+        require(bool(execution.query.result_action_factory), "PG fixture requires the Spark Result action");
+        execution.query.result_action_factory = std::make_shared<RecoveryActionFactory>(
+            std::move(execution.query.result_action_factory), std::move(recovery));
+        return std::move(execution.query);
+    };
+    ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000, lower, {},
+        [&](const std::vector<std::string> &names, const std::string &) {
+            std::vector<SourceBinding> bindings;
+            for (const auto &name : names) {
+                require(name == "orders", "unknown PG fixture source");
+                bindings.push_back(source_binding(name, orders));
+            }
+            return bindings;
+        }, {}, {}, [&](const NativeAnalysisRequest &request, const std::string &) {
+            return analyze_native_query(request, {{"orders", orders}}, runtime);
+        });
+    std::cout << "coordinator=" << service.endpoint().str() << std::endl;
+    for (;;) std::this_thread::sleep_for(std::chrono::hours(1));
+}
+} // namespace lemo::test

@@ -8,7 +8,11 @@
 
 ## PG SQL 的普通 Hash Shuffle 共享
 
-Spark 规划路径显式设置 `--query-exchange-reuse-enabled on` 后，普通非 skew 的 SortMerge Inner Join 可以共享两侧局部 Sort 下规范化等价的 requirements Hash Exchange。固定扫描身份来自同一个查询的已校验文件或快照和相同 split 策略，两侧仍保留独立的输出属性和输入端口。Join 键必须沿原位直接列回到实际 Hash 读取位置；来自同一生产者的两侧行在 Join 输出上获得各自的值身份。要求输入属性和类型逐项核对，允许物理 Filter 证明的非空收紧。当 AQE 也开启时，PG 入口只对三段及以上、所有 Shuffle 生产 Stage 为普通单 Hash 输出、至少两个真实输入端口读取同一 Exchange 的图选择 source AQE，并沿现有 lowerer witness 复核。确定性、规范化等价且各自通过输出位置检查的 Join 输入，也可在同一次计划遍历内跨 Union 分支共享生产者。Union 分支保留独立求值域，lowering 只对同一个实际 Shuffle reader 复用其生产域。PG 的 UNION ALL 自连接聚焦用例已验证两个独立 Join Stage 读取同一 Exchange、source AQE 准入及 DuckDB 行袋一致。PG 换图后的失效与恢复仍待验证。
+Spark 规划路径显式设置 `--query-exchange-reuse-enabled on` 后，普通非 skew 的 SortMerge Inner Join 可以共享两侧局部 Sort 下规范化等价的 requirements Hash Exchange。固定扫描身份来自同一个查询的已校验文件或快照和相同 split 策略，两侧仍保留独立的输出属性和输入端口。Join 键必须沿原位直接列回到实际 Hash 读取位置；来自同一生产者的两侧行在 Join 输出上获得各自的值身份。要求输入属性和类型逐项核对，允许物理 Filter 证明的非空收紧。当 AQE 也开启时，PG 入口只对三段及以上、所有 Shuffle 生产 Stage 为普通单 Hash 输出、至少两个真实输入端口读取同一 Exchange 的图选择 source AQE，并沿现有 lowerer witness 复核。确定性、规范化等价且各自通过输出位置检查的 Join 输入，也可在同一次计划遍历内跨 Union 分支共享生产者。Union 分支保留独立求值域，lowering 只对同一个实际 Shuffle reader 复用其生产域。PG 的 UNION ALL 自连接聚焦用例已验证两个独立 Join Stage 读取同一 Exchange、source AQE 准入及 DuckDB 行袋一致。
+
+`pg_resident_shared_aqe_recovery` 通过真实 PG Portal 提交同一条 `UNION ALL` SQL。夹具关闭测试 planner 的广播阈值，使两条 SortMergeJoin 分支保留 Hash Shuffle 输入，并用 Session 扩展调整两个下游 Hash Exchange 的分区数。Coordinator 安装新图后，夹具删除两条新分支共同读取的一个已物化 Shuffle 文件。用例核对 FetchFailed、原共享生产者仅补算缺失 map 一次、两条新分支全部任务选中，以及 PG 与 DuckDB 完整行袋一致。普通生产入口对这条 SQL 的自发换图未由该夹具验证。
+
+换图后的 Join 沿实际 Shuffle 列位追踪直接引用和别名。引用校验沿用已有绑定规则，允许保守可空性和无关 qualifier 差异，继续核对 ExprId、类型及原输入位置。`UnionExec` 在 RDD 构造时对齐实际执行子节点，并验证子 RDD 身份和输出属性。
 
 ## PG 单 Hash source AQE 入口
 

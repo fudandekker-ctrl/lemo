@@ -126,6 +126,50 @@ Native native_template(d::Connection &connection, const Types &types) {
     if (slots != 1) throw std::invalid_argument("NormalizeNaNAndZero requires exactly one external slot");
     return result;
 }
+// Pinned list_transform.cpp marks every call fallible because an arbitrary
+// lambda may throw. This private template has a fixed lambda and one FLOAT or
+// DOUBLE slot; inspect that body instead of inheriting the generic flag. Native
+// function properties/snapshots remain untouched and are authenticated below.
+bool template_can_throw(const d::Expression &expression) {
+    if (const auto *function=dynamic_cast<const d::BoundFunctionExpression *>(&expression)) {
+        const auto *lambda=dynamic_cast<const d::LambdaFunctionData *>(function->BindInfo().get());
+        if (function->Function().GetErrorMode()==d::FunctionErrors::CAN_THROW_RUNTIME_ERROR) {
+            const auto transform=d::ListTransformFun::GetFunction();
+            const bool fixed_transform=lambda && lambda->GetLambdaExpression() &&
+                function->Function().GetCallbacks()==transform.GetCallbacks() &&
+                function->Function().GetProperties()==transform.GetProperties();
+            // Pinned LIST extraction returns NULL for invalid offsets; its
+            // VARCHAR overload can raise Unicode/index errors. Authenticate
+            // only the LIST overload at this template's fixed index one.
+            auto extracts=d::ListExtractFun::GetFunctions();
+            const auto &extract=*extracts.GetFunctionByOffset(0);
+            const auto &children=function->GetChildren();
+            const auto *index=children.size()==2?dynamic_cast<const d::BoundConstantExpression *>(children[1].get()):nullptr;
+            const bool fixed_extract=children.size()==2 && children[0]->GetReturnType().id()==d::LogicalTypeId::LIST &&
+                d::ListType::GetChildType(children[0]->GetReturnType()).EqualsIncludingCollation(expression.GetReturnType()) &&
+                index && index->GetValue().type()==d::LogicalType::BIGINT && !index->GetValue().IsNull() &&
+                index->GetValue().GetValue<int64_t>()==1 &&
+                function->Function().GetCallbacks()==extract.GetCallbacks() &&
+                function->Function().GetProperties()==extract.GetProperties();
+            if (!fixed_transform && !fixed_extract) return true;
+        }
+        if (lambda && lambda->GetLambdaExpression() && template_can_throw(*lambda->GetLambdaExpression())) return true;
+    } else if (expression.GetExpressionClass()!=d::ExpressionClass::BOUND_CASE &&
+               expression.GetExpressionClass()!=d::ExpressionClass::BOUND_CONSTANT &&
+               expression.GetExpressionClass()!=d::ExpressionClass::BOUND_REF &&
+               expression.GetExpressionClass()!=d::ExpressionClass::BOUND_LAMBDA) {
+        return expression.CanThrow();
+    }
+    if (const auto *lambda=dynamic_cast<const d::BoundLambdaExpression *>(&expression)) {
+        if (lambda->LambdaExpr() && template_can_throw(*lambda->LambdaExpr())) return true;
+        for (const auto &capture:lambda->Captures()) if (template_can_throw(*capture)) return true;
+    }
+    bool can_throw=false;
+    d::ExpressionIterator::EnumerateChildren(expression,[&](const auto &child) {
+        can_throw=can_throw || template_can_throw(child);
+    });
+    return can_throw;
+}
 bool same_snapshot(const NativeExpressionSnapshot &a, const NativeExpressionSnapshot &b) {
     return a.version == b.version && a.build == b.build && a.payload == b.payload &&
         a.dialect_compatibility_mode == b.dialect_compatibility_mode &&
@@ -173,15 +217,15 @@ bool same_kernels(const d::Expression &a, const d::Expression &b) {
 }
 
 class Definition final : public c::NativeNormalizeNaNAndZeroDefinition {
-    using Fields = c::PlanningFields<c::QualifiedNative<Types>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, std::string>;
+    using Fields = c::PlanningFields<c::QualifiedNative<Types>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, std::string, bool>;
     struct GCArgs { Fields fields; };
     friend struct c::NodeFactory<Definition>;
-    static GCArgs prepare(c::PlanningOwnerAccess &, Types arguments, NativeExpressionSnapshot snapshot) {
+    static GCArgs prepare(c::PlanningOwnerAccess &, Types arguments, NativeExpressionSnapshot snapshot, bool can_throw) {
         auto value_0 = c::qualify_native(std::move(arguments));
         auto value_1 = c::qualify_native(c::AnnotatedType(snapshot.properties.type));
         auto value_2 = c::qualify_native(std::move(snapshot));
         auto value_3 = std::string("normalize_nan_and_zero");
-        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3)))};
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), can_throw))};
     }
 public:
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeNormalizeNaNAndZeroDefinition(access), fields_(std::move(args.fields)) {}
@@ -191,14 +235,16 @@ public:
     const std::string &debug_name() const override { return stored_name(); }
     bool result_nullable() const override { return false; }
     bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
-    bool throwable() const override { return stored_snapshot().properties.can_throw; }
+    bool throwable() const override { return fields_.get<4>(); }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *definition = dynamic_cast<const Definition *>(&other);
-        return definition && stored_arguments() == definition->stored_arguments() && stored_result() == definition->stored_result() && same_snapshot(stored_snapshot(), definition->stored_snapshot());
+        return definition && throwable() == definition->throwable() && stored_arguments() == definition->stored_arguments() && stored_result() == definition->stored_result() && same_snapshot(stored_snapshot(), definition->stored_snapshot());
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload); }
     Native restore(d::Connection &connection) const {
         auto current = native_template(connection, stored_arguments());
+        if (template_can_throw(*current)!=throwable())
+            throw std::invalid_argument("NormalizeNaNAndZero intrinsic error contract changed");
         if (!same_snapshot(stored_snapshot(), snapshot_native_expression(connection, *current)))
             throw std::invalid_argument("NormalizeNaNAndZero native binding environment changed");
         auto restored = restore_native_expression(connection, stored_snapshot());
@@ -221,7 +267,7 @@ execution::PlanningBorrow<const c::NormalizeNaNAndZero> bind_native_normalize_na
     auto arguments = input_types(*expression);
     auto native = native_template(connection, arguments);
     return expression->with_native_definition(c::NodeFactory<Definition>::make(access,
-        std::move(arguments), snapshot_native_expression(connection, *native)));
+        std::move(arguments), snapshot_native_expression(connection, *native),template_can_throw(*native)));
 }
 Native restore_native_normalize_nan_and_zero(d::Connection &connection, const c::NormalizeNaNAndZero &expression) {
     const auto *definition = expression.binding_matches_input() ? dynamic_cast<const Definition *>(expression.function().operator->()) : nullptr;

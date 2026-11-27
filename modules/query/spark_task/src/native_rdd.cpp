@@ -1,4 +1,5 @@
 #include "lemo/execution/replicate_rows_exec.hpp"
+#include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
@@ -72,7 +73,7 @@ NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(in
     return result;
 }
 namespace {
-void require_non_one_row_parent(const NativeBatchPlanningRDD::Ptr &parent) {
+void require_non_expand_parent(const NativeBatchPlanningRDD::Ptr &parent) {
     for (auto input = parent; input;) {
         require(!e::CurrentAccess::get().cast<const e::ExpandExec>(input->region()),
             "Expand consumers require a separate execution qualification");
@@ -80,6 +81,9 @@ void require_non_one_row_parent(const NativeBatchPlanningRDD::Ptr &parent) {
         if (!narrow) break;
         input = narrow->parent();
     }
+}
+void require_non_one_row_parent(const NativeBatchPlanningRDD::Ptr &parent) {
+    require_non_expand_parent(parent);
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if(partition_input && (e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
         require(parent==partition_input,"partition input supports actual Project/Filter consumers only");
@@ -170,6 +174,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::union_all(
         auto input=access.cast<const NativeBatchPlanningRDD>(parent);
         native.push_back(input);
     }
+    node = actual_input_regions(node, native);
     return c::NodeFactory<NativeUnionPlanningRDD>::make(access, node, std::move(native), services_attachment());
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::range(e::PlanningBorrow<const e::RangeExec> node) const {
@@ -263,11 +268,21 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
             "Expand Exchange requires its existing Single or Hash domain");
     require(node && parent && (access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
         access.cast<const NativeShuffledPlanningRDD>(parent) || access.cast<const NativeJoinPlanningRDD>(parent) ||
+        access.cast<const NativeCartesianPlanningRDD>(parent) ||
+        access.cast<const NativeBroadcastJoinPlanningRDD>(parent) || access.cast<const NativeWindowPlanningRDD>(parent) ||
+        access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent) ||
         access.cast<const NativeWindowGroupLimitPlanningRDD>(parent) || access.cast<const NativeAggregatePlanningRDD>(parent) ||
         access.cast<const NativeUnionPlanningRDD>(parent) || access.cast<const NativeCoalescedPlanningRDD>(parent) ||
         access.cast<const NativeOneRowPlanningRDD>(parent) || access.cast<const NativeLocalTablePlanningRDD>(parent) || access.cast<const NativeRangePlanningRDD>(parent) ||
         access.cast<const NativeEmptyPlanningRDD>(parent)) && parent->services() == services() && parent->context() == context(),
         "native Gather requires its actual same-query parent RDD");
+    // Route the complete computed output, retaining each producer's own
+    // validated inputs. Neither a broadcast build nor a Window child is
+    // interchangeable with the result of that computation.
+    if (const auto join = access.cast<const NativeBroadcastJoinPlanningRDD>(parent)) join->validate();
+    if (const auto window = access.cast<const NativeWindowPlanningRDD>(parent)) window->validate();
+    if (access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent))
+        qualify_native_collection_final_output(*parent);
     auto single = access.cast<const c::SinglePartition>(node->output_partitioning());
     auto hash = access.cast<const c::HashPartitioning>(node->output_partitioning());
     auto range = access.cast<const c::RangePartitioning>(node->output_partitioning());
@@ -373,7 +388,9 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::hash_aggregate
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     node=actual_input_regions(node,{parent});
-    if (!parent || !native_expand_in_local_lineage(*parent)) require_non_one_row_parent(parent);
+    // Aggregation consumes the actual computed parent through its certified
+    // layout. Inputless recipes remain independent producer computations,
+    // including their private row carrier when business columns are empty.
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native aggregate backend requires its actual same-query parent RDD");
     auto session = services()->open_compile_session(); require(bool(session), "native aggregate metadata compile session unavailable");
@@ -384,7 +401,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_aggregate
         e::PlanningBorrow<const e::aggregate::SortAggregateExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     node=actual_input_regions(node,{parent});
-    require_non_one_row_parent(parent);
+    require_non_expand_parent(parent);
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native Sort aggregate backend requires its actual same-query parent RDD");
     auto session = services()->open_compile_session(); require(bool(session), "native Sort aggregate metadata compile session unavailable");
@@ -445,7 +462,9 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::limit(e::Plann
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::window(e::PlanningBorrow<const e::window::WindowExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    require_non_one_row_parent(parent);
+    // The Window binding authenticates its complete Single/Hash parent.
+    // Recipe producers keep their independent actual output cutoff.
+    require_non_expand_parent(parent);
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native Window backend requires its actual same-query child RDD");
     NativeWindowBinding::validate_source(*node, *parent);
@@ -462,24 +481,65 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cartesian_prod
     const auto left = access.cast<const NativeBatchPlanningRDD>(l), right = access.cast<const NativeBatchPlanningRDD>(r);
     require(node && left && right && left->context() == context() && right->context() == context() &&
         left->services() == services() && right->services() == services(),
-        "Cartesian requires same-query fixed-source inputs");
+        "Cartesian requires its actual same-query native inputs");
     if (left->get_num_partitions()==0 || right->get_num_partitions()==0)
         return c::NodeFactory<NativeEmptyPlanningRDD>::make(access,node,services_attachment(),left,right);
-    const auto qualify = [&](NativeBatchPlanningRDD::Ptr parent) {
-        require(parent->get_num_partitions() > 0 && !parent->region()->output().empty(),
-            "Cartesian requires a positive source partition domain and business columns");
+    const auto qualify = [&](const auto &self, NativeBatchPlanningRDD::Ptr parent) -> void {
         auto current = parent;
         while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current)) {
-            const auto expressions = current->region()->expressions();
-            require((access.cast<const e::ProjectExec>(current->region()) || access.cast<const e::FilterExec>(current->region())) &&
-                std::all_of(expressions.begin(), expressions.end(),
-                    [](const auto &expression) { return expression->deterministic(); }),
-                "Cartesian inputs support deterministic Project/Filter only");
+            require(narrow->native_core()->get_storage_level()->equals(*storage::StorageLevel::none()) &&
+                !narrow->native_core()->is_checkpointed_and_materialized(),
+                "Cartesian does not support cached/checkpointed input lineage");
+            if (access.cast<const e::joins::FullOuterStageExec>(narrow->region())) {
+                NativeNarrowPlanningRDD::validate_input(narrow->region(), narrow->parent(), {}, {},
+                    narrow->services(), narrow->context());
+                break;
+            }
+            const auto sort = access.cast<const e::SortExec>(narrow->region());
+            const auto limit = access.cast<const e::BaseLimitExec>(narrow->region());
+            if (sort || limit) {
+                NativeNarrowPlanningRDD::validate_input(narrow->region(), narrow->parent(),
+                    narrow->sort_binding(), narrow->limit_binding(), narrow->services(), narrow->context());
+                if (sort) {
+                    require(bool(narrow->sort_binding()), "Cartesian Sort input lost its native binding");
+                    narrow->sort_binding()->validate(*sort, narrow->parent()->region()->output(),
+                        native_rdd_task_output_schema(*narrow->parent()));
+                } else {
+                    require(bool(narrow->limit_binding()), "Cartesian Limit input lost its phase binding");
+                    narrow->limit_binding()->validate(*limit, *narrow->parent());
+                }
+            } else {
+                require(::lemo::is_native_projection(current->region()) || access.cast<const e::FilterExec>(current->region()),
+                    "Cartesian input requires P/F or an authenticated computed producer");
+                const auto expressions = current->region()->expressions();
+                require(std::all_of(expressions.begin(), expressions.end(),
+                    [](const auto &expression) { return expression && expression->deterministic(); }),
+                    "Cartesian inputs require deterministic Project/Filter");
+            }
+            // Qualify the lineage, but materialize parent itself. In particular,
+            // a Sort/Limit is never replayed over a newly discovered source.
             current = narrow->parent();
         }
-        require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)), "Cartesian requires fixed-source inputs");
+        const auto coalesced = access.cast<const NativeCoalescedPlanningRDD>(current);
+        if (coalesced) {
+            coalesced->validate();
+            self(self, coalesced->parent());
+        }
+        const auto full = access.cast<const NativeNarrowPlanningRDD>(current);
+        require((full && access.cast<const e::joins::FullOuterStageExec>(full->region())) ||
+            access.cast<const NativeDataSourcePlanningRDD>(current) || access.cast<const NativeRangePlanningRDD>(current) ||
+            access.cast<const NativeLocalTablePlanningRDD>(current) || access.cast<const NativeOneRowPlanningRDD>(current) ||
+            access.cast<const NativeEmptyPlanningRDD>(current) || access.cast<const NativeUnionPlanningRDD>(current) ||
+            access.cast<const NativeAggregatePlanningRDD>(current) || access.cast<const NativeWindowPlanningRDD>(current) ||
+            access.cast<const NativeJoinPlanningRDD>(current) || access.cast<const NativeBroadcastJoinPlanningRDD>(current) ||
+            access.cast<const NativeShuffledPlanningRDD>(current) || access.cast<const NativeCollectLimitPlanningRDD>(current) ||
+            access.cast<const NativeTakeOrderedPlanningRDD>(current) || access.cast<const NativeCartesianPlanningRDD>(current) || coalesced,
+            "Cartesian requires a qualified actual native producer");
+        require(current->native_core()->get_storage_level()->equals(*storage::StorageLevel::none()) &&
+            !current->native_core()->is_checkpointed_and_materialized(),
+            "Cartesian does not support cached/checkpointed producers");
     };
-    qualify(left); qualify(right);
+    qualify(qualify, left); qualify(qualify, right);
     require(uint64_t(left->get_num_partitions()) * uint64_t(right->get_num_partitions()) <= max_execution_partitions,
         "Cartesian partition product exceeds execution capacity");
     const auto prepare = [&](NativeBatchPlanningRDD::Ptr parent) {

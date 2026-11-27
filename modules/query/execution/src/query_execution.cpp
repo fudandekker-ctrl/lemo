@@ -54,6 +54,7 @@
 #include "lemo/execution/window/window_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
+#include "lemo/catalyst/expressions/nth_value.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
@@ -360,28 +361,14 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             visit(candidate->child());return;
         }
         if(const auto window_node=plan_cast<const window::WindowExec>(node)) {
-            auto consumer=root;
-            while(consumer!=node) {
-                if(!(plan_cast<const ProjectExec>(consumer) ||
-                        plan_cast<const FilterExec>(consumer)))
-                    throw UnsupportedQueryExecutionPath("native Window consumers require actual Project/Filter");
-                for(const auto &expression:consumer->expressions())
-                    if(!expression || !expression->deterministic())
-                        throw UnsupportedQueryExecutionPath("native Window requires deterministic Project/Filter consumers");
-                if(consumer->children().size()!=1)
-                    throw UnsupportedQueryExecutionPath("native Window consumer has invalid unary arity");
-                consumer=consumer->children()[0];
-            }
-            const bool partitioned=!window_node->partition_spec().empty();
             if(window_node->window_expressions().empty() ||
                 !exchange::ValidateRequirements::validate_node(*node) ||
-                (!partitioned && !plan_cast<const c::SinglePartition>(window_node->child()->output_partitioning())))
+                window_node->child()->output_partitioning()->num_partitions()<=0)
                 throw UnsupportedQueryExecutionPath("native Window requires its actual complete Single or Hash domain");
             for(const auto &partition:window_node->partition_spec())
                 if(!plan_cast<const c::AttributeReference>(partition))
                     throw UnsupportedQueryExecutionPath("native Window requires actual direct partition attributes");
-            auto input=window_node->child();
-            const auto candidate=plan_cast<const window::WindowGroupLimitExec>(input);
+            const auto candidate=plan_cast<const window::WindowGroupLimitExec>(window_node->child());
             if(candidate) {
                 require_window_group_limit(candidate);
                 if(candidate->mode()!=window::WindowGroupLimitMode::Final || window_node->partition_spec().size()!=1 ||
@@ -391,37 +378,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 for(size_t i=0;i<window_node->order_spec().size();++i)
                     if(!candidate->order_spec()[i]->fast_equals(*window_node->order_spec()[i]))
                         throw UnsupportedQueryExecutionPath("native Window ORDER differs from WindowGroupLimit Final");
-                input=candidate->child();
             }
-            if(const auto sorted=plan_cast<const SortExec>(input)) {
-                if(sorted->global())throw UnsupportedQueryExecutionPath("native Window input Sort must be local");
-                input=sorted->child();
-            } else if(!window_node->required_child_ordering().at(0).empty())
-                throw UnsupportedQueryExecutionPath("native Window requires its actual qualified Sort input");
-            const auto gathered=plan_cast<const exchange::ShuffleExchangeExec>(input);
-            if(!gathered)throw UnsupportedQueryExecutionPath("native Window requires its actual Shuffle input");
-            if(partitioned) {
-                const auto hash=plan_cast<const c::HashPartitioning>(gathered->output_partitioning());
-                if(!hash || hash->num_partitions()<=0 || hash->expressions().size()!=window_node->partition_spec().size())
-                    throw UnsupportedQueryExecutionPath("native Window requires its actual complete Hash Shuffle tuple");
-                for(size_t i=0;i<hash->expressions().size();++i)
-                    if(!hash->expressions()[i]->fast_equals(*window_node->partition_spec()[i]))
-                        throw UnsupportedQueryExecutionPath("native Window Hash tuple differs from its actual partition specification");
-            } else if(!plan_cast<const c::SinglePartition>(gathered->output_partitioning()))
-                throw UnsupportedQueryExecutionPath("native Window requires its actual Single Shuffle input");
-            auto leaf=gathered->child();
-            if(candidate) {
-                const auto partial=plan_cast<const window::WindowGroupLimitExec>(leaf);
-                require_window_group_limit(partial);
-                leaf=plan_cast<const SortExec>(partial->child())->child();
-            }
-            while(plan_cast<const ProjectExec>(leaf) || plan_cast<const FilterExec>(leaf)) {
-                for(const auto &expression:leaf->expressions())if(!expression || !expression->deterministic())
-                    throw UnsupportedQueryExecutionPath("native Window requires deterministic Project/Filter input");
-                leaf=leaf->children()[0];
-            }
-            if(!plan_cast<const datasources::v2::BatchScanExec>(leaf))
-                throw UnsupportedQueryExecutionPath("native Window requires actual fixed-source Project/Filter input");
             c::PlanningBorrow<const c::WindowFrame> common_frame;
             for(const auto &named:window_node->window_expressions()) {
                 const auto alias=plan_cast<const c::Alias>(named);
@@ -429,22 +386,26 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 const auto function=expression?plan_cast<const c::RankingWindowFunction>(expression->window_function()):nullptr;
                 const auto spec=expression?expression->window_spec():nullptr;
                 const auto frame=spec?plan_cast<const c::SpecifiedWindowFrame>(spec->frame_specification()):nullptr;
+                const auto nth=expression?plan_cast<const c::NthValue>(expression->window_function()):nullptr;
+                const auto navigation=expression?plan_cast<const c::LeadLag>(expression->window_function()):nullptr;
                 const auto aggregate=expression?plan_cast<const c::AggregateExpression>(expression->window_function()):nullptr;
                 const auto native=aggregate?plan_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):nullptr;
                 const bool prefix=frame && plan_cast<const c::CurrentRow>(frame->upper()) && !window_node->order_spec().empty();
-                const bool whole=frame && frame->frame_type()==c::RowFrame && plan_cast<const c::UnboundedFollowing>(frame->upper());
-                if(!expression || !expression->resolved() || !frame || !plan_cast<const c::UnboundedPreceding>(frame->lower()) ||
+                const bool supported=frame && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame);
+                if(!expression || !expression->resolved() || !frame || !supported ||
                     spec->partition_spec().size()!=window_node->partition_spec().size() ||
                     spec->order_spec().size()!=window_node->order_spec().size() ||
-                    !((function && function->binding_matches_input() && frame->frame_type()==c::RowFrame && prefix) ||
+                    !((function && function->binding_matches_input() && !window_node->order_spec().empty() && function->accepts_frame(*frame)) ||
+                      (nth && nth->binding_matches_input() && !window_node->order_spec().empty()) ||
+                      (navigation && navigation->binding_matches_input() && !window_node->order_spec().empty() && navigation->accepts_frame(*frame)) ||
                       (native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
-                        !aggregate->is_distinct() && !aggregate->filter() &&
-                        (whole || (prefix && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame))))))
-                    throw UnsupportedQueryExecutionPath("native Window requires a complete bound ranking/basic aggregate and its actual frame");
+                        !aggregate->is_distinct() && !aggregate->filter())))
+                    throw UnsupportedQueryExecutionPath("native Window requires a complete bound ranking/value/basic aggregate and its actual frame");
                 if(common_frame && !common_frame->fast_equals(*frame))
                     throw UnsupportedQueryExecutionPath("native Window requires one common actual frame");
                 common_frame=frame;
-                if(candidate && (frame->frame_type()!=c::RowFrame || !prefix))
+                if(candidate && (frame->frame_type()!=c::RowFrame || !prefix ||
+                    !plan_cast<const c::UnboundedPreceding>(frame->lower())))
                     throw UnsupportedQueryExecutionPath("WindowGroupLimit can feed only expanding ROWS-prefix functions");
                 if(candidate && function) {
                     const auto candidate_function=plan_cast<const c::RankingWindowFunction>(candidate->rank_like_function());
@@ -525,7 +486,6 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             // recognizes the original natural min(N,P) RDD domain; native
             // data identity is revalidated by the semantic owner and backend.
             if(local->get_stream())throw UnsupportedQueryExecutionPath("native LocalTableScan streaming source is unsupported");
-            if(local->output().empty() && local->row_count())throw UnsupportedQueryExecutionPath("native LocalTableScan zero-column output is not yet supported");
             const auto count=local->row_count();
 
             const auto parallelism=local->leaf_node_default_parallelism();
@@ -554,14 +514,14 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
 
         if (plan_cast<const EmptyRelationExec>(node) || plan_cast<const RDDScanExec>(node)) return;
         if (const auto join = plan_cast<const joins::SortMergeJoinExec>(node)) {
-            if (!join->is_skew_join() && (plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()) ||
+            if (!join->is_skew_join() && (plan_cast<const c::InnerLike>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()) ||
                     plan_cast<const c::RightOuter>(join->join_type()) || plan_cast<const c::FullOuter>(join->join_type()) ||
                     c::LeftSemiOrAnti::unapply(join->join_type()))) {
                 visit(join->left()); visit(join->right()); return;
             }
         }
         if (const auto join = plan_cast<const joins::ShuffledHashJoinExec>(node)) {
-            if (!join->is_skew_join() && (plan_cast<const c::Inner>(join->join_type()) ||
+            if (!join->is_skew_join() && (plan_cast<const c::InnerLike>(join->join_type()) ||
                     plan_cast<const c::LeftOuter>(join->join_type()) || (plan_cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft) || plan_cast<const c::FullOuter>(join->join_type()) || ((plan_cast<const c::LeftSemi>(join->join_type()) || plan_cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && node->children().size() == 2) {
                 visit(node->children()[0]); visit(node->children()[1]); return;
             }
@@ -588,9 +548,10 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             }
         }
         if (const auto aggregation=plan_cast<const aggregate::SortAggregateExec>(node)) {
-            if (!aggregation->is_streaming() && !aggregation->grouping_expressions().empty()) {
+            if (!aggregation->is_streaming()) {
                 const auto calls = aggregation->aggregate_expressions();
-                if (calls.empty() && aggregation->aggregate_attributes().empty() && node->children().size()==1 &&
+                if (calls.empty() && !aggregation->grouping_expressions().empty() &&
+                        aggregation->aggregate_attributes().empty() && node->children().size()==1 &&
                         exchange::ValidateRequirements::validate_node(*aggregation)) {
                     visit(node->children()[0]);return;
                 }

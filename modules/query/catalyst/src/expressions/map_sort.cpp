@@ -23,9 +23,16 @@ bool same_definition(const execution::PlanningBorrow<const NativeMapFunctionDefi
                      const execution::PlanningBorrow<const NativeMapFunctionDefinition> &right) {
     return bool(left) == bool(right) && (!left || (left->kind() == right->kind() && left->equals(*right)));
 }
-bool list_inputs(const MapFromArrays &expression) {
-    return expression.left()->data_type().id() == duckdb::LogicalTypeId::LIST &&
-        expression.right()->data_type().id() == duckdb::LogicalTypeId::LIST;
+bool array_input(const duckdb::LogicalType &type) {
+    return type.id() == duckdb::LogicalTypeId::LIST ||
+        (type.id() == duckdb::LogicalTypeId::ARRAY && !duckdb::ArrayType::IsAnySize(type));
+}
+bool array_inputs(const MapFromArrays &expression) {
+    return array_input(expression.left()->data_type()) && array_input(expression.right()->data_type());
+}
+duckdb::LogicalType array_element_type(const duckdb::LogicalType &type) {
+    return type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) :
+        duckdb::ArrayType::GetChildType(type);
 }
 }
 bool MapSort::binding_matches_input() const {
@@ -58,9 +65,9 @@ bool MapSort::same_parameters(const Expression &other) const {
     return same_definition(this->definition(), static_cast<const MapSort &>(other).definition());
 }
 duckdb::LogicalType MapFromArrays::data_type() const {
-    if (!list_inputs(*this)) throw std::invalid_argument("MapFromArrays requires native LIST inputs; fixed ARRAY adaptation is unsupported");
-    return duckdb::LogicalType::MAP(duckdb::ListType::GetChildType(left()->data_type()),
-                                    duckdb::ListType::GetChildType(right()->data_type()));
+    if (!array_inputs(*this)) throw std::invalid_argument("MapFromArrays requires native LIST or fixed ARRAY inputs");
+    return duckdb::LogicalType::MAP(array_element_type(left()->data_type()),
+                                    array_element_type(right()->data_type()));
 }
 TypeAnnotationsPtr MapFromArrays::type_annotations() const {
     const auto type = data_type();
@@ -69,15 +76,15 @@ TypeAnnotationsPtr MapFromArrays::type_annotations() const {
         keys ? keys->children().at(0) : TypeAnnotationsPtr{}, values ? values->children().at(0) : TypeAnnotationsPtr{});
 }
 bool MapFromArrays::binding_matches_input() const {
-    if (!this->definition() || this->definition()->kind() != NativeMapFunctionKind::FromArrays || !children_resolved() || !list_inputs(*this)) return false;
+    if (!this->definition() || this->definition()->kind() != NativeMapFunctionKind::FromArrays || !children_resolved() || !array_inputs(*this)) return false;
     const auto arguments = this->definition()->input_types();
     return arguments.size() == 2 && arguments[0] == AnnotatedType(left()->data_type(), left()->type_annotations()) &&
         arguments[1] == AnnotatedType(right()->data_type(), right()->type_annotations()) &&
         this->definition()->result_type() == AnnotatedType(data_type(), type_annotations());
 }
 TypeCheckResult MapFromArrays::check_input_data_types() const {
-    if (!list_inputs(*this))
-        return {TypeCheckResult::Kind::DataTypeMismatch, "MapFromArrays requires native LIST inputs; fixed ARRAY adaptation is unsupported", {}};
+    if (!array_inputs(*this))
+        return {TypeCheckResult::Kind::DataTypeMismatch, "MapFromArrays requires native LIST or fixed ARRAY inputs", {}};
     if (!binding_matches_input())
         return {TypeCheckResult::Kind::Failure, "MapFromArrays requires native construction binding for current inputs", {}};
     return {};

@@ -211,7 +211,7 @@ NativeCartesianRDD::NativeCartesianRDD(std::shared_ptr<NativeBatchRDD> left, std
         std::make_shared<NativeCartesianDependency>(right, right->get_num_partitions(), true)}, left->services()) {
     const auto l = left->partitions(), r = right->partitions();
     require(!l->empty() && !r->empty() && uint64_t(l->size()) * r->size() <= max_execution_partitions,
-        "Cartesian requires positive bounded fixed-source partition domains");
+        "Cartesian requires positive bounded actual producer partition domains");
     for (const auto &lp : *l) for (const auto &rp : *r)
         partitions_.push_back(std::make_shared<NativeCartesianRDDPartition>(int32_t(partitions_.size()), lp, rp));
 }

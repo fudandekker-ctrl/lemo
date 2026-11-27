@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/replace_operators.hpp"
+#include "lemo/catalyst/analysis/update_attribute_nullability.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/expression_set.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
@@ -162,7 +163,7 @@ LogicalPlan::Ptr ReplaceExceptWithAntiJoin::apply(const Ptr &plan) const {
 }
 LogicalPlan::Ptr RewriteExceptAll::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null EXCEPT ALL lowering plan");
-    return plan->transform_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::EXCEPT); }, rule_id(),
+    const auto result = plan->transform_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::EXCEPT); }, rule_id(),
         [&](const Ptr &p) -> std::optional<Ptr> {
             const auto s = CurrentAccess::get().cast<const Except>(p); if (!s || !s->is_all()) return {};
             require_set_inputs(*s); const auto output = s->left()->output();
@@ -176,10 +177,16 @@ LogicalPlan::Ptr RewriteExceptAll::apply(const Ptr &plan) const {
             auto filtered = [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, backend()->comparison([&] { auto access = CurrentAccess::get(); return NodeFactory<GreaterThan>::make(access, sum->to_attribute(), bigint(0)); }()), grouped); }();
             return replicate(sum->to_attribute(), output, filtered);
         });
+    if (result == plan) return result;
+    // Union widens nullability. Repair the complete rewritten plan, including
+    // its ancestors and nested ALL operators, as required lowering metadata.
+    // Correctness must not depend on an optional later nullability rule.
+    auto access = CurrentAccess::get();
+    return NodeFactory<UpdateAttributeNullability>::make(access)->apply(result);
 }
 LogicalPlan::Ptr RewriteIntersectAll::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null INTERSECT ALL lowering plan");
-    return plan->transform_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::INTERSECT); }, rule_id(),
+    const auto result = plan->transform_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::INTERSECT); }, rule_id(),
         [&](const Ptr &p) -> std::optional<Ptr> {
             const auto s = CurrentAccess::get().cast<const Intersect>(p); if (!s || !s->is_all()) return {};
             require_set_inputs(*s); const auto output = s->left()->output();
@@ -200,5 +207,11 @@ LogicalPlan::Ptr RewriteIntersectAll::apply(const Ptr &plan) const {
             auto counted = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(minimum_output), filtered); }();
             return replicate(minimum->to_attribute(), output, counted);
         });
+    if (result == plan) return result;
+    // Union widens nullability. Repair the complete rewritten plan, including
+    // its ancestors and nested ALL operators, as required lowering metadata.
+    // Correctness must not depend on an optional later nullability rule.
+    auto access = CurrentAccess::get();
+    return NodeFactory<UpdateAttributeNullability>::make(access)->apply(result);
 }
 } // namespace lemo::catalyst

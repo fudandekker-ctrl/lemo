@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/constraint_expressions.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -196,9 +197,21 @@ Expression::Ptr UpdateFields::eval_expr() const {
         Children children;
         NativeNamedStructBinding binding;
         binding.result_type = type;
+        binding.result_annotations.emplace(type_annotations());
         for (const auto &field : new_field_exprs()) {
             auto name = NodeFactory<Literal>::make(access, duckdb::Value(field.first.name));
-            children.push_back(name); children.push_back(field.second);
+            Ptr value = field.second;
+            // The constructor is reached only after the base NULL guard. Keep
+            // that source proof on retained NOT NULL fields, rather than
+            // weakening the operation's public schema to parent-nullability.
+            if (struct_expr()->nullable() && struct_expr()->deterministic() && !field.first.nullable) {
+                if (const auto extracted = access.cast<const GetStructField>(value);
+                        extracted && extracted->child()->fast_equals(*struct_expr())) {
+                    auto nonnull = NodeFactory<KnownNotNull>::make(access, struct_expr());
+                    value = NodeFactory<GetStructField>::make(access, nonnull, extracted->ordinal(), extracted->name());
+                }
+            }
+            children.push_back(name); children.push_back(std::move(value));
             binding.name_expressions.push_back(name); binding.names.emplace_back(field.first.name);
             binding.value_types.push_back(field.first.data_type);
         }

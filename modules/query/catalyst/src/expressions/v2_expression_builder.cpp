@@ -6,6 +6,7 @@
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/string_expressions.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 #include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
@@ -168,7 +169,8 @@ V V2ExpressionBuilder::generate(Expression::Ptr expression, bool is_predicate) c
         const bool comparison = is<BinaryComparison>(expression);
         const auto arithmetic = access.cast<const BinaryArithmetic>(expression);
         const bool ansi = arithmetic && arithmetic->eval_mode() == EvalMode::Ansi && arithmetic->kind() != BinaryArithmeticKind::IntegralDivide;
-        if (comparison || ansi) {
+        const bool bitwise = is<BitwiseAnd>(expression) || is<BitwiseOr>(expression) || is<BitwiseXor>(expression);
+        if (comparison || ansi || bitwise) {
             auto left = generate(binary->left()), right = generate(binary->right()); if (!left || !right) return {};
             auto operation = binary->sql_operator();
             if (comparison) {
@@ -203,6 +205,7 @@ V V2ExpressionBuilder::generate(Expression::Ptr expression, bool is_predicate) c
     }
     const Expression::Children children(expression->children().begin(), expression->children().end());
     const auto emit = [&](const char *name) { return named(name, children, expression->data_type(), is_predicate); };
+    if (is<BitwiseNot>(expression)) return emit("~");
     if (const auto unary = access.cast<const UnaryArithmeticExpression>(expression)) {
         if (!unary->fail_on_error()) return {};
         return emit(unary->kind() == UnaryArithmeticKind::Abs ? "ABS" : "-");
@@ -230,7 +233,7 @@ V V2ExpressionBuilder::generate(Expression::Ptr expression, bool is_predicate) c
     if (is<Length>(expression) && expression->children()[0]->data_type().id() == duckdb::LogicalTypeId::VARCHAR) return emit("CHAR_LENGTH");
     if (is<BitLength>(expression) && expression->children()[0]->data_type().id() == duckdb::LogicalTypeId::VARCHAR) return emit("BIT_LENGTH");
     if (is<DateAdd>(expression)) return emit("DATE_ADD");
-    // No name-based fallback: missing source AST roles (bitwise/remainder,
+    // No name-based fallback: missing source AST roles/adapters (remainder,
     // Greatest, substring/overlay/trim/translate, datetime extract/diff/trunc,
     // crypto/padding, concrete source aggregate families and JVM scalar UDF
     // identity) remain unsupported, not fabricated GeneralScalarExpressions.

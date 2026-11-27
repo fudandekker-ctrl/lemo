@@ -47,8 +47,9 @@ public:
         if (!expression || !expression->resolved() || !expression->deterministic()) return false;
         const auto attribute = access.cast<const c::AttributeReference>(expression);
         if (!attribute) {
-            // ExtractEquiJoinKeys' two NULL-safe components are materialized
-            // by the mandatory native key-slot adapter before requirements.
+            // The mandatory key-slot adapter materializes the original NULL-safe
+            // components and qualified non-throwing computed keys before
+            // requirements. Retain the same eligibility at strategy selection.
             const auto coalesce = access.cast<const c::Coalesce>(expression);
             const auto is_null = access.cast<const c::IsNull>(expression);
             const auto args = expression->children();
@@ -56,7 +57,7 @@ public:
                 access.cast<const c::AttributeReference>(args[0]) && access.cast<const c::Literal>(args[1]) &&
                 !args[1]->nullable();
             const bool null_key = is_null && access.cast<const c::AttributeReference>(is_null->child());
-            if (!value_key && !null_key) return false;
+            if (!value_key && !null_key && expression->throwable()) return false;
             (void)CatalystExpressionCompiler(*connection, c::AttributeSeq(expression->references().to_seq())).compile(expression);
         }
         return hash_value_supported(expression);
@@ -167,9 +168,10 @@ public:
         for (const auto &call:request.aggregate_expressions) {
             const auto function=call?access.cast<const c::NativeAggregateFunction>(call->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>();
             if (!call || (!mixed && call->mode()!=mode) || !function || (function->order_dependent() && !mixed_two_distinct &&
-                     !native_first_ignore_nulls(*connection,*function).has_value()) ||
+                     !native_first_ignore_nulls(*connection,*function).has_value() &&
+                     !native_source_combinable_aggregate(*connection,*function)) ||
                     (mode!=c::AggregateMode::Partial && mode!=c::AggregateMode::PartialMerge && mode!=c::AggregateMode::Final))
-                throw e::UnsupportedQueryExecutionPath("native read aggregation requires certified order-independent batch phases");
+                throw e::UnsupportedQueryExecutionPath("native read aggregation requires batch phases with certified native state merges");
         }
         for (const auto &call : request.aggregate_expressions)
             if (call->is_distinct() && call->filter())
