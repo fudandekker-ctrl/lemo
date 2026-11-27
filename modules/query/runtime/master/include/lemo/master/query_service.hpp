@@ -1,6 +1,8 @@
 #pragma once
 #include "lemo/master/coordinator.hpp"
-#include "lemo/master/compiled_query.hpp"
+#include "lemo/query/compiled_query.hpp"
+#include "lemo/query/query_error.hpp"
+#include "lemo/query/write_execution.hpp"
 #include "lemo/plan/plan.hpp"
 #include "lemo/plan/statement.hpp"
 #include "lemo/plan/native_analysis.hpp"
@@ -17,19 +19,6 @@ using ClusterNativeDescribeResolver = std::function<NativeAnalysisResult(const N
 using ClusterSchemaResolver = std::function<std::string(const std::string &)>;
 using ClusterReadContextResolver = std::function<std::vector<SourceBinding>(const std::vector<std::string> &, const std::string &)>;
 using ClusterWriteReceiptResolver = std::function<std::string(const std::string &, const std::string &)>;
-struct ClusterQueryError : std::runtime_error {
-    std::string sqlstate;
-    ClusterQueryError(std::string state, const std::string &message)
-        : std::runtime_error(message), sqlstate(std::move(state)) {}
-};
-struct PreparedClusterWrite {
-    CompiledQuery plan;
-    // Called only after effective Attempt selection and cancellation/publication arbitration.
-    std::function<WriteResult(const std::vector<ResultManifest> &, const std::string &)> publish;
-    std::function<void(const std::string &)> prepare; // Durable begin before any Task dispatch.
-    TableAttemptObserver table_attempt;
-    std::function<void(const std::string &)> abort_unpublished;
-};
 using ClusterWriteResolver = std::function<PreparedClusterWrite(const StatementPlan &, uint32_t,
                                                                const std::string &, const std::string &, bool, const PlanningCheck &)>;
 struct QueryConsumptionOptions {

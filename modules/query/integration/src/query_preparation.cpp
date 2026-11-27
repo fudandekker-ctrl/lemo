@@ -4,7 +4,7 @@
 #include "lemo/cli/query_compilation.hpp"
 #include "lemo/cli/sql_execution.hpp"
 #include "lemo/cli/native_read_planning.hpp"
-#include "lemo/master/query_service.hpp"
+#include "lemo/query/query_error.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include <stdexcept>
 #include <utility>

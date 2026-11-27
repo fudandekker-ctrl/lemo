@@ -1,3 +1,4 @@
+#include "lemo/master/native_job.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/master/task_scheduler.hpp"
@@ -26,7 +27,7 @@
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
-#include "lemo/master/native_job.hpp"
+#include "lemo/query/native_job.hpp"
 #include "lemo/scheduler/active_job.hpp"
 #include "lemo/scheduler/result_stage.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"

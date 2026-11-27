@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/master/compiled_query.hpp"
+#include "lemo/query/compiled_query.hpp"
 #include "lemo/plan/physical_types.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/catalyst/expressions/expr_id.hpp"

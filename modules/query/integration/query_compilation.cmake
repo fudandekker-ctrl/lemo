@@ -2,5 +2,5 @@
 lemo_module(lemo_query_compilation modules/query/integration/src/query_planning.cpp
   modules/query/integration/src/sql_execution.cpp)
 target_link_libraries(lemo_query_compilation
-  PUBLIC lemo_query_integration_headers lemo_master_headers lemo_native_planning_headers lemo_plan lemo_configuration
+  PUBLIC lemo_query_integration_headers lemo_query_execution_contracts lemo_native_planning_headers lemo_plan lemo_configuration
   PRIVATE lemo_physical_compilation lemo_duckdb_planning lemo_sql_configuration lemo_physical_optimizer lemo_runtime_filter)

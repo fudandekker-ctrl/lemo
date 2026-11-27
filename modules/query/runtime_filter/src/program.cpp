@@ -21,8 +21,8 @@ class Preparation final : public ExecutionPreparation {
 public:
     Preparation(std::vector<Binding> bindings,std::chrono::milliseconds wait)
         : bindings_(std::move(bindings)), wait_(wait) {}
-    std::optional<OptionalPreparation::Time> before_stage(uint32_t stage,const SelectedDomainReader &read) override {
-        const auto now=OptionalPreparation::Clock::now();
+    std::optional<PreparationTime> before_stage(uint32_t stage,const SelectedDomainReader &read) override {
+        const auto now=PreparationClock::now();
         auto &deadline=deadlines_[stage];
         bool missing=false;
         for(const auto &binding:bindings_) if(!binding.partition_files && binding.target_stage==stage && !read(binding.producer_stage,binding.producer_port))missing=true;
@@ -61,7 +61,7 @@ public:
 private:
     std::vector<Binding> bindings_;
     std::chrono::milliseconds wait_;
-    std::map<uint32_t,std::optional<OptionalPreparation::Time>> deadlines_;
+    std::map<uint32_t,std::optional<PreparationTime>> deadlines_;
 };
 }
 ExecutionPreparationFactory make_preparation(std::vector<Binding> bindings,std::chrono::milliseconds wait) {

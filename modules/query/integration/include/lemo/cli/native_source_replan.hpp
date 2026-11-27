@@ -3,7 +3,7 @@
 #include "lemo/cli/native_source_aqe_observer.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/shuffle_partition_spec.hpp"
-#include "lemo/master/native_job.hpp"
+#include "lemo/query/native_job.hpp"
 #include "lemo/plan/shuffle_read_layout.hpp"
 #include <map>
 

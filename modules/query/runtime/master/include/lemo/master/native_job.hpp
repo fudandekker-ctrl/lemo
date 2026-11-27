@@ -1,5 +1,6 @@
 #pragma once
-#include "lemo/master/compiled_query.hpp"
+#include "lemo/query/compiled_query.hpp"
+#include "lemo/query/native_job.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/common/async_log.hpp"
 #include <exception>
@@ -10,75 +11,7 @@
 #include <optional>
 #include <vector>
 
-namespace lemo::scheduler {
-struct NativeStageProvenance;
-class ActiveJob;
-class JobListener;
-}
 namespace lemo {
-class LocalProperties;
-class StageOutputTracker;
-struct Materialization;
-class ValidatedAdaptivePlan;
-
-// Observes the original native action, not QueryService cursor/archive or table
-// transaction publication. A receipt may coexist with a listener/action error:
-// the committed result is never revoked by that error.
-struct NativeResultActionPublication {
-    std::shared_ptr<const ExecutionPlanSnapshot> definition;
-    uint64_t stage_round = 0;
-    FileFingerprint publication;
-    bool remote = false;
-};
-class NativeResultActionObserver {
-public:
-    virtual ~NativeResultActionObserver() = default;
-    virtual void finished(std::optional<NativeResultActionPublication>, std::exception_ptr) = 0;
-};
-
-// A source Stage may share an execution Stage with another source Shuffle.
-// The source identity and the selected EP coordinates remain explicit.
-struct NativeCompiledStage {
-    int32_t id = 0;
-    uint32_t execution_stage = 0;
-    uint32_t output_port = 0;
-    std::optional<uint32_t> exchange;
-    std::optional<int32_t> shuffle_id;
-    std::shared_ptr<const scheduler::NativeStageProvenance> provenance;
-    std::vector<int32_t> parents;
-    bool broadcast = false; // A build collection ResultStage, never a synthetic Shuffle.
-};
-struct NativeJobCompilation {
-    int32_t result_stage = 0;
-    std::vector<NativeCompiledStage> stages;
-    std::shared_ptr<const ExecutionPlanValidation> definition;
-    std::shared_ptr<const LocalProperties> properties;
-    // Each execution gets its own listener; no completion cells enter artifacts.
-    std::function<std::shared_ptr<scheduler::JobListener>()> make_listener;
-    std::function<void(const std::shared_ptr<const scheduler::ActiveJob> &)> registered;
-    std::function<void(std::exception_ptr)> action_failed;
-    // Each execution owns its observer until explicit post-detach close, even
-    // after terminal notification. No observer is stored in qualified RDD cores.
-    std::function<std::unique_ptr<NativeResultActionObserver>(
-        std::shared_ptr<const ExecutionPlanSnapshot>)> make_result_observer;
-    // Prepare local, already-authenticated metric files on the result pool;
-    // returned commit performs no engine work under the completion fence.
-    using MetricsPreparation = std::function<std::function<bool()>(const TaskSpec &, const ResultManifest &, bool)>;
-    std::function<MetricsPreparation()> make_metrics_completion;
-
-};
-
-// Metadata delivered after the existing publication fence has committed.
-// The selected manifest is borrowed from the original materialization owner.
-struct NativeResultPartitionReceipt {
-    uint32_t output_id = 0;
-    std::shared_ptr<const ResultManifest> selected;
-    std::shared_ptr<const ExecutionPlanSnapshot> definition;
-    uint64_t stage_round = 0; // Observed from the existing DAG, not inferred from a manifest.
-    FileFingerprint publication;
-    bool remote = false;
-};
-
 // Query-owned registration and source object cleanup. Stage transitions,
 // Attempts, selected outputs and publication remain with their current owners.
 class NativeJobExecution {

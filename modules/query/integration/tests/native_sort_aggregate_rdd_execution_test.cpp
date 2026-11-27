@@ -4,7 +4,7 @@
 #include "../../../../tests/native_sort_aggregate_fixture.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/worker/server.hpp"
-#include "lemo/master/native_job.hpp"
+#include "lemo/query/native_job.hpp"
 #include "lemo/scheduler/job_listener.hpp"
 #include <set>
 #include "lemo/common/fingerprint.hpp"

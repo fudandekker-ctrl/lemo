@@ -2,7 +2,7 @@
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/compilation/adaptive_observer.hpp"
-#include "lemo/master/compiled_query.hpp"
+#include "lemo/query/compiled_query.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 

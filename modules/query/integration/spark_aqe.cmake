@@ -1,7 +1,7 @@
 # Observe actual materializations and maintain admitted Shuffle bindings.
 lemo_module(lemo_native_aqe_observer modules/query/integration/src/native_aqe_observer.cpp)
 target_link_libraries(lemo_native_aqe_observer
-  PUBLIC lemo_query_integration_headers lemo_master_headers lemo_compilation_contracts lemo_spark_execution
+  PUBLIC lemo_query_integration_headers lemo_query_execution_contracts lemo_compilation_contracts lemo_spark_execution
   PRIVATE lemo_adaptive_contracts lemo_native_rdd_graph lemo_aqe_controller_context lemo_aqe_shuffle_read
     lemo_materialization_failure lemo_spark_task lemo_scheduler_core)
 

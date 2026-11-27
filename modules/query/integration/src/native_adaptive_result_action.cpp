@@ -1,3 +1,4 @@
+#include "lemo/master/coordinator.hpp"
 #include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
 #include "lemo/cli/native_result_action.hpp"

@@ -211,7 +211,7 @@ void verify_runtime_filter(TableCatalog tables,const fs::path &root,WorkerServer
             class Observed final : public ExecutionPreparation {
             public:
                 Observed(std::unique_ptr<ExecutionPreparation> inner,size_t &count,bool unavailable):inner_(std::move(inner)),count_(count),unavailable_(unavailable) {}
-                std::optional<OptionalPreparation::Time> before_stage(uint32_t id,const SelectedDomainReader &read) override {
+                std::optional<PreparationTime> before_stage(uint32_t id,const SelectedDomainReader &read) override {
                     return inner_->before_stage(id,read);
                 }
                 std::vector<ScanKeyDomain> scan_inputs(uint32_t id,const SelectedDomainReader &read) const override {

@@ -24,6 +24,7 @@ ALLOWED = {
     "adaptive_contracts": {"adaptive_contracts", "plan", "common"},
     "adaptive_statistics": {"adaptive_statistics", "adaptive_contracts", "plan", "common"},
     "adaptive_native": {"adaptive_native", "adaptive_statistics", "adaptive_contracts", "compilation", "plan", "common"},
+    "query_handoff": {"query_handoff", "plan", "common", "protocol", "cluster"},
     "compilation": {"compilation", "plan", "common"},
     "physical_compilation": {"physical_compilation", "compilation", "plan", "common"},
     "plan": {"plan", "common", "protocol", "storage", "duckdb"},
@@ -34,13 +35,13 @@ ALLOWED = {
     "execution": {"execution", "catalyst", "rdd", "sql", "planning_owner", "planning_heap"},
     "rdd": {"rdd", "configuration"},
     "optimizer": {"optimizer", "plan", "common"},
-    "runtime_filter": {"runtime_filter", "master", "plan", "protocol", "common"},
+    "runtime_filter": {"query_handoff", "runtime_filter", "plan", "protocol", "common"},
     "native_planning": {"planning_heap", "native_planning", "common", "protocol", "plan", "duckdb", "catalyst", "sql", "configuration"},
     "native_fragment": {"native_fragment", "common", "protocol", "plan", "duckdb"},
     "storage_formats": {"storage_formats", "storage", "common", "executor"},
     "storage": {"storage", "common", "executor"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
-    "master": {"adaptive_contracts", "adaptive_statistics", "adaptive_native", "compilation", "cluster", "result", "master", "plan", "common", "protocol", "storage", "transport", "executor", "scheduler"},
+    "master": {"query_handoff", "adaptive_contracts", "adaptive_statistics", "adaptive_native", "compilation", "cluster", "result", "master", "plan", "common", "protocol", "storage", "transport", "executor", "scheduler"},
     "worker": {"result", "worker", "client", "common", "protocol", "storage", "transport", "executor", "native_planning", "duckdb", "rdd"},
     "catalog": {"catalog", "common", "storage", "transport"},
     "table": {"table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
@@ -65,6 +66,7 @@ MODULES = {
     "adaptive_contracts": Path("modules/query/adaptive/contracts"),
     "adaptive_statistics": Path("modules/query/adaptive/statistics"),
     "adaptive_native": Path("modules/query/adaptive/native"),
+    "query_handoff": Path("modules/query/api/execution"),
     "compilation": Path("modules/query/compilation"),
     "physical_compilation": Path("modules/query/lowering/physical"),
     "planning_owner": Path("modules/foundation/planning_memory/owner"),
@@ -149,7 +151,7 @@ def owner(path):
             relative = Path("src") / name / relative.relative_to(module / "src")
             break
         if relative.is_relative_to(module / "include"):
-            if name in {"query_protocol", "native_fragment", "protocol_wire", "metadata_model", "adaptive_contracts", "adaptive_statistics", "adaptive_native"}:
+            if name in {"query_protocol", "native_fragment", "protocol_wire", "metadata_model", "adaptive_contracts", "adaptive_statistics", "adaptive_native", "query_handoff"}:
                 return name
             relative = relative.relative_to(module)
             break
@@ -320,7 +322,7 @@ def main():
                 pending.append(target)
     # Compilation APIs/implementations cannot acquire runtime role headers,
     # including through a private relative include or a compatibility aggregate.
-    pending = [path for module in ("compilation", "physical_compilation", "adaptive_contracts", "adaptive_statistics", "adaptive_native")
+    pending = [path for module in ("compilation", "physical_compilation", "adaptive_contracts", "adaptive_statistics", "adaptive_native", "query_handoff")
                for subtree in ("src", "include")
                for path in (ROOT / MODULES[module] / subtree).rglob("*")
                if path.is_file() and path.suffix in SOURCE_SUFFIXES]
@@ -344,7 +346,8 @@ def main():
             if target.is_relative_to(ROOT) and target.is_file():
                 pending.append(target)
     # Fact-only APIs must not grow candidate or observer dependencies indirectly.
-    for module, forbidden_roots in (("adaptive_contracts", ("adaptive_statistics", "adaptive_native", "compilation")),
+    for module, forbidden_roots in (("query_handoff", ("adaptive_native", "compilation", "adaptive_statistics")),
+                                    ("adaptive_contracts", ("adaptive_statistics", "adaptive_native", "compilation")),
                                     ("adaptive_statistics", ("adaptive_native", "compilation"))):
         pending = [p for subtree in ("src", "include") for p in (ROOT / MODULES[module] / subtree).rglob("*")
                    if p.is_file() and p.suffix in SOURCE_SUFFIXES]
