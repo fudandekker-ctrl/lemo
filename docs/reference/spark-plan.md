@@ -29,7 +29,7 @@
 | TakeOrderedAndProject | Sort(+Project)+Limit/Offset 的六种提取；完整 payload 进入 Candidate，仅 Final 做最终投影；phase/布局/排序证明重验。 | Single，alias-aware ordering。 | 空域走独立空结果，空 ordering 可用 bounded slice。执行绑定要求实际 direct slot；单固定来源受控 BIGINT 加减键先经必要 Project，Candidate 保留内部键至 Final。超阈值保留普通 Sort+Collect/Global，回退也须满足 Range 能力，不能吞绑定错误。 |
 | CollectTail | 根 Tail → 分区 Candidate → Single Shuffle → Final；一分区直接 Final，DuckDB 执行 tail。 | Single，不声明 ordering；保留实际迭代域。 | bound 0/零分区独立空结果；零列保留 carrier；内部 Gather 不得冒充 Final。NativeQuery/Analyzer 的普通 Tail API 尚未接通。 |
 | Expand | BasicOperators/DISTINCT 改写 → 实际完整 seed cutoff → 原82 list/struct/UNNEST body；来源、零域及 P/F/Limit/局部 Sort/Single或Hash Exchange 组合见[执行资格](#native-expand-codec-decision)。 | Unknown(0)、无排序；生成值使用 fresh identity。 | 零分区保留零 Task，有分区零行不裁片，零业务列由私有 marker+最终 row-domain proof 保留。确定性且原生不可失败投影；空组、非标量输出、一般 Range 采样及新聚合族不开放。源码接入尚未编译/运行。 |
-| Sample | LP 描述已有；BasicOperators、typed backend 和通用 Task switch 未接用户 Sample。 | 尚无生产执行属性或空域保证。 | 明确未实现。Range 边界采样不等于 Sample；放回、概率区间、seed/分片/重试需独立等价依据。 |
+| Sample | LP 与[PP 定义](#sample-definition)已补，BasicOperators/typed backend/Task sampling 未接用户 Sample。 | PP 定义透传 child 分布、不声明排序；没有生产执行保证。 | 执行明确 mock；Range bounds 采样不等于本节点，放回/概率/seed/分片/重试仍需独立执行依据。 |
 
 实际核读固定 Spark 的 `basicPhysicalOperators.scala`（Project/Filter/Union/Coalesce/Range/Sample）、`LocalTableScanExec.scala`、`ExistingRDD.scala`、`EmptyRelationExec.scala`、`DataSourceScanExec.scala`、V2 `BatchScanExec.scala`、`limit.scala`、`ExpandExec.scala`、`SparkStrategies.scala` 及 `QueryExecution.scala`/`SparkPlan.scala` 的准备/执行交接。测试依据包括 DataFrameRangeSuite、ConvertToLocalRelationSuite、DataSourceV2Suite、TakeOrderedAndProjectSuite、PlannerSuite、InsertSortForLimitAndOffsetSuite、ResolveGroupingAnalyticsSuite 和 DataFrameSuite 的相关场景；没有执行上游测试，也未审完 V1/V2 reader、SPJ/runtime filter 或全部失败恢复分支。文件版本统一沿用[固定源码索引](spark-porting.md)，不以类名相同作为等价证据。
 
@@ -115,7 +115,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | UpdatingSessionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/UpdatingSessionsExec.scala:39 | UnaryExecNode | **批处理定义已翻译，doExecute mock**；保留五字段、semanticEquals 过滤、孩子输出/分布透传及 required ordering，见[定义边界](#updating-sessions-definition)。真实窗口更新、buffer/spill 和 AggUtils session 阶段接线仍未完成，stateful streaming 分布保持范围外拒绝。；OPERATOR-UpdatingSessionsExec |
 | ProjectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:42 | UnaryExecNode, CodegenSupport, PartitioningPreservingUnaryExecNode, OrderPreservingUnaryExecNode | 永久节点、输出/别名/nullable、BasicOperators 选择、typed backend 窄依赖及完整原生 Task 编译均有实际消费者；PG Scan/P/F 有既有通过证据。 确认缺口：不同父族和上方组合有显式准入边界，不能把普通 P/F 支持外推为任意树组合。 待核：本次未穷举全部表达式、非确定性、错误求值与所有父算子组合。；OPERATOR-ProjectExec |
 | FilterExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:220 | UnaryExecNode, CodegenSupport, GeneratePredicateHelper | 永久节点、输出/别名/nullable、BasicOperators 选择、typed backend 窄依赖及完整原生 Task 编译均有实际消费者；PG Scan/P/F 有既有通过证据。 确认缺口：不同父族和上方组合有显式准入边界，不能把普通 P/F 支持外推为任意树组合。 待核：本次未穷举全部表达式、非确定性、错误求值与所有父算子组合。；OPERATOR-FilterExec |
-| SampleExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:313 | UnaryExecNode, CodegenSupport | **确认当前主链缺少承接**；原生引擎可有采样功能，现有Range bounds采样只是分布边界选取，不能当用户数据Sample。 确认缺口：实际Spark BasicOperators/策略与Task backend无Sample节点选择；Native fragment.validate_fragment的完整operator switch也没有LOGICAL_SAMPLE，落默认unsupported。不是仅类名查找阴性。 待核：核DuckDB对应采样机制的放回、概率、seed/分片/重试；不能把随机过滤等同完整源采样。；OPERATOR-SampleExec |
+| SampleExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:313 | UnaryExecNode, CodegenSupport | **定义已翻译，执行/doConsume mock**；五字段、真实 trait/基类、输出/分布、空 usedInputs、child codegen 委托及 lazy numOutputRows 保留，见[定义边界](#sample-definition)。；OPERATOR-SampleExec |
 | RangeExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:416 | LeafExecNode, CodegenSupport | BigInt 边界/正负 step/空片、实际 num_slices、原生 range Task、自然分片及 P/F/Limit 接线存在；不可重置为“Range 多片未实现”。 registered-consumers-r5 的 native_range_rdd_execution 与 spark_native_range 已通过各自原场景。 确认缺口：单片 native ordinal 超 INT64_MAX 仍拒绝；原生顺序保护保留额外本地 Sort；其它父/消费者按原资格限制。 待核：新增分片 TopK/local Sort、极端容量及完整失败/取消边界的当前制品报告未对齐。；OPERATOR-RangeExec |
 | UnionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:686 | SparkPlan | 位置类型/nullable 输出、真实 union_all backend、RangeDependency 与 BranchProjection/Concatenate 已实现；当前源码补空/单孩子、零分区域、嵌套及已认证原生计算父、零业务列。扩展未编译或运行；direct compute、partitioner-aware、columnar、取消恢复/AQE 仍未闭合。；OPERATOR-UnionExec |
 | CoalesceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:731 | UnaryExecNode | 真实多父窄依赖、连续分组与固定源 P/F 首域已有实现和历史限定证据；当前补零父 Single 特例、零列及通用计算父同 Task 组合，详见 RDD owner。新增扩展未编译或运行；locality、direct compute、完整恢复仍未闭合。；OPERATOR-CoalesceExec |
@@ -254,7 +254,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | UnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala:618 | SparkPlan, UnaryLike |
 | BinaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala:639 | SparkPlan, BinaryLike |
 | StreamSourceAwareSparkPlan | sql/core/src/main/scala/org/apache/spark/sql/execution/StreamSourceAwareSparkPlan.scala:29 | SparkPlan |
-| CodegenSupport | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:48 | SparkPlan；[接口与默认合同已翻译](#codegen-support-definition)，生成代码 helper mock；尚未给现有具体 PP 组合 |
+| CodegenSupport | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:48 | SparkPlan；[接口与默认合同已翻译](#codegen-support-definition)，生成代码 helper mock；已由随后 SampleExec 定义组合，其他节点待逐个补齐 |
 | BlockingOperatorWithCodegen | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:429 | CodegenSupport |
 | InputRDDCodegen | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:453 | CodegenSupport |
 | QueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:47 | LeafExecNode |
@@ -2627,4 +2627,22 @@ catalog/回调按引用身份，其他字段沿既有 identifier/Transform 值�
 
 metricTerm、produce、consume 和三种 evaluate helper 明确 mock，在上下文修改、parent 安装、引用注册、UnsafeProjection、ExprCode 清空/复制、代码拼接及用户 doProduce/doConsume 调用前拒绝；未返回假源码或成功空 block。source variablePrefix/prepareRowVar/consume 参数拆分等 private JVM 代码生成 helper 仍位于未实现边界内；未迁移 CodegenContext/ExprCode/JavaCode/Block、JVM 编译器、WholeStage 执行或第二套单机计算。接口 final/virtual/默认参数保留不等于这些运行行为已支持。
 
-[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增闭合组合/唯一根、parent 冷态/重置/不进入 key、copy、引用/default 属性、leaf/unary/multi/cast 失败、准确 stop/limit 字符串及读取次数、testing eligibility 错误、nullable Seq 与不透明签名断言；未编译/未运行。抽象为 Sample 等节点的后续逐个翻译做准备，本次未附带新 PP 或给既有 Project/Filter/Range/对象节点安装该角色，四个自定义 PP 未替换。
+[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增闭合组合/唯一根、parent 冷态/重置/不进入 key、copy、引用/default 属性、leaf/unary/multi/cast 失败、准确 stop/limit 字符串及读取次数、testing eligibility 错误、nullable Seq 与不透明签名断言；未编译/未运行。抽象已由随后 [SampleExec 定义](#sample-definition)实际组合；其他 Project/Filter/Range/对象等既有节点仍待逐个补齐该角色，四个自定义 PP 未替换。
+
+
+<a id="sample-definition"></a>
+### SampleExec（定义完成，执行/doConsume mock）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` basicPhysicalOperators.scala:313–420 的 SampleExec 全文，SparkPlan.scala 的 session 捕获/makeCopy 和 SQLMetrics.createMetric。核读 DataFrameStatSuite 的固定 seed、双分区、有放回/无放回样本断言；WholeStageCodegenSuite 检索未找到 Sample 专门断言，不能据此认证抽样。未运行上游用例，sampler/RNG 内部与随机重试恢复未迁移；RDD 分支只核读本节点调用链。
+
+[SampleExec](../../modules/query/execution/include/lemo/execution/sample_exec.hpp)实际组合 UnaryExecNode 和 CodegenSupport（原 helper 保证唯一 SparkPlan/GC 根），保留 lowerBound Double、upperBound Double、withReplacement Boolean、seed Long、child SparkPlan 五字段。child 由 unary 根存储，四个标量不成为 Catalyst 表达式；output 保留 child 的顺序/重复槽和完整属性身份，outputPartitioning 直接透传，outputOrdering 保默认空；references/producedAttributes 为空，usedInputs 显式为空，输入 distribution/order 要求保原 unary 默认值。
+
+物理 case class 不含概率范围/差值/finite 校验，故构造保留反向、负数、超界、无穷、NaN、signed zero 与 Long 两端值，不把 LP 或 sampler 的校验提前搬入。对比 Scala 2.13.16 SyntheticMethods.equalsCore/equalsCaseClassMethod、Statics.doubleHash：原生 double 字段按 primitive == 比较，同对象仍可 fast-equal；不同 NaN 副本不等，正负零相等且 hash 一致。native hash 数值不承诺等于 JVM MurmurHash3，字段和孩子均独立参与结构键，复制/子替换/表达式重写保留具体类型和五字段。
+
+[实现](../../modules/query/execution/src/sample_exec.cpp)沿 source inputRDDs 委托实际 child CodegenSupport，doProduce 转发 child.produce(ctx, this)，needCopyResult 先读 child.needCopyResult 再 OR withReplacement；即使放回为 true，也不能省掉 child cast/失败。未给既有 Sort/EmptyRelation 等节点顺带安装 trait，调用这些 native 未组合的孩子时明确 cast 失败；不能由 Sample 定义推导全部 codegen 组合已闭合。doConsume 在 metricTerm、context 状态、sampler/seed 和生成循环前明确 mock；CodegenSupport.produce/consume 本身也仍 mock，不生成假代码。
+
+numOutputRows 为 lazy map，首次成功读取通过实际 SQLMetrics.createMetric 注册“number of output rows”的 sum/初值0指标，并沿既有 sealed SQLMetricMapLease 稳定持有；成功后重复读取/longMetric 共享同一 accumulator，失败不缓存。只为本节点所需的 source SparkPlan.session/makeCopy 合同捕获原实际 Session（允许构造时为 null），不在构造读取 SparkContext、注册指标或增加源 case 字段。原 Session 非空的 copy 保留该 owner、指标冷态；原 Session 为空时按 source super.makeCopy 捕获当时 active Session。原 null 节点本身不会因后来出现 active Session 而被修复；缺原 Session/Context 明确失败，不创建默认环境。源 NPE 在 native 适配为 logic_error，Context provider 异常原样传播。本次未扩大 SparkPlan 基类的通用 session/conf 迁移。
+
+源 doExecute 的放回分支建立 PartitionwiseSampledRDD/PoissonSampler（禁 gap sampling、preservesPartitioning=true），无放回调用 randomSampleWithRange；codegen 分支按源每 partition 选择 Poisson/BernoulliCellSampler 的 seed。当前 doExecute 在 child.execute、指标、RNG/sampler/分区与 RDD 创建前明确拒绝，两种分支均不返回伪成功。没有新增抽样内核、BasicOperators/SparkPlanner 生产分派、Worker 接线、取消/重试或样本等价支持，Range 边界采样仍是独立职责。
+
+[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增五字段独立键、真实双角色/唯一根、属性/复制、Double 边界及空表达式域、实际 child 委托/失败次序、两种执行 mock 的断言；[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)使用现有实际 NativeSparkContext/Session 夹具补 lazy 指标、冷 copy/原 owner、null copy 的 active 捕获与 Context 失败重试断言。所有 C++ 断言均未编译/未运行；四个自定义 PP 偏差未替换，待决 V2 公共继承未实施。

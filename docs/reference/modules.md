@@ -1430,3 +1430,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 `execution/codegen_support.hpp/.cpp` 属于 `lemo_spark_execution`，只沿原 SparkPlan/规划堆与既有 sql 配置公共接口读取 SQLConfRuntime 的 testing 观察；不直接包含 configuration 实现头，无新增库/模块。封闭 trait mixin 的唯一 parent Member 由组合树根 Trace，CodegenContext/ExprCode 为临时不透明名义域，未引入 JVM、SQL 值 codec 或 Task 执行；见[抽象 owner](spark-plan.md#codegen-support-definition)。
+
+
+`execution/sample_exec.hpp/.cpp` 归 `lemo_spark_execution`，复用既有 CodegenSupport/unary 单根、QueryExecutionSession 和 SQLMetricsMapLease；child 与指标 Session 均由原规划堆 Trace，原生 accumulator 沿现有 qualification 持有。无新库、Task 计算、RNG、codec 或提交权威；见[PP owner](spark-plan.md#sample-definition)。

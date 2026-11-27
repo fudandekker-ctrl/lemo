@@ -9,6 +9,7 @@
 #include "lemo/catalyst/analysis/parameters.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/execution/datasources/v2/v2_command_exec.hpp"
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
@@ -2407,6 +2408,52 @@ void drop_variable_definition(Borrow<Session> session) {
     check(errors.get_query_context(context).size() == 1, "query context result is a fresh container");
 }
 
+void sample_metrics_definition(Borrow<Session> session) {
+    using Sample = e::SampleExec;
+    auto access = e::CurrentAccess::get();
+    check(!e::QueryExecutionSession::active_session(), "Sample metric fixture starts without an active Session");
+    auto child = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{}));
+    auto no_session = make<Sample>(0.0, 1.0, false, int64_t(3), child);
+    for (int attempt = 0; attempt < 2; ++attempt) rejects<std::logic_error>([&] { no_session->metrics(); });
+    const auto baseline = session->spark_context_calls;
+    Borrow<Sample> plan;
+    {
+        auto active = session->activate_query();
+        plan = make<Sample>(0.0, 1.0, false, int64_t(3), child);
+        check(session->spark_context_calls == baseline, "Sample metric map is lazy; Session capture does not request SparkContext");
+    }
+    auto metrics = plan->metrics(); auto metric = metrics.at("numOutputRows");
+    check(metrics.size() == 1 && metric->metric_type() == "sum" && metric->value() == 0 && session->spark_context_calls == baseline + 1,
+        "first Sample metric access creates one real count metric using the captured Session");
+    metric->add(8);
+    check(plan->metrics().at("numOutputRows") == metric && plan->long_metric("numOutputRows")->value() == 8 && session->spark_context_calls == baseline + 1,
+        "successful lazy map retains the actual accumulator and does not register again");
+    auto other = make<Session>(session->native_rdd_backend());
+    Borrow<Sample> copy, captured_from_null;
+    const auto before_copy = session->spark_context_calls;
+    {
+        auto active = other->activate_query();
+        copy = access.cast<const Sample>(plan->clone());
+        captured_from_null = access.cast<const Sample>(no_session->clone());
+        rejects<std::logic_error>([&] { no_session->metrics(); });
+        check(session->spark_context_calls == before_copy && other->spark_context_calls == 0,
+            "copy does not initialize metrics; original null capture is not repaired by an unrelated active Session");
+    }
+    session->fail_context = true;
+    rejects<std::runtime_error>([&] { copy->metrics(); });
+    session->fail_context = false;
+    auto copied_metric = copy->metrics().at("numOutputRows");
+    check(copied_metric != metric && copied_metric->value() == 0 && session->spark_context_calls == before_copy + 2 && other->spark_context_calls == 0,
+        "copy preserves non-null original Session, starts cold and retries after failed Context acquisition");
+    check(captured_from_null->metrics().at("numOutputRows")->value() == 0 && other->spark_context_calls == 1 &&
+        plan->fast_equals(*copy) && no_session->fast_equals(*captured_from_null), "source makeCopy null case captures current Session; Session/metrics remain outside source key");
+    const auto calls = session->spark_context_calls;
+    Borrow<Sample> mock;
+    { auto active = session->activate_query(); mock = make<Sample>(0.0, 0.5, true, int64_t(4), child); }
+    rejects<std::logic_error>([&] { mock->execute(); });
+    check(session->spark_context_calls == calls, "execution mock does not force lazy metric registration");
+}
+
 // PhysicalWriteInfo.java has only numPartitions(): Int. The source case class
 // has no non-negative check; the write caller normalizes zero-partition RDDs.
 void physical_write_info_definition() {
@@ -2438,6 +2485,7 @@ void contracts(){
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
+    sample_metrics_definition(session);
     atomic_replace_table_as_select_definition(session);
     replace_table_as_select_definition(session);
     atomic_create_table_as_select_definition(session);

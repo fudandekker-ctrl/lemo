@@ -1,5 +1,8 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/codegen_support.hpp"
+#include "lemo/execution/sample_exec.hpp"
+#include <cmath>
+#include <limits>
 #include "lemo/catalyst/plans/expression_fields.hpp"
 #include "lemo/execution/script_transformation_io_schema.hpp"
 #include "lemo/execution/spark_script_transformation_exec.hpp"
@@ -1180,13 +1183,13 @@ class CodegenDefinitionProbe final : public e::CodegenSupportNode<e::SparkPlan> 
     using Shape = e::CodegenSupportNode<e::SparkPlan>;
     using StoredChildren = c::FieldCodec<Children>::Stored;
     using StoredOutput = c::FieldCodec<Attributes>::Stored;
-    using Fields = c::PlanningFields<StoredChildren, StoredOutput, std::optional<bool>, std::optional<std::vector<std::string>>, int>;
+    using Fields = c::PlanningFields<StoredChildren, StoredOutput, std::optional<bool>, std::optional<std::vector<std::string>>, int, int>;
     struct GCArgs { PreparedOrigin origin; Fields fields; };
     friend struct c::NodeFactory<CodegenDefinitionProbe>;
     static GCArgs prepare(e::PlanningOwnerAccess &access, Children children = {}, Attributes output = {},
             std::optional<bool> stop = {}, std::optional<std::vector<std::string>> checks = {}) {
         return {capture_origin(), Fields(std::make_tuple(c::FieldCodec<Children>::store(access, children),
-            c::FieldCodec<Attributes>::store(access, output), stop, std::move(checks), 0))};
+            c::FieldCodec<Attributes>::store(access, output), stop, std::move(checks), 0, 0))};
     }
 public:
     CodegenDefinitionProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -1197,13 +1200,14 @@ public:
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
-    e::CodegenSupport::InputRDDs input_rdds() const override { return {}; }
+    e::CodegenSupport::InputRDDs input_rdds() const override { ++fields_.get<5>(); return {}; }
     bool need_stop_check() const override { return fields_.get<2>() ? *fields_.get<2>() : CodegenSupport::need_stop_check(); }
     std::vector<std::string> limit_not_reached_checks() const override {
         ++fields_.get<4>();
         return fields_.get<3>() ? *fields_.get<3>() : CodegenSupport::limit_not_reached_checks();
     }
     int check_reads() const { return fields_.get<4>(); }
+    int input_rdd_reads() const { return fields_.get<5>(); }
     void attach(e::CodegenSupport::Ptr value) const { set_parent(value); }
     e::CodegenSupport::Ptr attached() const { return parent(); }
     bool may_check_limit() const { return can_check_limit_not_reached(); }
@@ -1289,6 +1293,73 @@ void codegen_support_definition() {
     check(copy && !copy->attached() && copy->fast_equals(*leaf) && copy->hash_code() == leaf->hash_code(),
         "parent is mutable non-case state: fresh copies reset null, and parent does not change structural equality/hash");
     leaf->attach({}); check(!leaf->attached(), "protected mutable parent can reset to null without changing the plan");
+}
+
+void sample_definition() {
+    using Sample = e::SampleExec;
+    using Attributes = e::SparkPlan::Attributes;
+    static_assert(std::is_base_of_v<e::UnaryExecNode, Sample> && std::is_base_of_v<e::CodegenSupport, Sample>);
+    static_assert(std::is_convertible_v<const Sample *, const e::SparkPlan *> && std::is_convertible_v<const Sample *, const e::PlanningHeapObject *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Sample &>().lower_bound()), double> &&
+        std::is_same_v<decltype(std::declval<const Sample &>().seed()), int64_t>);
+    auto input = make<c::AttributeReference>("sample input", duckdb::LogicalType::BIGINT, false);
+    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{input, input}));
+    auto grouped = make<e::CoalesceExec>(1, leaf);
+    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(input, c::SortDirection::ascending())}, false, grouped);
+    auto plan = make<Sample>(0.125, 0.75, false, std::numeric_limits<int64_t>::min(), ordered);
+    check(plan->lower_bound() == 0.125 && plan->upper_bound() == 0.75 && !plan->with_replacement() &&
+        plan->seed() == std::numeric_limits<int64_t>::min() && plan->child() == ordered && plan->output() == Attributes{input, input},
+        "five Sample fields preserve Double/Boolean/Long domains and original child output slots");
+    check(bool(cast<c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering().empty() &&
+        plan->expressions().empty() && plan->references().empty() && plan->produced_attributes().empty() && plan->used_inputs().empty() &&
+        bool(cast<c::UnspecifiedDistribution>(plan->required_child_distribution()[0])) && plan->required_child_ordering()[0].empty() && plan->support_codegen(),
+        "Sample forwards partitioning only, defers input evaluation and preserves CodegenSupport/default unary properties");
+    auto copy = cast<Sample>(plan->clone());
+    check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code(), "copy preserves concrete type and five source fields");
+    check(!make<Sample>(0.25, 0.75, false, plan->seed(), ordered)->fast_equals(*plan) &&
+        !make<Sample>(0.125, 0.5, false, plan->seed(), ordered)->fast_equals(*plan) &&
+        !make<Sample>(0.125, 0.75, true, plan->seed(), ordered)->fast_equals(*plan) &&
+        !make<Sample>(0.125, 0.75, false, int64_t(0), ordered)->fast_equals(*plan) &&
+        !make<Sample>(0.125, 0.75, false, plan->seed(), leaf)->fast_equals(*plan), "each field independently participates in structural equality");
+    auto replaced = cast<Sample>(plan->with_new_children({leaf}));
+    check(replaced && replaced->child() == leaf && replaced->seed() == plan->seed() && replaced->lower_bound() == plan->lower_bound() &&
+        bool(cast<c::UnknownPartitioning>(replaced->output_partitioning())), "child copy updates properties and retains all scalar fields");
+    check(plan->map_expressions([](const c::Expression::Ptr &value) { return value; })->fast_equals(*plan), "no scalar Sample field becomes a Catalyst expression");
+    auto unusual = make<Sample>(2.0, -1.0, true, std::numeric_limits<int64_t>::max(), leaf);
+    auto infinity = make<Sample>(-std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(), false, int64_t(0), leaf);
+    auto nan = make<Sample>(std::numeric_limits<double>::quiet_NaN(), 0.5, false, int64_t(0), leaf);
+    check(unusual->lower_bound() == 2.0 && unusual->upper_bound() == -1.0 && std::isinf(infinity->lower_bound()) && std::isnan(nan->lower_bound()),
+        "physical Sample adds no constructor probability check or scalar normalization");
+    auto positive_zero = make<Sample>(0.0, 0.5, false, int64_t(0), leaf);
+    auto negative_zero = make<Sample>(-0.0, 0.5, false, int64_t(0), leaf);
+    check(std::signbit(negative_zero->lower_bound()) && positive_zero->fast_equals(*negative_zero) && positive_zero->hash_code() == negative_zero->hash_code() &&
+        nan->fast_equals(*nan) && !nan->clone()->fast_equals(*nan), "Scala primitive Double case equality keeps signed-zero equality and NaN reference-only fast equality");
+    auto codegen_child = make<CodegenDefinitionProbe>(e::SparkPlan::Children{}, Attributes{input});
+    auto no_replace = make<Sample>(0.0, 1.0, false, int64_t(7), codegen_child);
+    auto replace = make<Sample>(0.0, 1.0, true, int64_t(7), codegen_child);
+    const auto reads = codegen_child->input_rdd_reads();
+    check(no_replace->input_rdds().empty() && codegen_child->input_rdd_reads() == reads + 1 && !no_replace->need_copy_result() && replace->need_copy_result(),
+        "inputRDDs actually delegates; replacement adds copy requirement after reading child requirement");
+    check(make<Sample>(0.0, 1.0, false, int64_t(7), replace)->need_copy_result(), "without-replacement still propagates child's true copy requirement");
+    auto plain = make<Probe>("non-codegen sample child");
+    for (bool replacement : {false, true}) {
+        auto invalid = make<Sample>(0.0, 1.0, replacement, int64_t(7), plain);
+        bool cast_failed = false;
+        try { invalid->need_copy_result(); } catch (const std::bad_cast &) { cast_failed = true; }
+        check(cast_failed, "source child cast occurs even when withReplacement=true; no reverse short circuit");
+        rejects([&] { invalid->input_rdds(); });
+    }
+    auto state = make<State>(); auto probe = make<Probe>("sample execution child", e::SparkPlan::Children{}, e::SparkPlan::Expressions{}, state);
+    for (bool replacement : {false, true}) {
+        auto mock = make<Sample>(-2.0, 3.0, replacement, int64_t(-9), probe);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            bool unsupported = false;
+            try { mock->execute(); } catch (const std::logic_error &error) {
+                unsupported = std::string(error.what()) == "SampleExec execution is not implemented (definition-only translation)";
+            }
+            check(unsupported && state->rows() == 0, "both sampling branches reject before child execution, RNG, sampler or fake empty RDD creation");
+        }
+    }
 }
 
 // Source protected helper signatures remain visible to subclasses. This is
@@ -1425,6 +1496,7 @@ void script_io_schema_definition() {
         schema.input_row_format_map().apply("TOK_TABLEROWFORMATFIELD") == "|", "physical schema owns its input snapshot and is not an alias of the mutable native logical descriptor");
 }
 void run() {
+    sample_definition();
     script_transformation_definition();
     script_io_schema_definition();
     multi_result_definition();
