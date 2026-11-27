@@ -2239,6 +2239,88 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
     check(build_catalyst_query(connection,sliced,provider)->resolved(),"standard Window retains a separate terminal Limit");
     check(splits->value()==0,"partitioned Window negative contracts called the fixed-input split provider");
 }
+void quantified_predicate_lp_ingress(d::Connection &connection) {
+    const auto slot=[](DataType type,uint32_t position) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,type,true};value.name="__cspark_native_subquery_column";value.integer=position;
+        return std::make_shared<const BoundExpression>(value);
+    };
+    const auto make_query=[&](Expression predicate,bool all,bool owner=false,bool empty=false) {
+        auto query=test::scan_query_fixture("quantified_source",TableDefinition({},{{1,"p",{TypeKind::Boolean},true},{2,"n",{TypeKind::BigInt},true}}));
+        auto rhs=query.native_blocks[0];rhs.parent=2;
+        test::query_outputs(query,{{"p",test::query_column(query,1,"p")},{"n",test::query_column(query,1,"n")}});
+        rhs.projections=query.native_blocks[0].projections;rhs.output_schema=query.native_blocks[0].output_schema;
+        if(empty)rhs.filter=comparison_expression("=",integer_expression(0),integer_expression(1));
+        NativeQueryBlock root;if(owner){root.inputs=rhs.inputs;root.joins=rhs.joins;root.join_root=rhs.join_root;}
+        root.subqueries={{all?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any,1,predicate}};
+        BoundExpression result{ExpressionKind::Scalar,{TypeKind::Boolean},true};result.name="__cspark_native_subquery";result.integer=1;
+        root.output_schema={{1,"result",{TypeKind::Boolean},true}};root.projections={{"result",std::make_shared<const BoundExpression>(result)}};
+        query.native_query_version=20;query.native_root=2;query.native_blocks={rhs,root};
+        return decode_native_query(encode_native_query(query));
+    };
+    const auto in_of=[](const c::LogicalPlan::Ptr &plan,bool all) {
+        auto value=planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+        if(all){const auto inverted=planning_cast<const c::Not>(value);check(bool(inverted),"ALL retains its external Not");value=inverted->child();}
+        const auto in=planning_cast<const c::InSubquery>(value);check(in && in->binding_matches_input() && in->query()->num_cols()==1,"wrapped test uses authenticated one-column Boolean InSubquery");
+        return in;
+    };
+    // Quantify the exact constructed row predicate as a local finite bag.
+    // This validates its 3VL algebra, not execution of the original LP/PP.
+    struct Truth {const char *rows;std::vector<int> values;int any,all;};
+    for(const auto &truth:std::vector<Truth>{{"SELECT TRUE AS p WHERE FALSE",{},0,1},{"VALUES (NULL::BOOLEAN)",{-1},-1,-1},
+            {"VALUES (TRUE),(NULL::BOOLEAN)",{1,-1},1,-1},{"VALUES (FALSE),(NULL::BOOLEAN)",{0,-1},-1,0},
+            {"VALUES (TRUE),(FALSE)",{1,0},1,0},{"VALUES (TRUE)",{1},1,1},{"VALUES (FALSE)",{0},0,0}})for(bool all:{false,true}) {
+        const auto query=make_query(slot({TypeKind::Boolean},1),all,false,truth.values.empty());
+        const auto in=in_of(admitted_scalar_query(connection,query),all);
+        const auto projected=planning_cast<const c::Project>(in->query()->plan());
+        auto predicate=planning_cast<const c::Alias>(projected->project_list()[0])->child();
+        check(bool(planning_cast<const c::Not>(predicate))==all,"ALL negates the row predicate before membership");
+        check(in->values().size()==1 && planning_cast<const c::Literal>(in->values()[0])->value().GetValue<bool>(),"wrapped quantifier compares TRUE with the predicate bag");
+        const auto rhs_field=projected->child()->output()[0];c::Expression::Children candidates;
+        for(const auto value:truth.values) {
+            const auto boolean=value<0?d::Value(d::LogicalType::BOOLEAN):d::Value::BOOLEAN(bool(value));
+            candidates.push_back(predicate->transform([&](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr> {
+                const auto attribute=planning_cast<const c::AttributeReference>(node);
+                if(attribute && attribute->expr_id()==rhs_field->expr_id())return planning_node<c::Literal>(boolean);
+                return {};
+            }));
+        }
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+        c::Expression::Ptr local=compiler.bind_in(planning_node<c::In>(in->values()[0],candidates));if(all)local=planning_node<c::Not>(local);
+        const auto actual=compiler.evaluate_constant(local);const auto expected=all?truth.all:truth.any;
+        check(expected<0?actual.IsNull():!actual.IsNull() && actual.GetValue<bool>()==bool(expected),"constructed Boolean membership preserves NULL and empty ANY/ALL identities");
+        auto reference=connection.Query(std::string("SELECT TRUE")+(all?"=ALL(":"=ANY(")+truth.rows+")");check(!reference->HasError(),"independent quantified truth oracle binds");
+        const auto chunk=reference->Fetch();const auto oracle=chunk->GetValue(0,0);
+        check(actual.IsNull()==oracle.IsNull() && (actual.IsNull() || actual.GetValue<bool>()==oracle.GetValue<bool>()),"Boolean LP algebra matches independent DuckDB ANY/ALL");
+    }
+    for(bool all:{false,true}) {
+        auto shape=make_query(slot({TypeKind::Boolean},1),all,true);
+        const auto owner=bind_column(1,shape.native_blocks[1].inputs[0].alias,shape.native_blocks[1].inputs[0].schema,"n");
+        BoundExpression add{ExpressionKind::Add,{TypeKind::BigInt},true};add.children={slot({TypeKind::BigInt},2),integer_expression(1)};
+        const auto comparison=comparison_expression("<",owner,std::make_shared<const BoundExpression>(add));
+        BoundExpression test{all?ExpressionKind::Or:ExpressionKind::And,{TypeKind::Boolean},true};test.children={comparison,slot({TypeKind::Boolean},1)};
+        shape.native_blocks[1].subqueries[0].test=std::make_shared<const BoundExpression>(test);
+        const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(shape)));const auto in=in_of(plan,all);
+        const auto projected=planning_cast<const c::Project>(in->query()->plan());const auto predicate=planning_cast<const c::Alias>(projected->project_list()[0])->child();
+        const auto owner_field=planning_cast<const c::Project>(plan)->child()->output()[1];
+        check(in->query()->outer_attrs().size()==1 && in->query()->outer_attrs()[0]->references().contains(*owner_field),"Boolean RHS Project captures its real owner field by ExprId");
+        check(predicate->exists([&](const c::Expression::Ptr &node){const auto outer=planning_cast<const c::OuterReference>(node);return outer && outer->to_attribute()->expr_id()==owner_field->expr_id();}),"owner field is an OuterReference, never a local RHS attribute");
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"subquery");
+        // Non-ordered/repeated RHS slots are a full Boolean test, not a guessed
+        // tuple mapping. Original RHS width is independent of Boolean width.
+        shape.native_blocks[1].subqueries[0].test=comparison_expression(all?"<>":"=",integer_expression(7),std::make_shared<const BoundExpression>(add));
+        check(in_of(admitted_scalar_query(connection,shape),all)->query()->num_cols()==1,"computed RHS expression survives in the Boolean predicate projection");
+        shape.native_blocks[1].subqueries[0].test=comparison_expression("<",integer_expression(7),slot({TypeKind::BigInt},2));
+        // Two-column RHS selects the bridge's Boolean wrapper even for one comparison.
+        check(in_of(admitted_scalar_query(connection,shape),all)->query()->num_cols()==1,"wrapped ordered comparison may use a subset of the actual RHS outputs");
+    }
+    auto direct=make_query(slot({TypeKind::Boolean},1),false);
+    direct.native_blocks[0].projections.erase(direct.native_blocks[0].projections.begin());direct.native_blocks[0].output_schema={{1,"n",{TypeKind::BigInt},true}};
+    direct.native_blocks[1].subqueries[0].test=comparison_expression("<",integer_expression(7),slot({TypeKind::BigInt},1));
+    rejects([&]{(void)build_readable_query(connection,direct);},"direct quantified comparison requires");
+    auto bad=make_query(slot({TypeKind::Boolean},1),false);
+    bad.native_blocks[1].subqueries[0].test=slot({TypeKind::Boolean},3);
+    rejects([&]{(void)build_readable_query(connection,bad);},"native quantified column signature");
+}
 void duckdb_subquery_comparison_coercion(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
         BoundExpression node{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};node.name=value;
@@ -4295,7 +4377,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

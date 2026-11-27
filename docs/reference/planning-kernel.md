@@ -1154,7 +1154,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 已接线 LP-BOUND-16；保 PG materialized/default 多引用/volatile 条件及词法 owner；完整表达式与相关组合仍待核对 |
 | recursive CTE | UnionLoop/UnionLoopRef；递归 DISTINCT 用标准 Distinct/Except 对累计历史去重 | Query25 有描述与接线；SEARCH/CYCLE 改写及深层定义域未闭合，不外推递归所有语法 |
 | EXPR/EXISTS SubLink | ScalarSubquery / Exists + OuterReference | 普通形式已接；实际 native 类型穿透 scalar/outer 引用见 LP-BOUND-26，运行未验；ARRAY/ROWCOMPARE/MULTIEXPR 等仍缺描述/分类 |
-| ANY/ALL SubLink | 已绑定 testexpr、量词和 RHS 关系应整体保留 | DTO 已有 Any/All/test；Builder 只接受 =ANY 与 <>ALL 的 IN/NOT IN 形状；其原生类型对齐见 LP-BOUND-23，任意比较/行量化仍未接 |
+| ANY/ALL SubLink | 已绑定 testexpr、量词和 RHS 关系应整体保留 | DTO 已有 Any/All/test；按序 =ANY / <>ALL 用 IN/NOT IN（LP-BOUND-23）；非直接 Boolean test 接标准组合（LP-BOUND-44）；直接其它比较仍拒绝 |
 | Const/Param/OpExpr/FuncExpr/CASE/COALESCE/NullTest 等 | Literal、Cast、标准表达式或 provider 函数身份；不保存 SQL 文本重解析 | 部分：已登记标量 fallback 到 ApplyFunctionExpression；未登记函数、常量依赖绑定、数组/复合/域/排序规则和全部 PG 节点未完成全量映射 |
 | RowMark / RLS / securityQuals / security_barrier | 先界定是否排除锁定查询；安全条件及求值隔离不能消失 | 当前明确拒绝，非“已支持”；RLS/安全 View 仍是关系 SELECT 的覆盖边界，不能以无 PP 自动归为不适用 |
 | DDL / 事务 / 管理 / 修改型 CTE / INSERT 等 | 不适用本次只读批处理关系查询目标 | 仅此类明确排除；INSERT 既有实现不在此次补齐范围 |
@@ -1399,6 +1399,40 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+
+<a id="bound-quantified-predicate"></a>
+#### 非直接 ANY/ALL testexpr：BOOLEAN 投影与标准 InSubquery
+
+LP-BOUND-44 承接既有 v20 testexpr 的非直接形状。旧按序 `= ANY` /
+`<> ALL` 仍沿 LP-BOUND-23 的左右分域、native ANY pair 类型算法；其它已由
+`query.cpp` 分析桥包装成 BOOLEAN 行谓词的形状，LP 现在用标准
+`Project(testexpr)`、`ListQuery`、`InSubquery(TRUE, …)` 表达 ANY；ALL 用
+`NOT InSubquery(TRUE, Project(NOT testexpr))`，保 FALSE/TRUE/UNKNOWN 与空集
+ANY=FALSE、ALL=TRUE，不把 NULL 当 FALSE 或用 EXISTS 代替三值 membership。
+
+标准节点依据为固定 Spark 4.0.1 的 `predicates.scala::InSubquery`、
+`subquery.scala::ListQuery`、TypeCoercionHelper.InTypeCoercion；核读
+PredicateSuite 的 IN/NULL/empty 断言和当前节点/provider/read 合同。
+固定 DuckDB 2.0.0 `bind_subquery_expression.cpp` 与 `test_any_all.test`、
+`test_multi_column_mark_join_nulls.test` 是量化/NULL/空集依据；具体非直接
+包装与求值位置沿本项目既有 `query.cpp` 真实 bridge，不另造 evaluator。
+BOOLEAN test 内比较由已有 scalar 原生比较绑定，不能将它的比较类型误当
+直接 ANY 的 TryGetMaxLogicalType。保原始 RHS 全部字段，投影只输出一个
+BOOLEAN；重复/非顺序/子集槽、RHS 已准入计算和 Boolean 组合不再被裸槽门禁拒绝。
+
+绑定 test 时区分 owner 的实际 visible 字段与 RHS 输出，owner 字段在新
+Project 中成为 OuterReference，以实际 ExprId 收集 ListQuery captures；
+原祖先/子查询和聚合输出仍走既有词法资格，不求值真实数据。直接单列
+有序或其它非 IN 比较仍明确拒绝：bridge 的直接路径在 owner 绑定左值，
+不能擅自搬到每条 RHS 行上改变 volatile、空集或错误的求值边界。
+没有新 wire/版本、LP 类、执行阶段、函数内核或 PP；后读边界继续拒绝未降低
+的相关/存在量化子查询，不能把 LP 接线当作下游已经可执行。
+
+新增 codec/两处前读、标准 Boolean 节点及双重 Not、独立 native SQL 三值
+代数、空/NULL/真假组合、实际 owner 捕获、RHS 计算/子集与非法槽、直接比较
+拒绝断言源码。对照仅将真实构造的行谓词放到有限常量 bag 中求值，未执行
+原始子查询 LP。依用户要求未编译、未运行测试或真实 PG/PP；一般直接 ANY/ALL、
+完整 owner/volatile/嵌套组合和运行资格仍归 LP-BOUND-01/07/10，父目标未关闭。
 
 <a id="bound-sign"></a>
 #### SIGN：标准 Signum 与 PG TINYINT 声明边界
@@ -1757,7 +1791,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 
 | 编号 | 分类 / 缺口所在层 | 真实缺口与源码依据 | 最小下一单元及完成条件 |
 |---|---|---|---|
-| LP-BOUND-01 | 未实现目标；adapter | ANY/ALL 描述已在，scalar 的 equality/ordered-output 门禁仍拒绝一般 testexpr | 先核标准 SubqueryExpression/Join 组合，再接完整 testexpr、量词、空集与 NULL 语义；不提前做 PP |
+| LP-BOUND-01 | 未实现目标；adapter | 非直接 Boolean testexpr 已接 LP-BOUND-44；直接非 IN 比较仍拒绝，完整 owner/volatile/嵌套组合未闭合 | 先核标准 SubqueryExpression/Join 组合，再接完整 testexpr、量词、空集与 NULL 语义；不提前做 PP |
 | LP-BOUND-02 | 未实现目标；描述+adapter | ProjectSet 是单 optional generator，PG 多函数也明确拒绝 | 定义标准 Generate 所需的 zip/NULL padding 与层级合同，再补描述接线，不以多层笛卡尔 Generate 代替 |
 | LP-BOUND-03 | 部分接线；adapter/作用域 | v24 派生子查询/复合右树和嵌套捕获见 LP-BOUND-27，内部相关 VALUES 见 LP-BOUND-31；直接 VALUES/函数 lateral 标记仍拒绝 | 继续补同一标准 LateralJoin 的相关 VALUES/函数域、完整表达式及降低证据，不把当前接线写成全域执行完成 |
 | LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
@@ -1766,6 +1800,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-44 | 部分接线；非直接 ANY/ALL Boolean test，运行未验 | 标准 Project/ListQuery/InSubquery/Not 保三值与空集，实际 owner 字段成为 captures | codec/前读/Boolean 代数/计算槽/捕获/拒绝断言源码已补；直接非 IN 比较及完整组合仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-43 | 已接线；SIGN 标准 Signum，运行未验 | 原生 TINYINT 与 PG 显式 SMALLINT 边界，混合消费者用认证类型槽 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；父范围仍归 LP-BOUND-07/10 |
 | LP-BOUND-42 | 已接线；CEIL/CEILING 标准 Ceil，运行未验 | 原生类型/转换与通用 NUMERIC 占位适配，别名经 tag 保留；最终输出仍严格校验 | 双入口 ABI/codec/analysis/别名/多类型/特殊值/动态与宽 SUM 子查询断言源码已补；完整函数/类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-41 | 已接线；FLOOR 标准节点与原生结果，运行未验 | 保浮点/Decimal native 结果和真实输入；仅识别 FLOOR 通用 NUMERIC 占位，显式 Cast/最终输出仍独立校验 | ABI/codec/analysis/多类型/NULL/非有限/动态/混合与宽 SUM 子查询断言源码已补；其它数学函数/完整类型与执行仍归 LP-BOUND-07/10 |

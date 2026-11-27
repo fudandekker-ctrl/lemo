@@ -162,9 +162,9 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             return c::NodeFactory<c::ScalarSubquery>::make(access,plan,outer);
         if(descriptor.kind==NativeQuerySubqueryKind::Exists)
             return c::NodeFactory<c::Exists>::make(access,plan,outer);
-        // IN and NOT IN are PG's = ANY and <> ALL descriptions. Keep row
-        // order and all RHS columns; arbitrary quantified operators have
-        // a separate compatibility boundary rather than SQL reparsing.
+        // IN/NOT IN retain their original operand domains. More general
+        // wrapped Boolean tests use the standard projected membership below;
+        // no SQL is reparsed and no PP support is inferred.
         c::Expression::Children values;
         c::Project::ProjectList outputs;
         Builder rhs_builder(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
@@ -176,7 +176,56 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             else comparisons.push_back(test);
         };
         collect(descriptor.test);
-        require(comparisons.size()==plan->output().size(),"Catalyst ingress quantified row width");
+        // Preserve the direct IN/NOT IN path and its native ANY pair-type
+        // contract. Other Boolean tests use the same Boolean projection as
+        // the existing native analysis bridge, never an equality-only guess.
+        bool ordered_equality=comparisons.size()==plan->output().size();
+        for(size_t i=0;ordered_equality && i<comparisons.size();++i) {
+            const auto &test=comparisons[i];
+            ordered_equality=test && test->kind==ExpressionKind::Compare && test->children.size()==2 &&
+                test->name==(negate?"<>":"=") && !native_contains_quantified_column(test->children[0]);
+            if(!ordered_equality)break;
+            auto slot=test->children[1];
+            while(slot && slot->kind==ExpressionKind::Cast && slot->children.size()==1)slot=slot->children[0];
+            ordered_equality=slot && slot->kind==ExpressionKind::Scalar && slot->name=="__cspark_native_subquery_column" &&
+                slot->integer==int64_t(i+1);
+        }
+        if(!ordered_equality) {
+            // The bridge binds a direct comparison's LHS in its owner once.
+            // Moving that computation below RHS would change empty/error and
+            // volatile semantics. Only its already-wrapped test form is here.
+            require(!native_direct_quantified_test(descriptor.test,plan->output().size()),
+                "Catalyst ingress direct quantified comparison requires a standard lowering with owner evaluation");
+            auto predicate_scope=visible;const auto rhs_output=plan->output();
+            predicate_scope.insert(predicate_scope.end(),rhs_output.begin(),rhs_output.end());
+            const auto saved=quantified_output_;quantified_output_=rhs_output;
+            c::Expression::Ptr predicate;
+            try {predicate=scalar(descriptor.test,predicate_scope);}
+            catch(...) {quantified_output_=saved;throw;}
+            quantified_output_=saved;
+            require(predicate->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress quantified predicate must be BOOLEAN");
+            // Owner fields remain captures of this new Project, not local
+            // inputs of the RHS plan. Existing ancestor OuterReferences and
+            // nested subquery plans retain their own lexical identities.
+            predicate=predicate->transform([&](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr> {
+                const auto attribute=access.cast<const c::AttributeReference>(node);
+                if(attribute && std::any_of(visible.begin(),visible.end(),[&](const auto &field){return field->expr_id()==attribute->expr_id();}))
+                    return c::NodeFactory<c::OuterReference>::make(access,attribute);
+                return {};
+            });
+            // ALL(p) = NOT ANY(NOT p), including NULL and empty bags. Keep
+            // NOT inside the row predicate and outside the final membership.
+            if(negate)predicate=c::NodeFactory<c::Not>::make(access,predicate);
+            consume_entries(4);
+            plan=c::NodeFactory<c::Project>::make(access,c::Project::ProjectList{
+                c::NodeFactory<c::Alias>::make(access,predicate,"__quantified_predicate")},plan);
+            auto list=c::NodeFactory<c::ListQuery>::make(access,plan,c::SubExprUtils::get_outer_references(*plan),c::ExprId::new_expr_id(),1);
+            auto in=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_in_subquery(
+                c::NodeFactory<c::InSubquery>::make(access,c::Expression::Children{
+                    c::NodeFactory<c::Literal>::make(access,d::Value::BOOLEAN(true))},list));
+            return negate?c::Expression::Ptr(c::NodeFactory<c::Not>::make(access,in)):c::Expression::Ptr(in);
+        }
+
         for(size_t i=0;i<comparisons.size();++i) {
             const auto &test=comparisons[i];
             require(test && test->kind==ExpressionKind::Compare && test->children.size()==2 &&
