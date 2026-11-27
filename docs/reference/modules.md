@@ -108,9 +108,20 @@ RDD 图编译入口 [native_rdd_execution.cpp](../../modules/query/integration/s
 | 读取域绑定 | [read_domains.cpp](../../modules/query/integration/src/rdd_graph/read_domains.cpp) 的 `lemo_native_rdd_read_domains` 在原遍历位置登记 Exchange、绑定 Task 输入；最终 occurrence 证明仍由原 friend 类 `NativeRDDGraphCompiler` 的私有方法签发 |
 | 最终附件组装 | [attachments.cpp](../../modules/query/integration/src/rdd_graph/attachments.cpp) 与入口同属 `lemo_native_rdd_graph`，执行原静态物理编译、结果及 policy 校验、observer 构造、RDD export、Job capture、capture 交接和最终证明组装 |
 
-[records.hpp](../../modules/query/integration/src/rdd_graph/records.hpp) 只保存编译局部记录与借用视图，不是公开编译结果、运行时快照或新的状态权威。列比较、排序及聚合状态事实保留到最终编码/附件结束；原 node/dataset/value/region/source/computation/exchange 计数器仍从原值开始、按原遍历递增。读取域登记与计算描述交错的调用位置保持，不增加四次重遍历；最终 read proof 仍在 observer/policy 校验、真实 RDD export、Job capture 和 capture 交接之后签发。配置作用域和原规划 owner 保留在入口，无新读取租约、任务阶段或 Worker 协议。
+私有记录按消费者拆开：
 
-三个私有协作者分别编译，计算描述单向依赖读取域绑定；输入分析与读取域绑定不反向依赖计算描述，三者不依赖最终图组装、物理编译实现、Job capture、observer 实现、读写应用或 Master/Worker。`lemo_native_rdd_compile_headers` 只传播私有记录的现有头文件需求，不导出私有 src 路径；graph 的公开依赖不传播这些协作者。三个 `rdd_*_api` 夹具分别只链接对应协作者并取实际入口地址；公开结果夹具继续拒绝完整私有记录。CMake 传递边与源码 include 闭包门禁阻止反向耦合及私有头外泄，另有相对 `.inc` 负向夹具。本轮只核对源码文本、依赖声明及夹具注册，未配置、编译、链接、运行测试或执行项目门禁，独立链接可用性待授权验证。
+- [input_analysis.hpp](../../modules/query/integration/src/rdd_graph/input_analysis.hpp) 只拥有输入分析结果，经 [region_records.hpp](../../modules/query/integration/src/rdd_graph/region_records.hpp) 复用原 lineage/occurrence 记录；不包含计算记录、编码选择、聚合状态定义或 Job/observer 附件。
+- [computation_records.hpp](../../modules/query/integration/src/rdd_graph/computation_records.hpp) 只供计算描述和最终组装使用；[encoding_records.hpp](../../modules/query/integration/src/rdd_graph/encoding_records.hpp) 保存原编码选择。
+- [read_domains.hpp](../../modules/query/integration/src/rdd_graph/read_domains.hpp) 只声明读取域操作、引用和计数器借用，不包含完整输入、计算或列事实记录。
+- [column_facts.hpp](../../modules/query/integration/src/rdd_graph/column_facts.hpp) 保存原 Hash/排序/状态/Alias 四组事实及其原相对顺序；状态绑定继续是原 PlanningBorrow，仅前置声明完整类型。[column_binding.hpp](../../modules/query/integration/src/rdd_graph/column_binding.hpp) 声明列描述、匹配、投影来源和继承判断，不包含输入分析或计算/附件记录。原 records.hpp 聚合头已移除。
+
+列事实收集归 [column_facts.cpp](../../modules/query/integration/src/rdd_graph/column_facts.cpp)，来源认证及列继承判断归 [column_binding.cpp](../../modules/query/integration/src/rdd_graph/column_binding.cpp)，独立编入 `lemo_native_rdd_columns`；两者没有身份计数器，不分配 ValueId，也不组装图或执行附件。计算描述在原位置收集事实，按原调用位置消费语义判断；所有计数器仍留在图遍历，只有继承失败才分配原下一个 ValueId。storage 槽位、RowWitness/carrier 的组装和编号仍在原 layout_columns 位置，不提前校验或分配。列事实保存在原编译局部 ComputationDescription 内，覆盖最终编码/附件结束，嵌套成员保留原相对析构顺序。
+
+原 node/dataset/value/region/source/computation/exchange 计数器仍从原值开始、按原遍历递增。读取域登记与计算描述交错的调用位置保持，不增加四次重遍历；最终 read proof 仍在 observer/policy 校验、真实 RDD export、Job capture 和 capture 交接之后签发。配置作用域和原规划 owner 保留在入口，无新读取租约、任务阶段或 Worker 协议。
+
+计算描述单向依赖列语义和读取域绑定；列语义、输入分析与读取域绑定不反向依赖计算描述，四者不依赖最终图组装、物理编译实现、Job capture、observer 实现、读写应用或 Master/Worker。原 compile_headers 聚合目标已替换为 `lemo_native_rdd_input_headers`、`lemo_native_rdd_column_headers`、`lemo_native_rdd_computation_headers` 和 `lemo_native_rdd_read_headers`，分别传播各自的既有编译需求，不导出私有 src 路径；graph 的公开依赖不传播这些协作者。
+
+四个 `rdd_*_api` 夹具分别只链接对应协作者并取实际入口地址；输入与读取域夹具拒绝无关完整记录；matches 证明读取符号由计算描述夹具沿读取域依赖取地址，避免将完整证明引入读取域声明头。列夹具额外检查精确继承、grouping 可空性放宽与不能继承时保留未分配身份。公开结果夹具继续拒绝完整私有记录。CMake 传递边与源码 include 闭包门禁阻止反向耦合、私有头外泄及输入/列协作者重新吸入计算/附件记录，另有相对 `.inc` 负向夹具。本轮只核对源码文本、依赖声明及夹具注册，未配置、编译、链接、运行测试或执行项目门禁，独立链接及行为断言待授权验证。
 
 `lemo_native_rdd_lowering` 独立编译 [native_rdd_lowering.cpp](../../modules/query/integration/src/native_rdd_lowering.cpp)，只组合图编译器和原 observer builder，二者均 PRIVATE；graph、observer 和底层角色不得反向依赖此组装目标。图编译器仍接收原 ObserverBuilder，不选择新策略。调用 lowering 的生产实现及夹具显式链接此入口，不再从 observer 库间接取得符号。`native_read_result_api` 单独包含结果头并链接值声明目标，检查结果不暴露完整 SparkPlan、PlanningRDD、lowering 产物或 proof；`native_read_api` 检查应用返回公开结果且隐藏 proof，并通过实际读应用入口消费 PlanSchema、ExprId、Metadata 的原非 inline 方法符号；仅链接值声明目标的结构夹具不宣称独立提供这些方法实现。源码闭包门禁同时拒绝结果头重新包含 QueryPlan/PlanningRDD，及读应用头重新包含内部 lowering。夹具和门禁已更新，本次仅做静态审查，未配置、编译、运行测试或执行门禁。
 
@@ -594,10 +605,14 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `lemo_spark_read_adapters` | 应用契约头、Spark 执行模型、DuckDB 类型 | Catalyst 绑定、原生片段和 Spark 任务编译 |
 | `lemo_spark_read_session` | 应用契约头、Spark 执行模型、DuckDB 类型、SQL 配置 | 读规划协作者与端口绑定 |
 | `lemo_native_rdd_graph` | 公开编译结果契约、Spark 执行模型 | 输入分析、计算描述、读取域绑定、静态物理编译、Spark 任务编译、region、Job capture、SQL 配置 |
-| `lemo_native_rdd_compile_headers` | 公开结果值、原生规划头、编译契约、Spark 执行头及 Spark 任务头搜索路径 | 仅私有记录的编译需求，无新增实现 |
-| `lemo_native_rdd_analysis` | 私有记录编译需求 | Spark 任务、region、SQL 配置 |
-| `lemo_native_rdd_computations` | 私有记录编译需求 | 读取域绑定、Spark 任务、region、SQL 配置 |
-| `lemo_native_rdd_read_domains` | 私有记录编译需求 | Spark 任务、region、SQL 配置 |
+| `lemo_native_rdd_input_headers` | 公开结果值、编译契约、Spark 执行头 | 输入分析头需求，不传播 Spark 任务头搜索路径或完整计算记录 |
+| `lemo_native_rdd_column_headers` | planning_heap、Spark 执行头、plan | 列事实/来源声明头需求 |
+| `lemo_native_rdd_computation_headers` | 列声明、原生规划头、公开结果值、编译契约、Spark 执行头及 Spark 任务头搜索路径 | 完整计算/编码记录需求 |
+| `lemo_native_rdd_read_headers` | planning_heap | 仅读取域操作声明需求 |
+| `lemo_native_rdd_columns` | 列声明头需求 | Spark 任务、region、编译契约 |
+| `lemo_native_rdd_analysis` | 输入分析头需求 | Spark 任务、region、SQL 配置 |
+| `lemo_native_rdd_computations` | 计算记录编译需求 | 列语义、读取域绑定、Spark 任务、region、SQL 配置 |
+| `lemo_native_rdd_read_domains` | 读取域操作声明需求 | Spark 任务、region、SQL 配置 |
 | `lemo_aqe_controller_context` | 应用契约头、query_execution_contracts、compilation_contracts、Spark 执行模型 | 同一编译定义的 Stage ID 上下文 |
 | `lemo_native_result_stage` | 结果动作、读会话、请求上下文 | 普通结果 Stage 接入 Coordinator |
 | `lemo_native_rdd_regions` | 通过编排层消费 | query_execution_contracts、compilation_contracts、Spark 任务编译、SQL 配置 |

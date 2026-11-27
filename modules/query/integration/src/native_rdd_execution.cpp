@@ -1,5 +1,6 @@
 #include "native_rdd_graph_compiler.hpp"
-#include "rdd_graph/records.hpp"
+#include "rdd_graph/input_analysis.hpp"
+#include "rdd_graph/computation_records.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include <typeinfo>
 

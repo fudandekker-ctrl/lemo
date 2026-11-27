@@ -1,5 +1,8 @@
 #include "../native_rdd_graph_compiler.hpp"
-#include "records.hpp"
+#include "input_analysis.hpp"
+#include "computation_records.hpp"
+#include "read_domains.hpp"
+#include "../native_rdd_execution_internal.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
 #include <duckdb/main/database.hpp>

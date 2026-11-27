@@ -1,4 +1,4 @@
-#include "../src/rdd_graph/records.hpp"
+#include "../src/rdd_graph/computation_records.hpp"
 #include <type_traits>
 namespace lemo { class NetworkCoordinator; class NativeJobExecution; }
 template<class T, class = void> struct Complete : std::false_type {};
@@ -7,5 +7,6 @@ static_assert(!Complete<lemo::NetworkCoordinator>::value && !Complete<lemo::Nati
     "compile-local collaborators cannot import runtime owners");
 int main() {
     auto volatile entry = &lemo::native_rdd_execution_detail::describe_computations;
-    return entry ? 0 : 1;
+    auto volatile proof_reader = &lemo::NativeResultPlanBinding::matches;
+    return entry && proof_reader ? 0 : 1;
 }
