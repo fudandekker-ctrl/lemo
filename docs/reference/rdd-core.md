@@ -787,7 +787,7 @@ Analyzer、Optimizer Before/After 与 QueryExecution 的 Union/Coalesce 检查�
 
 [NativeUnionRDD](../../modules/query/spark_task/include/lemo/spark_task/native_rdd.hpp)由真实 backend 签发并保存 actual PP/parent/services/Context。每个分支 occurrence 独立拥有 RangeDependency，实际输出分区按分支次序拼接，NativeUnionRDDPartition 保存全局 index、parent_index 和原 const parent partition；相同父指针的重复 occurrence 不去重。validate 重证父身份、精确布局、真实窄依赖、RangeDependency 范围及分区指针/位置；preferred locations 委托原父分区。普通 UnionRDD 与同分区域逐分区合并的 UnionLocal 不混用。
 
-[EP 交接](../../modules/query/integration/src/native_rdd_execution.cpp)复用原 UnionAll 选择/编译合同：每个分支以真实 producer columns、source_columns、SlotBinding 和 schema 编译 BranchProjection，Concatenate 按 actual Union 分区映射并保 occurrence read_group。私有 evaluation scope 只区分每次分支求值，completed/gray 以 scope+实际 RDD 指针为键；对应 Spark 未 persist 父在每个 UnionPartition 独立重算，而非把重复 metadata 父当共享物化计算。actual PP/RDD owner 不复制成假节点；原 selector 决定窄依赖融合，不增加 Stage、物化、wire、通用 serde 或状态权威，局部计算仍由 DuckDB 承担。
+[EP 交接](../../modules/query/integration/src/rdd_graph/computations.cpp)复用原 UnionAll 选择/编译合同：每个分支以真实 producer columns、source_columns、SlotBinding 和 schema 编译 BranchProjection，Concatenate 按 actual Union 分区映射并保 occurrence read_group。私有 evaluation scope 只区分每次分支求值，completed/gray 以 scope+实际 RDD 指针为键；对应 Spark 未 persist 父在每个 UnionPartition 独立重算，而非把重复 metadata 父当共享物化计算。actual PP/RDD owner 不复制成假节点；原 selector 决定窄依赖融合，不增加 Stage、物化、wire、通用 serde 或状态权威，局部计算仍由 DuckDB 承担。
 
 Spark 输出的首侧 ExprId 不等于跨分支物理值身份。EP 为每个 Union 输出 ordinal 分配 fresh ValueId，即使首侧同一 ExprId 出现两次。普通输出继承只依据当前 producer 的列与真实表达式来源：P/F 的实际投影链、TopK Final 的 actual project_list、Aggregate 的 typed grouping/result，而非全局 ExprId→ValueId 猜测。计算输出 fresh per ordinal；Alias 以输入域同 ExprId 遮蔽另一属性或计算表达式时明确拒绝，避免同时错误认证原 PP 的 hash/order 事实。类型、nullable 与比较/角色仍精确核验；Union 原 merge_child_outputs 保持首侧 metadata/ExprId/qualifier 与 nullable OR，标量对齐扩展留原类型 owner。
 
@@ -865,7 +865,7 @@ Final候选作为Window父级的重绑定源码已按实际父级分支补齐；
 
 [整Task compiler](../../modules/query/spark_task/src/region.cpp)使用实际parent computed cut及完整schema，调用原native ranking桥构造LogicalWindow，再用原生LogicalOrder恢复WindowExecBase所继承的**完整child ordering**。固定DuckDB global有ORDER时的FIXED_ORDER并不独立证明更强尾排序；partitioned Window更是NO_ORDER，不能直接照抄PP事实而不实现。本批排序、窗口计算/状态、内存及spill均归DuckDB，不翻译Spark逐行WindowEvaluator，不新增值解释器或中间物化。
 
-[EP](../../modules/query/integration/src/native_rdd_execution.cpp)沿真实WindowNode/WindowSpec、Complete输入、actual order/functions RegionRef和required frame交接；父字段继承实际ValueId，新增窗口字段fresh。原selector将实际Sort与Window窄依赖按完整Single域融合为同一Task，前方真实Gather仍拥有数据交换。现WindowNode保守发布Single而不声明output order；actual PP未弱化、native body恢复完整顺序，首域不借未发布的EP排序事实开放额外消费者。没有新Stage类型、protocol、Worker能力号或状态权威。
+[EP](../../modules/query/integration/src/rdd_graph/computations.cpp)沿真实WindowNode/WindowSpec、Complete输入、actual order/functions RegionRef和required frame交接；父字段继承实际ValueId，新增窗口字段fresh。原selector将实际Sort与Window窄依赖按完整Single域融合为同一Task，前方真实Gather仍拥有数据交换。现WindowNode保守发布Single而不声明output order；actual PP未弱化、native body恢复完整顺序，首域不借未发布的EP排序事实开放额外消费者。没有新Stage类型、protocol、Worker能力号或状态权威。
 
 RDD serializer显式选择既有Single Window出口，不能因区域含Sort而误走禁止Window的local-pipeline serializer。对Project/Order/LogicalWindow/Get，现composition_graph只识别Union/Set/Distinct/CTE，required ranking ROWS不触发extended frame，故flags为window=true/window_frames=false/composition=false、Single，沿原format8。原encoder/decoder、restore flags和partition contract均已接受该形状；Single声明仍不能代替actual AllTuples/EnsureRequirements/RDD完整域证明。
 

@@ -1857,3 +1857,22 @@ macro(lemo_register_aqe_observer_api_tests)
   add_test(NAME aqe_task_plan_api COMMAND aqe_task_plan_api_fixture)
   set_tests_properties(ordinary_observer_api source_observer_api aqe_task_plan_api PROPERTIES TIMEOUT 30)
 endmacro()
+
+macro(lemo_register_rdd_graph_api_tests)
+  add_executable(rdd_input_analysis_api_fixture modules/query/integration/tests/rdd_input_analysis_api_fixture.cpp)
+  target_link_libraries(rdd_input_analysis_api_fixture PRIVATE lemo_native_rdd_analysis)
+  lemo_forbid_dependencies(rdd_input_analysis_api_fixture lemo_native_rdd_graph lemo_native_rdd_lowering lemo_native_job_capture
+    lemo_physical_compilation lemo_native_aqe_observer lemo_native_source_aqe_observer lemo_master lemo_worker)
+  add_test(NAME rdd_input_analysis_api COMMAND rdd_input_analysis_api_fixture)
+  add_executable(rdd_computations_api_fixture modules/query/integration/tests/rdd_computations_api_fixture.cpp)
+  target_link_libraries(rdd_computations_api_fixture PRIVATE lemo_native_rdd_computations)
+  lemo_forbid_dependencies(rdd_computations_api_fixture lemo_native_rdd_graph lemo_native_rdd_lowering lemo_native_job_capture
+    lemo_physical_compilation lemo_native_aqe_observer lemo_native_source_aqe_observer lemo_master lemo_worker)
+  add_test(NAME rdd_computations_api COMMAND rdd_computations_api_fixture)
+  add_executable(rdd_read_domains_api_fixture modules/query/integration/tests/rdd_read_domains_api_fixture.cpp)
+  target_link_libraries(rdd_read_domains_api_fixture PRIVATE lemo_native_rdd_read_domains)
+  lemo_forbid_dependencies(rdd_read_domains_api_fixture lemo_native_rdd_graph lemo_native_rdd_lowering lemo_native_job_capture
+    lemo_physical_compilation lemo_native_aqe_observer lemo_native_source_aqe_observer lemo_master lemo_worker)
+  add_test(NAME rdd_read_domains_api COMMAND rdd_read_domains_api_fixture)
+  set_tests_properties(rdd_input_analysis_api rdd_computations_api rdd_read_domains_api PROPERTIES TIMEOUT 30)
+endmacro()

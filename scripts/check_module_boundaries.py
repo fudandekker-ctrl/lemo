@@ -390,6 +390,38 @@ def main():
                 errors.append(f"ordinary/shared AQE observer reaches source controller: {source.relative_to(ROOT)}: {name}")
             if target.is_relative_to(ROOT) and target.is_file():
                 pending.append(target)
+    # Compile-local RDD records cannot become a product/public contract. Resolve
+    # relative includes as well, including private .inc hops.
+    graph_root = ROOT / "modules/query/integration/src/rdd_graph"
+    graph_records = graph_root / "records.hpp"
+    graph_compiler = graph_root.parent / "native_rdd_graph_compiler.hpp"
+    graph_owners = {graph_root.parent / "native_rdd_execution.cpp",
+                    graph_root.parent / "native_rdd_lowering.cpp"}
+    for base in (ROOT / "modules/query/integration/src", ROOT / "modules/query/integration/include"):
+        for source in base.rglob("*"):
+            if not source.is_file() or source.suffix not in SOURCE_SUFFIXES:
+                continue
+            for name in includes(source.read_text()):
+                if include_target(source, name) in {graph_records, graph_compiler} and not (
+                        source.is_relative_to(graph_root) or source in graph_owners):
+                    errors.append(f"RDD graph private header escapes its owner: {source.relative_to(ROOT)}")
+    pending = [graph_root / name for name in ("records.hpp", "input_analysis.cpp", "computations.cpp", "read_domains.cpp")]
+    seen = set()
+    graph_denied = {PUBLIC_HEADERS[name] for name in (
+        "lemo/cli/native_read_planning.hpp", "lemo/cli/native_source_aqe_observer.hpp",
+        "lemo/cli/native_adaptive_spark_plan.hpp", "lemo/cli/native_source_replan.hpp",
+        "lemo/cli/native_adaptive_result_action.hpp") if name in PUBLIC_HEADERS}
+    while pending:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        for name in includes(source.read_text()):
+            target = include_target(source, name)
+            if target in graph_denied or any(target.is_relative_to(ROOT / MODULES[owner]) for owner in ("master", "worker")):
+                errors.append(f"RDD graph compile helper reaches controller/runtime: {source.relative_to(ROOT)}: {name}")
+            if target.is_relative_to(ROOT) and target.is_file():
+                pending.append(target)
     # The legacy model/codecs are independent of Catalog roles and engine IO.
     # Resolve targets rather than comparing spelling so relative edges count.
     entries = [ROOT / "modules/catalog/model/include/lemo/catalog/catalog_model.hpp",

@@ -31,6 +31,11 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_array_repeat(duckdb::Connecti
 duckdb::unique_ptr<duckdb::Expression> bind_native_array_join(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> array, duckdb::unique_ptr<duckdb::Expression> delimiter,
     duckdb::unique_ptr<duckdb::Expression> replacement, const std::vector<duckdb::LogicalType> &input_types);
+enum class NativeArraySetKind { Distinct, Union, Intersect, Except };
+// right is absent for Distinct. Binary operands retain left-first NULL short-circuit.
+duckdb::unique_ptr<duckdb::Expression> bind_native_array_set(duckdb::Connection &, NativeArraySetKind,
+    duckdb::unique_ptr<duckdb::Expression> left, duckdb::unique_ptr<duckdb::Expression> right,
+    const std::vector<duckdb::LogicalType> &input_types);
 enum class NativeArraySearchKind { Contains, Position, Overlap, Remove };
 duckdb::unique_ptr<duckdb::Expression> bind_native_array_search(duckdb::Connection &, NativeArraySearchKind,
     duckdb::unique_ptr<duckdb::Expression> array, duckdb::unique_ptr<duckdb::Expression> value,

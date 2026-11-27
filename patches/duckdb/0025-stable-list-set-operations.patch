@@ -1,0 +1,354 @@
+--- a/extension/core_functions/scalar/list/CMakeLists.txt
++++ b/extension/core_functions/scalar/list/CMakeLists.txt
+@@ -11,6 +11,7 @@
+   list_distance.cpp
+   array_slice.cpp
+   list_sort.cpp
++  list_set_stable.cpp
+   list_sort_lambda.cpp
+   list_reduce.cpp)
+ set(CORE_FUNCTION_FILES
+--- a/extension/core_functions/scalar/list/functions.json
++++ b/extension/core_functions/scalar/list/functions.json
+@@ -100,6 +100,46 @@
+         "aliases": ["array_reverse_sort"]
+     },
+     {
++        "name": "list_distinct_stable",
++        "parameters": "list",
++        "description": "Stable source-compatible list distinct preserving first representatives and NULL membership.",
++        "example": "list_distinct_stable([1, 1, NULL])",
++        "categories": [
++            "list"
++        ],
++        "type": "scalar_function"
++    },
++    {
++        "name": "list_union_stable",
++        "parameters": "list,other",
++        "description": "Stable source-compatible list union preserving first representatives and NULL membership.",
++        "example": "list_union_stable([1, 1, NULL], [1, 2])",
++        "categories": [
++            "list"
++        ],
++        "type": "scalar_function"
++    },
++    {
++        "name": "list_intersect_stable",
++        "parameters": "list,other",
++        "description": "Stable source-compatible list intersect preserving first representatives and NULL membership.",
++        "example": "list_intersect_stable([1, 1, NULL], [1, 2])",
++        "categories": [
++            "list"
++        ],
++        "type": "scalar_function"
++    },
++    {
++        "name": "list_except_stable",
++        "parameters": "list,other",
++        "description": "Stable source-compatible list except preserving first representatives and NULL membership.",
++        "example": "list_except_stable([1, 1, NULL], [1, 2])",
++        "categories": [
++            "list"
++        ],
++        "type": "scalar_function"
++    },
++    {
+         "name": "list_sort_lambda",
+         "parameters": "list,lambda,allow_null_result",
+         "description": "Stably sorts a list using an INTEGER binary lambda comparator.",
+--- a/src/include/duckdb/main/extension_entries.hpp
++++ b/src/include/duckdb/main/extension_entries.hpp
+@@ -639,12 +639,15 @@
+     {"list_cosine_similarity", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_distance", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_distinct", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
++    {"list_distinct_stable", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_dot_product", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
++    {"list_except_stable", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_filter", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_grade_up", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_has_all", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_has_any", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_inner_product", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
++    {"list_intersect_stable", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_negative_dot_product", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_negative_inner_product", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_pack", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+@@ -654,6 +657,7 @@
+     {"list_sort", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_sort_lambda", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_transform", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
++    {"list_union_stable", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_unique", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"list_value", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"listagg", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+--- /dev/null
++++ b/extension/core_functions/scalar/list/list_set_stable.cpp
+@@ -0,0 +1,266 @@
++// Spark 4.0.1 collectionOperations.scala / SQLOpenHashSet semantics.
++// Native vectors retain values; native sort keys are private membership keys.
++#include "core_functions/scalar/list_functions.hpp"
++#include "duckdb/common/owning_string_map.hpp"
++#include "duckdb/common/numeric_utils.hpp"
++#include "duckdb/planner/expression_iterator.hpp"
++#include "duckdb/common/type_visitor.hpp"
++#include "duckdb/common/serializer/serializer.hpp"
++#include "duckdb/common/serializer/deserializer.hpp"
++#include "duckdb/function/create_sort_key.hpp"
++#include "duckdb/execution/expression_executor.hpp"
++#include "duckdb/main/client_context.hpp"
++#include "duckdb/planner/expression/bound_cast_expression.hpp"
++#include "duckdb/planner/expression/bound_reference_expression.hpp"
++#include "duckdb/planner/expression_binder.hpp"
++#include "duckdb/common/allocator.hpp"
++#include "duckdb/planner/expression/bound_function_expression.hpp"
++#include <cmath>
++#include <cstring>
++
++namespace duckdb {
++namespace {
++enum class StableSetKind { Distinct, Union, Intersect, Except };
++StableSetKind SetKind(const string &name) {
++    if (name == "list_distinct_stable") return StableSetKind::Distinct;
++    if (name == "list_union_stable") return StableSetKind::Union;
++    if (name == "list_intersect_stable") return StableSetKind::Intersect;
++    if (name == "list_except_stable") return StableSetKind::Except;
++    throw InvalidInputException("Unknown stable list set operation");
++}
++void ValidateSetKeyInput(Expression &key, const LogicalType &element) {
++    // Lambda-local slots are owned by the native lambda binding, as with
++    // list_sort's serialized key. Only outer references use this input frame.
++    if (key.GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) return;
++    if (key.GetExpressionClass() == ExpressionClass::BOUND_REF) {
++        auto &ref = key.Cast<BoundReferenceExpression>();
++        if (ref.Index() != 0 || !ref.GetReturnType().EqualsIncludingCollation(element))
++            throw InvalidInputException("Stable list set key input layout changed");
++        return;
++    }
++    ExpressionIterator::EnumerateChildren(key, [&](unique_ptr<Expression> &child) {
++        ValidateSetKeyInput(*child, element);
++    });
++}
++struct StableSetBindData final : FunctionData {
++    StableSetBindData(string name_p, LogicalType type_p, unique_ptr<Expression> key_p)
++        : name(std::move(name_p)), type(std::move(type_p)), key(std::move(key_p)) {
++        SetKind(name);
++        if (type.id() != LogicalTypeId::LIST || !type.IsComplete() || !key || !key->GetReturnType().IsComplete() || key->IsVolatile()) {
++            throw InvalidInputException("Invalid stable list set binding");
++        }
++        ValidateSetKeyInput(*key, ListType::GetChildType(type));
++    }
++    string name;
++    LogicalType type;
++    unique_ptr<Expression> key;
++    unique_ptr<FunctionData> Copy() const override {
++        return make_uniq<StableSetBindData>(name, type, key->Copy());
++    }
++    bool Equals(const FunctionData &other_p) const override {
++        auto &other = other_p.Cast<StableSetBindData>();
++        return name == other.name && type.EqualsIncludingCollation(other.type) && Expression::Equals(key, other.key);
++    }
++    static void Serialize(Serializer &serializer, optional_ptr<FunctionData> data, const BoundScalarFunction &) {
++        auto &info = data->Cast<StableSetBindData>();
++        serializer.WriteProperty(100, "name", info.name);
++        serializer.WriteProperty(101, "type", info.type);
++        serializer.WriteProperty(102, "key", info.key);
++    }
++    static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundScalarFunction &function) {
++        auto name = deserializer.ReadProperty<string>(100, "name");
++        auto type = deserializer.ReadProperty<LogicalType>(101, "type");
++        auto key = deserializer.ReadProperty<unique_ptr<Expression>>(102, "key");
++        if (name != function.GetName()) throw InvalidInputException("Stable list set identity changed");
++        auto data = make_uniq<StableSetBindData>(std::move(name), std::move(type), std::move(key));
++        const auto arity = SetKind(data->name) == StableSetKind::Distinct ? idx_t(1) : idx_t(2);
++        if (function.GetArguments().size() != arity)
++            throw InvalidInputException("Stable list set restored arity changed");
++        for (const auto &argument : function.GetArguments()) {
++            if (argument.IsComplete() && !argument.EqualsIncludingCollation(data->type))
++                throw InvalidInputException("Stable list set restored argument type changed");
++        }
++        function.SetReturnType(data->type);
++        return data;
++    }
++};
++unique_ptr<FunctionData> StableSetBind(BindScalarFunctionInput &input) {
++    auto &context = input.GetClientContext();
++    auto &function = input.GetBoundFunction();
++    auto &args = input.GetArguments();
++    const auto kind = SetKind(function.GetName().GetIdentifierName());
++    if (args.size() != (kind == StableSetKind::Distinct ? 1 : 2))
++        throw BinderException("Stable list set arity changed");
++    for (auto &arg : args) arg = BoundCastExpression::AddArrayCastToList(context, std::move(arg));
++    const auto type = args[0]->GetReturnType();
++    if (type.id() != LogicalTypeId::LIST || !type.IsComplete())
++        throw BinderException("Stable list set requires a prepared list");
++    const auto element = ListType::GetChildType(type);
++    for (auto &arg : args) {
++        if (!arg->GetReturnType().EqualsIncludingCollation(type))
++            throw BinderException("Stable list set requires identical prepared list types");
++    }
++    if (TypeVisitor::Contains(element, [](const LogicalType &part) {
++        return part.id() == LogicalTypeId::MAP || part.id() == LogicalTypeId::UNION ||
++               part.id() == LogicalTypeId::VARIANT;
++    })) throw BinderException("Stable list set requires source-orderable element types");
++    unique_ptr<Expression> key = make_uniq<BoundReferenceExpression>(element, 0);
++    ExpressionBinder::PushCollation(context, key, element);
++    TypeVisitor::VisitReplace(key->GetReturnType(), [](const LogicalType &part) {
++        Vector empty(part, idx_t(0)), encoded(LogicalType::BLOB, idx_t(0));
++        CreateSortKeyHelpers::CreateSortKey(empty, 0,
++            {OrderType::ASCENDING, OrderByNullType::NULLS_LAST}, encoded);
++        return part;
++    });
++    function.SetReturnType(type);
++    return make_uniq<StableSetBindData>(function.GetName().GetIdentifierName(), type, std::move(key));
++}
++struct StableSetIndex {
++    explicit StableSetIndex(Allocator &allocator) : keys(allocator) {}
++    OwningStringMap<bool> keys;
++    bool positive_zero = false, negative_zero = false;
++    // Spark AtomicType uses boxed equality: +0 and -0 differ. Nested values
++    // use ordering equivalence, where native sort-key zero normalization fits.
++    bool Insert(string_t key, int zero) {
++        if (zero) {
++            auto &seen = zero < 0 ? negative_zero : positive_zero;
++            const bool fresh = !seen; seen = true; return fresh;
++        }
++        return keys.emplace(make_pair(key, true)).second;
++    }
++    bool Contains(string_t key, int zero) {
++        if (zero) return zero < 0 ? negative_zero : positive_zero;
++        return keys.find(key) != keys.end();
++    }
++};
++int ZeroKind(const Vector &raw, const UnifiedVectorFormat &format, idx_t i) {
++    const auto row = format.sel->get_index(i);
++    if (!format.validity.RowIsValid(row)) return 0;
++    if (raw.GetType().id() == LogicalTypeId::FLOAT) {
++        auto value = UnifiedVectorFormat::GetData<float>(format)[row];
++        if (value == 0) return std::signbit(value) ? -1 : 1;
++    } else if (raw.GetType().id() == LogicalTypeId::DOUBLE) {
++        auto value = UnifiedVectorFormat::GetData<double>(format)[row];
++        if (value == 0) return std::signbit(value) ? -1 : 1;
++    }
++    return 0;
++}
++void StableSetExecute(DataChunk &args, ExpressionState &state, Vector &result) {
++    auto &context = state.GetContext();
++    auto &info = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<StableSetBindData>();
++    const auto kind = SetKind(info.name);
++    const auto columns = kind == StableSetKind::Distinct ? idx_t(1) : idx_t(2);
++    if (args.ColumnCount() != columns || !result.GetType().EqualsIncludingCollation(info.type))
++        throw InvalidInputException("Stable list set argument layout changed");
++    vector<UnifiedVectorFormat> formats(columns);
++    for (idx_t i = 0; i < columns; ++i) {
++        if (!args.data[i].GetType().EqualsIncludingCollation(info.type))
++            throw InvalidInputException("Stable list set argument type changed");
++        args.data[i].ToUnifiedFormat(formats[i]);
++    }
++    auto &allocator = BufferAllocator::Get(context);
++    const auto element = ListType::GetChildType(info.type);
++    DataChunk input, prepared;
++    input.InitializeEmpty({element});
++    prepared.Initialize(allocator, {info.key->GetReturnType()});
++    ExpressionExecutor executor(context, *info.key);
++    result.SetVectorType(VectorType::FLAT_VECTOR);
++    FlatVector::ValidityMutable(result).SetAllValid(args.size());
++    ListVector::SetListSize(result, 0);
++    auto rows = FlatVector::GetDataMutable<list_entry_t>(result);
++    SelectionVector slice(STANDARD_VECTOR_SIZE), selected(STANDARD_VECTOR_SIZE);
++    static constexpr idx_t MAX_SOURCE_LENGTH = 2147483632ULL; // Int.MaxValue - 15
++    for (idx_t row = 0; row < args.size(); ++row) {
++        context.InterruptCheck();
++        const auto begin = ListVector::GetListSize(result);
++        rows[row] = list_entry_t(begin, 0);
++        bool null = false;
++        vector<list_entry_t> entries(columns);
++        for (idx_t c = 0; c < columns; ++c) {
++            const auto index = formats[c].sel->get_index(row);
++            if (!formats[c].validity.RowIsValid(index)) { null = true; break; }
++            entries[c] = UnifiedVectorFormat::GetData<list_entry_t>(formats[c])[index];
++            const auto size = ListVector::GetListSize(args.data[c]);
++            if (entries[c].offset > size || entries[c].length > size - entries[c].offset ||
++                size > NumericLimits<sel_t>::Maximum())
++                throw InvalidInputException("Stable list set entry exceeds its child vector");
++        }
++        if (null) { FlatVector::SetNull(result, row, true); continue; }
++        if (kind == StableSetKind::Intersect && (!entries[0].length || !entries[1].length)) continue;
++        StableSetIndex membership(allocator), emitted(allocator);
++        const auto scan = [&](idx_t column, bool build) {
++            const auto entry = entries[column];
++            auto &child = ListVector::GetChild(args.data[column]);
++            for (idx_t pos = 0; pos < entry.length;) {
++                context.InterruptCheck();
++                const auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, entry.length - pos);
++                for (idx_t i = 0; i < count; ++i) slice.set_index(i, NumericCast<sel_t>(entry.offset + pos + i));
++                Vector raw(child, slice, count);
++                input.data[0].Reference(raw); input.SetChildCardinality(count);
++                prepared.Reset(); executor.Execute(input, prepared);
++                Vector keys(LogicalType::BLOB, count);
++                CreateSortKeyHelpers::CreateSortKey(prepared.data[0], count,
++                    {OrderType::ASCENDING, OrderByNullType::NULLS_LAST}, keys);
++                UnifiedVectorFormat key_format, raw_format;
++                keys.ToUnifiedFormat(key_format); raw.ToUnifiedFormat(raw_format);
++                const auto key_data = UnifiedVectorFormat::GetData<string_t>(key_format);
++                idx_t output_count = 0;
++                for (idx_t i = 0; i < count; ++i) {
++                    const auto key = key_data[key_format.sel->get_index(i)];
++                    const auto zero = ZeroKind(raw, raw_format, i);
++                    if (build) { membership.Insert(key, zero); continue; }
++                    const bool present = kind == StableSetKind::Intersect || kind == StableSetKind::Except ?
++                        membership.Contains(key, zero) : false;
++                    if ((kind == StableSetKind::Intersect && !present) || (kind == StableSetKind::Except && present)) continue;
++                    if (emitted.Insert(key, zero)) selected.set_index(output_count++, slice.get_index(i));
++                }
++                if (output_count) {
++                    const auto size = ListVector::GetListSize(result);
++                    if (size - begin > MAX_SOURCE_LENGTH || output_count > MAX_SOURCE_LENGTH - (size - begin) ||
++                        output_count > NumericLimits<idx_t>::Maximum() - size)
++                        throw OutOfRangeException("Stable list set exceeds the source array element-count domain");
++                    ListVector::Append(result, child, selected, output_count);
++                }
++                pos += count;
++            }
++        };
++        if (kind == StableSetKind::Intersect || kind == StableSetKind::Except) scan(1, true);
++        scan(0, false);
++        if (kind == StableSetKind::Union) scan(1, false);
++        rows[row].length = ListVector::GetListSize(result) - begin;
++    }
++    // SQLOpenHashSet emits the canonical Java NaN for scalar FLOAT/DOUBLE.
++    auto &output = ListVector::GetChildMutable(result);
++    const auto count = ListVector::GetListSize(result);
++    if (element.id() == LogicalTypeId::FLOAT || element.id() == LogicalTypeId::DOUBLE) {
++        output.Flatten();
++        const auto &validity = FlatVector::Validity(output);
++        for (idx_t i = 0; i < count; ++i) {
++            if ((i & 16383) == 0) context.InterruptCheck();
++            if (!validity.RowIsValid(i)) continue;
++            if (element.id() == LogicalTypeId::FLOAT) {
++                auto &value = FlatVector::GetDataMutable<float>(output)[i];
++                if (std::isnan(value)) { const uint32_t bits = 0x7fc00000U; std::memcpy(&value, &bits, sizeof(value)); }
++            } else {
++                auto &value = FlatVector::GetDataMutable<double>(output)[i];
++                if (std::isnan(value)) { const uint64_t bits = 0x7ff8000000000000ULL; std::memcpy(&value, &bits, sizeof(value)); }
++            }
++        }
++    }
++}
++ScalarFunction StableSetFunction(bool binary) {
++    ScalarFunction function({}, LogicalType::LIST(LogicalType::ANY), StableSetExecute, StableSetBind);
++    function.GetSignature().AddParameter("list", LogicalType::LIST(LogicalType::ANY));
++    if (binary) function.GetSignature().AddParameter("other", LogicalType::LIST(LogicalType::ANY));
++    function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
++    function.SetSerializeCallback(StableSetBindData::Serialize);
++    function.SetDeserializeCallback(StableSetBindData::Deserialize);
++    function.SetFallible();
++    return function;
++}
++} // namespace
++ScalarFunction ListDistinctStableFun::GetFunction() { return StableSetFunction(false); }
++ScalarFunction ListUnionStableFun::GetFunction() { return StableSetFunction(true); }
++ScalarFunction ListIntersectStableFun::GetFunction() { return StableSetFunction(true); }
++ScalarFunction ListExceptStableFun::GetFunction() { return StableSetFunction(true); }
++} // namespace duckdb

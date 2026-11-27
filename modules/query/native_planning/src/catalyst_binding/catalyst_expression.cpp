@@ -1736,6 +1736,17 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto collection = compile_child(element->left());
         auto extraction = compile_child(element->right());
         result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slots);
+    } else if (access.cast<const c::ArrayDistinct>(expression) || access.cast<const c::ArrayUnion>(expression) ||
+            access.cast<const c::ArrayIntersect>(expression) || access.cast<const c::ArrayExcept>(expression)) {
+        if (!expression->resolved() || !expression->check_input_data_types().is_success())
+            throw std::invalid_argument("array set operation requires identical prepared orderable element types");
+        const auto children = expression->children();
+        const auto kind = access.cast<const c::ArrayDistinct>(expression) ? NativeArraySetKind::Distinct :
+            access.cast<const c::ArrayUnion>(expression) ? NativeArraySetKind::Union :
+            access.cast<const c::ArrayIntersect>(expression) ? NativeArraySetKind::Intersect : NativeArraySetKind::Except;
+        auto array = compile_child(children[0]);
+        auto other = children.size() == 2 ? compile_child(children[1]) : d::unique_ptr<d::Expression>{};
+        result = bind_native_array_set(connection_, kind, std::move(array), std::move(other), scope.slots);
     } else if (access.cast<const c::ArrayMin>(expression) || access.cast<const c::ArrayMax>(expression)) {
         if (!expression->resolved() || !expression->check_input_data_types().is_success())
             throw std::invalid_argument("array extremum requires a prepared array with orderable elements");
