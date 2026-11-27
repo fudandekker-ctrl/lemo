@@ -57,8 +57,7 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
             throw std::invalid_argument("native population Kurtosis requires one prepared numeric value");
         d::unique_ptr<d::BoundAggregateExpression> result;
         connection.context->RunFunctionInTransaction([&] {
-            auto builtin = d::KurtosisPopFun::GetFunction();
-            builtin.SetName(name);
+            auto builtin = system_aggregate(*connection.context, name, {d::LogicalType::DOUBLE});
             result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
         });
         return result;
