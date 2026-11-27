@@ -77,6 +77,7 @@ ScalarContract scalar_contract(const std::string &name) {
         {"right","right",2,2,ScalarFamily::TextSlice},
         {"not","",1,1,ScalarFamily::BooleanNot}, {"in","",2,10000,ScalarFamily::Membership}, {"not_in","",2,10000,ScalarFamily::Membership},
         {"substring","substring",2,3,ScalarFamily::Substring}, {"concat","concat",1,10000,ScalarFamily::TextConcat},
+        {"concat_operator","||",2,2,ScalarFamily::TextConcat},
         {"like","like_escape",2,3,ScalarFamily::TextPredicate}, {"not_like","not_like_escape",2,3,ScalarFamily::TextPredicate}};
     for(const auto &contract:contracts)if(name==contract.name)return contract;
     throw std::invalid_argument("unsupported scalar function: "+name);

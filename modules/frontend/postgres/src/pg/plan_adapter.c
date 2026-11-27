@@ -525,6 +525,11 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
             }
             out->kind=LEMO_PG_SCALAR;out->value=!strcmp(name,"~~")?"like":"not_like";children(out,args,context,depth);return out;
         }
+        if(name && !strcmp(name,"||") && get_func_namespace(o->opfuncid)==PG_CATALOG_NAMESPACE &&
+            func_strict(o->opfuncid) && list_length(o->args)==2 && (exprType(node)==TEXTOID || exprType(node)==BYTEAOID)){
+            /* Do not alias strict || to the NULL-skipping concat function. */
+            out->kind=LEMO_PG_SCALAR;out->value="concat_operator";children(out,o->args,context,depth);return out;
+        }
         if(name && !strcmp(name,"%") && get_func_namespace(o->opfuncid)==PG_CATALOG_NAMESPACE && func_strict(o->opfuncid)){
             out->kind=LEMO_PG_SCALAR;out->value="mod";children(out,o->args,context,depth);return out;
         }

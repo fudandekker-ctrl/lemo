@@ -31,6 +31,19 @@ int main(){
             check(adapted.native_blocks[0].output_schema.empty() && adapted.native_blocks[0].projections.empty(),"zero-column ABI must not synthesize a public target");
         }
         {
+            LemoPgExpr text{LEMO_PG_TEXT,3,0,0,0,"a",nullptr},null{LEMO_PG_NULL,3,0,0,0,nullptr,nullptr};
+            const LemoPgExpr *args[]={&text,&null};LemoPgExpr call{LEMO_PG_SCALAR,3,0,0,2,"concat",args};
+            LemoPgField field{1,3,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};
+            block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};
+            query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle function(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(function),error.message);
+            const std::string wire=lemo_pg_plan_wire(function.get());call.value="concat_operator";
+            Handle operation(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(operation),error.message);
+            const auto decoded=decode_native_query(lemo_pg_plan_wire(operation.get()));
+            check(decoded.native_blocks[0].projections[0].expression->name=="concat_operator" &&
+                !lemo_pg_native_signature(wire.c_str(),operation.get(),&error),"concat ABI/cache signature erased the operator NULL policy");
+        }
+        {
             const LemoPgExpr *args[]={&id};LemoPgExpr captured{LEMO_PG_SCALAR,5,0,1,1,"__cspark_native_outer_ref",args};
             LemoPgField output_field{1,5,0,0,1,"copy"};LemoPgOutput child_output{"copy",&captured};
             LemoPgNativeBlock blocks[2]{};blocks[0].parent=2;blocks[0].outputs=1;blocks[0].schema=&output_field;blocks[0].target=&child_output;

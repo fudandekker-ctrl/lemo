@@ -3,6 +3,7 @@
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/expressions/string_expressions.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
@@ -2555,6 +2556,82 @@ void lateral_values_lp_ingress(d::Connection &connection) {
         }
     }
 }
+void concat_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar},blob{TypeKind::Blob};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression expression{ExpressionKind::TextLiteral,varchar,false};expression.name=value;
+        return std::make_shared<const BoundExpression>(std::move(expression));
+    };
+    const auto call=[](bool operation,std::vector<Expression> children,DataType type) -> Expression {
+        BoundExpression expression{ExpressionKind::Scalar,type,true};expression.name=operation?"concat_operator":"concat";
+        expression.children=std::move(children);return std::make_shared<const BoundExpression>(std::move(expression));
+    };
+    const auto build=[&](Expression expression) {
+        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});query=decode_native_query(encode_native_query(query));
+        return admitted_scalar_query(connection,query);
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Pair {Expression expression;std::string sql;};
+    const std::vector<Pair> inputs{{text(""),"''"},{text("花🦆"),d::Value("花🦆").ToSQLString()},
+        {null_expression(varchar),"NULL::VARCHAR"},{integer_expression(7),"7::BIGINT"},
+        {cast_expression(text("true"),{TypeKind::Boolean}),"CAST('true' AS BOOLEAN)"},
+        {cast_expression(text("2026-01-01"),{TypeKind::Date}),"CAST('2026-01-01' AS DATE)"},
+        {cast_expression(text("a\\x00\\xFF"),blob),"CAST('a\\x00\\xFF' AS BLOB)"}};
+    for(bool operation:{false,true})for(const auto &a:inputs)for(const auto &b:inputs) {
+        const auto result_type=operation && a.expression->type==blob && b.expression->type==blob?blob:varchar;
+        const auto plan=build(call(operation,{a.expression,b.expression},result_type));
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        const auto concat=planning_cast<const c::Concat>(value_of(plan));
+        check(concat && concat->binding_matches_input() && concat->children().size()==2 &&
+            concat->function()->kind()==(operation?c::NativeConcatKind::Operator:c::NativeConcatKind::Function),
+            "bound function and operator retain distinct authenticated Concat kinds");
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(concat);
+        auto reference=connection.Query(operation?"SELECT "+a.sql+" || "+b.sql:"SELECT concat("+a.sql+","+b.sql+")");
+        check(!reference->HasError(),"independent DuckDB concat reference binds");
+        const auto chunk=reference->Fetch();check(chunk && chunk->size()==1,"concat oracle returns one row");
+        const auto expected=chunk->GetValue(0,0);
+        check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() &&
+            (actual.IsNull() || actual.ToString()==expected.ToString()),"native concat preserves NULL policy, order, Unicode and BLOB result domain");
+        if(!operation)check(!concat->nullable(),"concat function skips NULL and keeps a nonnull string result");
+    }
+    const auto many=build(call(false,{text("n="),integer_expression(7),text(":"),null_expression(varchar),text("🦆")},varchar));
+    check(planning_cast<const c::Concat>(value_of(many))->children().size()==5,"variadic concat preserves every argument in source order");
+    check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(many)).ToString()=="n=7:🦆",
+        "variadic concat retains argument order and skips NULL without erasing surrounding values");
+    for(bool operation:{false,true}) {
+        auto query=test::scan_query_fixture("concat_source",TableDefinition({},{{1,"s",varchar,true}}));
+        const auto column=test::query_column(query,1,"s");const auto expression=call(operation,{column,text("!")},varchar);
+        query.native_blocks[0].filter=comparison_expression("=",expression,text("a!"));query.native_blocks[0].order={{expression,false,true}};
+        test::query_outputs(query,{{"v",expression},{"again",expression}});
+        const auto plan=admitted_scalar_query(connection,query);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        check(plan->output().size()==2 && plan->output()[0]->expr_id()!=plan->output()[1]->expr_id(),"concat consumers preserve distinct public projection occurrences");
+        query.native_blocks[0].filter={};query.native_blocks[0].order.clear();
+        test::query_outputs(query,{{"v",call(operation,{call(!operation,{column,text("x")},varchar),text("y")},varchar)}});
+        const auto outer=planning_cast<const c::Concat>(value_of(admitted_scalar_query(connection,query)));
+        const auto inner=outer?planning_cast<const c::Concat>(outer->children()[0]):execution::PlanningBorrow<const c::Concat>{};
+        check(outer && inner && outer->function()->kind()!=inner->function()->kind(),"ingress does not flatten across NULL-skipping and NULL-propagating concatenation");
+        rejects([&]{build(call(operation,{},varchar));},"native scalar function arity");
+        if(operation)rejects([&]{build(call(true,{text("a"),text("b"),text("c")},varchar));},"native scalar function arity");
+    }
+    // Actual SUM type survives until the conversion required by concat.
+    const DataType numeric{TypeKind::Decimal,38,0};
+    NativeQuery query;query.native_query_version=20;query.native_root=2;query.relational=LogicalPlan{};
+    NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
+    BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
+    child.projections={{"n",std::make_shared<const BoundExpression>(aggregate)}};child.output_schema={{1,"n",numeric,true}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+    BoundExpression slot{ExpressionKind::Scalar,numeric,true};slot.name="__cspark_native_subquery";slot.integer=1;
+    root.projections={{"v",call(false,{text("n="),std::make_shared<const BoundExpression>(slot)},varchar)}};root.output_schema={{1,"v",varchar,true}};
+    query.native_blocks={child,root};const auto concat=planning_cast<const c::Concat>(value_of(admitted_scalar_query(connection,query)));
+    const auto cast=concat?planning_cast<const c::Cast>(concat->children()[1]):execution::PlanningBorrow<const c::Cast>{};
+    const auto sub=cast?planning_cast<const c::ScalarSubquery>(cast->child()):execution::PlanningBorrow<const c::ScalarSubquery>{};
+    check(sub && sub->data_type()==d::LogicalType::HUGEINT && cast->binding_matches_input() && cast->data_type()==d::LogicalType::VARCHAR,
+        "concat string preparation uses the actual scalar SUM type without compiling its subquery");
+}
 void text_length_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar},blob{TypeKind::Blob},integer{TypeKind::Integer};
     const auto text=[&](const std::string &value) -> Expression {
@@ -3438,7 +3515,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

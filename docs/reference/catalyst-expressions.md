@@ -755,7 +755,7 @@ NonSQLExpression.sql 只生成诊断表示：Attribute 替换为 PrettyAttribute
 
 NativeConcatDefinition 承接不可变原生签名与属性，NativeConcatKind 区分 NULL 传播的 Operator 与跳过 NULL 的 Function。绑定必须匹配完整参数 AnnotatedType 和个数，换子不匹配时失效；空参数是 VARCHAR 空串规划恒等元，不声称 DuckDB SQL 支持零参数 concat()。原生 adapter 用 SDK intrinsic 构造整棵原生表达式，显式 LP Cast 承接必要类型准备；编译时校验并恢复快照，再接入真实 child，Task 内不新增导出/导入或物化。值计算、内存及 spill 归 DuckDB。
 
-规则对应、原生语义差异、跨实例证据和未完成边界统一见 [CombineConcats](catalyst-rules.md#combine-concats)。
+规则对应、原生语义差异、跨实例证据和未完成边界统一见 [CombineConcats](catalyst-rules.md#combine-concats)。 PG bound function/operator 的实际接线、不同 NULL policy 与 primitive Cast 见 [LP-BOUND-33](planning-kernel.md#bound-concat)，该入口未编译或运行，不复用旧规则测试作本次执行证据。
 
 
 <a id="unary-arithmetic"></a>

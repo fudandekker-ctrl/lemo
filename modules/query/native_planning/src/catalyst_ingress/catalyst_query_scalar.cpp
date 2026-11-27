@@ -11,6 +11,7 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_type_coercion.hpp"
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
+#include "lemo/native_planning/catalyst_concat.hpp"
 #include "lemo/native_planning/catalyst_string_unary.hpp"
 #include "lemo/plan/native_subquery.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
@@ -382,6 +383,25 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         }
         require(!result->check_input_data_types().is_failure(),"Catalyst ingress CASE result types are not aligned");
         return result;
+    }
+    if(value->kind==ExpressionKind::Scalar && (value->name=="concat" || value->name=="concat_operator")) {
+        const bool operation=value->name=="concat_operator";
+        require(operation?value->children.size()==2:!value->children.empty(),"Catalyst ingress concat arity");
+        c::Expression::Children children;
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
+        for(const auto &descriptor:value->children) {
+            auto child=scalar(descriptor,visible);
+            const auto type=child->data_type();
+            require(!type.IsNested() && !type.HasAlias(),"Catalyst ingress concat requires admitted primitive inputs");
+            if(type.id()!=d::LogicalTypeId::VARCHAR && type.id()!=d::LogicalTypeId::BLOB) {
+                consume_entries(1);
+                child=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,child,d::LogicalType::VARCHAR));
+            }
+            children.push_back(std::move(child));
+        }
+        // The existing provider resolves the native primitive domain: ||
+        // keeps all-BLOB inputs binary, while concat always produces VARCHAR.
+        return bind_native_concat(connection_,std::move(children),operation?c::NativeConcatKind::Operator:c::NativeConcatKind::Function);
     }
     if(value->kind==ExpressionKind::Scalar && (value->name=="length" || value->name=="char_length" || value->name=="octet_length" || value->name=="bit_length")) {
         require(value->children.size()==1,"Catalyst ingress text length requires one operand");

@@ -188,7 +188,7 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
         for(const auto &arg:args)require(arg->type==DataType{TypeKind::Varchar},"string scalar requires text arguments");
         if(contract.family==ScalarFamily::TextCase || contract.family==ScalarFamily::TextTransform)result={TypeKind::Varchar};
         if(contract.family==ScalarFamily::TextMeasure || contract.family==ScalarFamily::TextPosition)result={TypeKind::Integer};
-        if(contract.family==ScalarFamily::TextConcat){result={TypeKind::Varchar};nullable=false;}
+        if(contract.family==ScalarFamily::TextConcat){result={TypeKind::Varchar};if(name=="concat")nullable=false;}
         if(contract.family==ScalarFamily::TextConcatWs){result={TypeKind::Varchar};nullable=args[0]->nullable;}
     }
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,result,nullable,0,0,{},name,0,std::move(args)});

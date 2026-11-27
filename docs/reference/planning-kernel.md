@@ -1361,6 +1361,36 @@ PG REL_17_4 `pg_proc.dat` 的 text/bytea 两种函数返回 int4；BLOB 复用�
 计算，不以相同 bit_length provider 自证。依用户要求未编译/运行；其它 scalar
 及完整 PG/PP 行为仍归 LP-BOUND-07/10，不以本接线关闭整个类型/函数域。
 
+<a id="bound-concat"></a>
+#### CONCAT 与 ||：标准 Concat 的两个 native 调用身份
+
+LP-BOUND-33 接 `concat` function 和 text/bytea `||` operator 到现有标准
+`Concat`。PG OpExpr 保 pg_catalog、strict、双参数和 TEXT/BYTEA 结果门禁，
+导出单独注册的 `concat_operator` scalar 身份；普通 concat 沿已有函数准入。
+原 C ABI/codec 的名称字段和缓存签名保留区别，无新增 wire 字段/版本。函数
+跳过 NULL，operator 传播 NULL，不能把两者合成同一 nullable/function 描述。
+
+已准入的普通值如整数、BOOLEAN、DATE/实际 HUGEINT 结果，先用 native-bound
+VARCHAR Cast 准备；显式用户 Cast 保留，子查询不在入口编译/执行。既有 provider
+按原生共同域继续准备字符串/BLOB：全部 BLOB 的 operator 保 BLOB，function
+总是转为 VARCHAR。数组、嵌套/别名及完整自定义类型域不借此开放；函数至少
+一个参数，operator 恰两个参数，不把标准节点内部空参数恒等元当 SQL concat()
+支持。BLOB 仍作为原生字节或原生文本 Cast 处理，不经 PG 字符串拼接内核。
+
+采用固定 Spark 4.0.1 `collectionOperations.scala::Concat` 的有序 children、
+类型准备、复制及 CONCAT 模式；`StringExpressionsSuite` 的 concat/NULL/类型
+主题为标准结构依据。NULL 与类型策略按 DuckDB 2.0.0 `concat.cpp` 的
+`ResolveConcatTypesInternal`、`ConcatFun`/`ConcatOperatorFun` 及 string/blob
+concat 测试；PG REL_17_4 `pg_proc.dat` 的 concat(non-strict)/textcat/byteacat/
+textanycat/anytextcat 作为前端身份依据。native BOOLEAN 等文本转换不复刻 PG
+输出函数的格式；与全局 DuckDB 计算语义保持一致。未新增 LP 类、内核或 PP。
+
+断言源码含 codec→两种标准 Concat provider、NULL/空串/Unicode/BLOB、普通
+值 Cast、变参次序、嵌套不同 NULL policy 不在入口扁平化、Filter/Sort/重复
+输出身份、scalar SUM 实际 HUGEINT 转文本、metadata 与 ABI 缓存签名差异，
+以及零/多参数拒绝。依用户要求未编译、运行测试或真实 PG/PP 链路；SQL
+VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
+
 <a id="bound-pg-lp-gaps"></a>
 #### 真实缺口与下一交付单元
 
@@ -1378,6 +1408,7 @@ PG REL_17_4 `pg_proc.dat` 的 text/bytea 两种函数返回 int4；BLOB 复用�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-33 | 已接线；CONCAT / text与bytea的 ||，运行未验 | 独立 scalar 身份接标准 Concat Function/Operator provider，保 NULL policy、实际参数 Cast 和 BLOB 域 | metadata/ABI签名/codec/LP/NULL/Unicode/变参/子查询与拒绝断言源码已补；完整函数类型和执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-32 | 已接线；BIT_LENGTH，运行未验 | PG 名称/scalar contract 接标准 BitLength，复用原生 UTF-8 字节/BLOB 内核和公开 INTEGER Cast | metadata/LP/Unicode字节对照、关系消费、NULL及arity拒绝断言源码已补；其它 scalar/类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-31 | 已接线；派生 LATERAL 中的相关 VALUES，运行未验 | v24 完整 parent/prefix 保行内 OuterReference；标准逐行 Project/Union 不求值，前端使用整图分析 | codec/ABI/分析/捕获/重复/NULL/单行及拒绝断言源码已补；直接 VALUES/函数 lateral、完整类型与执行仍归 LP-BOUND-03/07/10 |
 | LP-BOUND-30 | 已接线；LENGTH/CHAR_LENGTH/OCTET_LENGTH，运行未验 | 标准 Length/OctetLength + 原生 BIGINT provider，外层 checked INTEGER Cast 保既有 PG ABI；BLOB 分析与 LP 同步使用字节内核 | metadata/codec/两读边界/Unicode与字节对照、关系消费及拒绝断言源码已补；完整 scalar 域与执行仍归 LP-BOUND-07/10 |
