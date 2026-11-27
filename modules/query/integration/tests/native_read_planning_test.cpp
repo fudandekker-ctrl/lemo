@@ -26,6 +26,8 @@
 #include "lemo/execution/spark_optimizer.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/task.hpp"
+#include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include "lemo/duckdb/types.hpp"
 #include <algorithm>
 #include <cstdlib>
@@ -523,6 +525,103 @@ void default_pipeline_composition() {
                     "Single grouped Complete must keep the actual replacement phase and avoid Hash Shuffle");
                 if(profile==3)check(hashes==2,"unrelated aggregate groups require the source's actual new Hash domain");
             }
+        }
+        {
+            const TableDefinition source({"union-aggregate-a-must-not-open.parquet","union-aggregate-b-must-not-open.parquet"},
+                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+            const auto configured=[configuration](e::PlanningOwnerAccess &access) {
+                auto result=configuration(access);result.session.preparations.exchange_reuse=false;
+                result.session.preparations.replace_hash_with_sort_aggregate=false;
+                result.session.preparations.requirements.num_shuffle_partitions=2;
+                result.session.preparations.requirements.default_num_shuffle_partitions=2;return result;
+            };
+            const auto selected=[&] {
+                auto result=sql::internal::SQLConf::create_native_safe();
+                if(exclude_optional)result->set_conf_string("spark.sql.optimizer.excludedRules",
+                    "org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.CollapseProject,"
+                    "org.apache.spark.sql.catalyst.optimizer.NullPropagation,org.apache.spark.sql.catalyst.optimizer.PushFoldableIntoBranches,"
+                    "org.apache.spark.sql.catalyst.optimizer.RewritePredicateSubquery");
+                result->set_conf_string("spark.sql.adaptive.enabled","false");
+                result->set_conf_string("spark.sql.execution.replaceHashWithSortAgg","false");return result;
+            };
+            for(unsigned profile=0;profile<11;++profile) {
+                const auto query=test::union_aggregate_consumer_query(source,profile);
+                auto planned=application.compile(query,{{"union_bridge",source}},selected(),configured,
+                    identity(),session_identity(),[]{},query.native_blocks.back().output_schema);
+                size_t hashes=0,partials=0;
+                std::vector<duckdb::LogicalType> exported,merged;
+                duckdb::DuckDB database(nullptr);
+                std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                    if(is_native_region(fragment)) {
+                        for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                        return;
+                    }
+                    const bool partial=fragment.partitioning.scope==NativePartitionScope::PartialAggregate;
+                    if(partial) {
+                        ++partials;check(fragment.state_codec,"native Partial must retain its state carrier capability");
+                    }
+                    if(!partial && fragment.partitioning.scope!=NativePartitionScope::HashAggregate &&
+                            (fragment.partitioning.scope!=NativePartitionScope::Single || !fragment.state_codec ||
+                             fragment.window || fragment.composition))return;
+                    // Source ports are fragment-local; their native registration
+                    // must not leak between the Partial and Final receivers.
+                    duckdb::Connection receiver(database);
+                    auto restored=restore_native_task_plan(receiver,fragment);
+                    std::function<void(duckdb::LogicalOperator &)> visit=[&](duckdb::LogicalOperator &node) {
+                        if(node.type==duckdb::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)
+                            for(const auto &expression:node.expressions) {
+                                if(expression->GetExpressionClass()!=duckdb::ExpressionClass::BOUND_AGGREGATE)continue;
+                                const auto &call=expression->Cast<duckdb::BoundAggregateExpression>();
+                                if(partial) {
+                                    check(call.StateExportMode()==duckdb::AggregateStateExportMode::STATE_EXPORT &&
+                                        call.GetReturnType().IsAggregateState(),"Partial must export the original typed native state");
+                                    exported.push_back(call.GetReturnType());
+                                } else if(call.Function().GetName().GetIdentifierName()=="combine_aggr") {
+                                    check(call.GetChildren().size()==1 && call.GetChildren()[0]->GetReturnType().IsAggregateState() &&
+                                        call.GetReturnType().EqualsIncludingCollation(call.GetChildren()[0]->GetReturnType()),
+                                        "Final must merge its actual typed input state without changing its identity");
+                                    merged.push_back(call.GetReturnType());
+                                }
+                            }
+                        for(auto &child:node.children)visit(*child);
+                    };
+                    visit(*restored.root);
+                };
+                for(const auto &stage:planned.query.stages) {
+                    for(const auto &exchange:stage.exchanges)hashes+=exchange.kind==ExchangeKind::Hash;
+                    if(stage.native_fragment)inspect(*stage.native_fragment);
+                }
+                const auto &schema=query.native_blocks.back().output_schema;
+                check(planned.query.validation && planned.query.result_action_factory && planned.public_schema.fields.size()==schema.size(),
+                    "UNION ALL to Aggregate/HAVING lost its complete formal artifact");
+                for(size_t i=0;i<schema.size();++i)check(planned.public_schema.fields[i].data_type.EqualsIncludingCollation(decode_duckdb_type(schema[i].type)),
+                    "UNION aggregate must export only its declared final public types");
+                // Union combines real branch domains, including two Single
+                // Windows. It cannot claim either branch's Hash/Single proof.
+                if(profile==0 || profile==1 || profile==2 || profile==3 || profile==4 || profile==5 || profile==9) {
+                    check(hashes==(profile==1?2u:profile==9?1u:profile==2 || profile==4?2u:profile==3?4u:3u) && partials>0 &&
+                        exported.size()==4 && merged.size()==4,
+                        "UNION aggregate must retain four native Partial/Final states and its actual required distribution");
+                    for(size_t i=0;i<exported.size();++i)check(exported[i].EqualsIncludingCollation(merged[i]),
+                        "Final must restore exactly the actual Partial's ordered function/state identities");
+                }
+            }
+            for(bool distinct:{false,true}) {
+                auto query=test::union_aggregate_consumer_query(source,0);
+                auto &outer=query.native_blocks.back();
+                const auto w=bind_column(1,"united",outer.inputs[0].schema,"w");
+                if(distinct)outer.aggregates[2].distinct=true;
+                else {
+                    outer.groups={w};outer.projections[0].expression=w;
+                    outer.output_schema[0].type={TypeKind::Decimal,38,0};
+                }
+                unsupported([&]{application.compile(query,{{"union_bridge",source}},selected(),configured,
+                    identity(),session_identity(),[]{},outer.output_schema);});
+            }
+            const auto valid=test::union_aggregate_consumer_query(source,0);
+            check(application.compile(valid,{{"union_bridge",source}},selected(),configured,
+                identity(),session_identity(),[]{},valid.native_blocks.back().output_schema).query.validation!=nullptr,
+                "refused HUGEINT grouping must not poison subsequent legal payload aggregation");
         }
         {
             const TableDefinition source({"union-bridge-a-must-not-open.parquet","union-bridge-b-must-not-open.parquet"},
