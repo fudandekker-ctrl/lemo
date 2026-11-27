@@ -429,6 +429,51 @@ protected:
 private:
     const Fields fields_;
 };
+// Spark StringTrimRight retains optional characters and the TRAILING direction.
+class StringTrimRight final : public ImplicitCastInputTypesExpression<Expression> {
+    using Base = ImplicitCastInputTypesExpression<Expression>;
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>,cppgc::Member<const NativeScalarFunction>>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    friend struct NodeFactory<StringTrimRight>;
+    static GCArgs prepare(PlanningOwnerAccess &, Children, PlanningBorrow<const NativeScalarFunction> = {});
+public:
+    StringTrimRight(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access,std::move(args.origin)),fields_(std::move(args.fields)) {}
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    Ptr src_str() const { return children()[0]; }
+    std::optional<Ptr> trim_str() const { return children().size()==2?std::optional<Ptr>(children()[1]):std::nullopt; }
+    std::string direction() const { return "TRAILING"; }
+    PlanningBorrow<const NativeScalarFunction> function() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<1>()); }
+    bool binding_matches_input() const;
+    InputTypes input_types() const override;
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override { return src_str()->data_type(); }
+    TypeAnnotationsPtr type_annotations() const override { return src_str()->type_annotations(); }
+    bool nullable() const override { return std::any_of(children().begin(),children().end(),[](const auto &child){return child->nullable();}); }
+    bool null_intolerant() const override { return true; }
+    bool deterministic() const override { return binding_matches_input() && function()->deterministic() && Expression::deterministic(); }
+    bool foldable() const override { return deterministic() && std::all_of(children().begin(),children().end(),[](const auto &child){return child->foldable();}); }
+    bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
+    std::string node_name() const override { return "StringTrimRight"; }
+    std::string pretty_name() const override { return "rtrim"; }
+    std::string sql() const override { const auto trim=trim_str();return trim?"TRIM(TRAILING "+(*trim)->sql()+" FROM "+src_str()->sql()+")":Expression::sql(); }
+    std::string arg_string(size_t fields) const override { const auto trim=trim_str();return src_str()->simple_string(fields)+(trim?", "+(*trim)->simple_string(fields):""); }
+    std::string code_arguments() const override { const auto trim=trim_str();return src_str()->as_code()+(trim?","+(*trim)->as_code():""); }
+    JsonFields json_fields() const override { const auto trim=trim_str();return {{"srcStr",src_str()->to_json()},{"trimStr",trim?(*trim)->to_json():"null"}}; }
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
+protected:
+    Ptr copy_with_children(Children children) const override {
+        if(children.size()!=this->children().size())throw std::invalid_argument("StringTrimRight child arity");
+        auto access=execution::CurrentAccess::get();return NodeFactory<StringTrimRight>::make(access,std::move(children),function());
+    }
+    bool same_parameters(const Expression &other) const override {
+        const auto &node=static_cast<const StringTrimRight &>(other);
+        return bool(function())==bool(node.function()) && (!function() || function()->equals(*node.function()));
+    }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
+private:
+    const Fields fields_;
+};
 enum class CaseConversionKind { Upper, Lower };
 class NativeCaseConversionDefinition : public NativeScalarFunction {
 protected:

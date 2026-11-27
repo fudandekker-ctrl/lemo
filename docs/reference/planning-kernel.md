@@ -886,6 +886,42 @@ DuckDB Binder/边界实现、test_boundary_expr.test 的 peer 帧/NULL ROWS 边�
 依用户要求未编译、运行任何测试或实际 PG/PP；原生窗口 NULL 执行资格、一般初始化、
 EXCLUDE/日历及完整组合仍归 LP-BOUND-09/10，父目标未关闭。
 
+<a id="bound-rtrim"></a>
+### RTRIM / StringTrimRight（LP-BOUND-68，源码已接，运行未验）
+
+本项补已有 rtrim 一/二参白名单，Builder 接标准 StringTrimRight，保 srcStr、
+可选 trimStr、TRAILING 方向、真实子项身份和 TRIM(TRAILING characters FROM source)
+显示。省略字符集、一份显式空集合和 Typed NULL 分别保原形状；未绑定不声明
+resolved，复制保 arity/类型/原生资格。不改 parser/描述版本，不扩 PP。
+
+专用 provider 绑定固定 RtrimFun 的一/二参 VARCHAR overload，认证完整 internal
+family、实际 arity 的签名/callbacks/properties、槽位与结果类型；恢复时重建模板
+比较 build/dialect/payload，再认证恢复内核。compiler、analyzer、optimizer 和
+共同类型探针统一认证；探针仅用计算 VARCHAR slot，不编译真实子查询/聚合输入。
+同名 generic function、BTRIM 和 LTRIM 私有定义都不能冒充 RTRIM，防止同型参数下
+裁剪方向被偷换。SDK 复用既有 core string 头，不新增执行依赖。
+
+固定 DuckDB Unary/BinaryTrimFunction<false,true> 仅裁右侧：一参移除尾部 Unicode
+Zs 空格，保 tab/newline；二参按 Unicode 码点字符集合裁尾部，空集合保原值。
+左侧空格、Unicode 与 NUL 均保留。Spark 默认只去 ASCII 0x20，此差异采用 DuckDB
+规则，不用显式空格参数近似原生一参。显式 NULL 按原生严格性保留，实际参数重新
+绑定保另一非法日期 Cast 的双向常量 NULL 裁剪；无 NULL 则保转换错误。
+plain 参数沿 PROPAGATE_COLLATIONS，不推默认 collation keys；特殊 collated/
+aliased/extension/annotated 参数资格仍明确拒绝，不称为全 collation 完成。
+
+实际上游证据：Spark 4.0.1 固定提交
+29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 String2TrimExpression/StringTrimRight、
+StringExpressionsSuite.scala::RTRIM、CollationSupport.java::StringTrimRight、
+UTF8String.java::trimRight；DuckDB 2.0.0 固定源码包 trim.cpp 的 RtrimFun 与右侧
+模板、test_trim.test 的右侧/字符集/NULL 案例、core string 头、function.hpp 及
+function_binder.cpp。采用 Spark 标准节点/可选参数/方向，实际字符规则和求值采用 DuckDB。
+
+rtrim_lp_ingress 断言源码覆盖 codec、一/二参、独立值与原生对照、默认字符差异、
+左侧保留反例、显式字符集合/空串/NULL、双向 NULL/错误、实际列、IN/LEAST、
+含标量子查询的类型探针、开头 NUL、SQL 显示、复制/绑定失效、generic 与两种错误
+方向 provider 在编译/两 read 拒绝、非法 arity/类型和默认 nocase 下的原值匹配。
+未编译、未执行测试；完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
+
 <a id="bound-ltrim"></a>
 ### LTRIM / StringTrimLeft（LP-BOUND-67，源码已接，运行未验）
 
@@ -922,7 +958,7 @@ ltrim_lp_ingress 断言源码覆盖 codec、一/二参及独立值/原生对照�
 保留反例、显式字符集合/空串/NULL、双向 NULL/错误、实际一/二列、IN/LEAST、
 含标量子查询的类型探针、尾部 NUL、SQL 显示、复制/绑定失效、generic 与错误方向
 provider 在编译/两 read 拒绝、非法 arity/类型和默认 nocase 下的原值匹配。
-未编译、未执行测试；rtrim 与完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
+未编译、未执行测试；rtrim 接线见 LP-BOUND-68，完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
 
 <a id="bound-trim"></a>
 ### BTRIM / StringTrim（LP-BOUND-66，源码已接，运行未验）
@@ -964,7 +1000,7 @@ trim_lp_ingress 断言源码覆盖 codec、两种 arity/可选子项、独立值
 Unicode Zs 与 tab/newline 反例、显式空集合/NULL、码点集合、双向 NULL/错误、
 实际一/二列、IN/LEAST 与标量子查询类型探针、NUL 原生字段、SQL 显示、复制/失效
 绑定、generic 伪造在编译/两 read 拒绝、非法 arity/类型、默认 nocase 下的原值字符匹配。
-未编译、未执行测试；ltrim/rtrim 未纳本项，完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
+未编译、未执行测试；ltrim/rtrim 接线另见 LP-BOUND-67/68，完整类型/环境/组合及执行仍归 LP-BOUND-07/10。
 
 <a id="bound-replace"></a>
 ### REPLACE / StringReplace（LP-BOUND-65，源码已接，运行未验）
@@ -2620,11 +2656,12 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
 | LP-BOUND-05 | 未实现目标；来源描述，入口拒绝已静态核对 | 标准 Sample 字段/输出/校验已承接；实际业务 foreign-table 在固定 PG parse analysis 即拒绝 TABLESAMPLE，非当前静默忽略缺陷；adapter/DTO 仍无 method/args/repeatable | [逐项证据与拒绝边界](#bound-sample-admission)；新增具体诊断/嵌套/空消费者断言源码未运行；实际接线需保方法/表达式/种子，SYSTEM 不冒充行采样 |
 | LP-BOUND-06 | 部分接线+未实现目标；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；真实递归缺描述且入口明确拒绝，无自引用 WITH RECURSIVE 复用普通 CTE（LP-BOUND-58）；SEARCH/CYCLE 与完整相关/易变组合未闭合 | 先按固定 PG CTE 和 Spark Def/Ref/Loop 合同明确递归描述/作用域扩展及必要确认，再补 adapter/LP 接线与结构断言；不把节点定义当入口完成 |
-| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67；仍缺 concat_ws/lpad/rpad/date_extract/trunc/mod/rtrim/reverse/left/right 共 10 名；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
+| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68；仍缺 concat_ws/lpad/rpad/date_extract/trunc/mod/reverse/left/right 共 9 名；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
-| LP-BOUND-67 | 已接线；LTRIM 标准 StringTrimLeft，运行未验 | 可选字符集与 LEADING，固定左侧内核保尾部，实际参数 NULL 裁剪和统一资格；不扩协议/PP | codec/独立值/尾部反例/NULL/错误/列/组合/子查询及错误方向拒绝断言源码已补；rtrim 与完整类型/环境/执行仍归 LP-BOUND-07/10 |
-| LP-BOUND-66 | 已接线；BTRIM 标准 StringTrim，运行未验 | 可选字符集保一/二参，原生 Unicode Zs 默认与字符集合、NULL 裁剪，统一资格/类型探针；不扩协议/PP | codec/独立值/默认差异/NULL/错误/实际列/组合/子查询/复制及资格拒绝断言源码已补；ltrim/rtrim 与完整类型/环境/执行仍归 LP-BOUND-07/10 |
+| LP-BOUND-68 | 已接线；RTRIM 标准 StringTrimRight，运行未验 | 可选字符集与 TRAILING，固定右侧内核保开头，NULL 裁剪与统一资格；不扩协议/PP | codec/独立值/开头反例/NULL/错误/列/组合/子查询及两种错误方向拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |
+| LP-BOUND-67 | 已接线；LTRIM 标准 StringTrimLeft，运行未验 | 可选字符集与 LEADING，固定左侧内核保尾部，实际参数 NULL 裁剪和统一资格；不扩协议/PP | codec/独立值/尾部反例/NULL/错误/列/组合/子查询及错误方向拒绝断言源码已补；rtrim 接线见 LP-BOUND-68，完整类型/环境/执行仍归 LP-BOUND-07/10 |
+| LP-BOUND-66 | 已接线；BTRIM 标准 StringTrim，运行未验 | 可选字符集保一/二参，原生 Unicode Zs 默认与字符集合、NULL 裁剪，统一资格/类型探针；不扩协议/PP | codec/独立值/默认差异/NULL/错误/实际列/组合/子查询/复制及资格拒绝断言源码已补；ltrim/rtrim 接线见 LP-BOUND-67/68，完整类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-65 | 已接线；REPLACE 标准 StringReplace，运行未验 | 三元节点/二参 LP 默认构造，固定原生文本内核与实际参数 NULL 裁剪，统一资格/类型探针；不扩协议/PP | codec/独立值/Unicode/NULL/三参错误/实际列/组合/子查询/复制及资格拒绝断言源码已补；完整类型/collation/组合及执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-64 | 已接线；STRPOS 标准 StringInstr，运行未验 | 原生 BIGINT 码点位置与显式 INTEGER alias Cast；真实参数 NULL 裁剪，统一资格/类型探针，不扩协议/PP | codec/独立真值/Unicode/NULL/错误/实际列/组合/子查询及资格拒绝断言源码已补；完整 collation/类型/组合及执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-63 | 已接线；文本 REPEAT 标准 StringRepeat，运行未验 | BIGINT 计数与固定原生文本内核；真实参数重新绑定保 NULL 裁剪和错误；两 read 门禁，不扩协议/PP | codec/值/NULL/容量错误/列/复制/资格拒绝断言源码已补；完整环境/类型/组合及执行仍归 LP-BOUND-07/10 |
