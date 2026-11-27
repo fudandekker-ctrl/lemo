@@ -393,19 +393,22 @@ def main():
     # Compile-local RDD records cannot become a product/public contract. Resolve
     # relative includes as well, including private .inc hops.
     graph_root = ROOT / "modules/query/integration/src/rdd_graph"
-    graph_records = graph_root / "records.hpp"
+    graph_records = {graph_root / name for name in ("region_records.hpp", "input_analysis.hpp",
+        "encoding_records.hpp", "computation_records.hpp", "column_facts.hpp", "column_binding.hpp",
+        "read_domains.hpp", "region_analysis.hpp")}
     graph_compiler = graph_root.parent / "native_rdd_graph_compiler.hpp"
     graph_owners = {graph_root.parent / "native_rdd_execution.cpp",
-                    graph_root.parent / "native_rdd_lowering.cpp"}
+                    graph_root.parent / "native_rdd_lowering.cpp",
+                    graph_root.parent / "native_rdd_execution_internal.hpp"}
     for base in (ROOT / "modules/query/integration/src", ROOT / "modules/query/integration/include"):
         for source in base.rglob("*"):
             if not source.is_file() or source.suffix not in SOURCE_SUFFIXES:
                 continue
             for name in includes(source.read_text()):
-                if include_target(source, name) in {graph_records, graph_compiler} and not (
+                if include_target(source, name) in graph_records | {graph_compiler} and not (
                         source.is_relative_to(graph_root) or source in graph_owners):
                     errors.append(f"RDD graph private header escapes its owner: {source.relative_to(ROOT)}")
-    pending = [graph_root / name for name in ("records.hpp", "input_analysis.cpp", "computations.cpp", "read_domains.cpp")]
+    pending = [graph_root / name for name in ("input_analysis.hpp", "input_analysis.cpp", "column_facts.cpp", "column_binding.cpp", "computations.cpp", "read_domains.cpp")]
     seen = set()
     graph_denied = {PUBLIC_HEADERS[name] for name in (
         "lemo/cli/native_read_planning.hpp", "lemo/cli/native_source_aqe_observer.hpp",
@@ -422,6 +425,27 @@ def main():
                 errors.append(f"RDD graph compile helper reaches controller/runtime: {source.relative_to(ROOT)}: {name}")
             if target.is_relative_to(ROOT) and target.is_file():
                 pending.append(target)
+    # Leaf input/read contracts and column semantics cannot regain the removed
+    # computation/attachment umbrella through a private relative include.
+    for entry, forbidden, denied in (
+        ("input_analysis.hpp", {"encoding_records.hpp", "computation_records.hpp", "column_facts.hpp", "column_binding.hpp", "read_domains.hpp"},
+         {"lemo/cli/native_job_compilation.hpp", "lemo/cli/native_aqe_observer.hpp", "lemo/native_planning/aggregate_state_binding.hpp"}),
+        ("read_domains.hpp", {"input_analysis.hpp", "computation_records.hpp", "column_facts.hpp", "column_binding.hpp", "encoding_records.hpp"}, set()),
+        ("column_facts.cpp", {"computation_records.hpp", "input_analysis.hpp", "read_domains.hpp"}, {"lemo/cli/native_job_compilation.hpp", "lemo/cli/native_aqe_observer.hpp"}),
+        ("column_binding.cpp", {"computation_records.hpp", "input_analysis.hpp", "read_domains.hpp"}, {"lemo/cli/native_job_compilation.hpp", "lemo/cli/native_aqe_observer.hpp"})):
+        pending, seen = [graph_root / entry], set()
+        denied_paths = {graph_root / name for name in forbidden} | {PUBLIC_HEADERS[name] for name in denied if name in PUBLIC_HEADERS}
+        while pending:
+            source = pending.pop()
+            if source in seen:
+                continue
+            seen.add(source)
+            for name in includes(source.read_text()):
+                target = include_target(source, name)
+                if target in denied_paths:
+                    errors.append(f"RDD graph narrow collaborator reaches unrelated record: {entry}: {source.relative_to(ROOT)}: {name}")
+                if target.is_relative_to(ROOT) and target.is_file():
+                    pending.append(target)
     # The legacy model/codecs are independent of Catalog roles and engine IO.
     # Resolve targets rather than comparing spelling so relative edges count.
     entries = [ROOT / "modules/catalog/model/include/lemo/catalog/catalog_model.hpp",

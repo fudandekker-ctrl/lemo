@@ -31,6 +31,17 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_array_repeat(duckdb::Connecti
 duckdb::unique_ptr<duckdb::Expression> bind_native_array_join(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> array, duckdb::unique_ptr<duckdb::Expression> delimiter,
     duckdb::unique_ptr<duckdb::Expression> replacement, const std::vector<duckdb::LogicalType> &input_types);
+// Source natural stable ordering; the foldable Boolean is evaluated under the array guard.
+duckdb::unique_ptr<duckdb::Expression> bind_native_sort_array(duckdb::Connection &,
+    duckdb::unique_ptr<duckdb::Expression> array, duckdb::unique_ptr<duckdb::Expression> ascending,
+    const std::vector<duckdb::LogicalType> &input_types);
+duckdb::unique_ptr<duckdb::Expression> bind_native_array_compact(duckdb::Connection &,
+    duckdb::unique_ptr<duckdb::Expression> array);
+// Source ArrayInsert evaluates array -> position -> item; NULL item is retained.
+duckdb::unique_ptr<duckdb::Expression> bind_native_array_insert(duckdb::Connection &,
+    duckdb::unique_ptr<duckdb::Expression> array, duckdb::unique_ptr<duckdb::Expression> position,
+    duckdb::unique_ptr<duckdb::Expression> item, bool legacy_negative_index,
+    const std::vector<duckdb::LogicalType> &input_types);
 enum class NativeArraySetKind { Distinct, Union, Intersect, Except };
 // right is absent for Distinct. Binary operands retain left-first NULL short-circuit.
 duckdb::unique_ptr<duckdb::Expression> bind_native_array_set(duckdb::Connection &, NativeArraySetKind,

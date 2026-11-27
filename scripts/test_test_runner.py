@@ -844,7 +844,7 @@ class Contracts(unittest.TestCase):
             indirect.unlink()
             # Compile-local RDD facts cannot regain controller headers through
             # a relative .inc, nor escape into a public integration header.
-            records = root / 'modules/query/integration/src/rdd_graph/records.hpp'
+            records = root / 'modules/query/integration/src/rdd_graph/input_analysis.hpp'
             original_records = records.read_text()
             records.write_text(original_records + '\n#include "controller_leak.inc"\n')
             indirect = records.with_name('controller_leak.inc')
@@ -856,12 +856,23 @@ class Contracts(unittest.TestCase):
             records.write_text(original_records)
             indirect.unlink()
             probe = root / 'modules/query/integration/include/lemo/cli/rdd_records_leak.inc'
-            probe.write_text('#include "../../../src/rdd_graph/records.hpp"\n')
+            probe.write_text('#include "../../../src/rdd_graph/input_analysis.hpp"\n')
             errors = io.StringIO()
             with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
                 self.assertEqual(boundaries.main(), 1)
             self.assertIn('RDD graph private header escapes its owner', errors.getvalue())
             probe.unlink()
+            # A private include hop cannot reconnect the narrowed input facts
+            # to computation/attachment records.
+            records.write_text(original_records + '\n#include "record_leak.inc"\n')
+            indirect = records.with_name('record_leak.inc')
+            indirect.write_text('#include "computation_records.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('RDD graph narrow collaborator reaches unrelated record', errors.getvalue())
+            records.write_text(original_records)
+            indirect.unlink()
             # Pure legacy codecs and write contracts must not regain a client,
             # even through a private relative include. Product must only compose.
             codec = root / 'modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp'
