@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/cli/native_read_contracts.hpp"
+#include "lemo/cli/native_adaptive_revision_factory.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/cli/native_rdd_execution.hpp"
 #include "lemo/plan/native_query.hpp"

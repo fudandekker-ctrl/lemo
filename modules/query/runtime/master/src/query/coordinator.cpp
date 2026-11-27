@@ -41,6 +41,7 @@
 namespace lemo {
 namespace fs = std::filesystem;
 namespace {
+struct AbortBeforeGraphWrite {};
 std::string query_token() {
     std::random_device random;
     std::ostringstream out;
@@ -70,6 +71,7 @@ struct NetworkCoordinator::Impl {
     fs::path job;
     std::string query = query_token();
     NetworkOptions options;
+    std::function<bool(const ValidatedAdaptivePlan &)> graph_install_abort_check;
     std::shared_ptr<const AdaptivePhysicalPlan> physical_plan;
     bool used = false;
     std::atomic<bool> cancelled{false};
@@ -727,29 +729,36 @@ struct NetworkCoordinator::Impl {
             else check(!prepared.revision().native_job || compilation==prepared.revision().native_job,
                 "adaptive candidate has conflicting native compilation witnesses");
             if (native_job) job_installation.emplace(native_job->prepare_plan(prepared.proof(), std::move(compilation)));
-            adaptive_state->commit_revision(std::move(prepared), [&](const auto &installation) {
-                const auto &decision = installation.revision();
-                auto next_plan = decision.snapshot;
-                const auto install_outputs = [&] {
-                    if (installation.proof().graph_replacement())
-                        outputs->replace_unstarted_graph(installation.proof(), decision.revised_stages);
-                    else outputs->replace_unstarted_tasks(next_plan->plan(), decision.revised_stages, &installation.proof());
-                    if (job_installation) native_job->install_plan(std::move(*job_installation));
-                };
-                if (installation.proof().graph_replacement()) {
-                    dag.replace_unstarted_graph(installation.proof(), decision.revised_stages, install_outputs);
-                    checked_stages.clear();
-                    for (auto it=candidate_bases.begin();it!=candidate_bases.end();) {
-                        if(std::find(decision.retired_stages.begin(),decision.retired_stages.end(),it->first.first)!=decision.retired_stages.end())
-                            it=candidate_bases.erase(it);
-                        else ++it;
-                    }
-                } else dag.replace_unstarted_tasks(next_plan, decision.revised_stages, install_outputs);
-                for (auto stage : decision.revised_stages) checked_stages.erase(stage);
-                for (auto stage : decision.retired_stages) checked_stages.erase(stage);
-                active_plan.swap(next_plan);
-                task_bases.swap(candidate_bases);
-            }, current_sources);
+            try {
+                adaptive_state->commit_revision(std::move(prepared), [&](const auto &installation) {
+                    const auto &decision = installation.revision();
+                    auto next_plan = decision.snapshot;
+                    const auto install_outputs = [&] {
+                        if (installation.proof().graph_replacement()) {
+                            if (graph_install_abort_check && graph_install_abort_check(installation.proof()))
+                                throw AbortBeforeGraphWrite{};
+                            outputs->replace_unstarted_graph(installation.proof(), decision.revised_stages);
+                        } else outputs->replace_unstarted_tasks(next_plan->plan(), decision.revised_stages, &installation.proof());
+                        if (job_installation) native_job->install_plan(std::move(*job_installation));
+                    };
+                    if (installation.proof().graph_replacement()) {
+                        dag.replace_unstarted_graph(installation.proof(), decision.revised_stages, install_outputs);
+                        checked_stages.clear();
+                        for (auto it=candidate_bases.begin();it!=candidate_bases.end();) {
+                            if(std::find(decision.retired_stages.begin(),decision.retired_stages.end(),it->first.first)!=decision.retired_stages.end())
+                                it=candidate_bases.erase(it);
+                            else ++it;
+                        }
+                    } else dag.replace_unstarted_tasks(next_plan, decision.revised_stages, install_outputs);
+                    for (auto stage : decision.revised_stages) checked_stages.erase(stage);
+                    for (auto stage : decision.retired_stages) checked_stages.erase(stage);
+                    active_plan.swap(next_plan);
+                    task_bases.swap(candidate_bases);
+                }, current_sources);
+            } catch (const AbortBeforeGraphWrite &) {
+                return false;
+            }
+            return true;
         };
         dag_callbacks.prepare = [&](uint32_t id) {
             if(!options.aqe_enabled){return;}
@@ -785,9 +794,9 @@ struct NetworkCoordinator::Impl {
                             return admit_adaptive_candidate(revision, candidate_bases, admitted_computations) &&
                                 materialization_observer->validate_source_revision(base,revision.snapshot);
                         });
-                    const bool installed = prepared.has_value();
                     const auto tasks_before = find_stage(id).tasks.size();
-                    if (prepared) install_adaptive_candidate(std::move(*prepared), candidate_bases, selected, candidate_job);
+                    const bool installed = prepared &&
+                        install_adaptive_candidate(std::move(*prepared), candidate_bases, selected, candidate_job);
                     materialization_observer->finish_source_revision(base, proposed, installed);
                     check(active_plan == (installed ? proposed : base), "source outcome callback changed installed EP");
                     if (installed) capture_log([&] {
@@ -1430,6 +1439,10 @@ NetworkCoordinator::NetworkCoordinator(fs::path job, NetworkOptions options, Sch
           std::move(diagnostic_spool), std::move(history))) {}
 void NetworkCoordinator::attach_table_attempt_observer(TableAttemptObserver observer) {
     impl_->table_attempt = std::move(observer);
+}
+void NetworkCoordinator::attach_graph_install_abort_check(std::function<bool(const ValidatedAdaptivePlan &)> check) {
+    if (impl_->used) throw std::logic_error("graph installation check must be attached before execution");
+    impl_->graph_install_abort_check = std::move(check);
 }
 void NetworkCoordinator::attach_lifecycle(std::shared_ptr<ExecutionLifecycle> lifecycle) {
     if(!lifecycle)return;

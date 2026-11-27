@@ -85,6 +85,11 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
     enabled = case == 'spark-aqe'
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
+    if case == 'spark-shared-branches-install-abort':
+        check_ordered_region(client, db, scan, endpoint, root, True, branches=True)
+        assert 'PG_SHARED_GRAPH_INSTALL_ABORT rejected=1 original_tasks_selected=1 retries=0' in (root / 'coordinator.log').read_text()
+        print('PASS PG pre-write graph abort: both original branches selected, zero retries, DuckDB row bags match', flush=True)
+        return
     if case == 'spark-shared-branches-rejection':
         check_ordered_region(client, db, scan, endpoint, root, True, branches=True)
         assert 'PG_SHARED_GRAPH_REJECTION rejected=1 original_tasks_selected=1 retries=0' in (root / 'coordinator.log').read_text()

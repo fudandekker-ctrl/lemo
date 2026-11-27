@@ -70,7 +70,8 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
     // Its PG marker carries a provisional return type, not an instruction
     // to change the DuckDB calculation or narrow the slot for consumers.
     const bool bound_slot=value->kind==ExpressionKind::Column ||
-        (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_aggregate");
+        (value->kind==ExpressionKind::Scalar && (value->name=="__cspark_native_aggregate" ||
+            (value->name=="__cspark_native_window" && aggregate_window_slots_.count(size_t(value->integer)))));
     if (!bound_slot)
         require(result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),"Catalyst ingress scalar type disagrees with PG descriptor");
     return result;
