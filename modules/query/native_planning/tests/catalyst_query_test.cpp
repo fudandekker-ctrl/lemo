@@ -3,6 +3,7 @@
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/catalyst/expressions/regexp_expressions.hpp"
 #include "lemo/catalyst/expressions/string_expressions.hpp"
@@ -2559,6 +2560,70 @@ void lateral_values_lp_ingress(d::Connection &connection) {
         }
     }
 }
+void least_lp_ingress(d::Connection &connection) {
+    const auto text=[](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto call=[](std::vector<Expression> args,DataType type) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,type,true};value.name="least";value.children=std::move(args);
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {std::vector<Expression> args;DataType type;std::string sql;};
+    const std::vector<Case> cases{
+        {{integer_expression(7)},{TypeKind::BigInt},"least(7::BIGINT)"},
+        {{cast_expression(integer_expression(7),{TypeKind::SmallInt}),integer_expression(3),null_expression({TypeKind::BigInt})},{TypeKind::BigInt},"least(7::SMALLINT,3::BIGINT,NULL::BIGINT)"},
+        {{null_expression({TypeKind::Integer}),null_expression({TypeKind::Integer})},{TypeKind::Integer},"least(NULL::INTEGER,NULL::INTEGER)"},
+        {{cast_expression(text("NaN"),{TypeKind::Double}),cast_expression(integer_expression(3),{TypeKind::Double})},{TypeKind::Double},"least('NaN'::DOUBLE,3::DOUBLE)"},
+        {{cast_expression(integer_expression(7),{TypeKind::Float}),cast_expression(text("3.5"),{TypeKind::Double})},{TypeKind::Double},"least(7::FLOAT,3.5::DOUBLE)"},
+        {{cast_expression(integer_expression(7),{TypeKind::Decimal,6,2}),cast_expression(integer_expression(3),{TypeKind::Decimal,9,2})},{TypeKind::Decimal,9,2},"least(7::DECIMAL(6,2),3::DECIMAL(9,2))"},
+        {{text("7"),cast_expression(integer_expression(3),{TypeKind::BigInt})},{TypeKind::BigInt},"least('7',3::BIGINT)"},
+        {{cast_expression(integer_expression(1),{TypeKind::SmallInt}),call({integer_expression(7)},{TypeKind::BigInt})},{TypeKind::BigInt},"least(1::SMALLINT,least(7::BIGINT))"},
+        {{text("🦆"),text("a"),text("花")},{TypeKind::Varchar},"least('🦆','a','花')"},
+        {{cast_expression(text("2024-02-29"),{TypeKind::Date}),cast_expression(text("2000-01-01"),{TypeKind::Date})},{TypeKind::Date},"least(DATE '2024-02-29',DATE '2000-01-01')"},
+        {{cast_expression(text("12:00:00"),{TypeKind::Time}),cast_expression(text("10:00:00"),{TypeKind::Time})},{TypeKind::Time},"least(TIME '12:00:00',TIME '10:00:00')"},
+        {{cast_expression(text("2024-02-29 12:00:00"),{TypeKind::Timestamp}),cast_expression(text("2000-01-01 10:00:00"),{TypeKind::Timestamp})},{TypeKind::Timestamp},"least(TIMESTAMP '2024-02-29 12:00:00',TIMESTAMP '2000-01-01 10:00:00')"},
+        {{cast_expression(text("00000000-0000-0000-0000-000000000002"),{TypeKind::Uuid}),cast_expression(text("00000000-0000-0000-0000-000000000001"),{TypeKind::Uuid})},{TypeKind::Uuid},"least('00000000-0000-0000-0000-000000000002'::UUID,'00000000-0000-0000-0000-000000000001'::UUID)"},
+        {{cast_expression(text("abc"),{TypeKind::Blob}),cast_expression(text("a"),{TypeKind::Blob})},{TypeKind::Blob},"least('abc'::BLOB,'a'::BLOB)"}};
+    for(const auto &item:cases) {
+        const auto plan=admitted_scalar_query(connection,query_for(call(item.args,item.type)));const auto expression=value_of(plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        const auto node=planning_cast<const c::Least>(expression);
+        check(item.args.size()==1?bool(planning_cast<const c::Cast>(expression)):bool(node && node->binding_matches_input()),"multi-argument LEAST uses the bound standard node; singleton preserves its computed type with a bound identity Cast");
+        if(node)for(const auto &child:node->children())check(child->data_type()==decode_duckdb_type(item.type),"LEAST children carry the explicit native common type");
+        auto reference=connection.Query("SELECT "+item.sql);check(!reference->HasError(),"LEAST independent oracle binds");const auto chunk=reference->Fetch();
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression),expected=chunk->GetValue(0,0);
+        check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.ToString()==expected.ToString()),
+            "LEAST primitive domains preserve native values, NULL and return types");
+    }
+    auto query=test::scan_query_fixture("least_source",TableDefinition({},{{1,"a",{TypeKind::Integer},true},{2,"b",{TypeKind::BigInt},false}}));
+    test::query_outputs(query,{{"v",call({test::query_column(query,1,"a"),test::query_column(query,1,"b")},{TypeKind::BigInt})}});
+    const auto plan=admitted_scalar_query(connection,query);const auto node=planning_cast<const c::Least>(value_of(plan));
+    check(node && !node->nullable() && node->references().size()==2 && !node->foldable(),"LEAST skips NULL with actual row inputs");
+    validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+    const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(node);
+    check(compiled->GetReturnType()==d::LogicalType::BIGINT,"LEAST row inputs use existing expression compiler");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{TypeKind::BigInt})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({cast_expression(text("7"),{TypeKind::Varchar}),integer_expression(3)},{TypeKind::Varchar})));},"no native common type");
+    const auto computed_text=call({text("7")},{TypeKind::Varchar});
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({computed_text,cast_expression(integer_expression(3),{TypeKind::BigInt})},{TypeKind::BigInt})));},"no native common type");
+    auto coalesce=std::make_shared<BoundExpression>();coalesce->kind=ExpressionKind::Coalesce;coalesce->type={TypeKind::BigInt};coalesce->nullable=true;
+    coalesce->children={computed_text,cast_expression(integer_expression(3),{TypeKind::BigInt})};
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(coalesce));},"no native common result type");
+    auto rejected_reference=connection.Query("SELECT least(least('7'::VARCHAR),3::BIGINT),coalesce(least('7'::VARCHAR),3::BIGINT)");
+    check(rejected_reference->HasError(),"computed singleton VARCHAR cannot become a string literal for outside type merging");
+    d::DuckDB isolated(nullptr);d::Connection environment(isolated);
+    const auto strings=bind_native_least(environment,planning_node<c::Least>(c::Expression::Children{planning_node<c::Literal>(d::Value("a")),planning_node<c::Literal>(d::Value("b"))}));
+    auto changed=environment.Query("SET default_collation='nocase'");check(!changed->HasError(),"change isolated LEAST collation");
+    rejects([&]{(void)restore_native_least(environment,*strings);},"default collation");
+}
 void nullif_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
@@ -3171,7 +3236,7 @@ void native_subquery_output_types(d::Connection &connection) {
         });
         check(bool(result),"native scalar subquery is retained in the actual plan");return result;
     };
-    for(unsigned profile=0;profile<6;++profile) {
+    for(unsigned profile=0;profile<7;++profile) {
         auto query=make_query();auto &root=query.native_blocks.back();
         if(profile==1) {
             BoundExpression add{ExpressionKind::Add,numeric,true};add.children={scalar_marker,integer_expression(1)};
@@ -3183,6 +3248,9 @@ void native_subquery_output_types(d::Connection &connection) {
         else if(profile==5) {
             BoundExpression nullif{ExpressionKind::Scalar,numeric,true};nullif.name="null_if";nullif.children={scalar_marker,integer_expression(0)};
             output(root,"result",std::make_shared<const BoundExpression>(std::move(nullif)));
+        } else if(profile==6) {
+            BoundExpression least{ExpressionKind::Scalar,numeric,true};least.name="least";least.children={scalar_marker,integer_expression(0)};
+            output(root,"result",std::make_shared<const BoundExpression>(std::move(least)));
         }
         const auto plan=admitted_scalar_query(connection,query);const auto scalar=find_scalar(plan);
         check(scalar->data_type()==d::LogicalType::HUGEINT && scalar->nullable() &&
@@ -3782,7 +3850,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

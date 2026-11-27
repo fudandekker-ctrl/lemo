@@ -1394,6 +1394,44 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+
+<a id="bound-least"></a>
+#### LEAST：原生共同类型与标准 n-ary 节点
+
+LP-BOUND-37 接 PG 既有 MinMaxExpr/`least` 描述到标准 Least。实际核读固定
+Spark 4.0.1 `arithmetic.scala::Least` 与 ArithmeticExpressionSuite 的 NULL/
+类型/nullable/n-ary 断言，保大于一个孩子的节点合同、全 NULL 才 nullable、
+孩子身份及 native binding。DuckDB 2.0.0 `least.cpp::LeastGreatestResolveTypes/
+LeastGreatestFunction` 与 `test_least_greatest.test`、`least_greatest_types.test`
+规定共同类型、NULL 跳过及各原生内核；单参数直接引用原向量，故 adapter
+用已绑定同型 Cast 包装该实际孩子，保计算绑定类型；不把函数结果重新当作
+字面量，也不伪造第二次求值或放宽标准 Least 的参数个数校验。
+
+异型参数复用已存在 native function-argument common-type 查询并显式 Cast；
+已经同型的实际计算结果直接保留，不把整个参数表达式拿去提前求值。原生
+provider 从 INTEGER 扩至 plain、complete、非 nested/alias/annotation 的同型
+标量：仍在调用 bind callback 前核 system.main.least 的 internal 标记及完整
+family/callbacks/properties/signatures，之后核真实结果类型与所有原始槽。
+DuckDB 的 sort-key fallback/local state 也由其绑定和执行器拥有，没有增加
+C++ 比较内核、数据 codec、PP 或 wire。VARCHAR 要求无显式 collation、空
+默认 collation，未资格域仍明确拒绝。恢复按当前 arity/环境重绑并核事实。
+
+新增原生域只获计算资格，不自动扩大 canonical 等价证明：已绑定 INTEGER
+沿原源 FIFO flatten/stable ordering；其它已绑定类型用普通逐孩子 canonical
+复制，保参数顺序与分组，避免以计算可绑定就推断浮点 signed-zero 等选择/
+重排等价。原未绑定 Spark 节点的 canonical 行为不变。原 INTEGER 常量限值
+规则不扩成其它类型。实际 SUM/HUGEINT 穿过 Least，公开 NUMERIC 桥仍在最终
+边界；条件共同类型探针识别其为实际计算结果。
+
+断言源码覆盖单参数、mixed INTEGER/BIGINT、DECIMAL/FLOAT/DOUBLE/NaN、
+Unicode/DATE/TIME/TIMESTAMP/UUID/BLOB、全 NULL、动态列及显式 Cast、嵌套
+singleton 的 VARCHAR 拒绝与整数不窄化、环境
+拒绝、codec/analysis、SUM 宽类型和非 INTEGER canonical 保序。原 engine
+INTEGER 测试保留；原 DOUBLE 拒绝断言依据新增固定原生资格改为绑定/值断言，
+不沿用旧报告认证新制品。依用户要求未编译/运行测试或真实 PG/PP。GREATEST
+标准节点及入口尚未完成，本项不以其已有 scalar 名称冒充接线；完整类型与
+执行认证继续归 LP-BOUND-07/10，父目标未关闭。
+
 <a id="bound-nullif"></a>
 #### NULLIF：标准 replacement 节点与左参数结果类型
 
@@ -1541,6 +1579,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-37 | 已接线；LEAST 原生共同类型，运行未验 | 同型 plain 标量复用标准 Least/provider，异型显式 Cast、单参数恒等；非 INTEGER canonical 保序 | codec/analysis/多类型/NULL/动态/环境/宽 SUM 与重排边界断言源码已补；GREATEST、完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-36 | 已接线；NULLIF 标准 replacement 节点，运行未验 | 固定 DuckDB CASE macro、比较分支原生 Cast，返回保原左类型；原始参数和 replacement 独立 | codec/NULL/多类型/错误/动态/复制/条件消费与 SUM 宽类型断言源码已补；With 初始化配置、完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-35 | 已接线；SUBSTRING 标准三元节点，运行未验 | plain 文本与 BIGINT 控制接专用固定原生证明，二参默认按 DuckDB，保零/负/NULL/错误 | codec/节点/原生对照/动态与伪造拒绝断言源码已补；BLOB/regex/完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-34 | 已接线；LIKE/NOT LIKE 与完整 ESCAPE 表达式，运行未验 | 固定字符接标准 Like，其余三参接标准 ApplyFunctionExpression 的专用原生证明；Not 保未知逻辑 | metadata/ABI/codec/原生值与错误/NUL区别/同名拒绝及环境断言源码已补；其它regex/collation/执行仍归 LP-BOUND-07/10 |

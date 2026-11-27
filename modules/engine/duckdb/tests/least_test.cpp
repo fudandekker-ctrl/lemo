@@ -56,7 +56,14 @@ void contracts() {
     rejects([&] { planning_node<Least>(Expression::Children{})->check_input_data_types(); }, "WRONG_NUM_ARGS");
     rejects([&] { planning_node<Least>(Expression::Children{literal(1)})->check_input_data_types(); }, "WRONG_NUM_ARGS");
     check(planning_node<Least>(Expression::Children{literal(1),planning_node<Literal>(duckdb::Value::BIGINT(2))})->check_input_data_types().message == "DATA_DIFF_TYPES", "source mixed type diagnostic");
-    rejects([&] { f.bind({planning_node<Literal>(duckdb::Value::DOUBLE(1)),planning_node<Literal>(duckdb::Value::DOUBLE(2))}); }, "exact INTEGER");
+    auto floating=f.bind({planning_node<Literal>(duckdb::Value::DOUBLE(1)),planning_node<Literal>(duckdb::Value::DOUBLE(2))});
+    check(floating->resolved() && f.compiler.evaluate_constant(floating).GetValue<double>()==1,
+        "fixed native DOUBLE family now binds without granting INTEGER canonical reordering");
+    auto x=planning_node<AttributeReference>("x",duckdb::LogicalType::DOUBLE),y=planning_node<AttributeReference>("y",duckdb::LogicalType::DOUBLE);
+    auto ordered=f.bind({x,f.bind({y,x})});
+    const auto floating_canonical=planning_cast<const Least>(ordered->canonicalized());
+    check(floating_canonical && floating_canonical->children().size()==2 && !ordered->semantic_equals(*f.bind({y,x,x})),
+        "new native domains keep grouping and operand order in canonical identity");
     rejects([&] { lemo::bind_native_least(f.connection, {}); }, "null");
     auto stale = *bound->native_binding(); stale.can_throw = !stale.can_throw;
     rejects([&] { f.compiler.compile(bound->with_native_binding(stale)); }, "environment changed");

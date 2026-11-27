@@ -43,7 +43,8 @@ Least::Prepared Least::prepare(execution::PlanningOwnerAccess &access, Children 
 bool Least::binding_matches_input() const {
     return native_binding() && this->children().size() > 1 && children_resolved() &&
         std::all_of(this->children().begin(), this->children().end(), [&](const auto &child) {
-            return child->data_type().EqualsIncludingCollation(native_binding()->input_type);
+            return !child->type_annotations() && !child->data_type().HasAlias() && !child->data_type().IsNested() &&
+                child->data_type().EqualsIncludingCollation(native_binding()->input_type);
         });
 }
 execution::PlanningBorrow<const Least> Least::with_native_binding(NativeLeastBinding binding) const {
@@ -76,6 +77,11 @@ TypeCheckResult Least::check_input_data_types() const {
 bool Least::same_parameters(const Expression &other) const { return native_binding() == static_cast<const Least &>(other).native_binding(); }
 Expression::Ptr Least::compute_canonicalized() const {
     auto access = execution::CurrentAccess::get();
+    // Native domains beyond the original INTEGER qualification retain their
+    // order/grouping (e.g. floating signed-zero ties). Do not extend an
+    // equivalence/reassociation proof merely because native evaluation binds.
+    if(native_binding() && native_binding()->input_type!=duckdb::LogicalType::INTEGER)
+        return Expression::compute_canonicalized();
     return NodeFactory<Least>::make(access, order_commutative(*this, [](const Expression &node) -> std::optional<Children> {
         if (const auto *least = dynamic_cast<const Least *>(&node)) return Children(least->children().begin(), least->children().end());
         return {};

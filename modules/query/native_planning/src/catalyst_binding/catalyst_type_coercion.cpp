@@ -157,7 +157,7 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
     }
     if (!type.IsIntegral() && type.id() != d::LogicalTypeId::VARCHAR) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
     if (dynamic_cast<const c::AttributeReference *>(&*expression) || dynamic_cast<const c::BoundReference *>(&*expression) ||
-        dynamic_cast<const c::If *>(&*expression) || dynamic_cast<const c::CaseWhen *>(&*expression) || dynamic_cast<const c::Coalesce *>(&*expression) || dynamic_cast<const c::NullIf *>(&*expression)) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
+        dynamic_cast<const c::If *>(&*expression) || dynamic_cast<const c::CaseWhen *>(&*expression) || dynamic_cast<const c::Coalesce *>(&*expression) || dynamic_cast<const c::NullIf *>(&*expression) || dynamic_cast<const c::Least *>(&*expression)) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
     // AddCastExpressionInternal compares the native binding type, not merely
     // the computational type. An integral/string constant cast therefore
     // remains a cast function; never unwrap it using type-only identity facts.
