@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/native_read_application.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
@@ -138,6 +139,17 @@ void actual_native_owner_provenance() {
             NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, std::move(hidden)));
     } catch (const std::invalid_argument &) { hidden_cleaner_rejected = true; }
     check(hidden_cleaner_rejected, "a null-looking external cleaner control block is not an empty native callback");
+}
+void product_read_environment_ownership() {
+    rejects<std::invalid_argument>([] { (void)make_native_read_application({}); });
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    std::weak_ptr<NativePlanningRuntime> owner = runtime;
+    auto application = make_native_read_application(runtime);
+    check(bool(application), "product creation returns the actual native read application");
+    runtime.reset();
+    check(!owner.expired(), "product facade retains the supplied runtime through the original application");
+    application.reset();
+    check(owner.expired(), "product creation adds no runtime owner after the application is released");
 }
 void application_release_keeps_actual_observer_owner() {
     std::weak_ptr<NativePlanningRuntime> expired_runtime;
@@ -1348,6 +1360,7 @@ int main() {
             return internal::config::EnvProvider{}.get(key);
         }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         std::cerr << "NATIVE_READ phase=provenance\n"; actual_native_owner_provenance();
+        std::cerr << "NATIVE_READ phase=product_environment\n"; product_read_environment_ownership();
         std::cerr << "NATIVE_READ phase=contracts\n"; contracts();
         std::cerr << "NATIVE_READ phase=default_batches\n"; default_batch_assembly();
         std::cerr << "NATIVE_READ phase=default_pipeline\n"; default_pipeline_composition();

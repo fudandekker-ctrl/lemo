@@ -873,6 +873,30 @@ class Contracts(unittest.TestCase):
             self.assertIn('RDD graph narrow collaborator reaches unrelated record', errors.getvalue())
             records.write_text(original_records)
             indirect.unlink()
+            # The product creation facade cannot import advanced read setup,
+            # directly or through a private include hop in a product source.
+            creation = root / 'modules/query/integration/include/lemo/cli/native_read_application.hpp'
+            original_creation = creation.read_text()
+            creation.write_text(original_creation + '\n#include "read_host_leak.inc"\n')
+            indirect = creation.with_name('read_host_leak.inc')
+            indirect.write_text('#include "lemo/cli/native_read_planning.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('product read environment creation header must remain memory-only', errors.getvalue())
+            creation.write_text(original_creation)
+            indirect.unlink()
+            product = root / 'modules/application/src/cluster.cpp'
+            original_product = product.read_text()
+            product.write_text(original_product + '\n#include "configured_read_leak.inc"\n')
+            indirect = product.with_name('configured_read_leak.inc')
+            indirect.write_text('#include "lemo/cli/native_read_planning.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('product reaches configured read environment', errors.getvalue())
+            product.write_text(original_product)
+            indirect.unlink()
             # File contract and local IO cannot absorb the native adapter even
             # through a relative include, and the binding needs no engine body.
             file_io = root / 'modules/storage/files/include/lemo/storage/file_io.hpp'

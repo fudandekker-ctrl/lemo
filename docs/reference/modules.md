@@ -103,6 +103,18 @@ Parquet 对象发现、IcebergTableFormat 及 Catalog 引用遍历在原 configu
 
 `lemo_native_rdd_service_contracts` 只传播既有 services/lease/attachment 声明所需的头与 Catalyst 基础契约，不链接 Task 实现。Task 实现及读应用分别消费此契约；公开依赖检查拒绝该契约反向链接角色/Task/完整规划库。`query_compilation_api`、`native_read_api` 各自只包含一个公开头、只链接一个入口，分别核对头文件完整性及入口符号链接，并拒绝重新暴露原生规划 Session、读 Session 和固定扫描完整类型。
 
+### 产品读取环境的创建入口
+
+产品侧通过 [native_read_application.hpp](../../modules/query/integration/include/lemo/cli/native_read_application.hpp) 的 `make_native_read_application` 创建原读取应用。该头只包含 memory，并前置声明 NativePlanningRuntime / NativeReadPlanningApplication；产品继续在原位置创建同一 runtime，只在原 Spark 条件分支中调用工厂，再把同一 shared_ptr 交给 ScopedQueryCompiler。
+
+[native_read_application.cpp](../../modules/query/integration/src/native_read_application.cpp) 属于 `lemo_native_read_environment`，原样组合实际 native stack capture、NativeSparkContext::create_native_safe、false / NoExternalDriverRegistration / 空 cleaner 选项及 NativeReadPlanningApplication 构造。高级 Session/configure callback、catalog/hints/experimental/diagnostics roots 和 source AQE 协作者继续归 [native_read_planning.hpp](../../modules/query/integration/include/lemo/cli/native_read_planning.hpp) 及原 `lemo_spark_read_application`。不新增另一份应用、owner 或配置权威。
+
+工厂没有新校验、缓存或长寿命持有；runtime 参数只按 const shared_ptr 引用借用，原 Context 和应用构造仍逐项完成，异常照原路径传播。NativeReadPlanningApplication 的成员、构造函数、compile 与析构顺序均不变；其 roots、planning services、Context、runtime 及 heap 的原寿命继续由原类管理，配置回调和读取租约仍沿原编译交接流程。
+
+`lemo_native_read_environment` 公开只传播 integration 头搜索路径，PRIVATE 链接原读取应用和 RDD 实现；产品不再直接链接原高级读取应用来取得编译头。实际二进制仍需要完整读取管线，PRIVATE 不等于取消实现依赖。`native_read_environment_api` 只链接创建入口、取实际工厂符号并拒绝完整 runtime/Context/应用/Session/roots/配置/proof 类型。原 read planning 夹具另补默认工厂的空 runtime 拒绝、runtime 保活及无执行附件时的释放断言，原高级构造和 observer 退出断言保留。
+
+CMake 公开依赖限制和源码检查分别阻止实现重新导出、产品通过相对 include 引入高级读取配置，且禁止产品重新组装 native Context；负向 `.inc` 夹具已登记。本轮只做源码/依赖/注册静态核对，未配置、编译、链接、运行测试或项目门禁，不宣称工厂运行、Observer 退出或链接已经通过。
+
 公开编译结果由 [native_read_result.hpp](../../modules/query/integration/include/lemo/cli/native_read_result.hpp) 的 `NativeReadCompilationResult` 提供，保留 CompiledQuery、ResultContract、公开 PlanSchema 和输出 ExprId；这是编译元信息，不是结果数据批次，也不是与引擎类型无关的 wire 模型。`lemo_native_read_result_headers` 只传播这些值声明所需的契约和基础库，不传播完整 execution、Task、图编译或 AQE 实现。PlanSchema 的值声明归 Catalyst [plan_schema.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/plan_schema.hpp)；原 query_plan.hpp 兼容包含它并继续拥有规划堆值资格，data_type 实现仍归原 Catalyst plans 库。
 
 内部 lowering 契约归 [detail/native_rdd_lowering.hpp](../../modules/query/integration/include/lemo/cli/detail/native_rdd_lowering.hpp)：NativeRDDExecution 以非多态值继承包含一份公开结果，并保留 NativeResultPlanBinding、NativeRDDPath 和 lower_native_rdd_execution。ResultStage、AQE 及来源重规划消费内部产物；binding 继续用原 plan/occurrence 身份和 validation 校验，不持有规划图，不进入 sealed RDD core 或 Task。原 native_rdd_execution.hpp 已删除，内部调用方及夹具显式包含 detail 契约，产品层不能包含此内部入口。
@@ -609,6 +621,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `lemo_stage_statistics` | stage_statistics_headers、adaptive_contracts | 选中输出校验与汇总，无 Master 依赖 |
 | `lemo_native_adaptive_planning` | native_adaptive_headers、stage_statistics | native EP sizing、读取域变换、选择与物理候选，无 Master 依赖 |
 | `lemo_query_compilation` | 应用、query_execution_contracts、原生规划契约头、plan、configuration | physical_compilation、duckdb_planning、SQL 配置、物理优化和运行时过滤 |
+| `lemo_native_read_environment` | integration 头搜索路径 | spark_read_application、rdd；不公开传播实现编译需求 |
 | `lemo_spark_read_application` | 应用、query_execution_contracts、原生规划及 RDD services 契约头、plan、RDD、SQL 配置、Spark 执行模型、规划堆 | 读会话、DuckDB 规划、AQE 观察与自适应结果装配、RDD 编译和普通结果阶段 |
 | `lemo_planning_request_context` | 应用契约头、RDD、SQL 配置 | 规划请求作用域 |
 | `lemo_native_job_capture` | 应用契约头 | query_execution_contracts、调度模型、Spark 任务编译 |

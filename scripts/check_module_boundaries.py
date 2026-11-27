@@ -269,6 +269,31 @@ def main():
                     errors.append(f"public {entry} reaches internal planning/lowering header: {source.relative_to(ROOT)}: {name}")
                 if target.is_relative_to(ROOT) and target.is_file():
                     pending.append(target)
+    # Product read creation imports only shared_ptr and opaque type declarations.
+    # The actual configured read host is reached through the implementation link.
+    creation_header = ROOT / MODULES["cli"] / "include/lemo/cli/native_read_application.hpp"
+    if any(quoted or angled != "memory" for quoted, angled in INCLUDE.findall(creation_header.read_text())):
+        errors.append("product read environment creation header must remain memory-only")
+    pending = [p for p in (ROOT / "modules/application/src").rglob("*")
+               if p.is_file() and p.suffix in SOURCE_SUFFIXES]
+    denied_creation = {PUBLIC_HEADERS[name] for name in (
+        "lemo/cli/native_read_planning.hpp", "lemo/cli/native_read_session.hpp",
+        "lemo/cli/native_read_contracts.hpp", "lemo/cli/native_adaptive_result_action.hpp") if name in PUBLIC_HEADERS}
+    seen = set()
+    while pending:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        for name in includes(source.read_text()):
+            target = include_target(source, name)
+            if target in denied_creation:
+                errors.append(f"product reaches configured read environment: {source.relative_to(ROOT)}: {name}")
+            if target.is_relative_to(ROOT) and target.is_file():
+                pending.append(target)
+    product_creation = ROOT / "modules/application/src/cluster.cpp"
+    if re.search(r'\b(?:NativeSparkContext|NativeShuffleHostOptions|NoExternalDriverRegistration|native_read_stack_call_site_capture|NativeReadPlanningRoots|NativeReadPlanningConfiguration)\b', product_creation.read_text()):
+        errors.append("product native read host construction belongs to query integration")
     # The production frontend's public plan closure cannot pull Stage/Task or
     # physical storage APIs back in through an indirect include.
     pending = [ROOT / "modules/query/plan/include/lemo/plan/native_query.hpp",

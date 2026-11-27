@@ -14,9 +14,7 @@
 #include "lemo/master/query_service.hpp"
 #include "lemo/cli/query_preparation.hpp"
 #include "lemo/cli/query_write_preparation.hpp"
-#include "lemo/cli/native_read_planning.hpp"
-#include "lemo/execution/experimental_methods.hpp"
-#include "lemo/catalyst/plans/logical/hints.hpp"
+#include "lemo/cli/native_read_application.hpp"
 #include "lemo/plan/native_query.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/optimizer.hpp"
@@ -418,9 +416,7 @@ bool run_cluster_cli(int argc,char **argv) {
         auto planning_runtime=lemo::NativePlanningRuntime::create_native_safe(native_optimizer);
         std::shared_ptr<lemo::NativeReadPlanningApplication> spark_read_application;
         if (planning_engine == PlanningEngine::Spark) {
-            auto context = lemo::NativeSparkContext::create_native_safe(lemo::native_read_stack_call_site_capture(),
-                lemo::NativeShuffleHostOptions(false, lemo::NoExternalDriverRegistration{}, {}));
-            spark_read_application = std::make_shared<lemo::NativeReadPlanningApplication>(planning_runtime, context);
+            spark_read_application = lemo::make_native_read_application(planning_runtime);
         }
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const bool source_aqe_enabled = execution_options.aqe_enabled;
