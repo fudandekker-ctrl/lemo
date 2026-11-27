@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -390,6 +391,7 @@ void terminal_clauses(d::Connection &connection) {
         "bound terminal scope keeps LIMIT above the complete Join graph");
 }
 void materialized_cte_lp_ingress(d::Connection &connection) {
+    auto access=execution::CurrentAccess::get();
     auto query=test::scan_query_fixture("cte_lp",TableDefinition({},{{7,"k",{TypeKind::BigInt},true}}));
     query.native_query_version=20;
     auto body=query.native_blocks[0];body.materialized=true;body.parent=2;
@@ -412,7 +414,7 @@ void materialized_cte_lp_ingress(d::Connection &connection) {
     check(refs.size()==2 && refs[0]->cte_id()==with->cte_defs()[0]->id() && refs[1]->cte_id()==refs[0]->cte_id() &&
         refs[0]->output()[0]->expr_id()!=refs[1]->output()[0]->expr_id(),
         "CTE uses share definition identity while keeping independent output identities");
-    check(c::NodeFactory<c::InlineCTE>::make(execution::CurrentAccess::get(),true)->apply(plan)->fast_equals(*plan),
+    check(c::NodeFactory<c::InlineCTE>::make(access,true)->apply(plan)->fast_equals(*plan),
         "forced optional inlining cannot erase a PG materialized definition");
     auto unfenced=query;unfenced.native_blocks[0].materialized=false;
     const auto independent=build_catalyst_query(connection,unfenced);
@@ -2632,8 +2634,10 @@ void source_free(d::Connection &connection) {
 }
 int main(int argc,char **argv) {
     try { const bool types_only=argc==2 && std::string(argv[1])=="--type-coercion";
-        if(argc!=1 && !types_only)throw std::invalid_argument("expected --type-coercion or no arguments");
+        const bool grouping_only=argc==2 && std::string(argv[1])=="--grouping";
+        if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
+            if(grouping_only) { grouping_lp_ingress(connection); return; }
             duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
@@ -2649,6 +2653,6 @@ int main(int argc,char **argv) {
             for(const auto &test:cases)try { test.second(connection); }
             catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }
             if(!failures.empty())throw std::runtime_error(failures);
-        }); if(!types_only)read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+        }); if(!types_only && !grouping_only)read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

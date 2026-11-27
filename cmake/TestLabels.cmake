@@ -46,6 +46,7 @@ lemo_label_tests(ut
   native_shuffle_host
   rdd_info_factory
   catalyst_query_ingress
+  catalyst_grouping_ingress
   catalyst_query_type_coercion
   native_fixed_source_contract
   native_fixed_scan_contract
@@ -660,6 +661,7 @@ lemo_label_tests(plan
   native_shuffle_host
   rdd_info_factory
   catalyst_query_ingress
+  catalyst_grouping_ingress
   catalyst_query_type_coercion
   native_fixed_source_contract
   native_fixed_scan_contract

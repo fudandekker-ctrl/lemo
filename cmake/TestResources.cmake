@@ -27,6 +27,7 @@ lemo_label_tests(resource_1
   native_shuffle_host
   rdd_info_factory
   catalyst_query_ingress
+  catalyst_grouping_ingress
   catalyst_query_type_coercion
   native_fixed_source_contract
   native_fixed_scan_contract

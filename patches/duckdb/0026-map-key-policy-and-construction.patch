@@ -23,7 +23,7 @@
 +        } else if (map != expected) {
 --- /dev/null
 +++ b/extension/core_functions/scalar/map/map_from_entries_spark.cpp
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,212 @@
 +// Fixed Spark 4.0.1 MapFromEntries / ArrayBasedMapBuilder semantics.
 +#include "core_functions/scalar/map_functions.hpp"
 +#include "duckdb/common/owning_string_map.hpp"
@@ -31,6 +31,7 @@
 +#include "duckdb/common/type_visitor.hpp"
 +#include "duckdb/common/vector/struct_vector.hpp"
 +#include "duckdb/common/vector/map_vector.hpp"
++#include "duckdb/common/vector/list_vector.hpp"
 +#include "duckdb/common/serializer/serializer.hpp"
 +#include "duckdb/common/serializer/deserializer.hpp"
 +#include "duckdb/execution/expression_executor.hpp"

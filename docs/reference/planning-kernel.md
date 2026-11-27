@@ -1102,3 +1102,29 @@ NativeQuery、PG 公开 Schema、实际 Catalyst LP 均为零列，未在业务 
 内部不支持节点、越界列和残留外引用仍按原合同拒绝。此适配不表示一般相关子查询
 的 PP/EP 或 Q6 已端到端通过；新增独立选择 `native_optimizer_subquery_boundary`（复用原测试程序）覆盖边界保留、
 真实 OptimizeSubqueries 递归调用及非法 child/嵌套包装/外引用拒绝，运行状态以本次报告为准。
+
+递归 `Subquery` 根部的 Before/After 校验允许去关联产生的 `DomainJoin` 中间节点，
+独立检查其 child、域字段身份与作用域、Inner/LeftOuter 条件合同；合成域字段不冒充
+child 输入。外层普通计划仍拒绝残留 `DomainJoin`，由现有
+`RewriteCorrelatedScalarSubquery → rewrite_domain_joins` 负责消除，不新增 PP/EP 算子。
+该阶段合同依据上述固定 Spark `Optimizer.scala`、`DecorrelateInnerQuery.scala`，
+对应测试补入 `native_optimizer_subquery_boundary`；Q6 实际运行状态以报告为准。
+
+`catalyst_grouping_ingress` 独立选择现有 `grouping_lp_ingress` 断言，沿用原 30 秒超时；
+完整 `catalyst_query_ingress` 保留原场景，不以独立项通过代表完整入口通过。
+
+<a id="native-q6-folding-validation"></a>
+**LP-Q6-FOLDING-01（Task，Component: 原生优化器接缝，工作线待分配，L1，待同步总览）。**
+2026-11-27 SF10/Q6 在补齐上述递归边界后越过原拒绝，仍在外层
+`Operator Optimization before Inferring Filters / ConstantFolding` 的规则输出校验失败：
+先前 resolved 的计划变为 unresolved，尚无 Task 派发。此为运行症状，尚未定位首个
+失效节点/表达式，不据此认定 ConstantFolding 算法本身错误。源码指纹
+`f09dd86aae276943c3072a30a8985b90f3fbf88ca004bae575b24cb9ecd5ae86`，
+trace `20261127t102643z-31b3d5bf`；oracle 跳过，不构成结果等价验证。
+下一步核对该规则前后首个失效表达式、绑定身份和类型，完成条件为明确根因及边界反例，
+再按确认范围修复；不以子查询边界测试通过关闭 Q6 整体问题。
+
+**LP-INGRESS-TIMEOUT-01（Task，Component: 原生查询接入测试，工作线待分配，L1，待同步总览）。**
+同轮完整 `catalyst_query_ingress` 在既有 30 秒限额超时（测试记录
+`20261127t101748z-9c0c120f`），未定位内部场景；独立 GROUPING 断言在同限额内通过
+（`20261127t102150z-e30ea9cb`）。下一步先定位完整入口卡住的场景；不扩大超时或删除场景。

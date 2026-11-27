@@ -36,6 +36,7 @@
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/plans/logical/domain_join.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -676,6 +677,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
     require(bool(plan), "null native read optimizer input");
     if (const auto invalid = c::LogicalPlanIntegrity::validate_expr_id_uniqueness(plan))
         throw std::invalid_argument(*invalid);
+    const bool recursive_subquery = bool(c::CurrentAccess::get().cast<const c::Subquery>(plan));
     SubqueryReadScope subqueries{phase,{},{}};
     std::function<void(const LP &)> visit;
     visit = [&](const LP &node) {
@@ -690,6 +692,41 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             require(node==plan,"native read Subquery boundary must be the optimizer root");
             visit(boundary->child());
             return;
+        }
+        if (const auto domain=c::CurrentAccess::get().cast<const c::DomainJoin>(node)) {
+            // Spark keeps this placeholder through OptimizeSubqueries. Only
+            // the enclosing correlated-subquery rewrite has the outer plan
+            // needed to turn its synthetic domain into an ordinary Join.
+            if (!recursive_subquery)
+                unsupported("native read DomainJoin requires a recursive Subquery optimizer boundary");
+            visit(domain->child());
+            const auto attributes=domain->domain_attrs();
+            auto visible=domain->child()->output();
+            for (const auto &attribute:attributes) {
+                require(attribute && exact<c::AttributeReference>(*attribute) && attribute->resolved(),
+                    "native read DomainJoin requires resolved domain attributes");
+                for (const auto &existing:visible)
+                    require(existing->expr_id()!=attribute->expr_id(),
+                        "native read DomainJoin domain identity overlaps its input or another domain");
+                visible.push_back(attribute);
+            }
+            CatalystExpressionCompiler compiler(connection,c::AttributeSeq(visible));
+            for (const auto &attribute:attributes)
+                check_expression(attribute,visible,compiler,connection);
+            const bool inner=bool(c::CurrentAccess::get().cast<const c::Inner>(domain->join_type()));
+            require(inner || bool(c::CurrentAccess::get().cast<const c::LeftOuter>(domain->join_type())),
+                "native read DomainJoin has an unsupported join type");
+            if (inner) {
+                require(!domain->condition(),"native read Inner DomainJoin cannot carry a condition");
+                require(!domain->child()->exists([](const LP &child) {
+                    return bool(c::CurrentAccess::get().cast<const c::DomainJoin>(child));
+                }),"native read Inner DomainJoin cannot contain another DomainJoin");
+            } else {
+                require(domain->condition() && (*domain->condition())->data_type()==duckdb::LogicalType::BOOLEAN,
+                    "native read LeftOuter DomainJoin requires a BOOLEAN condition");
+                check_expression(*domain->condition(),visible,compiler,connection);
+            }
+            return; // Domain attributes are produced here, not child references.
         }
         if (const auto expand = c::CurrentAccess::get().cast<const c::Expand>(node)) {
             if (expand->projections().empty())

@@ -1,6 +1,7 @@
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "catalyst_query_builder.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
+#include "lemo/catalyst/expressions/math_expressions.hpp"
 #include <duckdb/main/connection.hpp>
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
@@ -198,8 +199,8 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             require(field!=visible.end(),"Catalyst ingress GROUPING escapes its aggregate scope");
             if (!result) result=*field;
             else {
-                result=bind_native_binary_arithmetic(connection_,c::NodeFactory<c::ShiftLeft>::make(access,result,
-                    c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(1))));
+                result=c::NodeFactory<c::ShiftLeft>::make(access,result,
+                    c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(1)));
                 result=bind_native_binary_arithmetic(connection_,c::NodeFactory<c::BitwiseOr>::make(access,result,*field));
             }
         }

@@ -1,4 +1,5 @@
 #include "column_facts.hpp"
+#include "lemo/plan/physical_nodes.hpp"
 #include "column_binding.hpp"
 #include "region_analysis.hpp"
 #include "lemo/execution/sort_exec.hpp"

@@ -30,6 +30,8 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/plans/logical/domain_join.hpp"
+#include "lemo/catalyst/optimizer/decorrelate_inner_query.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
@@ -220,6 +222,49 @@ void subquery_optimizer_boundary(Fixture &f) {
         }
     });
     check(found,"OptimizeSubqueries retains the scalar expression");
+}
+void recursive_domain_join_boundary(Fixture &f) {
+    const auto outer=f.scan();
+    const auto optimizer=node<e::SparkOptimizer>(f.manager,f.session,f.extensions,f.settings());
+    const auto child=optimizer->execute(f.scan());
+    const auto domain=cast_node<const c::AttributeReference>(outer->output().front()->new_instance());
+    const auto placeholder=node<c::DomainJoin>(c::LogicalPlan::Attributes{domain},child);
+    const auto boundary=node<c::Subquery>(placeholder,true);
+    // Spark OptimizeSubqueries returns the placeholder to its enclosing rule.
+    const auto optimized=optimizer->execute(boundary);
+    check(bool(cast_node<const c::Subquery>(optimized)),"recursive optimizer retains Subquery boundary");
+    check(optimized->exists([](const LP &p){return bool(cast_node<const c::DomainJoin>(p));}),
+        "recursive optimization preserves domain for enclosing correlated rewrite");
+    for (const auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After}) {
+        validate_native_optimizer_read_plan(*f.connection,optimized,phase);
+        rejects<c::UnsupportedOptimizerPath>([&] {
+            validate_native_optimizer_read_plan(*f.connection,cast_node<const c::Subquery>(optimized)->child(),phase);
+        });
+        const auto invalid=[&](const LP &p) {
+            rejects<std::invalid_argument>([&] {
+                validate_native_optimizer_read_plan(*f.connection,node<c::Subquery>(p,true),phase);
+            });
+        };
+        invalid(node<c::DomainJoin>(c::LogicalPlan::Attributes{child->output().front()},child));
+        invalid(node<c::DomainJoin>(c::LogicalPlan::Attributes{domain,domain},child));
+        const auto nested_domain=cast_node<const c::AttributeReference>(domain->new_instance());
+        invalid(node<c::DomainJoin>(c::LogicalPlan::Attributes{nested_domain},placeholder));
+        invalid(node<c::DomainJoin>(c::LogicalPlan::Attributes{domain},child,node<c::LeftOuter>()));
+        invalid(node<c::DomainJoin>(c::LogicalPlan::Attributes{domain},child,node<c::LeftOuter>(),node<c::Literal>(d::Value::INTEGER(1))));
+        invalid(node<c::DomainJoin>(c::LogicalPlan::Attributes{domain},child,node<c::Inner>(),c::Literal::true_literal()));
+        const auto foreign=f.scan()->output().front();
+        const auto bad_condition=node<c::IsNull>(foreign);
+        invalid(node<c::DomainJoin>(c::LogicalPlan::Attributes{domain},child,node<c::LeftOuter>(),bad_condition));
+        const auto valid=node<c::DomainJoin>(c::LogicalPlan::Attributes{domain},child,node<c::LeftOuter>(),node<c::IsNull>(domain));
+        validate_native_optimizer_read_plan(*f.connection,node<c::Subquery>(valid,true),phase);
+    }
+    c::LogicalPlan::Attributes visible=outer->output();visible.push_back(domain);
+    const auto condition=CatalystExpressionCompiler(*f.connection,c::AttributeSeq(visible)).bind_comparison(
+        node<c::EqualNullSafe>(domain,outer->output().front()));
+    const auto rewritten=c::DecorrelateInnerQuery::rewrite_domain_joins(outer,placeholder,{condition},{});
+    check(!rewritten->exists([](const LP &p){return bool(cast_node<const c::DomainJoin>(p));}),
+        "enclosing domain rewrite eliminates the placeholder");
+    validate_native_optimizer_read_plan(*f.connection,rewritten,c::OptimizerReadPhase::Before);
 }
 PlanningBorrow<const c::Window> ranking_window(d::Connection &connection,const LP &input,
         bool partitioned=false,bool raw=false,bool wrong_frame=false) {
@@ -1787,7 +1832,7 @@ int main(int argc, char **argv) {
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
             if (diagnostics_only) { optimizer_diagnostic_contract(fixture); return; }
-            if (subquery_only) { subquery_optimizer_boundary(fixture); return; }
+            if (subquery_only) { subquery_optimizer_boundary(fixture); recursive_domain_join_boundary(fixture); return; }
             original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); case_conversion_default_profile(fixture); combine_concats_default_profile(fixture); like_simplification_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
             });
