@@ -32,7 +32,7 @@ namespace d = duckdb; namespace c = catalyst;
 d::AggregateFunction system_aggregate(d::ClientContext &context, const std::string &name,
         const d::vector<d::LogicalType> &types) {
     auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(context,
-        d::QualifiedName("system", "main", name));
+        d::QualifiedName("system", "main", d::Identifier(name)));
     return *entry.functions.GetFunctionByArguments(context, types);
 }
 bool same_facts(const NativeAggregateProperties &a, const NativeAggregateProperties &b) {
@@ -67,9 +67,7 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
         if (types.size() != 1) throw std::invalid_argument("native Average requires one prepared value");
         d::unique_ptr<d::BoundAggregateExpression> result;
         connection.context->RunFunctionInTransaction([&] {
-            auto functions = d::AvgFun::GetFunctions();
-            auto builtin = *functions.GetFunctionByArguments(*connection.context, {types[0].native_type});
-            builtin.SetName(name);
+            auto builtin = system_aggregate(*connection.context, name, {types[0].native_type});
             result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
         });
         return result;
@@ -79,16 +77,13 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
         d::unique_ptr<d::BoundAggregateExpression> result;
         connection.context->RunFunctionInTransaction([&] {
             if (name == "min" || name == "max") {
-                auto functions = name == "min" ? d::MinFun::GetFunctions() : d::MaxFun::GetFunctions();
-                auto builtin = *functions.GetFunctionByArguments(*connection.context, {types[0].native_type});
-                builtin.SetName(name);
+                auto builtin = system_aggregate(*connection.context, name, {types[0].native_type});
                 result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
             } else {
                 if (types[0].native_type.id() != d::LogicalTypeId::BOOLEAN &&
                     types[0].native_type.id() != d::LogicalTypeId::SQLNULL)
                     throw std::invalid_argument("native Boolean aggregate requires its prepared Boolean value");
-                auto builtin = name == "bool_and" ? d::BoolAndFun::GetFunction() : d::BoolOrFun::GetFunction();
-                builtin.SetName(name);
+                auto builtin = system_aggregate(*connection.context, name, {d::LogicalType::BOOLEAN});
                 result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
             }
         });
@@ -98,9 +93,7 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
         if (types.size() != 1) throw std::invalid_argument("native First requires one prepared value");
         d::unique_ptr<d::BoundAggregateExpression> result;
         connection.context->RunFunctionInTransaction([&] {
-            auto functions = name == "first" ? d::FirstFun::GetFunctions() : d::AnyValueFun::GetFunctions();
-            auto builtin = *functions.GetFunctionByArguments(*connection.context, {types[0].native_type});
-            builtin.SetName(name);
+            auto builtin = system_aggregate(*connection.context, name, {types[0].native_type});
             result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
         });
         return result;
@@ -109,10 +102,7 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
         if (types.size() != 2) throw std::invalid_argument("native MinBy/MaxBy requires a value and ordering");
         d::unique_ptr<d::BoundAggregateExpression> result;
         connection.context->RunFunctionInTransaction([&] {
-            auto functions = name == "arg_min_null" ? d::ArgMinNullFun::GetFunctions() : d::ArgMaxNullFun::GetFunctions();
-            auto builtin = *functions.GetFunctionByArguments(*connection.context,
-                {types[0].native_type, types[1].native_type});
-            builtin.SetName(name);
+            auto builtin = system_aggregate(*connection.context, name, {types[0].native_type, types[1].native_type});
             result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
         });
         return result;
@@ -244,7 +234,7 @@ class Definition final : public c::NativeAggregateDefinition {
         std::optional<c::QualifiedNative<d::LogicalType>> stored_raw;
         if (raw_sum_type) stored_raw.emplace(c::qualify_native(*raw_sum_type));
         return {Fields(std::make_tuple(std::move(name), std::move(stored_arguments), std::move(stored_result), nullable,
-            stored_default, std::move(stored_facts), std::move(stored_function), std::move(stored_state), count_role, builtin_sum, std::move(stored_raw), last_ignore_nulls)))};
+            stored_default, std::move(stored_facts), std::move(stored_function), std::move(stored_state), count_role, builtin_sum, std::move(stored_raw), last_ignore_nulls))};
     }
 public:
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeAggregateDefinition(access), fields_(std::move(args.fields)) {}
