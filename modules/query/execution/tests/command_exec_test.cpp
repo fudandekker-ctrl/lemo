@@ -19,6 +19,7 @@
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/datasources/v2/describe_table_exec.hpp"
+#include "lemo/execution/datasources/v2/describe_column_exec.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
@@ -340,12 +341,58 @@ void describe_table_definition(Borrow<Session> session) {
     rejects<std::invalid_argument>([&] { make<Describe>(session, plan->output(), Borrow<c::Table>{}, false); });
     rejects<std::invalid_argument>([&] { make<Describe>(e::QueryExecutionSession::Ptr{}, plan->output(), table, false); });
 }
+void describe_column_definition(Borrow<Session> session) {
+    using Describe = e::datasources::v2::DescribeColumnExec;
+    auto output = make<c::AttributeReference>("description", d::LogicalType::VARCHAR, true);
+    auto column = make<c::AttributeReference>("target_column", d::LogicalType::INTEGER, false);
+    auto table = make<DefinitionTable>("column_definition_table");
+    auto plan = make<Describe>(session, e::SparkPlan::Attributes{output, output}, column, true, table);
+    check(plan->children().empty() && plan->output().size() == 2 && plan->output()[0]->expr_id() == output->expr_id() &&
+        plan->output()[1]->expr_id() == output->expr_id() && plan->column() == column &&
+        plan->column()->data_type() == d::LogicalType::INTEGER && !plan->column()->nullable() &&
+        plan->table() == table && plan->is_extended() && plan->session() == session,
+        "DescribeColumn retains all four source fields and separates the target from output attributes");
+    check(plan->expressions().size() == 3 && plan->references() == c::AttributeSet(column) &&
+        plan->produced_attributes() == plan->output_set(),
+        "DescribeColumn includes the target in expressions without marking it as a produced result field");
+    auto access = e::CurrentAccess::get();
+    auto copied = access.cast<const Describe>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() &&
+        copied->column() == column && copied->table() == table && copied->session() == session,
+        "DescribeColumn copy preserves column/table identities and inherited context");
+    auto renamed = column->with_name("renamed_column");
+    auto rewritten = access.cast<const Describe>(plan->map_expressions([&](const c::Expression::Ptr &expression) {
+        return expression->fast_equals(*column) ? c::Expression::Ptr(renamed) : expression;
+    }));
+    check(rewritten && rewritten->output()[0]->expr_id() == output->expr_id() &&
+        rewritten->column()->name() == "renamed_column" && rewritten->column()->expr_id() == column->expr_id() &&
+        rewritten->table() == table && rewritten->is_extended(), "DescribeColumn rewrites its target without shifting output slots");
+    rejects<std::invalid_argument>([&] {
+        plan->map_expressions([&](const c::Expression::Ptr &expression) {
+            return expression->fast_equals(*column) ? c::Expression::Ptr(make<c::Literal>(d::Value::INTEGER(1))) : expression;
+        });
+    });
+    auto basic = make<Describe>(session, plan->output(), column, false, table);
+    auto different_column = make<Describe>(session, plan->output(), output, true, table);
+    auto same_name_table = make<Describe>(session, plan->output(), column, true, make<DefinitionTable>(table->name()));
+    check(!basic->fast_equals(*plan) && !different_column->fast_equals(*plan) && !same_name_table->fast_equals(*plan),
+        "DescribeColumn equality includes target attribute, extended mode and actual table identity");
+    bool unsupported = false;
+    try { plan->execute_collect(); }
+    catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()).find("DescribeColumnExec execution is not implemented") != std::string::npos;
+    }
+    check(unsupported && table->schema_reads == 0, "DescribeColumn mock does not load metadata or generate result rows");
+    rejects<std::invalid_argument>([&] { make<Describe>(session, plan->output(), c::AttributePtr{}, true, table); });
+    rejects<std::invalid_argument>([&] { make<Describe>(session, plan->output(), column, true, Borrow<c::Table>{}); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
     describe_table_definition(session);
+    describe_column_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
