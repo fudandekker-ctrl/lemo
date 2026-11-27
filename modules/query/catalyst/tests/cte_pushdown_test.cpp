@@ -71,6 +71,18 @@ public:
 private:PlanningFields<RuleMember,RuleMember>fields_;
 };
 void combined_and_fixed_point(duckdb::Connection &connection) {
+    const auto original=definition();
+    const auto fenced=make<CTERelationDef>(original->child(),CTERelationDef::new_id(),
+        std::optional<CTERelationDef::OriginalPlanWithPredicates>{},false,true);
+    const auto reference=cte_ref(fenced);
+    const auto filtered=project(make<Filter>(eq(connection,reference->output()[0],literal(1)),reference),{0});
+    const auto protected_plan=as<WithCTE>(make<PushdownPredicatesAndPruneColumnsForCTEDef>()->apply(with(filtered,{fenced})));
+    check(protected_plan->cte_defs()[0]->child()==fenced->child() && protected_plan->cte_defs()[0]->output().size()==3,
+        "PG materialization fence blocks reference predicate/column pushdown");
+    const auto temporary=make<CTERelationDef>(fenced->child(),fenced->id(),
+        CTERelationDef::OriginalPlanWithPredicates{fenced->child(),{}},false,true);
+    const auto cleaned=as<CTERelationDef>(make<CleanUpTempCTEInfo>()->apply(temporary));
+    check(cleaned->materialized() && !cleaned->original_plan_with_predicates(),"CTE temporary-info cleanup preserves the fence");
     auto d=definition();auto l=cte_ref(d),r=cte_ref(d);
     auto lp=project(make<Filter>(eq(connection,l->output()[0],literal(1)),l),{0});
     auto rp=project(make<Filter>(eq(connection,r->output()[0],literal(2)),r),{0});

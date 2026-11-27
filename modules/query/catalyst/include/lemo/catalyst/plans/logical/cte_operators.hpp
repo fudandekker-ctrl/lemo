@@ -92,16 +92,18 @@ private:
     struct GCArgs {
         PreparedOrigin origin;
         UnaryLike<LogicalPlan>::PreparedChildren children;
-        std::tuple<int64_t, std::optional<StoredOriginal>, bool> fields;
+        std::tuple<int64_t, std::optional<StoredOriginal>, bool, bool> fields;
     };
     friend struct NodeFactory<CTERelationDef>;
     static GCArgs prepare(PlanningOwnerAccess &, Ptr, int64_t = new_id(),
-        std::optional<OriginalPlanWithPredicates> = {}, bool = false);
+        std::optional<OriginalPlanWithPredicates> = {}, bool = false, bool = false);
 public:
     CTERelationDef(PlanningOwnerAccess &, GCArgs &&) noexcept;
     int64_t id() const { return fields_.get<0>(); }
     std::optional<OriginalPlanWithPredicates> original_plan_with_predicates() const;
     bool under_subquery() const { return fields_.get<2>(); }
+    // PG MATERIALIZED is a semantic optimization fence, not a reuse hint.
+    bool materialized() const { return fields_.get<3>(); }
     Attributes output() const override { return resolved() ? child()->output() : Attributes{}; }
     bool has_self_reference_as_cte_ref() const;
     bool has_self_reference_as_union_loop_ref() const;
@@ -121,7 +123,7 @@ protected:
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::CTE}; }
 private:
-    PlanningFields<int64_t, std::optional<StoredOriginal>, bool> fields_;
+    PlanningFields<int64_t, std::optional<StoredOriginal>, bool, bool> fields_;
     mutable PlanningFields<std::optional<bool>, std::optional<bool>> self_reference_cache_;
 };
 class CTERelationRef final : public LeafNode, public MultiInstanceRelation {

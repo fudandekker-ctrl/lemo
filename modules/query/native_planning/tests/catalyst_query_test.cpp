@@ -27,6 +27,7 @@
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/optimizer/pull_out_grouping_expressions.hpp"
+#include "lemo/catalyst/optimizer/inline_cte.hpp"
 #include <limits>
 #include <duckdb/planner/expression/expression_barrier.hpp>
 #include "lemo/duckdb/expression_definition.hpp"
@@ -385,6 +386,57 @@ void terminal_clauses(d::Connection &connection) {
     const auto joined_limit=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,joined));
     check(joined_limit && joined_limit->exists([](const auto &node) { return bool(planning_cast<const c::Join>(node)); }),
         "bound terminal scope keeps LIMIT above the complete Join graph");
+}
+void materialized_cte_lp_ingress(d::Connection &connection) {
+    auto query=test::scan_query_fixture("cte_lp",TableDefinition({},{{7,"k",{TypeKind::BigInt},true}}));
+    query.native_query_version=20;
+    auto body=query.native_blocks[0];body.materialized=true;body.parent=2;
+    const auto use_twice=[&](uint32_t id,const Schema &schema) {
+        NativeQueryBlock root;root.inputs={{0,id,"a",schema},{0,id,"b",schema}};
+        root.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,NativeJoinKind::Inner,{}}};root.join_root=3;
+        root.joins[2].condition=comparison_expression("=",integer_expression(1),integer_expression(1));
+        root.projections={{"a",bind_column(1,"a",schema,schema[0].name)},{"b",bind_column(2,"b",schema,schema[0].name)}};
+        root.output_schema={{1,"a",{TypeKind::BigInt},true},{2,"b",{TypeKind::BigInt},true}};return root;
+    };
+    auto root=use_twice(1,body.output_schema);query.native_blocks={body,root};query.native_root=2;
+    const auto plan=build_catalyst_query(connection,query);
+    const auto with=planning_cast<const c::WithCTE>(plan);
+    check(with && with->resolved() && with->cte_defs().size()==1 && with->cte_defs()[0]->materialized(),
+        "one lexical owner retains one standard fenced CTE definition");
+    std::vector<execution::PlanningBorrow<const c::CTERelationRef>> refs;
+    with->plan()->foreach([&](const c::LogicalPlan::Ptr &node) {
+        if(const auto reference=planning_cast<const c::CTERelationRef>(node))refs.push_back(reference);
+    });
+    check(refs.size()==2 && refs[0]->cte_id()==with->cte_defs()[0]->id() && refs[1]->cte_id()==refs[0]->cte_id() &&
+        refs[0]->output()[0]->expr_id()!=refs[1]->output()[0]->expr_id(),
+        "CTE uses share definition identity while keeping independent output identities");
+    check(c::NodeFactory<c::InlineCTE>::make(execution::CurrentAccess::get(),true)->apply(plan)->fast_equals(*plan),
+        "forced optional inlining cannot erase a PG materialized definition");
+    auto unfenced=query;unfenced.native_blocks[0].materialized=false;
+    const auto independent=build_catalyst_query(connection,unfenced);
+    check(!independent->exists([](const auto &node){return bool(planning_cast<const c::WithCTE>(node));}),
+        "nonmaterialized derived occurrences retain independent expansion");
+    // Repeat an entire owning query. Its local CTE must be instantiated in
+    // each occurrence, rather than cached globally by NativeQuery block ID.
+    query.native_blocks[1].parent=3;query.native_blocks.push_back(use_twice(2,root.output_schema));query.native_root=3;
+    const auto repeated=build_catalyst_query(connection,query);
+    std::set<int64_t> definitions;size_t owners=0,references=0;
+    repeated->foreach([&](const c::LogicalPlan::Ptr &node) {
+        if(const auto scope=planning_cast<const c::WithCTE>(node)) {++owners;for(const auto &definition:scope->cte_defs())definitions.insert(definition->id());}
+        references+=bool(planning_cast<const c::CTERelationRef>(node));
+    });
+    check(repeated->resolved() && owners==2 && definitions.size()==2 && references==4,
+        "repeated lexical scopes own separate shared CTE definitions");
+    // A reference reached through a nested query still belongs to its actual
+    // ancestor owner. It must not install a second definition in the child.
+    body.parent=3;NativeQueryBlock nested; nested.parent=3;nested.inputs={{0,1,"n",body.output_schema}};
+    nested.joins={{1,0,0,NativeJoinKind::Inner,{}}};nested.join_root=1;
+    nested.projections={{"k",bind_column(1,"n",body.output_schema,body.output_schema[0].name)}};nested.output_schema=body.output_schema;
+    root=use_twice(1,body.output_schema);root.inputs[1].query=2;
+    query.native_blocks={body,nested,root};
+    const auto inherited=planning_cast<const c::WithCTE>(build_catalyst_query(connection,query));
+    check(inherited && inherited->cte_defs().size()==1 && !inherited->plan()->exists([](const auto &node){return bool(planning_cast<const c::WithCTE>(node));}),
+        "nested references attach to the ancestor's one definition");
 }
 void selection_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}});
@@ -2035,7 +2087,7 @@ int main(int argc,char **argv) {
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
-                {"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"arithmetic_terminal_order",arithmetic_terminal_order},
+                {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},

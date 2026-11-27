@@ -423,7 +423,7 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 
 每个子 block 的 terminal 在其内部完成，父块不会把自己的排序/切片下推进去；集合根也沿同一 Sort→Offset→Global/LocalLimit 入口准备。绑定块包最初保留正 LIMIT 与单输入 terminal 限制；后继[终端输出作用域包](#bound-terminal-output-scope)已按真实输出身份接 Join/Aggregate、可选切片及纯 GROUP BY，INTEGER 上界和后端实际资格仍保留。原有原生 Sort 绑定、缺属性回写与输出投影仍由原 owner 管理，不以行数据 Gather 掩盖缺能力。
 
-**实际消费者及资格边界：** build_catalyst_query→NativeReadPlanningApplication.compile→两个 native read check→原 QueryExecution/Optimizer/Planner→既有 Union/Source/Narrow/聚合等 RDD consumer。没有跳过准入或安装旧链 fallback。UnionAll 仍须满足原按位置类型/annotation、确定性及后端输入域；Distinct 的原规则→key-only 聚合/read/Planner/RDD 源码接线见[无状态分组 owner](spark-plan.md#native-key-only-distinct)，未运行验收；非 ALL Intersect/Except 的整数 tuple 准入与原 semi/anti 降低、NULL-safe 实际键槽的后继源码见[集合键 owner](spark-plan.md#native-null-safe-set-keys)，未运行验收；ALL 执行域仍未接。Materialized CTE/query block 明确要求共享执行 owner，不当普通 FROM 重复展开；已绑定 Values 沿[集合输入 owner](#bound-values-input)、固定整数序列沿[Range 输入 owner](#bound-integer-range-input)接续；scalar/相关子查询、未资格生成器、ProjectSet 及未资格类型/函数保留实际拒绝域；DISTINCT ON/WITH TIES 的独立 LP 接入见[选行合同](#bound-selection-lp)，不表示其 PP/执行已经开放。
+**实际消费者及资格边界：** build_catalyst_query→NativeReadPlanningApplication.compile→两个 native read check→原 QueryExecution/Optimizer/Planner→既有 Union/Source/Narrow/聚合等 RDD consumer。没有跳过准入或安装旧链 fallback。UnionAll 仍须满足原按位置类型/annotation、确定性及后端输入域；Distinct 的原规则→key-only 聚合/read/Planner/RDD 源码接线见[无状态分组 owner](spark-plan.md#native-key-only-distinct)，未运行验收；非 ALL Intersect/Except 的整数 tuple 准入与原 semi/anti 降低、NULL-safe 实际键槽的后继源码见[集合键 owner](spark-plan.md#native-null-safe-set-keys)，未运行验收；ALL 执行域仍未接。Materialized CTE 已按[词法定义/引用](#bound-materialized-cte-lp)接入 LP，不当普通 FROM 重复展开；共享执行能力仍须下游独立承接；已绑定 Values 沿[集合输入 owner](#bound-values-input)、固定整数序列沿[Range 输入 owner](#bound-integer-range-input)接续；scalar/相关子查询、未资格生成器、ProjectSet 及未资格类型/函数保留实际拒绝域；DISTINCT ON/WITH TIES 的独立 LP 接入见[选行合同](#bound-selection-lp)，不表示其 PP/执行已经开放。
 
 展开有查询局部的100000 entry预算，计 block/输出schema/inputschema/Join 的结构成本和实际 scalar 访问，所有 occurrence 共用；避免紧凑 DTO DAG 无界复制。该预算是栈上翻译 admission，不存进规划对象或运行时；topological/cycle/version/schema 检查仍由原 DTO validator 负责。超限和任一绑定/子块失败直接终止本次构造，不发布部分结果或重读来源。
 
@@ -594,6 +594,33 @@ HAVING 沿 Aggregate 输出绑定；key-only 分组、未公开引用的聚合�
 多参数位序、普通分组零值、全局空输出与非法参数的结构断言源码。
 仅静态审查，不编译、不运行测试；下游执行和 AQE 未在本单元验证。
 
+<a id="bound-materialized-cte-lp"></a>
+### Materialized CTE 的词法定义与引用
+
+本单元复用既有 NativeQueryBlock.materialized 和 parent，不扩 wire。PG frontend 保留
+显式 MATERIALIZED、默认多引用，以及含 volatile 的 CTE（包括显式 NOT MATERIALIZED）
+为共享定义；无 SubLink 的物化 CTE 也进入既有完整词法图 Describe/最终导出路径，
+携带 parent 并沿原 Query20 ABI 保留。普通非物化派生输入继续独立展开。纯 SELECT 范围不接写入型 CTE，递归另列。
+
+adapter 复用标准 WithCTE/CTERelationDef/CTERelationRef；定义按实际词法 owner 的
+Builder 实例保存，定义体用独立 Builder，不污染引用方的字段/聚合/窗口槽。
+同 owner 的多个引用共享定义 ID，各引用输出分配独立 ExprId；重复构造整个 owner
+会获得不同定义，不能用全局 block ID 缓存捕获其它 occurrence 的外层字段。
+嵌套引用回到其声明 owner，定义按 postorder block ID 先依赖后使用，未引用定义不补造执行。
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+`cteOperators.scala`、`InlineCTE.scala`、`PushdownPredicatesAndPruneColumnsForCTEDef.scala`
+及 `InlineCTESuite.scala` 已核读。Spark 的普通 Def/Ref 可表达共享，但单引用或确定性
+定义仍会被 InlineCTE 内联，underSubquery 也不是 PG 围栏；标准节点组合不携带禁止内联/
+引用谓词下推的语义。因此最小扩展为 Def.materialized 布尔位，InlineCTE（含 alwaysInline）
+及引用谓词/列下推尊重该位；复制、哈希/相等、JSON、规范化和临时信息清理保留它。
+这是 PG 围栏适配，不增加运行时缓存、执行阶段或状态权威。
+
+PG 17.4 / `REL_17_4` 的 `subselect.c::SS_process_ctes` 与 `regress/sql/subselect.sql`
+已核读：volatile CTE 不可内联，默认多引用与用户选项影响保留；其物化执行算法不迁入 LP。
+补充 `materialized_cte_lp_ingress`、InlineCTE/CTE pushdown/NormalizePlan 的结构断言源码，
+仅静态审查，未编译或运行；不能据此宣称 PP 共享执行、递归或任意相关/易变表达式已验证。
+
 <a id="bound-selection-lp"></a>
 ### DISTINCT ON / WITH TIES 的标准选行组合
 
@@ -707,9 +734,9 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | ResolvedInlineTable（analysis/unresolved.scala） | rows/output；标准普通单元 foldable，保持显式输出列，不要求已执行物化 | 已接常量 VALUES 未物化路径；非恒定行使用标准 Project/Union 组合 |
 | DataSourceV2Relation | table/output/catalog/identifier/options；表输出身份与 occurrence 分离 | 已承接所用表接缝；PG mapped relation 接线，非所有 connector 语义证明 |
 | DataSourceV2ScanRelation | relation/scan/output/partitioning/ordering；扫描输出契约校验 | 节点存在；扫描准备产生，PG 不应提前选择 Scan/PP |
-| CTERelationDef | child/id/originalPlanWithPredicates/underSubquery；输出归 child；本轮另加 materialized fence | 部分：标准结构承接，PG 共享求值与 fence 是扩展，深层定义域待核对 |
-| CTERelationRef | cteId/resolved/output/isStreaming/stats/recursive；引用输出可独立实例化 | 已承接结构；本轮 materialized 引用接线 |
-| WithCTE | plan/cteDefs；公开输出只取 plan，不拼接定义输出 | 已承接；本轮按 lexical parent 包装，复杂重复 scope 尚未证明 |
+| CTERelationDef | child/id/originalPlanWithPredicates/underSubquery；输出归 child；PG materialized fence 是必要最小扩展 | 已接线 LP-BOUND-16；复制/规范化及 InlineCTE/引用下推保 fence，运行未验 |
+| CTERelationRef | cteId/resolved/output/isStreaming/stats/recursive；引用输出可独立实例化 | materialized 引用已接线 LP-BOUND-16；共享定义 ID、各 occurrence 分配新字段 ID |
+| WithCTE | plan/cteDefs；公开输出只取 plan，不拼接定义输出 | 已按词法 owner 实例接线 LP-BOUND-16，重复 owner 不按全局 block ID 合并；复杂组合仍待核对 |
 | UnionLoop | id/anchor/recursion/limit；两分支、继承 UnionBase 输出 | 已承接；本轮递归 UNION 接线，limit 优化选项不由 PG 注入 |
 | UnionLoopRef | loopId/output/accumulated；叶引用不递归遍历；newInstance 新字段身份 | 已承接；前轮结果与累计历史分别使用 |
 | DomainJoin | domainAttrs/child/joinType/condition；相关域字段与 child 输出合同 | 节点存在，属相关改写的中间 LP；不要求 PG adapter 直接生成 |
@@ -779,7 +806,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | RTE_VALUES | 常量 ResolvedInlineTable/可选 LocalRelation；非恒定行 Project/OneRowRelation + Union ALL | 已接无 evaluator 和非恒定单元的标准 LP 路径；相关 VALUES、未定型 numeric 及未登记表达式仍是独立缺口 |
 | RTE_FUNCTION / ordinality | 标准 Generate + Generator 描述；必要 Project 对齐类型 | 本轮仅 inclusive integer generate_series；一般表函数、ROWS FROM 多生成器缺失；Range 子集路径不是通用语义 |
 | target SRF / ProjectSet | 标准 Generate；保 BeforeGroup/BeforeWindow/AfterWindow/AfterOrder 位置 | 单 series 已接；多 SRF 的 zip/NULL padding、嵌套层级无描述与接线，不能用串联 Generate 的笛卡尔积替代 |
-| 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 本轮 materialized 有接线；PG volatile CTE/NOT MATERIALIZED 与重复引用共享求值条件尚未完整对账 |
+| 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 已接线 LP-BOUND-16；保 PG materialized/default 多引用/volatile 条件及词法 owner；完整表达式与相关组合仍待核对 |
 | recursive CTE | UnionLoop/UnionLoopRef；递归 DISTINCT 用标准 Distinct/Except 对累计历史去重 | Query25 有描述与接线；SEARCH/CYCLE 改写及深层定义域未闭合，不外推递归所有语法 |
 | EXPR/EXISTS SubLink | ScalarSubquery / Exists + OuterReference | 已接普通形式；ARRAY/ROWCOMPARE/MULTIEXPR 等不在现有 enum 中，属于遗漏分类/描述，不能冒称全部子查询 |
 | ANY/ALL SubLink | 已绑定 testexpr、量词和 RHS 关系应整体保留 | DTO 已有 Any/All/test；Builder 只接受 =ANY 与 <>ALL 的 IN/NOT IN 形状；任意比较/行量化未接，本轮尚未新增实现 |
@@ -836,7 +863,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 
 | 本轮改动 | 与 Spark 合同的差异、可复用标准结构 | 结论 |
 |---|---|---|
-| CTERelationDef.materialized | Spark 原节点无 mandatory fence；PG 共享/强制物化语义仍用 WithCTE/Def/Ref，仅需保 fence，不能由 adapter 选执行阶段 | 关系结构复用；本轮 fence 与两个重写保护存在，完整共享求值条件待核 |
+| CTERelationDef.materialized | Spark 原节点无 mandatory fence；PG 共享/强制物化语义仍用 WithCTE/Def/Ref，仅需保 fence，不能由 adapter 选执行阶段 | 必要差异已按固定源码核对；fence 与两个重写保护已接线 LP-BOUND-16，运行及完整共享表达式组合未验 |
 | BoundIntegerSeries | 标准 Range 终点排除、PG inclusive；参数 NULL、零步长/溢出及 ordinality 也不能靠 Range 名称推定等价；标准 Generate 可承载 provider Generator | 有具体差异依据；仅定义+接线，仍须对账标准组合可覆盖的范围，未证明此扩展对任意表函数成立 |
 | BoundValueWindow | 标准 Window 已存在；现有 First/Last 与 NthValue/LeadLag/NTile 可复用，后几者的 foldable-control 合同与 PG 动态控制不同 | 本轮统一 provider 类接了六函数，但“六函数都必须新类”未证明；先区分标准节点可覆盖子集与确需扩展的动态/NULL 控制，再决定收敛方式 |
 | BoundWindowFrame / BoundCalendarOffset | 标准 SpecifiedWindowFrame 有 ROWS/RANGE；PG GROUPS/EXCLUDE、动态偏移不同；月份/天/微秒不等同固定时长；普通帧/算术已有标准表达式 | 本轮保留完整描述；尚未证明所有新类/所有分支都是最小扩展，标准 ROWS/RANGE/interval 算术可复用部分需重新划界 |
@@ -862,10 +889,11 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-03 | 未实现目标；adapter/作用域 | LATERAL 只判单 RHS occurrence，VALUES/函数的 lateral 在 native_scope_permissions 拒绝 | 补同一标准 LateralJoin 的完整 RHS 域与合法引用；不开放无依赖的错误跨域 |
 | LP-BOUND-04 | 未实现目标；描述 | NativeQuery 的 limit/offset 只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
 | LP-BOUND-05 | 未实现目标；来源描述 | Sample 节点存在，但 PG adapter/DTO 没有 TableSampleClause 的 method/args/repeatable 描述 | 先确认普通 Sample 可表达的 PG 方法；SYSTEM 等差异单独最小描述，先查准入不能静默忽略 |
-| LP-BOUND-06 | 证据缺口；共享/递归作用域 | CTE 按 block ID 共享、lexical parent 包装；volatile/default/NOT MATERIALIZED 与 SEARCH/CYCLE 尚未对账 | 以固定 PG CTE 条件和 Spark Def/Ref/Loop 合同核完整定义/引用域；补必要结构断言 |
+| LP-BOUND-06 | 证据缺口；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；递归与 SEARCH/CYCLE、完整外层引用/易变表达式组合尚未闭合 | 以固定 PG CTE 条件和 Spark Def/Ref/Loop 合同核完整定义/引用域；补必要结构断言 |
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 证据缺口；扩展最小性 | 三个本轮 provider 定义及 frame API 已写，但标准组合替代与精确必要子集未完成 | 按上节逐类核最小性，保留必要差异、收回不必要扩展，再作为独立算子单元发布 |
+| LP-BOUND-16 | 已接线；materialized CTE，运行未验 | 复用现有 materialized 描述与标准 WithCTE/Def/Ref；仅扩 Def fence，按词法 owner 实例共享、各引用新身份；PG volatile 即使 NOT MATERIALIZED 也保共享 | 结构断言含双引用、重复 owner、祖先 owner、非物化对照，及内联/下推/复制/规范化 fence；递归和表达式全集分别保 LP-BOUND-06/07 |
 | LP-BOUND-15 | 已接线；DISTINCT ON/WITH TIES，运行未验 | 用标准 Window/Filter/Sort/Project 保分组首行与完整 peer；选行键物化复用，非键输出留末端；int8 计数用原生 BIGINT 排名比较 | 结构断言覆盖隐藏键/零列、排序/NULL、offset/zero/unbounded、普通 DISTINCT 及两者组合；一般计数表达式归 LP-BOUND-04，完整易变目标身份仍归 LP-BOUND-07/10 |
 | LP-BOUND-14 | 已接线；集合操作，运行未验 | 六种 set kind 的既有 HUGEINT→公开 DECIMAL 返回桥统一按实际两侧绑定 native 共同类型；保 ALL、位置/身份/NULL性，导出桥留最终边界 | 结构断言含混合类型、NULL性不对称、嵌套/派生及错误配对；普通表达式/类型全集仍归 LP-BOUND-07，PP 资格独立 |
 | LP-BOUND-13 | 已接线；Aggregate/grouping，运行未验 | 保留声明键序与完整集合列表，接 HAVING、多参数 GROUPING、key-only/空全局 Aggregate；不扩协议 | 标准节点/位序结构断言与静态审查；聚合函数/类型、grouping-id 位宽及共享求值组合仍归 LP-BOUND-07/10，不等同于全域完成 |

@@ -62,6 +62,16 @@ void policy_and_output() {
     auto p = cast<const Project>(make<InlineCTE>()->apply(with(target,{d})));
     check(p && p->output()[0]->expr_id()==target->output()[0]->expr_id(), "different outputSet projects target ExprId");
     check(p->child()->output()[0]->expr_id()!=d->output()[0]->expr_id(), "different outputSet uses real self-join deduplication");
+    auto fenced=make<CTERelationDef>(d->child(),CTERelationDef::new_id(),
+        std::optional<CTERelationDef::OriginalPlanWithPredicates>{},false,true);
+    for(bool force:{false,true}) {
+        auto single=with(cte_ref(fenced),{fenced});
+        check(make<InlineCTE>(force)->apply(single)->fast_equals(*single),"PG materialization fence survives single-use and alwaysInline");
+        auto multiple=with(make<Except>(cte_ref(fenced),cte_ref(fenced),true),{fenced});
+        check(make<InlineCTE>(force)->apply(multiple)->fast_equals(*multiple),"PG materialization fence survives deterministic multiple use");
+    }
+    const auto copied=cast<const CTERelationDef>(fenced->with_new_children({d->child()}));
+    check(copied->materialized() && copied->json_fields().back().second=="true","CTE copies and JSON retain the semantic fence");
     auto random = definition(true);
     auto twice = with(make<Except>(cte_ref(random),cte_ref(random),true),{random});
     check(make<InlineCTE>()->apply(twice)->fast_equals(*twice), "multiply referenced nondeterministic CTE remains shared");

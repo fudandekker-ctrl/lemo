@@ -135,7 +135,7 @@ PlanningBorrow<const CTERelationDef> CteIdNormalizer::normalize_def(const Planni
     const auto next = counter_;
     struct Increment { int64_t &counter; ~Increment() { ++counter; } } increment{counter_};
     mapping_.insert_or_assign(d->id(),next);
-    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<CTERelationDef>::make(planning_access,d->child(),next,d->original_plan_with_predicates(),d->under_subquery()); }();
+    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<CTERelationDef>::make(planning_access,d->child(),next,d->original_plan_with_predicates(),d->under_subquery(),d->materialized()); }();
 }
 PlanningBorrow<const CTERelationRef> CteIdNormalizer::normalize_ref(const PlanningBorrow<const CTERelationRef> &r) const {
     if (!r) throw std::invalid_argument("null CTE reference");

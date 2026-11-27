@@ -109,6 +109,9 @@ void subqueries_and_cte() {
     };
     check(normalize(make_cte(100))->fast_equals(*normalize(make_cte(200))), "CTE ids normalize in definition-before-reference order");
     CteIdNormalizer normalizer;
+    const auto fenced=make_node<CTERelationDef>(relation,700,
+        std::optional<CTERelationDef::OriginalPlanWithPredicates>{},false,true);
+    check(normalizer.normalize_def(fenced)->materialized(),"CTE ID normalization retains PG materialization semantics");
     auto orphan=make_node<CTERelationRef>(900,true,LogicalPlan::Attributes{a},false);
     check(normalizer.normalize_ref(orphan)==orphan, "unknown CTE id retains source identity");
 }

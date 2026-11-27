@@ -737,7 +737,9 @@ static QueryScope *query_scope(Query *query,QueryScope *parent,int depth) {
     scope=palloc0(sizeof(*scope));scope->query=query;scope->parent=parent;
     foreach(cell,query->cteList){CommonTableExpr *cte=lfirst(cell);QueryScope *body;
         if(cte->cterecursive || !IsA(cte->ctequery,Query))lemo_pg_unsupported("invalid retained CTE");
-        body=query_scope((Query *)cte->ctequery,scope,depth+1);body->cte_name=cte->ctename;body->native_materialized=cte->ctematerialized==CTEMaterializeAlways || (cte->ctematerialized==CTEMaterializeDefault && cte->cterefcount>1);scope->ctes=lappend(scope->ctes,body);
+        body=query_scope((Query *)cte->ctequery,scope,depth+1);body->cte_name=cte->ctename;body->native_materialized=cte->ctematerialized==CTEMaterializeAlways ||
+            (cte->ctematerialized==CTEMaterializeDefault && cte->cterefcount>1) ||
+            contain_volatile_functions(cte->ctequery);scope->ctes=lappend(scope->ctes,body);
     }
     foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);++index;
         if(r->rtekind==RTE_SUBQUERY)scope->children[index]=query_scope(r->subquery,scope,depth+1);
@@ -1573,10 +1575,10 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
     context->native_aggregates=saved_aggregates;context->native_aggregate_nodes=saved_aggregate_nodes;context->native_aggregate_count=saved_aggregate_count;context->native_aggregate_capacity=saved_aggregate_capacity;
     context->native_series_node=saved_series;context->scope=saved_scope;memcpy(context->relation_ids,saved,sizeof(saved));return scope->native_id;
 }
-static bool native_has_sublinks(QueryScope *scope,List **seen){
-    if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);if(scope->native_sublinks)return true;ListCell *cell;
-    foreach(cell,scope->ctes)if(native_has_sublinks(lfirst(cell),seen))return true;
-    for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i] && native_has_sublinks(scope->children[i],seen))return true;return false;
+static bool native_needs_lexical_graph(QueryScope *scope,List **seen){
+    if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);if(scope->native_sublinks || scope->native_materialized)return true;ListCell *cell;
+    foreach(cell,scope->ctes)if(native_needs_lexical_graph(lfirst(cell),seen))return true;
+    for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i] && native_needs_lexical_graph(scope->children[i],seen))return true;return false;
 }
 static bool native_has_binder_values(QueryScope *scope,List **seen){
     if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);ListCell *cell;
@@ -1601,7 +1603,7 @@ static void *native_composition_value(Query *query,PlanContext *context,List *se
     QueryScope *scope=query_scope(query,NULL,0);List *relations=NIL,*seen=NIL;native_collect_sublinks(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)query,NULL);
     seen=NIL;scope_relations(scope,&relations,&seen);get_bindings(relations,seeds,context);
     NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=1;
+    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_needs_lexical_graph(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=1;
     LemoPgError error;void *result=lemo_pg_adapt_native_query(&out,&error);if(!result)lemo_pg_abi_error(&error);return result;
 }
 /* Native preparation assembles PG metadata from the public Binder response. */
@@ -1708,11 +1710,11 @@ static void native_reset_scope_ids(QueryScope *scope,List **seen){
 }
 static void *native_describe_scope(QueryScope *scope,PlanContext *context,bool observe){
     const uint64 startup_begin=lemo_pg_startup_clock_ns();
-    QueryScope *observed_scope=scope,*lexical_root=scope;while(lexical_root->parent)lexical_root=lexical_root->parent;List *lexical_seen=NIL;context->native_lexical_analysis=native_has_sublinks(lexical_root,&lexical_seen);if(context->native_lexical_analysis)scope=lexical_root;
+    QueryScope *observed_scope=scope,*lexical_root=scope;while(lexical_root->parent)lexical_root=lexical_root->parent;List *lexical_seen=NIL;context->native_lexical_analysis=native_needs_lexical_graph(lexical_root,&lexical_seen);if(context->native_lexical_analysis)scope=lexical_root;
     List *relations=NIL,*seen=NIL;native_refresh_scope_bindings(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)scope->query,NULL);seen=NIL;scope_relations(scope,&relations,&seen);native_analysis_bindings(scope,relations,context);
     context->validating=true;context->native_analysis=true;context->observation_scope=observe?observed_scope:NULL;
     seen=NIL;native_reset_scope_ids(scope,&seen);NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_has_sublinks(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;
+    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_needs_lexical_graph(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;
     void *result=lemo_pg_describe_native(&query);
     lemo_pg_startup_phase("frontend.describe_scope",startup_begin,query.sources,query.native_blocks);return result;
 }
@@ -1827,7 +1829,7 @@ static bool native_unbounded_numeric_parameter(Node *node,void *unused){
     return expression_tree_walker(node,native_unbounded_numeric_parameter,unused);
 }
 static void native_prepare_scope(ParseState *pstate,QueryScope *scope){
-    if(scope->converted)return;List *seen=NIL;QueryScope *lexical_root=scope;while(lexical_root->parent)lexical_root=lexical_root->parent;bool sublinks=native_has_sublinks(lexical_root,&seen);seen=NIL;Query *query=scope->query;ListCell *cell;
+    if(scope->converted)return;List *seen=NIL;QueryScope *lexical_root=scope;while(lexical_root->parent)lexical_root=lexical_root->parent;bool sublinks=native_needs_lexical_graph(lexical_root,&seen);seen=NIL;Query *query=scope->query;ListCell *cell;
     /* RTE children include referenced CTEs and their dependencies. Unused
      * SELECT CTEs have no native Binder use site for type observations. */
     for(int i=1;i<=list_length(query->rtable);++i)if(scope->children[i])native_prepare_scope(pstate,scope->children[i]);

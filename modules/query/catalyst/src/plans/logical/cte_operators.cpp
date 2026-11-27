@@ -113,7 +113,7 @@ std::string UnionLoopRef::verbose_string_with_operator_id(size_t) const {
 }
 UnionLoopRef::JsonFields UnionLoopRef::json_fields() const { return {{"loopId", std::to_string(loop_id())}, {"output", attributes_json(output())}, {"accumulated", boolean(accumulated())}}; }
 CTERelationDef::GCArgs CTERelationDef::prepare(PlanningOwnerAccess &access, Ptr child, int64_t id,
-        std::optional<OriginalPlanWithPredicates> original, bool subquery) {
+        std::optional<OriginalPlanWithPredicates> original, bool subquery, bool materialized) {
     Children raw_children{std::move(child)};
     auto origin = capture_origin();
     auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
@@ -128,7 +128,7 @@ CTERelationDef::GCArgs CTERelationDef::prepare(PlanningOwnerAccess &access, Ptr 
         for (const auto &e : original->second) predicates.push_back(access.member(e));
         stored.emplace(access.member(original->first), std::move(predicates));
     }
-    return {std::move(origin), std::move(children), {id, std::move(stored), subquery}};
+    return {std::move(origin), std::move(children), {id, std::move(stored), subquery, materialized}};
 }
 CTERelationDef::CTERelationDef(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)),
@@ -164,27 +164,27 @@ bool CTERelationDef::has_self_reference_as_union_loop_ref() const {
 }
 LogicalPlan::Ptr CTERelationDef::copy_with_children(Children children) const {
     auto access = CurrentAccess::get();
-    return NodeFactory<CTERelationDef>::make(access, children.at(0), id(), original_plan_with_predicates(), under_subquery());
+    return NodeFactory<CTERelationDef>::make(access, children.at(0), id(), original_plan_with_predicates(), under_subquery(), materialized());
 }
 LogicalPlan::Ptr CTERelationDef::copy_with_expressions(Expressions e) const { no_expressions(e); return copy_with_children({child()}); }
 bool CTERelationDef::same_parameters(const LogicalPlan &p) const {
     const auto &other = static_cast<const CTERelationDef &>(p);
-    if (id() != other.id() || under_subquery() != other.under_subquery() ||
+    if (id() != other.id() || under_subquery() != other.under_subquery() || materialized() != other.materialized() ||
             bool(fields_.get<1>()) != bool(other.fields_.get<1>())) return false;
     const auto original = original_plan_with_predicates(), other_original = other.original_plan_with_predicates();
     return !original || (original->first->fast_equals(*other_original->first) && equal_expressions(original->second, other_original->second));
 }
 size_t CTERelationDef::parameter_hash() const {
     const auto original = original_plan_with_predicates();
-    size_t hash = std::hash<int64_t>{}(id()); add_hash(hash, under_subquery()); add_hash(hash, bool(original));
+    size_t hash = std::hash<int64_t>{}(id()); add_hash(hash, under_subquery()); add_hash(hash, materialized()); add_hash(hash, bool(original));
     if (original) { add_hash(hash, original->first->hash_code()); for (const auto &e : original->second) add_hash(hash, e->hash_code()); } return hash;
 }
-std::string CTERelationDef::arg_string(size_t) const { return std::to_string(id()) + ", underSubquery=" + boolean(under_subquery()); }
+std::string CTERelationDef::arg_string(size_t) const { return std::to_string(id()) + ", underSubquery=" + boolean(under_subquery()) + ", materialized=" + boolean(materialized()); }
 CTERelationDef::JsonFields CTERelationDef::json_fields() const {
     const auto value = original_plan_with_predicates();
     std::string original = "null";
     if (value) { original = "[" + value->first->to_json() + ",["; for (size_t i = 0; i < value->second.size(); ++i) { if (i) original += ','; original += value->second[i]->to_json(); } original += "]]"; }
-    return {{"id", std::to_string(id())}, {"originalPlanWithPredicates", original}, {"underSubquery", boolean(under_subquery())}};
+    return {{"id", std::to_string(id())}, {"originalPlanWithPredicates", original}, {"underSubquery", boolean(under_subquery())}, {"materialized", boolean(materialized())}};
 }
 CTERelationRef::GCArgs CTERelationRef::prepare(PlanningOwnerAccess &access, int64_t id, bool resolved,
         Attributes output, bool streaming, std::optional<Statistics> stats, bool recursive) {

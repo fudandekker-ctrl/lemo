@@ -108,6 +108,12 @@ int main(){
             LemoPgQuery compose{};compose.sources=1;compose.bindings=bindings;compose.native_blocks=2;compose.native_root=2;compose.native_block=blocks;
             Handle value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(value),error.message);const std::string wire=lemo_pg_plan_wire(value.get());
             check(decode_native_query(wire).native_blocks.size()==2 && lemo_pg_native_signature(wire.c_str(),value.get(),&error),"composition adapter identity/signature");
+            blocks[0].parent=2;
+            Handle lexical(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(lexical),error.message);
+            const auto scoped=decode_native_query(lemo_pg_plan_wire(lexical.get()));
+            check(scoped.native_query_version==20 && scoped.native_blocks[0].parent==2 && scoped.native_blocks[0].materialized,
+                "materialized CTE lexical ownership survives ABI adaptation without expression subqueries");
+            blocks[0].parent=0;
             auto binder_compose=compose;binder_compose.native_binder_types=1;
             Handle binder_value(lemo_pg_adapt_native_query(&binder_compose,&error),lemo_pg_plan_free);check(bool(binder_value),error.message);
             check(decode_native_query(lemo_pg_plan_wire(binder_value.get())).native_query_version==19 && !lemo_pg_native_signature(wire.c_str(),binder_value.get(),&error),"source-only Binder type ABI did not preserve the old version boundary");

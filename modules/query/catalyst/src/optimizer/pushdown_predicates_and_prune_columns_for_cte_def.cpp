@@ -114,6 +114,7 @@ void PushdownPredicatesAndPruneColumnsForCTEDef::gather(const Ptr &plan, CTEMap 
 LogicalPlan::Ptr PushdownPredicatesAndPruneColumnsForCTEDef::push_down(const Ptr &plan, const CTEMap &map) {
     return plan->transform_with_subqueries([&](const Ptr &p) -> std::optional<Ptr> {
         if (const auto definition = CurrentAccess::get().cast<const CTERelationDef>(p)) {
+            if (definition->materialized()) return {};
             const auto &info = map.at(definition->id());
             const auto &old = definition->original_plan_with_predicates();
             const auto original = old ? old->first : definition->child();
@@ -157,7 +158,7 @@ LogicalPlan::Ptr CleanUpTempCTEInfo::apply(const Ptr &plan) const {
         [](const Ptr &p) -> std::optional<Ptr> {
             const auto definition = CurrentAccess::get().cast<const CTERelationDef>(p);
             if (!definition || !definition->original_plan_with_predicates()) return {};
-            return [&] { auto access = CurrentAccess::get(); return NodeFactory<CTERelationDef>::make(access, definition->child(), definition->id(), std::nullopt, definition->under_subquery()); }();
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<CTERelationDef>::make(access, definition->child(), definition->id(), std::nullopt, definition->under_subquery(), definition->materialized()); }();
         });
 }
 } // namespace lemo::catalyst

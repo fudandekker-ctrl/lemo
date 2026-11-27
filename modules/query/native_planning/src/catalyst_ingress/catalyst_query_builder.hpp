@@ -3,6 +3,7 @@
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/native_planning/catalyst_inline_table.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include <map>
@@ -30,6 +31,8 @@ public:
 private:
     void consume_entries(size_t count);
     c::LogicalPlan::Ptr build_block(const NativeQuery &query,uint32_t id);
+    c::LogicalPlan::Ptr materialized_input(const NativeQuery &,uint32_t);
+    c::LogicalPlan::Ptr wrap_ctes(c::LogicalPlan::Ptr);
     c::LogicalPlan::Ptr values(const NativeQueryInput &input);
     execution::PlanningBorrow<const c::LocalRelation> materialize_constants(
             c::LogicalPlan::Attributes output,c::ResolvedInlineTable::Rows rows);
@@ -51,7 +54,11 @@ private:
     bool same_group_descriptor(const Expression &left,const Expression &right);
     c::Expression::Ptr scalar(const Expression &value,const c::LogicalPlan::Attributes &visible);
     c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible);
-    struct OuterScope { const Builder *builder; uint32_t block; c::LogicalPlan::Attributes visible; };
+    struct OuterScope { Builder *builder; uint32_t block; c::LogicalPlan::Attributes visible; };
+    // A definition belongs to this lexical scope occurrence. Repeated
+    // derived/subquery occurrences must never share captured outer fields.
+    std::map<uint32_t,execution::PlanningBorrow<const c::CTERelationDef>> materialized_ctes_;
+    std::set<uint32_t> building_ctes_;
     std::vector<OuterScope> outer_;
     c::LogicalPlan::Attributes quantified_output_;
     const NativeQuery *query_=nullptr;

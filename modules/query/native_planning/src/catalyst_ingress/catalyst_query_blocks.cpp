@@ -58,10 +58,9 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
     size_t local_entries=1+block.output_schema.size()*3+block.joins.size();
     for (const auto &input:block.inputs) local_entries+=input.schema.size()+1;
     consume_entries(local_entries);
-    require(!block.materialized,"Catalyst ingress materialized query block requires its shared execution owner");
     require(!block.project_set,
         "Catalyst ingress relational shape is not yet supported");
-    if (block.kind!=NativeQueryKind::Select) return build_set(query,block);
+    if (block.kind!=NativeQueryKind::Select) return wrap_ctes(build_set(query,block));
     // FROM occurrences remain independent; only an expression subquery
     // receives the explicit lexical outer scope assembled below.
     require(block.aggregation || (block.groups.empty() && block.aggregates.empty()),
@@ -97,7 +96,8 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
             // Non-LATERAL FROM cannot capture this block's input fields,
             // but ancestors remain reachable through their real parent IDs.
             nested.outer_.push_back({this,block_id_,{}});
-            child=nested.build_block(query,input.query);
+            child=query.native_blocks[input.query-1].materialized?materialized_input(query,input.query):
+                nested.build_block(query,input.query);
         } else {
             const auto found=definitions.find(input.source);require(found!=definitions.end(),"Catalyst ingress fixed source ID is missing");
             const auto &relation=*found->second;require(input.schema==relation.definition.schema,"Catalyst ingress input schema disagrees with fixed source");
@@ -159,7 +159,44 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
     }
     auto project=c::NodeFactory<c::Project>::make(access, std::move(projections),root);
     auto result=terminal(block,std::move(project));
-    return check_block_output(block,result);
+    return wrap_ctes(check_block_output(block,result));
+}
+
+c::LogicalPlan::Ptr Builder::materialized_input(const NativeQuery &query,uint32_t id) {
+    auto access=execution::CurrentAccess::get();
+    const auto parent=query.native_blocks.at(id-1).parent;
+    const auto owner_id=parent?parent:query.native_root;
+    Builder *owner=block_id_==owner_id?this:nullptr;
+    if(!owner)for(auto scope=outer_.rbegin();scope!=outer_.rend();++scope)
+        if(scope->block==owner_id) {owner=scope->builder;break;}
+    require(owner,"Catalyst ingress materialized CTE has no lexical owner");
+    auto found=owner->materialized_ctes_.find(id);
+    if(found==owner->materialized_ctes_.end()) {
+        require(owner->building_ctes_.insert(id).second,"Catalyst ingress cyclic nonrecursive materialized CTE");
+        // Build the body with its own field/slot state. The owning query's
+        // inputs are invisible, but its lexical ancestors remain available.
+        Builder definition(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
+        definition.outer_=owner->outer_;
+        definition.outer_.push_back({owner,owner_id,{}});
+        auto body=definition.build_block(query,id);
+        const auto cte=c::NodeFactory<c::CTERelationDef>::make(access,body,c::CTERelationDef::new_id(),
+            std::optional<c::CTERelationDef::OriginalPlanWithPredicates>{},false,true);
+        found=owner->materialized_ctes_.emplace(id,cte).first;
+        owner->building_ctes_.erase(id);
+    }
+    consume_entries(1+found->second->output().size());
+    c::LogicalPlan::Attributes output;
+    for(const auto &field:found->second->output())output.push_back(access.cast<const c::Attribute>(field->new_instance()));
+    return c::NodeFactory<c::CTERelationRef>::make(access,found->second->id(),true,std::move(output),false);
+}
+
+c::LogicalPlan::Ptr Builder::wrap_ctes(c::LogicalPlan::Ptr plan) {
+    if(materialized_ctes_.empty())return plan;
+    auto access=execution::CurrentAccess::get();
+    c::WithCTE::Definitions definitions;
+    // Native block IDs are postorder, so sibling dependencies precede users.
+    for(const auto &entry:materialized_ctes_)definitions.push_back(entry.second);
+    return c::NodeFactory<c::WithCTE>::make(access,plan,std::move(definitions));
 }
 
 c::LogicalPlan::Ptr Builder::check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const {
