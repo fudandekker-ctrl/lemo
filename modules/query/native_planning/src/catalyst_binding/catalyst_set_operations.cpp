@@ -7,11 +7,19 @@ namespace lemo {
 namespace c = catalyst;
 c::PlanningBorrow<const c::Literal> native_null_safe_join_default_literal(const c::Expression::Ptr &key) {
     if (!key || !key->resolved() || key->data_type().HasAlias() || key->type_annotations() ||
-            (key->data_type() != duckdb::LogicalType::INTEGER && key->data_type() != duckdb::LogicalType::BIGINT))
-        throw std::invalid_argument("native NULL-safe Join default requires its qualified INTEGER/BIGINT key");
+            !native_join_hash_type(key->data_type(), true) || key->data_type()==duckdb::LogicalType::UUID ||
+            key->data_type()==duckdb::LogicalType::TIMESTAMP_TZ)
+        throw std::invalid_argument("native NULL-safe Join default requires a qualified scalar key");
+    const auto type=key->data_type();
+    auto value=type.id()==duckdb::LogicalTypeId::VARCHAR?duckdb::Value(std::string{}):
+        type.id()==duckdb::LogicalTypeId::BLOB?duckdb::Value::BLOB_RAW(std::string{}):
+        duckdb::Value::Numeric(type,int64_t(0));
+    // The paired IsNull component distinguishes NULL from a real zero/empty
+    // value. Keep the native type, including DECIMAL width and scale.
+    if(value.IsNull() || !value.type().EqualsIncludingCollation(type))
+        throw std::invalid_argument("native NULL-safe Join sentinel changed its type or NULL contract");
     auto access = c::CurrentAccess::get();
-    return c::NodeFactory<c::Literal>::make(access,
-        duckdb::Value::Numeric(key->data_type(), int64_t(0)));
+    return c::NodeFactory<c::Literal>::make(access,std::move(value));
 }
 bool native_direct_grouping_key_attributes(duckdb::Connection &connection, const c::LogicalPlan::Attributes &keys) {
     if (keys.empty()) return false;
@@ -28,7 +36,7 @@ bool native_direct_grouping_key_attributes(duckdb::Connection &connection, const
         const auto equality = compiler.bind_equality(c::NodeFactory<c::EqualTo>::make(access, key, key));
         const auto &facts = equality->native_binding();
         if (!facts || !facts->consistent || facts->volatile_expression || facts->can_throw)
-            throw std::invalid_argument("ALL set-operation equality is inconsistent or observable");
+            throw std::invalid_argument("set-operation equality is inconsistent or observable");
         auto grouped = prepare_native_grouping_key(connection,
             duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0));
         const auto *reference = dynamic_cast<const duckdb::BoundReferenceExpression *>(grouped.key.get());

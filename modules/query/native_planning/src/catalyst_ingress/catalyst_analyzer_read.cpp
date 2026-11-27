@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_normalize_floating.hpp"
 #include "lemo/native_planning/catalyst_set_operations.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/native_planning/catalyst_map.hpp"
@@ -310,6 +311,17 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else if (exact<c::Coalesce>(*expression) || exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
         exact<c::Or>(*expression) || exact<c::Not>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // These are the real permanent classes emitted by the PG/native adapter.
+    } else if (exact<c::NormalizeNaNAndZero>(*expression)) {
+        const auto normalized=access.cast<const c::NormalizeNaNAndZero>(expression);
+        require(normalized->binding_matches_input() && normalized->resolved(),
+            "native read floating normalization requires its bound native definition");
+        (void)restore_native_normalize_nan_and_zero(connection,*normalized);
+    } else if (exact<c::KnownFloatingPointNormalized>(*expression)) {
+        // This source tag is an identity expression, not a stronger NULL fact.
+        // Its child is independently checked below; Hash/grouping eligibility
+        // still comes from the actual native comparison and routing contract.
+        require((expression->data_type()==duckdb::LogicalType::FLOAT || expression->data_type()==duckdb::LogicalType::DOUBLE) &&
+            !expression->type_annotations(), "native read normalized tag requires a plain floating scalar");
     } else if (exact<c::If>(*expression) || exact<c::CaseWhen>(*expression)) {
         require(expression->resolved() && !expression->check_input_data_types().is_failure(),
             "native read conditional requires BOOLEAN tests and aligned branch types");
@@ -688,10 +700,9 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             for (const auto &child:node->children()) visit(child);
             require(node->resolved() && !node->is_streaming(),
                 "native read set operation requires aligned, separate bound input occurrences");
-            const bool all = intersect ? intersect->is_all() : except->is_all();
             for (const auto &child : node->children()) {
                 const auto keys = child->output();
-                if (all ? !native_direct_grouping_key_attributes(connection, keys) : !native_distinct_key_attributes(keys))
+                if (!native_direct_grouping_key_attributes(connection, keys))
                     unsupported("native read set operation requires qualified actual result keys");
             }
             return; // Replace Operators owns NULL-safe joins or ALL count/replication lowering.

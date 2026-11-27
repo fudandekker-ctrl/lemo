@@ -225,6 +225,18 @@ SparkPlan::Ptr materialize_sort_keys(const SparkPlan::Ptr &plan) {
 SparkPlan::Ptr materialize_join_keys(const SparkPlan::Ptr &plan) {
     auto access = c::CurrentAccess::get();
     return plan->transform_up([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
+        if (const auto loop = access.cast<const joins::BroadcastNestedLoopJoinExec>(node);
+                loop && loop->build_side()==c::BuildLeft && c::LeftSemiOrAnti::unapply(loop->join_type())) {
+            // Spark may choose the smaller left side as the final equi-join
+            // fallback. The native semi/anti kernel preserves streamed left
+            // rows and requires a complete right build. Select that existing
+            // legal source orientation before EnsureRequirements/AQE stages.
+            auto adjusted=c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access,
+                loop->left(),loop->right(),c::BuildRight,loop->join_type(),loop->condition());
+            adjusted->copy_tags_from(*loop);
+            if (const auto logical=loop->logical_link()) adjusted->set_logical_link(logical);
+            return adjusted;
+        }
         const auto shuffled = access.cast<const joins::ShuffledHashJoinExec>(node);
         const auto broadcast = access.cast<const joins::BroadcastHashJoinExec>(node);
         const auto merge = access.cast<const joins::SortMergeJoinExec>(node);

@@ -6,7 +6,7 @@
 #include <duckdb.hpp>
 namespace lemo {
 // ExtractEquiJoinKeys needs a typed non-NULL sentinel, paired with IsNull.
-// This supplies only the existing native integer set-key domain, not type coercion.
+// This preserves the installed direct scalar Hash domain, without type coercion.
 catalyst::PlanningBorrow<const catalyst::Literal> native_null_safe_join_default_literal(
     const catalyst::Expression::Ptr &);
 // DISTINCT and ALL lowering group a nonempty tuple of actual scalar columns.
