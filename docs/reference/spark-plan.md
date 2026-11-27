@@ -685,7 +685,11 @@ Expand 与上层 P/F、Partial 通过已有计算 cutoff 独立编译，EP 的�
 原 `native_aggregate_rdd_execution` 用例源码补充原三 map、四 hash reducer/单 Gather reducer，NULL/重复键、空输入、Expand 上层 P/F、独立 COUNT(*)、直接 Partial export、owner 释放、同 EP 重放和独立 DuckDB UNION ALL/COUNT 行袋 oracle；复合键补充 `(key, grouping_id)` 的 bare/重复标签投影、P/F/空输入、同 EP 重放、真实 NULL 与 subtotal NULL 分离、完整 Hash 键元组与状态偏移、已有 format62 lineage 资格；同时保留 DISTINCT/FILTER/MAX 和非 Expand 复合聚合的拒绝。**新增与受影响用例均未编译、未执行**，运行正确性及故障边界仍待验证。
 
 <a id="native-count-grouping-sets"></a>
-### 单键 GroupingSets COUNT 的原生语义入口
+### 单键 GroupingSets COUNT 的兼容执行入口
+
+本节记录限定执行兼容域；通用 PG→LP 的 Aggregate/grouping 接入见
+[LP 合同](planning-kernel.md#nativequery-grouping-sets-的-lp-接入)。其多键、重复/空集合、
+HAVING 和多参数 GROUPING 准入独立于本节 PP/执行限制，尚无运行验证。
 
 **源码已接入，未编译、未运行测试，尚未验收。** 限定固定 Source/确定性 P/F 输入上的 `GROUPING SETS ((key), ())`、单键 `ROLLUP(key)` 或 `CUBE(key)`，支持普通 COUNT(*)/COUNT(column)，以及直接输出 key、GroupingID()、GroupingID(key) 或单键 GROUPING(key)（原生 BIGINT）。NativeQuery ingress 将现有 `grouping_sets={{0},{}}` 描述构造成真实 Catalyst GroupingSets 节点；NativeReadSession 在创建 QueryExecution 时调用桥接层 `lower_native_count_grouping_sets`，然后仍由原 Analyzer/Optimizer/Planner/RDD/Stage/Task 执行。该必要语义适配不依赖可选优化开关，不解析业务 SQL，不执行输入行。
 

@@ -2,6 +2,8 @@
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/bitwise_expressions.hpp"
+#include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/execution/native_preparations.hpp"
@@ -125,6 +127,72 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
     auto recovered=planning_cast<const c::Project>(build_catalyst_query(connection,query,provider));
     check(recovered && recovered->output().size()==3 && recovered->output()[0]->expr_id()!=output[0]->expr_id() && splits->value()==0,
         "native ingress signature failure leaves subsequent real source-to-Project construction usable");
+}
+void grouping_lp_ingress(d::Connection &connection) {
+    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},false},{31,"v",{TypeKind::BigInt},true},{63,"extra",{TypeKind::BigInt},true}});
+    auto query=test::scan_query_fixture("grouping_lp",source);query.native_query_version=20;
+    const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+    auto &block=query.native_blocks[0];block.aggregation=true;block.groups={key,value};
+    block.grouping_sets={{1},{0,1},{1},{}};
+    block.aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
+    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::Integer},false};marker.name="__cspark_native_grouping";marker.children={key,value};
+    const auto mask=std::make_shared<const BoundExpression>(marker);
+    const auto count=test::aggregate_reference({TypeKind::BigInt},1,false);
+    block.having=comparison_expression("=",mask,integer_expression(0));block.order={{mask,false,false}};
+    test::query_outputs(query,{{"mask",mask},{"n",count}});
+    const auto find_aggregate=[](const c::LogicalPlan::Ptr &plan) {
+        execution::PlanningBorrow<const c::Aggregate> result;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {if(const auto aggregate=planning_cast<const c::Aggregate>(node))result=aggregate;});
+        return result;
+    };
+    const auto plan=build_readable_query(connection,query);const auto aggregate=find_aggregate(plan);
+    check(aggregate && aggregate->grouping_expressions().size()==1,"grouping analytics remains one standard Aggregate descriptor");
+    const auto sets=planning_cast<const c::GroupingSets>(aggregate->grouping_expressions()[0]);
+    check(sets && sets->group_by_exprs().size()==2 && sets->selected_group_by_exprs().size()==4,
+        "declared grouping tuple and every duplicate/empty selected set are retained");
+    const auto groups=sets->group_by_exprs();
+    const auto selected=sets->selected_group_by_exprs();
+    check(groups[0]->semantic_equals(*aggregate->child()->output()[0]) &&
+        selected[0][0]->semantic_equals(*groups[1]) && selected[2][0]->semantic_equals(*groups[1]) && selected[3].empty(),
+        "first omitted key does not reorder declared grouping keys or collapse duplicate sets");
+    c::AttributePtr first_bit,last_bit;
+    for(const auto &output:aggregate->aggregate_expressions()) {
+        const auto alias=planning_cast<const c::Alias>(output);
+        const auto grouping=alias?planning_cast<const c::Grouping>(alias->child()):execution::PlanningBorrow<const c::Grouping>{};
+        if(grouping && grouping->child()->semantic_equals(*groups[0]))first_bit=alias->to_attribute();
+        if(grouping && grouping->child()->semantic_equals(*groups[1]))last_bit=alias->to_attribute();
+    }
+    bool bit_order=false;
+    plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+        for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &child) {
+            if(const auto bits=planning_cast<const c::BitwiseOr>(child)) {
+                const auto shift=planning_cast<const c::ShiftLeft>(bits->left());
+                if(shift && first_bit && last_bit)bit_order=bit_order ||
+                    (shift->left()->semantic_equals(*first_bit) && bits->right()->semantic_equals(*last_bit));
+            }
+        });
+    });
+    check(bit_order && plan->output()[0]->data_type()==d::LogicalType::INTEGER,
+        "PG GROUPING combines earlier arguments as high bits and exports INTEGER");
+    auto key_only=query;key_only.native_blocks[0].aggregates.clear();key_only.native_blocks[0].having={};
+    test::query_outputs(key_only,{{"mask",mask}});
+    check(bool(find_aggregate(build_readable_query(connection,key_only))),"grouping sets do not require a synthetic aggregate call");
+    auto ordinary=key_only;ordinary.native_blocks[0].grouping_sets.clear();
+    const auto ordinary_aggregate=find_aggregate(build_readable_query(connection,ordinary));
+    bool ordinary_grouping=false;
+    for(const auto &expression:ordinary_aggregate->expressions())expression->foreach([&](const c::Expression::Ptr &node) {
+        ordinary_grouping=ordinary_grouping || bool(planning_cast<const c::Grouping>(node));
+    });
+    check(ordinary_aggregate->resolved() && !ordinary_grouping,"ordinary GROUP BY supplies zero grouping bits without a grouping-set placeholder");
+    auto global=query;auto &global_block=global.native_blocks[0];global_block.groups.clear();global_block.grouping_sets.clear();
+    global_block.aggregates.clear();global_block.order.clear();global_block.having=comparison_expression("=",integer_expression(1),integer_expression(1));
+    test::query_outputs(global,{{"constant",integer_expression(42)}});
+    const auto global_aggregate=find_aggregate(build_readable_query(connection,global));
+    check(global_aggregate && global_aggregate->grouping_expressions().empty() && global_aggregate->aggregate_expressions().empty(),
+        "HAVING without keys/functions retains the standard global aggregate domain");
+    auto invalid=query;auto wrong=std::make_shared<BoundExpression>(marker);wrong->children={test::query_column(query,1,"extra")};
+    test::query_outputs(invalid,{{"bad",wrong}});
+    rejects([&]{build_readable_query(connection,invalid);},"not its grouping key");
 }
 void values_lp_ingress(d::Connection &connection) {
     NativeQuery query;query.native_query_version=19;query.native_root=1;query.relational=LogicalPlan{};
@@ -812,7 +880,7 @@ void aggregates(d::Connection &connection) {
     check(build_readable_query(connection,cast_group)->resolved(),"bound Cast grouping key reuses its actual output");
     auto compound_sets=compound;compound_sets.native_blocks[0].having={};
     compound_sets.native_blocks[0].groups={nullable_key};compound_sets.native_blocks[0].grouping_sets={{0},{}};
-    rejects([&]{build_readable_query(connection,compound_sets);},"GROUPING SETS");
+    check(bool(build_readable_query(connection,compound_sets)),"computed GROUPING SETS key reaches the standard grouping descriptor");
     auto bad=query;test::query_outputs(bad,{{"bad",test::aggregate_reference({TypeKind::BigInt},3)}});
     rejects([&]{build_readable_query(connection,bad);},"aggregate");
     bad=query;bad.native_blocks[0].aggregates[0].type={TypeKind::Integer};
@@ -914,7 +982,7 @@ void aggregates(d::Connection &connection) {
     bad=query;bad.native_blocks[0].groups={key,value};
     check(build_readable_query(connection,bad)->resolved(),"Aggregate retains its complete grouping tuple");
     bad=query;test::query_outputs(bad,{{"constant",integer_expression(1)}});
-    rejects([&]{build_readable_query(connection,bad);},"referenced aggregate slot");
+    check(build_readable_query(connection,bad)->resolved(),"unused aggregate instructions do not prevent a legal Project over Aggregate");
     bad=query;bad.native_blocks[0].output_schema[0].name="wrong";
     rejects([&]{build_readable_query(connection,bad);},"");
     bad=query;auto foreign=std::make_shared<BoundExpression>(*value);foreign->column_id=999;
@@ -924,7 +992,7 @@ void aggregates(d::Connection &connection) {
     test::query_outputs(bad,{{"bad",wrong_slot}});
     rejects([&]{build_readable_query(connection,bad);},"slot");
     bad=grouped;test::query_outputs(bad,{{"key_only",key}});
-    rejects([&]{build_readable_query(connection,bad);},"referenced aggregate slot");
+    check(build_readable_query(connection,bad)->resolved(),"unused aggregate instructions do not prevent a legal Project over Aggregate");
     TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
     auto joined=test::join_query_fixture(tables,"left","right");joined.native_blocks[0].aggregation=true;
     joined.native_blocks[0].aggregates={{"count",{TypeKind::BigInt},{test::query_column(joined,1,"v")},false,{}}};
@@ -1820,7 +1888,7 @@ int main(int argc,char **argv) {
             duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
-                {"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
+                {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
                 {"terminal_clauses",terminal_clauses},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},

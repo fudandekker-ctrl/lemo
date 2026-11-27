@@ -74,14 +74,8 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
     }
     require(!block.having || block.aggregation,
         "Catalyst ingress HAVING requires the PG aggregate scope");
-    if (block.aggregation) require(!block.groups.empty() || !block.aggregates.empty(),
-        "Catalyst ingress Aggregate requires grouping keys or a bound native aggregate instruction");
-    if (block.having) require(block.grouping_sets.empty(),
-        "Catalyst ingress HAVING over grouping sets requires prepared nullable grouping outputs");
-    if (!block.grouping_sets.empty()) require(block.aggregation && !block.aggregates.empty() && block.groups.size() == 1 &&
-        block.groups[0] && block.groups[0]->kind==ExpressionKind::Column && block.groups[0]->children.empty() &&
-        block.grouping_sets == std::vector<std::vector<uint32_t>>{{0},{}},
-        "Catalyst ingress supports GROUPING SETS ((key), ()) COUNT only");
+    if (!block.grouping_sets.empty()) require(block.aggregation,
+        "Catalyst ingress GROUPING SETS requires an Aggregate scope");
     const auto *relations=bound_relations(query);require(relations,"Catalyst ingress fixed relations are missing");
     std::map<uint32_t,const BoundRelation *> definitions;
     for (const auto &relation:*relations) require(definitions.emplace(relation.id,&relation).second,"Catalyst ingress duplicate relation ID");
@@ -165,8 +159,6 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
     }
     auto project=c::NodeFactory<c::Project>::make(access, std::move(projections),root);
     auto result=terminal(block,std::move(project));
-    if (block.aggregation && !block.aggregates.empty()) require(!used_aggregate_slots_.empty(),
-        "Catalyst ingress Aggregate requires a referenced aggregate slot in output, HAVING or ORDER BY");
     return check_block_output(block,result);
 }
 

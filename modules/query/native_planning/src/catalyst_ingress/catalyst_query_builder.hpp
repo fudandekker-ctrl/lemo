@@ -65,9 +65,8 @@ private:
     // output identities; not a query-result cache or runtime state.
     std::vector<std::pair<Expression,c::AttributePtr>> group_outputs_;
     c::LogicalPlan::Attributes aggregate_slots_;
-    c::AttributePtr grouping_slot_;
+    std::vector<std::pair<Expression,c::LogicalPlan::Attributes>> grouping_outputs_;
     c::LogicalPlan::Attributes window_slots_;
     std::set<size_t> aggregate_window_slots_;
-    std::set<size_t> used_aggregate_slots_;
 };
 } // namespace lemo::catalyst_ingress_detail

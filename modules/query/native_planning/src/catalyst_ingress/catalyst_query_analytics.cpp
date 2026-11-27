@@ -157,7 +157,6 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
     c::Aggregate::AggregateList outputs;
     for (const auto &group:block.groups) {
         auto expression=scalar(group,input);
-        require(expression->deterministic(),"Catalyst ingress grouping expression must be deterministic");
         groups.push_back(expression);
         auto named=access.cast<const c::NamedExpression>(expression);
         if (!named) {
@@ -205,23 +204,53 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
         aggregate_slots_.push_back(alias->to_attribute());
         outputs.push_back(std::move(alias));
     }
-    for (const auto &projection : block.projections) {
-        const auto &marker = projection.expression;
-        if (!marker || marker->kind != ExpressionKind::Scalar || marker->name != "__cspark_native_grouping") continue;
-        require(block.grouping_sets == std::vector<std::vector<uint32_t>>{{0},{}} && groups.size() == 1 &&
-            marker->children.size() == 1 && marker->children[0] && marker->children[0]->kind == ExpressionKind::Column &&
-            !marker->nullable && !marker->relation_id && !marker->column_id && marker->qualifier.empty() && !marker->integer &&
-            marker->type == DataType{TypeKind::Integer},
-            "Catalyst ingress GROUPING requires a single grouping column and PG INTEGER output");
-        const auto argument = scalar(marker->children[0],input);
-        require(argument->semantic_equals(*groups[0]), "Catalyst ingress GROUPING argument is not its grouping key");
-        if (!grouping_slot_) {
-            const auto flag = c::NodeFactory<c::Alias>::make(access,c::NodeFactory<c::Grouping>::make(access,groups[0]),"__native_grouping_flag");
-            grouping_slot_ = flag->to_attribute();outputs.push_back(flag);
+    // GROUPING may occur inside expressions and in HAVING/ORDER BY. Keep
+    // one output identity per bound descriptor, within this Aggregate only.
+    std::function<void(const Expression &)> collect_grouping = [&](const Expression &marker) {
+        if (!marker) return;
+        consume_entries(1);
+        if (marker->kind != ExpressionKind::Scalar || marker->name != "__cspark_native_grouping") {
+            for (const auto &child : marker->children) collect_grouping(child);
+            return;
         }
-    }
+        require(block.aggregation && !marker->children.empty() && marker->children.size()<=31 && !marker->nullable && !marker->relation_id && !marker->column_id &&
+            marker->qualifier.empty() && !marker->integer && marker->type == DataType{TypeKind::Integer},
+            "Catalyst ingress GROUPING requires a grouping expression and PG INTEGER output");
+        for (const auto &entry : grouping_outputs_)
+            if (same_group_descriptor(marker,entry.first)) return;
+        c::LogicalPlan::Attributes slots;
+        for (const auto &child:marker->children) {
+            const auto argument=scalar(child,input);
+            require(std::any_of(groups.begin(),groups.end(),[&](const auto &group) {
+                return argument->semantic_equals(*group);
+            }), "Catalyst ingress GROUPING argument is not its grouping key");
+            c::Expression::Ptr bit=block.grouping_sets.empty()?
+                c::Expression::Ptr(c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(0))):
+                c::Expression::Ptr(c::NodeFactory<c::Grouping>::make(access,argument));
+            const auto flag=c::NodeFactory<c::Alias>::make(access,bit,
+                "__native_grouping_flag_"+std::to_string(outputs.size()));
+            slots.push_back(flag->to_attribute());outputs.push_back(flag);
+        }
+        grouping_outputs_.emplace_back(marker,std::move(slots));
+    };
+    for (const auto &projection : block.projections) collect_grouping(projection.expression);
+    collect_grouping(block.having);
+    for (const auto &order : block.order) collect_grouping(order.expression);
+    for (const auto &key : block.distinct_on) collect_grouping(key);
     if (!block.grouping_sets.empty()) {
-        const auto grouping = c::NodeFactory<c::GroupingSets>::make(access,c::BaseGroupingSets::Groups{{groups[0]}, {}});
+        c::BaseGroupingSets::Groups selected;
+        for (const auto &indices : block.grouping_sets) {
+            c::Expression::Children selected_group;
+            for (const auto index : indices) {
+                require(index < groups.size(), "Catalyst ingress GROUPING SETS index is outside its grouping scope");
+                selected_group.push_back(groups[index]);
+            }
+            selected.push_back(std::move(selected_group));
+        }
+        // Keep the declared key order even when the first set omits a key.
+        // Duplicate set occurrences remain ordered; source lowering owns gid
+        // masks and duplicate-position keys.
+        const auto grouping = c::NodeFactory<c::GroupingSets>::make(access,std::move(selected),groups);
         groups = {grouping};
     }
     return c::NodeFactory<c::Aggregate>::make(access, std::move(groups),std::move(outputs),child);

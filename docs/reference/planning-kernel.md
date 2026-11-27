@@ -571,20 +571,29 @@ WHERE 与 Join ON 使用同一已认证 scalar/比较构造和实际字段作用
 
 ### NativeQuery grouping sets 的 LP 接入
 
-以下为本轮尚未发布的 LP 源码草稿；已发布状态与必要差异以[两层对账](#bound-pg-lp-coverage)为准。
+本单元补齐标准 Aggregate 的入口，不扩 NativeQuery 协议，不改变 PP/执行资格。
+绑定后入口按 `NativeQueryBlock.groups` 声明顺序和 `grouping_sets` 索引列表构造标准
+`GroupingSets`，保留多键、计算键、重复集合及空集合，不再限定 `((key), ())`。
+原始 GroupingSets 是待必要分析降低的标准占位表达式，不能据此宣称原始树已 resolved。
+HAVING 沿 Aggregate 输出绑定；key-only 分组、未公开引用的聚合槽，以及无键/无函数的
+全局 Aggregate 均保留，不补造 COUNT。
 
-绑定后入口按 `NativeQueryBlock.groups` 的声明顺序及 `grouping_sets` 的索引列表构造
-永久 `GroupingSets`，保留多键、计算键、重复集合和空集合；不再硬编码 `((key), ())`。
-HAVING 沿 Aggregate 实际输出绑定。`GROUPING` 在投影、HAVING、ORDER BY 和 DISTINCT ON
-表达式中递归收集；多参数依次用原生绑定的位移/或组合单参数位，随后转换为 PG INTEGER。
-普通 GROUP BY 的合法 GROUPING 参数对应常量零，分组集中的位仍由原 grouping lowering 产生。
+`GROUPING` 在投影、HAVING、ORDER BY 中递归收集，逐参数引用标准 Grouping 输出，
+用标准 ShiftLeft/BitwiseOr 组合，再经原生绑定转换为 PG INTEGER；右端参数对应最低位。
+普通 GROUP BY 的合法参数对应常量零。收集器也预留 distinct_on 表达式遍历，
+但 DISTINCT ON 整体入口仍是独立待交付项，不能据此认定已接通。
 
-复用 `NativeReadSession` 已有 `lower_native_grouping_sets`，非空集合沿固定 Spark
-4.0.1 ResolveGroupingAnalytics 的原生 `Expand → Aggregate` 构造；空集合仍按现有
-DuckDB 空输入全局聚合合同分支处理，不改变其重复求值资格、类型门禁或执行协议。
-本包补的是入口，不宣称全部下游类型、DISTINCT/FILTER、窗口或 AQE 组合已验收。
-`catalyst_query_ingress` 增加计算键、多键/重复/空集合、HAVING、key-only 和独立
-GROUPING 槽的 LP 断言；运行状态以本次 runner 报告为准，未取得成功报告前均为待验证。
+依据固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+`grouping.scala`、`Analyzer.scala::ResolveGroupingAnalytics.constructAggregate` 和
+`AnalysisSuite.scala` 的分组分析断言；PG 17.4 / `REL_17_4` 的
+`execExprInterp.c::ExecEvalGroupingFunc` 及 `regress/sql/groupingsets.sql`。
+本地 Grouping 保留已有原生 BIGINT 合同，PG int4 差异在输出表达式转换。
+复用 `lower_native_grouping_sets` 的必要降低；其 grouping-id 位宽、共享求值资格及
+函数/类型覆盖仍有边界，不把入口放开等同于任意大分组家族或所有表达式组合已经闭合。
+
+`catalyst_query_ingress` 补充多键、集合顺序、重复/空集合、HAVING、key-only、
+多参数位序、普通分组零值、全局空输出与非法参数的结构断言源码。
+仅静态审查，不编译、不运行测试；下游执行和 AQE 未在本单元验证。
 
 <a id="bound-pg-lp-coverage"></a>
 ### 已绑定 PG 查询到标准 LP：两层对账
@@ -814,6 +823,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 证据缺口；扩展最小性 | 三个本轮 provider 定义及 frame API 已写，但标准组合替代与精确必要子集未完成 | 按上节逐类核最小性，保留必要差异、收回不必要扩展，再作为独立算子单元发布 |
+| LP-BOUND-13 | 已接线；Aggregate/grouping，运行未验 | 保留声明键序与完整集合列表，接 HAVING、多参数 GROUPING、key-only/空全局 Aggregate；不扩协议 | 标准节点/位序结构断言与静态审查；聚合函数/类型、grouping-id 位宽及共享求值组合仍归 LP-BOUND-07/10，不等同于全域完成 |
 | LP-BOUND-12 | 已接线；VALUES，运行未验 | 标准 inline-table 的 foldable 合同保留；PG 非恒定行用 Project/OneRowRelation/Union，evaluator 仅决定可选常量物化 | 结构断言与静态审查；相关 VALUES 归 LP-BOUND-03，未知函数/类型归 LP-BOUND-07；不以 PP 能力作为准入条件 |
 | LP-BOUND-11 | 已接线；描述/输出，运行未验 | PG 零列 SELECT 复用既有 Project/OneRowRelation；去掉输出/派生 Schema 非空门禁，保留存储及来源 Schema 校验 | 独立交付零列查询、派生输入及零列集合操作的 DTO/ABI/LP 接线；结构断言已补、静态审查，不编译不运行；执行不在本子项范围 |
 | LP-BOUND-10 | 证据缺口；组合与输出合同 | 节点字段已映射不等于所有 PG 组合等价；复杂 Join/隐藏字段/注释/CTE 共享尚未全证 | 针对各映射补结构级输入/输出/作用域断言及静态审查；遵守不编译、不运行测试，不用 PP/执行阻止 LP 接入 |

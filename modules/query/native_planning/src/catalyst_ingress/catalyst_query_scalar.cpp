@@ -1,4 +1,5 @@
 #include "catalyst_query_builder.hpp"
+#include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 #include <duckdb/main/connection.hpp>
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
@@ -179,20 +180,32 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         throw std::invalid_argument("Catalyst ingress window slot escapes its input scope");
     }
     if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_grouping") {
-        require(grouping_slot_ && std::any_of(visible.begin(),visible.end(),[&](const auto &field) {
-            return field->expr_id() == grouping_slot_->expr_id();}), "Catalyst ingress GROUPING escapes its aggregate scope");
-        require(value->type.kind == TypeKind::Integer, "Catalyst ingress GROUPING output type");
-        // PG's existing GROUPING descriptor is int4. Native GROUPING stays
-        // BIGINT; DuckDB owns the explicit output-boundary conversion.
+        const auto found = std::find_if(grouping_outputs_.begin(),grouping_outputs_.end(),[&](const auto &entry) {
+            return same_group_descriptor(value,entry.first);
+        });
+        require(found != grouping_outputs_.end(), "Catalyst ingress GROUPING has no bound aggregate slot");
+        c::Expression::Ptr result;
+        for (const auto &slot:found->second) {
+            const auto field=std::find_if(visible.begin(),visible.end(),[&](const auto &candidate) {
+                return candidate->expr_id()==slot->expr_id();
+            });
+            require(field!=visible.end(),"Catalyst ingress GROUPING escapes its aggregate scope");
+            if (!result) result=*field;
+            else {
+                result=bind_native_binary_arithmetic(connection_,c::NodeFactory<c::ShiftLeft>::make(access,result,
+                    c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(1))));
+                result=bind_native_binary_arithmetic(connection_,c::NodeFactory<c::BitwiseOr>::make(access,result,*field));
+            }
+        }
         return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
-            c::NodeFactory<c::Cast>::make(access,grouping_slot_,d::LogicalType::INTEGER));
+            c::NodeFactory<c::Cast>::make(access,result,d::LogicalType::INTEGER));
     }
     if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_aggregate") {
         require(value->children.empty() && !value->relation_id && !value->column_id && value->integer>0 &&
             uint64_t(value->integer)<=aggregate_slots_.size(),"Catalyst ingress aggregate slot is outside its scope");
         const auto slot=size_t(value->integer);const auto &attribute=aggregate_slots_.at(slot-1);
         for (const auto &candidate:visible) if (candidate->expr_id()==attribute->expr_id()) {
-            used_aggregate_slots_.insert(slot);return candidate;
+            return candidate;
         }
         throw std::invalid_argument("Catalyst ingress aggregate slot escapes its input scope");
     }
