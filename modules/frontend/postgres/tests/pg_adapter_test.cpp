@@ -446,8 +446,11 @@ int main(){
                 for(const auto &value:{"1.500","0.125",""}){lexeme.value=value;Handle bound(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(bound) && lemo_pg_native_signature(range_wire.c_str(),bound.get(),&error),"numeric RANGE scale/NULL changed signature");}
                 lexeme.value="100000000000000000000000000000000000000";Handle too_wide(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(!too_wide,"overwide numeric RANGE accepted");
                 lexeme.value="NaN";Handle nonfinite(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(!nonfinite,"nonfinite numeric RANGE accepted");lexeme.value="1";
-                rank.start_expression=nullptr;LemoPgCalendarOffset interval{};interval.months=1;rank.start_calendar=&interval;
-                Handle calendar_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(calendar_value),error.message);auto calendar_wire=std::string(lemo_pg_plan_wire(calendar_value.get()));interval.operation=1;interval.months=0;
+                rank.start_expression=nullptr;LemoPgCalendarOffset interval{};interval.months=1;interval.days=2;interval.micros=3;rank.start_calendar=&interval;
+                Handle calendar_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(calendar_value),error.message);auto calendar_wire=std::string(lemo_pg_plan_wire(calendar_value.get()));
+                const auto calendar_query=decode_native_query(calendar_wire);const auto &calendar=calendar_query.native_blocks[1].windows[0].start_calendar;
+                check(calendar && calendar->months==1 && calendar->days==2 && calendar->micros==3,"calendar RANGE ABI preserves months, days and microseconds independently");
+                interval.operation=1;interval.months=0;interval.days=0;interval.micros=0;
                 Handle calendar_null(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(calendar_null) && lemo_pg_native_signature(calendar_wire.c_str(),calendar_null.get(),&error),"calendar NULL changed signature");
                 interval.operation=0;interval.infinity=1;Handle infinite(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(!infinite,"infinite interval RANGE accepted");
                 rank.start_calendar=nullptr;rank.frame_unit=0;rank.start=0;

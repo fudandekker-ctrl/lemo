@@ -2377,6 +2377,66 @@ void typed_range_window_lp_ingress(d::Connection &connection) {
     incompatible.native_blocks[0].windows[0].order[0].expression=comparison_expression(">",test::query_column(incompatible,1,"k"),integer_expression(0));
     rejects([&]{(void)build_catalyst_query(connection,incompatible);},"qualified ORDER and offset arithmetic");
 }
+void calendar_range_window_lp_ingress(d::Connection &connection) {
+    const auto fixture=[](const CalendarOffset &offset,unsigned sides,TypeKind type,bool descending) {
+        auto query=test::scan_query_fixture("calendar_range",TableDefinition({},{{1,"k",{type},true}}));query.native_query_version=20;
+        NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
+        call.order={{test::query_column(query,1,"k"),descending,true}};call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
+        const CalendarOffset day{0,1,0};call.start_calendar=sides&1?offset:day;call.end_calendar=sides&2?offset:day;
+        query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});return query;
+    };
+    CalendarOffset null;null.operation=1;
+    for(const auto &offset:std::vector<CalendarOffset>{{1,0,0},{0,40,0},{0,0,1},{1,2,3},{0,0,0},
+            {INT32_MAX,INT32_MAX,INT64_MAX},null})for(unsigned sides:{1u,2u,3u})
+        for(const auto type:{TypeKind::Date,TypeKind::Timestamp})for(bool descending:{false,true}) {
+        const auto query=decode_native_query(encode_native_query(fixture(offset,sides,type,descending)));
+        const auto plan=build_catalyst_query(connection,query);
+        const auto window=planning_cast<const c::Window>(planning_cast<const c::Project>(plan)->child());
+        const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(window->window_expressions()[0])->child());
+        const auto spec=expression->window_spec();const auto frame=planning_cast<const c::SpecifiedWindowFrame>(spec->frame_specification());
+        check(plan->resolved() && frame && frame->native_range_semantics() && spec->binding_matches_input() && spec->native_binding()->accepted,
+            "calendar RANGE retains a standard frame with qualified original ORDER arithmetic");
+        const auto boundary=[&](const c::Expression::Ptr &value,bool selected,bool preceding) {
+            const auto literal=planning_cast<const c::Literal>(value);
+            check(literal && literal->data_type()==d::LogicalType::INTERVAL,"calendar endpoint retains its native INTERVAL type");
+            const auto expected=selected?offset:CalendarOffset{0,1,0};
+            check(literal->value().IsNull()==(expected.operation==1),"calendar NULL remains typed rather than zero/current row");
+            if(expected.operation==1)return;
+            const auto interval=literal->value().GetValue<d::interval_t>();const int sign=preceding?-1:1;
+            check(interval.months==sign*expected.months && interval.days==sign*expected.days && interval.micros==sign*expected.micros,
+                "native sign preparation preserves separate month/day/microsecond components");
+        };
+        boundary(frame->lower(),sides&1,true);boundary(frame->upper(),sides&2,false);
+        check(spec->order_spec()[0]->data_type()==decode_duckdb_type({type}) &&
+            window->order_spec()[0]->direction().is_ascending()==!descending && plan->missing_input().empty(),
+            "calendar LP does not eagerly rewrite the actual ORDER domain or identity");
+        check(native_basic_window_frame_supported(*frame,true)==(offset.operation!=1),
+            "existing consumer accepts fixed interval directions while NULL remains a downstream refusal");
+    }
+    CalendarOffset expression;expression.operation=2;expression.arguments={{1,0,0},{0,1,0}};
+    for(const auto &offset:std::vector<CalendarOffset>{{-1,0,0},{1,-1,0},{0,1,-1},expression})
+        rejects([&]{(void)build_catalyst_query(connection,fixture(offset,3,TypeKind::Date,false));},"calendar RANGE");
+    rejects([&]{(void)build_catalyst_query(connection,fixture({1,0,0},3,TypeKind::BigInt,false));},"qualified ORDER and offset arithmetic");
+    auto mixed=fixture({1,0,0},3,TypeKind::Date,false);
+    mixed.native_blocks[0].windows[0].end_calendar.reset();
+    mixed.native_blocks[0].windows[0].end_expression=cast_expression(integer_expression(1),{TypeKind::Integer});
+    const auto mixed_plan=build_catalyst_query(connection,decode_native_query(encode_native_query(mixed)));
+    const auto mixed_window=planning_cast<const c::Window>(planning_cast<const c::Project>(mixed_plan)->child());
+    const auto mixed_spec=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(mixed_window->window_expressions()[0])->child())->window_spec();
+    check(mixed_spec->native_binding()->offset_type==d::LogicalType::INTERVAL &&
+        mixed_spec->native_binding()->second_offset_type==d::LogicalType::INTEGER,
+        "calendar and integer endpoints retain independent qualified DATE arithmetic domains");
+    mixed.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::CurrentRow;
+    rejects([&]{(void)build_catalyst_query(connection,mixed);},"without exclusion");
+    // A native-only counterexample for calendar semantics, not LP execution:
+    // March 31 minus one month includes Feb 29, unlike minus thirty days.
+    const std::string seed="WITH t(k) AS (VALUES (DATE '2024-02-29'),(DATE '2024-03-01'),(DATE '2024-03-31')) ";
+    auto oracle=connection.Query(seed+"SELECT count(*) OVER (ORDER BY k RANGE BETWEEN INTERVAL '1 month' PRECEDING AND CURRENT ROW),"
+        "count(*) OVER (ORDER BY k RANGE BETWEEN INTERVAL '30 days' PRECEDING AND CURRENT ROW) FROM t ORDER BY k");
+    check(!oracle->HasError(),"independent month/day RANGE counterexample binds");const auto chunk=oracle->Fetch();
+    check(chunk && chunk->size()==3 && chunk->GetValue(0,2).GetValue<int64_t>()==3 && chunk->GetValue(1,2).GetValue<int64_t>()==2,
+        "calendar month offsets cannot be normalized to a fixed thirty-day interval");
+}
 void null_range_window_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
     const auto fixture=[&](const Expression &offset,unsigned sides) {
@@ -5586,7 +5646,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"merged_join_columns",merged_join_columns},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"groups_window_lp_ingress",groups_window_lp_ingress},{"groups_null_offsets",groups_null_offsets},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"typed_range_window_lp_ingress",typed_range_window_lp_ingress},{"null_range_window_lp_ingress",null_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"groups_window_lp_ingress",groups_window_lp_ingress},{"groups_null_offsets",groups_null_offsets},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"typed_range_window_lp_ingress",typed_range_window_lp_ingress},{"calendar_range_window_lp_ingress",calendar_range_window_lp_ingress},{"null_range_window_lp_ingress",null_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"lateral_lp_ingress",lateral_lp_ingress},{"lateral_values_lp_ingress",lateral_values_lp_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;

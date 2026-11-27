@@ -51,7 +51,8 @@ private:
             c::AttributePtr replacement={});
     c::LogicalPlan::Ptr selection_terminal(const NativeQueryBlock &,execution::PlanningBorrow<const c::Project>);
     c::LogicalPlan::Ptr terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project);
-    c::Expression::Ptr range_window_boundary(NativeWindowBoundary, const Expression &);
+    c::Expression::Ptr range_window_boundary(NativeWindowBoundary, const Expression &,
+        const std::optional<CalendarOffset> & = {});
     c::LogicalPlan::Ptr window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child);
     c::LogicalPlan::Ptr aggregate(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child);
     void coerce_comparison_inputs(c::Expression::Ptr &left, c::Expression::Ptr &right,

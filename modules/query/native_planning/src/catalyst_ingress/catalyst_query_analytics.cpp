@@ -94,10 +94,25 @@ c::Expression::Ptr row_window_boundary(NativeWindowBoundary boundary, uint64_t o
 }
 } // namespace
 
-c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary, const Expression &offset) {
+c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary, const Expression &offset,
+        const std::optional<CalendarOffset> &calendar) {
     if (boundary != NativeWindowBoundary::Preceding && boundary != NativeWindowBoundary::Following)
         return row_window_boundary(boundary,0);
     auto access = execution::CurrentAccess::get();
+    if(calendar) {
+        require(!offset && !calendar->infinity && calendar->operation<=1 && calendar->arguments.empty() && !calendar->factor,
+            "Catalyst ingress calendar RANGE requires a frozen finite literal or NULL");
+        require(calendar->months>=0 && calendar->days>=0 && calendar->micros>=0,
+            "Catalyst ingress calendar RANGE requires nonnegative components with a fixed direction");
+        auto literal=c::NodeFactory<c::Literal>::make(access,calendar->operation==1?d::Value(d::LogicalType::INTERVAL):
+            d::Value::INTERVAL(calendar->months,calendar->days,calendar->micros));
+        if(calendar->operation==1 || boundary==NativeWindowBoundary::Following)return literal;
+        const auto negative=bind_native_unary_arithmetic(connection_,c::NodeFactory<c::UnaryMinus>::make(access,literal));
+        // Keep months/days/micros separate. Native negation must not replace
+        // calendar arithmetic with a fixed number of days or microseconds.
+        return c::NodeFactory<c::Literal>::make(access,
+            CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(negative));
+    }
     require(bool(offset),"Catalyst ingress RANGE offset is missing");
     // Do not freeze arbitrary expressions or move their error/evaluation
     // timing into adaptation. Numeric literals, proven range-safe signed
@@ -215,10 +230,10 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             (call.end==NativeWindowBoundary::CurrentRow || call.end==NativeWindowBoundary::UnboundedFollowing) &&
             call.exclusion==NativeWindowExclusion::NoOthers && !call.start_offset && !call.end_offset &&
             !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar;
-        const bool numeric_range=call.frame_unit==NativeWindowFrameUnit::Range &&
-            call.exclusion==NativeWindowExclusion::NoOthers && !call.start_calendar && !call.end_calendar;
-        require(ignores_frame || static_rows || static_groups || numeric_range,
-            "Catalyst ingress Window requires a frozen ROWS/GROUPS or numeric RANGE frame without exclusion");
+        const bool frozen_range=call.frame_unit==NativeWindowFrameUnit::Range &&
+            call.exclusion==NativeWindowExclusion::NoOthers;
+        require(ignores_frame || static_rows || static_groups || frozen_range,
+            "Catalyst ingress Window requires a frozen ROWS/GROUPS or RANGE frame without exclusion");
         // Resolve against the immediate child after Aggregate/HAVING. A
         // group descriptor or aggregate marker may name its actual output
         // slot; raw source columns and Window results cannot escape scope.
@@ -378,10 +393,11 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
                 group_boundary(call.start,lower),group_boundary(call.end,upper));
             frame=frame->with_native_range_semantics();
         }
-        const bool prepare_range = !ignores_frame && numeric_range && !basic_range && !orders.empty();
+        const bool prepare_range = !ignores_frame && frozen_range && !basic_range && !orders.empty();
         if (prepare_range) {
             frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RangeFrame,
-                range_window_boundary(call.start,call.start_expression),range_window_boundary(call.end,call.end_expression));
+                range_window_boundary(call.start,call.start_expression,call.start_calendar),
+                range_window_boundary(call.end,call.end_expression,call.end_calendar));
             frame=frame->with_native_range_semantics();
         }
         c::PlanningBorrow<const c::WindowFrame> actual_frame=frame;
