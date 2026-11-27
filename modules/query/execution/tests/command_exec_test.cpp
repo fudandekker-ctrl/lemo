@@ -32,6 +32,7 @@
 #include "lemo/execution/datasources/v2/drop_index_exec.hpp"
 #include "lemo/execution/datasources/v2/create_index_exec.hpp"
 #include "lemo/execution/datasources/v2/delete_from_table_exec.hpp"
+#include "lemo/execution/datasources/v2/rename_table_exec.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
@@ -1184,6 +1185,94 @@ void delete_from_table_definition(Borrow<Session> session) {
     rejects<std::invalid_argument>([&] { make<Delete>(session, capability, Array::Ptr{}, callback); });
     rejects<std::invalid_argument>([&] { make<Delete>(session, capability, slots, e::UnitFunction0::Ptr{}); });
 }
+class DefinitionStorageLevelFunction final : public e::datasources::v2::StorageLevelFunction0 {
+    using GCArgs = std::tuple<cppgc::Member<const DefinitionTableCatalog>>;
+    friend struct c::NodeFactory<DefinitionStorageLevelFunction>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<DefinitionTableCatalog> captured) { return {access.member(captured)}; }
+public:
+    DefinitionStorageLevelFunction(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : StorageLevelFunction0(access), fields_(std::move(args)) {}
+    Result apply() const override { ++calls; return return_level ? Result(lemo::storage::StorageLevel::none()) : std::nullopt; }
+    void Trace(cppgc::Visitor *visitor) const override { StorageLevelFunction0::Trace(visitor); fields_.Trace(visitor); }
+    mutable int calls = 0;
+    mutable bool return_level = false;
+private:
+    c::PlanningFields<cppgc::Member<const DefinitionTableCatalog>> fields_;
+};
+class DefinitionCacheTableFunction final : public e::datasources::v2::CacheTableFunction4 {
+    using GCArgs = std::tuple<cppgc::Member<const e::QueryExecutionSession>, cppgc::Member<const c::LogicalPlan>>;
+    friend struct c::NodeFactory<DefinitionCacheTableFunction>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, e::QueryExecutionSession::Ptr session, c::LogicalPlan::Ptr plan) {
+        return {access.member(session), access.member(plan)};
+    }
+public:
+    DefinitionCacheTableFunction(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : CacheTableFunction4(access), fields_(std::move(args)) {}
+    void apply(e::QueryExecutionSession::Ptr, c::LogicalPlan::Ptr, std::optional<std::string>, lemo::storage::StorageLevel::Ptr) const override { ++calls; }
+    e::QueryExecutionSession::Ptr captured_session() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
+    c::LogicalPlan::Ptr captured_plan() const { return e::CurrentAccess::get().local(fields_.get<1>()); }
+    void Trace(cppgc::Visitor *visitor) const override { CacheTableFunction4::Trace(visitor); fields_.Trace(visitor); }
+    mutable int calls = 0;
+private:
+    c::PlanningFields<cppgc::Member<const e::QueryExecutionSession>, cppgc::Member<const c::LogicalPlan>> fields_;
+};
+void rename_table_definition(Borrow<Session> session) {
+    using Rename = e::datasources::v2::RenameTableExec;
+    using Invalidate = e::datasources::v2::StorageLevelFunction0;
+    using Cache = e::datasources::v2::CacheTableFunction4;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Rename>);
+    static_assert(std::is_same_v<Invalidate::Result, std::optional<lemo::storage::StorageLevel::Ptr>>);
+    static_assert(std::is_same_v<decltype(std::declval<const Cache &>().apply(std::declval<e::QueryExecutionSession::Ptr>(),
+        std::declval<c::LogicalPlan::Ptr>(), std::declval<std::optional<std::string>>(), std::declval<lemo::storage::StorageLevel::Ptr>())), void>);
+    static_assert(!std::is_base_of_v<e::SparkPlan, Invalidate> && !std::is_base_of_v<e::SparkPlan, Cache>);
+    auto access = e::CurrentAccess::get();
+    auto catalog = make<DefinitionTableCatalog>("catalog");
+    auto capability = access.cast<const c::TableCatalog>(catalog);
+    auto logical = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
+    auto invalidate = make<DefinitionStorageLevelFunction>(catalog);
+    auto cache = make<DefinitionCacheTableFunction>(session, logical);
+    auto old_ident = c::Identifier::of({"a.b", "MixedCase"}, "old_table");
+    auto new_ident = c::Identifier::of({}, "new_table");
+    auto plan = make<Rename>(session, capability, old_ident, new_ident, invalidate, cache);
+    check(access.same_identity(plan->catalog(), catalog) && plan->old_ident()->equals(*old_ident) && plan->new_ident()->equals(*new_ident) &&
+        plan->new_ident()->name_space().empty() && plan->invalidate_cache() == invalidate && plan->cache_table() == cache &&
+        cache->captured_session() == session && cache->captured_plan() == logical && invalidate->to_string() == "<function0>" &&
+        cache->to_string() == "<function4>" && plan->children().empty() && plan->output().empty() && plan->expressions().empty() &&
+        plan->produced_attributes().empty() && plan->references().empty(), "RenameTable keeps five raw fields and both callback signatures without early qualification");
+    auto copied = access.cast<const Rename>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->session() == session &&
+        copied->old_ident()->equals(*old_ident) && copied->new_ident()->name_space().empty() && copied->invalidate_cache() == invalidate &&
+        copied->cache_table() == cache, "RenameTable clone preserves both callbacks and original unqualified destination metadata");
+    auto same = make<Rename>(session, capability, c::Identifier::of({"a.b", "MixedCase"}, "old_table"), c::Identifier::of({}, "new_table"), invalidate, cache);
+    auto other_catalog = make<DefinitionTableCatalog>("catalog");
+    auto other_identity = make<Rename>(session, access.cast<const c::TableCatalog>(other_catalog), old_ident, new_ident, invalidate, cache);
+    auto other_old = make<Rename>(session, capability, c::Identifier::of({"a", "b", "MixedCase"}, "old_table"), new_ident, invalidate, cache);
+    auto qualified_new = make<Rename>(session, capability, old_ident, c::Identifier::of({"a.b", "MixedCase"}, "new_table"), invalidate, cache);
+    auto other_invalidate = make<DefinitionStorageLevelFunction>(catalog);
+    auto other_cache = make<DefinitionCacheTableFunction>(session, logical);
+    auto different_invalidate = make<Rename>(session, capability, old_ident, new_ident, other_invalidate, cache);
+    auto different_cache = make<Rename>(session, capability, old_ident, new_ident, invalidate, other_cache);
+    check(same->fast_equals(*plan) && same->hash_code() == plan->hash_code() && !other_identity->fast_equals(*plan) &&
+        !other_old->fast_equals(*plan) && !qualified_new->fast_equals(*plan) && !different_invalidate->fast_equals(*plan) &&
+        !different_cache->fast_equals(*plan), "RenameTable compares catalog/callback identities and both identifier values independently");
+    const size_t hash = plan->hash_code();
+    invalidate->return_level = true;
+    check(plan->hash_code() == hash && same->fast_equals(*plan) && same->hash_code() == hash && invalidate->calls == 0,
+        "RenameTable never evaluates the optional StorageLevel callback to decide its structural identity");
+    int expression_visits = 0;
+    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
+    check(expression_visits == 0 && mapped->fast_equals(*plan), "RenameTable captured callback plans do not become PP expression fields or children");
+    bool unsupported = false;
+    try { plan->execute_collect(); }
+    catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()).find("RenameTableExec execution is not implemented") != std::string::npos;
+    }
+    check(unsupported && catalog->calls == 0 && other_catalog->calls == 0 && invalidate->calls == 0 && cache->calls == 0 &&
+        other_invalidate->calls == 0 && other_cache->calls == 0, "RenameTable mock never invalidates, renames, reloads or recaches tables");
+    rejects<std::invalid_argument>([&] { make<Rename>(session, Borrow<c::TableCatalog>{}, old_ident, new_ident, invalidate, cache); });
+    rejects<std::invalid_argument>([&] { make<Rename>(session, capability, std::shared_ptr<const c::Identifier>{}, new_ident, invalidate, cache); });
+    rejects<std::invalid_argument>([&] { make<Rename>(session, capability, old_ident, std::shared_ptr<const c::Identifier>{}, invalidate, cache); });
+    rejects<std::invalid_argument>([&] { make<Rename>(session, capability, old_ident, new_ident, Invalidate::Ptr{}, cache); });
+    rejects<std::invalid_argument>([&] { make<Rename>(session, capability, old_ident, new_ident, invalidate, Cache::Ptr{}); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -1203,6 +1292,7 @@ void contracts(){
     drop_index_definition(session);
     create_index_definition(session);
     delete_from_table_definition(session);
+    rename_table_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
