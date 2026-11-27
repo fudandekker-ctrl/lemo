@@ -886,6 +886,47 @@ DuckDB Binder/边界实现、test_boundary_expr.test 的 peer 帧/NULL ROWS 边�
 依用户要求未编译、运行任何测试或实际 PG/PP；原生窗口 NULL 执行资格、一般初始化、
 EXCLUDE/日历及完整组合仍归 LP-BOUND-09/10，父目标未关闭。
 
+<a id="bound-remainder"></a>
+### MOD / Remainder（LP-BOUND-78，源码已接，运行未验）
+
+PG 已有 mod/余数白名单接标准 Remainder/DivModLike/BinaryArithmetic：保二元数值
+输入、nullable=true、evalMode、ANSI failOnError、% symbol、mod FUNC_ALIAS 的 SQL
+打印、换子与非交换身份。原生类型/DECIMAL 结果由固定 DuckDB 绑定，未复制 Spark 的
+精度公式或 JVM integral.rem；不新增协议/SDK/PP。现入口选 ANSI 描述，LEGACY/TRY
+绑定仍明确拒绝，不把原生配置混同为 Spark 的旧模式实现。
+
+在既有固定 intrinsic 表追加 OperatorModuloFun；沿原绑定保真实 literal/计算类型
+探针、显式原生 Cast 及原始参数事实。Remainder 另冻结 ieee_floating_point_ops 和
+error_on_division_by_zero；两项参与身份/hash，恢复前必须一致，其它算术种类沿原值。
+整数最小值 % -1 按固定 BinaryNumericDivideWrapper 报 Overflow，保留与 Spark 的
+差异；浮点 IEEE 开启时按 fmod 保 NaN，关闭后按除零设置报错或 NULL，整数除零也
+按原生设置。新增节点不获交换/重结合资格，错误候选域沿既有 barrier 保留。
+
+编译前认证私有算术定义/设置，再编译真实参数。实际参数通过已认证 system.main.%
+选中 overload 的原生 Binder，保 constant-NULL 裁剪与 FoldConstantArgument 行为；
+非 NULL 调用保冻结内核和 bind data，只移入原生实际绑定后的两个参数，不凭准备后的
+DOUBLE 参数重新选择另一种计算规则。结果域或参数域变化明确拒绝，不引入 C++ 余数
+计算或 NULL 行求值器。两 read/共同类型探针沿现有 BinaryArithmetic 的私有资格，
+不编译真实子查询；PG provisional NUMERIC 沿既有数值交接保原生 DECIMAL scale。
+
+明确下游边界：某些 DECIMAL 范围需 DuckDB 转 DOUBLE，LP 绑定事实记录该真实域；
+旧原生快照按准备后的参数类型恢复时若失去 DECIMAL 内核身份，既有 restored-kernel
+资格明确拒绝，不能宣称这种下游路径已接通。此项不扩 PP 快照/协议来修补该缺口。
+
+实际核读 Spark 4.0.1 固定提交 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的
+arithmetic.scala::Remainder/DivModLike、ArithmeticExpressionSuite 的余数/类型/错误场景、
+FunctionRegistry 的 mod/% 注册；DuckDB 2.0.0 固定包 arithmetic.cpp 的 OperatorModuloFun、
+DecimalModuloResolveTypes、DecimalArithmeticResultType、BindDivisionByZero/
+BindBinaryFloatingPoint 与 zero/overflow wrappers，numeric_binary_operators.hpp、
+operator_functions.hpp、test_mod.test、function_binder.cpp 和 FunctionSerializer/
+BoundFunctionExpression 的参数/恢复合同。采用源节点结构，实际求值与配置按 DuckDB。
+
+新增 remainder_lp_ingress 断言源码覆盖四组 IEEE/除零设置、独立负数/余数/分数/
+signed zero/NULL 双向裁剪及原生类型对照、除零/整数溢出、设置漂移的 compile/read
+拒绝、单次真实行槽、literal 事实失效、错误 kind/模式拒绝、provisional NUMERIC、
+真实 IN 子查询探针、DECIMAL fallback 旧恢复拒绝及输入/arity。未编译、未执行测试；
+全类型/环境/组合/执行与未接下游仍归 LP-BOUND-07/10，父问题未关闭。
+
 <a id="bound-numeric-trunc"></a>
 ### 数值 TRUNC / ApplyFunctionExpression（LP-BOUND-77，源码已接，运行未验）
 
@@ -3011,9 +3052,10 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
 | LP-BOUND-05 | 未实现目标；来源描述，入口拒绝已静态核对 | 标准 Sample 字段/输出/校验已承接；实际业务 foreign-table 在固定 PG parse analysis 即拒绝 TABLESAMPLE，非当前静默忽略缺陷；adapter/DTO 仍无 method/args/repeatable | [逐项证据与拒绝边界](#bound-sample-admission)；新增具体诊断/嵌套/空消费者断言源码未运行；实际接线需保方法/表达式/种子，SYSTEM 不冒充行采样 |
 | LP-BOUND-06 | 部分接线+未实现目标；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；真实递归缺描述且入口明确拒绝，无自引用 WITH RECURSIVE 复用普通 CTE（LP-BOUND-58）；SEARCH/CYCLE 与完整相关/易变组合未闭合 | 先按固定 PG CTE 和 Spark Def/Ref/Loop 合同明确递归描述/作用域扩展及必要确认，再补 adapter/LP 接线与结构断言；不把节点定义当入口完成 |
-| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76；数值 TRUNC 见 LP-BOUND-77；仍缺 mod 共 1 名（其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
+| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-78 | 已接线；MOD 标准 Remainder，运行未验 | 固定原生余数/类型协调、IEEE/除零冻结事实、实际 NULL 裁剪及非交换身份；不扩协议/PP | 四组设置/独立值/类型/极值/NULL/错误/行槽/改写/子查询与拒绝断言源码已补，未运行；DECIMAL fallback 旧快照拒绝及全类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-77 | 已接线；数值 TRUNC 专用 ApplyFunctionExpression，运行未验 | 固定原生数值内核/DECIMAL 冻结精度与 bind data、primitive 动态精度及 NULL 裁剪，provisional 类型交接；不冒充 TruncDate，不扩协议/PP | codec/独立值/极值/NULL/DECIMAL/行槽/冻结改写/子查询/拒绝断言源码已补，未运行；全类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-76 | 已接线；固定字段/DATE EXTRACT，运行未验 | 标准 Extract、原生 NULL 裁剪及固定字段一元 BIGINT/DOUBLE、私有重绑资格和公共 NUMERIC Cast；不扩协议/PP | codec/独立值/类型/NULL/错误/行槽/改写/真正规则/子查询/拒绝与 SDK 导出断言源码已补，未运行；其它时间输入及全类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-75 | 节点描述已迁入；Extract 主构造，DATE adapter 见 LP-BOUND-76 | field/source 独立 GC 参数、replacement 唯一分析孩子、SQL alias/身份/换子与既有剥离；不扩 PP/协议 | 元数据/单孩子/未解析原参数/引用/身份/SQL/换子/真正规则与拒绝断言源码已补，未运行；DATE 常量敏感绑定与公共类型交接见 LP-BOUND-76，其余类型/执行仍归 LP-BOUND-07/10 |

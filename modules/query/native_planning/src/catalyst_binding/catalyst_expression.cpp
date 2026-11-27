@@ -1631,6 +1631,12 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         if (!date->resolved()) throw std::invalid_argument("DateSub requires DATE and prepared day count");
         result = bind_native_date_days(connection_, true, compile_child(date->start_date()), compile_child(date->days()));
         if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow()) result=d::ExpressionBarrier::Wrap(std::move(result));
+    } else if (auto remainder = access.cast<const c::Remainder>(expression)) {
+        (void)restore_native_binary_arithmetic(connection_,*remainder);
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        for(const auto &child:remainder->children())arguments.push_back(compile_child(child));
+        result=compile_native_remainder(connection_,*remainder,std::move(arguments));
+        if((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())result=d::ExpressionBarrier::Wrap(std::move(result));
     } else if (auto arithmetic = access.cast<const c::BinaryArithmetic>(expression)) {
         result = restore_native_binary_arithmetic(connection_, *arithmetic);
         if(arithmetic->eval_mode()==c::EvalMode::Try || c::is_bitwise_arithmetic(arithmetic->kind())) {

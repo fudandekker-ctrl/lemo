@@ -132,6 +132,7 @@ const char *binary_name(c::BinaryArithmeticKind kind) {
     case c::BinaryArithmeticKind::Multiply: return "*";
     case c::BinaryArithmeticKind::IntegralDivide: return "//";
     case c::BinaryArithmeticKind::Divide: return "/";
+    case c::BinaryArithmeticKind::Remainder: return "%";
     case c::BinaryArithmeticKind::BitwiseAnd: return "&";
     case c::BinaryArithmeticKind::BitwiseOr: return "|";
     case c::BinaryArithmeticKind::BitwiseXor: return "xor";
@@ -147,6 +148,7 @@ d::unique_ptr<d::Expression> bind_binary_template(d::Connection &connection, c::
             case c::BinaryArithmeticKind::Add: return d::OperatorAddFun::GetFunctions();
             case c::BinaryArithmeticKind::Subtract: return d::OperatorSubtractFun::GetFunctions();
             case c::BinaryArithmeticKind::Multiply: return d::OperatorMultiplyFun::GetFunctions();
+            case c::BinaryArithmeticKind::Remainder: return d::OperatorModuloFun::GetFunctions();
             case c::BinaryArithmeticKind::BitwiseAnd:
             case c::BinaryArithmeticKind::BitwiseOr:
             case c::BinaryArithmeticKind::BitwiseXor:
@@ -209,7 +211,7 @@ class BinaryDefinition final : public c::NativeBinaryArithmeticDefinition {
     using Fields = c::PlanningFields<c::BinaryArithmeticKind, c::QualifiedNative<std::vector<c::AnnotatedType>>,
         c::QualifiedNative<std::vector<c::AnnotatedType>>, c::QualifiedNative<std::vector<std::optional<d::Value>>>,
         c::QualifiedNative<std::vector<NativeExpressionSnapshot>>, c::QualifiedNative<c::AnnotatedType>,
-        c::QualifiedNative<NativeExpressionSnapshot>, bool, std::string, c::EvalMode>;
+        c::QualifiedNative<NativeExpressionSnapshot>, bool, std::string, c::EvalMode, bool, bool>;
     struct GCArgs {
         Fields fields;
         explicit GCArgs(Fields &&f) noexcept : fields(std::move(f)) {}
@@ -220,12 +222,12 @@ class BinaryDefinition final : public c::NativeBinaryArithmeticDefinition {
     friend struct c::NodeFactory<BinaryDefinition>;
     static Prepared prepare(c::PlanningOwnerAccess &, c::BinaryArithmeticKind kind, std::vector<c::AnnotatedType> arguments,
         std::vector<c::AnnotatedType> original_types, std::vector<std::optional<d::Value>> literals,
-        std::vector<NativeExpressionSnapshot> probes, NativeExpressionSnapshot snapshot, bool null_intolerant, c::EvalMode mode) {
+        std::vector<NativeExpressionSnapshot> probes, NativeExpressionSnapshot snapshot, bool null_intolerant, c::EvalMode mode, bool ieee, bool zero_error) {
         c::AnnotatedType result(snapshot.properties.type);
         auto debug_name = binary_name(kind);
         Fields fields(std::make_tuple(kind, c::qualify_native(std::move(arguments)), c::qualify_native(std::move(original_types)),
             c::qualify_native(std::move(literals)), c::qualify_native(std::move(probes)), c::qualify_native(std::move(result)),
-            c::qualify_native(std::move(snapshot)), null_intolerant, std::move(debug_name), mode));
+            c::qualify_native(std::move(snapshot)), null_intolerant, std::move(debug_name), mode, ieee, zero_error));
         return {GCArgs(std::move(fields))};
     }
 public:
@@ -266,13 +268,17 @@ public:
     bool can_reassociate() const override { return false; }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *value = dynamic_cast<const BinaryDefinition *>(&other);
-        if (!value || stored_kind() != value->stored_kind() || stored_mode() != value->stored_mode() || stored_arguments() != value->stored_arguments() || stored_original_types() != value->stored_original_types() || !(stored_result() == value->stored_result()) ||
+        if (!value || fields_.get<10>()!=value->fields_.get<10>() || fields_.get<11>()!=value->fields_.get<11>() || stored_kind() != value->stored_kind() || stored_mode() != value->stored_mode() || stored_arguments() != value->stored_arguments() || stored_original_types() != value->stored_original_types() || !(stored_result() == value->stored_result()) ||
             stored_null_intolerant() != value->stored_null_intolerant() || !same_snapshot(stored_snapshot(), value->stored_snapshot()) || stored_probes().size() != value->stored_probes().size()) return false;
         for (size_t i = 0; i < stored_probes().size(); ++i) if (!same_snapshot(stored_probes()[i], value->stored_probes()[i])) return false;
         return true;
     }
-    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()) ^ (static_cast<size_t>(stored_mode()) << 8); }
+    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()) ^ (static_cast<size_t>(stored_mode()) << 8) ^ (static_cast<size_t>(fields_.get<10>())<<16) ^ (static_cast<size_t>(fields_.get<11>())<<17); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
+        if(stored_kind()==c::BinaryArithmeticKind::Remainder &&
+                (d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context)!=fields_.get<10>() ||
+                 d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context)!=fields_.get<11>()))
+            throw std::invalid_argument("Remainder native settings changed; rebinding required");
         d::vector<d::unique_ptr<d::Expression>> probes;
         for (const auto &snapshot : stored_probes()) probes.push_back(restore_native_expression(connection, snapshot));
         auto current = bind_binary_template(connection, stored_kind(), std::move(probes));
@@ -357,6 +363,9 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
         const auto *constant = dynamic_cast<const c::Literal *>(child.operator->());
         literals.push_back(constant && !bitwise ? std::optional<d::Value>(constant->value()) : std::nullopt);
         if (!expression->input_type().accepts_type(child->data_type())) throw std::invalid_argument("binary arithmetic requires prepared source input family");
+        if(expression->kind()==c::BinaryArithmeticKind::Remainder &&
+                (!child->data_type().IsComplete() || child->data_type().HasAlias() || child->data_type().HasExtensionInfo() || child->type_annotations()))
+            throw std::invalid_argument("Remainder requires plain complete numeric inputs");
         if (bitwise && (child->data_type().HasAlias() || child->data_type().HasExtensionInfo() || child->type_annotations()))
             throw std::invalid_argument("binary bitwise arithmetic requires qualified signed integer inputs");
         // Bitwise operations retain the operand width, including typed
@@ -385,7 +394,9 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
     }
     normalize_binary(*native, arguments);
     auto definition = c::NodeFactory<BinaryDefinition>::make(access, expression->kind(), arguments, std::move(original_types), std::move(literals), std::move(probe_snapshots),
-        snapshot_native_expression(connection, *native), native->PropagatesNullValues(), expression->eval_mode());
+        snapshot_native_expression(connection, *native), native->PropagatesNullValues(), expression->eval_mode(),
+        expression->kind()==c::BinaryArithmeticKind::Remainder && d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context),
+        expression->kind()==c::BinaryArithmeticKind::Remainder && d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context));
     auto prepared = access.cast<const c::BinaryArithmetic>(expression->with_new_children(children));
     return prepared->with_native_definition(std::move(definition));
 }
@@ -401,6 +412,43 @@ d::unique_ptr<d::Expression> restore_native_binary_arithmetic(d::Connection &con
         result=std::move(attempt);
     }
     return result;
+}
+d::unique_ptr<d::Expression> compile_native_remainder(d::Connection &connection,const c::Remainder &expression,
+        d::vector<d::unique_ptr<d::Expression>> arguments) {
+    auto expected=restore_native_binary_arithmetic(connection,expression);
+    const auto types=expression.function()->input_types();
+    if(arguments.size()!=2)throw std::invalid_argument("Remainder requires two compiled operands");
+    for(size_t i=0;i<2;++i)
+        if(!arguments[i] || !arguments[i]->GetReturnType().EqualsIncludingCollation(types[i].native_type))
+            throw std::invalid_argument("Remainder compiled operand type changed");
+    d::unique_ptr<d::Expression> actual;
+    connection.context->RunFunctionInTransaction([&] {
+        auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,d::QualifiedName("system","main",d::Identifier("%")));
+        if(!entry.internal)throw std::invalid_argument("Remainder requires fixed native builtin");
+        const auto fixed=d::OperatorModuloFun::GetFunctions();d::FunctionBinder binder(*connection.context);d::ErrorData error;
+        const auto selected=binder.BindFunction(entry.name,entry.functions,arguments,{},error);if(!selected.IsValid())error.Throw();
+        const auto wanted=binder.BindFunction(entry.name,fixed,arguments,{},error);if(!wanted.IsValid())error.Throw();
+        const auto &a=entry.functions.GetFunctionByOffset(selected.GetIndex());const auto &b=fixed.GetFunctionByOffset(wanted.GetIndex());
+        if(!(a->GetCallbacks()==b->GetCallbacks()) || !(a->GetProperties()==b->GetProperties()) || !a->GetSignature().IsSameOverload(b->GetSignature()))
+            throw std::invalid_argument("Remainder requires fixed native builtin");
+        // This bind applies DuckDB's default constant-NULL pruning before any
+        // arithmetic. Keep the frozen kernel: prepared DOUBLE operands can
+        // originate from a DECIMAL fallback with different zero/IEEE rules.
+        actual=binder.BindScalarFunction(entry,std::move(arguments),error,true);if(!actual)error.Throw();
+    });
+    if(!actual->GetReturnType().EqualsIncludingCollation(expression.data_type()))
+        throw std::invalid_argument("Remainder compiled result domain changed");
+    if(const auto *constant=dynamic_cast<const d::BoundConstantExpression *>(actual.get())) {
+        if(!constant->GetValue().IsNull())throw std::invalid_argument("Remainder compiled constant changed");
+        return actual;
+    }
+    auto &actual_function=binary_function(*actual);auto &expected_function=binary_function(*expected);
+    for(size_t i=0;i<2;++i) {
+        if(!actual_function.GetChildren()[i]->GetReturnType().EqualsIncludingCollation(types[i].native_type))
+            throw std::invalid_argument("Remainder compiled operand domain changed");
+        expected_function.GetChildrenMutable()[i]=std::move(actual_function.GetChildrenMutable()[i]);
+    }
+    return expected;
 }
 d::unique_ptr<d::Expression> bind_native_date_days(d::Connection &connection, bool subtract,
     d::unique_ptr<d::Expression> start_date, d::unique_ptr<d::Expression> days) {

@@ -21,6 +21,9 @@ execution::PlanningBorrow<const catalyst::BinaryArithmetic> bind_native_binary_a
 // boundary when selected. Compile actual operands outside that boundary.
 duckdb::unique_ptr<duckdb::Expression> restore_native_binary_arithmetic(
     duckdb::Connection &, const catalyst::BinaryArithmetic &);
+// Preserve native constant-NULL pruning while executing the frozen modulo kernel.
+duckdb::unique_ptr<duckdb::Expression> compile_native_remainder(duckdb::Connection &,
+    const catalyst::Remainder &, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>>);
 duckdb::unique_ptr<duckdb::Expression> bind_native_date_days(
     duckdb::Connection &, bool subtract, duckdb::unique_ptr<duckdb::Expression> start_date,
     duckdb::unique_ptr<duckdb::Expression> days);

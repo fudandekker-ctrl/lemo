@@ -164,7 +164,7 @@ protected:
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<UnaryPositive>::make(access, children.at(0)); }
 };
-enum class BinaryArithmeticKind { Add, Subtract, Multiply, IntegralDivide, Divide, BitwiseAnd, BitwiseOr, BitwiseXor };
+enum class BinaryArithmeticKind { Add, Subtract, Multiply, IntegralDivide, Divide, BitwiseAnd, BitwiseOr, BitwiseXor, Remainder };
 inline bool is_bitwise_arithmetic(BinaryArithmeticKind kind) {
     return kind == BinaryArithmeticKind::BitwiseAnd || kind == BinaryArithmeticKind::BitwiseOr ||
         kind == BinaryArithmeticKind::BitwiseXor;
@@ -263,6 +263,31 @@ protected:
     PlanningBorrow<const BinaryArithmetic> rebuild(Ptr left, Ptr right, Definition definition) const override {
         auto access = execution::CurrentAccess::get();
         return NodeFactory<Divide>::make(access, std::move(left), std::move(right), eval_mode(), std::move(definition));
+    }
+};
+class Remainder final : public DivModLike {
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Remainder>;
+    static Prepared prepare(PlanningOwnerAccess &access,Ptr left,Ptr right,EvalMode mode=EvalMode::Ansi,Definition definition={}) {
+        return {{prepare_base(access,std::move(left),std::move(right),mode,std::move(definition),CommutativeOptions{},mode==EvalMode::Ansi)}};
+    }
+public:
+    inline static const TreeNodeTag<std::string> FUNC_ALIAS{"functionAliasName"};
+    Remainder(PlanningOwnerAccess &access,GCArgs &&args) noexcept : DivModLike(access,std::move(args.base)) {}
+    BinaryArithmeticKind kind() const override { return BinaryArithmeticKind::Remainder; }
+    NativeInputType input_type() const override { return NativeInputType::numeric(); }
+    bool fail_on_error() const override { return eval_mode()==EvalMode::Ansi; }
+    std::string symbol() const override { return "%"; }
+    std::string node_name() const override { return "Remainder"; }
+    std::string pretty_name() const override { return get_tag_value(FUNC_ALIAS).value_or("remainder"); }
+    std::string sql() const override {
+        const auto alias=get_tag_value(FUNC_ALIAS).value_or(sql_operator());
+        return alias==sql_operator()?BinaryOperator::sql():alias+"("+left()->sql()+", "+right()->sql()+")";
+    }
+protected:
+    PlanningBorrow<const BinaryArithmetic> rebuild(Ptr left,Ptr right,Definition definition) const override {
+        auto access=execution::CurrentAccess::get();return NodeFactory<Remainder>::make(access,std::move(left),std::move(right),eval_mode(),std::move(definition));
     }
 };
 class IntegralDivide final : public DivModLike {

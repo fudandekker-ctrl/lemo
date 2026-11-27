@@ -1167,6 +1167,15 @@ NamePlaceholder 为 unresolved、不可空、不可fold的 Unevaluable 叶子，
 待办仍由本节与[原规则](catalyst-rules.md#resolve-binary-arithmetic)维护：完整日期/interval 节点、剩余类型coercion（起始值已见[原日期规则](catalyst-rules.md#datetime-operations-coercion)）、SQL函数registry入口、全部类型及原生边界组合需后补；完成条件是原节点/分析合同、native计算及真实上游交接闭合。未支持输入明确拒绝；不以当前两个节点替代整个 datetimeExpressions.scala。
 
 <a id="integral-divide"></a>
+### Remainder 的 MOD 接线
+
+[Remainder](../../modules/query/catalyst/include/lemo/catalyst/expressions/arithmetic.hpp)保固定 Spark
+DivModLike 的二元数值/nullable、mode/failOnError、%/mod SQL alias 与换子身份；类型及
+运算由固定 DuckDB OperatorModuloFun 负责。IEEE/除零设置随绑定冻结，整数极值溢出、
+NULL 裁剪、两 read/类型探针和旧快照不支持的 DECIMAL fallback 拒绝边界见
+[LP-BOUND-78](planning-kernel.md#bound-remainder)。断言源码已补，未编译/运行，不据此
+宣称 LEGACY/TRY、全类型或下游快照已经完成。
+
 ### DivModLike / IntegralDivide 原结构与 native 整除
 
 [IntegralDivision owner](catalyst-rules.md#integral-division-type-coercion)统一维护固定源位置、精确三种整数提升、DivModLike/IntegralDivide节点与原生资格/待办、验证报告。永久结构沿BinaryArithmetic保留nullable=true、固定BIGINT结果、mode/overflow和内部 `/`/SQL `div`区别；native provider的固定返回域受节点验证。普通Add/Subtract/Multiply继续走原绑定与证明，IntegralDivide绝不获得交换/重结合资格。

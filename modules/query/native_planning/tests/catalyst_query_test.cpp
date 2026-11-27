@@ -62,6 +62,7 @@
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <iostream>
+#include <duckdb/main/settings.hpp>
 namespace {
 using namespace lemo;
 namespace c=lemo::catalyst;
@@ -4400,6 +4401,95 @@ void left_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),integer_expression(2)})));},"plain VARCHAR");
 }
+void remainder_lp_ingress(d::Connection &connection) {
+    const auto text=[](const std::string &s)->Expression{BoundExpression e{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};e.name=s;return std::make_shared<const BoundExpression>(e);};
+    const auto call=[](std::vector<Expression> args,DataType type)->Expression{BoundExpression e{ExpressionKind::Scalar,type,true};e.name="mod";e.children=std::move(args);return std::make_shared<const BoundExpression>(e);};
+    const auto query_for=[](Expression e){NativeQuery q;q.native_query_version=24;q.native_root=1;q.relational=LogicalPlan{};q.native_blocks.emplace_back();test::query_outputs(q,{{"v",e}});return decode_native_query(encode_native_query(q));};
+    const auto value_of=[](const c::LogicalPlan::Ptr &p){return planning_cast<const c::Alias>(planning_cast<const c::Project>(p)->project_list()[0])->child();};
+    const auto set=[&](bool ieee,bool zero_error){auto a=connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));auto b=connection.Query(std::string("SET error_on_division_by_zero=")+(zero_error?"true":"false"));check(!a->HasError() && !b->HasError(),"remainder settings accepted");};
+    struct Restore {d::Connection &connection;bool ieee,zero;~Restore(){connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));connection.Query(std::string("SET error_on_division_by_zero=")+(zero?"true":"false"));}} restore{connection,d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context),d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context)};
+    const DataType bigint{TypeKind::BigInt},dbl{TypeKind::Double};
+    const auto number=[&](const std::string &s){return cast_expression(text(s),dbl);};
+    for(bool ieee:{false,true})for(bool zero_error:{false,true}) {
+        set(ieee,zero_error);
+        struct Case {Expression left,right;DataType type;std::string sql;std::optional<double> expected;};
+        const std::vector<Case> cases{
+            {integer_expression(9),integer_expression(4),bigint,"9::BIGINT % 4::BIGINT",1},
+            {integer_expression(-9),integer_expression(4),bigint,"-9::BIGINT % 4::BIGINT",-1},
+            {integer_expression(9),integer_expression(-4),bigint,"9::BIGINT % -4::BIGINT",1},
+            {number("5.5"),number("2.0"),dbl,"5.5::DOUBLE % 2.0::DOUBLE",1.5},
+            {number("-4.0"),number("2.0"),dbl,"-4.0::DOUBLE % 2.0::DOUBLE",-0.0},
+            {decimal_expression("5.5"),decimal_expression("2.0"),{TypeKind::Decimal,2,1},"5.5::DECIMAL(2,1) % 2.0::DECIMAL(2,1)",1.5},
+            {null_expression(bigint),cast_expression(text("bad"),bigint),bigint,"NULL::BIGINT % CAST('bad' AS BIGINT)",{}},
+            {cast_expression(text("bad"),bigint),null_expression(bigint),bigint,"CAST('bad' AS BIGINT) % NULL::BIGINT",{}}};
+        for(const auto &item:cases) {
+            const auto plan=admitted_scalar_query(connection,query_for(call({item.left,item.right},item.type)));const auto e=value_of(plan);
+            const auto remainder=planning_cast<const c::Remainder>(e);
+            check(remainder && remainder->kind()==c::BinaryArithmeticKind::Remainder && remainder->binding_matches_input() &&
+                remainder->nullable() && !remainder->can_commute() && remainder->sql().find("mod(")==0,
+                "MOD uses standard noncommutative nullable Remainder with alias and bound numeric facts");
+            const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(e);
+            auto reference=connection.Query("SELECT "+item.sql);check(!reference->HasError(),"native remainder oracle executes");const auto chunk=reference->Fetch();
+            check(chunk && chunk->size()==1,"native remainder oracle returns one row");const auto expected=chunk->GetValue(0,0);
+            check(actual.type()==expected.type() && actual.IsNull()==!item.expected && actual.IsNull()==expected.IsNull() &&
+                (actual.IsNull() || (actual.GetValue<double>()==*item.expected && actual.GetValue<double>()==expected.GetValue<double>())),
+                "remainder preserves independent sign/fraction/NULL and native result types");
+            if(!actual.IsNull() && actual.type()==d::LogicalType::DOUBLE && actual.GetValue<double>()==0)
+                check(std::signbit(actual.GetValue<double>())==std::signbit(*item.expected),"remainder retains signed zero");
+            validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        }
+        const auto integer_zero=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(7),integer_expression(0)},bigint))));
+        if(zero_error)rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(integer_zero);},"Division by zero");
+        else check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(integer_zero).IsNull(),"integer modulo zero follows native NULL setting");
+        const auto floating_zero=value_of(admitted_scalar_query(connection,query_for(call({number("7.0"),number("0.0")},dbl))));
+        if(ieee)check(std::isnan(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(floating_zero).GetValue<double>()),"IEEE modulo zero is native fmod NaN");
+        else if(zero_error)rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(floating_zero);},"Division by zero");
+        else check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(floating_zero).IsNull(),"non-IEEE modulo zero follows native NULL setting");
+        const auto overflow=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(INT64_MIN),integer_expression(-1)},bigint))));
+        rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(overflow);},"Overflow in division");
+        set(!ieee,zero_error);
+        rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(integer_zero);},"native settings changed");
+        set(ieee,!zero_error);
+        rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(integer_zero);},"native settings changed");
+    }
+    set(false,true);
+    auto query=test::scan_query_fixture("mod_source",TableDefinition({},{{1,"x",bigint,true},{2,"y",bigint,true}}));
+    const auto row=call({test::query_column(query,1,"x"),test::query_column(query,1,"y")},bigint);test::query_outputs(query,{{"v",row}});
+    const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));const auto remainder=planning_cast<const c::Remainder>(value_of(plan));
+    const auto fields=planning_cast<const c::Project>(plan)->child()->output();const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(remainder);
+    const auto *f=dynamic_cast<const d::BoundFunctionExpression *>(compiled.get());check(f && f->GetChildren().size()==2,"remainder compiles to the qualified binary native kernel");
+    for(size_t i=0;i<2;++i){const auto *slot=dynamic_cast<const d::BoundReferenceExpression *>(f->GetChildren()[i].get());check(slot && slot->Index()==i,"remainder preserves each actual row slot once");}
+    set(true,true);
+    rejects([&]{validate_native_analyzer_read_plan(connection,plan);},"native settings changed");
+    rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"native settings changed");
+    set(false,true);
+    const auto original=planning_node<c::Remainder>(planning_node<c::Literal>(d::Value::BIGINT(7)),planning_node<c::Literal>(d::Value::BIGINT(3)));
+    check(!original->resolved() && original->symbol()=="%" && original->fail_on_error(),"unbound Remainder preserves source mode/symbol without claiming a native binding");
+    const auto bound=bind_native_binary_arithmetic(connection,original);
+    check(!bound->with_new_children({bound->left(),planning_node<c::Literal>(d::Value::BIGINT(4))})->resolved(),"literal-sensitive remainder facts require rebinding after value changes");
+    rejects([&]{(void)bind_native_binary_arithmetic(connection,planning_node<c::Remainder>(original->left(),original->right(),c::EvalMode::Legacy));},"legacy");
+    rejects([&]{(void)bind_native_binary_arithmetic(connection,planning_node<c::Remainder>(original->left(),original->right(),c::EvalMode::Try));},"TRY arithmetic");
+    const auto add=bind_native_binary_arithmetic(connection,planning_node<c::Add>(original->left(),original->right()));
+    const auto forged=planning_node<c::Remainder>(add->left(),add->right(),c::EvalMode::Ansi,add->function());
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(forged);},"valid native definition provider");
+    const auto fallback=bind_native_binary_arithmetic(connection,planning_node<c::Remainder>(
+        planning_node<c::Literal>(d::Value("1").DefaultCastAs(d::LogicalType::DECIMAL(38,0))),
+        planning_node<c::Literal>(d::Value("0.1").DefaultCastAs(d::LogicalType::DECIMAL(38,38)))));
+    check(fallback->data_type()==d::LogicalType::DOUBLE,"Remainder records DuckDB DECIMAL overflow fallback domain without a Spark decimal formula");
+    rejects([&]{(void)restore_native_binary_arithmetic(connection,*fallback);},"restored kernel changed");
+    const auto provisional=call({decimal_expression("5.5"),decimal_expression("2.0")},{TypeKind::Decimal,38,0});
+    const auto pg=admitted_scalar_query(connection,query_for(cast_expression(provisional,{TypeKind::Decimal,2,1})));
+    check(value_of(pg)->children()[0]->data_type()==d::LogicalType::DECIMAL(2,1),"PG provisional NUMERIC retains native remainder scale");
+    BoundExpression marker{ExpressionKind::Scalar,bigint,true};marker.name="__cspark_native_subquery";marker.integer=1;
+    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({integer_expression(7),std::make_shared<const BoundExpression>(marker)},bigint),integer_expression(1)};
+    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"y",bigint,false}};child.projections={{"y",integer_expression(3)}};subquery.native_blocks={child,root};
+    const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    check(value_of(combined)->exists([](const c::Expression::Ptr &n){return bool(planning_cast<const c::ScalarSubquery>(n));}),"remainder binding/type probes defer real subquery compilation");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("x"),integer_expression(1)},bigint)));},"source input family");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1)},bigint)));},"arity");
+}
 void trunc_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {BoundExpression e{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};e.name=value;return std::make_shared<const BoundExpression>(e);};
     const auto call=[](std::vector<Expression> children,DataType type) -> Expression {BoundExpression e{ExpressionKind::Scalar,type,true};e.name="trunc";e.children=std::move(children);return std::make_shared<const BoundExpression>(e);};
@@ -7155,7 +7245,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);trunc_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
