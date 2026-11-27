@@ -245,6 +245,20 @@ ArrayAggregate::JsonFields ArrayAggregate::json_fields() const {
     return {{"argument", argument()->to_json()}, {"zero", zero()->to_json()},
         {"merge", merge()->to_json()}, {"finish", finish()->to_json()}};
 }
+PlanningBorrow<const HigherOrderFunction> ArraySort::bind_internal(const BindFunction &binder) const {
+    const auto type = argument()->data_type();
+    const auto element = type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) :
+        type.id() == duckdb::LogicalTypeId::ARRAY ? duckdb::ArrayType::GetChildType(type) :
+        throw std::invalid_argument("ArraySort requires native LIST/ARRAY input");
+    const auto facts = argument()->type_annotations();
+    validate_type_annotations(type, facts);
+    const auto parameter = std::make_pair(AnnotatedType(element,
+        facts ? facts->children().at(0) : TypeAnnotationsPtr{}), !facts || facts->contains_null().value_or(true));
+    auto bound = binder(function(), {parameter, parameter});
+    if (!bound) throw std::logic_error("ArraySort lambda binder returned null");
+    auto access = CurrentAccess::get();
+    return NodeFactory<ArraySort>::make(access, argument(), bound, allow_null_comparison_result());
+}
 PlanningBorrow<const HigherOrderFunction> ZipWith::bind_internal(const BindFunction &binder) const {
     ArgumentTypes parameters;
     for (const auto &argument : arguments()) {

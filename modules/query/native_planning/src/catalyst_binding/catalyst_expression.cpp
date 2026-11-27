@@ -709,6 +709,36 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto predicate = compile_bound(filter->function_for_eval(), local);
         result = bind_native_list_filter(connection_, std::move(argument), std::move(predicate),
             parameter_count, std::move(local.native_captures));
+    } else if (auto sort = access.cast<const c::ArraySort>(expression)) {
+        if (!sort->check_input_data_types().is_success())
+            throw std::invalid_argument("ArraySort requires a LIST/ARRAY input and INTEGER comparator result");
+        const auto lambda = access.cast<const c::LambdaFunction>(sort->function());
+        if (!lambda || lambda->arguments().size() != 2)
+            throw std::invalid_argument("ArraySort requires a binary comparator lambda");
+        std::vector<execution::PlanningBorrow<const c::NamedLambdaVariable>> parameters;
+        (void)sort->bind([&](const c::Expression::Ptr &function, const c::HigherOrderFunction::ArgumentTypes &expected) {
+            if (function != sort->function() || expected.size() != 2)
+                throw std::invalid_argument("ArraySort comparator differs from its bound input contract");
+            for (size_t i = 0; i < expected.size(); ++i) {
+                const auto variable = access.cast<const c::NamedLambdaVariable>(lambda->arguments()[i]);
+                if (!variable || (expected[i].second && !variable->nullable()) ||
+                    !variable->data_type().EqualsIncludingCollation(expected[i].first.native_type) ||
+                    !c::same_type_annotations(variable->type_annotations(), expected[i].first.annotations))
+                    throw std::invalid_argument("ArraySort comparator parameter differs from its element type/NULL facts");
+                for (const auto &previous : parameters) if (previous->expr_id() == variable->expr_id())
+                    throw std::invalid_argument("ArraySort comparator parameters share an identity");
+                parameters.push_back(variable);
+            }
+            return lambda;
+        });
+        auto argument = compile_child(sort->argument());
+        CompilationScope local;
+        local.parent = &scope; local.slots = {parameters[0]->data_type(), parameters[1]->data_type()};
+        for (size_t i = 0; i < parameters.size(); ++i)
+            local.parameters.push_back({parameters[i], d::make_uniq<d::BoundReferenceExpression>(local.slots[i], 1 - i)});
+        auto comparator = compile_bound(sort->function_for_eval(), local);
+        result = bind_native_list_sort(connection_, std::move(argument), std::move(comparator),
+            sort->allow_null_comparison_result(), std::move(local.native_captures));
     } else if (auto zip = access.cast<const c::ZipWith>(expression)) {
         if (!zip->check_argument_data_types().is_success())
             throw std::invalid_argument("ZipWith requires two LIST/ARRAY arguments");

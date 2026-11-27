@@ -30,6 +30,7 @@ inline execution::PlanningBorrow<const catalyst::HigherOrderFunction>
 native_read_higher_order(const catalyst::Expression::Ptr &expression) {
     auto access = execution::CurrentAccess::get();
     if (!access.cast<const catalyst::ArrayTransform>(expression) &&
+        !access.cast<const catalyst::ArraySort>(expression) &&
         !access.cast<const catalyst::ArrayFilter>(expression) &&
         !access.cast<const catalyst::ArrayExists>(expression) &&
         !access.cast<const catalyst::ArrayForAll>(expression) &&

@@ -122,6 +122,11 @@ int32_t native_expression_dialect(duckdb::Connection &);
 duckdb::unique_ptr<duckdb::Expression> bind_native_list_transform(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> body,
     duckdb::idx_t parameter_count, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
+// Stable comparator sort. Native body slots [right element,left element,captures...].
+// Preserve LIST/ARRAY representation; NULL comparator results reject unless allowed.
+duckdb::unique_ptr<duckdb::Expression> bind_native_list_sort(duckdb::Connection &,
+    duckdb::unique_ptr<duckdb::Expression> argument, duckdb::unique_ptr<duckdb::Expression> comparator,
+    bool allow_null_result, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> captures = {});
 // Same lexical layout; keep only TRUE predicates and preserve the input LIST's
 // element type/order. Fixed ARRAY and implicit non-BOOLEAN predicates reject.
 duckdb::unique_ptr<duckdb::Expression> bind_native_list_filter(duckdb::Connection &,
