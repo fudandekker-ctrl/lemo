@@ -83,7 +83,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 |---|---|---|---|
 | CollectMetricsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/CollectMetricsExec.scala:33 | UnaryExecNode | 源节点、AggregatingAccumulator、BasicOperators/native-ready/Region 与 Task103 完成交接已写入；真实聚合须有 DuckDB 状态资格。成功重算与 ResultTask 计数按固定源区分，详细合同及未运行断言见[指标包](spark-aqe.md#collect-metrics-translation-design)。指标代码提交 `5193b3868`，未编译/测试；OPERATOR-CollectMetricsExec |
 | ColumnarToRowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:68 | ColumnarToRowTransition, CodegenSupport | **等价映射仍需裁定**；本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 确认缺口：SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。 待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。；OPERATOR-ColumnarToRowExec |
-| RowToColumnarExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:445 | RowToColumnarTransition | **等价映射仍需裁定**；本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 确认缺口：SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。 待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。；OPERATOR-RowToColumnarExec |
+| RowToColumnarExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:445 | RowToColumnarTransition | **定义已翻译，执行/指标 mock**；源标记 trait 与具体类分别保留，output/partitioning/ordering 透传 child，supportsColumnar=true；row/columnar/broadcast 入口及 lazy metrics 保留但明确拒绝尚未接入的运行部分。未新增行转换内核或插入准备规则，见[定义边界](#row-to-columnar-definition)。；OPERATOR-RowToColumnarExec |
 | CommandResultExec | sql/core/src/main/scala/org/apache/spark/sql/execution/CommandResultExec.scala:34 | LeafExecNode, InputRDDCodegen | **源码主链已接，未编译/未运行**；QueryExecution eager → CommandResult → BasicOperators → CommandResultExec 保存实际 LP/PP provenance、完成结果及指标；collect/take/tail 消费已有原生结果，不重跑副作用。通用runJob收集、默认生产Session与监听器安装仍缺，见[命令执行与结果](#sql-command-execution)。；OPERATOR-CommandResultExec |
 | RowDataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:110 | DataSourceScanExec, InputRDDCodegen | **限定等价基础已确认**；已有NativeFixedScan/Batch.plan_input_partitions→BatchScanExec→NativeDataSourcePlanningRDD→native scan boundary→Worker固定文件/rowgroup读取；并非只建同名描述。 确认缺口：此为固定来源/已绑定类型的等价首域；V1插件RDD、bucket合并、完整分区裁剪与列式接口未由该首域承接。 待核：需逐域核V1专属能力和列式/运行时filter的适配，既有PG/file扫描报告只认证其原范围。；OPERATOR-RowDataSourceScanExec |
 | FileSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:607 | FileSourceScanLike | **限定等价基础已确认**；已有NativeFixedScan/Batch.plan_input_partitions→BatchScanExec→NativeDataSourcePlanningRDD→native scan boundary→Worker固定文件/rowgroup读取；并非只建同名描述。 确认缺口：此为固定来源/已绑定类型的等价首域；V1插件RDD、bucket合并的实际文件读取、完整分区裁剪与列式接口未由该首域承接；新增[阶段准备](spark-aqe.md#adaptive-stage-preparations)中的FileSourceScanExec规划字段、bucket属性和两条分桶规则，仍缺真实V1 relation/file backend，不据规划改写认证执行。 待核：需逐域核V1专属能力和列式/运行时filter的适配，既有PG/file扫描报告只认证其原范围。；OPERATOR-FileSourceScanExec |
@@ -247,7 +247,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | OrderPreservingUnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala:73 | UnaryExecNode, AliasAwareQueryOutputOrdering |
 | BaseScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/BaseScriptTransformationExec.scala:44 | UnaryExecNode |
 | ColumnarToRowTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:58 | UnaryExecNode, CodegenSupport |
-| RowToColumnarTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:426 | UnaryExecNode |
+| RowToColumnarTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:426 | UnaryExecNode  [定义已翻译](#row-to-columnar-definition) |
 | DataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:50 | LeafExecNode, StreamSourceAwareSparkPlan |
 | FileSourceScanLike | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:220 | DataSourceScanExec |
 | LeafExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala:589 | SparkPlan, LeafLike |
@@ -1987,3 +1987,13 @@ CollectMetrics 的物理翻译、原生状态资格与 Task103 完成回执见[�
 源 `cached` 以受管 PlanningRDD 槽保留并 Trace；[执行体](../../modules/query/execution/src/python/attach_distributed_sequence_exec.cpp)明确 mock，不执行 child、不伪造序号，也不会取得缓存。cleanup_resources 在未取得缓存的状态继续传递 child cleanup；真实 persist/localCheckpoint/unpersist、缓存配置与全局 zipWithIndex 未移植。simple_string 保留源输出截断和 Index 文本布局，截断数量依据固定 SQL API `catalyst/util/StringUtils.scala`；属性文本沿当前 C++ 诊断表示，不在本节点新建源 helper 的全局一次性日志状态。
 
 [定义断言](../../modules/query/execution/tests/spark_plan_test.cpp)覆盖新增首列、重复 child 输出槽、自产属性与 references、Single/Unknown 分区传递、排序不透传、子节点替换、clone、零/单字段诊断及 mock 下的 child cleanup。已读固定 DataFrameSuite 的 SPARK-36338（多分区唯一序号和 take），该执行行为不由定义断言证明。当前未接 PythonEvals/SQL intrinsic 的生产选择或原生 Task 消费；用户要求不编译，新增 C++ 断言未运行，父项执行与接入范围保持开放。
+
+<a id="row-to-columnar-definition"></a>
+## RowToColumnarTransition / RowToColumnarExec 定义边界
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:426–487`。
+[定义](../../modules/query/execution/include/lemo/execution/columnar.hpp)保留两个独立类型：RowToColumnarTransition 是继承 UnaryExecNode 的无状态标记抽象，不自行增加列式能力或属性透传；RowToColumnarExec 继承该标记，唯一构造参数为 child。具体节点原样透传输出槽、分区及顺序，supports_columnar 返回 true；supports_row_based 沿 SparkPlan 的反值默认合同返回 false，不因为保留 row 执行入口而改成 true。
+
+[执行入口](../../modules/query/execution/src/columnar.cpp)分别保留 row、columnar 和 broadcast override，但按本轮定义范围明确 mock；包括源本可直接委托 child 的 row/broadcast 路径也尚未接线，不把 native 批次直通冒称源行列转换。源 lazy metrics 字段保留受控 SQLMetricMapLease 槽，指标注册 getter 暂时拒绝；源键为 numInputRows / numOutputBatches，不返回空 Map、空指标或未注册指标伪装已接入。真实 SparkContext 注册、分区 evaluator、批大小/off-heap 配置和本地转换属于剩余运行适配，不新增自有 C++ 计算内核。
+
+[定义断言](../../modules/query/execution/tests/spark_plan_test.cpp)覆盖标记继承/抽象性、列式/行式能力、重复槽及类型/NULL/身份保持、分区和顺序透传、child 替换与 clone、无自产属性，以及所有 mock 入口不得执行 child。已读固定 ColumnarRulesSuite 的转换标记/模式和 RowToColumnConverterSuite 的本地转换测试；这些源运行场景尚未移植。用户要求不编译，新增断言未运行；未接入 ApplyColumnarRulesAndInsertTransitions、生产准备或 Worker 执行，OPERATOR-RowToColumnarExec 的真实转换等价问题保持开放。

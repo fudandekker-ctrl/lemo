@@ -4,6 +4,7 @@
 #include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/columnar.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/subquery.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <iostream>
 #include <thread>
+#include <type_traits>
 #include "managed_physical_fixture.hpp"
 
 namespace {
@@ -264,10 +266,44 @@ void attach_distributed_sequence_definition() {
     }
     check(unsupported && cleanup_child->state()->rows() == 0, "mock sequence execution does not execute a child or fabricate IDs");
 }
+void row_to_columnar_definition() {
+    static_assert(std::is_base_of_v<e::UnaryExecNode, e::RowToColumnarTransition>);
+    static_assert(std::is_abstract_v<e::RowToColumnarTransition>);
+    auto attribute = make<c::AttributeReference>("columnar_value", duckdb::LogicalType::BIGINT, false);
+    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{attribute, attribute}));
+    auto grouped = make<e::CoalesceExec>(1, leaf);
+    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(attribute, c::SortDirection::ascending())}, false, grouped);
+    auto plan = make<e::RowToColumnarExec>(ordered);
+    check(bool(cast<e::RowToColumnarTransition>(plan)) && plan->supports_columnar() && !plan->supports_row_based(),
+        "RowToColumnar retains its source transition tag and columnar capability defaults");
+    const auto output = plan->output();
+    check(output.size() == 2 && output[0]->expr_id() == attribute->expr_id() &&
+        output[1]->expr_id() == attribute->expr_id() && !output[0]->nullable() &&
+        output[0]->data_type() == duckdb::LogicalType::BIGINT,
+        "RowToColumnar transparently preserves duplicate output slots, identity, type and nullability");
+    check(bool(cast<c::SinglePartition>(plan->output_partitioning())) &&
+        plan->output_ordering().size() == 1 && plan->output_ordering()[0]->fast_equals(*ordered->output_ordering()[0]),
+        "RowToColumnar preserves child partitioning and ordering");
+    auto empty = make<Probe>("row-to-columnar-empty");
+    auto replaced = cast<e::RowToColumnarExec>(plan->with_new_children({empty}));
+    check(replaced && replaced->output().empty() && replaced->output_ordering().empty() &&
+        bool(cast<c::UnknownPartitioning>(replaced->output_partitioning())),
+        "RowToColumnar child replacement uses the new child's attributes and properties");
+    check(plan->clone()->fast_equals(*plan) && plan->expressions().empty() && plan->produced_attributes().empty(),
+        "RowToColumnar has only its child parameter and does not produce new attributes");
+    auto mock = make<e::RowToColumnarExec>(empty);
+    rejects([&] { mock->execute(); });
+    rejects([&] { mock->execute_columnar(); });
+    rejects([&] { mock->execute_broadcast_value(); });
+    rejects([&] { mock->metrics(); });
+    check(empty->state()->rows() == 0 && empty->state()->columnar() == 0 && empty->state()->broadcast() == 0,
+        "RowToColumnar mock modes do not execute the child or synthesize conversion results");
+}
 void run() {
     multi_result_definition();
     explain_only_definition();
     attach_distributed_sequence_definition();
+    row_to_columnar_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");
