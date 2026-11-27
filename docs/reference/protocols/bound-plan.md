@@ -32,6 +32,8 @@ v24（内层 composition 16）在每个 input 的现有 generator 描述后增�
 解码保持默认 false。v24 可同时携带 v23 WITH TIES 等既有字段，不改变其意义。
 标记只允许 Existing/nonmaterialized derived query，子块 parent 必须是当前 owner；
 不把普通输入隐式变成 lateral，也不允许直接给 VALUES/整数序列 input 加该标记。
+普通 PG `LATERAL (VALUES (...))` 解析为 lateral RTE_SUBQUERY 包含 VALUES，
+复用本项派生 query；直接带标记的 RTE_VALUES 与该普通 SQL 形状不同。
 派生 query 内的 VALUES 单元可以保原有 parent/depth 的显式 OuterReference；
 它们仍由同一完整图前缀校验授权，不改变上述 input kind 合同，接线见
 [LP-BOUND-31](../planning-kernel.md#bound-lateral-values)。
