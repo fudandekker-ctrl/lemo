@@ -38,6 +38,27 @@ void frame_contracts(lemo::CatalystExpressionCompiler &compiler) {
           "DuckDB evaluates signed boundary comparison and publishes immutable facts");
     auto wrong = compiler.bind_window_frame(planning_node<SpecifiedWindowFrame>(RowFrame, number(2), number(-1)));
     mismatch(*wrong, "SPECIFIED_WINDOW_FRAME_WRONG_COMPARISON");
+    auto native_empty = wrong->with_native_row_semantics();
+    check(native_empty->resolved() && native_empty->native_rows_allow_empty() &&
+        native_empty->comparison_matches_input() && native_empty->native_comparison()->greater &&
+        !native_empty->fast_equals(*wrong),
+        "DuckDB reversed ROWS is explicit without falsifying the actual comparison or changing Spark defaults");
+    auto changed_native = planning_cast<const SpecifiedWindowFrame>(native_empty->with_new_children({number(4), number(1)}));
+    check(changed_native->native_rows_allow_empty() && !changed_native->comparison_matches_input(),
+        "row semantic policy survives replacement while obsolete comparison evidence expires");
+    auto rebound_native = compiler.bind_window_frame(changed_native);
+    check(rebound_native->resolved() && rebound_native->native_comparison()->greater &&
+        rebound_native->comparison_matches_input() && rebound_native->native_rows_allow_empty(),
+        "rebinding preserves the native empty-frame policy and records the new true comparison");
+    auto cloned_native = planning_cast<const SpecifiedWindowFrame>(native_empty->clone());
+    check(cloned_native && cloned_native->native_rows_allow_empty() && cloned_native->fast_equals(*native_empty),
+        "cloning retains native row semantics as part of the immutable frame identity");
+    bool rejected_native_range = false;
+    try { planning_node<SpecifiedWindowFrame>(RangeFrame, number(2), number(1))->with_native_row_semantics(); }
+    catch (const std::invalid_argument &) { rejected_native_range = true; }
+    check(rejected_native_range, "ROWS-only native policy cannot relax RANGE type or boundary validation");
+    auto invalid_native = planning_node<SpecifiedWindowFrame>(RowFrame, after, current)->with_native_row_semantics();
+    mismatch(*invalid_native, "SPECIFIED_WINDOW_FRAME_INVALID_BOUND");
     auto stale = planning_cast<const SpecifiedWindowFrame>(bound->with_new_children({number(7), number(2)}));
     mismatch(*stale, "NATIVE_WINDOW_FRAME_COMPARISON_NOT_BOUND");
     mismatch(*compiler.bind_window_frame(stale), "SPECIFIED_WINDOW_FRAME_WRONG_COMPARISON");

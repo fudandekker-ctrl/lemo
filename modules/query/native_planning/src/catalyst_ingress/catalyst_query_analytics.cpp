@@ -47,6 +47,25 @@ bool is_native_aggregate(const std::string &name) {
         "regr_sxx", "regr_syy", "regr_sxy"};
     return functions.count(name)!=0;
 }
+c::Expression::Ptr row_window_boundary(NativeWindowBoundary boundary, uint64_t offset) {
+    auto access = execution::CurrentAccess::get();
+    switch (boundary) {
+    case NativeWindowBoundary::UnboundedPreceding:
+        return c::NodeFactory<c::UnboundedPreceding>::make(access);
+    case NativeWindowBoundary::UnboundedFollowing:
+        return c::NodeFactory<c::UnboundedFollowing>::make(access);
+    case NativeWindowBoundary::CurrentRow:
+        return c::NodeFactory<c::CurrentRow>::make(access);
+    case NativeWindowBoundary::Preceding:
+    case NativeWindowBoundary::Following:
+        require(offset <= uint64_t(std::numeric_limits<int64_t>::max()),
+            "Catalyst ingress ROWS offset exceeds BIGINT bounds");
+        const auto value = static_cast<int64_t>(offset);
+        return c::NodeFactory<c::Literal>::make(access, d::Value::BIGINT(
+            boundary == NativeWindowBoundary::Preceding ? -value : value));
+    }
+    throw std::invalid_argument("Catalyst ingress unknown ROWS boundary");
+}
 } // namespace
 
 c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
@@ -89,12 +108,16 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         require(aggregate || (controlled && !call.filter) || (first_last && call.arguments.size()==1 && !call.filter) ||
             (ranking && call.arguments.empty() && !call.filter),
             "Catalyst ingress Window requires a canonical ranking, first/last value or native aggregate instruction");
-        require(ignores_frame || ((call.frame_unit==NativeWindowFrameUnit::Rows || call.frame_unit==NativeWindowFrameUnit::Range) &&
+        const bool static_rows=call.frame_unit==NativeWindowFrameUnit::Rows &&
+            call.exclusion==NativeWindowExclusion::NoOthers && !call.start_expression && !call.end_expression &&
+            !call.start_calendar && !call.end_calendar;
+        const bool basic_range=call.frame_unit==NativeWindowFrameUnit::Range &&
             call.start==NativeWindowBoundary::UnboundedPreceding &&
-            (call.end==NativeWindowBoundary::CurrentRow || ((aggregate || first_last || controlled) && call.end==NativeWindowBoundary::UnboundedFollowing)) &&
+            (call.end==NativeWindowBoundary::CurrentRow || call.end==NativeWindowBoundary::UnboundedFollowing) &&
             call.exclusion==NativeWindowExclusion::NoOthers && !call.start_offset && !call.end_offset &&
-            !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar),
-            "Catalyst ingress Window requires a basic whole-partition or prefix frame without offsets or exclusion");
+            !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar;
+        require(ignores_frame || static_rows || basic_range,
+            "Catalyst ingress Window requires a frozen ROWS or basic RANGE frame without exclusion");
         // Resolve against the immediate child after Aggregate/HAVING. A
         // group descriptor or aggregate marker may name its actual output
         // slot; raw source columns and Window results cannot escape scope.
@@ -199,6 +222,16 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             c::Expression::Ptr(c::NodeFactory<c::CurrentRow>::make(access));
         auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,unit,
             c::NodeFactory<c::UnboundedPreceding>::make(access),end);
+        if (!ignores_frame && static_rows) {
+            // Preserve the complete signed frame in LP. Backend eligibility
+            // (including its current int4 offset domain) is checked later.
+            frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,
+                row_window_boundary(call.start,call.start_offset),row_window_boundary(call.end,call.end_offset));
+            frame=frame->with_native_row_semantics();
+            frame=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).bind_window_frame(frame);
+            require(frame->check_input_data_types().is_success(),
+                "Catalyst ingress invalid native ROWS frame boundaries");
+        }
         c::PlanningBorrow<const c::WindowFrame> actual_frame=frame;
         if(const auto offset=access.cast<const c::LeadLag>(function))actual_frame=offset->frame();
         auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,orders,actual_frame);

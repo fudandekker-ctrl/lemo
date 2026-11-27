@@ -1698,6 +1698,89 @@ void window_function_lp_ingress(d::Connection &connection) {
     });
     check(plan->resolved() && arguments==1,"filtered argument retains one call occurrence");
 }
+// Fixed Spark Window/SpecifiedWindowFrame shape with DuckDB's signed BIGINT
+// ROWS domain, including reversed numeric bounds that denote an empty frame.
+// These are LP-only assertions; current backend offset eligibility is separate.
+void static_rows_window_lp_ingress(d::Connection &connection) {
+    using B=NativeWindowBoundary;
+    struct Frame { B start,end; uint64_t start_offset,end_offset; };
+    const std::vector<Frame> frames{
+        {B::UnboundedPreceding,B::CurrentRow,0,0},
+        {B::CurrentRow,B::UnboundedFollowing,0,0},
+        {B::Preceding,B::Following,2,3},
+        {B::Preceding,B::Preceding,3,1},
+        {B::Following,B::Following,1,3},
+        {B::Following,B::Following,3,1},
+        {B::Preceding,B::Preceding,1,2},
+        {B::CurrentRow,B::CurrentRow,0,0},
+        {B::Preceding,B::Following,0,0},
+        {B::Preceding,B::Following,uint64_t(INT64_MAX),uint64_t(INT64_MAX)},
+        {B::Following,B::Following,uint64_t(INT32_MAX)+7,uint64_t(INT32_MAX)+9},
+        {B::UnboundedPreceding,B::UnboundedFollowing,0,0}
+    };
+    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
+    const auto check_boundary=[](const c::Expression::Ptr &expression,B boundary,uint64_t offset) {
+        if(boundary==B::UnboundedPreceding)check(bool(planning_cast<const c::UnboundedPreceding>(expression)),
+            "ROWS keeps its original unbounded lower boundary");
+        else if(boundary==B::UnboundedFollowing)check(bool(planning_cast<const c::UnboundedFollowing>(expression)),
+            "ROWS keeps its original unbounded upper boundary");
+        else if(boundary==B::CurrentRow)check(bool(planning_cast<const c::CurrentRow>(expression)),
+            "ROWS keeps CURRENT ROW as the standard special boundary");
+        else {
+            const auto literal=planning_cast<const c::Literal>(expression);
+            const auto expected=boundary==B::Preceding?-static_cast<int64_t>(offset):static_cast<int64_t>(offset);
+            check(literal && literal->data_type()==d::LogicalType::BIGINT &&
+                !literal->value().IsNull() && literal->value().GetValue<int64_t>()==expected,
+                "ROWS offset must retain its exact signed BIGINT value without int4 narrowing");
+        }
+    };
+    for(const auto &frame:frames)for(bool ordered:{false,true})
+            for(const auto &name:{"count_star","avg","first_value","last_value","nth_value"}) {
+        auto query=test::scan_query_fixture("static_rows",source);query.native_query_version=20;
+        NativeQueryWindow call;call.function=name;
+        call.type={call.function=="avg"?TypeKind::Double:TypeKind::BigInt};
+        if(call.function!="count_star")call.arguments={test::query_column(query,1,"k")};
+        if(call.function=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{TypeKind::Integer}));
+        if(ordered)call.order={{test::query_column(query,1,"k"),true,true}};
+        call.start=frame.start;call.end=frame.end;call.start_offset=frame.start_offset;call.end_offset=frame.end_offset;
+        query.native_blocks[0].windows={call};
+        auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type=call.type;
+        test::query_outputs(query,{{"value",marker},{"again",marker}});
+        const auto plan=build_catalyst_query(connection,query);
+        check(plan->resolved() && plan->output().size()==2,"frozen ROWS builds a resolved standard LP without PP admission");
+        size_t windows=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            const auto window=planning_cast<const c::Window>(node);if(!window)return;
+            ++windows;
+            check(window->window_expressions().size()==1 && window->order_spec().size()==size_t(ordered || call.function=="nth_value"),
+                "frame expansion retains each call and the existing unordered NthValue constant order");
+            const auto alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
+            const auto expression=planning_cast<const c::WindowExpression>(alias->child());
+            const auto actual=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+            check(actual && actual->frame_type()==c::RowFrame && actual->native_rows_allow_empty() && actual->resolved(),
+                "adapter explicitly selects native ROWS semantics on the standard frame");
+            check_boundary(actual->lower(),frame.start,frame.start_offset);
+            check_boundary(actual->upper(),frame.end,frame.end_offset);
+            const bool lower_value=frame.start==B::Preceding || frame.start==B::Following;
+            const bool upper_value=frame.end==B::Preceding || frame.end==B::Following;
+            if(lower_value && upper_value) {
+                check(actual->comparison_matches_input(),"two numeric frame boundaries retain real native comparison evidence");
+                const auto lower=frame.start==B::Preceding?-static_cast<int64_t>(frame.start_offset):static_cast<int64_t>(frame.start_offset);
+                const auto upper=frame.end==B::Preceding?-static_cast<int64_t>(frame.end_offset):static_cast<int64_t>(frame.end_offset);
+                check(actual->native_comparison()->greater==(lower>upper),
+                    "empty frames retain a true reversed comparison instead of fabricating source validity");
+            }
+            if(ordered)check(window->order_spec()[0]->direction().is_ascending()==false &&
+                window->order_spec()[0]->null_ordering().is_nulls_first(),"frame mapping retains DESC and NULL ordering");
+        });
+        check(windows==1,"frozen ROWS retains one standard Window node");
+        auto invalid=query;invalid.native_blocks[0].windows[0].start=B::UnboundedFollowing;
+        invalid.native_blocks[0].windows[0].start_offset=0;
+        rejects([&]{build_catalyst_query(connection,invalid);},"native ROWS boundary order");
+        invalid=query;invalid.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Ties;
+        rejects([&]{build_catalyst_query(connection,invalid);},"without exclusion");
+    }
+}
 void window_scope_lp_ingress(d::Connection &connection) {
     NativeQuery source_free;source_free.native_query_version=19;source_free.native_root=1;source_free.relational=LogicalPlan{};
     NativeQueryBlock block;
@@ -2454,7 +2537,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;

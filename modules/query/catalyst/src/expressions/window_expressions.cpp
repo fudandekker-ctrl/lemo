@@ -27,13 +27,15 @@ bool special(const Expression::Ptr &e) { return dynamic_cast<const SpecialFrameB
 std::string sql_expr(const Expression &e) { return AnyTreeNode::quote_json(e.sql()); }
 }
 SpecifiedWindowFrame::Prepared SpecifiedWindowFrame::prepare(PlanningOwnerAccess &access, FrameType type,
-    Ptr lower, Ptr upper, std::optional<NativeFrameComparison> comparison) {
+    Ptr lower, Ptr upper, std::optional<NativeFrameComparison> comparison, bool native_rows_allow_empty) {
+    if (native_rows_allow_empty && !(type == RowFrame))
+        throw std::invalid_argument("native empty-frame semantics requires ROWS");
     auto origin = capture_origin();
     auto children = BinaryLike<WindowFrame>::prepare_children(access, Children{std::move(lower), std::move(upper)});
     std::optional<StoredComparison> stored;
     if (comparison) stored.emplace(comparison->lower ? access.member(comparison->lower) : cppgc::Member<const Expression>{},
         comparison->upper ? access.member(comparison->upper) : cppgc::Member<const Expression>{}, comparison->greater);
-    return {{std::move(origin), std::move(children), Fields(std::make_tuple(qualify_native(type), std::move(stored)))}};
+    return {{std::move(origin), std::move(children), Fields(std::make_tuple(qualify_native(type), std::move(stored), native_rows_allow_empty))}};
 }
 Expression::Children SpecifiedWindowFrame::value_boundary() const {
     Children result; for (const auto &e : children()) if (!special(e)) result.push_back(e); return result;
@@ -61,20 +63,28 @@ TypeCheckResult SpecifiedWindowFrame::check_input_data_types() const {
     if (!lower()->data_type().EqualsIncludingCollation(upper()->data_type())) return mismatch("SPECIFIED_WINDOW_FRAME_DIFF_TYPES",
         {{"lower", sql_expr(*lower())}, {"upper", sql_expr(*upper())}, {"lowerType", lower()->data_type().ToString()}, {"upperType", upper()->data_type().ToString()}});
     if (!comparison_matches_input()) return {TypeCheckResult::Kind::Failure, "NATIVE_WINDOW_FRAME_COMPARISON_NOT_BOUND", {}};
-    if (native_comparison()->greater) return mismatch("SPECIFIED_WINDOW_FRAME_WRONG_COMPARISON", {{"comparison", "less than or equal"}});
+    if (native_comparison()->greater && !native_rows_allow_empty()) return mismatch("SPECIFIED_WINDOW_FRAME_WRONG_COMPARISON", {{"comparison", "less than or equal"}});
     return {};
 }
 PlanningBorrow<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_native_comparison(NativeFrameComparison binding) const {
     auto access = execution::CurrentAccess::get();
-    auto result = CurrentOrigin::with_origin(origin(), [&] { return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), std::move(binding)); });
+    auto result = CurrentOrigin::with_origin(origin(), [&] { return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), std::move(binding), native_rows_allow_empty()); });
     result->copy_tags_from(*this); return result;
 }
-Expression::Ptr SpecifiedWindowFrame::copy_with_children(Children c) const {
-    auto access = execution::CurrentAccess::get(); return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), c.at(0), c.at(1), native_comparison()); }
-bool SpecifiedWindowFrame::same_parameters(const Expression &p) const {
-    const auto &other = static_cast<const SpecifiedWindowFrame &>(p); return frame_type() == other.frame_type() && native_comparison() == other.native_comparison();
+PlanningBorrow<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_native_row_semantics() const {
+    auto access = execution::CurrentAccess::get();
+    auto result = CurrentOrigin::with_origin(origin(), [&] {
+        return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), native_comparison(), true);
+    });
+    result->copy_tags_from(*this);
+    return result;
 }
-size_t SpecifiedWindowFrame::parameter_hash() const { return std::hash<std::string>{}(frame_type().sql()) ^ (native_comparison() ? (native_comparison()->greater ? 2 : 1) : 0); }
+Expression::Ptr SpecifiedWindowFrame::copy_with_children(Children c) const {
+    auto access = execution::CurrentAccess::get(); return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), c.at(0), c.at(1), native_comparison(), native_rows_allow_empty()); }
+bool SpecifiedWindowFrame::same_parameters(const Expression &p) const {
+    const auto &other = static_cast<const SpecifiedWindowFrame &>(p); return frame_type() == other.frame_type() && native_rows_allow_empty() == other.native_rows_allow_empty() && native_comparison() == other.native_comparison();
+}
+size_t SpecifiedWindowFrame::parameter_hash() const { return std::hash<std::string>{}(frame_type().sql()) ^ (native_rows_allow_empty() ? 4 : 0) ^ (native_comparison() ? (native_comparison()->greater ? 2 : 1) : 0); }
 std::string SpecifiedWindowFrame::sql() const {
     const auto boundary = [](const Ptr &e) { return special(e) ? e->sql() : e->sql() + " FOLLOWING"; };
     return frame_type().sql() + " BETWEEN " + boundary(lower()) + " AND " + boundary(upper());

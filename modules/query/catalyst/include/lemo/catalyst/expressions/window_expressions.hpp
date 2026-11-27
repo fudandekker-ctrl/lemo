@@ -150,11 +150,11 @@ class SpecifiedWindowFrame final : public BinaryLike<WindowFrame> {
 public:
 private:
     using StoredComparison = std::tuple<cppgc::Member<const Expression>, cppgc::Member<const Expression>, bool>;
-    using Fields = PlanningFields<QualifiedNative<FrameType>, std::optional<StoredComparison>>;
+    using Fields = PlanningFields<QualifiedNative<FrameType>, std::optional<StoredComparison>, bool>;
     struct GCArgs { PreparedOrigin origin; BinaryLike<WindowFrame>::PreparedChildren children; Fields fields; };
     struct Prepared { GCArgs args; };
     friend struct NodeFactory<SpecifiedWindowFrame>;
-    static Prepared prepare(PlanningOwnerAccess &, FrameType, Ptr, Ptr, std::optional<NativeFrameComparison> = {});
+    static Prepared prepare(PlanningOwnerAccess &, FrameType, Ptr, Ptr, std::optional<NativeFrameComparison> = {}, bool native_rows_allow_empty = false);
 public:
     SpecifiedWindowFrame(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : BinaryLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
@@ -169,12 +169,16 @@ public:
     bool comparison_matches_input() const;
     std::optional<NativeFrameComparison> native_comparison() const { auto access = execution::CurrentAccess::get(); const auto &c = fields_.get<1>(); return c ? std::optional<NativeFrameComparison>(NativeFrameComparison{access.local(std::get<0>(*c)), access.local(std::get<1>(*c)), std::get<2>(*c)}) : std::nullopt; }
     PlanningBorrow<const SpecifiedWindowFrame> with_native_comparison(NativeFrameComparison) const;
+    // Spark's default rejects reversed numeric bounds. Native SQL ROWS
+    // treats them as an empty frame; the PG adapter selects this explicitly.
+    bool native_rows_allow_empty() const { return fields_.get<2>(); }
+    PlanningBorrow<const SpecifiedWindowFrame> with_native_row_semantics() const;
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "SpecifiedWindowFrame"; }
     std::string sql() const override;
     std::string arg_string(size_t) const override { return sql(); }
     std::string code_arguments() const override { return sql(); }
-    JsonFields json_fields() const override { return {{"frameType", quote_json(frame_type().sql())}}; }
+    JsonFields json_fields() const override { return {{"frameType", quote_json(frame_type().sql())}, {"nativeRowsAllowEmpty", native_rows_allow_empty() ? "true" : "false"}}; }
 protected:
     bool same_parameters(const Expression &) const override;
     size_t parameter_hash() const override;

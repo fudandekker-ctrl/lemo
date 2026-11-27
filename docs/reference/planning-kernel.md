@@ -638,8 +638,8 @@ LP-BOUND-07/10 边界，不以此宣称所有类型已经等价。
 固定 Spark FunctionRegistry 将 first_value/last_value 分别注册为 First/Last 别名，
 不要求另一个值窗口关系节点。本 adapter 复用已有原生 First/Last 定义，并用标准
 AggregateExpression 放入 Window；PG 固定为 RESPECT NULLS，显式绑定 ignore_nulls=false。
-参数保留调用内，不能为了接线把值表达式提到更早的 Project。当前接入既有基本
-ROWS/RANGE 前缀与整分区帧，RANGE 前缀保 peer，整分区两种帧等价表示；特殊帧仍归 LP-BOUND-09。
+参数保留调用内，不能为了接线把值表达式提到更早的 Project。当前接入[静态 ROWS](#bound-static-rows-window)
+及基本 RANGE 前缀/整分区帧，RANGE 前缀保 peer，整分区两种帧等价表示；特殊帧仍归 LP-BOUND-09。
 结果继承参数的实际 native 类型/注释，SUM 内部 HUGEINT 不提前变为公开 DECIMAL；
 复用最终公开类型桥，各公开 Alias 保独立身份。不扩 ordinary Aggregate 的 PG 函数白名单。
 
@@ -682,6 +682,30 @@ typed read 消费者已核读；不在 C++ 计算分数排名或聚合状态。
 `window_function_lp_ingress` 补标准节点/帧、24 名 canonical 聚合有/无 FILTER、完整参数
 及可溢出参数仍留在调用中的结构断言源码。未编译、未运行或验证 PP；剩余值导航、
 特殊 frame/FILTER 组合与 PG 表达式/类型全集继续保留在 LP-BOUND-07/09/10。
+
+<a id="bound-static-rows-window"></a>
+### 静态 ROWS 帧到标准 Window
+
+已有 NativeQuery 的 `start/end`、`start_offset/end_offset` 直接映射为标准
+SpecifiedWindowFrame(RowFrame, lower, upper)：无界和 CURRENT ROW 使用原特殊边界，
+PRECEDING/FOLLOWING 使用负/正 BIGINT Literal，零偏移保留为有符号零。
+覆盖前缀、后缀、滑动、同点及逆序数值边界；INT64_MAX 范围内的偏移不按现有 EP 的 int4 域截断，
+PP/执行不具备资格时由原下游明确拒绝。未新增协议、关系节点或执行算法。
+
+固定 Spark 的默认 frame 校验拒绝数值 lower>upper，DuckDB 则把这些帧视为空帧。
+adapter 通过现有 SpecifiedWindowFrame 的显式原生 ROWS 语义字段保留此差异；
+真实边界比较事实仍由原生 GreaterThan/常量绑定提供，不把 greater=true 伪造为 false。
+默认 Spark 路径及 RANGE 校验不放宽，原生语义随复制、规范化与重新绑定保留。
+接口细节和源测试依据归[Window 表达式](catalyst-expressions.md#window-表达式规格与-frame)。
+
+COUNT/普通聚合、first/last_value 与 NthValue 复用同一帧转换；排名/导航/NTile 沿各自
+既有所需帧/忽略帧合同，不由此删除导航偏移初始化拒绝。普通 RANGE 仍限前缀及整分区；
+动态 ROWS 控制、GROUPS、EXCLUDE、RANGE 偏移/日历语义仍属 LP-BOUND-09，不记作本项完成。
+
+`static_rows_window_lp_ingress` 已补 12 类边界、五类函数、有/无 ORDER、DESC/NULL 策略、
+重复公开槽、BIGINT 极值、超过 int4 的偏移及非法无界/EXCLUDE 拒绝的结构断言源码。
+该入口不编译任务窗口，不以现有 PP 资格替代 LP 构造；按用户要求未编译、未运行测试，
+未宣称正式 PG 或 Window 执行验收通过。
 
 <a id="bound-window-input-keys"></a>
 ### Window 的输入与键合同
@@ -843,7 +867,7 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | Distinct | child；输出不变，去重整个输出元组 | 已承接；普通 DISTINCT 与 UNION DISTINCT 组合使用 |
 | Aggregate | groupingExpressions/aggregateExpressions/hint；输出为具名结果；组内表达式作用域与 BOOLEAN FILTER 分离；空 group 的 maxRows 为 1 | 已承接结构；函数/类型承接仍是有限集合 |
 | Expand | projections/output/child；输出显式给定，生成字段和 references 独立，不继承不成立的 child 约束 | 已承接；grouping analytics 降低产生，不由 PG 伪造展开行 |
-| Window | windowExpressions/partitionSpec/orderSpec/hint；输出 child + 具名窗口结果，producedAttributes 只含新窗口字段 | 输入/键已接线 LP-BOUND-17，标准排名与 canonical 聚合/FILTER 接线见 LP-BOUND-18，完整函数/帧仍待接 |
+| Window | windowExpressions/partitionSpec/orderSpec/hint；输出 child + 具名窗口结果，producedAttributes 只含新窗口字段 | 输入/键 LP-BOUND-17、函数 LP-BOUND-18、静态 ROWS LP-BOUND-21 已接线；完整函数/特殊帧仍待接 |
 | Generate | generator/unrequiredChildIndex/outer/qualifier/generatorOutput/child；required child + generated，outer 时生成列 nullable，校验元素宽度 | 已承接关系节点；仅整数 series 单生成器接线 |
 | Sort | order/global/hint/child；输出不变；保方向、NULL 顺序、outputOrdering | 已承接；PG 终端 global Sort 接线 |
 | GlobalLimit | limitExpr/child；输出不变、全局上界 | 部分：节点已承接；本轮 native profile 接 PG int8，默认 Spark profile 仍 int4 |
@@ -1015,6 +1039,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-21 | 已接线；静态 ROWS，运行未验 | 标准 SpecifiedWindowFrame 保 signed BIGINT 边界；显式原生 ROWS 语义承接逆序空帧，默认 Spark/RANGE 校验不变 | 结构断言含 12 类边界、五类函数、排序/无排序、复制重绑与 int4 外偏移；动态控制、GROUPS/EXCLUDE/RANGE 仍归 LP-BOUND-09，不新增 PP |
 | LP-BOUND-20 | 已接线；NthValue/Lead/Lag/NTile 控制，运行未验 | 冻结的合法 int4 控制复用标准节点；NTILE 用 Project/Cast 暴露 INTEGER；动态/NULL/非正/未冻结控制及 Lag 最小值用限定四函数的 PG 描述，参数不在 adapter 求值 | 结构断言含标准/PG 路由、可空控制、运行错误事实、导航默认值位置、忽略帧及多 spec 输出转换；特殊帧与 native/公开类型对齐仍归 LP-BOUND-07/09/10 |
 | LP-BOUND-19 | 已接线；first/last_value 标准映射，运行未验 | 复用 Spark First/Last 别名与已有原生绑定，固定 RESPECT NULLS；参数保调用内、基本 ROWS/RANGE 前缀与整分区帧、实际返回类型及公开桥保留 | 结构断言覆盖多类型、重复公开别名、NULL policy、参数位置与 SUM 的内部 HUGEINT；四种控制接线见 LP-BOUND-20；完整特殊帧仍归 LP-BOUND-09 |
 | LP-BOUND-18 | 已接线；Window 函数表达，运行未验 | 标准 PercentRank/CumeDist 保 DOUBLE 和所需 ROWS/RANGE peer 帧；复用 ordinary Aggregate 的 24 名 canonical 注册及 AggregateExpression.FILTER，参数不提前越过 FILTER 求值 | 结构断言覆盖两种分数排名有序/无序、统计/布尔/回归聚合及 FILTER；PG OID/名称/类型白名单仍有 LP-BOUND-07，值窗口控制见 LP-BOUND-20；特殊帧仍归 LP-BOUND-09 |
