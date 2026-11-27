@@ -563,6 +563,15 @@ protected:
 private:
     const Fields fields_;
 };
+enum class NativeStringSliceKind { Left, Right };
+// Typed provenance is checked before a RuntimeReplaceable wrapper is removed.
+// Execution also authenticates the private backend definition, not this tag alone.
+class NativeStringSliceDefinition : public NativeScalarFunction {
+protected:
+    explicit NativeStringSliceDefinition(PlanningOwnerAccess &access) noexcept : NativeScalarFunction(access) {}
+public:
+    virtual std::optional<NativeStringSliceKind> slice_kind() const = 0;
+};
 // Spark Left retains the two original parameters and RuntimeReplaceable shape.
 // Bound native replacement preserves DuckDB's negative-length semantics.
 class Left final : public ImplicitCastInputTypesExpression<BinaryLike<RuntimeReplaceable>> {
@@ -574,7 +583,14 @@ class Left final : public ImplicitCastInputTypesExpression<BinaryLike<RuntimeRep
 public:
     Left(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Base(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
-    Ptr replacement() const override { auto access=execution::CurrentAccess::get();return access.local(fields_.get<0>()); }
+    Ptr replacement() const override {
+        if(function()) {
+            const auto *definition=dynamic_cast<const NativeStringSliceDefinition *>(&*function());
+            if(!definition || definition->slice_kind()!=NativeStringSliceKind::Left)
+                throw std::invalid_argument("Left requires its qualified native definition");
+        }
+        auto access=execution::CurrentAccess::get();return access.local(fields_.get<0>());
+    }
     PlanningBorrow<const NativeScalarFunction> function() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<1>()); }
     bool binding_matches_input() const;
     InputTypes input_types() const override;
@@ -596,6 +612,45 @@ protected:
     }
     bool same_parameters(const Expression &other) const override {
         const auto &node=static_cast<const Left &>(other);
+        return bool(function())==bool(node.function()) && (!function() || function()->equals(*node.function()));
+    }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
+private:
+    const Fields fields_;
+};
+// Spark Right keeps its source If/Substring fallback until native binding.
+class Right final : public ImplicitCastInputTypesExpression<BinaryLike<RuntimeReplaceable>> {
+    using Base = ImplicitCastInputTypesExpression<BinaryLike<RuntimeReplaceable>>;
+    using Fields = PlanningFields<cppgc::Member<const Expression>,cppgc::Member<const NativeScalarFunction>>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<RuntimeReplaceable>::PreparedChildren children; Fields fields; };
+    friend struct NodeFactory<Right>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr str, Ptr len, PlanningBorrow<const NativeScalarFunction> = {});
+    static Ptr default_replacement(PlanningOwnerAccess &, Ptr str, Ptr len);
+public:
+    Right(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
+    Ptr replacement() const override;
+    PlanningBorrow<const NativeScalarFunction> function() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<1>()); }
+    bool binding_matches_input() const;
+    InputTypes input_types() const override;
+    TypeCheckResult check_input_data_types() const override;
+    bool null_intolerant() const override { return true; }
+    bool deterministic() const override { return binding_matches_input() && function()->deterministic() && Expression::deterministic(); }
+    bool foldable() const override { return deterministic() && left()->foldable() && right()->foldable(); }
+    bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
+    std::string node_name() const override { return "Right"; }
+    std::string pretty_name() const override { return "right"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code()+","+right()->as_code(); }
+    JsonFields json_fields() const override { return {{"str",left()->to_json()},{"len",right()->to_json()}}; }
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
+protected:
+    Ptr copy_with_children(Children children) const override {
+        if(children.size()!=2)throw std::invalid_argument("Right arity");
+        auto access=execution::CurrentAccess::get();return NodeFactory<Right>::make(access,children[0],children[1],function());
+    }
+    bool same_parameters(const Expression &other) const override {
+        const auto &node=static_cast<const Right &>(other);
         return bool(function())==bool(node.function()) && (!function() || function()->equals(*node.function()));
     }
     size_t parameter_hash() const override { return function()?function()->hash_code():0; }

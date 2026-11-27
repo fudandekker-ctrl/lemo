@@ -19,6 +19,11 @@
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include <limits>
 namespace lemo::catalyst {
 Base64::GCArgs Base64::prepare(PlanningOwnerAccess &access, Ptr child, std::optional<bool> chunk) {
     const bool selected=chunk?*chunk:sql::internal::SQLConf::get()->chunk_base64_string_enabled();
@@ -241,6 +246,56 @@ Left::InputTypes Left::input_types() const {
 TypeCheckResult Left::check_input_data_types() const {
     const auto result=Base::check_input_data_types();if(result.is_failure())return result;
     if(!binding_matches_input())return {TypeCheckResult::Kind::Failure,"NATIVE_LEFT_NOT_BOUND",{}};
+    return {};
+}
+Right::GCArgs Right::prepare(PlanningOwnerAccess &access, Ptr str, Ptr len,
+        PlanningBorrow<const NativeScalarFunction> function) {
+    if(!str || !len)throw std::invalid_argument("Right requires two parameters");
+    auto origin=capture_origin();Ptr replacement;
+    if(function)replacement=NodeFactory<ApplyFunctionExpression>::make(access,function,Children{str,len});
+    else if(str->resolved() && str->data_type().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR))
+        replacement=default_replacement(access,str,len);
+    auto children=BinaryLike<RuntimeReplaceable>::prepare_children(access,{str,len});
+    return {std::move(origin),std::move(children),Fields(std::make_tuple(access.member(replacement),access.member(function)))};
+}
+Expression::Ptr Right::default_replacement(PlanningOwnerAccess &access, Ptr str, Ptr len) {
+    const auto type=str->data_type();
+    auto zero=NodeFactory<Literal>::make(access,duckdb::Value::INTEGER(0));
+    auto negated=NodeFactory<UnaryMinus>::make(access,len,false);
+    auto substring=NodeFactory<Substring>::make(access,str,negated,
+        NodeFactory<Literal>::make(access,duckdb::Value::INTEGER(std::numeric_limits<int32_t>::max())));
+    auto branch=NodeFactory<If>::make(access,NodeFactory<LessThanOrEqual>::make(access,len,zero),
+        NodeFactory<Literal>::make(access,duckdb::Value("").DefaultCastAs(type)),substring);
+    return NodeFactory<If>::make(access,NodeFactory<IsNull>::make(access,str),
+        NodeFactory<Literal>::make(access,duckdb::Value(type)),branch);
+}
+Expression::Ptr Right::replacement() const {
+    if(function()) {
+        const auto *definition=dynamic_cast<const NativeStringSliceDefinition *>(&*function());
+        if(!definition || definition->slice_kind()!=NativeStringSliceKind::Right)
+            throw std::invalid_argument("Right requires its qualified native definition");
+    }
+    auto access=execution::CurrentAccess::get();const auto stored=access.local(fields_.get<0>());
+    if(stored)return stored;
+    // As in Spark's lazy replacement, unresolved source types are only requested
+    // when the fallback is inspected, never while constructing the wrapper.
+    return default_replacement(access,left(),right());
+}
+bool Right::binding_matches_input() const {
+    if(!function() || !children_resolved() || !replacement()->resolved())return false;
+    std::vector<AnnotatedType> types;
+    for(const auto &child:children())types.emplace_back(child->data_type(),child->type_annotations());
+    return function()->input_types()==types && function()->result_type()==AnnotatedType{left()->data_type(),left()->type_annotations()};
+}
+Right::InputTypes Right::input_types() const {
+    if(function()) {
+        InputTypes result;for(const auto &type:function()->input_types())result.push_back(NativeInputType::exact(type.native_type));return result;
+    }
+    return {NativeInputType::string(),NativeInputType::exact(duckdb::LogicalType::INTEGER)};
+}
+TypeCheckResult Right::check_input_data_types() const {
+    const auto result=Base::check_input_data_types();if(result.is_failure())return result;
+    if(!binding_matches_input())return {TypeCheckResult::Kind::Failure,"NATIVE_RIGHT_NOT_BOUND",{}};
     return {};
 }
 bool CaseConversionExpression::binding_matches_input() const {

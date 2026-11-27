@@ -1,5 +1,6 @@
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/string_expressions.hpp"
 #include "lemo/catalyst/expressions/python_udf.hpp"
 #include "lemo/catalyst/expressions/named_argument_expression.hpp"
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -552,6 +553,53 @@ duckdb::unique_ptr<duckdb::Expression> left_template(duckdb::Connection &connect
     auto expression=bind_left_arguments(connection,std::move(slots));
     qualify_left_template(*expression);return expression;
 }
+void qualify_right_template(const duckdb::Expression &expression) {
+    const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
+    const auto expected=duckdb::RightFun::GetFunction();
+    if(!function || function->GetChildren().size()!=2 || function->BindInfo() ||
+        !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
+        !(function->Function().GetCallbacks()==expected.GetCallbacks()) ||
+        !(function->Function().GetProperties()==expected.GetProperties()) ||
+        !function->Function().GetSignature().IsSameOverload(expected.GetSignature()))
+        throw std::invalid_argument("Right callable differs from the fixed native builtin");
+    for(size_t i=0;i<2;++i) {
+        const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
+        const auto type=i==0?duckdb::LogicalType::VARCHAR:duckdb::LogicalType::BIGINT;
+        if(!slot || slot->Index()!=i || !slot->GetReturnType().EqualsIncludingCollation(type))
+            throw std::invalid_argument("Right callable argument slot/type changed");
+    }
+}
+duckdb::unique_ptr<duckdb::Expression> bind_right_arguments(duckdb::Connection &connection,
+        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
+    duckdb::unique_ptr<duckdb::Expression> expression;
+    connection.context->RunFunctionInTransaction([&] {
+        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
+            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("right")));
+        const auto expected=duckdb::RightFun::GetFunction();
+        if(!entry.internal || entry.functions.Size()!=1)throw std::invalid_argument("RIGHT callable builtin family changed");
+        const auto &actual=entry.functions.GetFunctionByOffset(0);
+        if(!(actual->GetCallbacks()==expected.GetCallbacks()) || !(actual->GetProperties()==expected.GetProperties()) ||
+                !actual->GetSignature().IsSameOverload(expected.GetSignature()))
+            throw std::invalid_argument("RIGHT callable requires the fixed native builtin");
+        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
+        expression=binder.BindScalarFunction(entry,std::move(arguments),error);if(!expression)error.Throw();
+    });
+    return expression;
+}
+duckdb::unique_ptr<duckdb::Expression> right_template(duckdb::Connection &connection,
+        const std::vector<catalyst::AnnotatedType> &arguments) {
+    if(arguments.size()!=2)throw std::invalid_argument("RIGHT callable requires two inputs");
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> slots;
+    for(size_t i=0;i<2;++i) {
+        const auto &type=arguments[i].native_type;
+        if(arguments[i].annotations || type.HasAlias() || type.HasExtensionInfo() ||
+                !type.EqualsIncludingCollation(i==0?duckdb::LogicalType::VARCHAR:duckdb::LogicalType::BIGINT))
+            throw std::invalid_argument("RIGHT callable requires plain VARCHAR/BIGINT inputs");
+        slots.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,i));
+    }
+    auto expression=bind_right_arguments(connection,std::move(slots));
+    qualify_right_template(*expression);return expression;
+}
 bool round_value_type(const duckdb::LogicalType &type) {
     using Id=duckdb::LogicalTypeId;
     switch(type.id()) {
@@ -612,19 +660,19 @@ duckdb::unique_ptr<duckdb::Expression> round_template(duckdb::Connection &connec
     auto expression=bind_round_arguments(connection,std::move(slots));
     qualify_round_template(*expression,arguments);return expression;
 }
-class NativeExpressionFunction final : public catalyst::NativeScalarFunction {
-    using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string, catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>, catalyst::QualifiedNative<NativeExpressionSnapshot>, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>;
+class NativeExpressionFunction final : public catalyst::NativeStringSliceDefinition {
+    using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string, catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>, catalyst::QualifiedNative<NativeExpressionSnapshot>, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool, bool>;
     struct GCArgs { Fields fields; };
     friend struct catalyst::NodeFactory<NativeExpressionFunction>;
-    static GCArgs prepare(catalyst::PlanningOwnerAccess &, std::string name, std::vector<catalyst::AnnotatedType> arguments, NativeExpressionSnapshot snapshot, bool like_intrinsic=false, bool substring_intrinsic=false, bool round_intrinsic=false, bool repeat_intrinsic=false, bool instr_intrinsic=false, bool replace_intrinsic=false, bool trim_intrinsic=false, bool ltrim_intrinsic=false, bool rtrim_intrinsic=false, bool lpad_intrinsic=false, bool rpad_intrinsic=false, bool left_intrinsic=false) {
+    static GCArgs prepare(catalyst::PlanningOwnerAccess &, std::string name, std::vector<catalyst::AnnotatedType> arguments, NativeExpressionSnapshot snapshot, bool like_intrinsic=false, bool substring_intrinsic=false, bool round_intrinsic=false, bool repeat_intrinsic=false, bool instr_intrinsic=false, bool replace_intrinsic=false, bool trim_intrinsic=false, bool ltrim_intrinsic=false, bool rtrim_intrinsic=false, bool lpad_intrinsic=false, bool rpad_intrinsic=false, bool left_intrinsic=false, bool right_intrinsic=false) {
         auto identity = catalyst::ExprId::new_expr_id();
         auto stored_arguments = catalyst::qualify_native(std::move(arguments));
         auto result = catalyst::qualify_native(catalyst::AnnotatedType(snapshot.properties.type));
         auto stored_snapshot = catalyst::qualify_native(std::move(snapshot));
-        return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_arguments), std::move(result), std::move(stored_snapshot), like_intrinsic, substring_intrinsic, round_intrinsic, repeat_intrinsic, instr_intrinsic, replace_intrinsic, trim_intrinsic, ltrim_intrinsic, rtrim_intrinsic, lpad_intrinsic, rpad_intrinsic, left_intrinsic))};
+        return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_arguments), std::move(result), std::move(stored_snapshot), like_intrinsic, substring_intrinsic, round_intrinsic, repeat_intrinsic, instr_intrinsic, replace_intrinsic, trim_intrinsic, ltrim_intrinsic, rtrim_intrinsic, lpad_intrinsic, rpad_intrinsic, left_intrinsic, right_intrinsic))};
     }
 public:
-    NativeExpressionFunction(catalyst::PlanningOwnerAccess &access, GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access), fields_(std::move(args.fields)) {}
+    NativeExpressionFunction(catalyst::PlanningOwnerAccess &access, GCArgs &&args) noexcept : catalyst::NativeStringSliceDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { catalyst::NativeScalarFunction::Trace(visitor); fields_.Trace(visitor); }
     std::vector<catalyst::AnnotatedType> input_types() const override { return fields_.get<2>().get(); }
     const catalyst::AnnotatedType &result_type() const override { return fields_.get<3>().get(); }
@@ -641,11 +689,17 @@ public:
     bool lpad_intrinsic() const { return fields_.get<14>(); }
     bool rpad_intrinsic() const { return fields_.get<15>(); }
     bool left_intrinsic() const { return fields_.get<16>(); }
+    bool right_intrinsic() const { return fields_.get<17>(); }
+    std::optional<catalyst::NativeStringSliceKind> slice_kind() const override {
+        if(left_intrinsic())return catalyst::NativeStringSliceKind::Left;
+        if(right_intrinsic())return catalyst::NativeStringSliceKind::Right;
+        return std::nullopt;
+    }
     bool deterministic() const override { return fields_.get<4>().get().properties.consistent && !fields_.get<4>().get().properties.volatile_expression; }
     bool throwable() const override { return fields_.get<4>().get().properties.can_throw; }
     bool equals(const catalyst::NativeScalarFunction &other) const override {
         const auto *native = dynamic_cast<const NativeExpressionFunction *>(&other);
-        return native && left_intrinsic()==native->left_intrinsic() && rpad_intrinsic()==native->rpad_intrinsic() && lpad_intrinsic()==native->lpad_intrinsic() && rtrim_intrinsic()==native->rtrim_intrinsic() && ltrim_intrinsic()==native->ltrim_intrinsic() && trim_intrinsic()==native->trim_intrinsic() && replace_intrinsic()==native->replace_intrinsic() && instr_intrinsic()==native->instr_intrinsic() && repeat_intrinsic()==native->repeat_intrinsic() && round_intrinsic()==native->round_intrinsic() && substring_intrinsic()==native->substring_intrinsic() && like_intrinsic()==native->like_intrinsic() && fields_.get<0>() == native->fields_.get<0>() && fields_.get<1>() == native->fields_.get<1>() && fields_.get<2>().get() == native->fields_.get<2>().get() && fields_.get<3>().get() == native->fields_.get<3>().get() &&
+        return native && right_intrinsic()==native->right_intrinsic() && left_intrinsic()==native->left_intrinsic() && rpad_intrinsic()==native->rpad_intrinsic() && lpad_intrinsic()==native->lpad_intrinsic() && rtrim_intrinsic()==native->rtrim_intrinsic() && ltrim_intrinsic()==native->ltrim_intrinsic() && trim_intrinsic()==native->trim_intrinsic() && replace_intrinsic()==native->replace_intrinsic() && instr_intrinsic()==native->instr_intrinsic() && repeat_intrinsic()==native->repeat_intrinsic() && round_intrinsic()==native->round_intrinsic() && substring_intrinsic()==native->substring_intrinsic() && like_intrinsic()==native->like_intrinsic() && fields_.get<0>() == native->fields_.get<0>() && fields_.get<1>() == native->fields_.get<1>() && fields_.get<2>().get() == native->fields_.get<2>().get() && fields_.get<3>().get() == native->fields_.get<3>().get() &&
             fields_.get<4>().get().version == native->fields_.get<4>().get().version && fields_.get<4>().get().dialect_compatibility_mode == native->fields_.get<4>().get().dialect_compatibility_mode &&
             fields_.get<4>().get().build == native->fields_.get<4>().get().build && fields_.get<4>().get().payload == native->fields_.get<4>().get().payload;
     }
@@ -1108,6 +1162,44 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_left_function(duckdb::Conn
     }
     return result;
 }
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_right_function(duckdb::Connection &connection,
+        std::vector<catalyst::AnnotatedType> arguments) {
+    auto expression=right_template(connection,arguments);auto snapshot=snapshot_native_expression(connection,*expression);
+    auto access=execution::CurrentAccess::get();
+    return catalyst::NodeFactory<NativeExpressionFunction>::make(access,"main.right",std::move(arguments),std::move(snapshot),false,false,false,false,false,false,false,false,false,false,false,false,true);
+}
+bool is_native_right_function(const catalyst::NativeScalarFunction &function) {
+    const auto *native=dynamic_cast<const NativeExpressionFunction *>(&function);return native && native->right_intrinsic();
+}
+duckdb::unique_ptr<duckdb::Expression> compile_native_right_function(duckdb::Connection &connection,
+        const catalyst::NativeScalarFunction &function,std::vector<duckdb::unique_ptr<duckdb::Expression>> arguments) {
+    if(!is_native_right_function(function))throw std::invalid_argument("RIGHT callable requires its qualified provider");
+    auto qualified=restore_native_scalar_function(connection,function);
+    const auto inputs=function.input_types();
+    if(arguments.size()!=inputs.size())throw std::invalid_argument("RIGHT callable argument arity changed");
+    duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> native;
+    for(size_t i=0;i<arguments.size();++i) {
+        if(!arguments[i] || !arguments[i]->GetReturnType().EqualsIncludingCollation(inputs[i].native_type))
+            throw std::invalid_argument("RIGHT callable argument type changed");
+        native.push_back(std::move(arguments[i]));
+    }
+    auto result=bind_right_arguments(connection,std::move(native));
+    if(!result->GetReturnType().EqualsIncludingCollation(function.result_type().native_type))
+        throw std::invalid_argument("RIGHT callable result type changed");
+    const auto *expected=dynamic_cast<const duckdb::BoundFunctionExpression *>(qualified.get());
+    const auto *actual=dynamic_cast<const duckdb::BoundFunctionExpression *>(result.get());
+    const auto *constant=dynamic_cast<const duckdb::BoundConstantExpression *>(result.get());
+    if(actual) {
+        if(!expected || actual->BindInfo() || actual->GetChildren().size()!=2 ||
+                !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
+                !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
+                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+            throw std::invalid_argument("RIGHT callable compiled kernel changed");
+    } else if(!constant || !constant->GetValue().IsNull()) {
+        throw std::invalid_argument("RIGHT callable compiled root changed");
+    }
+    return result;
+}
 std::optional<catalyst::NativeCallablePtr> bind_native_grouping_callable(duckdb::Connection &connection, catalyst::AnnotatedType argument) {
     auto prepared = prepare_native_grouping_key(connection,
         duckdb::make_uniq<duckdb::BoundReferenceExpression>(argument.native_type,0));
@@ -1247,6 +1339,13 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
                 checked.dialect_compatibility_mode!=stored.dialect_compatibility_mode)
                 throw std::invalid_argument("LEFT callable binding environment changed");
         }
+        if(scalar->right_intrinsic()) {
+            auto current=right_template(connection,scalar->input_types());
+            const auto checked=snapshot_native_expression(connection,*current);const auto &stored=scalar->snapshot();
+            if(checked.version!=stored.version || checked.build!=stored.build || checked.payload!=stored.payload ||
+                checked.dialect_compatibility_mode!=stored.dialect_compatibility_mode)
+                throw std::invalid_argument("RIGHT callable binding environment changed");
+        }
         auto restored=restore_native_expression(connection,scalar->snapshot());
         if(scalar->like_intrinsic())qualify_like_template(*restored);
         if(scalar->substring_intrinsic())qualify_substring_template(*restored);
@@ -1260,6 +1359,7 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
         if(scalar->lpad_intrinsic())qualify_lpad_template(*restored);
         if(scalar->rpad_intrinsic())qualify_rpad_template(*restored);
         if(scalar->left_intrinsic())qualify_left_template(*restored);
+        if(scalar->right_intrinsic())qualify_right_template(*restored);
         return restored;
     }
     const auto *native = dynamic_cast<const NativeExpressionCallable *>(&function);
