@@ -448,6 +448,29 @@ void default_pipeline_composition() {
             }
         }
         {
+            const TableDefinition source({"child-a-must-not-open.parquet","child-b-must-not-open.parquet"},
+                {{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}});
+            const auto configured=[configuration](e::PlanningOwnerAccess &access) {
+                auto result=configuration(access);result.session.preparations.requirements.num_shuffle_partitions=4;
+                result.session.preparations.requirements.default_num_shuffle_partitions=4;return result;
+            };
+            for(unsigned shape=0;shape<6;++shape) {
+                auto child=test::window_child_query(source,shape);
+                auto planned=application.compile(child,{{"window_child",source}},conf,configured,
+                    identity(),session_identity(),[]{},child.native_blocks[0].output_schema);
+                bool window=false;
+                std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                    window|=fragment.window;
+                    if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                };
+                for(const auto &stage:planned.query.stages)if(stage.native_fragment)inspect(*stage.native_fragment);
+                check(window && planned.query.validation && planned.query.result_action_factory &&
+                    planned.public_schema.fields.size()==child.native_blocks[0].output_schema.size() &&
+                    !planned.public_schema.fields.back().nullable,
+                    "same-block Join/Aggregate/HAVING/VALUES Window must retain its formal artifact with cleanup enabled or disabled");
+            }
+        }
+        {
             const TableDefinition source({"wgl-source-a-must-not-open.parquet","wgl-source-b-must-not-open.parquet","wgl-source-c-must-not-open.parquet"},
                 {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
             auto window=test::scan_query_fixture("window_source",source);window.native_query_version=20;

@@ -948,6 +948,41 @@ void run_aggregate(const Directory &directory) {
         }
         ++serial;
     }
+    // Same-block input composition, using the full native read application.
+    // Expected bags are independent SQL over the original duplicate files.
+    for(unsigned shape=0;shape<6;++shape) {
+        auto query=test::window_child_query(fixed,shape);
+        auto conf=sql::internal::SQLConf::create_native_safe();
+        conf->set_conf_string("spark.sql.adaptive.enabled","false");
+        conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
+        conf->set_conf_string("spark.sql.optimizer.excludedRules","org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
+        auto compiled=application.compile(query,{{"window_child",fixed}},conf,[](e::PlanningOwnerAccess &access) {
+            NativeReadSessionOptions options;options.preparations.requirements.num_shuffle_partitions=2;
+            options.preparations.requirements.default_num_shuffle_partitions=2;
+            return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
+        },{p::PlanId(800+shape),0},p::SessionId(900+shape),[]{},query.native_blocks[0].output_schema);
+        std::string expected;
+        if(shape==0)expected="SELECT l.grp k,l.key v,r.key r,row_number() OVER (PARTITION BY l.grp ORDER BY l.key NULLS FIRST,r.key NULLS FIRST) rn FROM "+scan+" l LEFT JOIN "+scan+" r ON l.grp=r.grp";
+        else if(shape==5)expected="SELECT k,v,row_number() OVER (PARTITION BY k ORDER BY v NULLS FIRST) rn FROM (VALUES (1::BIGINT,2::BIGINT),(1,2),(2,1)) t(k,v)";
+        else {
+            const auto group=shape==3?"grp+1":"grp";
+            const auto grouped=shape==4?"SELECT count(*) n FROM "+scan+" HAVING count(*)>3":
+                "SELECT "+std::string(group)+" k,count(*) n FROM "+scan+" GROUP BY "+group+" HAVING count(*)>3";
+            expected=shape==4?"SELECT n,row_number() OVER (ORDER BY n NULLS FIRST) rn FROM ("+grouped+") g":
+                "SELECT k,n,row_number() OVER (PARTITION BY "+std::string(shape==2?"n":"k")+" ORDER BY "+
+                    (shape==2?"k":"n")+" NULLS FIRST) rn FROM ("+grouped+") g";
+        }
+        const auto artifact=encode_plan(compiled.query,"window-child-replay");
+        test::RegisteredCoordinator coordinator(directory.path/("window-child-"+std::to_string(shape)),{first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(compiled.query);
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "same-block Window changed Join NULL/bag or Aggregate/HAVING/VALUES scope semantics");
+        check(encode_plan(compiled.query,"window-child-replay")==artifact,"same-block Window mutated its frozen artifact");
+    }
+
 }
 
 void run(const Directory &directory) {

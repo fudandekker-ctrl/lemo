@@ -87,4 +87,48 @@ inline Expression aggregate_reference(const DataType &type, uint32_t slot, bool 
     BoundExpression value{ExpressionKind::Scalar,type,nullable};value.name="__cspark_native_aggregate";value.integer=slot;
     return std::make_shared<const BoundExpression>(value);
 }
+// Existing Window functions over actual same-block child scopes. Shapes:
+// 0 left Join, 1 grouped/HAVING, 2 aggregate-slot key, 3 aliased group key,
+// 4 global aggregate, 5 VALUES. All use one canonical ROW_NUMBER spec.
+inline NativeQuery window_child_query(const TableDefinition &source,unsigned shape) {
+    auto query=scan_query_fixture("window_child",source);query.native_query_version=20;
+    auto &block=query.native_blocks[0];
+    const auto key=query_column(query,1,source.schema[0].name);
+    const auto value=query_column(query,1,source.schema[1].name);
+    NativeQueryWindow window;window.function="row_number";window.type={TypeKind::BigInt};
+    std::vector<BoundProjection> outputs;
+    if(shape==0) {
+        block.inputs.push_back({1,0,"r",source.schema});
+        block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
+        const auto right_key=query_column(query,2,source.schema[0].name);
+        const auto right_value=query_column(query,2,source.schema[1].name);
+        block.joins.push_back({0,1,2,NativeJoinKind::Left,comparison_expression("=",key,right_key)});block.join_root=3;
+        window.partitions={key};window.order={{value,false,true},{right_value,false,true}};
+        outputs={{"k",key},{"v",value},{"r",right_value}};
+    } else if(shape<5) {
+        block.aggregation=true;block.aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
+        const auto count=aggregate_reference({TypeKind::BigInt},1,false);
+        const auto group=shape==3?arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)):key;
+        if(shape!=4)block.groups={group};
+        block.having=comparison_expression(">",count,integer_expression(3));
+        if(shape!=4) {
+            outputs.push_back({"k",group});
+            window.partitions={shape==2?count:group};
+        }
+        window.order={{shape==2?group:count,false,true}};
+        outputs.push_back({"n",count});
+    } else {
+        block.inputs[0].source=0;block.inputs[0].kind=NativeQueryInputKind::Values;
+        // The two-column recipe owns its actual schema, including NULL facts.
+        block.inputs[0].schema.resize(2);query.relational->relations.clear();
+        block.inputs[0].rows={{integer_expression(1),integer_expression(2)},
+            {integer_expression(1),integer_expression(2)},{integer_expression(2),integer_expression(1)}};
+        window.partitions={key};window.order={{value,false,true}};outputs={{"k",key},{"v",value}};
+    }
+    block.windows={window};
+    BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},false};slot.name="__cspark_native_window";slot.integer=1;
+    outputs.push_back({"rn",std::make_shared<const BoundExpression>(std::move(slot))});
+    query_outputs(query,outputs);return query;
+}
+
 } // namespace lemo::test

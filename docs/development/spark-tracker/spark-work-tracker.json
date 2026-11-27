@@ -3455,15 +3455,15 @@
       "owner_line": "Spark 主干迁移",
       "record_type": "具体任务",
       "source_id": "CORE-GENERAL-WINDOW-INPUT",
-      "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e WindowExecBase:27–51、WindowExec:87–118、EnsureRequirements:64–82/182–214及DataFrameWindowFunctionsSuite相关片段；当前LP/QE/RDD/Region/EP多层固定源门禁。",
+      "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e WindowExecBase/WindowExec/EnsureRequirements及Analyzer::ExtractWindowExpressions；519d8b97a正式Builder、QE/RDD/Region/EP/Task静态复核。",
       "goal": "已有ranking Window沿真实child及完整Single/Hash或已满足分布的Narrow域组合Join/聚合等主干，保持源属性准备、原生局部计算及唯一运行状态权威。",
       "acceptance": "LP/PP/RDD/Region/Task同包认证真实child、字段/排序/分区/完整父域；已有分布满足时不加Shuffle，可选候选关闭/整体拒绝合法；原恢复/取消/生命周期边界另行集中验证。",
-      "status": "待讨论",
+      "status": "进行中",
       "published": false,
       "accepted": false,
-      "delivery": "完整包方案及既有EP证明链已记录；普通retained-key路径先复用原output_lineage/桶与块覆盖，不预设新wire。产品代码未改，范围确认仍待回复。",
-      "next": "等待已发出的完整包范围确认；随后将输入域/键/layout与可选真实Shuffle见证分开，同步接线LP/QE/RDD/Region/EP。已有事实足够时复用协议，确有缺事实再版本化，不单独删guard。",
-      "note": "现有native_tuple_layout可沿普通Join/直接grouping/localSort实际output_lineage递归到Hash tuple与桶；恢复fragment重证lineage，末端保完整Narrow块覆盖。Window当前仍用hash_binding指针混合判断输入域种类与真实Shuffle；需同包解耦。未改生产代码/协议/门禁，未编译/测试/review；原确认请求待回复。",
+      "delivery": "同块Join→Window及Aggregate→HAVING→Window入口源码已接，按实际child Attribute/ExprId解析aggregate/grouping窗口键；既有六类输入补ingress/正式compile/双Worker独立SQL断言源码。尚未编译运行，独立完整隔离快照静态复审完成，一处负例异常文本已修正复核，无剩余可操作问题。",
+      "next": "运行验收等待授权；静态复审不替代执行证据。同块ORDER/LIMIT、无FROM、不同spec及新函数/frame不属本包；其余生命周期/取消恢复与性能证据仍开放。",
+      "note": "复用已接Single/Hash/Narrow、冻结排序与lineage/完整读域；无新公共描述、Stage/Worker协议。原始列逃逸/越界槽/非Attribute键拒绝源码保留；默认/可选清理关闭是未运行compile断言，双Worker矩阵关闭AQE及候选推导，不外推完整生产或运行资格。独立复审正向矩阵仅ROW_NUMBER，分组HAVING后保留组较少，不外推其它函数、类型及复杂多组行为。",
       "documents": [
         "docs/reference/rdd-core.md#native-general-window-input"
       ],
@@ -3477,7 +3477,7 @@
         "T26"
       ],
       "reports": [],
-      "updated": "2026-11-26"
+      "updated": "2026-11-27"
     },
     {
       "id": "CORE-BOUND-INTEGER-RANGE",
@@ -30676,15 +30676,15 @@
         "owner_line": "Spark 主干迁移",
         "record_type": "具体任务",
         "source_id": "CORE-GENERAL-WINDOW-INPUT",
-        "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e WindowExecBase:27–51、WindowExec:87–118、EnsureRequirements:64–82/182–214及DataFrameWindowFunctionsSuite相关片段；当前LP/QE/RDD/Region/EP多层固定源门禁。",
+        "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e WindowExecBase/WindowExec/EnsureRequirements及Analyzer::ExtractWindowExpressions；519d8b97a正式Builder、QE/RDD/Region/EP/Task静态复核。",
         "goal": "已有ranking Window沿真实child及完整Single/Hash或已满足分布的Narrow域组合Join/聚合等主干，保持源属性准备、原生局部计算及唯一运行状态权威。",
         "acceptance": "LP/PP/RDD/Region/Task同包认证真实child、字段/排序/分区/完整父域；已有分布满足时不加Shuffle，可选候选关闭/整体拒绝合法；原恢复/取消/生命周期边界另行集中验证。",
-        "status": "待讨论",
+        "status": "进行中",
         "published": false,
         "accepted": false,
-        "delivery": "完整包方案及既有EP证明链已记录；普通retained-key路径先复用原output_lineage/桶与块覆盖，不预设新wire。产品代码未改，范围确认仍待回复。",
-        "next": "等待已发出的完整包范围确认；随后将输入域/键/layout与可选真实Shuffle见证分开，同步接线LP/QE/RDD/Region/EP。已有事实足够时复用协议，确有缺事实再版本化，不单独删guard。",
-        "note": "现有native_tuple_layout可沿普通Join/直接grouping/localSort实际output_lineage递归到Hash tuple与桶；恢复fragment重证lineage，末端保完整Narrow块覆盖。Window当前仍用hash_binding指针混合判断输入域种类与真实Shuffle；需同包解耦。未改生产代码/协议/门禁，未编译/测试/review；原确认请求待回复。",
+        "delivery": "同块Join→Window及Aggregate→HAVING→Window入口源码已接，按实际child Attribute/ExprId解析aggregate/grouping窗口键；既有六类输入补ingress/正式compile/双Worker独立SQL断言源码。尚未编译运行，独立完整隔离快照静态复审完成，一处负例异常文本已修正复核，无剩余可操作问题。",
+        "next": "运行验收等待授权；静态复审不替代执行证据。同块ORDER/LIMIT、无FROM、不同spec及新函数/frame不属本包；其余生命周期/取消恢复与性能证据仍开放。",
+        "note": "复用已接Single/Hash/Narrow、冻结排序与lineage/完整读域；无新公共描述、Stage/Worker协议。原始列逃逸/越界槽/非Attribute键拒绝源码保留；默认/可选清理关闭是未运行compile断言，双Worker矩阵关闭AQE及候选推导，不外推完整生产或运行资格。独立复审正向矩阵仅ROW_NUMBER，分组HAVING后保留组较少，不外推其它函数、类型及复杂多组行为。",
         "documents": [
           "docs/reference/rdd-core.md#native-general-window-input"
         ],
@@ -30698,7 +30698,7 @@
           "T26"
         ],
         "reports": [],
-        "updated": "2026-11-26"
+        "updated": "2026-11-27"
       },
       {
         "id": "CORE-BOUND-INTEGER-RANGE",
