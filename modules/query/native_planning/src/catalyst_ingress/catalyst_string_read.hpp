@@ -48,6 +48,11 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         if(!instr->binding_matches_input() || !is_native_instr_function(*instr->function()))
             throw std::invalid_argument("StringInstr requires its qualified native definition");
         (void)restore_native_scalar_function(connection,*instr->function());
+    } else if (kind == typeid(c::StringReplace)) {
+        const auto replace=access.cast<const c::StringReplace>(expression);
+        if(!replace->binding_matches_input() || !is_native_replace_function(*replace->function()))
+            throw std::invalid_argument("StringReplace requires its qualified native definition");
+        (void)restore_native_scalar_function(connection,*replace->function());
     } else if (kind == typeid(c::Substring)) {
         const auto substring=access.cast<const c::Substring>(expression);
         if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))

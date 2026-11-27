@@ -37,6 +37,12 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_instr
 bool is_native_instr_function(const catalyst::NativeScalarFunction &);
 duckdb::unique_ptr<duckdb::Expression> compile_native_instr_function(duckdb::Connection &,
     const catalyst::NativeScalarFunction &, std::vector<duckdb::unique_ptr<duckdb::Expression>>);
+// Fixed native text REPLACE, plain VARCHAR/VARCHAR/VARCHAR -> VARCHAR.
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_replace_function(
+    duckdb::Connection &, std::vector<catalyst::AnnotatedType>);
+bool is_native_replace_function(const catalyst::NativeScalarFunction &);
+duckdb::unique_ptr<duckdb::Expression> compile_native_replace_function(duckdb::Connection &,
+    const catalyst::NativeScalarFunction &, std::vector<duckdb::unique_ptr<duckdb::Expression>>);
 // Precision-independent native ROUND. Only plain signed integral/FLOAT/DOUBLE
 // value types and INTEGER precision; no constant-dependent DECIMAL result.
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_round_function(

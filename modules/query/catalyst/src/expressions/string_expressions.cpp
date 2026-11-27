@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/expressions/string_expressions.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 namespace lemo::catalyst {
 Base64::GCArgs Base64::prepare(PlanningOwnerAccess &access, Ptr child, std::optional<bool> chunk) {
     const bool selected=chunk?*chunk:sql::internal::SQLConf::get()->chunk_base64_string_enabled();
@@ -75,6 +76,26 @@ StringInstr::InputTypes StringInstr::input_types() const {
 TypeCheckResult StringInstr::check_input_data_types() const {
     const auto result=Base::check_input_data_types();if(result.is_failure())return result;
     if(!binding_matches_input())return {TypeCheckResult::Kind::Failure,"NATIVE_STRING_INSTR_NOT_BOUND",{}};
+    return {};
+}
+StringReplace::GCArgs StringReplace::prepare(PlanningOwnerAccess &access, Ptr src, Ptr search) {
+    return prepare(access,std::move(src),std::move(search),NodeFactory<Literal>::make(access,duckdb::Value("")));
+}
+bool StringReplace::binding_matches_input() const {
+    if(!function() || !children_resolved())return false;
+    std::vector<AnnotatedType> types;
+    for(const auto &child:children())types.emplace_back(child->data_type(),child->type_annotations());
+    return function()->input_types()==types && function()->result_type()==AnnotatedType{data_type(),type_annotations()};
+}
+StringReplace::InputTypes StringReplace::input_types() const {
+    if(function()) {
+        InputTypes result;for(const auto &type:function()->input_types())result.push_back(NativeInputType::exact(type.native_type));return result;
+    }
+    return {NativeInputType::string(),NativeInputType::string(),NativeInputType::string()};
+}
+TypeCheckResult StringReplace::check_input_data_types() const {
+    const auto result=Base::check_input_data_types();if(result.is_failure())return result;
+    if(!binding_matches_input())return {TypeCheckResult::Kind::Failure,"NATIVE_STRING_REPLACE_NOT_BOUND",{}};
     return {};
 }
 bool CaseConversionExpression::binding_matches_input() const {

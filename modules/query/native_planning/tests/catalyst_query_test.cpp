@@ -4283,6 +4283,118 @@ void ascii_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1)})));},"requires VARCHAR");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob})})));},"requires VARCHAR");
 }
+void replace_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto call=[&](std::vector<Expression> children) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name="replace";value.children=std::move(children);
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {std::vector<Expression> args;std::string sql;std::optional<std::string> expected;};
+    const std::vector<Case> cases{
+        {{text("replace"),text("pl"),text("123")},"replace('replace','pl','123')","re123ace"},
+        {{text("replace"),text("pl"),text("")},"replace('replace','pl','')","reace"},
+        {{text("replace"),text(""),text("123")},"replace('replace','','123')","replace"},
+        {{text("aaaaa"),text("aa"),text("b")},"replace('aaaaa','aa','b')","bba"},
+        {{text("aaa"),text("a"),text("aa")},"replace('aaa','a','aa')","aaaaaa"},
+        {{text("AbA"),text("a"),text("x")},"replace('AbA','a','x')","AbA"},
+        {{text("花花世界"),text("花世"),text("ab")},"replace('花花世界','花世','ab')","花ab界"},
+        {{text("🦆a🦆"),text("🦆"),text("é")},"replace('🦆a🦆','🦆','é')","éaé"},
+        {{text("é"),text("́"),text("")},"replace('é','́','')","e"},
+        {{text(""),text("a"),text("b")},"replace('','a','b')",""},
+        {{null_expression(varchar),text("a"),text("b")},"replace(NULL::VARCHAR,'a','b')",{}},
+        {{text("a"),null_expression(varchar),text("b")},"replace('a',NULL::VARCHAR,'b')",{}},
+        {{text("a"),text("a"),null_expression(varchar)},"replace('a','a',NULL::VARCHAR)",{}},
+        {{text(""),null_expression(varchar),text("b")},"replace('',NULL::VARCHAR,'b')",{}},
+        {{text("a"),text("absent"),null_expression(varchar)},"replace('a','absent',NULL::VARCHAR)",{}}};
+    for(const auto &item:cases) {
+        const auto plan=admitted_scalar_query(connection,query_for(call(item.args)));const auto expression=value_of(plan);
+        const auto replace=planning_cast<const c::StringReplace>(expression);
+        check(replace && replace->binding_matches_input() && replace->children().size()==3 && replace->data_type()==d::LogicalType::VARCHAR,
+            "REPLACE keeps standard ternary node and qualified native result");
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        auto reference=connection.Query("SELECT "+item.sql);check(!reference->HasError(),"native REPLACE oracle binds");
+        const auto chunk=reference->Fetch();check(chunk && chunk->size()==1,"native REPLACE oracle returns one row");
+        const auto expected=chunk->GetValue(0,0),actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+        check(actual.type()==d::LogicalType::VARCHAR && actual.IsNull()==expected.IsNull() && actual.IsNull()==!item.expected &&
+            (actual.IsNull() || (actual.GetValue<std::string>()==*item.expected && actual.GetValue<std::string>()==expected.GetValue<std::string>())),
+            "REPLACE preserves independent non-overlap/empty/Unicode/NULL expectations");
+    }
+    const auto invalid=cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar);
+    for(size_t error_slot=0;error_slot<3;++error_slot)for(bool with_null:{false,true}) {
+        std::vector<Expression> args{text("a"),text("a"),text("b")};args[error_slot]=invalid;
+        std::vector<std::string> sql{"'a'","'a'","'b'"};sql[error_slot]="CAST(CAST('bad' AS DATE) AS VARCHAR)";
+        if(with_null) {const auto null_slot=(error_slot+1)%3;args[null_slot]=null_expression(varchar);sql[null_slot]="NULL::VARCHAR";}
+        const auto expression=value_of(admitted_scalar_query(connection,query_for(call(args))));
+        auto reference=connection.Query("SELECT replace("+sql[0]+","+sql[1]+","+sql[2]+")");
+        check(reference->HasError()!=with_null,"native REPLACE NULL rule suppresses conversion only with a NULL argument");
+        if(with_null)check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression).IsNull(),
+            "REPLACE real-argument binding keeps native NULL pruning in all three positions");
+        else rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);},"date");
+    }
+    auto query=test::scan_query_fixture("replace_source",TableDefinition({},{{1,"s",varchar,true},{2,"search",varchar,false},{3,"replacement",varchar,false}}));
+    const auto source_call=call({test::query_column(query,1,"s"),test::query_column(query,1,"search"),test::query_column(query,1,"replacement")});
+    test::query_outputs(query,{{"v",source_call}});
+    const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));const auto replace=planning_cast<const c::StringReplace>(value_of(plan));
+    check(replace && replace->references().size()==3 && replace->nullable() && !replace->foldable(),"row REPLACE retains all three source inputs");
+    const auto fields=planning_cast<const c::Project>(plan)->child()->output();
+    check(CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(replace)->GetReturnType()==d::LogicalType::VARCHAR,
+        "row REPLACE uses existing native projection expression consumer");
+    for(const auto *consumer:{"in","least"}) {
+        auto composite=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("ho")};
+        if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(composite,{{"v",std::make_shared<const BoundExpression>(value)}});
+        const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(composite)));
+        validate_native_optimizer_read_plan(connection,combined,c::OptimizerReadPhase::After);
+        check(value_of(combined)->data_type()==decode_duckdb_type(value.type),"REPLACE computed text participates in IN/LEAST consumers");
+    }
+    const auto closed=replace->with_new_children({planning_node<c::Literal>(d::Value(std::string(1,'\0')+"a"+std::string(1,'\0'))),
+        planning_node<c::Literal>(d::Value(std::string(1,'\0'))),planning_node<c::Literal>(d::Value("X"))});
+    check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(closed).GetValue<std::string>()=="XaX",
+        "REPLACE native fields use explicit byte lengths across embedded NUL");
+    const auto unbound=planning_node<c::StringReplace>(planning_node<c::Literal>(d::Value("aba")),planning_node<c::Literal>(d::Value("a")));
+    check(!unbound->resolved() && unbound->children().size()==3 && planning_cast<const c::Literal>(unbound->third())->value().GetValue<std::string>().empty(),
+        "Spark two-argument StringReplace constructor retains explicit empty replacement child without qualification");
+    const auto changed=planning_cast<const c::StringReplace>(replace->with_new_children({replace->first(),replace->second(),planning_node<c::Literal>(d::Value("q"))}));
+    check(changed && changed->binding_matches_input() && !changed->fast_equals(*replace),"REPLACE copy preserves definition while retaining real replacement identity");
+    const auto stale=replace->with_new_children({replace->first(),planning_node<c::Literal>(d::Value::INTEGER(2)),replace->third()});
+    check(!stale->resolved(),"REPLACE changed input type requires rebinding");
+    const std::vector<c::AnnotatedType> types{{d::LogicalType::VARCHAR},{d::LogicalType::VARCHAR},{d::LogicalType::VARCHAR}};
+    const auto ordinary=bind_native_scalar_function(connection,"main","replace",types);
+    const auto forged=planning_node<c::StringReplace>(replace->first(),replace->second(),replace->third(),ordinary);
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(forged);},"qualified native definition");
+    const auto forged_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(forged,"v")},planning_cast<const c::Project>(plan)->child());
+    rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
+    rejects([&]{validate_native_optimizer_read_plan(connection,forged_plan,c::OptimizerReadPhase::After);},"qualified native definition");
+    BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
+    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
+    membership.children={call({std::make_shared<const BoundExpression>(marker),text("i"),text("o")}),text("ho")};
+    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};
+    root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("hi")}};subquery.native_blocks={child,root};
+    const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    check(value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::StringReplace>(node));}) &&
+        value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),
+        "REPLACE IN type probe qualifies definition without compiling the scalar-subquery input");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),text("a")})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),integer_expression(1),text("b")})));},"plain VARCHAR");
+    d::DuckDB isolated(nullptr);d::Connection environment(isolated);const auto definition=bind_native_replace_function(environment,types);
+    auto setting=environment.Query("SET default_collation='nocase'");check(!setting->HasError(),"change isolated REPLACE default collation");
+    (void)restore_native_scalar_function(environment,*definition);
+    const auto case_sensitive=planning_node<c::StringReplace>(planning_node<c::Literal>(d::Value("AbA")),planning_node<c::Literal>(d::Value("a")),planning_node<c::Literal>(d::Value("x")),definition);
+    check(CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(case_sensitive).GetValue<std::string>()=="AbA",
+        "REPLACE propagates argument collation without applying default collation keys to plain strings");
+}
 void instr_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar},integer{TypeKind::Integer};
     const auto text=[&](const std::string &value) -> Expression {
@@ -5905,7 +6017,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

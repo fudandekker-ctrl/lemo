@@ -292,6 +292,52 @@ protected:
 private:
     const Fields fields_;
 };
+// Spark StringReplace keeps all three arguments; native computation and NULL
+// pruning remain in the authenticated DuckDB text replacement provider.
+class StringReplace final : public ImplicitCastInputTypesExpression<TernaryExpression> {
+    using Base = ImplicitCastInputTypesExpression<TernaryExpression>;
+    using Fields = PlanningFields<cppgc::Member<const NativeScalarFunction>>;
+    struct GCArgs { PreparedOrigin origin; TernaryLike<Expression>::PreparedChildren children; Fields fields; };
+    friend struct NodeFactory<StringReplace>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr src, Ptr search);
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr src, Ptr search, Ptr replacement,
+            PlanningBorrow<const NativeScalarFunction> function = {}) {
+        auto origin=capture_origin();
+        auto children=TernaryLike<Expression>::prepare_children(access,{src,search,replacement});
+        return {std::move(origin),std::move(children),Fields(std::make_tuple(access.member(function)))};
+    }
+public:
+    StringReplace(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
+    PlanningBorrow<const NativeScalarFunction> function() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<0>()); }
+    bool binding_matches_input() const;
+    InputTypes input_types() const override;
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override { return first()->data_type(); }
+    TypeAnnotationsPtr type_annotations() const override { return first()->type_annotations(); }
+    bool null_intolerant() const override { return true; }
+    bool deterministic() const override { return binding_matches_input() && function()->deterministic() && Expression::deterministic(); }
+    bool foldable() const override { return deterministic() && TernaryExpression::foldable(); }
+    bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
+    std::string node_name() const override { return "StringReplace"; }
+    std::string pretty_name() const override { return "replace"; }
+    std::string arg_string(size_t fields) const override { return first()->simple_string(fields)+", "+second()->simple_string(fields)+", "+third()->simple_string(fields); }
+    std::string code_arguments() const override { return first()->as_code()+","+second()->as_code()+","+third()->as_code(); }
+    JsonFields json_fields() const override { return {{"srcExpr",first()->to_json()},{"searchExpr",second()->to_json()},{"replaceExpr",third()->to_json()}}; }
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
+protected:
+    Ptr copy_with_children(Children children) const override {
+        if(children.size()!=3)throw std::invalid_argument("StringReplace arity");
+        auto access=execution::CurrentAccess::get();return NodeFactory<StringReplace>::make(access,children[0],children[1],children[2],function());
+    }
+    bool same_parameters(const Expression &other) const override {
+        const auto &node=static_cast<const StringReplace &>(other);
+        return bool(function())==bool(node.function()) && (!function() || function()->equals(*node.function()));
+    }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
+private:
+    const Fields fields_;
+};
 enum class CaseConversionKind { Upper, Lower };
 class NativeCaseConversionDefinition : public NativeScalarFunction {
 protected:
