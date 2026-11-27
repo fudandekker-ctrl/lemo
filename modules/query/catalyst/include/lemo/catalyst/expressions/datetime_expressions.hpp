@@ -18,7 +18,47 @@
 #pragma once
 #include "lemo/catalyst/expressions/expects_input_types.hpp"
 #include "lemo/catalyst/expressions/default_string_producing_expression.hpp"
+#include "lemo/catalyst/expressions/runtime_replaceable.hpp"
+#include "lemo/catalyst/expressions/function_alias.hpp"
 namespace lemo::catalyst {
+// Spark Extract's primary constructor accepts an analyzed replacement.
+// DatePart/Extract field binding is owned by the adapter, not this descriptor.
+class Extract final : public InheritAnalysisRules {
+    using Fields=PlanningFields<cppgc::Member<const Expression>,cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; Fields fields; };
+    friend struct NodeFactory<Extract>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Ptr field,Ptr source,Ptr replacement) {
+        if(!field || !source || !replacement)throw std::invalid_argument("Extract requires field, source and analyzed replacement");
+        auto origin=capture_origin();auto children=UnaryLike<RuntimeReplaceable>::prepare_children(access,{replacement});
+        return {std::move(origin),std::move(children),Fields(std::make_tuple(access.member(field),access.member(source)))};
+    }
+public:
+    Extract(PlanningOwnerAccess &access,GCArgs &&args) noexcept
+        : InheritAnalysisRules(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
+    Ptr field() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<0>()); }
+    Ptr source() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<1>()); }
+    Children parameters() const override { return {field(),source()}; }
+    std::string node_name() const override { return "Extract"; }
+    std::string pretty_name() const override { return get_tag_value(function_alias_tag).value_or("extract"); }
+    std::string make_sql_string(const std::vector<std::string> &parameters_sql) const override {
+        const auto separator=get_tag_value(function_alias_tag)==std::optional<std::string>{"date_part"}?", ":" FROM ";
+        return pretty_name()+"("+parameters_sql.at(0)+separator+parameters_sql.at(1)+")";
+    }
+    std::string code_arguments() const override { return field()->as_code()+","+source()->as_code()+","+replacement()->as_code(); }
+    JsonFields json_fields() const override { return {{"field",field()->to_json()},{"source",source()->to_json()},{"replacement",replacement()->to_json()}}; }
+    void Trace(cppgc::Visitor *v) const override { InheritAnalysisRules::Trace(v);fields_.Trace(v); }
+protected:
+    Ptr copy_with_children(Children children) const override {
+        if(children.size()!=1)throw std::invalid_argument("Extract replacement arity");
+        auto access=execution::CurrentAccess::get();return NodeFactory<Extract>::make(access,field(),source(),children[0]);
+    }
+    bool same_parameters(const Expression &other) const override {
+        const auto &node=static_cast<const Extract &>(other);return field()->fast_equals(*node.field()) && source()->fast_equals(*node.source());
+    }
+    size_t parameter_hash() const override { return field()->hash_code()^(source()->hash_code()<<1); }
+private:
+    const Fields fields_;
+};
 enum class DateFieldKind { Year, YearOfWeek, Quarter, Month, DayOfMonth, DayOfYear,
     DayOfWeek, WeekDay, WeekOfYear, MonthName, DayName };
 const char *date_field_node_name(DateFieldKind);

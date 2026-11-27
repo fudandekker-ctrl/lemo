@@ -5,6 +5,9 @@
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/catalyst/expressions/runtime_replaceable.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/optimizer/replace_expressions.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
@@ -185,6 +188,36 @@ void run() {
     check(changed_runtime->parameters()[1] == text && changed_runtime->replacement() == attribute &&
         changed_runtime->data_type() == attribute->data_type(), "analysis replacement rewrite preserves original parameter layout");
     check(alias(runtime)->name() == "original(a b, a'b)", "alias generation consumes runtime-specific pretty representation");
+    const auto extract_field=planning_node<Literal>(d::Value("year"));
+    const auto extract_source=UnresolvedAttribute::quoted("pending_date");
+    const auto extract=planning_node<Extract>(extract_field,extract_source,one);
+    check(extract->parameters().size()==2 && extract->parameters()[0]==extract_field &&
+        extract->parameters()[1]==extract_source && extract->children().size()==1 && extract->child()==one,
+        "Extract preserves field/source parameters outside its sole analysis replacement child");
+    check(extract->resolved() && !extract_source->resolved() && extract->references().empty() &&
+        extract->data_type()==one->data_type() && extract->nullable()==one->nullable() &&
+        same_type_annotations(extract->type_annotations(),one->type_annotations()),
+        "Extract resolution/references/type/NULL/annotations follow only the analyzed replacement");
+    check(extract->tree_pattern_bits().contains_pattern(TreePattern::RUNTIME_REPLACEABLE) &&
+        extract->canonicalized()->fast_equals(*one->canonicalized()),"Extract keeps runtime replacement classification and semantic canonicalization");
+    check(extract->make_sql_string({"'year'","d"})=="extract('year' FROM d)","Extract SQL retains standard FROM syntax");
+    const auto other_extract=planning_node<Extract>(text,extract_source,one);
+    check(!extract->fast_equals(*other_extract) && extract->semantic_equals(*other_extract),
+        "Extract raw parameter identity remains distinct from replacement semantic identity");
+    extract->set_tag_value(function_alias_tag,std::string("date_part"));
+    check(extract->make_sql_string({"'year'","d"})=="date_part('year', d)","date_part function alias changes Extract argument separator");
+    const auto changed_extract=planning_cast<const Extract>(extract->with_new_children({attribute}));
+    check(changed_extract && changed_extract->field()==extract_field && changed_extract->source()==extract_source &&
+        changed_extract->replacement()==attribute && changed_extract->get_tag_value(function_alias_tag)==std::optional<std::string>{"date_part"},
+        "Extract replacement rewrite preserves original parameter identities and alias tag");
+    check(changed_extract->data_type()==attribute->data_type() && changed_extract->references().size()==1,
+        "Extract rewritten replacement supplies the new type and references");
+    const auto extract_plan=planning_node<Project>(Project::ProjectList{planning_node<Alias>(extract,"v")},planning_node<OneRowRelation>());
+    const auto replaced_extract=planning_cast<const Project>(planning_node<ReplaceExpressions>()->apply(extract_plan));
+    check(planning_cast<const Alias>(replaced_extract->project_list()[0])->child()==one,
+        "existing ReplaceExpressions consumes the standard Extract wrapper");
+    rejects([&]{(void)planning_node<Extract>(extract_field,extract_source,Expression::Ptr{});});
+    rejects([&]{(void)extract->with_new_children({one,text});});
     auto inner = planning_node<UnresolvedAlias>(one);
     auto nested = planning_node<UnresolvedAlias>(inner);
     check(AliasResolution::has_unresolved_alias({nested}) && !AliasResolution::has_unresolved_alias({attribute}), "hasUnresolvedAlias inspects nested expression nodes");
