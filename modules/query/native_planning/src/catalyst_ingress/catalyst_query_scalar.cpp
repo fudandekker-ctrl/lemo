@@ -23,6 +23,7 @@
 #include "lemo/catalyst/expressions/in_subquery.hpp"
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_math.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -100,7 +101,12 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
              value->kind == ExpressionKind::Multiply || value->kind == ExpressionKind::Case ||
              value->kind == ExpressionKind::Coalesce ||
              (value->kind == ExpressionKind::Scalar && (value->name=="null_if" || value->name=="least" || value->name=="greatest")));
-        require(wide_integer_result || result->data_type().EqualsIncludingCollation(declared),
+        // PG FuncExpr does not carry a NUMERIC result typmod. Its default
+        // DECIMAL(38,0) description is provisional; the analyzed native Floor
+        // result and the separate explicit/public Cast retain their own types.
+        const bool provisional_floor_decimal=value->kind==ExpressionKind::Scalar && value->name=="floor" &&
+            declared==d::LogicalType::DECIMAL(38,0) && result->data_type().id()==d::LogicalTypeId::DECIMAL;
+        require(wide_integer_result || provisional_floor_decimal || result->data_type().EqualsIncludingCollation(declared),
             "Catalyst ingress scalar type disagrees with PG descriptor");
     }
     return result;
@@ -519,6 +525,10 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         // owns Unicode conversion and authenticates its actual kernel.
         return bind_native_case_conversion(connection_,value->name=="upper"?c::CaseConversionKind::Upper:
             c::CaseConversionKind::Lower,scalar(value->children[0],visible));
+    }
+    if(value->kind==ExpressionKind::Scalar && value->name=="floor") {
+        require(value->children.size()==1,"Catalyst ingress FLOOR arity");
+        return bind_native_unary_math(connection_,c::NodeFactory<c::Floor>::make(access,scalar(value->children[0],visible)));
     }
     if (value->kind==ExpressionKind::Scalar && value->name=="abs") {
         require(value->children.size()==1,"Catalyst ingress ABS arity");

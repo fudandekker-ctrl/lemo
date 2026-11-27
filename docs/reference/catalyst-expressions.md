@@ -833,6 +833,8 @@ SDK只沿既有checksum staging导出固定 `core_functions/scalar/math_function
 
 [永久描述](../../modules/query/catalyst/include/lemo/catalyst/expressions/math_expressions.hpp)/[实现](../../modules/query/catalyst/src/expressions/math_expressions.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 mathExpressions.scala:65–111 及该文件全部29个 UnaryMathExpression/UnaryLogExpression 具体类，已核读各定义。保留两个源基类、具体 RTTI 身份、child/copy、ImplicitCastInputTypes、nullable=true、FUNC_ALIAS/prettyName 与 funcName 区别；Log 默认 prettyName=ln，Rint=rint，ToDegrees/ToRadians 保留源 Java 方法名。UnaryLog 的渐近线0及 Log1p 的−1作为源描述信息保留，**本项目按既定 DuckDB 计算规则执行，不复制 JVM 值计算或按该信息截断 native 结果**。
 
+PG bound FLOOR 的标准节点接线、整数原生转换与通用 NUMERIC 结果占位适配见 [LP-BOUND-41](planning-kernel.md#bound-floor)；新增断言源码未编译/运行，不以旧 unary-math 证据认证该入口。
+
 29个节点为 Acos/Asin/Atan/Cbrt/Ceil/Cos/Sec/Cosh/Acosh/Exp/Expm1/Floor/Log/Log2/Log10/Log1p/Rint/Signum/Sin/Csc/Sinh/Asinh/Sqrt/Tan/Cot/Tanh/Atanh/ToDegrees/ToRadians。NativeInputType 描述采用原生 numeric 资格（Signum 另保留 interval 描述），实际输入转换和结果类型来自 DuckDB 绑定；不把 Spark 固定 DOUBLE 或 Ceil/Floor 的 LONG/Decimal 公式另造为 C++ 类型系统。未绑定时不伪造计算类型；完整 AnnotatedType 或 kind 改变会使 native 签名失效。
 
 [原生 adapter](../../modules/query/native_planning/include/lemo/native_planning/catalyst_math.hpp)/[实现](../../modules/query/native_planning/src/catalyst_binding/catalyst_math.cpp)使用 system-qualified binder 冻结一个原始类型槽位的完整 native 表达式，保留其内部转换、bind data 与结果定义；编译时接入完整 child，不在普通算子之间导出/导入。Sec/Csc 由原生 reciprocal+cos/sin 组成，Rint 使用原生 round_even(x,0)，其余有实现的节点绑定实际 native 函数；字符映射仅作用于规划函数名，不承担 SQL 数据计算。
