@@ -2,6 +2,7 @@
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/distribution.hpp"
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 namespace lemo {
 namespace c = catalyst;
 c::PlanningBorrow<const c::Literal> native_null_safe_join_default_literal(const c::Expression::Ptr &key) {
@@ -12,20 +13,34 @@ c::PlanningBorrow<const c::Literal> native_null_safe_join_default_literal(const 
     return c::NodeFactory<c::Literal>::make(access,
         duckdb::Value::Numeric(key->data_type(), int64_t(0)));
 }
-bool native_all_set_key_attributes(const c::LogicalPlan::Attributes &keys) {
+bool native_all_set_key_attributes(duckdb::Connection &connection, const c::LogicalPlan::Attributes &keys) {
     if (keys.empty()) return false;
     auto access = c::CurrentAccess::get();
+    CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
     for (const auto &key : keys) {
-        if (!key || !access.cast<const c::AttributeReference>(key) || !key->resolved() ||
-                !key->data_type().IsIntegral() || !native_join_hash_type(key->data_type(), true) ||
-                key->data_type().HasAlias() || key->type_annotations())
+        if (!key || !access.cast<const c::AttributeReference>(key) || !key->resolved()) return false;
+        const auto type = key->data_type();
+        if (!native_join_hash_type(type, true) || type.HasAlias() || key->type_annotations() ||
+                type.id() == duckdb::LogicalTypeId::UUID || type.id() == duckdb::LogicalTypeId::TIMESTAMP_TZ)
+            return false;
+        // Match the actual Planner/RDD direct scalar grouping domain. A plain
+        // VARCHAR may still require a session-default collation transform.
+        const auto equality = compiler.bind_equality(c::NodeFactory<c::EqualTo>::make(access, key, key));
+        const auto &facts = equality->native_binding();
+        if (!facts || !facts->consistent || facts->volatile_expression || facts->can_throw)
+            throw std::invalid_argument("ALL set-operation equality is inconsistent or observable");
+        auto grouped = prepare_native_grouping_key(connection,
+            duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0));
+        const auto *reference = dynamic_cast<const duckdb::BoundReferenceExpression *>(grouped.key.get());
+        if (grouped.requires_representative || !facts->non_null_inputs_produce_non_null || !reference ||
+                reference->Index() != 0 || !reference->GetReturnType().EqualsIncludingCollation(type))
             return false;
     }
     return true;
 }
 void NativeSetOperationBackend::validate_all_keys(const c::LogicalPlan::Attributes &keys) const {
-    if (!native_all_set_key_attributes(keys))
-        throw std::invalid_argument("ALL set-operation keys require a nonempty plain integral tuple in the native Hash domain");
+    if (!native_all_set_key_attributes(*owner(), keys))
+        throw std::invalid_argument("ALL set-operation keys require a nonempty qualified direct scalar grouping tuple");
 }
 
 execution::PlanningBorrow<const c::AggregateFunction> NativeSetOperationBackend::first(c::Expression::Ptr e) const { return bind_native_first(*owner(), std::move(e), false); }

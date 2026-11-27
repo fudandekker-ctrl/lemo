@@ -691,7 +691,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             const bool all = intersect ? intersect->is_all() : except->is_all();
             for (const auto &child : node->children()) {
                 const auto keys = child->output();
-                if (all ? !native_all_set_key_attributes(keys) : !native_distinct_key_attributes(keys))
+                if (all ? !native_all_set_key_attributes(connection, keys) : !native_distinct_key_attributes(keys))
                     unsupported("native read set operation requires qualified actual result keys");
             }
             return; // Replace Operators owns NULL-safe joins or ALL count/replication lowering.
