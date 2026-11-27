@@ -61,6 +61,9 @@ struct NativeReadPlanningConfiguration {
     // Ineligible reads retain their ordinary Result action; explicit source
     // mode above continues to reject unsupported shapes.
     bool source_single_hash_aqe = false;
+    // Optional external composition for the admitted source Hash action.
+    // Consumed during compilation on the planning owner.
+    NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
 };
 class NativeReadPlanningApplication final {
 public:

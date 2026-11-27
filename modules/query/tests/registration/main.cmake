@@ -818,6 +818,7 @@ macro(lemo_register_query_tests_part_017)
 # Included in the root source scope; original ordering/conditions are preserved.
 
   add_executable(native_aqe_rdd_execution_test modules/query/integration/tests/native_aqe_rdd_execution_test.cpp
+    modules/query/integration/tests/pg_aqe_recovery_master.cpp
     modules/query/integration/tests/native_job_running_cancel_fragment.cpp)
   target_link_libraries(native_aqe_rdd_execution_test PRIVATE lemo_native_result_stage lemo_aqe_controller_context lemo_native_result_action lemo_spark_read_application lemo_aqe_shuffle_read lemo_spark_task lemo_catalyst_ingress lemo_table lemo_storage lemo_worker lemo_master lemo_test_expression_builders lemo_scheduler_core lemo_query_compilation lemo_native_aqe_observer lemo_native_adaptive_plan lemo_native_aqe_replanning lemo_native_adaptive_result)
   add_test(NAME native_aqe_rdd_execution COMMAND native_aqe_rdd_execution_test)

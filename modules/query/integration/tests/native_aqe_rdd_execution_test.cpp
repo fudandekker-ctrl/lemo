@@ -1,3 +1,4 @@
+#include "aqe_replan_fixture.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "native_job_running_cancel_fault.hpp"
 #include "lemo/master/task_scheduler.hpp"
@@ -630,18 +631,7 @@ public:
     size_t rewrites() const { return rewrites_; }
     Ptr apply(const Ptr &plan) const override {
         auto access=e::CurrentAccess::get();
-        if(mode_==4 && !rewrites_)return plan->transform_down([&](const Ptr &node)->std::optional<Ptr> {
-            auto shuffle=access.cast<const e::exchange::ShuffleExchangeExec>(node);
-            auto hash=shuffle?access.cast<const c::HashPartitioning>(shuffle->output_partitioning()):Borrow<c::HashPartitioning>{};
-            if(!hash || hash->num_partitions()==2 || !shuffle->child()->exists([&](const Ptr &child) {
-                    return bool(access.cast<const e::adaptive::ShuffleQueryStageExec>(child));
-                }))return {};
-            ++rewrites_;
-            auto replacement=make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(hash->expressions(),2),
-                shuffle->child(),shuffle->shuffle_origin(),shuffle->advisory_partition_size());
-            if(auto logical=shuffle->logical_link())replacement->set_logical_link(logical);
-            return replacement;
-        });
+        if(mode_==4 && !rewrites_)return lemo::test::rewrite_aqe_hash_cuts(plan,rewrites_);
         if(mode_==1 && plan->exists([&](const Ptr &node) { return bool(access.cast<const e::EmptyRelationExec>(node)); }))
             ++rewrites_;
         if(mode_<2) return plan;
@@ -3671,7 +3661,12 @@ int main(int argc,char **argv) {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
-        auto root=util::ThreadContext::bind_root();Directory directory;
+        auto root=util::ThreadContext::bind_root();
+        if (argc == 6 && std::string(argv[1]) == "--pg-shared-graph-recovery") {
+            lemo::test::run_pg_aqe_recovery_master(argv[2], {argv[3], argv[4], argv[5]});
+            return 0;
+        }
+        Directory directory;
         if(argc==2 && std::string(argv[1])=="--source-shared-graph-loss") {
             run(directory,true,true,true);directory.success=true;return 0;
         }

@@ -1325,7 +1325,9 @@ void run_expand(const Directory &directory) {
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "Expand network/replay changed generated rows, NULLs, duplicates or same-ExprId output values");
-        unsigned selected_attempts=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected_attempts;
+        unsigned selected_attempts=0;
+        for(const auto &attempt:coordinator.attempts())
+            if(attempt.state=="selected")++selected_attempts;
         check(selected_attempts==3,"Expand changed its actual source Task count");
     }
 }

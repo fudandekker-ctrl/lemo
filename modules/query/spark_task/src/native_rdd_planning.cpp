@@ -1,3 +1,4 @@
+#include "native_rdd_compile_internal.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
@@ -397,13 +398,13 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
     auto core = std::shared_ptr<NativeNarrowRDD>(new NativeNarrowRDD(parent->native_core(), services.get()));
     return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_sort, stored_limit}};
 }
+void NativeNarrowPlanningRDD::validate() const {
+    validate_input(region(), parent(), sort_binding(), limit_binding(), services(), context());
+}
 NativeBatchPlanningRDD::Ptr NativeNarrowPlanningRDD::parent() const { return actual_parent(*this); }
 std::shared_ptr<NativeNarrowRDD> NativeNarrowPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeNarrowRDD>(native_core()); }
 NativeSortBinding::Ptr NativeNarrowPlanningRDD::sort_binding() const { return execution::CurrentAccess::get().local(fields_.get<0>()); }
 NativeLimitBinding::Ptr NativeNarrowPlanningRDD::limit_binding() const { return execution::CurrentAccess::get().local(fields_.get<1>()); }
-void NativeNarrowPlanningRDD::validate() const {
-    validate_input(region(), parent(), sort_binding(), limit_binding(), services(), context());
-}
 
 NativeBatchPlanningRDD::Ptr NativeAggregatePlanningRDD::parent() const { return actual_parent(*this); }
 std::shared_ptr<NativeAggregateRDD> NativeAggregatePlanningRDD::typed_core() const { return std::static_pointer_cast<NativeAggregateRDD>(native_core()); }
@@ -970,8 +971,10 @@ bool NativeJoinPlanningRDD::matches_hash_input_key(Ptr input,
                     !c::same_type_annotations(expressions[ordinal]->type_annotations(), attribute->type_annotations())) return false;
             auto alias = access.cast<const c::Alias>(expressions[ordinal]);
             auto original = access.cast<const c::AttributeReference>(alias ? alias->child() : c::Expression::Ptr(expressions[ordinal]));
-            if (!original || !original->fast_equals(*child[ordinal])) return false;
-            attribute = original;
+            if (!original || !native_rdd_compile_detail::same_key_reference(*original, *child[ordinal]))
+                return false;
+            attribute = access.cast<const c::AttributeReference>(child[ordinal]);
+            if (!attribute) return false;
         }
         input = narrow->parent();
     }

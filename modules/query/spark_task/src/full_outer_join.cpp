@@ -121,7 +121,7 @@ d::unique_ptr<d::LogicalOperator> compile_native_full_outer_stage(d::Connection 
     predicate->GetChildrenMutable().push_back(value->Copy());
     auto filter=d::make_uniq<d::LogicalFilter>(std::move(predicate));filter->children.push_back(std::move(input));
     auto result=d::make_uniq<d::LogicalAggregate>(index,aggregate_index,d::vector<d::unique_ptr<d::Expression>>{});
-    result->groups.push_back(std::move(value));result->grouping_sets.push_back({d::ProjectionIndex(0)});result->children.push_back(std::move(filter));
+    result->groups.push_back(std::move(value));result->grouping_sets.push_back({duckdb::ProjectionIndex(0)});result->children.push_back(std::move(filter));
     result->ResolveOperatorTypes();return result;
 }
 }

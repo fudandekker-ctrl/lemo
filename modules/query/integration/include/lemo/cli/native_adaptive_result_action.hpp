@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
+#include "lemo/cli/native_adaptive_revision_factory.hpp"
 #include "lemo/cli/planning_request_context.hpp"
 
 namespace lemo {
@@ -39,9 +40,6 @@ public:
     // Failure here cannot overwrite the actual success/failure of execution.
     virtual void close(std::exception_ptr) = 0;
 };
-using NativeAdaptiveRevisionDriverFactory = std::function<std::unique_ptr<NativeAdaptiveRevisionDriver>(
-    execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
-    std::shared_ptr<const ExecutionPlanSnapshot>)>;
 
 // Ordinary row-local/Partial/grouped Hash or Sort Final consumers in an authenticated
 // DAG and the terminal decision are admitted independently. Source creation

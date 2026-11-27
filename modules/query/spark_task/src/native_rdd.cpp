@@ -174,6 +174,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::union_all(
         auto input=access.cast<const NativeBatchPlanningRDD>(parent);
         native.push_back(input);
     }
+    node = actual_input_regions(node, native);
     return c::NodeFactory<NativeUnionPlanningRDD>::make(access, node, std::move(native), services_attachment());
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::range(e::PlanningBorrow<const e::RangeExec> node) const {

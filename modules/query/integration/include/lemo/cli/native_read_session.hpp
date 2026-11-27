@@ -23,6 +23,7 @@
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/cli/native_read_attachments.hpp"
+#include "lemo/cli/native_adaptive_revision_factory.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <duckdb.hpp>
 namespace lemo::catalyst { class CatalogManager; class HintErrorHandler; }
@@ -92,7 +93,8 @@ public:
     // Application opt-in authenticates the actual native Hash graph and Result
     // consumer, without requiring a terminal grouped Final aggregate.
     std::shared_ptr<const ResultActionFactory> make_source_hash_result_action(
-        const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext) const;
+        const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext,
+        const NativeAdaptiveRevisionDriverDecorator & = {}) const;
     // Explicit bounded source-AQE entries; default Result actions are unchanged.
     std::shared_ptr<const ResultActionFactory> make_source_coalesced_result_action(
         const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext) const;

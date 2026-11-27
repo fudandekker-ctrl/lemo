@@ -1,7 +1,6 @@
 #pragma once
 #include "lemo/plan/plan.hpp"
 #include "lemo/master/execution_preparation.hpp"
-#include "lemo/cluster/resources.hpp"
 #include "lemo/common/cancellation.hpp"
 #include <memory>
 #include <functional>
@@ -11,6 +10,7 @@ namespace lemo {
 // not retain it after return; subscriptions may only wake/cancel local waits.
 using PlanningCheck = CancellationContext;
 struct AdaptivePhysicalPlan;
+struct SchedulingWorker;
 struct NativeJobCompilation;
 class NetworkCoordinator;
 struct DeliveredQueryResult;

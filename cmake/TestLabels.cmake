@@ -488,6 +488,7 @@ lemo_label_tests(e2e
   pg_native_analyzer pg_native_default pg_native_generators pg_native_insert pg_native_lifecycle
   pg_native_query pg_native_relations pg_native_set_scope pg_native_sql_udf pg_native_subqueries
   pg_native_values pg_native_with_ties pg_network_frontend pg_quantified_subquery pg_resident
+  pg_resident_shared_aqe_recovery
   pg_resident_blob pg_resident_catalog pg_resident_integer_types pg_resident_temporal pg_resident_timestamp
   pg_resident_uuid pg_sql_udf pg_window_frames pg_window_initialization pg_window_prefix
   pg_window_values
@@ -571,7 +572,7 @@ lemo_label_tests(frontend
   pg_internal pg_lag_lead pg_lazy_offset pg_native_analyzer pg_native_default
   pg_native_generators pg_native_insert pg_native_lifecycle pg_native_query pg_native_relations
   pg_native_set_scope pg_native_sql_udf pg_native_subqueries pg_native_values pg_native_with_ties
-  pg_network_frontend pg_quantified_subquery pg_resident pg_resident_blob pg_resident_catalog
+  pg_network_frontend pg_quantified_subquery pg_resident pg_resident_shared_aqe_recovery pg_resident_blob pg_resident_catalog
   pg_resident_integer_types pg_resident_temporal pg_resident_timestamp pg_resident_uuid pg_sql_udf
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
