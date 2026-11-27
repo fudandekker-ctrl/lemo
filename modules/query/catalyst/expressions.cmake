@@ -3,6 +3,7 @@ lemo_module(lemo_catalyst_expressions
   modules/query/catalyst/src/connector/expressions/expression.cpp
   modules/query/catalyst/src/connector/expressions/aggregate/aggregate_func.cpp
   modules/query/catalyst/src/catalog/functions/function.cpp
+  modules/query/catalyst/src/errors/data_type_errors_base.cpp
   modules/query/catalyst/src/expressions/variable_reference.cpp
   modules/query/catalyst/src/expressions/expressions_evaluator.cpp
   modules/query/catalyst/src/expressions/python_udf.cpp

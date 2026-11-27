@@ -11,6 +11,8 @@
 #include "lemo/execution/datasources/v2/v2_command_exec.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
+#include "lemo/execution/command/v2/drop_variable_exec.hpp"
+#include <limits>
 #include "lemo/cli/native_subquery_result.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/runtime.hpp"
@@ -1731,11 +1733,87 @@ void set_variable_definition(Borrow<Session> session) {
         check(unsupported && query->collect_calls == 0, "run mock does not collect RHS query, choose variable managers or assign values; repeated failure is not empty success");
     }
 }
+
+class DiagnosticDefinitionProbe final : public lemo::sql::errors::DataTypeErrorsBase {
+public:
+    DiagnosticDefinitionProbe() = default;
+    using DataTypeErrorsBase::quote_by_default;
+};
+class DiagnosticQuoteOverrideProbe final : public lemo::sql::errors::DataTypeErrorsBase {
+public:
+    DiagnosticQuoteOverrideProbe() = default;
+protected:
+    std::string quote_by_default(const std::string &text) const override { return '[' + text + ']'; }
+};
+void drop_variable_definition(Borrow<Session> session) {
+    using Drop = e::command::v2::DropVariableExec;
+    using Errors = lemo::sql::errors::DataTypeErrorsBase;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Drop> && std::is_base_of_v<Errors, Drop>);
+    static_assert(std::is_convertible_v<const Drop *, const e::SparkPlan *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Errors &>().to_sql_type(std::declval<const lemo::sql::types::AbstractDataType &>())), std::string>);
+    static_assert(std::is_same_v<decltype(std::declval<const Errors &>().to_sql_value(std::declval<const lemo::unsafe::types::UTF8String &>())), std::string>);
+    auto plan = make<Drop>(session, " MiXed.a`b ", true);
+    check(plan->name() == " MiXed.a`b " && plan->if_exists() && plan->session() == session &&
+        plan->children().empty() && plan->expressions().empty() && plan->output().empty() && plan->references().empty(),
+        "DropVariable retains raw String name and ifExists; no eager parsing, case normalization or variable removal");
+    auto copy = cast<Drop>(plan->clone());
+    check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->session() == session,
+        "DropVariable clone retains both keys and actual inherited Session");
+    check(!make<Drop>(session, plan->name(), false)->fast_equals(*plan) && !make<Drop>(session, "other", true)->fast_equals(*plan) &&
+        make<Drop>(session, "", false)->name().empty(), "each field participates independently; raw empty String is preserved");
+    auto mapped = cast<Drop>(plan->map_expressions([](const c::Expression::Ptr &value) { return value; }));
+    check(mapped && mapped->name() == plan->name() && mapped->if_exists(), "empty expression rewrite preserves source fields");
+    for (bool if_exists : {false, true}) for (int attempt = 0; attempt < 2; ++attempt) {
+        auto command = if_exists ? plan : make<Drop>(session, plan->name(), false);
+        bool mock = false;
+        try { command->execute_collect(); } catch (const std::logic_error &error) {
+            mock = std::string(error.what()) == "DropVariableExec execution is not implemented (definition-only translation)";
+        }
+        check(mock, "both ifExists branches fail explicitly before variable manager access; no empty successful result");
+    }
+    DiagnosticQuoteOverrideProbe overridden;
+    check(overridden.to_sql_conf("path") == "\"path\"" && overridden.to_ds_option("path") == "[path]" &&
+        overridden.to_sql_type(std::string("int")) == "[INT]", "toSQLConf keeps QuotingUtils private wrapper while type/option use trait override");
+    DiagnosticDefinitionProbe errors;
+    using Parts = std::vector<std::string>;
+    check(errors.to_sql_id(Parts{"a.b", "ti`ck", ""}) == "`a.b`.`ti``ck`.``" &&
+        errors.to_sql_id(std::string("`a.b`.`ti``ck`")) == "`a.b`.`ti``ck`", "both identifier overloads use source parsing/always-quote rules");
+    check(errors.to_sql_id(Parts{}).empty() && errors.to_sql_id(Parts{"__auto_generated_subquery_name", "x"}) == "`x`" &&
+        errors.to_sql_id(Parts{"__auto_generated_subquery_name"}) == "`__auto_generated_subquery_name`",
+        "generated prefix is removed only when followed by another component");
+    check(errors.to_sql_stmt("select i") == "SELECT I" && errors.to_sql_type(std::string("decimal(4,2)")) == "\"DECIMAL(4,2)\"" &&
+        errors.to_sql_conf("a\"b") == "\"a\"b\"" && errors.to_ds_option("path") == "\"path\"" && errors.quote_by_default("") == "\"\"",
+        "ASCII ROOT uppercase and raw double-quote wrappers retain source diagnostic rules");
+    rejects<std::logic_error>([&] { errors.to_sql_stmt("é"); });
+    rejects<std::logic_error>([&] { errors.to_sql_type(std::string("ß")); });
+    check(errors.to_sql_value(std::optional<std::string>{}) == "NULL" && errors.to_sql_value(std::optional<std::string>{""}) == "''" &&
+        errors.to_sql_value(std::optional<std::string>{"a\\b'c"}) == "'a\\\\b\\'c'", "nullable String differs from empty and escapes backslash then quote");
+    check(errors.to_sql_value(int16_t(-32768)) == "-32768S" && errors.to_sql_value(int32_t(-2147483647 - 1)) == "-2147483648" &&
+        errors.to_sql_value(std::numeric_limits<int64_t>::max()) == "9223372036854775807L", "signed integer domains retain JVM diagnostic suffixes");
+    check(errors.to_sql_value(std::numeric_limits<float>::quiet_NaN()) == "NaN" &&
+        errors.to_sql_value(std::numeric_limits<float>::infinity()) == "Infinity" &&
+        errors.to_sql_value(-std::numeric_limits<float>::infinity()) == "-Infinity" &&
+        errors.to_sql_value(std::numeric_limits<double>::quiet_NaN()) == "NaN" &&
+        errors.to_sql_value(std::numeric_limits<double>::infinity()) == "Infinity" &&
+        errors.to_sql_value(-std::numeric_limits<double>::infinity()) == "-Infinity", "both floating domains retain special-value diagnostic text");
+    rejects<std::logic_error>([&] { errors.to_sql_value(0.0f); });
+    rejects<std::logic_error>([&] { errors.to_sql_value(-0.0); });
+    c::Origin origin; origin.sql_text = std::make_shared<const std::u16string>(u"select 你好");
+    origin.start_index = 7; origin.stop_index = 8;
+    auto context = std::make_shared<c::SQLQueryContext>(origin);
+    check(errors.get_summary(nullptr).empty() && errors.get_query_context(nullptr).empty() &&
+        !errors.get_summary(context).empty() && errors.get_summary(context) == context->summary() && errors.get_query_context(context) == std::vector<Errors::ContextPtr>{context},
+        "nullable existing UTF16 QueryContext summary and single-context identity are retained");
+    auto contexts = errors.get_query_context(context); contexts.clear();
+    check(errors.get_query_context(context).size() == 1, "query context result is a fresh container");
+}
+
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
+    drop_variable_definition(session);
     set_variable_definition(session);
     create_variable_definition(session);
     describe_table_definition(session);

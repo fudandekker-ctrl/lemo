@@ -99,3 +99,12 @@ Origin 仍在原构造作用域捕获；clone、canonical、规则及 native par
 GC field 只接受具体 lease 的 NativeQualification；reader 保留原 settings 字符串表，未知 std::function/options 不整体豁免。规划图捕获的 warning 另存实际 PlanningClosure Member，激活时在当前 owner/frame 同步词法范围内创建 warning scope；scope 可以由局部 unique_ptr 持有，但不得越过其帧或线程，既不把 closure 写回 SQLConf，也不增加 Task wire。原 nonempty native Warning 仍先执行；没有它时才按同一 SQLConf 身份查找当前 scope 链，未匹配或 scope 退出仍走原 clog。ReadOnlySQLConf/Task 配置来源不因 lease 入口被替换。
 
 [原 SQLConf 测试](../../modules/foundation/configuration/tests/sql_conf_test.cpp)保留 native suite，补工厂、弱 stamp、原设置动态可见、alias/custom deleter 和 native Warning 优先级断言；[规划配置测试](../../modules/query/catalyst/tests/planning_sql_conf_test.cpp)准备了实际 Root 隐藏在非 canonical alias/deleter 的拒绝及释放反例、同身份 ExistingScope、typed warning 路由/嵌套恢复和 Target↔Closure 真循环回收。这些断言与当前源码接入应按对应制品的报告分别核对；不以类型声明、资格检查或测试存在证明整图已完成，运行结论以对应制品报告为准。
+
+<a id="data-type-errors-base"></a>
+## DataTypeErrorsBase：诊断接口（完整签名，部分格式化 mock）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/api/src/main/scala/org/apache/spark/sql/errors/DataTypeErrorsBase.scala` 全文对应 [data_type_errors_base.hpp](../../modules/query/catalyst/include/lemo/catalyst/errors/data_type_errors_base.hpp)。该源码不在原固定文件索引中，本次按同一 commit 取源码并记录摘要；不冒充原索引覆盖。保留 toSQLId 两重载、toSQLStmt、toSQLConf、toSQLType 两重载、toSQLValue 的 nullable String/UTF8String/Short/Int/Long/Float/Double 七重载、getSummary、getQueryContext、toDSOption 和 protected quoteByDefault；无状态、不增加 SparkPlan 根或 SQL 值引擎。
+
+String 标识符复用既有 AttributeNameParser；Seq 标识符始终引用每部分并双写反引号，仅当还有后续部分时去掉首个自动子查询标记。nullable String 以 optional 表示，NULL 与空串不同，按源规则转义反斜线和单引号；整数后缀及浮点 NaN/正负 Infinity 已有定义体。ASCII 的 ROOT 大写转换和原样双引号包裹已实现；Unicode ROOT 转换、有限浮点 JVM 格式、AbstractDataType 与 UTF8String 格式化均明确 mock，避免不相容的近似结果。后两者只保留不透明类型前向声明与方法签名，不创建另一套 Spark 类型/值实现。
+
+QueryContext 复用既有接口，summary 保留该接口的 UTF-16 域；空上下文返回空摘要/空数组，非空保留同一上下文身份并返回新容器。[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)含这些边界及重载签名断言，未编译/未执行；不声明完整诊断格式化或变量命令运行支持。使用该 trait 的 PP 见 [DropVariableExec](spark-plan.md#drop-variable-definition)。
