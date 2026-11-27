@@ -573,6 +573,25 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         consume_entries(1);
         return c::NodeFactory<c::Left>::make(access,str,len,std::move(definition));
     }
+    if(value->kind==ExpressionKind::Scalar && value->name=="date_extract") {
+        require(value->children.size()==2,"Catalyst ingress DATE EXTRACT arity");
+        const auto &descriptor=value->children[0];
+        require((descriptor->kind==ExpressionKind::TextLiteral || descriptor->kind==ExpressionKind::Null) &&
+            descriptor->type==DataType{TypeKind::Varchar},"Catalyst ingress DATE EXTRACT requires fixed VARCHAR field literal");
+        auto field=scalar(descriptor,visible),source=scalar(value->children[1],visible);
+        require(source->data_type().EqualsIncludingCollation(d::LogicalType::DATE) && !source->type_annotations(),
+            "Catalyst ingress DATE EXTRACT requires plain DATE source");
+        const auto literal=access.cast<const c::Literal>(field);
+        auto replacement=bind_native_extract_replacement(connection_,literal->value(),source);consume_entries(2);
+        c::Expression::Ptr result=c::NodeFactory<c::Extract>::make(access,field,source,replacement);
+        const auto declared=decode_duckdb_type(value->type);
+        if(!result->data_type().EqualsIncludingCollation(declared)) {
+            require(declared==d::LogicalType::DECIMAL(38,0),"Catalyst ingress DATE EXTRACT public result requires native type or PG NUMERIC");
+            consume_entries(1);result=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
+                c::NodeFactory<c::Cast>::make(access,result,declared));
+        }
+        return result;
+    }
     if(value->kind==ExpressionKind::Scalar && value->name=="concat_ws") {
         require(value->children.size()>=2,"Catalyst ingress CONCAT_WS arity requires separator and at least one value");
         c::Expression::Children children;std::vector<c::AnnotatedType> types;

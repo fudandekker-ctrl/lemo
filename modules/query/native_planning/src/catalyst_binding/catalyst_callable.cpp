@@ -1,6 +1,10 @@
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/string_expressions.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include <core_functions/scalar/date_functions.hpp>
 #include "lemo/catalyst/expressions/python_udf.hpp"
 #include "lemo/catalyst/expressions/named_argument_expression.hpp"
 #include "lemo/native_planning/planning_native_snapshot.hpp"
@@ -694,6 +698,50 @@ duckdb::unique_ptr<duckdb::Expression> concat_ws_template(duckdb::Connection &co
     auto expression=bind_concat_ws_arguments(connection,std::move(slots));
     qualify_concat_ws_template(*expression,arguments.size());return expression;
 }
+duckdb::unique_ptr<duckdb::Expression> bind_extract_arguments(duckdb::Connection &connection,
+        const duckdb::Value &field,duckdb::unique_ptr<duckdb::Expression> source) {
+    if(field.type().HasAlias() || field.type().HasExtensionInfo() || !field.type().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) || !source ||
+            !source->GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::DATE))
+        throw std::invalid_argument("Extract binding requires VARCHAR field and DATE source");
+    duckdb::unique_ptr<duckdb::Expression> result;
+    connection.context->RunFunctionInTransaction([&] {
+        auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
+            duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("date_part")));
+        const auto fixed=duckdb::DatePartFun::GetFunctions();
+        if(!entry.internal)throw std::invalid_argument("Extract builtin family changed");
+        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> args;
+        args.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(field));args.push_back(std::move(source));
+        duckdb::FunctionBinder binder(*connection.context);duckdb::ErrorData error;
+        const auto selected=binder.BindFunction(entry.name,entry.functions,args,{},error);
+        if(!selected.IsValid())error.Throw();
+        const auto expected=binder.BindFunction(entry.name,fixed,args,{},error);
+        if(!expected.IsValid())error.Throw();
+        const auto &a=entry.functions.GetFunctionByOffset(selected.GetIndex());
+        const auto &b=fixed.GetFunctionByOffset(expected.GetIndex());
+        if(!(a->GetCallbacks()==b->GetCallbacks()) || !(a->GetProperties()==b->GetProperties()) ||
+                !a->GetSignature().IsSameOverload(b->GetSignature()))
+            throw std::invalid_argument("Extract requires the fixed native DatePart builtin");
+        result=binder.BindScalarFunction(entry,std::move(args),error);if(!result)error.Throw();
+    });return result;
+}
+duckdb::unique_ptr<duckdb::Expression> extract_template(duckdb::Connection &connection,const std::string &field) {
+    auto result=bind_extract_arguments(connection,duckdb::Value(field),
+        duckdb::make_uniq<duckdb::BoundReferenceExpression>(duckdb::LogicalType::DATE,0));
+    const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(result.get());
+    if(!function || function->BindInfo() || function->GetChildren().size()!=1 ||
+            (result->GetReturnType()!=duckdb::LogicalType::BIGINT && result->GetReturnType()!=duckdb::LogicalType::DOUBLE))
+        throw std::invalid_argument("Extract fixed field did not bind its native unary kernel");
+    const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[0].get());
+    if(!slot || slot->Index()!=0 || slot->GetReturnType()!=duckdb::LogicalType::DATE)
+        throw std::invalid_argument("Extract native unary slot changed");
+    return result;
+}
+bool same_extract_snapshot(const NativeExpressionSnapshot &a,const NativeExpressionSnapshot &b) {
+    return a.version==b.version && a.build==b.build && a.dialect_compatibility_mode==b.dialect_compatibility_mode && a.payload==b.payload &&
+        a.properties.type.EqualsIncludingCollation(b.properties.type) && a.properties.foldable==b.properties.foldable &&
+        a.properties.consistent==b.properties.consistent && a.properties.volatile_expression==b.properties.volatile_expression &&
+        a.properties.can_throw==b.properties.can_throw;
+}
 bool round_value_type(const duckdb::LogicalType &type) {
     using Id=duckdb::LogicalTypeId;
     switch(type.id()) {
@@ -802,6 +850,39 @@ public:
     size_t hash_code() const override { return fields_.get<0>().hash_code() ^ std::hash<std::string>{}(fields_.get<4>().get().payload); }
     const NativeExpressionSnapshot &snapshot() const { return fields_.get<4>().get(); }
 private:
+    const Fields fields_;
+};
+// DatePartBind erases the constant field and changes the unary kernel/name.
+// Rebind from the authenticated DatePart family instead of looking up that name.
+class ExtractDefinition final : public catalyst::NativeScalarFunction {
+    using Fields=catalyst::PlanningFields<std::string,catalyst::QualifiedNative<catalyst::AnnotatedType>,catalyst::QualifiedNative<NativeExpressionSnapshot>>;
+    struct GCArgs { Fields fields; };
+    friend struct catalyst::NodeFactory<ExtractDefinition>;
+    static GCArgs prepare(catalyst::PlanningOwnerAccess &,std::string field,NativeExpressionSnapshot snapshot) {
+        auto result=catalyst::qualify_native(catalyst::AnnotatedType{snapshot.properties.type});
+        return {Fields(std::make_tuple(std::move(field),std::move(result),catalyst::qualify_native(std::move(snapshot))))};
+    }
+public:
+    ExtractDefinition(catalyst::PlanningOwnerAccess &access,GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { catalyst::NativeScalarFunction::Trace(v);fields_.Trace(v); }
+    std::vector<catalyst::AnnotatedType> input_types() const override { return {{duckdb::LogicalType::DATE}}; }
+    const catalyst::AnnotatedType &result_type() const override { return fields_.get<1>().get(); }
+    const std::string &debug_name() const override { return fields_.get<0>(); }
+    bool deterministic() const override { return snapshot().properties.consistent && !snapshot().properties.volatile_expression; }
+    bool throwable() const override { return snapshot().properties.can_throw; }
+    bool equals(const catalyst::NativeScalarFunction &other) const override {
+        const auto *node=dynamic_cast<const ExtractDefinition *>(&other);
+        return node && fields_.get<0>()==node->fields_.get<0>() && same_extract_snapshot(snapshot(),node->snapshot());
+    }
+    size_t hash_code() const override { return std::hash<std::string>{}(fields_.get<0>()) ^ std::hash<std::string>{}(snapshot().payload); }
+    duckdb::unique_ptr<duckdb::Expression> restore(duckdb::Connection &connection) const {
+        auto current=extract_template(connection,fields_.get<0>());
+        if(!same_extract_snapshot(snapshot(),snapshot_native_expression(connection,*current)))
+            throw std::invalid_argument("Extract native binding environment changed");
+        return current;
+    }
+private:
+    const NativeExpressionSnapshot &snapshot() const { return fields_.get<2>().get(); }
     const Fields fields_;
 };
 class NativeExpressionCallable final : public catalyst::NativeScalarCallable {
@@ -1258,6 +1339,30 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_left_function(duckdb::Conn
     }
     return result;
 }
+catalyst::PlanningBorrow<const catalyst::Expression> bind_native_extract_replacement(duckdb::Connection &connection,
+        const duckdb::Value &field,catalyst::PlanningBorrow<const catalyst::Expression> source) {
+    if(!source || !source->resolved() || !source->data_type().EqualsIncludingCollation(duckdb::LogicalType::DATE) || source->data_type().HasAlias() ||
+            source->data_type().HasExtensionInfo() || source->type_annotations())
+        throw std::invalid_argument("Extract requires plain resolved DATE source");
+    duckdb::unique_ptr<duckdb::Expression> probe;
+    if(!field.IsNull() && source->foldable())probe=CatalystExpressionCompiler(connection,catalyst::AttributeSeq({})).compile(source);
+    else probe=duckdb::make_uniq<duckdb::BoundReferenceExpression>(duckdb::LogicalType::DATE,0);
+    auto actual=bind_extract_arguments(connection,field,std::move(probe));
+    auto access=execution::CurrentAccess::get();
+    if(const auto *constant=dynamic_cast<const duckdb::BoundConstantExpression *>(actual.get())) {
+        if(!constant->GetValue().IsNull() || constant->GetReturnType()!=duckdb::LogicalType::DOUBLE)
+            throw std::invalid_argument("Extract native constant binding changed");
+        return catalyst::NodeFactory<catalyst::Literal>::make(access,constant->GetValue());
+    }
+    const auto name=field.GetValue<std::string>();auto fixed=extract_template(connection,name);
+    if(!actual->GetReturnType().EqualsIncludingCollation(fixed->GetReturnType()))
+        throw std::invalid_argument("Extract actual binding result type differs from its fixed field");
+    auto function=catalyst::NodeFactory<ExtractDefinition>::make(access,name,snapshot_native_expression(connection,*fixed));
+    return catalyst::NodeFactory<catalyst::ApplyFunctionExpression>::make(access,function,catalyst::Expression::Children{source});
+}
+bool is_native_extract_function(const catalyst::NativeScalarFunction &function) {
+    return dynamic_cast<const ExtractDefinition *>(&function)!=nullptr;
+}
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_concat_ws_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
     auto expression=concat_ws_template(connection,arguments);auto snapshot=snapshot_native_expression(connection,*expression);
@@ -1328,6 +1433,7 @@ bool is_native_grouping_callable(const catalyst::NativeScalarFunction &function)
 }
 duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Connection &connection,
     const catalyst::NativeScalarFunction &function) {
+    if(const auto *extract=dynamic_cast<const ExtractDefinition *>(&function))return extract->restore(connection);
     if (const auto *ordered = dynamic_cast<const catalyst::OrderedFilterCallable *>(&function)) {
         // Fixed DuckDB 2.0.0 execute_case.cpp selects inner first, then executes
         // only the selected outer rows. Do not lower this to a conjunction:

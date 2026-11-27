@@ -4400,6 +4400,89 @@ void left_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),integer_expression(2)})));},"plain VARCHAR");
 }
+void date_extract_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar},date{TypeKind::Date},bigint{TypeKind::BigInt},dbl{TypeKind::Double};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;return std::make_shared<const BoundExpression>(literal);
+    };
+    const auto call=[](Expression field,Expression source,DataType result) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,result,true};value.name="date_extract";value.children={field,source};return std::make_shared<const BoundExpression>(value);
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();};
+    const auto source=cast_expression(text("2024-02-03"),date);
+    struct Case {Expression field,source;DataType type;std::string sql;std::optional<double> expected;};
+    const std::vector<Case> cases{
+        {text("year"),source,bigint,"date_part('year',DATE '2024-02-03')",2024},
+        {text("MONTH"),source,bigint,"date_part('MONTH',DATE '2024-02-03')",2},
+        {text("dow"),source,bigint,"date_part('dow',DATE '2024-02-03')",6},
+        {text("doy"),source,bigint,"date_part('doy',DATE '2024-02-03')",34},
+        {text("epoch"),source,dbl,"date_part('epoch',DATE '2024-02-03')",1706918400.0},
+        {text("julian"),source,dbl,"date_part('julian',DATE '2024-02-03')",2460344.0},
+        {text("year"),cast_expression(text("infinity"),date),bigint,"date_part('year','infinity'::DATE)",{}},
+        {text("year"),null_expression(date),dbl,"date_part('year',NULL::DATE)",{}},
+        {text("not_a_field"),null_expression(date),dbl,"date_part('not_a_field',NULL::DATE)",{}},
+        {text("year"),cast_expression(null_expression(varchar),date),dbl,"date_part('year',CAST(NULL::VARCHAR AS DATE))",{}},
+        {null_expression(varchar),cast_expression(text("bad"),date),dbl,"date_part(NULL::VARCHAR,CAST('bad' AS DATE))",{}}};
+    for(const auto &item:cases) {
+        const auto plan=admitted_scalar_query(connection,query_for(call(item.field,item.source,item.type)));const auto expression=value_of(plan);
+        const auto extract=planning_cast<const c::Extract>(expression);
+        check(extract && extract->parameters().size()==2 && extract->children().size()==1 && extract->nullable(),
+            "DATE EXTRACT retains standard display parameters and a nullable native replacement");
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+        auto reference=connection.Query("SELECT "+item.sql);check(!reference->HasError(),"native DATE EXTRACT oracle binds");const auto chunk=reference->Fetch();
+        check(chunk && chunk->size()==1,"native DATE EXTRACT oracle returns one row");const auto expected=chunk->GetValue(0,0);
+        check(actual.type().EqualsIncludingCollation(expected.type()) && actual.IsNull()==!item.expected && actual.IsNull()==expected.IsNull() &&
+            (actual.IsNull() || (actual.GetValue<double>()==*item.expected && actual.GetValue<double>()==expected.GetValue<double>())),
+            "DATE EXTRACT preserves independent field values, native BIGINT/DOUBLE and constant-NULL pruning");
+        const auto replaced=planning_node<c::ReplaceExpressions>()->apply(plan);
+        validate_native_analyzer_read_plan(connection,replaced);validate_native_optimizer_read_plan(connection,replaced,c::OptimizerReadPhase::After);
+        check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(replaced)).type()==actual.type(),"DATE EXTRACT replacement rule retains native bound type");
+    }
+    const auto public_value=value_of(admitted_scalar_query(connection,query_for(call(text("year"),source,{TypeKind::Decimal,38,0}))));
+    check(planning_cast<const c::Cast>(public_value) && planning_cast<const c::Extract>(public_value->children()[0]) &&
+        CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(public_value).GetValue<double>()==2024,
+        "PG NUMERIC is a separate qualified Cast around native DATE EXTRACT");
+    auto query=test::scan_query_fixture("extract_source",TableDefinition({},{{1,"d",date,true},{2,"f",varchar,false}}));
+    test::query_outputs(query,{{"v",call(text("year"),test::query_column(query,1,"d"),bigint)}});
+    const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));const auto extract=planning_cast<const c::Extract>(value_of(plan));
+    const auto apply=planning_cast<const c::ApplyFunctionExpression>(extract->replacement());
+    check(apply && is_native_extract_function(*apply->function()) && extract->references().size()==1,"DATE EXTRACT freezes its private unary kernel without an INTEGER narrowing");
+    const auto fields=planning_cast<const c::Project>(plan)->child()->output();const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(extract);
+    const auto *function=dynamic_cast<const d::BoundFunctionExpression *>(compiled.get());
+    const auto *slot=function && function->GetChildren().size()==1?dynamic_cast<const d::BoundReferenceExpression *>(function->GetChildren()[0].get()):nullptr;
+    check(slot && slot->Index()==0 && function->GetReturnType()==d::LogicalType::BIGINT,"DATE EXTRACT binds the actual source into the fixed unary position");
+    const auto changed_body=apply->with_new_children({planning_node<c::Literal>(d::Value(d::LogicalType::DATE))});
+    const auto changed=extract->with_new_children({changed_body});const auto changed_value=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(changed);
+    check(changed_value.IsNull() && changed_value.type()==d::LogicalType::BIGINT,"rewriting an already bound unary source to NULL preserves its bound BIGINT type");
+    BoundExpression marker{ExpressionKind::Scalar,date,true};marker.name="__cspark_native_subquery";marker.integer=1;
+    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call(text("year"),std::make_shared<const BoundExpression>(marker),bigint),integer_expression(2024)};
+    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"d",date,false}};child.projections={{"d",source}};subquery.native_blocks={child,root};
+    const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    c::PlanningBorrow<const c::Extract> nested;
+    value_of(combined)->foreach([&](const c::Expression::Ptr &node){if(auto e=planning_cast<const c::Extract>(node))nested=e;});
+    check(nested && nested->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),"DATE EXTRACT type probes preserve real relational operands");
+    const auto ordinary=bind_native_scalar_function(connection,"main","year",{{d::LogicalType::DATE}});
+    const auto forged_body=planning_node<c::ApplyFunctionExpression>(ordinary,c::Expression::Children{nested->source()});
+    const auto forged=planning_node<c::Extract>(nested->field(),nested->source(),forged_body);
+    const auto forged_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(forged,"v")},planning_cast<const c::Project>(combined)->child());
+    rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"expression family is not yet supported");
+    rejects([&]{validate_native_optimizer_read_plan(connection,planning_node<c::ReplaceExpressions>()->apply(forged_plan),c::OptimizerReadPhase::After);},"expression family is not yet supported");
+    const auto invalid=value_of(admitted_scalar_query(connection,query_for(call(text("year"),cast_expression(text("bad"),date),bigint))));
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(invalid);},"date field format");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("not_a_field"),source,bigint)));},"specifier");
+    auto bad_field=query;test::query_outputs(bad_field,{{"v",call(test::query_column(query,1,"f"),test::query_column(query,1,"d"),bigint)}});
+    rejects([&]{(void)admitted_scalar_query(connection,bad_field);},"fixed VARCHAR field literal");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("year"),text("2024-02-03"),bigint)));},"plain DATE source");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call(text("year"),null_expression({TypeKind::Timestamp}),bigint)));},"plain DATE source");
+    BoundExpression missing{ExpressionKind::Scalar,bigint,true};missing.name="date_extract";
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(std::make_shared<const BoundExpression>(missing)));},"arity");
+}
 void concat_ws_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
@@ -6988,7 +7071,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

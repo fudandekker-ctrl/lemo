@@ -704,6 +704,8 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         if(!left->binding_matches_input() || !is_native_left_function(*left->function()))
             throw std::invalid_argument("Left requires its qualified native definition");
         result=compile_child(left->replacement());
+    } else if (auto extract = access.cast<const c::Extract>(expression)) {
+        result=compile_child(extract->replacement());
     } else if (auto concat = access.cast<const c::ConcatWs>(expression)) {
         if(!concat->binding_matches_input() || !is_native_concat_ws_function(*concat->function()))
             throw std::invalid_argument("ConcatWs requires its qualified native definition");

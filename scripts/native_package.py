@@ -145,6 +145,8 @@ DUCKDB_SOURCE_HEADERS = {
         '15c6883391b12fece575cf427f68c602801394bff290a64777212e25156f6c6c',
     'extension/core_functions/include/core_functions/scalar/math_functions.hpp':
         '53aca0f9fb3e02f92be6213cf0bbe0e958162ee322af65b5fe8397710175ced3',
+    'extension/core_functions/include/core_functions/scalar/date_functions.hpp':
+        '0989930565e7d26eb7c898fdd0de913da636fbb3834791e0ccfd160bb319e92d',
     'extension/core_functions/include/core_functions/scalar/string_functions.hpp':
         '762fdcb0da6c7fe2f9f1fb064984f0b6633338f729ea4fa7d7e3fbc520484454',
     'extension/json/include/json_functions.hpp':

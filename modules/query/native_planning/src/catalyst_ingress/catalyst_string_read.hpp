@@ -7,6 +7,7 @@
 #include "lemo/native_planning/catalyst_collation.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include <typeinfo>
 
 namespace lemo::native_read_detail {
@@ -83,6 +84,10 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         if(!left->binding_matches_input() || !is_native_left_function(*left->function()))
             throw std::invalid_argument("Left requires its qualified native definition");
         (void)restore_native_scalar_function(connection,*left->function());
+    } else if (kind == typeid(c::Extract)) {
+        // Source primary constructor stores display parameters separately.
+        // Only replacement is analyzed, and its ordinary child gate owns qualification.
+        if(!expression->resolved())throw std::invalid_argument("Extract requires analyzed replacement");
     } else if (kind == typeid(c::ConcatWs)) {
         const auto concat=access.cast<const c::ConcatWs>(expression);
         if(!concat->binding_matches_input() || !is_native_concat_ws_function(*concat->function()))
@@ -100,7 +105,7 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         (void)restore_native_scalar_function(connection,*substring->function());
     } else if (kind == typeid(c::ApplyFunctionExpression)) {
         const auto function=access.cast<const c::ApplyFunctionExpression>(expression)->function();
-        if(!function || (!is_native_like_function(*function) && !is_native_left_function(*function) && !is_native_right_function(*function)))return false;
+        if(!function || (!is_native_like_function(*function) && !is_native_left_function(*function) && !is_native_right_function(*function) && !is_native_extract_function(*function)))return false;
         (void)restore_native_scalar_function(connection,*function);
     } else if (kind == typeid(c::Upper) || kind == typeid(c::Lower)) {
         (void)restore_native_case_conversion(connection, *access.cast<const c::CaseConversionExpression>(expression));

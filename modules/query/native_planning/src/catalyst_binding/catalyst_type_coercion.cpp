@@ -230,6 +230,8 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         (void)restore_native_scalar_function(connection,*concat->function());
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
+    if(const auto *extract=dynamic_cast<const c::Extract *>(&*expression))
+        return coercion_binding_probe(connection,extract->replacement());
     if(const auto *chr=dynamic_cast<const c::Chr *>(&*expression)) {
         (void)restore_native_string_unary(connection,*chr);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);

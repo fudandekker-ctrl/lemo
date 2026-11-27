@@ -2,7 +2,7 @@
 #include "lemo/catalyst/expressions/native_callable.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
 namespace lemo {
-namespace catalyst { class PythonUDF; }
+namespace catalyst { class PythonUDF; class Expression; }
 // Qualify the permanent scalar UDF against its real native definition. This
 // neither evaluates arguments nor manufactures bindings for unknown functions.
 void qualify_native_scalar_udf(const catalyst::PythonUDF &);
@@ -16,6 +16,10 @@ catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &, const std
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scalar_function(
     duckdb::Connection &, const std::string &schema, const std::string &name,
     std::vector<catalyst::AnnotatedType> arguments);
+// Fixed literal field + DATE binding, including the binder's constant-NULL pruning.
+catalyst::PlanningBorrow<const catalyst::Expression> bind_native_extract_replacement(duckdb::Connection &,
+    const duckdb::Value &, catalyst::PlanningBorrow<const catalyst::Expression>);
+bool is_native_extract_function(const catalyst::NativeScalarFunction &);
 // Qualified three-argument LIKE builtin for SQL escape expressions that the
 // fixed-char standard Like node cannot represent. No generic UDF admission.
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_like_function(
