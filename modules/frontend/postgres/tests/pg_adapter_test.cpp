@@ -409,6 +409,14 @@ int main(){
                 check(ranged.native_blocks[1].windows[0].frame_unit==NativeWindowFrameUnit::Range &&
                     ranged.native_blocks[1].windows[0].start_expression->children[0]->kind==ExpressionKind::Null &&
                     !lemo_pg_native_signature(group_wire.c_str(),null_range.get(),&error),"NULL RANGE preserves its typed payload and distinct frame-unit signature");
+                const std::string null_range_wire=lemo_pg_plan_wire(null_range.get());literal.kind=LEMO_PG_INTEGER;literal.value="3";
+                Handle typed_range(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(typed_range),error.message);
+                const auto numeric_range=decode_native_query(lemo_pg_plan_wire(typed_range.get()));
+                check(numeric_range.native_blocks[1].windows[0].start_expression->type==DataType{TypeKind::BigInt} &&
+                    numeric_range.native_blocks[1].windows[0].start_expression->children[0]->integer==3 &&
+                    lemo_pg_native_signature(null_range_wire.c_str(),typed_range.get(),&error),"numeric RANGE preserves the integer Cast carrier and its NULL parameter signature");
+                offset.type=5;Handle changed_range_type(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(changed_range_type),error.message);
+                check(!lemo_pg_native_signature(null_range_wire.c_str(),changed_range_type.get(),&error),"RANGE Cast target types remain part of its cache signature");offset.type=0;
                 rank.frame_unit=0;rank.orders=saved_orders;rank.order=saved_order;
                 rank.start_expression=nullptr;rank.start_offset=4;compose.native_binder_types=saved_binder_types;
             }

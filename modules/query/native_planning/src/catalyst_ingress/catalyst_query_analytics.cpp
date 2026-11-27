@@ -52,12 +52,12 @@ bool is_native_aggregate(const std::string &name) {
 }
 // Only integer literals and range-safe integer Cast chains are frozen here.
 // This is a shape/range proof, not evaluation of arbitrary frame expressions.
-std::optional<int64_t> frozen_row_literal(const Expression &expression) {
+std::optional<int64_t> frozen_integer_literal(const Expression &expression) {
     if (!expression) return {};
     std::optional<int64_t> value;
     if (expression->kind==ExpressionKind::Integer && expression->children.empty()) value=expression->integer;
     else if (expression->kind==ExpressionKind::Cast && expression->children.size()==1)
-        value=frozen_row_literal(expression->children[0]);
+        value=frozen_integer_literal(expression->children[0]);
     if (!value) return {};
     switch (expression->type.kind) {
     case TypeKind::SmallInt: if (*value<INT16_MIN || *value>INT16_MAX) return {}; break;
@@ -100,10 +100,20 @@ c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary,
     auto access = execution::CurrentAccess::get();
     require(bool(offset),"Catalyst ingress RANGE offset is missing");
     // Do not freeze arbitrary expressions or move their error/evaluation
-    // timing into adaptation. Only numeric literals and NULL-only Cast chains
-    // enter this frozen boundary path.
+    // timing into adaptation. Numeric literals, proven range-safe signed
+    // integer Cast chains and NULL-only Cast chains enter this frozen path.
+    const auto expected=frozen_integer_literal(offset);
+    if(offset->kind==ExpressionKind::Cast)
+        require(expected || frozen_null_literal(offset),"Catalyst ingress RANGE requires a range-safe integer or NULL Cast");
     const auto prepared=scalar(offset,{});
     auto literal=access.cast<const c::Literal>(prepared);
+    if(!literal && expected) {
+        require(prepared->foldable() && prepared->deterministic(),"Catalyst ingress RANGE integer Cast requires a frozen deterministic input");
+        auto value=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(prepared);
+        require(!value.IsNull() && value.type().IsIntegral() && value.GetValue<int64_t>()==*expected,
+            "Catalyst ingress RANGE Cast changed its frozen integer value");
+        literal=c::NodeFactory<c::Literal>::make(access,std::move(value));
+    }
     if(!literal && frozen_null_literal(offset)) {
         require(prepared->foldable() && prepared->deterministic(),"Catalyst ingress RANGE NULL Cast requires a frozen deterministic input");
         auto value=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(prepared);
@@ -111,7 +121,7 @@ c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary,
         literal=c::NodeFactory<c::Literal>::make(access,std::move(value));
     }
     require(literal && literal->data_type().IsNumeric(),
-        "Catalyst ingress RANGE requires a frozen numeric literal or NULL Cast");
+        "Catalyst ingress RANGE requires a frozen numeric literal or safe integer/NULL Cast");
     const auto &value = literal->value();
     // Keep the type: native ORDER/endpoint promotion can change peer groups.
     // WindowSpec still authenticates the original ORDER +/- offset family.
@@ -162,7 +172,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         require(!legacy && (boundary==NativeWindowBoundary::Preceding || boundary==NativeWindowBoundary::Following),
             "Catalyst ingress window frame expression requires a value boundary without a legacy count");
         const bool null_offset=null_is_current_group && frozen_null_literal(offset);
-        const auto expected=frozen_row_literal(offset);
+        const auto expected=frozen_integer_literal(offset);
         require(null_offset || expected.has_value(),"Catalyst ingress window frame requires a frozen integral literal or range-safe Cast");
         if(!null_offset)require(*expected>=0,"Catalyst ingress window frame offset must be nonnegative");
         const auto native=scalar(offset,{});
