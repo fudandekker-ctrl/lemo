@@ -66,6 +66,7 @@ struct NetworkCoordinator::Impl {
     std::unique_ptr<DAGScheduler> dag_graph;
     std::exception_ptr execution_error;
     std::unique_ptr<AdaptiveMaterializationObserver> materialization_observer;
+    ObservedMaterialization observed_materialization;
     std::shared_ptr<const AdaptiveControllerContext> adaptive_controller;
     ShuffleMetadataRegistry shuffle_metadata;
     fs::path job;
@@ -673,7 +674,9 @@ struct NetworkCoordinator::Impl {
             native_job->stage_completed(stage, round);
         };
         if (materialization_observer) dag_callbacks.completed = [&](uint32_t stage) {
-            materialization_observer->completed(stage, outputs->materialization_snapshot(stage));
+            auto current = outputs->materialization_snapshot(stage);
+            materialization_observer->completed(stage, current);
+            if (observed_materialization) observed_materialization(*materialization_observer, current);
         };
         if (materialization_observer) {
             dag_callbacks.invalidated = [&](const TaskIdentity &identity, const std::string &reason) {
@@ -1444,6 +1447,10 @@ void NetworkCoordinator::attach_table_attempt_observer(TableAttemptObserver obse
 void NetworkCoordinator::attach_graph_install_abort_check(std::function<bool(const ValidatedAdaptivePlan &)> check) {
     if (impl_->used) throw std::logic_error("graph installation check must be attached before execution");
     impl_->graph_install_abort_check = std::move(check);
+}
+void NetworkCoordinator::attach_observed_materialization(ObservedMaterialization callback) {
+    if (impl_->used) throw std::logic_error("materialization observation must be attached before execution");
+    impl_->observed_materialization = std::move(callback);
 }
 void NetworkCoordinator::attach_lifecycle(std::shared_ptr<ExecutionLifecycle> lifecycle) {
     if(!lifecycle)return;
