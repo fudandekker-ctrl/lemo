@@ -1,5 +1,6 @@
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "catalyst_query_builder.hpp"
+#include "catalyst_lateral_read.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 #include "lemo/catalyst/expressions/math_expressions.hpp"
 #include <duckdb/main/connection.hpp>
@@ -28,6 +29,7 @@
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/function/cast/cast_function_set.hpp>
+#include <duckdb/main/settings.hpp>
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_inline_table.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
@@ -48,6 +50,95 @@
 #include <set>
 
 namespace lemo::catalyst_ingress_detail {
+
+c::Expression::Ptr Builder::quantified_extremum(const Expression &test,bool all,c::LogicalPlan::Ptr rhs,
+        const c::LogicalPlan::Attributes &visible) {
+    auto access=execution::CurrentAccess::get();
+    consume_entries(80);
+    // DuckDB PlanUncorrelatedSubquery/PlanExtremumRewrite. Do not use this
+    // reduction for correlated MARK joins or tuple comparisons.
+    auto eligible=visible;
+    for(const auto &scope:outer_)eligible.insert(eligible.end(),scope.visible.begin(),scope.visible.end());
+    require(native_read_detail::lateral_captures(rhs,eligible,{}).empty(),
+        "Catalyst ingress ordered quantified extremum requires an uncorrelated RHS");
+    auto left=scalar(test->children[0],visible);
+    require(left->deterministic() && !left->exists([&](const c::Expression::Ptr &node) {
+        return bool(access.cast<const c::SubqueryExpression<c::LogicalPlan>>(node));
+    }),"Catalyst ingress ordered quantified left subqueries or volatility require owner staging");
+    const auto right=rhs->output().at(0);
+    CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
+    const auto target=compiler.find_subquery_comparison_type(
+        c::AnnotatedType(left->data_type(),left->type_annotations()),
+        c::AnnotatedType(right->data_type(),right->type_annotations()));
+    require(target.has_value(),"Catalyst ingress ordered quantified operands have no native comparison type");
+    for(const auto &type:{left->data_type(),right->data_type(),target->native_type}) {
+        require(type.IsComplete() && !type.HasAlias() && !type.IsNested(),
+            "Catalyst ingress ordered quantified extremum requires plain scalar types");
+        if(type.id()==d::LogicalTypeId::VARCHAR) {
+            require(d::StringType::GetCollation(type).empty() &&
+                d::Settings::Get<d::DefaultCollationSetting>(*connection_.context).empty(),
+                "Catalyst ingress ordered quantified collation requires a qualified extremum");
+        }
+    }
+    require(!left->type_annotations() && !right->type_annotations() && !target->annotations,
+        "Catalyst ingress ordered quantified extremum does not consume annotated types");
+    auto operation=test->name;
+    if(all) {
+        if(operation=="<")operation=">=";
+        else if(operation=="<=")operation=">";
+        else if(operation==">")operation="<=";
+        else if(operation==">=")operation="<";
+    }
+    const bool minimum=operation==">" || operation==">=";
+    c::Aggregate::AggregateList outputs;
+    const auto aggregate=[&](const char *name,c::Expression::Children arguments) {
+        auto function=bind_native_catalyst_aggregate(connection_,name,std::move(arguments));
+        auto expression=c::NodeFactory<c::AggregateExpression>::make(access,function,c::AggregateMode::Complete,false);
+        outputs.push_back(c::NodeFactory<c::Alias>::make(access,expression,name));
+    };
+    aggregate(minimum?"min":"max",{right});
+    aggregate("count_star",{});
+    aggregate("count",{right});
+    auto summary=c::NodeFactory<c::Aggregate>::make(access,c::Expression::Children{},std::move(outputs),rhs);
+    auto definition=c::NodeFactory<c::CTERelationDef>::make(access,summary,c::CTERelationDef::new_id(),
+        std::optional<c::CTERelationDef::OriginalPlanWithPredicates>{},false,true);
+    // Three scalar readers must not run/duplicate the RHS three times. Reuse
+    // the existing mandatory lexical CTE fence, with no runtime implementation
+    // or new cross-query cache. Append only after every binding has succeeded.
+    const auto slot=[&](size_t position) -> c::Expression::Ptr {
+        const auto reference=access.cast<const c::CTERelationRef>(c::NodeFactory<c::CTERelationRef>::make(
+            access,definition->id(),true,summary->output(),false)->new_instance());
+        const auto project=c::NodeFactory<c::Project>::make(access,c::Project::ProjectList{
+            c::NodeFactory<c::Alias>::make(access,reference->output().at(position),"__quantified_summary")},reference);
+        return c::NodeFactory<c::ScalarSubquery>::make(access,project,c::Expression::Children{});
+    };
+    auto extremum=slot(0),count_star=slot(1),count_value=slot(2);
+    const auto coerce=[&](c::Expression::Ptr value) -> c::Expression::Ptr {
+        if(value->data_type().EqualsIncludingCollation(target->native_type))return value;
+        return compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,value,target->native_type));
+    };
+    const auto lhs=coerce(left),bound_extremum=coerce(extremum);
+    execution::PlanningBorrow<const c::BinaryComparison> comparison;
+    if(operation=="<")comparison=c::NodeFactory<c::LessThan>::make(access,lhs,bound_extremum);
+    else if(operation=="<=")comparison=c::NodeFactory<c::LessThanOrEqual>::make(access,lhs,bound_extremum);
+    else if(operation==">")comparison=c::NodeFactory<c::GreaterThan>::make(access,lhs,bound_extremum);
+    else if(operation==">=")comparison=c::NodeFactory<c::GreaterThanOrEqual>::make(access,lhs,bound_extremum);
+    else throw std::invalid_argument("Catalyst ingress extremum requires an ordered comparison");
+    const c::Expression::Ptr yes=c::NodeFactory<c::Literal>::make(access,d::Value::BOOLEAN(true));
+    const c::Expression::Ptr no=c::NodeFactory<c::Literal>::make(access,d::Value::BOOLEAN(false));
+    const c::Expression::Ptr null=c::NodeFactory<c::Literal>::make(access,d::Value(d::LogicalType::BOOLEAN));
+    c::CaseWhen::Branches branches{
+        {c::NodeFactory<c::IsNull>::make(access,count_star),no},
+        {compiler.bind_comparison(c::NodeFactory<c::EqualTo>::make(access,count_star,
+            c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(0)))),no},
+        {c::NodeFactory<c::IsNull>::make(access,lhs),null},
+        {compiler.bind_comparison(comparison),yes},
+        {compiler.bind_comparison(c::NodeFactory<c::GreaterThan>::make(access,count_star,count_value)),null}};
+    c::Expression::Ptr result=c::NodeFactory<c::CaseWhen>::make(access,std::move(branches),no);
+    if(all)result=c::NodeFactory<c::Not>::make(access,result);
+    quantified_ctes_.push_back(definition);
+    return result;
+}
 
 void Builder::coerce_comparison_inputs(c::Expression::Ptr &left, c::Expression::Ptr &right,
         d::ExpressionType operation, const c::LogicalPlan::Attributes &visible) {
@@ -191,6 +282,9 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
                 slot->integer==int64_t(i+1);
         }
         if(!ordered_equality) {
+            const auto direct=native_direct_quantified_predicate(descriptor.test,plan->output().size());
+            if(direct && (direct->name=="<" || direct->name=="<=" || direct->name==">" || direct->name==">="))
+                return quantified_extremum(direct,negate,plan,visible);
             // The bridge binds a direct comparison's LHS in its owner once.
             // Moving that computation below RHS would change empty/error and
             // volatile semantics. Only its already-wrapped test form is here.

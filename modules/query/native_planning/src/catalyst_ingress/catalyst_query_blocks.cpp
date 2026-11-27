@@ -215,11 +215,12 @@ c::LogicalPlan::Ptr Builder::materialized_input(const NativeQuery &query,uint32_
 }
 
 c::LogicalPlan::Ptr Builder::wrap_ctes(c::LogicalPlan::Ptr plan) {
-    if(materialized_ctes_.empty())return plan;
+    if(materialized_ctes_.empty() && quantified_ctes_.empty())return plan;
     auto access=execution::CurrentAccess::get();
     c::WithCTE::Definitions definitions;
     // Native block IDs are postorder, so sibling dependencies precede users.
     for(const auto &entry:materialized_ctes_)definitions.push_back(entry.second);
+    definitions.insert(definitions.end(),quantified_ctes_.begin(),quantified_ctes_.end());
     return c::NodeFactory<c::WithCTE>::make(access,plan,std::move(definitions));
 }
 

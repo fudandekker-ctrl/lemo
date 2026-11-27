@@ -35,6 +35,8 @@ private:
     c::LogicalPlan::Ptr build_block(const NativeQuery &query,uint32_t id);
     c::LogicalPlan::Ptr materialized_input(const NativeQuery &,uint32_t);
     c::LogicalPlan::Ptr wrap_ctes(c::LogicalPlan::Ptr);
+    c::Expression::Ptr quantified_extremum(const Expression &,bool,c::LogicalPlan::Ptr,
+        const c::LogicalPlan::Attributes &);
     c::LogicalPlan::Ptr values(const NativeQueryInput &input);
     execution::PlanningBorrow<const c::LocalRelation> materialize_constants(
             c::LogicalPlan::Attributes output,c::ResolvedInlineTable::Rows rows);
@@ -61,6 +63,9 @@ private:
     // A definition belongs to this lexical scope occurrence. Repeated
     // derived/subquery occurrences must never share captured outer fields.
     std::map<uint32_t,execution::PlanningBorrow<const c::CTERelationDef>> materialized_ctes_;
+    // Each expression occurrence owns one uncorrelated RHS aggregate. Its
+    // scalar result readers share this definition, never another occurrence.
+    c::WithCTE::Definitions quantified_ctes_;
     std::set<uint32_t> building_ctes_;
     std::vector<OuterScope> outer_;
     c::LogicalPlan::Attributes quantified_output_;

@@ -1295,7 +1295,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 已接线 LP-BOUND-16；保 PG materialized/default 多引用/volatile 条件及词法 owner；完整表达式与相关组合仍待核对 |
 | recursive CTE | UnionLoop/UnionLoopRef；递归 DISTINCT 用标准 Distinct/Except 对累计历史去重 | 当前 NativeQueryKind 没有递归分支，PG CTE 路径拒绝 self_reference/cterecursive；无自引用 WITH RECURSIVE 见 LP-BOUND-58，真实递归仍未接通并归 LP-BOUND-06 |
 | EXPR/EXISTS SubLink | ScalarSubquery / Exists + OuterReference | 普通形式已接；实际 native 类型穿透 scalar/outer 引用见 LP-BOUND-26，运行未验；ARRAY/ROWCOMPARE/MULTIEXPR 等仍缺描述/分类 |
-| ANY/ALL SubLink | 已绑定 testexpr、量词和 RHS 关系应整体保留 | DTO 已有 Any/All/test；按序 =ANY / <>ALL 用 IN/NOT IN（LP-BOUND-23）；非直接 Boolean test 接标准组合（LP-BOUND-44）；直接其它比较仍拒绝 |
+| ANY/ALL SubLink | 已绑定 testexpr、量词和 RHS 关系应整体保留 | DTO 已有 Any/All/test；按序 =ANY / <>ALL 用 IN/NOT IN（LP-BOUND-23）；非直接 Boolean test 接标准组合（LP-BOUND-44）；无相关单列有序比较见 LP-BOUND-59（下游拒绝），其余直接比较仍拒绝 |
 | Const/Param/OpExpr/FuncExpr/CASE/COALESCE/NullTest 等 | Literal、Cast、标准表达式或 provider 函数身份；不保存 SQL 文本重解析 | 部分：已登记标量 fallback 到 ApplyFunctionExpression；未登记函数、常量依赖绑定、数组/复合/域/排序规则和全部 PG 节点未完成全量映射 |
 | RowMark / RLS / securityQuals / security_barrier | 先界定是否排除锁定查询；安全条件及求值隔离不能消失 | 当前明确拒绝，非“已支持”；RLS/安全 View 仍是关系 SELECT 的覆盖边界，不能以无 PP 自动归为不适用 |
 | DDL / 事务 / 管理 / 修改型 CTE / INSERT 等 | 不适用本次只读批处理关系查询目标 | 仅此类明确排除；INSERT 既有实现不在此次补齐范围 |
@@ -1882,15 +1882,17 @@ BOOLEAN；重复/非顺序/子集槽、RHS 已准入计算和 Boolean 组合不�
 绑定 test 时区分 owner 的实际 visible 字段与 RHS 输出，owner 字段在新
 Project 中成为 OuterReference，以实际 ExprId 收集 ListQuery captures；
 原祖先/子查询和聚合输出仍走既有词法资格，不求值真实数据。直接单列
-有序或其它非 IN 比较仍明确拒绝：bridge 的直接路径在 owner 绑定左值，
-不能擅自搬到每条 RHS 行上改变 volatile、空集或错误的求值边界。
+比较不沿本 BOOLEAN 行投影路径接入：bridge 的直接路径在 owner 绑定左值，
+不能擅自搬到每条 RHS 行上改变 volatile、空集或错误的求值边界。无相关单列
+有序比较的后继标准汇总路径见 LP-BOUND-59（下游拒绝），其它直接量词仍拒绝。
 没有新 wire/版本、LP 类、执行阶段、函数内核或 PP；后读边界继续拒绝未降低
 的相关/存在量化子查询，不能把 LP 接线当作下游已经可执行。
 
 新增 codec/两处前读、标准 Boolean 节点及双重 Not、独立 native SQL 三值
 代数、空/NULL/真假组合、实际 owner 捕获、RHS 计算/子集与非法槽、直接比较
 拒绝断言源码。对照仅将真实构造的行谓词放到有限常量 bag 中求值，未执行
-原始子查询 LP。依用户要求未编译、未运行测试或真实 PG/PP；一般直接 ANY/ALL、
+原始子查询 LP。依用户要求未编译、未运行测试或真实 PG/PP；直接有序无相关子域
+的后继 LP 接线见 LP-BOUND-59，其余一般直接 ANY/ALL、
 完整 owner/volatile/嵌套组合和运行资格仍归 LP-BOUND-01/07/10，父目标未关闭。
 
 <a id="bound-sign"></a>
@@ -2257,6 +2259,45 @@ block/root、inputs/projections 数量断言保留。此 helper 仍是局部结�
 通过生产解码。未运行 tooling 或真实 PG 场景，也未编译；本项修复验证代码，
 不新增 LP/PP 能力。完整语义与组合证据继续归 LP-BOUND-10。
 
+<a id="bound-ordered-quantifier"></a>
+#### 无相关 RHS 的有序 ANY/ALL（LP 源码已接，下游拒绝，未运行）
+
+LP-BOUND-59 接现有 v20 描述的单列直接 `<、<=、>、>= ANY/ALL`，采用固定
+DuckDB 2.0.0 `plan_subquery.cpp::IsExtremumRewriteValid/PlanExtremumRewrite`。
+ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较符号，再在结果外 Not。
+对 RHS 保原生 MIN/MAX、COUNT(*)、COUNT(value) 三个汇总，不把所有 NULL 当空集，
+也不把量词改成简单 EXISTS。CaseWhen 依次判断总数 NULL、总数为零、已按 native 比较域转换的左值 NULL、
+实际比较成功、总数大于非 NULL 数，最终 FALSE；空集在左侧普通计算前返回。
+原生源码可在不同分支使用左表达式副本，本项不引入“左侧一律先算一次”的新规则。
+
+使用标准 Aggregate/CaseWhen/ScalarSubquery/WithCTE/Def/Ref。DuckDB 在原生计划中
+用 CrossProduct 携带三列；本 LP 表达式入口用已有 mandatory lexical CTE fence 保留
+一份 RHS Aggregate，三个单列 ScalarSubquery 读取同一个定义，避免三次展开 RHS。
+每个表达式 occurrence 新建定义和引用字段身份，既有 materialized CTE 先于这些
+依赖消费者包入同一词法 WithCTE；不跨 owner 或不同 occurrence 合并，也不添加运行时
+缓存/执行实现。这是表达式入口的结构适配，不声称直接移植 DuckDB 物理算法或有性能收益。
+
+按实际 native ANY pair-type 选择比较域，原生 aggregate 的真实返回类型再 Cast 到
+该域；MIN/MAX 和 COUNT(value) 输入仍为原始 RHS 值。限无 alias/嵌套/类型注释的
+完整标量类型，VARCHAR 必须无显式或默认 collation；未证明的排序内核不冒充可用。
+外部捕获检查递归进入 RHS 子查询，拒绝对当前或祖先 owner 字段的依赖，不把 RHS 内部
+自己的局部相关误当作外部捕获。左侧限已准入的确定性标量或实际组/窗口结果槽，
+含子查询或易变计算者仍要求完整 owner staging，不据此放宽。既有 IN/NOT IN 与
+非直接 Boolean test 路径不改；其它直接等值量词、相关 RHS、tuple 和完整类型继续归 LP-BOUND-01/07。
+
+现有 read Analyzer 仍拒绝该 WithCTE/子查询组合，不扩 PP 或执行准入；LP 构造本身
+不受 PP 缺失阻止。没有新增 wire/ABI 字段或版本，没有新增执行阶段或恢复状态。
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+`cteOperators.scala`、`subquery.scala`、CaseWhen/Aggregate 合同及现有 materialized fence
+由既有标准节点承接；DuckDB 的 `bind_subquery_expression.cpp` 保 pair 类型、
+`plan_subquery.cpp` 保极值/空/NULL/ALL 机制，`test_any_all.test` 保量词真值依据。
+
+新增 `ordered_quantified_lp_ingress` 断言源码覆盖八种方向/量词、三个私有汇总槽、
+共享定义和独立 occurrence、fence 不内联、codec、空/NULL/混合 RHS 的公式与原生量词
+独立对照，以及空集跳过 NULL/可出错左值、相关/其余量词拒绝和下游拒绝。
+公式检查仅替换汇总结果后求值，不执行原 LP/CTE/PP；未编译、运行测试或实际 PG 查询。
+复杂 owner/volatile/多列、完整类型与优化执行仍未闭合，不据此关闭父问题。
+
 <a id="bound-pg-lp-gaps"></a>
 #### 真实缺口与下一交付单元
 
@@ -2265,7 +2306,7 @@ block/root、inputs/projections 数量断言保留。此 helper 仍是局部结�
 
 | 编号 | 分类 / 缺口所在层 | 真实缺口与源码依据 | 最小下一单元及完成条件 |
 |---|---|---|---|
-| LP-BOUND-01 | 未实现目标；adapter | 非直接 Boolean testexpr 已接 LP-BOUND-44；直接非 IN 比较仍拒绝，完整 owner/volatile/嵌套组合未闭合 | 先核标准 SubqueryExpression/Join 组合，再接完整 testexpr、量词、空集与 NULL 语义；不提前做 PP |
+| LP-BOUND-01 | 未实现目标；adapter | 非直接 Boolean testexpr 已接 LP-BOUND-44；无相关单列有序直接比较已接 LP-BOUND-59（下游拒绝）；其它直接量词及完整 owner/volatile/嵌套组合未闭合 | 先核标准 SubqueryExpression/Join 组合，再接完整 testexpr、量词、空集与 NULL 语义；不提前做 PP |
 | LP-BOUND-02 | 未实现目标；描述+adapter | ProjectSet 是单 optional generator，PG 多函数也明确拒绝 | 定义标准 Generate 所需的 zip/NULL padding 与层级合同，再补描述接线，不以多层笛卡尔 Generate 代替 |
 | LP-BOUND-03 | 部分接线；adapter/作用域 | v24 派生子查询/复合右树和嵌套捕获见 LP-BOUND-27，普通 lateral VALUES SQL 的内部相关行见 LP-BOUND-31；函数 lateral 仍拒绝，直接带标记 RTE_VALUES 不纳入普通 SELECT 缺口 | 继续补同一标准 LateralJoin 的函数域、完整表达式及降低证据，不把当前接线写成全域执行完成 |
 | LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
@@ -2274,6 +2315,7 @@ block/root、inputs/projections 数量断言保留。此 helper 仍是局部结�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-59 | 部分接线；无相关有序 ANY/ALL，运行未验 | 标准 Aggregate/CaseWhen 与词法共享 RHS 汇总保空/NULL/比较方向；无协议/PP 扩展，下游仍拒绝 | 八类结构/公式/身份/fence/拒绝断言源码已补；其它量词/相关/复杂 owner/类型仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-58 | 已接线；无自引用 WITH RECURSIVE，运行未验 | PG 关键字与实际自引用区分，保已绑定前向依赖和现有 CTE 路径；真实递归仍拒绝 | 五类描述等价及三类具体拒绝断言源码已补；不扩协议/PP，真实递归仍归 LP-BOUND-06 |
 | LP-BOUND-57 | 部分接线；NULL 数值 RANGE 的 LP 字段，下游拒绝，运行未验 | 保 NULL 端点类型与算术资格，不归零/偷换 peer 域；无 PP 扩展 | ABI/codec/两端/类型/错误 ORDER/原生反例与下游拒绝断言源码已补；执行资格及一般初始化仍归 LP-BOUND-09/10 |
 | LP-BOUND-56 | 已接线；固定 NULL GROUPS 控制，运行未验 | 仅 NULL Literal/Cast 归零到当前 peer；实际 Cast 结果认证，ROWS 拒绝不变 | ABI/codec/参数签名/双端/混合端及原生公式与 ROWS 拒绝断言源码已补；一般初始化、EXCLUDE/日历与执行仍归 LP-BOUND-09/10 |
@@ -2288,7 +2330,7 @@ block/root、inputs/projections 数量断言保留。此 helper 仍是局部结�
 | LP-BOUND-47 | 已接线；EXP 标准 Exp，运行未验 | 原生 DOUBLE、std::exp 溢出/下溢与冻结环境资格，不另造单调性 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；完整函数/类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-46 | 已接线；CBRT 标准 Cbrt，运行未验 | 原生 std::cbrt 负数域与 DOUBLE 类型，统一冻结环境资格 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；完整函数/类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-45 | 已接线；SQRT 标准 Sqrt，运行未验 | 原生 DOUBLE、两种 IEEE 域行为及冻结环境资格；PG numeric overload 结果不冒充计算类型 | ABI/codec/analysis/原生对照/域错误/动态列/SUM 子查询与拒绝断言源码已补；完整类型/函数与运行仍归 LP-BOUND-07/10 |
-| LP-BOUND-44 | 部分接线；非直接 ANY/ALL Boolean test，运行未验 | 标准 Project/ListQuery/InSubquery/Not 保三值与空集，实际 owner 字段成为 captures | codec/前读/Boolean 代数/计算槽/捕获/拒绝断言源码已补；直接非 IN 比较及完整组合仍归 LP-BOUND-01/07/10 |
+| LP-BOUND-44 | 部分接线；非直接 ANY/ALL Boolean test，运行未验 | 标准 Project/ListQuery/InSubquery/Not 保三值与空集，实际 owner 字段成为 captures | codec/前读/Boolean 代数/计算槽/捕获/拒绝断言源码已补；直接有序无相关子域见 LP-BOUND-59；其余量词及完整组合仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-43 | 已接线；SIGN 标准 Signum，运行未验 | 原生 TINYINT 与 PG 显式 SMALLINT 边界，混合消费者用认证类型槽 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；父范围仍归 LP-BOUND-07/10 |
 | LP-BOUND-42 | 已接线；CEIL/CEILING 标准 Ceil，运行未验 | 原生类型/转换与通用 NUMERIC 占位适配，别名经 tag 保留；最终输出仍严格校验 | 双入口 ABI/codec/analysis/别名/多类型/特殊值/动态与宽 SUM 子查询断言源码已补；完整函数/类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-41 | 已接线；FLOOR 标准节点与原生结果，运行未验 | 保浮点/Decimal native 结果和真实输入；仅识别 FLOOR 通用 NUMERIC 占位，显式 Cast/最终输出仍独立校验 | ABI/codec/analysis/多类型/NULL/非有限/动态/混合与宽 SUM 子查询断言源码已补；其它数学函数/完整类型与执行仍归 LP-BOUND-07/10 |

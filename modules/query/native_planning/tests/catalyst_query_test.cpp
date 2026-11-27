@@ -51,6 +51,7 @@
 #include "lemo/duckdb/expression_definition.hpp"
 #include <algorithm>
 #include <atomic>
+#include <unordered_set>
 #include "../../../../tests/native_query_fixture.hpp"
 #include "../../../../tests/planning_fixture.hpp"
 #include <duckdb.hpp>
@@ -2615,10 +2616,125 @@ void quantified_predicate_lp_ingress(d::Connection &connection) {
     auto direct=make_query(slot({TypeKind::Boolean},1),false);
     direct.native_blocks[0].projections.erase(direct.native_blocks[0].projections.begin());direct.native_blocks[0].output_schema={{1,"n",{TypeKind::BigInt},true}};
     direct.native_blocks[1].subqueries[0].test=comparison_expression("<",integer_expression(7),slot({TypeKind::BigInt},1));
-    rejects([&]{(void)build_readable_query(connection,direct);},"direct quantified comparison requires");
+    check(bool(planning_cast<const c::WithCTE>(build_catalyst_query(connection,direct))),
+        "uncorrelated ordered quantifier constructs its shared standard summary");
+    rejects([&]{(void)admitted_scalar_query(connection,direct);},"logical node family");
     auto bad=make_query(slot({TypeKind::Boolean},1),false);
     bad.native_blocks[1].subqueries[0].test=slot({TypeKind::Boolean},3);
     rejects([&]{(void)build_readable_query(connection,bad);},"native quantified column signature");
+}
+void ordered_quantified_lp_ingress(d::Connection &connection) {
+    const auto make_query=[](const std::string &operation,bool all,Expression left) {
+        auto query=test::scan_query_fixture("ordered_quantified",TableDefinition({},{{1,"n",{TypeKind::BigInt},true}}));
+        auto rhs=query.native_blocks[0];rhs.parent=2;
+        BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},true};
+        slot.name="__cspark_native_subquery_column";slot.integer=1;
+        NativeQueryBlock root;root.subqueries={{all?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any,1,
+            comparison_expression(operation,left,std::make_shared<const BoundExpression>(slot))}};
+        BoundExpression result{ExpressionKind::Scalar,{TypeKind::Boolean},true};result.name="__cspark_native_subquery";result.integer=1;
+        root.output_schema={{1,"result",{TypeKind::Boolean},true}};root.projections={{"result",std::make_shared<const BoundExpression>(result)}};
+        query.native_query_version=20;query.native_root=2;query.native_blocks={rhs,root};
+        return decode_native_query(encode_native_query(query));
+    };
+    for(const auto &operation:std::vector<std::string>{"<","<=",">",">="})for(bool all:{false,true}) {
+        auto query=make_query(operation,all,integer_expression(2));
+        const auto plan=build_catalyst_query(connection,query);
+        const auto with=planning_cast<const c::WithCTE>(plan);
+        check(with && with->resolved() && with->cte_defs().size()==1 && with->cte_defs()[0]->materialized(),
+            "one quantifier owns one mandatory lexical RHS summary");
+        const auto definition=with->cte_defs()[0];
+        const auto aggregate=planning_cast<const c::Aggregate>(definition->child());
+        check(aggregate && aggregate->grouping_expressions().empty() && aggregate->aggregate_expressions().size()==3,
+            "standard global summary retains extremum and both native counts");
+        const bool minimum=all?(operation=="<" || operation=="<="):(operation==">" || operation==">=");
+        check(aggregate->output()[0]->name()==(minimum?"min":"max") && aggregate->output()[1]->name()=="count_star" &&
+            aggregate->output()[2]->name()=="count","ALL negates the ordered operator before choosing its extremum");
+        auto value=planning_cast<const c::Alias>(planning_cast<const c::Project>(with->plan())->project_list()[0])->child();
+        if(all)value=planning_cast<const c::Not>(value)->child();
+        const auto branches=planning_cast<const c::CaseWhen>(value);
+        check(branches && branches->branches().size()==5 && planning_cast<const c::IsNull>(branches->branches()[0].first) &&
+            planning_cast<const c::EqualTo>(branches->branches()[1].first) && planning_cast<const c::IsNull>(branches->branches()[2].first),
+            "native empty/count checks precede the original owner operand");
+        std::unordered_set<c::ExprId,c::ExprIdHash> slots;
+        value->foreach([&](const c::Expression::Ptr &expression) {
+            if(const auto scalar=planning_cast<const c::ScalarSubquery>(expression)) {
+                check(scalar->outer_attrs().empty(),"summary readers must remain uncorrelated");
+                const auto project=planning_cast<const c::Project>(scalar->plan());
+                const auto reference=planning_cast<const c::CTERelationRef>(project->child());
+                check(reference && reference->cte_id()==definition->id(),"all scalar readers refer to this occurrence's one definition");
+                slots.insert(project->output()[0]->expr_id());
+            }
+        });
+        check(slots.size()==3 && with->output().size()==1,"three summary slots remain private to the quantified expression");
+        check(c::NodeFactory<c::InlineCTE>::make(execution::CurrentAccess::get(),true)->apply(plan)->fast_equals(*plan),
+            "mandatory fence prevents duplicating the RHS through scalar readers");
+        // Evaluate the constructed CASE after substituting independently
+        // computed aggregate results. This does not execute its LP/PP/CTE.
+        for(const auto &rows:std::vector<std::string>{"SELECT NULL::BIGINT AS n WHERE FALSE","VALUES (NULL::BIGINT)",
+                "VALUES (1::BIGINT),(NULL::BIGINT),(4::BIGINT)","VALUES (1::BIGINT),(4::BIGINT)"}) {
+            auto summary=connection.Query("SELECT "+std::string(minimum?"min":"max")+"(n),count(*),count(n) FROM ("+rows+") r(n)");
+            check(!summary->HasError(),"independent native summary oracle binds");auto chunk=summary->Fetch();
+            auto formula=planning_cast<const c::Alias>(planning_cast<const c::Project>(with->plan())->project_list()[0])->child();
+            formula=formula->transform([&](const c::Expression::Ptr &expression)->std::optional<c::Expression::Ptr> {
+                const auto scalar=planning_cast<const c::ScalarSubquery>(expression);if(!scalar)return {};
+                const auto project=planning_cast<const c::Project>(scalar->plan());
+                const auto field=planning_cast<const c::Alias>(project->project_list()[0])->child();
+                const auto name=planning_cast<const c::Attribute>(field)->name();
+                const size_t position=name=="count_star"?1:name=="count"?2:0;
+                return planning_node<c::Literal>(chunk->GetValue(position,0));
+            });
+            const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(formula);
+            auto oracle=connection.Query("SELECT 2 "+operation+(all?" ALL(":" ANY(")+rows+")");
+            check(!oracle->HasError(),"independent original quantified oracle binds");const auto expected=oracle->Fetch()->GetValue(0,0);
+            check(actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.GetValue<bool>()==expected.GetValue<bool>()),
+                "standard CASE preserves native ordered ANY/ALL empty and NULL identities");
+        }
+        auto repeated=query;repeated.native_blocks[1].projections.push_back({"second",repeated.native_blocks[1].projections[0].expression});
+        repeated.native_blocks[1].output_schema.push_back({2,"second",{TypeKind::Boolean},true});
+        const auto independent=planning_cast<const c::WithCTE>(build_catalyst_query(connection,repeated));
+        check(independent->cte_defs().size()==2 && independent->cte_defs()[0]->id()!=independent->cte_defs()[1]->id(),
+            "different expression occurrences never share an RHS definition");
+    }
+    auto mixed=make_query("<",false,integer_expression(2));
+    mixed.relational->relations[0].definition.schema[0].type={TypeKind::Double};
+    auto &mixed_rhs=mixed.native_blocks[0];mixed_rhs.inputs[0].schema[0].type={TypeKind::Double};
+    mixed_rhs.output_schema[0].type={TypeKind::Double};
+    mixed_rhs.projections[0].expression=bind_column(1,"s",mixed_rhs.inputs[0].schema,"n");
+    auto mixed_test=std::make_shared<BoundExpression>(*mixed.native_blocks[1].subqueries[0].test);
+    auto mixed_slot=std::make_shared<BoundExpression>(*mixed_test->children[1]);mixed_slot->type={TypeKind::Double};
+    mixed_test->children[1]=mixed_slot;mixed.native_blocks[1].subqueries[0].test=mixed_test;
+    const auto mixed_plan=planning_cast<const c::WithCTE>(build_catalyst_query(connection,decode_native_query(encode_native_query(mixed))));
+    const auto mixed_case=planning_cast<const c::CaseWhen>(planning_cast<const c::Alias>(
+        planning_cast<const c::Project>(mixed_plan->plan())->project_list()[0])->child());
+    const auto null_guard=planning_cast<const c::IsNull>(mixed_case->branches()[2].first);
+    const auto mixed_compare=planning_cast<const c::BinaryComparison>(mixed_case->branches()[3].first);
+    check(planning_cast<const c::Cast>(null_guard->child()) && null_guard->child()->data_type()==d::LogicalType::DOUBLE &&
+        null_guard->child()->fast_equals(*mixed_compare->left()),
+        "left NULL guard retains the native ANY comparison Cast before testing NULL");
+    BoundExpression failing_value{ExpressionKind::Scalar,{TypeKind::BigInt},true};
+    failing_value.name="abs";failing_value.children={integer_expression(INT64_MIN)};
+    const Expression failing=std::make_shared<const BoundExpression>(failing_value);
+    for(bool all:{false,true})for(const auto &left:std::vector<Expression>{null_expression({TypeKind::BigInt}),failing}) {
+        const auto with=planning_cast<const c::WithCTE>(build_catalyst_query(connection,make_query("<",all,left)));
+        auto formula=planning_cast<const c::Alias>(planning_cast<const c::Project>(with->plan())->project_list()[0])->child();
+        formula=formula->transform([&](const c::Expression::Ptr &expression)->std::optional<c::Expression::Ptr> {
+            const auto scalar=planning_cast<const c::ScalarSubquery>(expression);if(!scalar)return {};
+            const auto project=planning_cast<const c::Project>(scalar->plan());
+            const auto field=planning_cast<const c::Attribute>(planning_cast<const c::Alias>(project->project_list()[0])->child());
+            return planning_node<c::Literal>(field->name()=="count" || field->name()=="count_star"?
+                d::Value::BIGINT(0):d::Value(d::LogicalType::BIGINT));
+        });
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(formula);
+        check(!actual.IsNull() && actual.GetValue<bool>()==all,"empty ANY/ALL bypasses NULL and fallible owner operands");
+    }
+    auto correlated=make_query("<",false,integer_expression(2));
+    auto &root=correlated.native_blocks[1];root.inputs=correlated.native_blocks[0].inputs;
+    root.joins=correlated.native_blocks[0].joins;root.join_root=correlated.native_blocks[0].join_root;
+    auto field=test::query_column(correlated,1,"n");
+    BoundExpression outer{ExpressionKind::Scalar,{TypeKind::BigInt},true};outer.name="__cspark_native_outer_ref";outer.integer=1;outer.children={field};
+    correlated.native_blocks[0].filter=comparison_expression("=",field,std::make_shared<const BoundExpression>(outer));
+    rejects([&]{(void)build_catalyst_query(connection,decode_native_query(encode_native_query(correlated)));},"uncorrelated RHS");
+    rejects([&]{(void)build_catalyst_query(connection,make_query("<>",false,integer_expression(2)));},"direct quantified comparison requires");
 }
 void duckdb_subquery_comparison_coercion(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
@@ -5416,7 +5532,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
