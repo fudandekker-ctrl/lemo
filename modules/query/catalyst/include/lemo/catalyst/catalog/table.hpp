@@ -31,6 +31,7 @@ class Table : public execution::PlanningHeapObject {
 protected:
     explicit Table(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
+    using Ptr = PlanningBorrow<const Table>;
     virtual ~Table() = default;
     virtual std::string name() const = 0;
     virtual PlanSchema schema() const = 0;

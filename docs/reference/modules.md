@@ -1415,3 +1415,5 @@ V1 fallback 所需 `catalyst/connector/write/v1_write.hpp` 与 `connector/metric
 StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.cpp` 与原 TableCatalog/CatalogV2Util 同归 `lemo_catalyst_analysis`；StagedTable/TransformArray 描述头沿原 Catalyst 受管目录类型。`execution/datasources/v2/atomic_replace_table_exec` 与 DataSourceV2Utils 的单个 commitMetrics 方法归 `lemo_spark_execution`，只沿原 Session/SQLMetrics/Catalyst 依赖，无新库、表提交权威或数据 codec；见 [目录 owner](catalyst-catalog.md#staging-table-definition) 与 [PP owner](spark-plan.md#atomic-replace-table-definition)。
 
 `execution/datasources/v2/v2_create_table_as_select_base_exec`、`create_table_as_select_exec` 归既有 `lemo_spark_execution`，仅沿原 LeafV2Command/Session/Catalyst 目录与受管 LogicalPlan 依赖；父 helper 仍 mock，无新模块或提交职责。源字段、签名和未实现执行边界见 [CTAS owner](spark-plan.md#create-table-as-select-definition)。
+
+`execution/datasources/v2/atomic_create_table_as_select_exec` 归 `lemo_spark_execution`，复用既有 CTAS 基类和 commitMetrics helper；`catalyst/catalog/table.hpp` 的 Ptr 仅命名原受管 Table 引用域，供既有 callback/夹具使用，无布局/依赖变化。定义、eager 顺序和执行缺口见 [原子 CTAS owner](spark-plan.md#atomic-create-table-as-select-definition)。

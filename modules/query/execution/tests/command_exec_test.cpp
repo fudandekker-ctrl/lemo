@@ -46,6 +46,7 @@
 #include "lemo/execution/datasources/v2/replace_table_exec.hpp"
 #include "lemo/execution/datasources/v2/atomic_replace_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_table_as_select_exec.hpp"
+#include "lemo/execution/datasources/v2/atomic_create_table_as_select_exec.hpp"
 #include "lemo/catalyst/current_user_context.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
@@ -2130,6 +2131,76 @@ void create_table_as_select_definition(Borrow<Session> session) {
     }
 }
 
+
+void atomic_create_table_as_select_definition(Borrow<Session> session) {
+    using Atomic = e::datasources::v2::AtomicCreateTableAsSelectExec;
+    using Plain = e::datasources::v2::CreateTableAsSelectExec;
+    static_assert(std::is_same_v<c::Table::Ptr, Borrow<c::Table>>);
+    static_assert(std::is_base_of_v<e::datasources::v2::V2CreateTableAsSelectBaseExec, Atomic> && !std::is_base_of_v<Plain, Atomic>);
+    static_assert(std::is_same_v<decltype(std::declval<const Atomic &>().catalog()), Borrow<c::StagingTableCatalog>>);
+    auto access = c::CurrentAccess::get();
+    auto staged = make<DefinitionStagedTable>();
+    auto array = make<c::TransformArray>(c::TransformArray::Values{});
+    auto catalog = make<DefinitionStagingCatalog>(staged, array); auto capability = access.cast<const c::StagingTableCatalog>(catalog);
+    auto id = c::Identifier::of({"Mixed", ""}, "T");
+    auto query = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("q", d::LogicalType::INTEGER)});
+    auto reference = make<c::connector::FieldReference>(std::vector<std::string>{"q"});
+    auto transform = make<c::connector::ApplyTransform>("identity", c::connector::Expression::Children{reference});
+    Atomic::Partitioning parts{transform, transform};
+    auto spec = make<c::TableSpec>(c::TableSpec::Properties{{"kept", "yes"}}, std::optional<std::string>("parquet"), c::TableSpec::Properties{{"k", "table"}},
+        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    c::TableSpec::Properties options{{"k", "write"}, {"", ""}};
+    c::CurrentUserContext::Scope alice(std::string("pg_alice"));
+    auto contexts = session->spark_context_calls, declarations = catalog->metric_reads;
+    auto plan = make<Atomic>(session, capability, id, parts, query, spec, options, false);
+    check(plan->catalog() == capability && plan->ident()->equals(*id) && plan->partitioning() == parts && plan->query() == query && plan->table_spec() == spec &&
+        plan->write_options() == options && !plan->if_not_exists() && plan->session() == session && plan->properties().at("owner") == "pg_alice" &&
+        plan->properties().at("option.k") == "table" && plan->write_options().at("k") == "write" && plan->metrics().empty() &&
+        session->spark_context_calls == contexts + 1 && catalog->metric_reads == declarations + 1,
+        "AtomicCTAS retains seven fields and independent options; properties precede actual Context and eager catalog commit metrics even when empty");
+    check(plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() && plan->output().empty() && plan->references().empty() &&
+        plan->produced_attributes().empty() && plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())),
+        "AtomicCTAS logical query remains a nonphysical source field on a leaf with conservative defaults");
+    auto plain = make<Plain>(session, access.cast<const c::TableCatalog>(catalog), id, parts, query, spec, options, false);
+    check(!plain->fast_equals(*plan) && !plan->fast_equals(*plain), "atomic CTAS has its own source type rather than inheriting the ordinary node");
+    auto other_catalog = make<DefinitionStagingCatalog>(staged, array);
+    auto other_spec = make<c::TableSpec>(c::TableSpec::Properties{}, std::optional<std::string>("parquet"), c::TableSpec::Properties{},
+        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    check(!make<Atomic>(session, access.cast<const c::StagingTableCatalog>(other_catalog), id, parts, query, spec, options, false)->fast_equals(*plan) &&
+        !make<Atomic>(session, capability, c::Identifier::of({}, "Other"), parts, query, spec, options, false)->fast_equals(*plan) &&
+        !make<Atomic>(session, capability, id, Atomic::Partitioning{transform}, query, spec, options, false)->fast_equals(*plan) &&
+        !make<Atomic>(session, capability, id, parts, make<c::LocalRelation>(e::SparkPlan::Attributes{}), spec, options, false)->fast_equals(*plan) &&
+        !make<Atomic>(session, capability, id, parts, query, other_spec, options, false)->fast_equals(*plan) &&
+        !make<Atomic>(session, capability, id, parts, query, spec, c::TableSpec::Properties{}, false)->fast_equals(*plan), "first six source fields independently affect structural identity");
+    auto if_not_exists = make<Atomic>(session, capability, id, parts, query, spec, options, true);
+    check(!if_not_exists->fast_equals(*plan), "ifNotExists is the seventh independent source key");
+    {
+        c::CurrentUserContext::Scope bob(std::string("pg_bob")); contexts = session->spark_context_calls; declarations = catalog->metric_reads;
+        auto copy = cast<Atomic>(plan->clone());
+        check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->query() == query && copy->session() == session &&
+            copy->properties().at("owner") == "pg_bob" && plan->properties().at("owner") == "pg_alice" &&
+            session->spark_context_calls == contexts + 1 && catalog->metric_reads == declarations + 1, "copy preserves seven keys but recaptures owner and real context/catalog declarations");
+    }
+    size_t visits = 0; auto rewritten = cast<Atomic>(plan->map_expressions([&](const c::Expression::Ptr &value) { ++visits; return value; }));
+    check(rewritten && visits == 0 && rewritten->query() == query, "metadata traversal does not rewrite the logical query");
+    for (auto candidate : std::vector<e::SparkPlan::Ptr>{plan, if_not_exists}) {
+        bool mock = false;
+        try { candidate->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "AtomicCreateTableAsSelectExec execution is not implemented (definition-only translation)"; }
+        check(mock && catalog->catalog_calls == 0 && catalog->creates == 0 && catalog->replaces == 0 && catalog->upserts == 0 &&
+            staged->commits == 0 && staged->aborts == 0 && session->execute_plan_calls == 0, "both flags reject before lookup/stage/create/write/commit/abort and do not fabricate atomic publication");
+    }
+    auto custom = make<DefinitionCustomMetric>(); catalog->set_metric(custom); declarations = catalog->metric_reads;
+    check(plan->metrics().empty() && catalog->metric_reads == declarations, "eager metric snapshot does not reread catalog mutations");
+    bool metric_mock = false;
+    try { plan->clone(); } catch (const std::logic_error &error) { metric_mock = std::string(error.what()).find("SQLMetrics.createV2CustomMetric is not implemented") != std::string::npos; }
+    check(metric_mock && catalog->metric_reads == declarations + 1 && custom->name_calls == 1, "clone reads actual changed declarations and rejects nonempty custom factory explicitly");
+    catalog->set_metric({}); declarations = catalog->metric_reads; session->fail_context = true;
+    rejects<std::runtime_error>([&] { make<Atomic>(session, capability, id, parts, query, spec, options, false); });
+    session->fail_context = false;
+    check(catalog->metric_reads == declarations && make<Atomic>(session, capability, id, parts, query, spec, options, false)->metrics().empty(),
+        "context failure precedes catalog read and cannot poison later construction");
+}
+
 class DiagnosticDefinitionProbe final : public lemo::sql::errors::DataTypeErrorsBase {
 public:
     DiagnosticDefinitionProbe() = default;
@@ -2209,6 +2280,7 @@ void contracts(){
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
+    atomic_create_table_as_select_definition(session);
     create_table_as_select_definition(session);
     atomic_replace_table_definition(session);
     overwrite_by_expression_v1_definition(session);
