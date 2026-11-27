@@ -21,6 +21,8 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_fi
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count(duckdb::Connection &, catalyst::Expression::Ptr);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &, catalyst::Expression::Ptr);
+// Source population excess Kurtosis; fixed native NULL/error and rounding semantics.
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_kurtosis(duckdb::Connection &, catalyst::Expression::Ptr);
 // Bind an already admitted aggregate instruction through the native semantic
 // owner. Multi-argument COUNT retains its argument tuple and uses a native NULL
 // FILTER mask; this is not permission to accept arbitrary frontend function names.
@@ -75,7 +77,7 @@ bool native_tuple_count(const catalyst::AggregateFunction &);
 // Fixed regression states have source-defined merge semantics. Keep their
 // native floating-point order-dependence metadata; this is not a sort proof.
 bool native_regression_combinable(duckdb::Connection &, const catalyst::AggregateFunction &);
-// Numeric Sum/Avg, moments, covariance/correlation and the regression family:
+// Numeric Sum/Avg, moments (including population Kurtosis), covariance/correlation and regression:
 // authenticate fixed kernels and native state without claiming order invariance.
 bool native_statistical_combinable(duckdb::Connection &, const catalyst::AggregateFunction &);
 // Source-defined native state merges: numeric statistics, integral bit and

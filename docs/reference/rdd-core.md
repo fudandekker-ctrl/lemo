@@ -953,7 +953,7 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 
 已补断言源码：ingress核同块Join、grouping及aggregate-slot窗口键、真实HAVING Filter位于Aggregate与Window之间，拒绝raw列逃逸、越界槽及非Attribute键；正式compile在默认/可选清理关闭下核六类输入产物；现有双Worker聚合窗口用例追加这六类描述的独立SQL双向EXCEPT ALL袋对照，覆盖重复文件、Join NULL扩展及COUNT HAVING过滤，冻结产物不变。原父域/伪造lineage/缺桶/错端口拒绝继续由既有消费者承担，本轮没有新增其运行证据。仅新增断言源码不代表验证通过，运行仍待授权。跨Worker、取消/FetchFailed/迟到代、GC寿命与性能未由本次静态核查证明。
 
-**固定源依据与差异。** 实读Spark4.0.1 commit`29434ea766b0fc3c3bf6eaadb43a8f931133649e`的WindowExecBase.scala、WindowExec.scala、EnsureRequirements.scala的分布已满足分支，以及Analyzer.scala::ExtractWindowExpressions的聚合/非聚合与HAVING路径：先Aggregate、再HAVING Filter、再Window和最终Project，Window不规定child必须scan；实读DataFrameWindowFunctionsSuite相关窗口/聚合片段，未运行上游suite。采用其阶段/作用域与完整分布排序约束，不迁JVM窗口循环；局部计算仍复用固定DuckDB原生构图。本轮已按确认范围修改源码及断言，未编译、未运行测试或runner，未提交/推送；完整隔离快照独立静态复审已完成：一处前置validator异常文本断言已修正并复核，未发现剩余可操作问题；新增正向矩阵仅ROW_NUMBER，不能外推更多函数/类型。typed空域、取消恢复、GC寿命及性能仍待后续授权验证，不以本轮六类断言源码关闭父问题全部证据缺口。
+**固定源依据与差异。** 实读Spark4.0.1 commit`29434ea766b0fc3c3bf6eaadb43a8f931133649e`的WindowExecBase.scala、WindowExec.scala、EnsureRequirements.scala的分布已满足分支，以及Analyzer.scala::ExtractWindowExpressions的聚合/非聚合与HAVING路径：先Aggregate、再HAVING Filter、再Window和最终Project，Window不规定child必须scan；实读DataFrameWindowFunctionsSuite相关窗口/聚合片段，未运行上游suite。采用其阶段/作用域与完整分布排序约束，不迁JVM窗口循环；局部计算仍复用固定DuckDB原生构图。本轮已按确认范围修改源码及断言，未编译、未运行测试或runner；完整隔离快照独立静态复审已完成：一处前置validator异常文本断言已修正并复核，未发现剩余可操作问题；新增正向矩阵仅ROW_NUMBER，不能外推更多函数/类型。typed空域、取消恢复、GC寿命及性能仍待后续授权验证，不以本轮六类断言源码关闭父问题全部证据缺口。
 
 ### 全图迁移直接计算封装的固定源资格
 
