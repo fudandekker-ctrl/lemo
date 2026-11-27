@@ -42,6 +42,8 @@
 #include "lemo/catalyst/optimizer/infer_window_group_limit.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include "lemo/catalyst/expressions/nth_value.hpp"
+#include "lemo/catalyst/expressions/normalize_nan_and_zero.hpp"
+#include "lemo/catalyst/expressions/constraint_expressions.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
@@ -64,6 +66,16 @@
 namespace lemo::execution {
 namespace {
 namespace c = catalyst;
+// Source NormalizeFloatingNumbers rewrites the Window partition tuple, while
+// its WindowExpressions retain their original input specification.
+c::Expression::Ptr window_partition_input(const c::Expression::Ptr &key) {
+    auto access=c::CurrentAccess::get();
+    const auto known=access.cast<const c::KnownFloatingPointNormalized>(key);
+    const auto normalized=known?access.cast<const c::NormalizeNaNAndZero>(known->child()):nullptr;
+    if(normalized && normalized->binding_matches_input() &&
+        access.cast<const c::AttributeReference>(normalized->child())) return normalized->child();
+    return key;
+}
 // InferWindowGroupLimit is optional early pruning. The native candidate
 // backend has a narrower domain than the complete ranking Window backend.
 // Retract only an authenticated inferred pair, retaining its original Filter;
@@ -73,7 +85,20 @@ SparkPlan::Ptr retract_unsupported_window_candidates(const SparkPlan::Ptr &plan)
     const auto inference=c::NodeFactory<c::InferWindowGroupLimit>::make(access);
     return plan->transform_up([&](const SparkPlan::Ptr &node)->std::optional<SparkPlan::Ptr> {
         const auto filter=access.cast<const FilterExec>(node);
-        const auto window_node=filter?access.cast<const window::WindowExec>(filter->child()):nullptr;
+        const auto project=filter?access.cast<const ProjectExec>(filter->child()):nullptr;
+        const auto window_node=filter?access.cast<const window::WindowExec>(project?project->child():filter->child()):nullptr;
+        // LP key preparation may restore public output through a Project.
+        // Only an exact attribute selection is transparent to the existing
+        // Filter/ranking proof; never move across computed expressions.
+        if(project && window_node) {
+            const auto output=window_node->output();
+            for(const auto &named:project->project_list()) {
+                const auto attribute=access.cast<const c::AttributeReference>(named);
+                if(!attribute || std::none_of(output.begin(),output.end(),[&](const auto &actual) {
+                    return attribute->fast_equals(*actual);
+                }))return {};
+            }
+        }
         const auto final=window_node?access.cast<const window::WindowGroupLimitExec>(window_node->child()):nullptr;
         const auto partial=final?access.cast<const window::WindowGroupLimitExec>(final->child()):nullptr;
         if(!partial || final->mode()!=window::WindowGroupLimitMode::Final ||
@@ -88,8 +113,11 @@ SparkPlan::Ptr retract_unsupported_window_candidates(const SparkPlan::Ptr &plan)
             for(size_t i=0;i<left.size();++i)if(!left[i]->fast_equals(*right[i]))return false;
             return true;
         };
+        const auto window_partitions=window_node->partition_spec();
+        auto partition_inputs=window_partitions;
+        for(auto &key:partition_inputs)key=window_partition_input(key);
         if(!same_expressions(final->partition_spec(),partial->partition_spec()) ||
-            !same_expressions(final->partition_spec(),window_node->partition_spec()) ||
+            !same_expressions(final->partition_spec(),partition_inputs) ||
             !same_expressions(final->order_spec(),partial->order_spec()) ||
             !same_expressions(final->order_spec(),window_node->order_spec()))return {};
         bool filtered_result=false,only_candidate_function=true;
@@ -106,7 +134,8 @@ SparkPlan::Ptr retract_unsupported_window_candidates(const SparkPlan::Ptr &plan)
             if(!bound_function || !frame || frame->frame_type()!=c::RowFrame ||
                 !access.cast<const c::UnboundedPreceding>(frame->lower()) ||
                 !access.cast<const c::CurrentRow>(frame->upper()) ||
-                !same_expressions(expression->window_spec()->partition_spec(),final->partition_spec()) ||
+                (!same_expressions(expression->window_spec()->partition_spec(),final->partition_spec()) &&
+                 !same_expressions(expression->window_spec()->partition_spec(),window_partitions)) ||
                 !same_expressions(expression->window_spec()->order_spec(),final->order_spec()))return {};
             const bool matching=rank && rank->kind()==function->kind() && rank->fast_equals(*function);
             only_candidate_function &= matching;
@@ -125,18 +154,73 @@ SparkPlan::Ptr retract_unsupported_window_candidates(const SparkPlan::Ptr &plan)
         // Preserve the installed format-89 path only where requirements insert
         // its real Hash Exchange and local Sort. Inherited distributions use
         // the complete Window path instead of manufacturing an Exchange.
-        const bool installed=fixed_source && only_candidate_function &&
+        const bool direct_partitions=std::all_of(window_partitions.begin(),window_partitions.end(),
+            [&](const auto &key){return bool(access.cast<const c::AttributeReference>(key));});
+        const bool installed=direct_partitions && fixed_source && only_candidate_function &&
             function->kind()==c::RankingWindowKind::RowNumber && final->limit()<=1000 &&
             final->partition_spec().size()==1 && !final->order_spec().empty() &&
             partial->child()->output_ordering().empty() &&
             !partial->output_partitioning()->satisfies(*final->required_child_distribution().at(0));
         if(installed)return {};
-        return filter->with_new_children({window_node->with_new_children({partial->child()})});
+        auto complete=window_node->with_new_children({partial->child()});
+        if(project)complete=project->with_new_children({complete});
+        return filter->with_new_children({complete});
     });
 }
 // Spark's Hash Exchange evaluates the partition expression for every input
 // row. Native Shuffle routes stored scalar slots, so compute the same bound
 // values inside the existing Task before its actual Exchange writer.
+SparkPlan::Ptr materialize_window_partition_keys(const SparkPlan::Ptr &plan) {
+    auto access=c::CurrentAccess::get();
+    auto complete=retract_unsupported_window_candidates(plan);
+    return complete->transform_up([&](const SparkPlan::Ptr &node)->std::optional<SparkPlan::Ptr> {
+        const auto window_node=access.cast<const window::WindowExec>(node);
+        if(!window_node)return {};
+        const auto original_partitions=window_node->partition_spec();
+        auto partitions=original_partitions;
+        ProjectExec::NamedList values;
+        for(const auto &attribute:window_node->child()->output())values.push_back(attribute);
+        const auto width=values.size();
+        for(auto &key:partitions) {
+            if(access.cast<const c::AttributeReference>(key))continue;
+            if(window_partition_input(key)==key || !key->resolved() || !key->deterministic() || key->throwable())
+                throw UnsupportedNativePreparation("Window partition requires its qualified normalized input");
+            auto slot=c::NodeFactory<c::Alias>::make(access,key,"__native_window_partition");
+            values.push_back(slot);key=slot->to_attribute();
+        }
+        if(values.size()==width)return {};
+        window::WindowExec::NamedList windows;
+        for(const auto &named:window_node->window_expressions()) {
+            const auto alias=access.cast<const c::Alias>(named);
+            const auto expression=alias?access.cast<const c::WindowExpression>(alias->child()):nullptr;
+            if(!expression)throw UnsupportedNativePreparation("Window partition slots require named WindowExpressions");
+            const auto original=expression->window_spec();
+            if(original->partition_spec().size()!=original_partitions.size())
+                throw UnsupportedNativePreparation("Window partition specification width differs");
+            for(size_t i=0;i<original_partitions.size();++i)
+                if(!original->partition_spec()[i]->fast_equals(*original_partitions[i]) &&
+                   !original->partition_spec()[i]->fast_equals(*window_partition_input(original_partitions[i])))
+                    throw UnsupportedNativePreparation("Window partition specification differs from its actual input");
+            auto spec=c::CurrentOrigin::with_origin(original->origin(),[&] {
+                return c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,original->order_spec(),
+                    original->frame_specification(),original->native_binding());
+            });
+            spec->copy_tags_from(*original);
+            auto rewritten=expression->with_new_children({expression->window_function(),spec});
+            windows.push_back(access.cast<const c::NamedExpression>(alias->with_new_children({rewritten})));
+        }
+        auto input=c::NodeFactory<ProjectExec>::make(access,std::move(values),window_node->child());
+        if(const auto logical=window_node->child()->logical_link())input->set_logical_link(logical);
+        auto prepared=c::NodeFactory<window::WindowExec>::make(access,std::move(windows),partitions,window_node->order_spec(),input);
+        prepared->copy_tags_from(*window_node);
+        if(const auto logical=window_node->logical_link())prepared->set_logical_link(logical);
+        ProjectExec::NamedList output;
+        for(const auto &attribute:window_node->output())output.push_back(attribute);
+        auto result=c::NodeFactory<ProjectExec>::make(access,std::move(output),prepared);
+        result->copy_tags_from(*window_node);
+        return result;
+    });
+}
 SparkPlan::Ptr materialize_hash_keys(const SparkPlan::Ptr &plan) {
     auto access = c::CurrentAccess::get();
     return plan->transform_up([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
@@ -613,6 +697,6 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
 }
 SparkPlan::Ptr prepare_native_expression_keys(const SparkPlan::Ptr &plan) {
     if (!plan) throw std::invalid_argument("null native expression-key input");
-    return materialize_join_keys(materialize_sort_keys(materialize_hash_keys(plan)));
+    return materialize_join_keys(materialize_sort_keys(materialize_hash_keys(materialize_window_partition_keys(plan))));
 }
 } // namespace lemo::execution

@@ -679,8 +679,10 @@ GroupLimitBuilt compile_group_limit(const TableDefinition &fixed,const GroupLimi
                     return p::fixed_source_domain_partitions(domain);
                 }));
         auto input=build_catalyst_query(*connection,query,provider);const auto attributes=input->output();
-        if(scenario.empty)input=make<c::Filter>(make<c::Literal>(d::Value::BOOLEAN(false)),input);
         CatalystExpressionCompiler compiler(*connection,c::AttributeSeq(attributes));
+        // Keep typed source partitions and the Final->Window path even when
+        // the runtime input has no rows; a literal false may erase the plan.
+        if(scenario.empty)input=make<c::Filter>(compiler.bind_comparison(make<c::EqualTo>(attributes[1],attributes[2])),input);
         c::Expression::Children partitions{attributes[0]};
         c::SortOrder::Ordering orders{
             compiler.bind_order(make<c::SortOrder>(attributes[1],scenario.descending?c::SortDirection::descending():c::SortDirection::ascending(),
@@ -706,10 +708,10 @@ GroupLimitBuilt compile_group_limit(const TableDefinition &fixed,const GroupLimi
                     "WindowGroupLimit lost its actual single-key ordering/distribution contract");
             }
         });
-        check(scenario.empty || (scenario.enabled?(partial==1 && final==1):(partial==0 && final==0)),
+        check(scenario.enabled?(partial==1 && final==1):(partial==0 && final==0),
             "WindowGroupLimit strategy omitted a phase or changed the disabled fallback");
         auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
-        if(scenario.enabled && !scenario.empty) {
+        if(scenario.enabled) {
             const auto ordinary=native_window_input(*native);
             const auto candidate=ordinary?cast<NativeWindowGroupLimitPlanningRDD>(ordinary->parent()):Borrow<NativeWindowGroupLimitPlanningRDD>{};
             check(bool(candidate),"ordinary Window bypassed its actual Final candidate output");candidate->validate();
@@ -722,9 +724,32 @@ GroupLimitBuilt compile_group_limit(const TableDefinition &fixed,const GroupLimi
             const auto inputs=ordinary->task_inputs();
             check(inputs.size()==1 && inputs[0].owner==candidate,
                 "ordinary Window Task cutoff bypassed Final candidate filtering");
-            auto zero=make<e::window::WindowGroupLimitExec>(partitions,orders,rank,0,
+            const auto actual=cast<e::window::WindowExec>(ordinary->region());
+            const auto frozen=ordinary->window_binding();
+            const auto layout=frozen->input_layout();const auto hash=frozen->hash_binding();
+            check(actual && layout->owner()==candidate && hash==reader->hash_binding(),
+                "Window binding must retain its actual Final output and original Hash witness");
+            auto metadata_session=services->open_compile_session();
+            for(unsigned repeat=0;repeat<2;++repeat)frozen->revalidate(metadata_session->connection(),*actual);
+            check(frozen->input_layout()==layout && frozen->hash_binding()==hash && ordinary->task_inputs()[0].owner==candidate,
+                "Final revalidation changed frozen metadata or bypassed the computed candidate cutoff");
+            auto partial_window=make<e::window::WindowExec>(actual->window_expressions(),actual->partition_spec(),actual->order_spec(),local->region());
+            rejects([&]{backend->window(partial_window,local);});
+            for(int32_t bad_limit:{0,1001}) {
+                const auto invalid=make<e::window::WindowGroupLimitExec>(partitions,orders,rank,bad_limit,
+                    e::window::WindowGroupLimitMode::Partial,local->parent()->region());
+                rejects([&]{backend->window_group_limit(invalid,local->parent());});
+            }
+            const auto wrong_final=make<e::window::WindowGroupLimitExec>(partitions,orders,rank,scenario.limit+1,
+                e::window::WindowGroupLimitMode::Final,candidate->parent()->region());
+            rejects([&]{backend->window_group_limit(wrong_final,candidate->parent());});
+            const auto raw=make<e::window::WindowGroupLimitExec>(partitions,orders,make<c::RowNumber>(),scenario.limit,
                 e::window::WindowGroupLimitMode::Partial,local->parent()->region());
-            rejects([&] { backend->window_group_limit(zero,local->parent()); });
+            rejects([&]{backend->window_group_limit(raw,local->parent());});
+            const auto unsupported_rank=bind_native_ranking_window(*connection,make<c::Rank>(c::Expression::Children{attributes[1],attributes[2]}));
+            const auto unsupported=make<e::window::WindowGroupLimitExec>(partitions,orders,unsupported_rank,scenario.limit,
+                e::window::WindowGroupLimitMode::Partial,local->parent()->region());
+            rejects([&]{backend->window_group_limit(unsupported,local->parent());});
         }
         auto execution=lower_native_rdd_execution(view,{p::PlanId(700),0},p::SessionId(701));
         size_t hash_writers=0,candidates=0;
@@ -742,7 +767,7 @@ GroupLimitBuilt compile_group_limit(const TableDefinition &fixed,const GroupLimi
                 else inspect(fragment);
             }
         }
-        check(scenario.empty || (hash_writers==1 && (scenario.enabled?candidates>0:candidates==0)),
+        check(hash_writers==1 && (scenario.enabled?candidates>0:candidates==0),
             "WindowGroupLimit lost its actual Hash writer/candidates or altered the disabled fallback");
         check(execution.public_schema.fields.size()==4 && execution.output_expr_ids.size()==4 &&
             native->region()->output().size()==4,"WindowGroupLimit leaked temporary rank columns");
@@ -759,7 +784,8 @@ void run_group_limit(const Directory &directory,DuckDBExecutor &oracle,const End
     oracle.query("COPY ("+rows+") TO "+sql_string(b.string())+" (FORMAT PARQUET)");
     const auto fixed=discover_parquet_table({a,b,a});
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
-    const std::vector<GroupLimitCase> cases{{1},{3,true,false},{100,false,false},{3,false,true,true},{3,false,true,false,false}};
+    const std::vector<GroupLimitCase> cases{{1},{3,true,false},{100,false,false},{1000},{3,false,true,true},
+        {3,false,true,false,false},{3,false,true,true,false}};
     std::vector<GroupLimitBuilt> plans;
     for(const auto &scenario:cases)plans.push_back(compile_group_limit(fixed,scenario));
     for(size_t iteration=0;iteration<=plans.size();++iteration) {
@@ -769,7 +795,7 @@ void run_group_limit(const Directory &directory,DuckDBExecutor &oracle,const End
         const auto order="key "+std::string(scenario.descending?"DESC":"ASC")+
             (scenario.nulls_first?" NULLS FIRST":" NULLS LAST")+",value ASC NULLS LAST";
         const auto expected="SELECT * FROM (SELECT grp,key,value,row_number() OVER (PARTITION BY grp ORDER BY "+order+
-            ") AS rn FROM "+source+(scenario.empty?" WHERE FALSE":"")+") ranked WHERE rn <= "+std::to_string(scenario.limit);
+            ") AS rn FROM "+source+(scenario.empty?" WHERE key=value":"")+") ranked WHERE rn <= "+std::to_string(scenario.limit);
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,

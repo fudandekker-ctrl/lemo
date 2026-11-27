@@ -447,6 +447,46 @@ void default_pipeline_composition() {
                 check(rejected,"bounded aggregate Window is outside this profile");
             }
         }
+        {
+            const TableDefinition source({"wgl-source-a-must-not-open.parquet","wgl-source-b-must-not-open.parquet","wgl-source-c-must-not-open.parquet"},
+                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+            auto window=test::scan_query_fixture("window_source",source);window.native_query_version=20;
+            NativeQueryWindow call;call.function="row_number";call.type={TypeKind::BigInt};
+            call.partitions={test::query_column(window,1,"grp")};
+            call.order={{test::query_column(window,1,"key"),false,true},{test::query_column(window,1,"value"),false,false}};
+            window.native_blocks[0].windows={call};
+            auto projected=window.native_blocks[0].projections;
+            BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},false};slot.name="__cspark_native_window";slot.integer=1;
+            projected.push_back({"rn",std::make_shared<const BoundExpression>(std::move(slot))});test::query_outputs(window,projected);
+            const auto schema=window.native_blocks[0].output_schema;
+            NativeQueryBlock upper;upper.inputs={{0,1,"ranked",schema}};upper.joins={{1,0,0,NativeJoinKind::Inner,{}}};upper.join_root=1;
+            upper.filter=comparison_expression("<=",bind_column(1,"ranked",schema,"rn"),integer_expression(3));
+            for(const auto &field:schema)upper.projections.push_back({field.name,bind_column(1,"ranked",schema,field.name)});
+            upper.output_schema=schema;window.native_blocks.push_back(upper);window.native_root=2;
+            const auto configured=[configuration](e::PlanningOwnerAccess &access) {
+                auto result=configuration(access);result.session.preparations.requirements.num_shuffle_partitions=4;
+                result.session.preparations.requirements.default_num_shuffle_partitions=4;return result;
+            };
+            for(bool enabled:{true,false}) {
+                auto selected_conf=sql::internal::SQLConf::create_native_safe();selected_conf->set_conf_string("spark.sql.shuffle.partitions","4");
+                auto excluded=conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("");
+                if(!enabled){if(!excluded.empty())excluded+=',';excluded+="org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit";}
+                if(!excluded.empty())selected_conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
+                auto planned=application.compile(window,{{"window_source",source}},selected_conf,configured,
+                    identity(),session_identity(),[]{},schema);
+                size_t candidates=0;bool full_window=false;
+                std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                    if(fragment.format_version==89)++candidates;
+                    else full_window|=fragment.window;
+                    if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                };
+                for(const auto &stage:planned.query.stages)if(stage.native_fragment)inspect(*stage.native_fragment);
+                check(planned.query.validation && planned.query.result_action_factory && full_window &&
+                    candidates==0 && planned.public_schema.fields.size()==4 &&
+                    !planned.public_schema.fields.back().nullable,
+                    "formal native BIGINT predicate must retain conservative ordinary Window with inference enabled or excluded");
+            }
+        }
         for (auto kind : {NativeQueryKind::IntersectAll, NativeQueryKind::ExceptAll}) {
             auto set = test::scan_query_fixture("default_source", fixed);
             set.native_query_version = 20;

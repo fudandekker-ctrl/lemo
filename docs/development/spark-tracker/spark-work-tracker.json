@@ -42193,10 +42193,21 @@
           "implementation": "真实聚合定义复用、Complete AggregateExpression/WindowExpression、原生BoundWindow构图、输出槽真实类型/nullable；Before/After/QE/RDD/EP完整消费者源码已接",
           "default_enablement": "原Window策略/要求准备复用；无排序需求的完整global Window直接消费实际Single reader，其余保留真实Sort/Hash/Single证明；WGL只允许安全ROWS前缀",
           "duckdb_qualification": "2.0.0已有Window/frame/codec和原生聚合定义恢复，不新增Stage类型、Worker数据协议、Task版本或DuckDB补丁",
-          "remaining": "混合frame、多层窗口、Join/聚合输入、LAG/LEAD、偏移RANGE/GROUPS/EXCLUDE、DISTINCT/FILTER未纳入；基线45c54be3b的WGL Final父级重绑定疑点待按原owner核实，本包未扩展处理；一般child图见rdd-core.md#native-general-window-input",
+          "remaining": "混合frame、多层窗口、Join/聚合输入、LAG/LEAD、偏移RANGE/GROUPS/EXCLUDE、DISTINCT/FILTER未纳入；WGL Final父级重绑定已在后继授权包补源码，未编译/未运行，详见spark-plan.md#native-window-group-limit；一般child图见rdd-core.md#native-general-window-input",
           "runtime_validation": "禁止编译/全部测试/runner，新增正式compile/绑定/网络断言均未编译未运行",
           "review": "两位独立agent在完整隔离快照静态复审无本轮新增可操作问题；未运行，不外推BIGINT正向源码断言至全部类型；默认/关闭仅compile矩阵，网络矩阵关闭AQE",
           "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+        },
+        "wgl_parent_rebinding": {
+          "scope": "仅已有ROW_NUMBER、单直接分区键、直接order、N∈[1,1000]的Final→Window父级重绑定；保原Partial/Final/Hash/Sort和关闭优化路径",
+          "implementation": "确认基线误按Sort/Single父形状处理Final；改为重证Final实际Sort binding及既有ROW_NUMBER定义，冻结layout/Hash/cutoff保留；Partial/Final绑定函数身份一致和预算门禁",
+          "default_enablement": "显式候选链经原Session/QE/RDD→EP/Task；原生BIGINT排名谓词继续按源IntegerLiteral资格不自动推导，正式compile默认/排除路径保普通Window合法",
+          "duckdb_qualification": "复用原Window/排序/格式89及Worker恢复，未引入新的阶段、数据协议、Task版本或DuckDB补丁",
+          "assertion_sources": "原网络/metadata夹具补重复重绑定、实际parent/hash/layout/cutoff、非法阶段/N/函数定义拒绝、typed空输入/关闭/重放；正式compile补默认/规则排除的保守普通窗口",
+          "runtime_validation": "未编译、未运行任何测试/runner，不据源码判运行通过",
+          "review": "独立agent在完整隔离快照静态复审实现、断言及相关owner，未发现本轮新增可操作问题；未编译/运行，不构成运行正确性证明",
+          "remaining": "Rank/DenseRank、多键、新frame、一般Window child图未纳入；运行/取消/恢复/性能证据未取得",
+          "owner": "docs/reference/spark-plan.md#native-window-group-limit"
         }
       }
     }

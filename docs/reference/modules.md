@@ -880,6 +880,7 @@ RewritePredicateSubquery 归 lemo_catalyst_optimizer；SubqueryExpression 的 Lo
 
 普通聚合窗口沿既有模块边接入：`native_planning/src/catalyst_binding/catalyst_aggregate_window.cpp`及对应头归`lemo_catalyst_duckdb`，只复用已有聚合定义和原生表达式绑定；Builder/Before/After归原ingress，metadata/重绑定/完整父域证明归spark_task，QE只消费既有Catalyst类型，正式WindowSpec仍归query integration/plan。无新模块依赖、Stage类型或Worker协议；最小frame与输入范围、静态/运行证据分列于[收口owner](catalyst-rules.md#optimizer-basic-sql-closure)。
 
+WGL Final → Window的父级重绑定修复仍归`spark_task/native_rdd_planning_bindings.cpp`，阶段与函数身份/预算校验归原`native_rdd_planning.cpp`；原WindowExec/候选策略、EP、Task和Worker所有权不变，无新模块依赖。源码与未运行边界见[候选owner](spark-plan.md#native-window-group-limit)。
 
 [Window结构规则](catalyst-rules.md#window-structure-rules)：`catalyst/optimizer/{collapse_window,transpose_window,eliminate_window_partitions,limit_push_down_through_window}.hpp/.cpp`归`lemo_catalyst_optimizer`，仅消费现有Window/Project/WindowSpec和查询别名属性快照；无新模块边、数据计算或原生执行状态。
 

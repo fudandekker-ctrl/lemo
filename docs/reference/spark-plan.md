@@ -1238,7 +1238,15 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 <a id="native-window-group-limit"></a>
 
-当前静态待核接缝：普通聚合窗口复审发现，基线`45c54be3b`的`NativeWindowBinding::revalidate_prepared`将实际parent无条件cast为`NativeNarrowPlanningRDD`后取Sort binding，而Final `NativeWindowGroupLimitPlanningRDD`是另一种父级。新增global无ORDER完整窗口分支只承接无排序需求的Single reader，不能据此视为WGL父级重绑定已修复。该疑点属于原候选/输入交接，未运行复现，本轮未扩展处理；应沿实际Final producer/cutoff核实和修复，不能用历史ranking报告宣称当前快照该组合可用。
+Final → Window 父级重绑定接缝现已静态确认并补源码，尚未编译/运行。`855a14471`基线的`NativeWindowBinding::revalidate_prepared`会将合法Final当成非Sort的无ORDER Single输入，因Final具有必需排序而拒绝；更早基线则无条件cast为Sort。现按真实Final父级恢复其实际Sort binding和既有ROW_NUMBER定义，Window继续消费Final产物，不能绕过候选过滤去读原Hash/Partial。
+
+本次完成条件为同query/完整布局/原Hash witness及Final → Window cutoff不变，重复重绑定合法；Partial/Final的既有绑定函数身份一致，拒绝raw/外国定义、错误阶段/limit/顺序/分区域；普通Sort和无ORDER Single窗口分支保留。类型和预算仍限定原生已绑定ROW_NUMBER、一个直接分区键、直接排序及`1 <= N <= 1000`，不开放Rank/DenseRank、多键、新frame、通用child或Stage/Worker协议。
+
+[重绑定实现](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp)先保留原metadata/冻结plan、完整parent layout与Hash证明，再恢复Final自身Sort与函数定义，不能通过重新签发函数定义掩盖provider/环境变化；[原RDD阶段校验](../../modules/query/spark_task/src/native_rdd_planning.cpp)核Partial/Final的bound ROW_NUMBER定义一致和原N预算。各阶段仍由原Task compiler构图，局部排名/NULL/内存/spill归DuckDB。原有格式89资格、原producer及OneToOne域继续沿正式EP/Task交接，不新造分布或执行阶段。
+
+断言源码在[原窗口用例](../../modules/query/integration/tests/native_window_rdd_execution_test.cpp)补Final重复重绑定、冻结layout/Hash/cutoff保留，拒绝Partial直接作Window父级、0/1001、Partial/Final N不一致、raw ROW_NUMBER与Rank；双Worker独立ROW_NUMBER bag oracle矩阵补1000边界、保留实际源分区的数据相关空输入及候选关闭空域、原重放。正式compile另核默认及排除推导规则/可选清理关闭时的原生BIGINT谓词普通Window路径：源`IntegerLiteral`资格仍只接受INTEGER，不扩大候选推导，也不伪造PG默认入口已自动产出候选。预期依据固定Spark分布/排序/阶段合同和独立SQL，全部未编译/未运行。
+
+静态实现与默认生产者资格分别登记：[窗口消费收口账](catalyst-rules.md#optimizer-basic-sql-closure)。独立agent已在完整隔离快照静态复审本轮实现、断言及相关owner，未发现本轮新增可操作问题；未编译/运行，父级源码修复不替代本节历史范围之外的执行、恢复和性能证据。
 
 ### 单键 ROW_NUMBER 有序候选执行
 
