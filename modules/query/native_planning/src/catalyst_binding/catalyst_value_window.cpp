@@ -3,6 +3,8 @@
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp>
@@ -92,6 +94,22 @@ public:
     Backend(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : c::OptimizeWindowFunctionsBackend(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { c::OptimizeWindowFunctionsBackend::Trace(visitor); fields_.Trace(visitor); }
+    bool supports_window_group_limit(const c::Window &window, const c::Expression::Ptr &rank) const override {
+        auto access=c::CurrentAccess::get();
+        const auto function=access.cast<const c::RankingWindowFunction>(rank);
+        if(!function || !function->binding_matches_input())
+            throw std::invalid_argument("native WindowGroupLimit qualification requires its bound ranking function");
+        const auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,
+            c::NodeFactory<c::UnboundedPreceding>::make(access),c::NodeFactory<c::CurrentRow>::make(access));
+        const auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,window.partition_spec(),window.order_spec(),frame);
+        const auto expression=c::NodeFactory<c::WindowExpression>::make(access,function,spec);
+        const auto native=compile_native_ranking_window_expression(*connection(),*expression,c::AttributeSeq(window.child()->output()));
+        for(const auto &key:native->Partitions())
+            if(!dynamic_cast<const d::BoundReferenceExpression *>(key.get()))return false;
+        for(const auto &order:native->OrderBy())
+            if(!dynamic_cast<const d::BoundReferenceExpression *>(order.expression.get()))return false;
+        return true;
+    }
     std::optional<bool> first_ignore_nulls(const c::AggregateFunction &function) const override {
         return native_first_ignore_nulls(*connection(), function);
     }

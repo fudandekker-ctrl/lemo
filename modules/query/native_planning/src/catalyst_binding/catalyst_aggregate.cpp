@@ -181,13 +181,17 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
         arguments.clear();
         return bind_native_aggregate(connection,"main","count_star",std::move(arguments),std::move(present));
     }
-    if (last_ignore_nulls) {
-        if (name != "last" || arguments.size() != 1)
-            throw std::invalid_argument("native Last NULL policy requires one value");
-        auto present = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NOT_NULL,d::LogicalType::BOOLEAN);
-        present->GetChildrenMutable().push_back(arguments[0]->Copy());
-        return bind_native_aggregate(connection,"main",name,std::move(arguments),std::move(present));
+    if (name == "last") {
+        if (arguments.size() != 1) throw std::invalid_argument("native Last requires one prepared value");
+        d::unique_ptr<d::BoundAggregateExpression> result;
+        connection.context->RunFunctionInTransaction([&] {
+            auto builtin = system_aggregate(*connection.context, last_ignore_nulls ? "last_non_null" : "last",
+                {types[0].native_type});
+            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
+        });
+        return result;
     }
+    if (last_ignore_nulls) throw std::invalid_argument("native Last NULL policy belongs only to Last");
     return bind_native_aggregate(connection, "main", name, std::move(arguments));
 }
 void require_count_kernel(const d::BoundAggregateExpression &expression, NativeCountRole role) {
@@ -637,12 +641,15 @@ bool native_source_combinable_aggregate(d::Connection &connection,const c::Aggre
     const bool extremum = native_extremum_by_aggregate(definition->name());
     if(native->children().size() != (extremum ? size_t(2) : size_t(1)))return false;
     const bool first = native_first_ignore_nulls(connection,function).has_value();
-    if(!first && !extremum && !native_bitwise_aggregate(definition->name()))return false;
+    const bool last = native_last_ignore_nulls(connection,function).has_value();
+    if(!first && !last && !extremum && !native_bitwise_aggregate(definition->name()))return false;
     // Spark First.merge keeps an already-set left value, including NULL when
     // respected. Native First/AnyValue preserve that same two-level state;
     // AnyValue leaves it unset for ignored NULL rows. Authenticate the fixed
     // factory and exported state without claiming order invariance or admitting
-    // a same-name UDAF. MinBy/MaxBy retain the winning value and ordering in
+    // a same-name UDAF. Last prefers a set right state; its native skip-NULL
+    // variant leaves ignored NULL rows unset without evaluating a copied FILTER.
+    // MinBy/MaxBy retain the winning value and ordering in
     // the native state, including a NULL value. Ties follow native selection,
     // as in the existing MinBy adapter. Integral bit states share this gate.
     const auto actual=definition->restore(connection,false);
@@ -685,22 +692,8 @@ std::optional<bool> native_last_ignore_nulls(d::Connection &connection,const c::
     if(!definition || definition->name()!="last")return {};
     const bool ignore=definition->last_ignore_nulls();
     const auto actual=definition->restore(connection,false);
-    bool qualified=false;
-    connection.context->RunFunctionInTransaction([&] {
-        auto functions=d::LastFun::GetFunctions();
-        const auto type=native->children()[0]->data_type();
-        auto builtin=functions.GetFunctionByArguments(*connection.context,{type});
-        d::vector<d::unique_ptr<d::Expression>> children;
-        children.push_back(d::make_uniq<d::BoundReferenceExpression>(type,0));
-        d::unique_ptr<d::Expression> filter;
-        if(ignore) {
-            auto present=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NOT_NULL,d::LogicalType::BOOLEAN);
-            present->GetChildrenMutable().push_back(children[0]->Copy());filter=std::move(present);
-        }
-        const auto expected=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(children),std::move(filter));
-        qualified=actual->Function().GetCallbacks()==expected->Function().GetCallbacks() &&
-            actual->Function().GetProperties()==expected->Function().GetProperties() && actual->Equals(*expected);
-    });
+    const auto expected=bind_template(connection,"last",definition->argument_types(),ignore);
+    const bool qualified=same_sum_kernel(*actual,*expected) && actual->Equals(*expected);
     return qualified?std::optional<bool>(ignore):std::nullopt;
 }
 bool native_boolean_first(duckdb::Connection &connection,const catalyst::AggregateFunction &function) {
@@ -761,8 +754,8 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_fi
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_last(duckdb::Connection &connection, catalyst::Expression::Ptr child, bool ignore_nulls) {
     // The native aggregate definition records the policy and state layout.
-    // Window lowering uses the fixed LastValue kernel, evaluating its value
-    // once; generic grouped admission remains independently qualified.
+    // Both grouped state updates and Window LastValue evaluate the value once;
+    // state merge and the bound NULL policy are authenticated by the native owner.
     return bind_function(connection,{std::move(child)},"last",ResultPolicy::PreserveArgument,false,ignore_nulls);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count(duckdb::Connection &connection, catalyst::Expression::Ptr child) {

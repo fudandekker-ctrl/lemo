@@ -18,7 +18,7 @@
 #include <functional>
 namespace lemo::native_fragment_detail {
 // complete window domain. Recomputed when restoring the actual native tree.
-bool window_candidate_graph(d::LogicalOperator &root, bool ordered_candidate) {
+bool window_candidate_graph(d::LogicalOperator &root, bool ordered_candidate, bool general_candidate) {
     auto *node=&root;auto wanted=root.GetColumnBindings();
     const d::LogicalOrder *output_order=nullptr;
     d::vector<d::ColumnBinding> ordered_bindings;
@@ -32,7 +32,7 @@ bool window_candidate_graph(d::LogicalOperator &root, bool ordered_candidate) {
         node->children.size()!=1 || node->expressions.size()!=1)return false;
     const auto &predicate=*node->expressions[0];
     if(predicate.GetExpressionType()!=d::ExpressionType::COMPARE_LESSTHANOREQUALTO)return false;
-    const auto bound=native_window_limit::upper_bound(predicate);if(!bound)return false;
+    const auto bound=native_window_limit::upper_bound(predicate,general_candidate);if(!bound)return false;
     auto rank=bound->binding;node=node->children[0].get();
     wanted.push_back(rank);
     if(!native_window_limit::projections(node,wanted) || node->type!=d::LogicalOperatorType::LOGICAL_WINDOW ||
@@ -52,8 +52,9 @@ bool window_candidate_graph(d::LogicalOperator &root, bool ordered_candidate) {
         } else first=&window;
     }
     if(ordered_candidate) {
-        if(!first || node->expressions.size()!=1 || first->Partitions().size()!=1 ||
-            first->WindowFunction()->GetName().GetIdentifierName()!="row_number" || bound->limit==0)return false;
+        if(!first || node->expressions.size()!=1 || bound->limit==0)return false;
+        if(!general_candidate && (first->Partitions().size()!=1 ||
+            first->WindowFunction()->GetName().GetIdentifierName()!="row_number"))return false;
         const auto &orders=output_order->orders;
         if(orders.size()<first->Partitions().size()+first->OrderBy().size())return false;
         const auto matches=[&](size_t index, const d::Expression &expected) {
@@ -65,11 +66,12 @@ bool window_candidate_graph(d::LogicalOperator &root, bool ordered_candidate) {
                 expected.Cast<d::BoundColumnRefExpression>().Binding()==inputs[ordinal] &&
                 expected.GetReturnType().EqualsIncludingCollation(key.GetReturnType());
         };
-        if(orders[0].type!=d::OrderType::ASCENDING || orders[0].null_order!=d::OrderByNullType::NULLS_FIRST ||
-            !matches(0,*first->Partitions()[0]))return false;
+        for(size_t i=0;i<first->Partitions().size();++i)
+            if(orders[i].type!=d::OrderType::ASCENDING || orders[i].null_order!=d::OrderByNullType::NULLS_FIRST ||
+                !matches(i,*first->Partitions()[i]))return false;
         for(size_t i=0;i<first->OrderBy().size();++i) {
-            const auto &expected=first->OrderBy()[i];const auto &actual=orders[i+1];
-            if(actual.type!=expected.type || actual.null_order!=expected.null_order || !matches(i+1,*expected.expression))return false;
+            const auto &expected=first->OrderBy()[i];const auto &actual=orders[i+first->Partitions().size()];
+            if(actual.type!=expected.type || actual.null_order!=expected.null_order || !matches(i+first->Partitions().size(),*expected.expression))return false;
         }
     }
     auto *input=node->children[0].get();auto source_slots=input->GetColumnBindings();
@@ -81,25 +83,43 @@ bool window_candidate_graph(d::LogicalOperator &root, bool ordered_candidate) {
     }
     if(input->type!=d::LogicalOperatorType::LOGICAL_GET ||
         !input->children.empty() || !input->expressions.empty() || input->Cast<d::LogicalGet>().table_filters.HasFilters())return false;
-    if(ordered_candidate && source_slots!=input->GetColumnBindings())return false;
+    if(ordered_candidate && !general_candidate && source_slots!=input->GetColumnBindings())return false;
     std::vector<uint32_t> ports;
     return row_local(*input,ports) && ports.size()==1;
 }
 
-NativePartitionContract ordered_window_candidate_contract(d::LogicalOperator &root) {
-    require(window_candidate_graph(root,true),"invalid ordered window candidate graph");
+NativePartitionContract ordered_window_candidate_contract(d::LogicalOperator &root, bool general_candidate) {
+    require(window_candidate_graph(root,true,general_candidate),"invalid ordered window candidate graph");
     auto *node=&root;
     while(node->type!=d::LogicalOperatorType::LOGICAL_WINDOW) {
         require(node->children.size()==1,"ordered window candidate lost its single input");
         node=node->children[0].get();
     }
     const auto &window=node->expressions.front()->Cast<d::BoundWindowExpression>();
-    const auto &partition=window.Partitions().front()->Cast<d::BoundColumnRefExpression>();
-    require(native_join_hash_type(partition.GetReturnType(),true),
-        "ordered window candidate partition type is outside the native Hash family");
-    const auto key=source_key(*node->children[0],partition.Binding(),true);
-    require(bool(key),"ordered window candidate lost its actual source partition key");
-    return {NativePartitionScope::PartialWindow,{*key}};
+    std::vector<NativeHashKey> keys;
+    for(const auto &expression:window.Partitions()) {
+        const auto &partition=expression->Cast<d::BoundColumnRefExpression>();
+        require(general_candidate ? partition.GetReturnType().IsComplete() : native_join_hash_type(partition.GetReturnType(),true),
+            "ordered window candidate partition type is outside the native Hash family");
+        const auto key=source_key(*node->children[0],partition.Binding(),true);
+        require(bool(key),"ordered window candidate lost its actual source partition key");
+        keys.push_back(*key);
+    }
+    return {NativePartitionScope::PartialWindow,std::move(keys)};
+}
+
+std::vector<NativeOutputLineage> ordered_window_candidate_lineage(d::LogicalOperator &root) {
+    require(window_candidate_graph(root,true,true),"invalid general candidate lineage graph");
+    auto *node=&root;
+    while(node->type!=d::LogicalOperatorType::LOGICAL_WINDOW)node=node->children[0].get();
+    const auto bindings=node->children[0]->GetColumnBindings();
+    std::vector<NativeOutputLineage> result;
+    for(size_t i=0;i<bindings.size();++i) {
+        const auto key=source_key(*node->children[0],bindings[i],true);
+        require(bool(key),"general candidate output lost its actual input slot");
+        result.push_back({static_cast<uint32_t>(i),*key});
+    }
+    return result;
 }
 
 } // namespace lemo::native_fragment_detail

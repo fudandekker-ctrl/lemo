@@ -253,23 +253,26 @@ LEMO_NATIVE_BOUND_PLANNING_RDD(NativeTakeOrdered, NativeTakeOrderedBinding, true
 #undef LEMO_NATIVE_BOUND_PLANNING_RDD
 class NativeShuffledPlanningRDD;
 class NativeWindowGroupLimitPlanningRDD final : public NativeBatchPlanningRDD {
-    using GCArgs = BaseGCArgs;
+    struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeHashShuffleBinding>> fields; };
     friend struct catalyst::NodeFactory<NativeWindowGroupLimitPlanningRDD>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr, Ptr, NativePlanningServicesAttachment);
 public:
     NativeWindowGroupLimitPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : NativeBatchPlanningRDD(access, std::move(args)) {}
+        : NativeBatchPlanningRDD(access, std::move(args.base)), fields_(std::move(args.fields)) {}
     Ptr parent() const;
     std::shared_ptr<NativeWindowGroupLimitRDD> typed_core() const;
     execution::PlanningBorrow<const execution::window::WindowGroupLimitExec> actual() const;
     execution::PlanningBorrow<const NativeShuffledPlanningRDD> hash_reader() const;
+    NativeHashShuffleBinding::Ptr hash_binding() const;
     void validate() const;
+    void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); fields_.Trace(visitor); }
     std::vector<NativeRDDTaskInput> task_inputs() const override;
     Ptr boundary_rdd() const override { return self(); }
     execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override {
         throw std::logic_error("WindowGroupLimit has a computed candidate boundary");
     }
-    void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); }
+private:
+    catalyst::PlanningFields<cppgc::Member<const NativeHashShuffleBinding>> fields_;
 };
 class NativeWindowPlanningRDD final : public NativeBatchPlanningRDD {
     struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeWindowBinding>> fields; };

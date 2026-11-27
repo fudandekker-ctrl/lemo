@@ -280,53 +280,48 @@ QueryExecution::LogicalPtr require_logical(QueryExecution::LogicalPtr plan) {
 }
 void require_window_group_limit(PlanningBorrow<const window::WindowGroupLimitExec> node) {
     const auto function=node?plan_cast<const c::RankingWindowFunction>(node->rank_like_function()):nullptr;
-    if(!node || node->limit()<=0 || node->limit()>1000 || node->partition_spec().size()!=1 || node->order_spec().empty() ||
-        !function || function->kind()!=c::RankingWindowKind::RowNumber || !function->binding_matches_input() ||
-        function->data_type()!=duckdb::LogicalType::BIGINT || function->nullable() ||
+    const bool supported=function && (function->kind()==c::RankingWindowKind::RowNumber ||
+        function->kind()==c::RankingWindowKind::Rank || function->kind()==c::RankingWindowKind::DenseRank);
+    if(!node || node->limit()<=0 || node->order_spec().empty() || !supported ||
+        !function->binding_matches_input() || function->data_type()!=duckdb::LogicalType::BIGINT || function->nullable() ||
         !exchange::ValidateRequirements::validate_node(*node))
-        throw UnsupportedQueryExecutionPath("native WindowGroupLimit requires ordered single-key ROW_NUMBER with N in [1,1000]");
+        throw UnsupportedQueryExecutionPath("native WindowGroupLimit requires its positive ordered bound ranking");
     const c::AttributeSeq attributes(node->child()->output());
     const auto direct=[&](const c::Expression::Ptr &expression) {
         const auto key=plan_cast<const c::AttributeReference>(expression);
         const auto ordinal=key?attributes.index_of(key->expr_id()):-1;
-        if(!key || ordinal<0 || !key->with_qualifier({})->with_nullability(node->child()->output()[size_t(ordinal)]->nullable())->fast_equals(
-            *node->child()->output()[size_t(ordinal)]->with_qualifier({})))
+        if(!key || ordinal<0 || (!key->nullable() && node->child()->output()[size_t(ordinal)]->nullable()) ||
+            !key->with_qualifier({})->with_nullability(node->child()->output()[size_t(ordinal)]->nullable())->fast_equals(
+                *node->child()->output()[size_t(ordinal)]->with_qualifier({})))
             throw UnsupportedQueryExecutionPath("native WindowGroupLimit requires exact direct input keys");
     };
-    direct(node->partition_spec()[0]);
+    for(const auto &key:node->partition_spec())direct(key);
     for(const auto &order:node->order_spec())direct(order->child());
     for(const auto &order:node->output_ordering())direct(order->child());
-    const auto sorted=plan_cast<const SortExec>(node->child());
-    if(!sorted || sorted->global())throw UnsupportedQueryExecutionPath("native WindowGroupLimit requires its actual local Sort");
-    auto source=sorted->child();
     if(node->mode()==window::WindowGroupLimitMode::Final) {
-        const auto shuffle=plan_cast<const exchange::ShuffleExchangeExec>(source);
-        const auto hash=shuffle?plan_cast<const c::HashPartitioning>(shuffle->output_partitioning()):nullptr;
+        // Runtime lowering separately certifies the complete Single/Hash domain,
+        // including computed children for which requirements are already met.
+        const auto sorted=plan_cast<const SortExec>(node->child());
+        const auto shuffle=sorted && !sorted->global()?plan_cast<const exchange::ShuffleExchangeExec>(sorted->child()):nullptr;
         const auto partial=shuffle?plan_cast<const window::WindowGroupLimitExec>(shuffle->child()):nullptr;
-        if(!hash || hash->num_partitions()<=0 || hash->expressions().size()!=1 ||
-            !hash->expressions()[0]->fast_equals(*node->partition_spec()[0]) || !partial ||
-            partial->mode()!=window::WindowGroupLimitMode::Partial || partial->limit()!=node->limit() ||
-            partial->partition_spec().size()!=1 || !partial->partition_spec()[0]->fast_equals(*node->partition_spec()[0]) ||
-            partial->order_spec().size()!=node->order_spec().size())
-            throw UnsupportedQueryExecutionPath("native WindowGroupLimit Final requires matching Partial and complete Hash input");
-        for(size_t i=0;i<node->order_spec().size();++i)
-            if(!partial->order_spec()[i]->fast_equals(*node->order_spec()[i]))
-                throw UnsupportedQueryExecutionPath("native WindowGroupLimit Partial/Final ORDER differs");
-        const auto partial_function=plan_cast<const c::RankingWindowFunction>(partial->rank_like_function());
-        if(!partial_function || !partial_function->definition() || !function->definition()->equals(*partial_function->definition()))
-            throw UnsupportedQueryExecutionPath("native WindowGroupLimit Partial/Final function differs");
-        require_window_group_limit(partial);return;
-    }
-    if(node->mode()!=window::WindowGroupLimitMode::Partial)
+        if(partial) {
+            if(partial->mode()!=window::WindowGroupLimitMode::Partial || partial->limit()!=node->limit() ||
+                partial->partition_spec().size()!=node->partition_spec().size() ||
+                partial->order_spec().size()!=node->order_spec().size())
+                throw UnsupportedQueryExecutionPath("native WindowGroupLimit Final differs from its actual Partial");
+            for(size_t i=0;i<node->partition_spec().size();++i)
+                if(!partial->partition_spec()[i]->fast_equals(*node->partition_spec()[i]))
+                    throw UnsupportedQueryExecutionPath("native WindowGroupLimit Partial/Final PARTITION differs");
+            for(size_t i=0;i<node->order_spec().size();++i)
+                if(!partial->order_spec()[i]->fast_equals(*node->order_spec()[i]))
+                    throw UnsupportedQueryExecutionPath("native WindowGroupLimit Partial/Final ORDER differs");
+            const auto original=plan_cast<const c::RankingWindowFunction>(partial->rank_like_function());
+            if(!original || !original->definition() || !function->definition()->equals(*original->definition()))
+                throw UnsupportedQueryExecutionPath("native WindowGroupLimit Partial/Final function differs");
+            require_window_group_limit(partial);
+        }
+    } else if(node->mode()!=window::WindowGroupLimitMode::Partial)
         throw UnsupportedQueryExecutionPath("native WindowGroupLimit mode is unsupported");
-    while(plan_cast<const ProjectExec>(source) || plan_cast<const FilterExec>(source)) {
-        for(const auto &expression:source->expressions())if(!expression || !expression->deterministic())
-            throw UnsupportedQueryExecutionPath("native WindowGroupLimit Partial requires deterministic source Project/Filter");
-        if(source->children().size()!=1)throw UnsupportedQueryExecutionPath("native WindowGroupLimit source has invalid arity");
-        source=source->children()[0];
-    }
-    if(!plan_cast<const datasources::v2::BatchScanExec>(source))
-        throw UnsupportedQueryExecutionPath("native WindowGroupLimit Partial requires its actual fixed source");
 }
 void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     std::function<void(const SparkPlan::Ptr &)> visit;
@@ -371,10 +366,13 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             const auto candidate=plan_cast<const window::WindowGroupLimitExec>(window_node->child());
             if(candidate) {
                 require_window_group_limit(candidate);
-                if(candidate->mode()!=window::WindowGroupLimitMode::Final || window_node->partition_spec().size()!=1 ||
-                    !candidate->partition_spec()[0]->fast_equals(*window_node->partition_spec()[0]) ||
+                if(candidate->mode()!=window::WindowGroupLimitMode::Final ||
+                    candidate->partition_spec().size()!=window_node->partition_spec().size() ||
                     candidate->order_spec().size()!=window_node->order_spec().size())
                     throw UnsupportedQueryExecutionPath("native Window requires its matching WindowGroupLimit Final");
+                for(size_t i=0;i<window_node->partition_spec().size();++i)
+                    if(!candidate->partition_spec()[i]->fast_equals(*window_node->partition_spec()[i]))
+                        throw UnsupportedQueryExecutionPath("native Window PARTITION differs from WindowGroupLimit Final");
                 for(size_t i=0;i<window_node->order_spec().size();++i)
                     if(!candidate->order_spec()[i]->fast_equals(*window_node->order_spec()[i]))
                         throw UnsupportedQueryExecutionPath("native Window ORDER differs from WindowGroupLimit Final");
@@ -407,12 +405,8 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 if(candidate && (!(frame->frame_type()==c::RowFrame) || !prefix ||
                     !plan_cast<const c::UnboundedPreceding>(frame->lower())))
                     throw UnsupportedQueryExecutionPath("WindowGroupLimit can feed only expanding ROWS-prefix functions");
-                if(candidate && function) {
-                    const auto candidate_function=plan_cast<const c::RankingWindowFunction>(candidate->rank_like_function());
-                    if(function->kind()!=c::RankingWindowKind::RowNumber ||
-                        !function->definition()->equals(*candidate_function->definition()))
-                        throw UnsupportedQueryExecutionPath("native Window function differs from WindowGroupLimit Final");
-                }
+                if(candidate && plan_cast<const c::SizeBasedWindowFunction>(expression->window_function()))
+                    throw UnsupportedQueryExecutionPath("WindowGroupLimit cannot truncate a partition-size Window function");
                 for(size_t i=0;i<spec->partition_spec().size();++i)
                     if(!spec->partition_spec()[i]->fast_equals(*window_node->partition_spec()[i]))
                         throw UnsupportedQueryExecutionPath("native Window expression partition tuple differs from its actual node");

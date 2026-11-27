@@ -1466,8 +1466,9 @@ void metadata(const e::window::WindowExec &node) {
         ids.push_back(alias->expr_id());
     }
 }
+template <class Node>
 e::PlanningBorrow<const c::HashPartitioning> window_hash_partitioning(
-        const e::window::WindowExec &node, const NativeBatchPlanningRDD &parent) {
+        const Node &node, const NativeBatchPlanningRDD &parent) {
     auto access=e::CurrentAccess::get();
     const auto partitioning=parent.region()->output_partitioning();
     std::function<e::PlanningBorrow<const c::HashPartitioning>(c::PartitioningPtr)> find;
@@ -1509,53 +1510,11 @@ c::SortOrder::Ordering window_orders(d::Connection &connection,const e::window::
     }
     return result;
 }
-NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &node,
-        const NativeBatchPlanningRDD &parent,NativeHashShuffleBinding::Ptr sealed_hash={}) {
+template <class Node>
+NativeHashShuffleBinding::Ptr complete_window_parent_scope(const Node &node,
+        const NativeBatchPlanningRDD &parent, NativeRDDOutputLayout::Ptr layout,
+        NativeHashShuffleBinding::Ptr sealed_hash={}) {
     auto access=e::CurrentAccess::get();
-    metadata(node);
-    require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()) &&
-        parent.get_num_partitions()>0 && parent.partitions()->size()==size_t(parent.get_num_partitions()),
-        "native Window differs from its actual complete parent domain");
-    const auto layout=native_rdd_output_layout(parent.self());
-    layout->validate(parent,native_rdd_task_output_schema(parent));
-    for(size_t i=0;i<parent.partitions()->size();++i)
-        require(parent.partitions()->at(i) && parent.partitions()->at(i)->index()==int32_t(i),
-            "native Window parent has inconsistent actual partition indices");
-    if(const auto candidate=dynamic_cast<const NativeWindowGroupLimitPlanningRDD *>(&parent)) {
-        candidate->validate();
-        for(const auto &named:node.window_expressions()) {
-            const auto alias=access.cast<const c::Alias>(named);
-            const auto expression=alias?access.cast<const c::WindowExpression>(alias->child()):nullptr;
-            require(expression && !access.cast<const c::SizeBasedWindowFunction>(expression->window_function()),
-                "WindowGroupLimit cannot truncate a partition-size ranking function");
-        }
-        const auto alias=c::CurrentAccess::get().cast<const c::Alias>(node.window_expressions().at(0));
-        const auto expression=alias?c::CurrentAccess::get().cast<const c::WindowExpression>(alias->child()):c::PlanningBorrow<const c::WindowExpression>{};
-        const auto frame=expression?c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):c::PlanningBorrow<const c::SpecifiedWindowFrame>{};
-        require(frame && frame->frame_type()==c::RowFrame &&
-            c::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&
-            c::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()),
-            "WindowGroupLimit cannot truncate a non-expanding ROWS-prefix frame");
-        const auto final=candidate->actual();
-        require(final->mode()==e::window::WindowGroupLimitMode::Final && final->limit()<=1000 && node.partition_spec().size()==1 &&
-            final->partition_spec()[0]->fast_equals(*node.partition_spec()[0]) &&
-            final->order_spec().size()==node.order_spec().size(),
-            "native Window requires its matching complete WindowGroupLimit Final");
-        for(size_t i=0;i<node.order_spec().size();++i)
-            require(final->order_spec()[i]->fast_equals(*node.order_spec()[i]),
-                "native Window ORDER differs from WindowGroupLimit Final");
-        const auto function=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(final->rank_like_function());
-        require(function && function->binding_matches_input(),"native Window requires an actual bound Final ROW_NUMBER");
-        for(auto named:node.window_expressions()) {
-            const auto window_alias=c::CurrentAccess::get().cast<const c::Alias>(named);
-            const auto window_expression=c::CurrentAccess::get().cast<const c::WindowExpression>(window_alias->child());
-            if(const auto rank=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(window_expression->window_function()))
-                require(rank->kind()==c::RankingWindowKind::RowNumber && rank->binding_matches_input() &&
-                    rank->definition()->equals(*function->definition()),
-                    "native Window ranking differs from its actual Final ROW_NUMBER definition");
-        }
-        return candidate->hash_reader()->hash_binding();
-    }
     const auto sorted=dynamic_cast<const NativeNarrowPlanningRDD *>(&parent);
     const auto sort=c::CurrentAccess::get().cast<const e::SortExec>(parent.region());
     if(sort) {
@@ -1627,7 +1586,77 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
         }),"native Window inherited route is not an actual logical grouping key");
     return binding;
 }
+NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &node,
+        const NativeBatchPlanningRDD &parent,NativeHashShuffleBinding::Ptr sealed_hash={}) {
+    auto access=e::CurrentAccess::get();
+    metadata(node);
+    require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()) &&
+        parent.get_num_partitions()>0 && parent.partitions()->size()==size_t(parent.get_num_partitions()),
+        "native Window differs from its actual complete parent domain");
+    const auto layout=native_rdd_output_layout(parent.self());
+    layout->validate(parent,native_rdd_task_output_schema(parent));
+    for(size_t i=0;i<parent.partitions()->size();++i)
+        require(parent.partitions()->at(i) && parent.partitions()->at(i)->index()==int32_t(i),
+            "native Window parent has inconsistent actual partition indices");
+    if(const auto candidate=dynamic_cast<const NativeWindowGroupLimitPlanningRDD *>(&parent)) {
+        candidate->validate();
+        for(const auto &named:node.window_expressions()) {
+            const auto alias=access.cast<const c::Alias>(named);
+            const auto expression=alias?access.cast<const c::WindowExpression>(alias->child()):nullptr;
+            require(expression && !access.cast<const c::SizeBasedWindowFunction>(expression->window_function()),
+                "WindowGroupLimit cannot truncate a partition-size ranking function");
+        }
+        const auto alias=c::CurrentAccess::get().cast<const c::Alias>(node.window_expressions().at(0));
+        const auto expression=alias?c::CurrentAccess::get().cast<const c::WindowExpression>(alias->child()):c::PlanningBorrow<const c::WindowExpression>{};
+        const auto frame=expression?c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):c::PlanningBorrow<const c::SpecifiedWindowFrame>{};
+        require(frame && frame->frame_type()==c::RowFrame &&
+            c::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&
+            c::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()),
+            "WindowGroupLimit cannot truncate a non-expanding ROWS-prefix frame");
+        const auto final=candidate->actual();
+        require(final->mode()==e::window::WindowGroupLimitMode::Final &&
+            final->partition_spec().size()==node.partition_spec().size() &&
+            final->order_spec().size()==node.order_spec().size(),
+            "native Window requires its matching complete WindowGroupLimit Final");
+        for(size_t i=0;i<node.partition_spec().size();++i)
+            require(final->partition_spec()[i]->fast_equals(*node.partition_spec()[i]),
+                "native Window PARTITION differs from WindowGroupLimit Final");
+        for(size_t i=0;i<node.order_spec().size();++i)
+            require(final->order_spec()[i]->fast_equals(*node.order_spec()[i]),
+                "native Window ORDER differs from WindowGroupLimit Final");
+        const auto function=access.cast<const c::RankingWindowFunction>(final->rank_like_function());
+        require(function && function->binding_matches_input(),"native Window requires an actual bound Final ranking");
+        // Only suffixes were removed. Every prefix-frame expression remains
+        // valid, including a different rank family sharing the same keys.
+        for(const auto &named:node.window_expressions()) {
+            const auto window_alias=access.cast<const c::Alias>(named);
+            const auto expression=window_alias?access.cast<const c::WindowExpression>(window_alias->child()):nullptr;
+            const auto frame=expression?access.cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):nullptr;
+            require(frame && frame->frame_type()==c::RowFrame &&
+                access.cast<const c::UnboundedPreceding>(frame->lower()) && access.cast<const c::CurrentRow>(frame->upper()),
+                "WindowGroupLimit cannot truncate a non-prefix Window frame");
+        }
+        return candidate->hash_binding();
+    }
+    return complete_window_parent_scope(node,parent,layout,sealed_hash);
+}
 } // namespace
+
+NativeHashShuffleBinding::Ptr qualify_native_window_group_limit_input(
+        const e::window::WindowGroupLimitExec &node, const NativeBatchPlanningRDD &parent,
+        NativeHashShuffleBinding::Ptr sealed_hash) {
+    require(node.mode()==e::window::WindowGroupLimitMode::Final &&
+        e::exchange::ValidateRequirements::validate_node(node) &&
+        node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()) &&
+        parent.get_num_partitions()>0 && parent.partitions()->size()==size_t(parent.get_num_partitions()),
+        "WindowGroupLimit Final requires its complete actual child and requirements");
+    const auto layout=native_rdd_output_layout(parent.self());
+    layout->validate(parent,native_rdd_task_output_schema(parent));
+    for(size_t i=0;i<parent.partitions()->size();++i)
+        require(parent.partitions()->at(i) && parent.partitions()->at(i)->index()==int32_t(i),
+            "WindowGroupLimit Final has inconsistent actual partition indices");
+    return complete_window_parent_scope(node,parent,layout,sealed_hash);
+}
 
 NativeWindowBinding::GCArgs NativeWindowBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::window::WindowExec> node, e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
@@ -1687,8 +1716,15 @@ void NativeWindowBinding::revalidate_prepared(d::Connection &connection, const e
         const auto final=candidate->actual();
         const auto sorted=access.cast<const NativeNarrowPlanningRDD>(candidate->parent());
         const auto sort=access.cast<const e::SortExec>(final->child());
-        require(sorted && sort && sorted->sort_binding(),"native Window Final parent lost its actual Sort binding");
-        sorted->sort_binding()->revalidate(connection,*sort);
+        if(sort) {
+            require(sorted && sorted->sort_binding(),"native Window Final parent lost its actual Sort binding");
+            sorted->sort_binding()->revalidate(connection,*sort);
+        }
+        CatalystExpressionCompiler candidate_compiler(connection,c::AttributeSeq(final->child()->output()));
+        for(const auto &order:final->required_child_ordering().at(0))
+            (void)candidate_compiler.bind_order(order);
+        for(const auto &order:final->output_ordering())
+            (void)candidate_compiler.bind_order(order);
         const auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,
             c::NodeFactory<c::UnboundedPreceding>::make(access),c::NodeFactory<c::CurrentRow>::make(access));
         const auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,final->partition_spec(),final->order_spec(),frame);

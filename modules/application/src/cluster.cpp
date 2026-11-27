@@ -12,8 +12,7 @@
 #include "lemo/cli/fixed_sources.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/master/query_service.hpp"
-#include "lemo/cli/sql_execution.hpp"
-#include "lemo/cli/query_compilation.hpp"
+#include "lemo/cli/query_preparation.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/catalyst/plans/logical/hints.hpp"
@@ -73,7 +72,7 @@ private:
 };
 
 namespace fs=std::filesystem;
-enum class PlanningEngine { DuckDB, Spark };
+using PlanningEngine = lemo::QueryPlanningEngine;
 volatile std::sig_atomic_t stopped=0;
 void stop(int) { stopped=1; }
 void wait_for_stop() {
@@ -415,23 +414,8 @@ bool run_cluster_cli(int argc,char **argv) {
         std::vector<lemo::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
-        const auto fixed_sources = [resolve,authorize,iceberg_partition_pruning,iceberg_join_partition_pruning](const lemo::NativeQuery &plan,const std::string &principal,lemo::SourceAccess access,const lemo::PlanningCheck &check_cancelled = {},const std::shared_ptr<lemo::MetadataReadScope> &scope = {},
-            std::optional<lemo::MetadataIntegerEquality> delete_equality = {}, bool master_scan = false, lemo::PartitionFileSelectors *selectors = nullptr) {
-                if(check_cancelled)check_cancelled();
-                authorize(principal);
-                auto equality = delete_equality;
-                const auto per_source = master_scan && iceberg_partition_pruning ? lemo::scan_partition_domains(plan,iceberg_join_partition_pruning) :
-                    lemo::ScanDomains{};
-                const lemo::IcebergPartitionDomains no_partitions;
-                if (!master_scan && !equality && access == lemo::SourceAccess::Read)
-                    equality = lemo::fixed_source_integer_equality(plan);
-                return lemo::resolve_native_sources(plan,[&](const auto &name,const auto &snapshot) {
-                    const auto pruning = per_source.find(name);
-                    return resolve(name,snapshot,access,scope,snapshot ? equality : std::nullopt,master_scan,
-                                   pruning == per_source.end() ? no_partitions : pruning->second,
-                                   iceberg_partition_pruning ? selectors : nullptr,check_cancelled);
-                },check_cancelled);
-            };
+        const lemo::FixedQuerySources fixed_sources(resolve, authorize,
+            iceberg_partition_pruning, iceberg_join_partition_pruning);
         auto planning_runtime=lemo::NativePlanningRuntime::create_native_safe(native_optimizer);
         std::shared_ptr<lemo::NativeReadPlanningApplication> spark_read_application;
         if (planning_engine == PlanningEngine::Spark) {
@@ -442,54 +426,11 @@ bool run_cluster_cli(int argc,char **argv) {
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const bool source_aqe_enabled = execution_options.aqe_enabled;
         const bool source_coalesce_enabled = execution_options.aqe_rules.coalesce;
-        const auto lower_with_scope = [read_manager,catalog_tables,managed_target,planning_runtime,spark_read_application,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,source_aqe_enabled,source_coalesce_enabled,source_exchange_reuse,reuse_hash_partitioning,exchange_reuse,state_aggregates](const lemo::NativeQuery &plan,uint32_t partitions,const std::string &principal,const lemo::PlanningCheck &check_cancelled,
-            std::optional<lemo::MetadataIntegerEquality> delete_equality,
-            const std::vector<std::string> &rewrite_files, bool master_scan, PlanningEngine engine, lemo::PlanningJobExecutor *jobs=nullptr) {
-                const auto scope=read_manager?read_manager->create():std::shared_ptr<lemo::MetadataReadScope>{};
-                try {
-                lemo::PartitionFileSelectors selectors;
-                auto fixed=[&] { lemo::StartupTrace timing("master","query.fixed_sources");
-                    return fixed_sources(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
-                        engine == PlanningEngine::Spark ? nullptr : &selectors); }();
-                if (!rewrite_files.empty())
-                    lemo::restrict_rewrite_sources(fixed, rewrite_files);
-                auto native_options=lemo::native_entry_options(strategy,native_optimizer);
-                if (rewrite_files.empty()) native_options.partition_files = std::move(selectors);
-                native_options.single_source_partition = !rewrite_files.empty();
-                native_options.runtime=planning_runtime;
-                native_options.auto_broadcast=auto_broadcast;
-                native_options.state_aggregates=state_aggregates;
-                native_options.reuse_hash_partitioning=reuse_hash_partitioning;
-                native_options.exchange_reuse=exchange_reuse;
-                native_options.adaptive_coalesce=adaptive_coalesce;
-                native_options.auto_broadcast_threshold_bytes=auto_broadcast_threshold_bytes;
-                native_options.non_equi_broadcast_max_rows=non_equi_broadcast_max_rows;
-                check_cancelled();
-                auto compiled = [&]() -> lemo::CompiledQuery {
-                    if (engine == PlanningEngine::DuckDB)
-                        return lemo::compile_native_query(plan, fixed, partitions, native_options);
-                    if (!spark_read_application)
-                        throw lemo::ClusterQueryError("0A000", "Spark read planning application is unavailable");
-                    if (delete_equality || !rewrite_files.empty())
-                        throw lemo::ClusterQueryError("0A000", "Spark planning engine is limited to read SELECT requests");
-                    auto preparation = lemo::prepare_native_read_query(
-                        plan, partitions, native_options, source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse);
-                    auto fixed_jobs = lemo::bind_metadata_read_jobs(jobs, read_manager.get(), fixed,
-                        [&](const std::string &name) {
-                            const auto dynamic = managed_target(name);
-                            const auto named = catalog_tables.find(name);
-                            require(dynamic || named != catalog_tables.end(),
-                                "fixed read has no registered metadata table binding");
-                            return lemo::resolve_metadata_table(dynamic ? *dynamic : named->second);
-                        });
-                    auto lowered = spark_read_application->compile(plan, std::move(fixed), std::move(preparation.conf),
-                        std::move(preparation.configure), preparation.identity, preparation.session, check_cancelled,
-                        plan.native_blocks.at(plan.native_root - 1).output_schema,fixed_jobs?&*fixed_jobs:nullptr);
-                    return std::move(lowered.query);
-                }();
-                compiled.lifecycle=scope;return compiled;
-                } catch(...) {if(scope)try {scope->finish(false);}catch(...) {}throw;}
-            };
+        const lemo::ScopedQueryCompiler lower_with_scope(read_manager, catalog_tables, managed_target,
+            planning_runtime, spark_read_application, fixed_sources,
+            {strategy, native_optimizer, auto_broadcast, auto_broadcast_threshold_bytes, non_equi_broadcast_max_rows,
+             adaptive_coalesce, source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse,
+             reuse_hash_partitioning, exchange_reuse, state_aggregates});
         const auto lower_duckdb = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
             const lemo::PlanningCheck &check_cancelled) {
             return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan,PlanningEngine::DuckDB);

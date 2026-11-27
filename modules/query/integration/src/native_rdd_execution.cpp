@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
 #include "native_rdd_execution_internal.hpp"
@@ -1117,7 +1118,11 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                     "WindowGroupLimit changed its complete actual parent storage schema");
                 p::WindowGroupLimitSpec spec;
                 spec.computation={session,p::RegionId(next_region++)};description.regions.push_back(spec.computation);
-                spec.limit=uint64_t(actual.limit());spec.function="row_number";spec.function_ordinal=0;
+                spec.limit=uint64_t(actual.limit());spec.function_ordinal=0;
+                const auto ranking=e::CurrentAccess::get().cast<const c::RankingWindowFunction>(actual.rank_like_function());
+                require(bool(ranking),"WindowGroupLimit lost its bound ranking function");
+                spec.function=ranking->kind()==c::RankingWindowKind::RowNumber ? "row_number" :
+                    ranking->kind()==c::RankingWindowKind::Rank ? "rank" : "dense_rank";
                 const auto attrs=candidate->parent()->region()->output();const c::AttributeSeq scope(attrs);
                 const auto ref=[&](const c::Expression::Ptr &expression) {
                     const auto attribute=e::CurrentAccess::get().cast<const c::AttributeReference>(expression);

@@ -1,0 +1,61 @@
+--- a/src/function/aggregate/distributive/first_last_any.cpp
++++ b/src/function/aggregate/distributive/first_last_any.cpp
+@@ -36,7 +36,7 @@
+ 	children.emplace_back(std::move(sort_key));
+ 	const char *function_name;
+ 	if (LAST) {
+-		function_name = "arg_max_null";
++		function_name = SKIP_NULLS ? "arg_max" : "arg_max_null";
+ 	} else if (SKIP_NULLS) {
+ 		function_name = "arg_min";
+ 	} else {
+@@ -201,7 +201,9 @@
+ 
+ 	template <class STATE, class OP>
+ 	static void Combine(const STATE &source, STATE &target, AggregateInputData &) {
+-		if (!target.is_set) {
++		// The right state wins for Last only when it has observed a value.
++		// A respected NULL is set; an empty or ignored-NULL state is unset.
++		if (source.is_set && (LAST || !target.is_set)) {
+ 			target = source;
+ 		}
+ 	}
+@@ -266,6 +268,9 @@
+ 		ScanClusterRange<LAST>(pos, end, [&](idx_t k) {
+ 			auto idx = isel.get_index(sel ? sel[k] : k);
+ 			bool is_null = ALL_VALID ? false : !validity.RowIsValidUnsafe(idx);
++			if (SKIP_NULLS && is_null) {
++				return false;
++			}
+ 			FirstFunctionStringBase<LAST, SKIP_NULLS>::template SetValue<STATE_TYPE>(state, input.input, vals[idx],
+ 			                                                                         is_null);
+ 			return state.is_set;
+@@ -560,6 +565,12 @@
+ 	return last;
+ }
+ 
++AggregateFunctionSet LastNonNullFun::GetFunctions() {
++	AggregateFunctionSet last("last_non_null");
++	AddFirstOperator<true, true>(last);
++	return last;
++}
++
+ AggregateFunctionSet AnyValueFun::GetFunctions() {
+ 	AggregateFunctionSet any_value("any_value");
+ 	AddFirstOperator<false, true>(any_value);
+--- a/src/function/aggregate/distributive/functions.json
++++ b/src/function/aggregate/distributive/functions.json
+@@ -26,6 +26,13 @@
+         "parameters": "arg",
+         "description": "Returns the last value of a column. This function is affected by ordering.",
+         "example": "last(A)",
++        "type": "aggregate_function_set"
++    },
++    {
++        "name": "last_non_null",
++        "parameters": "arg",
++        "description": "Returns the last non-NULL value from arg. This function is affected by ordering.",
++        "example": "last_non_null(A)",
+         "type": "aggregate_function_set"
+     },
+     {

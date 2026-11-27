@@ -121,16 +121,19 @@ SparkPlan::Ptr retract_unsupported_window_candidates(const SparkPlan::Ptr &plan)
             !same_expressions(final->partition_spec(),partition_inputs) ||
             !same_expressions(final->order_spec(),partial->order_spec()) ||
             !same_expressions(final->order_spec(),window_node->order_spec()))return {};
-        bool filtered_result=false,only_candidate_function=true;
+        bool filtered_result=false;
         for(const auto &named:window_node->window_expressions()) {
             const auto alias=access.cast<const c::Alias>(named);
             const auto expression=alias?access.cast<const c::WindowExpression>(alias->child()):nullptr;
             const auto rank=expression?access.cast<const c::RankingWindowFunction>(expression->window_function()):nullptr;
             const auto aggregate=expression?access.cast<const c::AggregateExpression>(expression->window_function()):nullptr;
             const auto native=aggregate?access.cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):nullptr;
-            const bool bound_function=(rank && rank->binding_matches_input()) ||
+            const auto nth=expression?access.cast<const c::NthValue>(expression->window_function()):nullptr;
+            const bool size_based=expression && access.cast<const c::SizeBasedWindowFunction>(expression->window_function());
+            const bool bound_function=!size_based && ((rank && rank->binding_matches_input()) ||
+                (nth && nth->binding_matches_input()) ||
                 (native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
-                 !aggregate->is_distinct() && !aggregate->filter());
+                 !aggregate->is_distinct() && !aggregate->filter()));
             const auto frame=expression?access.cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):nullptr;
             if(!bound_function || !frame || !(frame->frame_type()==c::RowFrame) ||
                 !access.cast<const c::UnboundedPreceding>(frame->lower()) ||
@@ -139,29 +142,17 @@ SparkPlan::Ptr retract_unsupported_window_candidates(const SparkPlan::Ptr &plan)
                  !same_expressions(expression->window_spec()->partition_spec(),window_partitions)) ||
                 !same_expressions(expression->window_spec()->order_spec(),final->order_spec()))return {};
             const bool matching=rank && rank->kind()==function->kind() && rank->fast_equals(*function);
-            only_candidate_function &= matching;
             const auto bound=matching?inference->extract_limits(filter->condition(),alias->to_attribute()):std::optional<int32_t>{};
             filtered_result |= bound && *bound>0 && *bound<=final->limit();
         }
         if(!filtered_result)return {};
-        auto source=partial->child();
-        bool fixed_source=true;
-        while(access.cast<const ProjectExec>(source) || access.cast<const FilterExec>(source)) {
-            for(const auto &expression:source->expressions())fixed_source &= expression && expression->deterministic();
-            if(source->children().size()!=1)return {};
-            source=source->children()[0];
-        }
-        fixed_source &= bool(access.cast<const datasources::v2::BatchScanExec>(source));
-        // Preserve the installed format-89 path only where requirements insert
-        // its real Hash Exchange and local Sort. Inherited distributions use
-        // the complete Window path instead of manufacturing an Exchange.
+        // Requirement preparation owns any needed Single/Hash Exchange and
+        // Sort. A complete computed child need not manufacture a Shuffle.
         const bool direct_partitions=std::all_of(window_partitions.begin(),window_partitions.end(),
             [&](const auto &key){return bool(access.cast<const c::AttributeReference>(key));});
-        const bool installed=direct_partitions && fixed_source && only_candidate_function &&
-            function->kind()==c::RankingWindowKind::RowNumber && final->limit()<=1000 &&
-            final->partition_spec().size()==1 && !final->order_spec().empty() &&
-            partial->child()->output_ordering().empty() &&
-            !partial->output_partitioning()->satisfies(*final->required_child_distribution().at(0));
+        const bool installed=direct_partitions && !final->order_spec().empty() &&
+            (function->kind()==c::RankingWindowKind::RowNumber || function->kind()==c::RankingWindowKind::Rank ||
+             function->kind()==c::RankingWindowKind::DenseRank);
         if(installed)return {};
         auto complete=window_node->with_new_children({partial->child()});
         if(project)complete=project->with_new_children({complete});

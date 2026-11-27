@@ -101,8 +101,11 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     std::map<d::TableIndex,uint32_t> *shared_references) {
     check_version();
     if(fragment.offset || fragment.rank)register_native_offset_functions(connection);
+    require(!fragment.general_window_candidates || fragment.ordered_window_candidates,
+        "general window candidate lost its ordered proof");
     require(!fragment.ordered_window_candidates || (fragment.window && fragment.partitioning &&
-        fragment.partitioning->scope==NativePartitionScope::PartialWindow && fragment.partitioning->keys.size()==1),
+        fragment.partitioning->scope==NativePartitionScope::PartialWindow &&
+        (fragment.general_window_candidates || fragment.partitioning->keys.size()==1)),
         "ordered window candidate missing its dedicated domain");
     require(fragment.format_version == 1 && fragment.engine_version == d::DuckDB::LibraryVersion(),
         "native fragment version mismatch");
@@ -180,7 +183,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         const auto rank_proof=fragment.rank?std::optional<NativePartitionContract>(rank_partition(*root,*fragment.rank,*rank_canonical.root)):std::nullopt;
         require((rank_proof && fragment.partitioning && *rank_proof==*fragment.partitioning) || bool(subquery_map) || !fragment.window || (fragment.partitioning && !fragment.topn &&
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
-             (fragment.partitioning->scope==NativePartitionScope::PartialWindow && window_candidate_graph(*root,fragment.ordered_window_candidates)) ||
+             (fragment.partitioning->scope==NativePartitionScope::PartialWindow && window_candidate_graph(*root,fragment.ordered_window_candidates,fragment.general_window_candidates)) ||
              (fragment.partitioning->scope==NativePartitionScope::HashWindow && (fragment.composite_window_keys?fragment.partitioning->keys.size()>1:fragment.partitioning->keys.size()==1) && !fragment.composition))),"native window domain contract");
         require(bool(subquery_map) || !fragment.composition || (fragment.partitioning && ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
             (fragment.partitioning->scope==NativePartitionScope::HashDistinct && (fragment.composite_distinct_keys?fragment.partitioning->keys.size()>1:fragment.partitioning->keys.size()==1)) ||
@@ -300,8 +303,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialWindow) {
-            require(window_candidate_graph(*root,fragment.ordered_window_candidates),"local window candidate proof mismatch");
-            actual_partition=fragment.ordered_window_candidates ? ordered_window_candidate_contract(*root) :
+            require(window_candidate_graph(*root,fragment.ordered_window_candidates,fragment.general_window_candidates),"local window candidate proof mismatch");
+            actual_partition=fragment.ordered_window_candidates ? ordered_window_candidate_contract(*root,fragment.general_window_candidates) :
                 NativePartitionContract{NativePartitionScope::PartialWindow,{}};
         }
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialGroups) {
@@ -326,7 +329,10 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         }
         require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), fragment.types),
             "native fragment result type mismatch");
-        if(fragment.local_sort_lineage) {
+        if(fragment.general_window_candidates) {
+            require(fragment.output_lineage==ordered_window_candidate_lineage(*root),
+                "general candidate output lineage differs from actual computation");
+        } else if(fragment.local_sort_lineage) {
             require(fragment.output_lineage == local_sort_lineage(*root),
                 "native local Sort lineage differs from actual bound slots");
         } else if(!fragment.output_lineage.empty()) {

@@ -281,6 +281,7 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
             return CatalystExpressionCompiler(*std::get<0>(stored).get().get(),c::AttributeSeq({})).bind_equality(expression);
         });
     native.window_functions = make_native_window_functions_backend(access, connection_lease);
+    native.window_group_limit.backend = native.window_functions;
     native.update_fields_binder = decltype(native.update_fields_binder)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &stored, const c::PlanningBorrow<const c::UpdateFields> &expression) {
         const auto connection = std::get<0>(stored).get().get();

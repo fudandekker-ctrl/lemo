@@ -929,7 +929,7 @@ void validate_parameters(const WindowSpec &spec, const NodeDescription &node, Ph
 }
 void validate_parameters(const WindowGroupLimitSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_region(spec.computation,node);
-    require(spec.limit>0 && spec.limit<=1000,"invalid WindowGroupLimit bound");
+    require(spec.limit>0 && spec.limit<=uint64_t(std::numeric_limits<int32_t>::max()),"invalid WindowGroupLimit bound");
     check_keys(spec.partition_keys,node);check_order(spec.order,node);
     require(!spec.order.empty() && (spec.function=="rank" || spec.function=="dense_rank" || spec.function=="rank_dense" || spec.function=="row_number"),"invalid WindowGroupLimit ranking");
     require(node.outputs.front().columns.size()==node.inputs.front().columns.size(),"WindowGroupLimit changed input width");

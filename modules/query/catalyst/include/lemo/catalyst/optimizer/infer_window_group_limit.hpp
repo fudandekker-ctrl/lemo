@@ -19,18 +19,21 @@
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <limits>
+#include "lemo/catalyst/optimizer/optimize_window_functions.hpp"
 namespace lemo::catalyst {
 struct InferWindowGroupLimitOptions {
     int32_t threshold = 1000;
     int32_t top_k_sort_fallback_threshold = std::numeric_limits<int32_t>::max() - 15;
+    PlanningBorrow<const OptimizeWindowFunctionsBackend> backend;
 };
 class InferWindowGroupLimitOptionsStored {
     friend struct FieldCodec<InferWindowGroupLimitOptions>;
     friend struct FieldRead<InferWindowGroupLimitOptionsStored>;
     using S0 = typename FieldCodec<decltype(InferWindowGroupLimitOptions::threshold)>::Stored;
     using S1 = typename FieldCodec<decltype(InferWindowGroupLimitOptions::top_k_sort_fallback_threshold)>::Stored;
-    using Fields = PlanningFields<S0, S1>;
-    explicit InferWindowGroupLimitOptionsStored(std::tuple<S0, S1> &&values) noexcept : fields_(std::move(values)) {}
+    using S2 = typename FieldCodec<decltype(InferWindowGroupLimitOptions::backend)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2>;
+    explicit InferWindowGroupLimitOptionsStored(std::tuple<S0, S1, S2> &&values) noexcept : fields_(std::move(values)) {}
 public:
     InferWindowGroupLimitOptionsStored(InferWindowGroupLimitOptionsStored &&) noexcept = default;
     InferWindowGroupLimitOptionsStored(const InferWindowGroupLimitOptionsStored &) = default;
@@ -48,7 +51,8 @@ template<> struct FieldCodec<InferWindowGroupLimitOptions> {
     using Stored = InferWindowGroupLimitOptionsStored;
     static Stored store(PlanningOwnerAccess &access, InferWindowGroupLimitOptions value) {
         return Stored({FieldCodec<decltype(InferWindowGroupLimitOptions::threshold)>::store(access, std::move(value.threshold)),
-            FieldCodec<decltype(InferWindowGroupLimitOptions::top_k_sort_fallback_threshold)>::store(access, std::move(value.top_k_sort_fallback_threshold))});
+            FieldCodec<decltype(InferWindowGroupLimitOptions::top_k_sort_fallback_threshold)>::store(access, std::move(value.top_k_sort_fallback_threshold)),
+            FieldCodec<decltype(InferWindowGroupLimitOptions::backend)>::store(access, std::move(value.backend))});
     }
 };
 template<> struct FieldRead<InferWindowGroupLimitOptionsStored> {
@@ -56,14 +60,15 @@ template<> struct FieldRead<InferWindowGroupLimitOptionsStored> {
     static Local read(PlanningOwnerAccess &access, const InferWindowGroupLimitOptionsStored &value) {
         value.pin_into(access);
         return {FieldRead<typename FieldCodec<decltype(InferWindowGroupLimitOptions::threshold)>::Stored>::read(access, value.fields_.get<0>()),
-            FieldRead<typename FieldCodec<decltype(InferWindowGroupLimitOptions::top_k_sort_fallback_threshold)>::Stored>::read(access, value.fields_.get<1>())};
+            FieldRead<typename FieldCodec<decltype(InferWindowGroupLimitOptions::top_k_sort_fallback_threshold)>::Stored>::read(access, value.fields_.get<1>()),
+            FieldRead<typename FieldCodec<decltype(InferWindowGroupLimitOptions::backend)>::Stored>::read(access, value.fields_.get<2>())};
     }
 };
 
 class InferWindowGroupLimit final : public Rule<LogicalPlan>, public PredicateHelper {
 public:
 private:
-    struct GCArgs { std::string rule_name; std::tuple<int32_t, int32_t> fields; };
+    struct GCArgs { std::string rule_name; std::tuple<int32_t, int32_t, cppgc::Member<const OptimizeWindowFunctionsBackend>> fields; };
     friend struct NodeFactory<InferWindowGroupLimit>;
     static GCArgs prepare(PlanningOwnerAccess &, InferWindowGroupLimitOptions = {});
 public:
@@ -75,7 +80,7 @@ public:
 private:
     static bool is_expanding_window(const NamedExpression::Ptr &);
     static bool supports(const Expression::Ptr &);
-    InferWindowGroupLimitOptions options_value() const { return {fields_.get<0>(), fields_.get<1>()}; }
-    PlanningFields<int32_t, int32_t> fields_;
+    InferWindowGroupLimitOptions options_value() const { auto access=CurrentAccess::get(); return {fields_.get<0>(), fields_.get<1>(), access.local(fields_.get<2>())}; }
+    PlanningFields<int32_t, int32_t, cppgc::Member<const OptimizeWindowFunctionsBackend>> fields_;
 };
 } // namespace lemo::catalyst
