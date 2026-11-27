@@ -192,6 +192,13 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
+    if(const auto *lpad=dynamic_cast<const c::StringLPad *>(&*expression)) {
+        if(!lpad->binding_matches_input() || !is_native_lpad_function(*lpad->function()))
+            throw c::UnsupportedAnalysisPath("native conditional StringLPad requires qualified provider");
+        (void)restore_native_scalar_function(connection,*lpad->function());
+        // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
+        return d::make_uniq<d::BoundReferenceExpression>(type,0);
+    }
     if(const auto *chr=dynamic_cast<const c::Chr *>(&*expression)) {
         (void)restore_native_string_unary(connection,*chr);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
@@ -244,6 +251,17 @@ d::LogicalType conditional_binding_type(d::Connection &connection, const c::Expr
     auto probe = coercion_binding_probe(connection, expression);
     return d::ExpressionBinder::GetExpressionReturnType(*probe);
 }
+}
+bool can_implicitly_cast_native_operand(d::Connection &connection,const c::Expression::Ptr &expression,
+        const d::LogicalType &target) {
+    require_qualified(c::AnnotatedType(expression->data_type(),expression->type_annotations()));
+    require_qualified(c::AnnotatedType(target));
+    const auto source=conditional_binding_type(connection,expression);
+    bool accepted=false;
+    connection.context->RunFunctionInTransaction([&] {
+        accepted=d::CastFunctionSet::ImplicitCastCost(*connection.context,source,target)>=0;
+    });
+    return accepted;
 }
 std::optional<c::AnnotatedType> find_native_conditional_common_type(d::Connection &connection,
         const c::Expression::Children &values, bool has_else) {

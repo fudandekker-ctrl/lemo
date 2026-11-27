@@ -18,6 +18,9 @@ std::optional<catalyst::AnnotatedType> find_native_function_argument_common_type
     const catalyst::Expression &owner, const catalyst::Expression::Children &);
 std::optional<catalyst::AnnotatedType> find_native_in_common_type(duckdb::Connection &,
     const catalyst::Expression::Children &);
+// Use the native binding class, preserving literal privileges and computed slots.
+bool can_implicitly_cast_native_operand(duckdb::Connection &,const catalyst::Expression::Ptr &,
+    const duckdb::LogicalType &);
 // Durable callbacks retain the exact owned idle query connection through closed
 // typed capture fields. Type-only Cast descriptors retain their native contract.
 catalyst::ImplicitTypeCoercion::NativeBindings native_implicit_type_coercion_bindings(catalyst::PlanningOwnerAccess &, NativePlanningConnection);

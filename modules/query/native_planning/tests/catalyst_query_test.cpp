@@ -4283,6 +4283,110 @@ void ascii_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1)})));},"requires VARCHAR");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob})})));},"requires VARCHAR");
 }
+void lpad_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar},integer{TypeKind::Integer};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto call=[&](std::vector<Expression> children) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name="lpad";value.children=std::move(children);
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {std::vector<Expression> args;std::string sql;std::optional<std::string> expected;};
+    const std::vector<Case> cases{
+        {{text("hi"),integer_expression(5)},"lpad('hi',5,' ')","   hi"},
+        {{text("hi"),integer_expression(5),text("??")},"lpad('hi',5,'??')","???hi"},
+        {{text("hi"),integer_expression(1),text("??")},"lpad('hi',1,'??')","h"},
+        {{text("ab"),integer_expression(7),text("xy😀")},"lpad('ab',7,'xy😀')","xy😀xyab"},
+        {{text("🦆a"),integer_expression(1),text("x")},"lpad('🦆a',1,'x')","🦆"},
+        {{text("é"),integer_expression(1),text("x")},"lpad('é',1,'x')","e"},
+        {{text("Base"),integer_expression(2),text("")},"lpad('Base',2,'')","Ba"},
+        {{text("hi"),integer_expression(-1),text("x")},"lpad('hi',-1,'x')",""},
+        {{text("hi"),integer_expression(0),text("")},"lpad('hi',0,'')",""},
+        {{text("hi"),cast_expression(integer_expression(5),{TypeKind::SmallInt}),text("x")},"lpad('hi',5::SMALLINT,'x')","xxxhi"},
+        {{text("hi"),text("5"),text("x")},"lpad('hi','5','x')","xxxhi"},
+        {{null_expression(varchar),integer_expression(5),text("x")},"lpad(NULL::VARCHAR,5,'x')",{}},
+        {{text("hi"),null_expression(integer),text("x")},"lpad('hi',NULL::INTEGER,'x')",{}},
+        {{text("hi"),integer_expression(5),null_expression(varchar)},"lpad('hi',5,NULL::VARCHAR)",{}},
+        {{text("hi"),null_expression(varchar),text("x")},"lpad('hi',NULL::VARCHAR,'x')",{}},
+        {{null_expression(varchar),text("bad"),text("x")},"lpad(NULL::VARCHAR,'bad','x')",{}},
+        {{text("hi"),text("bad"),null_expression(varchar)},"lpad('hi','bad',NULL::VARCHAR)",{}}};
+    for(const auto &item:cases) {
+        const auto plan=admitted_scalar_query(connection,query_for(call(item.args)));const auto expression=value_of(plan);
+        const auto lpad=planning_cast<const c::StringLPad>(expression);
+        check(lpad && lpad->binding_matches_input() && lpad->children().size()==3 && lpad->second()->data_type()==d::LogicalType::INTEGER && lpad->throwable(),
+            "LPAD retains standard ternary node, INTEGER binding and fallible native definition");
+        if(item.args.size()==2)check(planning_cast<const c::Literal>(lpad->third())->value().GetValue<std::string>()==" ","two-argument LPAD injects the established explicit default space");
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        auto reference=connection.Query("SELECT "+item.sql);check(!reference->HasError(),"native LPAD oracle binds");const auto chunk=reference->Fetch();
+        check(chunk && chunk->size()==1,"native LPAD oracle returns one row");
+        const auto expected=chunk->GetValue(0,0),actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+        check(actual.type()==d::LogicalType::VARCHAR && actual.IsNull()==expected.IsNull() && actual.IsNull()==!item.expected &&
+            (actual.IsNull() || (actual.GetValue<std::string>()==*item.expected && actual.GetValue<std::string>()==expected.GetValue<std::string>())),
+            "LPAD preserves independent default/Unicode/truncation/negative/NULL expectations");
+    }
+    const auto insufficient=value_of(admitted_scalar_query(connection,query_for(call({text("hi"),integer_expression(5),text("")}))));
+    auto empty_pad_reference=connection.Query("SELECT lpad('hi',5,'')");check(empty_pad_reference->HasError(),"native LPAD empty padding errors when more characters are needed");
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(insufficient);},"Insufficient padding");
+    const auto bad_length=value_of(admitted_scalar_query(connection,query_for(call({text("hi"),text("bad"),text("x")}))));
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(bad_length);},"convert");
+    const auto oversized=value_of(admitted_scalar_query(connection,query_for(call({text(""),integer_expression(1100000000),text("😀")}))));
+    auto size_reference=connection.Query("SELECT lpad('',1100000000,'😀')");check(size_reference->HasError(),"native LPAD size oracle rejects before allocation");
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(oversized);},"maximum supported string size");
+    auto query=test::scan_query_fixture("lpad_source",TableDefinition({},{{1,"s",varchar,true},{2,"n",integer,true},{3,"p",varchar,false},{4,"wide",{TypeKind::BigInt},false}}));
+    for(bool explicit_pad:{false,true}) {
+        auto composite=query;std::vector<Expression> args{test::query_column(query,1,"s"),test::query_column(query,1,"n")};if(explicit_pad)args.push_back(test::query_column(query,1,"p"));
+        const auto source_call=call(args);test::query_outputs(composite,{{"v",source_call}});
+        const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(composite)));const auto lpad=planning_cast<const c::StringLPad>(value_of(plan));
+        check(lpad && lpad->references().size()==args.size() && lpad->nullable() && !lpad->foldable(),"LPAD retains actual row inputs and explicit default ownership");
+        const auto fields=planning_cast<const c::Project>(plan)->child()->output();
+        check(CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(lpad)->GetReturnType()==d::LogicalType::VARCHAR,"LPAD row input uses existing native projection compiler");
+        for(const auto *consumer:{"in","least"}) {
+            auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("xxxhi")};
+            if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+            validate_native_optimizer_read_plan(connection,admitted_scalar_query(connection,decode_native_query(encode_native_query(combined_query))),c::OptimizerReadPhase::After);
+        }
+        const std::vector<c::AnnotatedType> types{{d::LogicalType::VARCHAR},{d::LogicalType::INTEGER},{d::LogicalType::VARCHAR}};
+        for(const auto *name:{"lpad","rpad"}) {
+            const auto ordinary=bind_native_scalar_function(connection,"main",name,types);
+            const auto forged=planning_node<c::StringLPad>(lpad->first(),lpad->second(),lpad->third(),ordinary);
+            rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(forged);},"qualified native definition");
+            const auto forged_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(forged,"v")},planning_cast<const c::Project>(plan)->child());
+            rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
+            rejects([&]{validate_native_optimizer_read_plan(connection,forged_plan,c::OptimizerReadPhase::After);},"qualified native definition");
+        }
+    }
+    auto wrong_length=query;test::query_outputs(wrong_length,{{"v",call({text("hi"),test::query_column(query,1,"wide"),text("x")})}});
+    auto wide_reference=connection.Query("SELECT lpad('hi',v,'x') FROM (VALUES(5::BIGINT)) t(v)");check(wide_reference->HasError(),"native LPAD rejects computed BIGINT narrowing");
+    rejects([&]{(void)admitted_scalar_query(connection,wrong_length);},"native implicit INTEGER binding");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("hi"),integer_expression(std::numeric_limits<int64_t>::max()),text("x")})));},"native implicit INTEGER binding");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("hi"),null_expression({TypeKind::BigInt}),text("x")})));},"native implicit INTEGER binding");
+    auto text_column=query;test::query_outputs(text_column,{{"v",call({text("hi"),test::query_column(query,1,"p"),text("x")})}});
+    rejects([&]{(void)admitted_scalar_query(connection,text_column);},"native implicit INTEGER binding");
+    BoundExpression marker{ExpressionKind::Scalar,integer,true};marker.name="__cspark_native_subquery";marker.integer=1;
+    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
+    membership.children={call({text("hi"),std::make_shared<const BoundExpression>(marker),text("x")}),text("xxxhi")};
+    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",integer,false}};child.projections={{"n",cast_expression(integer_expression(5),integer)}};subquery.native_blocks={child,root};
+    const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    check(value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::StringLPad>(node));}) &&
+        value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),"LPAD type probes do not compile the real scalar-subquery length input");
+    const auto node=planning_cast<const c::StringLPad>(value_of(admitted_scalar_query(connection,query_for(call({text("a"),integer_expression(3),text("x")})))));
+    const auto closed=node->with_new_children({planning_node<c::Literal>(d::Value("a")),planning_node<c::Literal>(d::Value::INTEGER(3)),planning_node<c::Literal>(d::Value(std::string(1,'\0')))});
+    check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(closed).GetValue<std::string>()==std::string(2,'\0')+"a","LPAD native padding preserves NUL characters");
+    const auto stale=node->with_new_children({node->first(),planning_node<c::Literal>(d::Value::BIGINT(3)),node->third()});check(!stale->resolved(),"LPAD changed length type requires rebinding");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),integer_expression(3),null_expression({TypeKind::Blob})})));},"plain VARCHAR");
+}
 void trim_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
@@ -6351,7 +6455,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
