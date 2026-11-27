@@ -62,6 +62,7 @@ ScalarContract scalar_contract(const std::string &name) {
         {"floor","floor",1,1,ScalarFamily::NumericIntegral}, {"ceil","ceil",1,1,ScalarFamily::NumericIntegral},
         {"ceiling","ceil",1,1,ScalarFamily::NumericIntegral}, {"trunc","trunc",1,2,ScalarFamily::Truncate},
         {"sqrt","sqrt",1,1,ScalarFamily::NumericUnary},
+        {"cbrt","cbrt",1,1,ScalarFamily::NumericUnary},
         {"sign","sign",1,1,ScalarFamily::NumericSign}, {"mod","%",2,2,ScalarFamily::Modulo},
         {"upper","translate",1,1,ScalarFamily::TextCase},
         {"length","length",1,1,ScalarFamily::TextMeasure},

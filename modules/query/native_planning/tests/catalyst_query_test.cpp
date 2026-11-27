@@ -2801,6 +2801,79 @@ void ceil_lp_ingress(d::Connection &connection) {
         rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{TypeKind::Double})));},"numeric input family");
     }
 }
+void cbrt_lp_ingress(d::Connection &connection) {
+    const auto text=[](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        return std::make_shared<const BoundExpression>(literal);
+    };
+    const auto call=[](std::vector<Expression> args,DataType type=DataType{TypeKind::Double}) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,type,true};value.name="cbrt";value.children=std::move(args);
+        return std::make_shared<const BoundExpression>(value);
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {Expression input;std::string sql;};
+    const std::vector<Case> cases{
+        {integer_expression(-27),"-27::BIGINT"},
+        {cast_expression(integer_expression(9),{TypeKind::Integer}),"9::INTEGER"},
+        {cast_expression(text("-27.0"),{TypeKind::Decimal,9,2}),"-27.0::DECIMAL(9,2)"},
+        {cast_expression(text("99999999999999999999999999999999999.99"),{TypeKind::Decimal,38,2}),"99999999999999999999999999999999999.99::DECIMAL(38,2)"},
+        {cast_expression(text("-27.0"),{TypeKind::Float}),"-27.0::FLOAT"},
+        {cast_expression(text("-0.0"),{TypeKind::Double}),"'-0.0'::DOUBLE"},
+        {cast_expression(text("NaN"),{TypeKind::Double}),"'NaN'::DOUBLE"},
+        {cast_expression(text("Infinity"),{TypeKind::Double}),"'Infinity'::DOUBLE"},
+        {cast_expression(text("-Infinity"),{TypeKind::Double}),"'-Infinity'::DOUBLE"},
+        {cast_expression(text("-1.0"),{TypeKind::Double}),"-1.0::DOUBLE"},
+        {null_expression({TypeKind::Double}),"NULL::DOUBLE"}};
+    for(bool ieee:{true,false}) {
+        d::DuckDB isolated(nullptr);d::Connection environment(isolated);
+        auto setting=environment.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));check(!setting->HasError(),"CBRT fixture selects native IEEE mode");
+        for(const auto &item:cases) {
+            auto reference=environment.Query("SELECT cbrt("+item.sql+")");check(!reference->HasError(),"CBRT native SQL handles negative and nonfinite arguments in both modes");
+            const auto plan=admitted_scalar_query(environment,query_for(call({item.input})));
+            validate_native_optimizer_read_plan(environment,plan,c::OptimizerReadPhase::After);const auto cbrt=planning_cast<const c::Cbrt>(value_of(plan));
+            check(cbrt && cbrt->binding_matches_input() && cbrt->func_name()=="cbrt" && planning_cast<const c::Cbrt>(cbrt->clone()) &&
+                cbrt->data_type()==d::LogicalType::DOUBLE && cbrt->child()->data_type()==decode_duckdb_type(item.input->type),"CBRT retains the standard node, original input and native DOUBLE signature through clone");
+            CatalystExpressionCompiler compiler(environment,c::AttributeSeq({}));
+            const auto chunk=reference->Fetch();const auto expected=chunk->GetValue(0,0),actual=compiler.evaluate_constant(cbrt);
+            check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() ||
+                (std::isnan(expected.GetValue<double>())?std::isnan(actual.GetValue<double>()):actual.GetValue<double>()==expected.GetValue<double>())),"CBRT values, NULL, nonfinite results and negative inputs match native SQL");
+            if(!actual.IsNull() && actual.GetValue<double>()==0)check(std::signbit(actual.GetValue<double>())==std::signbit(expected.GetValue<double>()),"CBRT preserves native signed zero");
+        }
+        const auto frozen=value_of(admitted_scalar_query(environment,query_for(call({integer_expression(9)}))));
+        setting=environment.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"false":"true"));check(!setting->HasError(),"CBRT fixture changes IEEE mode after binding");
+        rejects([&]{(void)CatalystExpressionCompiler(environment,c::AttributeSeq({})).evaluate_constant(frozen);},"IEEE binding environment changed");
+    }
+    auto query=test::scan_query_fixture("cbrt_source",TableDefinition({},{{1,"d",{TypeKind::Decimal,9,2},true},{2,"b",{TypeKind::BigInt},true}}));
+    const auto operand=test::query_column(query,1,"d");test::query_outputs(query,{{"v",call({operand})}});
+    const auto plan=admitted_scalar_query(connection,query);const auto cbrt=planning_cast<const c::Cbrt>(value_of(plan));
+    check(cbrt && cbrt->references().size()==1 && !cbrt->foldable(),"CBRT retains its dynamic Decimal input");
+    check(CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(cbrt)->GetReturnType()==d::LogicalType::DOUBLE,"CBRT reuses the existing native compiler");
+    BoundExpression coalesce{ExpressionKind::Coalesce,{TypeKind::Double},true};coalesce.children={call({operand}),test::query_column(query,1,"b")};
+    auto mixed=query;test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(coalesce)}});
+    check(value_of(admitted_scalar_query(connection,mixed))->data_type()==d::LogicalType::DOUBLE,"CBRT computed DOUBLE participates in common-type merging");
+    const DataType numeric{TypeKind::Decimal,38,0};
+    BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
+    BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
+    coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
+    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
+    child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
+    subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    check(value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){const auto cbrt=planning_cast<const c::Cbrt>(node);return cbrt && cbrt->child()->data_type()==d::LogicalType::HUGEINT;}),"CBRT binds the actual SUM scalar-subquery type without inserting a public NUMERIC bridge or compiling its child");
+    const auto boundary=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(call({integer_expression(9)}),{TypeKind::Decimal,9,2})))));
+    check(boundary && planning_cast<const c::Cbrt>(boundary->child()) && boundary->child()->data_type()==d::LogicalType::DOUBLE,"CBRT explicit public Decimal Cast preserves the inner DOUBLE computation");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(9)},numeric)));},"scalar type disagrees with PG descriptor");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1),integer_expression(2)})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("9")})));},"numeric input family");
+}
 void sqrt_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
@@ -4454,7 +4527,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

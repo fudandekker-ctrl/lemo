@@ -75,6 +75,16 @@ int main(){
             check(value->name=="sqrt" && value->type==DataType{TypeKind::Double} && value->children[0]->type==DataType{TypeKind::Decimal,9,2},
                 "SQRT ABI keeps its numeric child and native DOUBLE output rather than the original PG numeric overload result");
         }
+        {
+            LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"-27.0",nullptr};number.precision=9;number.scale=2;
+            const LemoPgExpr *args[]={&number};LemoPgExpr call{LEMO_PG_SCALAR,6,0,0,1,"cbrt",args};
+            LemoPgField field{1,6,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;
+            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
+            const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks[0].projections[0].expression;
+            check(value->name=="cbrt" && value->type==DataType{TypeKind::Double} && value->children[0]->type==DataType{TypeKind::Decimal,9,2},
+                "CBRT ABI preserves its registered scalar, numeric child and native DOUBLE output");
+        }
         for(const auto *alias:{"ceil","ceiling"}) {
             LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"-1.25",nullptr};number.precision=9;number.scale=2;
             const LemoPgExpr *args[]={&number};LemoPgExpr ceil{LEMO_PG_SCALAR,1,0,0,1,alias,args};

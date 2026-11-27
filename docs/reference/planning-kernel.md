@@ -1400,6 +1400,31 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+<a id="bound-cbrt"></a>
+#### CBRT：标准 Cbrt 与原生负数域
+
+LP-BOUND-46 将 PG catalog 的显式 `cbrt`、已有 NumericUnary scalar 元信息
+接到标准 Cbrt 与既有 unary-math provider。实际核读固定 Spark 4.0.1
+`mathExpressions.scala::Cbrt` / MathExpressionsSuite.cbrt，保具体 UnaryMath
+节点及复制结构；固定 DuckDB 2.0.0 `numeric.cpp::CbRtOperator/CbrtFun`
+直接使用 `std::cbrt`，`test_pg_math.test` 有 cbrt(27) 对照。
+不是以分数次幂代替立方根，负数保实数结果；实际参数转换由原生 binder
+负责，INTEGER/FLOAT/DECIMAL 结果为 DOUBLE，NULL/NaN/±Infinity/负零沿
+native kernel。不在 C++ LP 层计算业务值或添加负数错误/NULL 截断。
+
+固定 PostgreSQL REL_17_4 `pg_proc.dat` 的 cbrt 为 float8→float8，
+原 native preparation、显式参数/公开结果 Cast 和实际子查询类型路径继续
+复用。只新增 cbrt 的一参数合同与 PG catalog 显式调用，未开放 dcbrt 或
+其它别名/操作符。没有新 family、wire、版本、内核、依赖、阶段或 PP。
+provider 原有 IEEE/kind/完整类型/build/dialect/payload 冻结与恢复资格不变；
+CBRT 内核不按 IEEE 切换，两个设置下值域相同，但定义仍沿统一环境身份校验。
+
+新增 ABI/codec/analysis、clone、多 numeric 类型、正负/NULL/非有限/负零、
+两 IEEE 设置原生 SQL 对照、绑定后环境变化拒绝、动态列/现有 compiler、
+COALESCE 与 SUM/HUGEINT 子查询、公开 Cast/坏声明及参数/文本拒绝断言源码。
+依用户要求未编译、未运行测试或真实 PG/PP；旧 unary-math 证据不认证新入口。
+完整函数/类型与运行认证继续归 LP-BOUND-07/10，父目标未关闭。
+
 <a id="bound-sqrt"></a>
 #### SQRT：标准 Sqrt 与 IEEE 绑定环境
 
@@ -1830,6 +1855,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-46 | 已接线；CBRT 标准 Cbrt，运行未验 | 原生 std::cbrt 负数域与 DOUBLE 类型，统一冻结环境资格 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；完整函数/类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-45 | 已接线；SQRT 标准 Sqrt，运行未验 | 原生 DOUBLE、两种 IEEE 域行为及冻结环境资格；PG numeric overload 结果不冒充计算类型 | ABI/codec/analysis/原生对照/域错误/动态列/SUM 子查询与拒绝断言源码已补；完整类型/函数与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-44 | 部分接线；非直接 ANY/ALL Boolean test，运行未验 | 标准 Project/ListQuery/InSubquery/Not 保三值与空集，实际 owner 字段成为 captures | codec/前读/Boolean 代数/计算槽/捕获/拒绝断言源码已补；直接非 IN 比较及完整组合仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-43 | 已接线；SIGN 标准 Signum，运行未验 | 原生 TINYINT 与 PG 显式 SMALLINT 边界，混合消费者用认证类型槽 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；父范围仍归 LP-BOUND-07/10 |
