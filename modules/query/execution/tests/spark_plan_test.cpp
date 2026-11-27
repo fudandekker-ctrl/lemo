@@ -2,6 +2,7 @@
 #include "lemo/execution/objects.hpp"
 #include "lemo/execution/append_columns_exec.hpp"
 #include "lemo/execution/append_columns_with_object_exec.hpp"
+#include "lemo/execution/map_partitions_exec.hpp"
 #include "lemo/execution/object_consumer_exec.hpp"
 #include "lemo/execution/datasources/v2/supports_v1_write.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
@@ -878,6 +879,85 @@ void append_columns_with_object_definition() {
     check(unsupported && child_state->rows() == 0 && function_state->updates() == 0,
         "mock does not execute the child, unwrap its object, invoke func, serialize either group or combine rows");
 }
+class IteratorFunctionProbe final : public e::ObjectIteratorFunction1 {
+    using GCArgs = std::tuple<cppgc::Member<const State>>;
+    friend struct c::NodeFactory<IteratorFunctionProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, State::Ptr capture) { return {access.member(capture)}; }
+public:
+    IteratorFunctionProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : ObjectIteratorFunction1(access), fields_(std::move(args)) {}
+    State::Ptr capture() const { return c::CurrentAccess::get().local(fields_.get<0>()); }
+    IteratorPtr apply(IteratorPtr value) const override { ++capture()->updates(); return value; }
+    void Trace(cppgc::Visitor *visitor) const override { ObjectIteratorFunction1::Trace(visitor); fields_.Trace(visitor); }
+private:
+    c::PlanningFields<cppgc::Member<const State>> fields_;
+};
+void map_partitions_definition() {
+    using Map = e::MapPartitionsExec;
+    using Callback = e::ObjectIteratorFunction1;
+    using Attributes = e::SparkPlan::Attributes;
+    static_assert(std::is_base_of_v<e::ObjectConsumerExec, Map> && std::is_base_of_v<e::ObjectProducerExec, Map>);
+    static_assert(std::is_convertible_v<const Map *, const e::SparkPlan *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Callback &>().apply(std::declval<Callback::IteratorPtr>())), Callback::IteratorPtr>);
+    static_assert(!c::PlanningFieldTraits<Callback::IteratorPtr>::allowed, "opaque execution iterators must not become persistent PP fields");
+    auto function_state = make<State>();
+    auto function = make<IteratorFunctionProbe>(function_state);
+    auto another_function = make<IteratorFunctionProbe>(function_state);
+    auto input = make<c::AttributeReference>("input_object", duckdb::LogicalType::INTEGER, true);
+    auto output = make<c::AttributeReference>("output_object", duckdb::LogicalType::VARCHAR, false,
+        c::Metadata{}, c::ExprId::new_expr_id(), std::vector<std::string>{"scope"});
+    auto child_state = make<State>();
+    auto leaf = make<ObjectProducerProbe>(input, child_state);
+    auto grouped = make<e::CoalesceExec>(1, leaf);
+    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(input, c::SortDirection::ascending())}, false, grouped);
+    auto plan = make<Map>(function, output, ordered);
+    check(plan->func() == function && plan->output_obj_attr() == output && plan->child() == ordered &&
+        function->capture() == function_state && function->to_string() == "<function1>", "MapPartitions keeps three raw fields and a typed iterator callback value");
+    check(plan->output() == Attributes{output} && plan->produced_attributes() == c::AttributeSet(output) &&
+        plan->references() == c::AttributeSet(input) && plan->input_object_type() == c::AnnotatedType(duckdb::LogicalType::INTEGER) &&
+        plan->output_object_type() == c::AnnotatedType(duckdb::LogicalType::VARCHAR) && !plan->output()[0]->nullable() &&
+        plan->output()[0]->qualifier() == std::vector<std::string>{"scope"}, "source producer/consumer roles preserve independent object attributes/types and all-child references");
+    check(plan->expressions().size() == 1 && plan->expressions()[0] == output && plan->output_ordering().empty() &&
+        bool(cast<c::SinglePartition>(plan->output_partitioning())) && plan->metrics().empty() &&
+        bool(cast<c::UnspecifiedDistribution>(plan->required_child_distribution()[0])) && plan->required_child_ordering()[0].empty(),
+        "only outputObjAttr is an expression field; source partition passthrough does not add ordering, metrics or input requirements");
+    auto copied = cast<Map>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->func() == function &&
+        copied->output_obj_attr() == output && copied->references() == c::AttributeSet(input), "clone preserves raw identity and source roles");
+    auto other_callback = make<Map>(another_function, output, ordered);
+    auto other_output = make<Map>(function, input, ordered);
+    check(!other_callback->fast_equals(*plan) && !other_output->fast_equals(*plan) &&
+        other_output->produced_attributes() == c::AttributeSet(input) && other_output->references() == c::AttributeSet(input),
+        "callback/output fields affect identity; ReferenceAllColumns does not subtract even an overlapping produced attribute");
+    auto rewritten = cast<Map>(plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return input; }));
+    check(rewritten && rewritten->output_obj_attr() == input && rewritten->func() == function &&
+        rewritten->output_object_type() == rewritten->input_object_type(), "output attribute rewrite rebuilds producer properties without changing the callback");
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return make<c::Alias>(input, "not_an_attribute"); }); });
+    auto new_input = make<c::AttributeReference>("new_input", duckdb::LogicalType::BOOLEAN, false);
+    auto replacement = make<ObjectProducerProbe>(new_input, child_state);
+    auto changed = cast<Map>(plan->with_new_children({replacement}));
+    check(changed && changed->references() == c::AttributeSet(new_input) && changed->input_object_type() == c::AnnotatedType(duckdb::LogicalType::BOOLEAN) &&
+        changed->output_obj_attr() == output && bool(cast<c::UnknownPartitioning>(changed->output_partitioning())),
+        "new child revalidates one output slot and reconstructs reference/input-type/partition properties");
+    auto zero = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{}));
+    auto duplicate = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{input, input}));
+    auto multiple = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{input, output}));
+    rejects([&] { make<Map>(function, output, zero); });
+    rejects([&] { make<Map>(function, output, duplicate); });
+    rejects([&] { make<Map>(function, output, multiple); });
+    rejects([&] { plan->with_new_children({zero}); });
+    rejects([&] { make<Map>(Callback::Ptr{}, output, leaf); });
+    rejects([&] { make<Map>(function, c::AttributePtr{}, leaf); });
+    auto mock = make<Map>(function, output, leaf);
+    bool unsupported = false;
+    try { mock->execute(); } catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()) == "MapPartitionsExec execution is not implemented (definition-only translation)";
+    }
+    check(unsupported && child_state->rows() == 0 && function_state->updates() == 0,
+        "mock does not execute the child, construct/consume an object iterator, invoke the callback or wrap output rows");
+    // Signature-only null handle probe. No iterator implementation or data
+    // iteration is supplied or claimed by this fixture.
+    check(!function->apply(Callback::IteratorPtr{}) && function_state->updates() == 1, "typed callback accepts/returns its opaque iterator handle without a fake data iterator");
+}
 void run() {
     multi_result_definition();
     explain_only_definition();
@@ -889,6 +969,7 @@ void run() {
     merge_rows_definition();
     append_columns_definition();
     append_columns_with_object_definition();
+    map_partitions_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");
