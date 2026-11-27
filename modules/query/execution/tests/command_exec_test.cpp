@@ -28,6 +28,7 @@
 #include "lemo/execution/datasources/v2/refresh_table_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/execution/datasources/v2/truncate_table_exec.hpp"
+#include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
@@ -879,6 +880,81 @@ void truncate_table_definition(Borrow<Session> session) {
     rejects<std::invalid_argument>([&] { make<Truncate>(session, Borrow<c::TruncatableTable>{}, callback); });
     rejects<std::invalid_argument>([&] { make<Truncate>(session, capability, e::UnitFunction0::Ptr{}); });
 }
+class DefinitionV1SessionCatalog final : public c::SessionCatalog {
+    struct GCArgs { BaseGCArgs base; };
+    friend struct c::NodeFactory<DefinitionV1SessionCatalog>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access) { return {prepare_base(access)}; }
+public:
+    DefinitionV1SessionCatalog(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : SessionCatalog(access, std::move(args.base)) {}
+    std::string get_current_database() const override { return "default"; }
+    void set_current_database(const std::string &) const override { throw std::logic_error("definition fixture has no catalog mutation"); }
+    void set_current_database_with_name_check(const std::string &, const std::function<void(const std::string &)> &) const override {
+        throw std::logic_error("definition fixture has no namespace mutation");
+    }
+};
+class DefinitionCatalogManager final : public c::CatalogManager {
+    struct GCArgs { BaseGCArgs base; };
+    friend struct c::NodeFactory<DefinitionCatalogManager>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access) {
+        return {prepare_base(access, make<DefinitionCatalog>("spark_catalog"), make<DefinitionV1SessionCatalog>(), make<c::CatalogManagerSettings>())};
+    }
+public:
+    DefinitionCatalogManager(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : CatalogManager(access, std::move(args.base)) {}
+    Borrow<c::CatalogPlugin> current_catalog() const override { ++calls; return {}; }
+    std::vector<std::string> current_namespace() const override { ++calls; return {}; }
+    void set_current_catalog(const std::string &) const override { ++calls; }
+    void set_current_namespace(std::vector<std::string>) const override { ++calls; }
+    mutable int calls = 0;
+};
+void set_catalog_and_namespace_definition(Borrow<Session> session) {
+    using Set = e::datasources::v2::SetCatalogAndNamespaceExec;
+    using Namespace = std::vector<std::string>;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Set>);
+    auto access = e::CurrentAccess::get();
+    auto manager = make<DefinitionCatalogManager>();
+    const Namespace parts{"a.b", "MixedCase", "a.b"};
+    auto plan = make<Set>(session, manager, std::optional<std::string>{"catalog"}, std::optional<Namespace>{parts});
+    check(plan->catalog_manager() == manager && plan->catalog_name() == std::optional<std::string>{"catalog"} &&
+        plan->namespace_parts() == std::optional<Namespace>{parts} && plan->children().empty() && plan->output().empty() &&
+        plan->expressions().empty() && plan->produced_attributes().empty() && plan->references().empty(),
+        "SetCatalogAndNamespace preserves manager, explicit optional parameters and empty command contracts");
+    auto absent = make<Set>(session, manager, std::nullopt, std::nullopt);
+    auto empty_catalog = make<Set>(session, manager, std::optional<std::string>{""}, std::nullopt);
+    auto empty_namespace = make<Set>(session, manager, std::nullopt, std::optional<Namespace>{Namespace{}});
+    check(!absent->catalog_name() && !absent->namespace_parts() && empty_catalog->catalog_name() &&
+        empty_catalog->catalog_name()->empty() && empty_namespace->namespace_parts() && empty_namespace->namespace_parts()->empty() &&
+        !empty_catalog->fast_equals(*absent) && !empty_namespace->fast_equals(*absent),
+        "SetCatalogAndNamespace distinguishes None, Some(empty string) and Some(empty namespace)");
+    check(absent->json_fields() != empty_catalog->json_fields() && absent->json_fields() != empty_namespace->json_fields(),
+        "SetCatalogAndNamespace native diagnostics retain absent versus empty option values without reading manager state");
+    auto copied = access.cast<const Set>(plan->clone());
+    auto copied_empty = access.cast<const Set>(empty_namespace->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->catalog_manager() == manager &&
+        copied->namespace_parts() == plan->namespace_parts() && copied->catalog_name() == plan->catalog_name() && copied->session() == session &&
+        copied_empty && copied_empty->namespace_parts() && copied_empty->namespace_parts()->empty(),
+        "SetCatalogAndNamespace clone keeps option states, source fields and inherited Session");
+    auto same = make<Set>(session, manager, plan->catalog_name(), plan->namespace_parts());
+    auto other_manager = make<DefinitionCatalogManager>();
+    auto other_identity = make<Set>(session, other_manager, plan->catalog_name(), plan->namespace_parts());
+    auto other_name = make<Set>(session, manager, std::optional<std::string>{"Catalog"}, plan->namespace_parts());
+    auto other_parts = make<Set>(session, manager, plan->catalog_name(), std::optional<Namespace>{Namespace{"a", "b", "MixedCase", "a.b"}});
+    check(same->fast_equals(*plan) && same->hash_code() == plan->hash_code() &&
+        !other_identity->fast_equals(*plan) && !other_name->fast_equals(*plan) && !other_parts->fast_equals(*plan),
+        "SetCatalogAndNamespace equality includes manager identity and exact catalog/namespace option values");
+    int expression_visits = 0;
+    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
+    check(expression_visits == 0 && mapped->fast_equals(*plan), "SetCatalogAndNamespace option strings are not expressions");
+    for (auto candidate : {plan, absent, empty_catalog, empty_namespace}) {
+        bool unsupported = false;
+        try { candidate->execute_collect(); }
+        catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()).find("SetCatalogAndNamespaceExec execution is not implemented") != std::string::npos;
+        }
+        check(unsupported, "SetCatalogAndNamespace mock never changes current catalog/namespace or fakes no-op success");
+    }
+    check(manager->calls == 0 && other_manager->calls == 0, "SetCatalogAndNamespace definition operations and mock never read or mutate manager state");
+    rejects<std::invalid_argument>([&] { make<Set>(session, Borrow<c::CatalogManager>{}, std::nullopt, std::nullopt); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -894,6 +970,7 @@ void contracts(){
     refresh_table_definition(session);
     drop_table_definition(session);
     truncate_table_definition(session);
+    set_catalog_and_namespace_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
