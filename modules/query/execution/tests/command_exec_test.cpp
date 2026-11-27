@@ -27,6 +27,7 @@
 #include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/refresh_table_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
+#include "lemo/execution/datasources/v2/truncate_table_exec.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
@@ -821,6 +822,63 @@ void drop_table_definition(Borrow<Session> session) {
     rejects<std::invalid_argument>([&] { make<Drop>(session, capability, std::shared_ptr<const c::Identifier>{}, false, false, callback); });
     rejects<std::invalid_argument>([&] { make<Drop>(session, capability, ident, false, false, e::UnitFunction0::Ptr{}); });
 }
+class DefinitionTruncatableTable final : public c::Table, public c::TruncatableTable {
+    using GCArgs = std::tuple<std::string, bool>;
+    friend struct c::NodeFactory<DefinitionTruncatableTable>;
+    static GCArgs prepare(e::PlanningOwnerAccess &, std::string name, bool result) { return {std::move(name), result}; }
+public:
+    DefinitionTruncatableTable(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Table(access), fields_(std::move(args)) {}
+    std::string name() const override { ++metadata_reads; return fields_.get<0>(); }
+    c::PlanSchema schema() const override { ++metadata_reads; return {}; }
+    std::set<c::TableCapability> capabilities() const override { ++metadata_reads; return {}; }
+    bool truncate_table() const override { ++truncate_calls; return fields_.get<1>(); }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); TruncatableTable::Trace(visitor); fields_.Trace(visitor); }
+    mutable int metadata_reads = 0, truncate_calls = 0;
+private:
+    c::PlanningFields<std::string, bool> fields_;
+};
+void truncate_table_definition(Borrow<Session> session) {
+    using Truncate = e::datasources::v2::TruncateTableExec;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Truncate>);
+    auto access = e::CurrentAccess::get();
+    auto table = make<DefinitionTruncatableTable>("table", true);
+    auto capability = access.cast<const c::TruncatableTable>(table);
+    auto capture = make<DefinitionTableCatalog>("callback_capture");
+    auto callback = make<DefinitionUnitFunction>(capture);
+    auto plan = make<Truncate>(session, capability, callback);
+    check(access.same_identity(plan->table(), table) && plan->refresh_cache() == callback &&
+        plan->children().empty() && plan->output().empty() && plan->expressions().empty() &&
+        plan->produced_attributes().empty() && plan->references().empty(),
+        "TruncateTable preserves table capability, refresh function and empty leaf/output/expression contracts");
+    auto copied = access.cast<const Truncate>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() &&
+        access.same_identity(copied->table(), table) && copied->refresh_cache() == callback && copied->session() == session,
+        "TruncateTable clone preserves both source object identities and inherited Session");
+    auto same = make<Truncate>(session, capability, callback);
+    auto other_table = make<DefinitionTruncatableTable>("table", false);
+    auto other_identity = make<Truncate>(session, access.cast<const c::TruncatableTable>(other_table), callback);
+    auto another_function = make<DefinitionUnitFunction>(capture);
+    auto other_callback = make<Truncate>(session, capability, another_function);
+    check(same->fast_equals(*plan) && same->hash_code() == plan->hash_code() &&
+        !other_identity->fast_equals(*plan) && !other_callback->fast_equals(*plan),
+        "TruncateTable structural equality includes independent table and callback identities");
+    int expression_visits = 0;
+    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
+    check(expression_visits == 0 && mapped->fast_equals(*plan), "TruncateTable table and function fields are not expressions");
+    for (auto candidate : {plan, other_identity}) {
+        bool unsupported = false;
+        try { candidate->execute_collect(); }
+        catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()).find("TruncateTableExec execution is not implemented") != std::string::npos;
+        }
+        check(unsupported, "TruncateTable mock rejects without inspecting the provider's boolean outcome");
+    }
+    check(table->metadata_reads == 0 && table->truncate_calls == 0 && other_table->metadata_reads == 0 &&
+        other_table->truncate_calls == 0 && callback->calls == 0 && another_function->calls == 0 && capture->calls == 0,
+        "TruncateTable definition operations and mock do not call table metadata, truncate or refresh functions");
+    rejects<std::invalid_argument>([&] { make<Truncate>(session, Borrow<c::TruncatableTable>{}, callback); });
+    rejects<std::invalid_argument>([&] { make<Truncate>(session, capability, e::UnitFunction0::Ptr{}); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -835,6 +893,7 @@ void contracts(){
     describe_namespace_definition(session);
     refresh_table_definition(session);
     drop_table_definition(session);
+    truncate_table_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
