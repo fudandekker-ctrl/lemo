@@ -115,6 +115,7 @@ public:
     double join_reorder_card_weight() const;
     bool join_reorder_dp_star_filter() const;
     double star_schema_ft_ratio() const;
+    bool enable_radix_sort() const;
     bool exchange_reuse_enabled() const;
     bool subquery_reuse_enabled() const;
     bool adaptive_execution_enabled() const;

@@ -2724,6 +2724,10 @@ MapElementsExec 仍待定义：其 func 源字段是 AnyRef，运行时再区分
 
 原 do_execute 函数尾部逐字节不变，仍沿既有 child.execute→native RDD backend.sort→非空结果校验；真实单机排序/内存/spill 的原 DuckDB 职责保留，未新增 buffer、row/value codec、执行阶段或 Worker 路径。本轮没有运行执行测试，不认证旧/新排序执行或恢复。
 
-**本节点仍未完整定义对齐**：源 eager enableRadixSort 配置捕获、三个 lazy metrics（sortTime/peakMemory/spillSize）、public createSorter/private[sql] rowSorter 以及相应 codegen sorterVariable/cleanup 合同，尚未由当前 native 类完整承接。它们不能从新增 blocking marker 推导为完成；涉及 JVM sorter 与 DuckDB Task 本地资源的适配需沿既有单机边界取证，禁止为补字段引入第二套排序/内存/spill 权威。后续保持 Sort 这一节点的未完成身份，不以本次角色补齐关闭 Sort 定义目标。
+源 private val enableRadixSort 现于构造期读取实际 Session 的 const SQLConf，未捕获 Session 时读取 SQLConf.get；沿固定 SQLConf.scala:676–683/6114 注册 internal boolean `spark.sql.sort.enableRadixSort`（2.0.0、默认 true）与 enable_radix_sort getter。字段保持 private，不在四个 case 字段、相等性/hash/JSON 中；不将配置接入另一套 native radix 实现。复制按 SparkPlan.makeCopy 保留原非空 Session，原为空时捕获当前活动 Session，并重新读取配置。
+
+三个 lazy metrics 现使用已捕获 Session 的实际 SparkContext 与既有 SQLMetrics 工厂：sortTime=timing("sort time")、peakMemory=size("peak memory")、spillSize=size("spill size")，内部初值均 -1，沿 SQLMetric 合同 isZero=true、value()=0，toInfoUpdate 保留 raw -1。构造/复制不注册指标；成功后复用原实际 accumulator，失败不缓存，复制为独立冷缓存。Session Member 与 sealed graph-free SQLMetricMapLease 均由同一根 Trace；native 缺 Session/Context 明确抛 logic_error，代替 JVM null failure，不伪造上下文。配置/指标的 [定义断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖配置默认/显式 false、四键不受派生状态影响、注册时机、三类初值、冷复制、失败重试及 Session 归属；private eager bool 的保存由源码静态核对，尚无 sorter 消费路径运行证据。C++ 断言未编译/未运行。
+
+**本节点仍未完整定义对齐**：public createSorter/private[sql] rowSorter 以及相应 codegen sorterVariable/cleanup 合同，尚未由当前 native 类完整承接。它们不能从新增 blocking marker 推导为完成；涉及 JVM sorter 与 DuckDB Task 本地资源的适配需沿既有单机边界取证，禁止为补字段引入第二套排序/内存/spill 权威。后续保持 Sort 这一节点的未完成身份，不以本次角色补齐关闭 Sort 定义目标。
 
 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增真实角色/唯一根、原四键及负 spill-frequency/空排序定义、blocking 默认值、实际 child 输入委托、复制/typed 排序改写保持角色和 explicit non-codegen child 失败断言。相邻 Deserialize/Serialize 反例改用明确无 codegen 的对象 producer 夹具，避免将“既有 Sort 尚未移植角色”当作永远成立的反例；不改变这些 PP 实现。C++ 未编译/未运行，四个自定义 PP 与 V2/InputAdapter/AnyRef 待决未处理。

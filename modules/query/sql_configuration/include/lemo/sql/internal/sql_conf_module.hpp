@@ -55,6 +55,7 @@ public:
     const Entry<double> join_reorder_card_weight;
     const Entry<bool> join_reorder_dp_star_filter;
     const Entry<double> star_schema_ft_ratio;
+    const Entry<bool> radix_sort_enabled;
     const Entry<bool> exchange_reuse_enabled;
     const Entry<bool> subquery_reuse_enabled;
     const Entry<bool> adaptive_execution_enabled;

@@ -17,14 +17,17 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/blocking_operator_with_codegen.hpp"
+#include "lemo/execution/query_execution.hpp"
 namespace lemo::execution {
 class SortExec final : public BlockingOperatorWithCodegenNode<UnaryExecNode> {
     using Shape = BlockingOperatorWithCodegenNode<UnaryExecNode>;
     using StoredOrder = std::vector<cppgc::Member<const catalyst::SortOrder>>;
-    struct GCArgs { GCBase base; std::tuple<StoredOrder, bool, int32_t> fields; };
+    struct GCArgs { GCBase base; std::tuple<StoredOrder, bool, int32_t, bool, cppgc::Member<const QueryExecutionSession>> fields; };
     struct Prepared { GCArgs args; };
+    struct CopySession { QueryExecutionSession::Ptr session; };
     friend struct catalyst::NodeFactory<SortExec>;
     static Prepared prepare(PlanningOwnerAccess &, catalyst::SortOrder::Ordering, bool, Ptr, int32_t = 0);
+    static Prepared prepare(PlanningOwnerAccess &, catalyst::SortOrder::Ordering, bool, Ptr, int32_t, CopySession);
 public:
     SortExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
     catalyst::SortOrder::Ordering sort_order() const {
@@ -33,13 +36,14 @@ public:
     }
     bool global() const { return fields_.get<1>(); }
     int32_t test_spill_frequency() const { return fields_.get<2>(); }
-    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); metrics_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return sort_order(); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
     catalyst::AttributeSet used_inputs() const override { return {}; }
     InputRDDs input_rdds() const override;
+    metric::SQLMetricMap metrics() const override;
     std::string do_consume(Context &, const ExprCodes &, ExprCode) const override;
     std::string node_name() const override { return "Sort"; }
     std::string arg_string(size_t) const override;
@@ -57,6 +61,11 @@ protected:
     PlanningRDD::Ptr do_execute() const override;
     std::string do_produce(Context &) const override;
 private:
-    catalyst::PlanningFields<StoredOrder, bool, int32_t> fields_;
+    QueryExecutionSession::Ptr metric_session() const { return catalyst::CurrentAccess::get().local(fields_.get<4>()); }
+    CopySession copy_session() const;
+    // Source private eager val, outside the case-class key.
+    bool enable_radix_sort() const { return fields_.get<3>(); }
+    catalyst::PlanningFields<StoredOrder, bool, int32_t, bool, cppgc::Member<const QueryExecutionSession>> fields_;
+    mutable catalyst::PlanningFields<std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>> metrics_;
 };
 } // namespace lemo::execution

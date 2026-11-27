@@ -17,20 +17,50 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include <typeinfo>
 namespace lemo::execution {
 SortExec::Prepared SortExec::prepare(PlanningOwnerAccess &access,
         catalyst::SortOrder::Ordering order, bool global, Ptr child, int32_t frequency) {
+    return prepare(access, std::move(order), global, child, frequency, CopySession{QueryExecutionSession::active_session()});
+}
+SortExec::Prepared SortExec::prepare(PlanningOwnerAccess &access,
+        catalyst::SortOrder::Ordering order, bool global, Ptr child, int32_t frequency, CopySession captured) {
+    const auto conf = captured.session ? captured.session->sql_conf() : sql::internal::SQLConf::get();
+    if (!conf) throw std::logic_error("SortExec requires the actual SQLConf");
+    const bool radix = conf->enable_radix_sort();
     StoredOrder stored;
     stored.reserve(order.size());
     for (auto key : order) {
         if (!key) throw std::invalid_argument("Sort requires SortOrder expressions");
         stored.push_back(access.member(key));
     }
-    return {{prepare_base(access, std::move(child)), {std::move(stored), global, frequency}}};
+    return {{prepare_base(access, std::move(child)), {std::move(stored), global, frequency, radix, access.member(captured.session)}}};
 }
 SortExec::SortExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-    : Shape(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    : Shape(access, std::move(args.base)), fields_(std::move(args.fields)),
+      metrics_(std::make_tuple(std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>{})) {}
+SortExec::CopySession SortExec::copy_session() const {
+    auto captured = metric_session();
+    return {captured ? captured : QueryExecutionSession::active_session()};
+}
+metric::SQLMetricMap SortExec::metrics() const {
+    auto &cached = metrics_.get<0>();
+    if (cached) return cached->get().get();
+    auto session = metric_session();
+    if (!session) throw std::logic_error("SortExec metrics require the captured Session");
+    const auto context = [&] {
+        auto actual = session->spark_context();
+        if (!actual) throw std::logic_error("SortExec metrics require the actual SparkContext");
+        return actual;
+    };
+    metric::SQLMetricMap result{
+        {"sortTime", metric::SQLMetrics::create_timing_metric(*context(), "sort time")},
+        {"peakMemory", metric::SQLMetrics::create_size_metric(*context(), "peak memory")},
+        {"spillSize", metric::SQLMetrics::create_size_metric(*context(), "spill size")}};
+    cached.emplace(catalyst::qualify_native(metric::SQLMetricMapLease::acquire(result)));
+    return cached->get().get();
+}
 std::vector<PlanningBorrow<const catalyst::Distribution>> SortExec::required_child_distribution() const {
     auto access = catalyst::CurrentAccess::get();
     if (global()) return {catalyst::NodeFactory<catalyst::OrderedDistribution>::make(access, sort_order())};
@@ -51,7 +81,7 @@ SparkPlan::JsonFields SortExec::json_fields() const {
 SparkPlan::Ptr SortExec::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("Sort requires one child");
     auto access = catalyst::CurrentAccess::get();
-    return catalyst::NodeFactory<SortExec>::make(access, sort_order(), global(), children[0], test_spill_frequency());
+    return catalyst::NodeFactory<SortExec>::make(access, sort_order(), global(), children[0], test_spill_frequency(), copy_session());
 }
 SparkPlan::Ptr SortExec::copy_with_expressions(Expressions expressions) const {
     auto access = catalyst::CurrentAccess::get();
@@ -61,7 +91,7 @@ SparkPlan::Ptr SortExec::copy_with_expressions(Expressions expressions) const {
         if (!key) throw std::invalid_argument("Sort requires SortOrder expressions");
         order.push_back(key);
     }
-    return catalyst::NodeFactory<SortExec>::make(access, std::move(order), global(), child(), test_spill_frequency());
+    return catalyst::NodeFactory<SortExec>::make(access, std::move(order), global(), child(), test_spill_frequency(), copy_session());
 }
 bool SortExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const SortExec &>(plan);

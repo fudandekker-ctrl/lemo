@@ -100,6 +100,7 @@ SQLConfModule::SQLConfModule()
       join_reorder_card_weight(declaration("spark.sql.cbo.joinReorder.card.weight", "The weight of the ratio of cardinalities (number of rows) in the cost comparison function. The ratio of sizes in bytes has weight 1 - this value. The weighted geometric mean of these ratios is used to decide which of the candidate plans will be chosen by the CBO.", "2.2.0", true)->double_conf().check_value([](double weight) { return weight >= 0 && weight <= 1; }, "The weight value must be in [0, 1].").create_with_default(0.7)),
       join_reorder_dp_star_filter(declaration("spark.sql.cbo.joinReorder.dp.star.filter", "Applies star-join filter heuristics to cost based join enumeration.", "2.2.0", false)->boolean_conf().create_with_default(false)),
       star_schema_ft_ratio(declaration("spark.sql.cbo.starJoinFTRatio", "Specifies the upper limit of the ratio between the largest fact tables for a star join to be considered. ", "2.2.0", true)->double_conf().create_with_default(0.9)),
+      radix_sort_enabled(declaration("spark.sql.sort.enableRadixSort", "When true, enable use of radix sort when possible. Radix sort is much faster but requires additional memory to be reserved up-front. The memory overhead may be significant when sorting very small rows (up to 50% more in this case).", "2.0.0", true)->boolean_conf().create_with_default(true)),
       exchange_reuse_enabled(declaration("spark.sql.exchange.reuse", "When true, the planner will try to find out duplicated exchanges and re-use them.", "2.0.0", true)->boolean_conf().create_with_default(true)),
       subquery_reuse_enabled(declaration("spark.sql.execution.reuseSubquery", "When true, the planner will try to find out duplicated subqueries and re-use them.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       adaptive_execution_enabled(declaration("spark.sql.adaptive.enabled", "When true, enable adaptive query execution, which re-optimizes the query plan in the middle of query execution, based on accurate runtime statistics.", "1.6.0", false)->boolean_conf().create_with_default(true)),
@@ -236,6 +237,7 @@ int32_t SQLConf::join_reorder_dp_threshold() const { return get_conf(*SQLConfMod
 double SQLConf::join_reorder_card_weight() const { return get_conf(*SQLConfModule::get().join_reorder_card_weight); }
 bool SQLConf::join_reorder_dp_star_filter() const { return get_conf(*SQLConfModule::get().join_reorder_dp_star_filter); }
 double SQLConf::star_schema_ft_ratio() const { return get_conf(*SQLConfModule::get().star_schema_ft_ratio); }
+bool SQLConf::enable_radix_sort() const { return get_conf(*SQLConfModule::get().radix_sort_enabled); }
 bool SQLConf::exchange_reuse_enabled() const { return get_conf(*SQLConfModule::get().exchange_reuse_enabled); }
 bool SQLConf::subquery_reuse_enabled() const { return get_conf(*SQLConfModule::get().subquery_reuse_enabled); }
 bool SQLConf::adaptive_execution_enabled() const { return get_conf(*SQLConfModule::get().adaptive_execution_enabled); }

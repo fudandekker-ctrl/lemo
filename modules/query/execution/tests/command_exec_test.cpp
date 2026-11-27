@@ -10,6 +10,7 @@
 #include "lemo/common/cancelled.hpp"
 #include "lemo/execution/datasources/v2/v2_command_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
@@ -2454,6 +2455,64 @@ void sample_metrics_definition(Borrow<Session> session) {
     check(session->spark_context_calls == calls, "execution mock does not force lazy metric registration");
 }
 
+// SortExec.scala: eager conf val, lazy timing/size cells; SparkPlan.makeCopy
+// retains the original non-null Session and leaves the metric map cold.
+void sort_metrics_definition(Borrow<Session> session) {
+    using Sort = e::SortExec;
+    using Conf = lemo::sql::internal::SQLConf;
+    auto access = e::CurrentAccess::get();
+    check(!e::QueryExecutionSession::active_session(), "Sort fixture starts without an active Session");
+    auto child = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{}));
+    auto no_session = make<Sort>(c::SortOrder::Ordering{}, false, child);
+    for (int attempt = 0; attempt < 2; ++attempt) rejects<std::logic_error>([&] { no_session->metrics(); });
+    const auto baseline = session->spark_context_calls;
+    Borrow<Sort> plan, changed_conf;
+    {
+        auto active = session->activate_query();
+        check(Conf::get()->enable_radix_sort(), "source radix default is true");
+        plan = make<Sort>(c::SortOrder::Ordering{}, false, child);
+        Conf::get()->set_conf_string("spark.sql.sort.enableRadixSort", "false");
+        check(!Conf::get()->enable_radix_sort(), "source boolean config honors explicit false");
+        changed_conf = make<Sort>(c::SortOrder::Ordering{}, false, child);
+        Conf::get()->unset_conf("spark.sql.sort.enableRadixSort");
+        check(session->spark_context_calls == baseline && plan->fast_equals(*changed_conf) &&
+            plan->hash_code() == changed_conf->hash_code(), "config capture is eager metadata outside case key and does not initialize metrics");
+    }
+    auto metrics = plan->metrics();
+    check(metrics.size() == 3 && metrics.at("sortTime")->metric_type() == "timing" &&
+        metrics.at("peakMemory")->metric_type() == "size" && metrics.at("spillSize")->metric_type() == "size" &&
+        session->spark_context_calls == baseline + 3, "Sort registers three metrics from captured Session in source order");
+    for (const auto &entry : metrics) check(entry.second->value() == 0 && entry.second->is_zero() &&
+        std::any_cast<int64_t>(*entry.second->to_info_update().update) == -1,
+        "Sort timing/size metric raw initial value is -1, with source empty observation zero");
+    metrics.at("sortTime")->add(7);
+    check(plan->metrics().at("sortTime") == metrics.at("sortTime") && session->spark_context_calls == baseline + 3,
+        "successful lazy map retains cells without registration on repeat access");
+    auto other = make<Session>(session->native_rdd_backend());
+    Borrow<Sort> copy, captured_from_null;
+    const auto before_copy = session->spark_context_calls;
+    {
+        auto active = other->activate_query();
+        Conf::get()->set_conf_string("spark.sql.sort.enableRadixSort", "false");
+        copy = access.cast<const Sort>(plan->clone());
+        captured_from_null = access.cast<const Sort>(no_session->clone());
+        Conf::get()->unset_conf("spark.sql.sort.enableRadixSort");
+        rejects<std::logic_error>([&] { no_session->metrics(); });
+        check(session->spark_context_calls == before_copy && other->spark_context_calls == 0, "Sort copy metrics remain cold");
+    }
+    session->fail_context = true;
+    rejects<std::runtime_error>([&] { copy->metrics(); });
+    session->fail_context = false;
+    auto copied = copy->metrics();
+    check(session->spark_context_calls == before_copy + 4 && other->spark_context_calls == 0,
+        "failed lazy initialization retries with original Session");
+    for (const auto &entry : metrics) check(copied.at(entry.first) != entry.second && copied.at(entry.first)->value() == 0 &&
+        copied.at(entry.first)->is_zero() && std::any_cast<int64_t>(*copied.at(entry.first)->to_info_update().update) == -1,
+        "Sort clone has independent metric cells");
+    check(captured_from_null->metrics().size() == 3 && other->spark_context_calls == 3 && plan->fast_equals(*copy) &&
+        no_session->fast_equals(*captured_from_null), "null-origin copy captures active Session; lazy state stays outside case key");
+}
+
 // PhysicalWriteInfo.java has only numPartitions(): Int. The source case class
 // has no non-negative check; the write caller normalizes zero-partition RDDs.
 void physical_write_info_definition() {
@@ -2486,6 +2545,7 @@ void contracts(){
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
     sample_metrics_definition(session);
+    sort_metrics_definition(session);
     atomic_replace_table_as_select_definition(session);
     replace_table_as_select_definition(session);
     atomic_create_table_as_select_definition(session);
