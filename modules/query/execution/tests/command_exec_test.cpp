@@ -21,6 +21,7 @@
 #include "lemo/execution/datasources/v2/describe_table_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_column_exec.hpp"
 #include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
+#include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
@@ -428,6 +429,67 @@ void show_table_properties_definition(Borrow<Session> session) {
         "ShowTableProperties mock neither reads metadata nor fabricates property rows");
     rejects<std::invalid_argument>([&] { make<Show>(session, plan->output(), Borrow<c::Table>{}, "name", std::nullopt); });
 }
+// CatalogPlugin deliberately has no SupportsNamespaces mixin: the source PP
+// accepts the general catalog and checks the capability only inside run().
+class DefinitionCatalog final : public c::CatalogPlugin {
+    using GCArgs = std::tuple<std::string>;
+    friend struct c::NodeFactory<DefinitionCatalog>;
+    static GCArgs prepare(e::PlanningOwnerAccess &, std::string name) { return {std::move(name)}; }
+public:
+    DefinitionCatalog(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : CatalogPlugin(access), fields_(std::move(args)) {}
+    void initialize(std::string, c::CaseInsensitiveStringMap) const override { ++initialize_calls; }
+    std::string name() const override { ++name_reads; return fields_.get<0>(); }
+    std::vector<std::string> default_namespace() const override { ++default_namespace_reads; return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { CatalogPlugin::Trace(visitor); fields_.Trace(visitor); }
+    mutable int initialize_calls = 0, name_reads = 0, default_namespace_reads = 0;
+private:
+    c::PlanningFields<std::string> fields_;
+};
+void drop_namespace_definition(Borrow<Session> session) {
+    using Drop = e::datasources::v2::DropNamespaceExec;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Drop>);
+    auto catalog = make<DefinitionCatalog>("catalog");
+    const std::vector<std::string> parts{"a.b", "MixedCase", "a.b"};
+    auto plan = make<Drop>(session, catalog, parts, false, false);
+    check(plan->catalog() == catalog && plan->namespace_parts() == parts && !plan->if_exists() && !plan->cascade() &&
+        plan->children().empty() && plan->output().empty() && plan->expressions().empty() &&
+        plan->produced_attributes().empty() && plan->references().empty(),
+        "DropNamespace preserves general CatalogPlugin, ordered namespace parts and empty leaf/output/expression contracts");
+    auto access = e::CurrentAccess::get();
+    auto copied = access.cast<const Drop>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() &&
+        copied->catalog() == catalog && copied->namespace_parts() == parts && copied->session() == session,
+        "DropNamespace clone preserves source parameters, catalog identity and inherited Session");
+    auto same_parameters = make<Drop>(session, catalog, parts, false, false);
+    check(same_parameters->fast_equals(*plan) && same_parameters->hash_code() == plan->hash_code(),
+        "DropNamespace separately constructed equivalent source fields have equal hashes");
+    auto other_catalog = make<Drop>(session, make<DefinitionCatalog>("catalog"), parts, false, false);
+    auto reordered = make<Drop>(session, catalog, std::vector<std::string>{"MixedCase", "a.b", "a.b"}, false, false);
+    auto split_part = make<Drop>(session, catalog, std::vector<std::string>{"a", "b", "MixedCase", "a.b"}, false, false);
+    check(!other_catalog->fast_equals(*plan) && !reordered->fast_equals(*plan) && !split_part->fast_equals(*plan),
+        "DropNamespace retains catalog identity, namespace order, case and part boundaries");
+    for (bool if_exists : {false, true}) for (bool cascade : {false, true}) {
+        auto variant = make<Drop>(session, catalog, parts, if_exists, cascade);
+        check(variant->if_exists() == if_exists && variant->cascade() == cascade &&
+            variant->fast_equals(*plan) == (!if_exists && !cascade),
+            "DropNamespace keeps ifExists and cascade as independent explicit parameters");
+        bool unsupported = false;
+        try { variant->execute_collect(); }
+        catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()).find("DropNamespaceExec execution is not implemented") != std::string::npos;
+        }
+        check(unsupported, "DropNamespace mock rejects every flag combination without pretending to delete a namespace");
+    }
+    check(catalog->initialize_calls == 0 && catalog->name_reads == 0 && catalog->default_namespace_reads == 0,
+        "DropNamespace construction, equality, clone and mock do not invoke the catalog");
+    auto empty_namespace = make<Drop>(session, catalog, std::vector<std::string>{}, false, true);
+    check(empty_namespace->namespace_parts().empty(), "DropNamespace keeps the supplied sequence without adding analyzer validation");
+    int expression_visits = 0;
+    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
+    check(expression_visits == 0 && mapped->fast_equals(*plan), "DropNamespace exposes no expressions to rewrite");
+    rejects<std::invalid_argument>([&] { make<Drop>(session, Borrow<c::CatalogPlugin>{}, parts, false, false); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -436,6 +498,7 @@ void contracts(){
     describe_table_definition(session);
     describe_column_definition(session);
     show_table_properties_definition(session);
+    drop_namespace_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
