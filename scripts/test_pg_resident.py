@@ -2093,6 +2093,7 @@ print(json.dumps(result))
             assert query('EXECUTE native_default_cached(997)')==[['2']]
             before=json.loads(query('EXPLAIN (FORMAT JSON) EXECUTE native_default_cached(997)')[0][0])[0]
             assert before['Planning Path']=='native' and before['Fallback'].startswith('disabled'),before
+            assert 'Spark SQLExecutionRDD' in json.dumps(before['Distributed Plan']), before
             assert query('EXECUTE native_default_cached(998)')==[['1']]
             after=json.loads(query('EXPLAIN (FORMAT JSON) EXECUTE native_default_cached(997)')[0][0])[0]
             assert after['Planning Path']=='native' and after['Distributed Plan']==before['Distributed Plan'],after

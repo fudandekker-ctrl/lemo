@@ -19,7 +19,7 @@ query 拥有查询规划、RDD/Stage/Task、查询级及跨查询 TaskSet 调度
 
 lemo 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端绑定、权限和必要改写；adapter 输出 owned 作用域、身份、参数与方言映射；C++ master 承担全局规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。
 
-长期规划目标为 [C++ Spark 框架与 DuckDB 计算语义](planning/spark-framework.md)：自有 LP/PP、关系优化和 AQE 采用 Spark 机制，类型、函数/UDF、转换和局部计算采用 DuckDB。当前生产实现仍复用固定 DuckDB Binder/Planner/Optimizer 生成全局 LP；本页后续端到端示例描述该现状，目标迁移尚未完成，阶段与验收见[迁移计划](../development/roadmap.md#spark-framework-migration)。
+长期规划目标为 [C++ Spark 框架与 DuckDB 计算语义](planning/spark-framework.md)：自有 LP/PP、关系优化和 AQE 采用 Spark 机制，类型、函数/UDF、转换和局部计算采用 DuckDB。Master 的 SELECT 默认选择 C++ Spark 读规划；显式 DuckDB SELECT 和既有写链仍复用固定 DuckDB Binder/Planner/Optimizer。完整迁移尚未完成，阶段与验收见[迁移计划](../development/roadmap.md#spark-framework-migration)。
 
 <a id="cpp-spark-target"></a>
 ### 分布式计算设计依据
