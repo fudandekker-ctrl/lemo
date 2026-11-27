@@ -46,6 +46,17 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
     d::vector<d::unique_ptr<d::Expression>> arguments;
     for (size_t index = 0; index < types.size(); ++index)
         arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[index].native_type, index));
+    if (name == "avg") {
+        if (types.size() != 1) throw std::invalid_argument("native Average requires one prepared value");
+        d::unique_ptr<d::BoundAggregateExpression> result;
+        connection.context->RunFunctionInTransaction([&] {
+            auto functions = d::AvgFun::GetFunctions();
+            auto builtin = *functions.GetFunctionByArguments(*connection.context, {types[0].native_type});
+            builtin.SetName(name);
+            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
+        });
+        return result;
+    }
     if (name == "min" || name == "max" || name == "bool_and" || name == "bool_or") {
         if (types.size() != 1) throw std::invalid_argument("native Min/Max/Boolean aggregate requires one value");
         d::unique_ptr<d::BoundAggregateExpression> result;
@@ -282,14 +293,18 @@ public:
     bool sort_order_irrelevant(std::optional<int64_t> maximum_rows) const override {
         if(sort_order_irrelevant())return true;
         const auto &facts=fields_.get<5>().get();
-        if(name()!="sum" || !maximum_rows || *maximum_rows<0 ||
+        const bool average=name()=="avg";
+        if((name()!="sum" && !average) || !maximum_rows || *maximum_rows<0 ||
             argument_types().size()!=1 || facts.argument_types.size()!=1 ||
-            facts.order_dependency!=d::AggregateOrderDependent::NOT_ORDER_DEPENDENT)return false;
+            (!average && facts.order_dependency!=d::AggregateOrderDependent::NOT_ORDER_DEPENDENT))return false;
         const auto original=argument_types()[0].native_type.id();
         if(original==d::LogicalTypeId::FLOAT || original==d::LogicalTypeId::DOUBLE)return false;
         // Native Sum's NOT_ORDER_DEPENDENT does not certify intermediate
-        // overflow. Use the hard LP row bound, never estimated statistics,
-        // and prove every prefix/partial fits its fixed native accumulator.
+        // overflow. Fixed integer/decimal Average uses the same exact sum and
+        // an unsigned count, then divides only during finalization. Preserve
+        // Average's conservative native order metadata; the hard LP bound
+        // proves every prefix/partial fits and count <= N <= INT64_MAX.
+        // Estimated statistics are never sufficient for this proof.
         const auto &type=facts.argument_types[0];
         d::hugeint_t minimum,maximum;
         switch(type.id()) {
