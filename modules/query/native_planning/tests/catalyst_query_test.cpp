@@ -2560,6 +2560,79 @@ void lateral_values_lp_ingress(d::Connection &connection) {
         }
     }
 }
+void ascii_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto call=[](std::vector<Expression> args) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,{TypeKind::Integer},true};value.name="ascii";value.children=std::move(args);
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    for(const auto &value:std::vector<Expression>{text(""),text("ABC"),text("ΩΩ"),text("Ä"),text("🦆花"),text("ë"),null_expression(varchar)}) {
+        const auto plan=admitted_scalar_query(connection,query_for(call({value})));const auto expression=value_of(plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        const auto ascii=planning_cast<const c::Ascii>(expression);
+        check(ascii && ascii->binding_matches_input() && ascii->data_type()==d::LogicalType::INTEGER && ascii->nullable()==value->nullable,
+            "ASCII ingress directly keeps its standard native INTEGER unary node and NULL facts");
+        const auto sql=value->kind==ExpressionKind::Null?"NULL::VARCHAR":d::Value(value->name).ToSQLString();
+        auto reference=connection.Query("SELECT ascii("+sql+")");check(!reference->HasError(),"ASCII reference binds");const auto chunk=reference->Fetch();
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression),expected=chunk->GetValue(0,0);
+        check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.GetValue<int32_t>()==expected.GetValue<int32_t>()),
+            "ASCII first Unicode codepoint, empty and NULL results match fixed native SQL");
+    }
+    auto query=test::scan_query_fixture("ascii_source",TableDefinition({},{{1,"s",varchar,true},{2,"b",{TypeKind::BigInt},true}}));
+    test::query_outputs(query,{{"v",call({test::query_column(query,1,"s")})}});
+    const auto plan=admitted_scalar_query(connection,query);const auto ascii=planning_cast<const c::Ascii>(value_of(plan));
+    check(ascii && ascii->references().size()==1 && !ascii->foldable(),"ASCII retains its actual row input");
+    validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+    const auto fields=planning_cast<const c::Project>(plan)->child()->output();
+    const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(ascii);
+    check(compiled->GetReturnType()==d::LogicalType::INTEGER,"ASCII reuses the native projection expression compiler");
+    const std::string nul(1,'\0');
+    const auto closed=ascii->with_new_children({planning_node<c::Literal>(d::Value(nul+"tail"))});
+    const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(closed);
+    auto reference=connection.Query("SELECT ascii(chr(0)||'tail')");check(!reference->HasError(),"NUL ASCII oracle binds");const auto chunk=reference->Fetch();
+    check(actual.GetValue<int32_t>()==chunk->GetValue(0,0).GetValue<int32_t>(),"native field beginning with NUL retains codepoint zero");
+    const auto ascii_call=call({test::query_column(query,1,"s")}),wide=test::query_column(query,1,"b");
+    for(const auto *consumer:{"coalesce","case","least","greatest","in"}) {
+        auto composite=query;
+        BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};value.name=consumer;value.children={ascii_call,wide};
+        if(value.name=="coalesce"){value.kind=ExpressionKind::Coalesce;value.name.clear();}
+        if(value.name=="case") {
+            value.kind=ExpressionKind::Case;value.name.clear();
+            value.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},"",1}),ascii_call,wide};
+        }
+        if(value.name=="in")value.type={TypeKind::Boolean};
+        test::query_outputs(composite,{{"v",std::make_shared<const BoundExpression>(value)}});
+        const auto composite_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(composite)));
+        validate_native_optimizer_read_plan(connection,composite_plan,c::OptimizerReadPhase::After);
+        check(value_of(composite_plan)->data_type()==decode_duckdb_type(value.type),"ASCII computed INTEGER participates in native mixed-type consumers");
+    }
+    BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
+    BoundExpression coalesce{ExpressionKind::Coalesce,{TypeKind::BigInt},true};
+    coalesce.children={call({std::make_shared<const BoundExpression>(marker)}),cast_expression(integer_expression(7),{TypeKind::BigInt})};
+    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+    root.output_schema={{1,"v",{TypeKind::BigInt},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("Ω")}};
+    subquery.native_blocks={child,root};
+    const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    check(value_of(subquery_plan)->data_type()==d::LogicalType::BIGINT && value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),
+        "ASCII common-type metadata does not compile or evaluate its real scalar-subquery child");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),text("b")})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1)})));},"requires VARCHAR");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob})})));},"requires VARCHAR");
+}
 void least_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
@@ -3917,7 +3990,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

@@ -44,6 +44,17 @@ int main(){
                 !lemo_pg_native_signature(wire.c_str(),operation.get(),&error),"concat ABI/cache signature erased the operator NULL policy");
         }
         {
+            LemoPgExpr text{LEMO_PG_TEXT,3,0,0,0,"🦆",nullptr};const LemoPgExpr *args[]={&text};
+            LemoPgExpr call{LEMO_PG_SCALAR,5,0,0,1,"ascii",args};LemoPgField field{1,5,0,0,1,"v"};LemoPgOutput target{"v",&call};
+            LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};
+            query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
+            const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));
+            const auto value=decoded.native_blocks[0].projections[0].expression;
+            check(value->name=="ascii" && value->type==DataType{TypeKind::Integer} && value->children[0]->name=="🦆",
+                "ASCII ABI preserves the registered unary name, INTEGER result and Unicode argument");
+        }
+        {
             LemoPgExpr text{LEMO_PG_TEXT,3,0,0,0,"a",nullptr},pattern{LEMO_PG_TEXT,3,0,0,0,"%",nullptr},escape{LEMO_PG_TEXT,3,0,0,0,"",nullptr};
             const LemoPgExpr *args[]={&text,&pattern,&escape};LemoPgExpr call{LEMO_PG_SCALAR,2,0,0,3,"like",args};
             LemoPgField field{1,2,0,0,1,"v"};LemoPgOutput target{"v",&call};LemoPgNativeBlock block{};

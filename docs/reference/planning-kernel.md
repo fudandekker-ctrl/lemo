@@ -1396,6 +1396,33 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+
+<a id="bound-ascii"></a>
+#### ASCII：已有标准节点的 PG bound 入口
+
+LP-BOUND-39 将 PG pg_catalog `ascii` 显式调用加入既有名称准入，并登记
+一参数 `ascii` scalar contract，复用 text-measure 的 INTEGER metadata 边界。
+Adapter 只接 VARCHAR 实际孩子，直接构造标准 Ascii 并调用已有 string-unary
+provider；返回本来就是 INTEGER，不额外套 Length 的 BIGINT→INTEGER Cast。
+共同类型探针仅恢复核验该 provider 的类型槽定义，以实际 INTEGER 计算类型
+参与异型 CASE/COALESCE/LEAST/GREATEST/IN，不编译真实子查询孩子。
+两处 read 与 compiler 已支持该原生 provider，本项无需新增 LP/PP、协议版本
+或计算内核。CHR 及其它函数的 PG 接线不由本项开放。
+
+实际核读固定 Spark 4.0.1 `stringExpressions.scala::Ascii` 与
+`StringExpressionsSuite` 的 Ascii 断言、PG 17.4 `pg_proc.dat::ascii(text)`
+(int4 返回)，以及固定 DuckDB 2.0.0 `ascii.cpp::AsciiOperator/ASCIIFun` 和
+`test_ascii.test`。语义为首个 Unicode codepoint（含补充平面），空串 0，
+NULL 传播，不是首个 UTF-8 字节。无 C++ 字符解码器或自定非法 UTF-8 修复；
+原 provider 保输入/结果类型、NULL事实、内核/快照和绑定环境的恢复检查。
+
+断言源码补 ABI/codec/analysis 的 INTEGER 与 Unicode 字段、标准节点、
+空串/NULL/组合字符/补充平面、动态列编译与行输入 NUL、独立原生 SQL 对照，
+异型消费者及 scalar-subquery 输入的元信息路径，以及零/多参和直接
+INTEGER/BLOB 输入拒绝。预期来自固定源码与原生 oracle，
+不是本次实际运行结果。依用户要求未编译/运行测试或真实 PG/PP；完整函数
+注册/类型/非法编码域与执行认证仍留 LP-BOUND-07/10，父目标未关闭。
+
 <a id="bound-greatest"></a>
 #### GREATEST：独立标准节点与最大值原生绑定
 
@@ -1618,6 +1645,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-39 | 已接线；ASCII 标准节点入口，运行未验 | PG 名称/scalar 合同接既有 Ascii/provider，保 VARCHAR→INTEGER 和 codepoint/NULL 语义 | ABI/codec/analysis/Unicode/空/NUL/动态及拒绝断言源码已补；CHR、完整函数/类型和执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-38 | 已接线；GREATEST 独立标准节点，运行未验 | 独立 Greatest 类与固定 GreaterOp 内核；共同类型、单参数计算身份和 canonical 边界对齐 LEAST | 多类型/NULL/动态/codec/analysis/嵌套/宽 SUM/canonical 与未知内核拒绝断言源码已补；完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-37 | 已接线；LEAST 原生共同类型，运行未验 | 同型 plain 标量复用标准 Least/provider，异型显式 Cast、单参数恒等；非 INTEGER canonical 保序 | codec/analysis/多类型/NULL/动态/环境/宽 SUM 与重排边界断言源码已补；完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-36 | 已接线；NULLIF 标准 replacement 节点，运行未验 | 固定 DuckDB CASE macro、比较分支原生 Cast，返回保原左类型；原始参数和 replacement 独立 | codec/NULL/多类型/错误/动态/复制/条件消费与 SUM 宽类型断言源码已补；With 初始化配置、完整类型与执行仍归 LP-BOUND-07/10 |

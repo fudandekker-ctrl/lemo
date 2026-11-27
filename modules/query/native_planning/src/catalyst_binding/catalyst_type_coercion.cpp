@@ -5,6 +5,7 @@
 #include "lemo/duckdb/semantic.hpp"
 #include <duckdb/common/error_data.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/native_planning/catalyst_string_unary.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
@@ -133,6 +134,12 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
     }
     if (const auto *literal = dynamic_cast<const c::Literal *>(&*expression)) {
         return d::make_uniq<d::BoundConstantExpression>(literal->value());
+    }
+    if(const auto *ascii=dynamic_cast<const c::Ascii *>(&*expression)) {
+        // Qualify only the immutable definition over a type slot. Its real
+        // input may be a not-yet-lowered scalar subquery or aggregate result.
+        (void)restore_native_string_unary(connection,*ascii);
+        return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
     if (dynamic_cast<const c::Base64Encode *>(&*expression) || dynamic_cast<const c::FindInSet *>(&*expression) ||
         dynamic_cast<const c::ArrayAggregate *>(&*expression) || dynamic_cast<const c::ArrayContains *>(&*expression) ||

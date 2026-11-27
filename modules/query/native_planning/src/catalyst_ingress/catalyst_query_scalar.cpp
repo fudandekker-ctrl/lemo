@@ -475,6 +475,12 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         // keeps all-BLOB inputs binary, while concat always produces VARCHAR.
         return bind_native_concat(connection_,std::move(children),operation?c::NativeConcatKind::Operator:c::NativeConcatKind::Function);
     }
+    if(value->kind==ExpressionKind::Scalar && value->name=="ascii") {
+        require(value->children.size()==1,"Catalyst ingress ASCII arity");
+        const auto child=scalar(value->children[0],visible);
+        require(child->data_type().id()==d::LogicalTypeId::VARCHAR,"Catalyst ingress ASCII requires VARCHAR");
+        return bind_native_string_unary(connection_,c::NodeFactory<c::Ascii>::make(access,child));
+    }
     if(value->kind==ExpressionKind::Scalar && (value->name=="length" || value->name=="char_length" || value->name=="octet_length" || value->name=="bit_length")) {
         require(value->children.size()==1,"Catalyst ingress text length requires one operand");
         const auto child=scalar(value->children[0],visible);
