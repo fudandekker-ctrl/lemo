@@ -1736,6 +1736,12 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto collection = compile_child(element->left());
         auto extraction = compile_child(element->right());
         result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slots);
+    } else if (auto repeat = access.cast<const c::ArrayRepeat>(expression)) {
+        if (!repeat->resolved() || !repeat->check_input_data_types().is_success())
+            throw std::invalid_argument("ArrayRepeat requires an element and prepared INTEGER count");
+        auto count = compile_child(repeat->right());
+        auto element = compile_child(repeat->left());
+        result = bind_native_array_repeat(connection_, std::move(element), std::move(count), scope.slots);
     } else if (auto slice = access.cast<const c::Slice>(expression)) {
         if (!slice->resolved() || !slice->check_input_data_types().is_success())
             throw std::invalid_argument("Slice requires prepared array/INTEGER/INTEGER operands");

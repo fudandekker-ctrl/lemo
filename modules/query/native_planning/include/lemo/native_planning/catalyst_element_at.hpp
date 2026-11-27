@@ -19,6 +19,10 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_flatten(duckdb::Connection &,
 duckdb::unique_ptr<duckdb::Expression> bind_native_slice(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> array, duckdb::unique_ptr<duckdb::Expression> start,
     duckdb::unique_ptr<duckdb::Expression> length, const std::vector<duckdb::LogicalType> &input_types);
+// Count-first ArrayRepeat.eval policy, with the source allocation limit.
+duckdb::unique_ptr<duckdb::Expression> bind_native_array_repeat(duckdb::Connection &,
+    duckdb::unique_ptr<duckdb::Expression> element, duckdb::unique_ptr<duckdb::Expression> count,
+    const std::vector<duckdb::LogicalType> &input_types);
 enum class NativeArraySearchKind { Contains, Position, Overlap };
 duckdb::unique_ptr<duckdb::Expression> bind_native_array_search(duckdb::Connection &, NativeArraySearchKind,
     duckdb::unique_ptr<duckdb::Expression> array, duckdb::unique_ptr<duckdb::Expression> value,

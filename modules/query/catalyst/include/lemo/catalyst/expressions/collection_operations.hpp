@@ -23,6 +23,39 @@
 #include "lemo/catalyst/expressions/predicates.hpp"
 
 namespace lemo::catalyst {
+// Fixed Spark ArrayRepeat.eval: count first; a NULL count skips the element.
+class ArrayRepeat final : public InputTypesExpression<BinaryExpression> {
+    using Shape = InputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayRepeat>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr element, Ptr count) {
+        return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {element, count})};
+    }
+public:
+    ArrayRepeat(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::any(), NativeInputType::exact(duckdb::LogicalType::INTEGER)}; }
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::LIST(left()->data_type()); }
+    TypeAnnotationsPtr type_annotations() const override {
+        return TypeAnnotations::collection(data_type(), left()->nullable(), left()->type_annotations());
+    }
+    bool nullable() const override { return right()->nullable(); }
+    // A NULL element is repeated; it does not make the array itself NULL.
+    bool null_intolerant() const override { return false; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayRepeat"; }
+    std::string pretty_name() const override { return "array_repeat"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArrayRepeat>::make(access, children.at(0), children.at(1));
+    }
+};
 // Fixed Spark collectionOperations.scala Slice, with prepared INTEGER controls.
 class Slice final : public InputTypesExpression<TernaryExpression> {
     using Shape = InputTypesExpression<TernaryExpression>;

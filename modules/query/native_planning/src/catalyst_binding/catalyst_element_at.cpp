@@ -273,6 +273,49 @@ Native bind_native_slice(d::Connection &connection, Native array, Native start, 
     for (auto index : captures) args.push_back(reference(input_types[index], index));
     return invoke(connection, std::move(outer), std::move(args));
 }
+Native bind_native_array_repeat(d::Connection &connection, Native element, Native count,
+        const std::vector<d::LogicalType> &input_types) {
+    if (!element || !count || !count->GetReturnType().EqualsIncludingCollation(d::LogicalType::INTEGER))
+        throw std::invalid_argument("native ArrayRepeat requires an element and prepared INTEGER count");
+    const auto element_type = element->GetReturnType();
+    const auto output = d::LogicalType::LIST(element_type);
+    std::vector<d::idx_t> captures;
+    input_references(*element, [&](d::BoundReferenceExpression &ref) {
+        const auto index = ref.Index();
+        if (index >= input_types.size() || !ref.GetReturnType().EqualsIncludingCollation(input_types[index]))
+            throw std::invalid_argument("ArrayRepeat element reference differs from lexical input layout");
+        if (std::find(captures.begin(), captures.end(), index) == captures.end()) captures.push_back(index);
+    });
+    input_references(*element, [&](d::BoundReferenceExpression &ref) {
+        ref.IndexMutable() = captures.size() - 1 -
+            (std::find(captures.begin(), captures.end(), ref.Index()) - captures.begin());
+    });
+    // Inner frame [element,count]. Even a zero/negative count evaluates the
+    // element once, as source eval does; NULL elements are valid fill values.
+    auto nonnegative = d::make_uniq<d::BoundCaseExpression>(
+        d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_LESSTHAN,
+            reference(d::LogicalType::INTEGER, 1), constant(d::Value::INTEGER(0))),
+        constant(d::Value::INTEGER(0)), reference(d::LogicalType::INTEGER, 1));
+    d::vector<Native> resize;
+    resize.push_back(constant(d::Value::LIST(element_type, {})));
+    resize.push_back(std::move(nonnegative)); resize.push_back(reference(element_type, 0));
+    auto filled = bind_native_cast(connection, bind_native_scalar(connection, "main", "list_resize", std::move(resize)), output);
+    d::vector<Native> fill_args;
+    fill_args.push_back(reference(d::LogicalType::INTEGER, captures.size())); fill_args.push_back(std::move(element));
+    Native body = invoke(connection, std::move(filled), std::move(fill_args));
+    // Fixed Spark eval checks count and its Int.MaxValue-15 allocation limit
+    // before evaluating the element. JVM codegen's eager-element path differs;
+    // the native lowering deliberately retains the eval contract.
+    auto too_large = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHAN,
+        reference(d::LogicalType::INTEGER, captures.size()), constant(d::Value::INTEGER(std::numeric_limits<int32_t>::max() - 15)));
+    body = d::make_uniq<d::BoundCaseExpression>(std::move(too_large),
+        execution_error(connection, output, "array_repeat exceeds the source array element-count domain"), std::move(body));
+    body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(d::LogicalType::INTEGER, captures.size())),
+        constant(d::Value(output)), std::move(body));
+    d::vector<Native> args; args.push_back(std::move(count));
+    for (auto index : captures) args.push_back(reference(input_types[index], index));
+    return invoke(connection, std::move(body), std::move(args));
+}
 Native bind_native_array_search(d::Connection &connection, NativeArraySearchKind kind, Native array, Native value,
         const std::vector<d::LogicalType> &input_types) {
     if (!array || !value) throw std::invalid_argument("native array search requires both operands");
