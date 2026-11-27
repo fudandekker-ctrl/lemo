@@ -1,5 +1,6 @@
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/python/python_sql_metrics.hpp"
+#include "lemo/execution/python/window_in_pandas_exec.hpp"
 #include "lemo/execution/aggregate/object_hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/merging_sessions_exec.hpp"
 #include "lemo/execution/aggregate/updating_sessions_exec.hpp"
@@ -249,6 +250,81 @@ void python_metrics_definition() {
     check(plan->metrics().at("pythonDataSent")->is_zero() && plan->metrics().at("pythonDataSent")->value() == 0 &&
         std::any_cast<int64_t>(*plan->metrics().at("pythonDataSent")->to_info_update().update) == -1, "SparkPlan reset delegates to the actual retained metric cells");
 }
+void window_in_pandas_definition() {
+    using Window = e::python::WindowInPandasExec;
+    using Ordering = c::SortOrder::Ordering;
+    static_assert(std::is_base_of_v<e::window::WindowExecBase, Window> && std::is_base_of_v<e::python::PythonSQLMetrics, Window>);
+    static_assert(std::is_convertible_v<const Window *, const e::SparkPlan *>);
+    auto conf = lemo::sql::internal::SQLConf::create_native_safe();
+    lemo::sql::internal::SQLConf::ExistingScope scope(conf);
+    conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "false");
+    auto key = attr("pandas_key"), value = attr("pandas_value"), unused = attr("unused");
+    auto window = alias(value, "pandas_result");
+    auto order = make<c::SortOrder>(value, c::SortDirection::descending());
+    auto input = make<Input>(Attrs{key, value, unused}, make<c::SinglePartition>(), Ordering{order});
+    rejects([&] { make<Window>(Names{window}, c::Expression::Children{key}, Ordering{order}, input); }, "construction requires its actual Session");
+    auto first = make<ObjectAggregateSession>(), other = make<ObjectAggregateSession>();
+    e::PlanningBorrow<const Window> plan;
+    { auto active = first->activate_query(); plan = make<Window>(Names{window, window}, c::Expression::Children{key, key}, Ordering{order, order}, input); }
+    check(first->context_calls == 1 && plan->window_expressions() == Names{window, window} &&
+        plan->partition_spec() == c::Expression::Children{key, key} && plan->order_spec() == Ordering{order, order} && plan->child() == input,
+        "WindowInPandas retains four fields and eagerly registers only its Python metric group");
+    auto output = plan->output();
+    check(output.size() == 5 && output[0] == key && output[2] == unused && output[3]->expr_id() == window->expr_id() &&
+        output[4]->expr_id() == window->expr_id() && plan->produced_attributes().empty() && plan->references() == c::AttributeSet(key).added(value) &&
+        bool(cast<c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering() == Ordering{order},
+        "WindowExecBase appends window slots including duplicates, preserves child properties and source reference/produced defaults");
+    auto distribution = cast<c::ClusteredDistribution>(plan->required_child_distribution()[0]);
+    auto required = plan->required_child_ordering()[0];
+    check(distribution && distribution->clustering().size() == 2 && !distribution->require_all_cluster_keys() &&
+        !distribution->required_num_partitions() && required.size() == 4 && required[0]->child() == key && required[1]->child() == key &&
+        required[0]->direction().is_ascending() && required[0]->null_ordering().is_nulls_first() && required[2] == order && required[3] == order,
+        "window partition keys prefix original ordering and retain the default ClusteredDistribution contract");
+    const auto hash = plan->hash_code();
+    conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "true");
+    check(cast<c::ClusteredDistribution>(plan->required_child_distribution()[0])->require_all_cluster_keys() && plan->hash_code() == hash,
+        "ClusteredDistribution reads current SQLConf without inventing a fifth source field");
+    first->fail_context = true;
+    rejects([&] { plan->metrics(); }, "fixture context failure");
+    first->fail_context = false;
+    e::metric::SQLMetricMap metrics;
+    { auto active = other->activate_query(); metrics = plan->metrics(); }
+    check(metrics.size() == 7 && metrics.count("pythonDataSent") && metrics.count("pythonDataReceived") && metrics.count("pythonBootTime") &&
+        metrics.count("pythonInitTime") && metrics.count("pythonTotalTime") && metrics.count("pythonNumRowsReceived") && metrics.count("spillSize") &&
+        metrics.at("spillSize")->name() == std::optional<std::string>("spill size") && metrics.at("spillSize")->metric_type() == "size" &&
+        std::any_cast<int64_t>(*metrics.at("spillSize")->to_info_update().update) == -1 && first->context_calls == 3 && other->context_calls == 0,
+        "spill metric is lazy, retries provider failure and uses original actual Session alongside six Python metrics");
+    check(plan->metrics() == metrics && first->context_calls == 3 && plan->hash_code() == hash, "seven-cell lazy map is stable and outside structural identity");
+    e::PlanningBorrow<const Window> copied;
+    { auto active = other->activate_query(); copied = cast<Window>(plan->clone()); }
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == hash && first->context_calls == 4 && other->context_calls == 0,
+        "copy eagerly makes six new Python metrics in the original Session and leaves spill cold");
+    auto copy_metrics = copied->metrics();
+    check(first->context_calls == 5 && copy_metrics.at("spillSize") != metrics.at("spillSize") &&
+        copy_metrics.at("pythonDataSent") != metrics.at("pythonDataSent"), "clone owns seven independent metric cells after its first spill accessor");
+    auto regrouped = cast<Window>(plan->with_new_children({input}));
+    check(regrouped && regrouped->window_expressions() == plan->window_expressions(), "child-preserving traversal keeps window definitions");
+    auto replacement = make<Input>(Attrs{key}, make<c::UnknownPartitioning>(3));
+    auto replaced = cast<Window>(plan->with_new_children({replacement}));
+    check(replaced && replaced->child() == replacement && replaced->output().size() == 3 && replaced->output_ordering().empty() &&
+        bool(cast<c::UnknownPartitioning>(replaced->output_partitioning())), "child replacement preserves raw fields and delegates new child properties");
+    auto changed = cast<Window>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == window ? c::Expression::Ptr(unused) : expression;
+    }));
+    check(changed && changed->window_expressions() == Names{unused, unused} && changed->partition_spec() == plan->partition_spec(),
+        "typed NamedExpression rewrite rebuilds both duplicate slots while preserving other field groups");
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == window ? c::Expression::Ptr(c::Literal::true_literal()) : expression;
+    }); }, "incompatible type");
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == order ? c::Expression::Ptr(value) : expression;
+    }); }, "incompatible type");
+    e::PlanningBorrow<const Window> global;
+    { auto active = first->activate_query(); global = make<Window>(Names{}, c::Expression::Children{}, Ordering{}, input); }
+    check(bool(cast<c::AllTuples>(global->required_child_distribution()[0])) && global->required_child_ordering()[0].empty() && global->output() == input->output(),
+        "empty partition spec requires AllTuples while empty window/output lists remain legal source fields");
+    rejects([&] { global->execute(); }, "WindowInPandasExec execution is not implemented (definition-only translation)");
+}
 void object_hash_definition() {
     using Object = agg::ObjectHashAggregateExec;
     static_assert(std::is_base_of_v<agg::BaseAggregateExec<>, Object>);
@@ -457,6 +533,7 @@ void updating_sessions_definition() {
 }
 void run() {
     python_metrics_definition();
+    window_in_pandas_definition();
     object_hash_definition();
     merging_sessions_definition();
     updating_sessions_definition();

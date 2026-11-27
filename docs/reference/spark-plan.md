@@ -216,7 +216,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | FlatMapGroupsInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/FlatMapGroupsInPandasExec.scala:42 | FlatMapGroupsInBatchExec | **确认当前主链缺少承接**；已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；OPERATOR-FlatMapGroupsInPandasExec |
 | MapInArrowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/MapInArrowExec.scala:29 | MapInBatchExec | **确认当前主链缺少承接**；已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；OPERATOR-MapInArrowExec |
 | MapInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/MapInPandasExec.scala:29 | MapInBatchExec | **确认当前主链缺少承接**；已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；OPERATOR-MapInPandasExec |
-| WindowInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/WindowInPandasExec.scala:72 | WindowExecBase, PythonSQLMetrics | **确认当前主链缺少承接**；已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。 确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；OPERATOR-WindowInPandasExec |
+| WindowInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/WindowInPandasExec.scala:72 | WindowExecBase, PythonSQLMetrics | **定义已翻译，执行 mock**；保留 windowExpression、partitionSpec、orderSpec、child 四字段，WindowExecBase 属性及六个 eager Python 指标 + lazy spillSize。生产策略/帧 evaluator/Worker 未接，见[定义边界](#window-in-pandas-definition)。；OPERATOR-WindowInPandasExec |
 | FlatMapGroupsInPandasWithStateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/streaming/FlatMapGroupsInPandasWithStateExec.scala:57 | UnaryExecNode, FlatMapGroupsWithStateExecBase | **范围外：用户明确streaming不翻译**；保留固定源身份与原核查，不计活动、未完成或验收分母；OPERATOR-FlatMapGroupsInPandasWithStateExec |
 | TransformWithStateInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/streaming/TransformWithStateInPandasExec.scala:67 | BinaryExecNode, StateStoreWriter, WatermarkSupport, TransformWithStateMetadataUtils | **范围外：用户明确streaming不翻译**；保留固定源身份与原核查，不计活动、未完成或验收分母；OPERATOR-TransformWithStateInPandasExec |
 | EventTimeWatermarkExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/EventTimeWatermarkExec.scala:94 | UnaryExecNode | **范围外：用户明确streaming不翻译**；保留固定源身份与原核查，不计活动、未完成或验收分母；OPERATOR-EventTimeWatermarkExec |
@@ -2400,7 +2400,7 @@ companion apply 按源在构造时遍历 child.output，快照 metadata 是否**
 
 固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `PythonSQLMetrics.scala` 全文、`SparkPlan.scala:65–68,100–107` 构造 Session/复制合同、`SQLMetrics.scala:142–176` 工厂和注册，以及 `SQLMetricsSuite.scala:938–967` 初值/更新用例。原始算子清单的 53 项按继承声明提取；本 trait 使用 `self: SparkPlan =>`，在此补充对应导航，不把它当作新增具体 PP 或扩增 157 节点分母。
 
-[PythonSQLMetrics](../../modules/query/execution/include/lemo/execution/python/python_sql_metrics.hpp)保留源 self-type 约束，使用封闭角色与 `PythonSQLMetricsNode<Base>` 组合：Base 必须是 SparkPlan 子类，具体节点保持原 unary/binary/leaf 家族和唯一树/GC 根。组合 helper 是 C++ 适配工具，不是新的 Spark PP。当前没有将它强行装入旧 EvalPythonExec/UDTF，也未宣称 MapInBatch/FlatMapGroupsInBatch/WindowInPandas 已翻译或可执行。
+[PythonSQLMetrics](../../modules/query/execution/include/lemo/execution/python/python_sql_metrics.hpp)保留源 self-type 约束，使用封闭角色与 `PythonSQLMetricsNode<Base>` 组合：Base 必须是 SparkPlan 子类，具体节点保持原 unary/binary/leaf 家族和唯一树/GC 根。组合 helper 是 C++ 适配工具，不是新的 Spark PP。当前 [WindowInPandasExec 定义](#window-in-pandas-definition)已实际组合该 trait；旧 EvalPythonExec/UDTF 尚未组合，MapInBatch/FlatMapGroupsInBatch 仍待翻译，不能从该组合推断 Python 执行可用。
 
 | companion 描述分组 | key → 描述 | 工厂 / 原始初值 |
 |---|---|---|
@@ -2415,3 +2415,19 @@ public lazy metrics 的源初始化只返回已经建立的 pythonMetrics，无�
 组合 helper 保留并 Trace 实际构造 Session Member；它不是 case-class 字段，不进入结构 key。具体节点复制须用 prepare_python_metrics_for_copy 在原构造 Session 中建立独立 eager metric cells，对应 SparkPlan.makeCopy 的 session.withActive，不因外部 active Session 改变而换注册权威；不跨 clone 共享同一 metric map。真实已组合节点必须调用并维护这个准备/复制合同，本增量仅用封闭测试叶夹具说明它，不另建生产 PP 或执行路径。
 
 已补 C++ 定义断言覆盖 self-type/单根约束、六个 key/描述/工厂/初值/注册、构造期失败、稳定 cell 身份、map 副本与 cell 更新、结构 key、原 Session 复制与 reset。断言依据为上述固定源码，遵守用户要求未编译、未运行；脚本级文档/模块边界检查和独立静态审查另报。实际 Python 运行、指标填充、Task 合并、UI 与取消/失败生命周期均未由本抽象验证；这不授权迁移纯 streaming 状态算子或相邻执行机制。
+
+<a id="window-in-pandas-definition"></a>
+
+### WindowInPandasExec：WindowExecBase 与 eager/lazy 指标组合（定义完成，执行 mock）
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `WindowInPandasExec.scala` 全文、`WindowExecBase.scala` 全文、`SparkStrategies.Window:665–676`、PythonSQLMetrics、SQLMetrics 和 SparkPlan.makeCopy；测试源码实读 `python/pyspark/sql/tests/pandas/test_pandas_udf_window.py` 的 simple、without_partitionBy、bounded_simple 段，不能把这些 Python 计算用例说成已运行或已迁移。指标工厂/初值依据沿[PythonSQLMetrics owner](#python-sql-metrics-definition)。
+
+[WindowInPandasExec](../../modules/query/execution/include/lemo/execution/python/window_in_pandas_exec.hpp)以 PythonSQLMetricsNode<WindowExecBase> 保持源 WindowExecBase + PythonSQLMetrics 组合和唯一 SparkPlan/GC 根；未用普通 WindowExec 替代。四字段依序为 windowExpression: Seq[NamedExpression]、partitionSpec: Seq[Expression]、orderSpec: Seq[SortOrder]、child。三个序列的类型、顺序、重复及边界独立保存；clone/换孩子/表达式改写保留或按源重建，函数/Session/指标缓存和环境配置均不额外进入 case-class key。
+
+output 沿 WindowExecBase，为 child.output 后接窗口 NamedExpression.toAttribute，保留重复槽和 ExprId；outputPartitioning 与 outputOrdering 都委托 child，producedAttributes 沿源默认空集合，references 从三个原表达式字段推导。空 partitionSpec 请求 AllTuples；非空请求 ClusteredDistribution，不固定分区数，并按当前 SQLConf.requireAllClusterKeysForDistribution 读取源默认参数，不增加原生 WindowExec 的额外 bool case 字段。requiredChildOrdering 是 partitionSpec 的 ASC/NULLS FIRST 前缀，再接原 orderSpec，保留重复。既有 native WindowExecBase 尚未发出源空分组的 logWarning，保留此诊断差异；不将日志省略写成完整观测兼容。
+
+构造期通过 PythonSQLMetrics 注册六个原指标，缺真实 Session/Context 或注册失败即构造失败。protected Session 只由既有 helper 保留，本节点使用新增只读 python_metrics_session getter 建立源 lazy metrics 的 `spillSize -> createSizeMetric(sparkContext, "spill size")`，不重复注册六个 Python 指标。第一次访问成功后缓存七个相同 metric cells，spill 的原始初值 -1；失败不缓存、下次重试。外部 active Session 改变不改变该注册上下文。复制在原构造 Session 中创建六个新指标，spill 缓存保持冷态；首次访问复制节点 metrics 时再创建独立 spill cell。所有持久 map 沿现有 sealed SQLMetricMapLease，Session/字段/缓存均 Trace，不加入执行数据或新的 native qualification。
+
+执行体在 doExecute 明确抛出 definition-only 未实现错误，不执行孩子、不创建 WindowInPandasEvaluatorFactory、不计算帧上下界、不启动 Python 或触碰 spill 数据。既有 SparkStrategies.Window 仍只承接原生 SQL window，不由本次节点定义自动开放 Python window 入口；生产分类/策略、Python evaluator/runner、实际指标填充及 Task/Worker 生命周期仍未迁移，四处自定义 PP 尚未替换。没有从字段和指标推导 bounded/unbounded pandas window 已支持。
+
+已补 C++ 定义断言覆盖四字段及默认属性、重复窗口槽、分布/排序、环境默认值、clone/孩子替换/typed rewrite、六 eager + 一 lazy 指标、原 Session/失败重试/复制隔离以及执行 mock。使用 NamedExpression 元数据夹具，不执行任何 SQL window 或 Python 值计算。遵守用户要求未编译、未运行 C++ 断言；脚本级文档/模块边界检查及独立静态审查报告单独交付，不外推帧算法、spill 或分布式行为。

@@ -55,8 +55,11 @@ protected:
     template<class... BaseArgs>
     PythonSQLMetricsNode(PlanningOwnerAccess &access, PreparedPythonMetrics &&metrics, BaseArgs &&...base_args) noexcept
         : Base(access, std::forward<BaseArgs>(base_args)...), python_metrics_(std::make_tuple(metrics.session, std::move(metrics.metrics))) {}
+    PlanningBorrow<const QueryExecutionSession> python_metrics_session() const {
+        return catalyst::CurrentAccess::get().local(python_metrics_.template get<0>());
+    }
     PreparedPythonMetrics prepare_python_metrics_for_copy(PlanningOwnerAccess &access) const {
-        return prepare_python_metrics(access, access.local(python_metrics_.template get<0>()));
+        return prepare_python_metrics(access, python_metrics_session());
     }
     metric::SQLMetricMap python_metrics() const override { return python_metrics_.template get<1>().get().get(); }
 private:
