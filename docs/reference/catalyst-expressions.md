@@ -1260,3 +1260,17 @@ V2ExpressionBuilder 新增 Complete/无 FILTER 的 AggregateExpression 分派入
 类型检查复用 native type/annotations；支持的 native numeric/string/date/timestamp/variant/array、字符串键 map 与 struct 范围不声称全量 Spark CHAR/VARCHAR、collation 或函数语义对齐。VariantScanHost 负责实际引擎的 path 常量求值/默认值/reader 资格，[关系重写 owner](spark-plan.md#variant-scan-pushdown)保有请求映射与 LP 改写。完整 variant 函数库、Native VariantGet 执行、时区/类型/UDF 映射仍为后续适配。
 
 已核读固定 VariantGet/PathParser/错误身份源段及 VariantExpressionSuite 446–477/667–731 的对象键/索引/Unicode/非法路径和 Cast 主题；未执行。本包按用户要求仅写代码，未编译、测试、新增测试或独立 review。
+
+<a id="expressions-evaluator-definition"></a>
+
+### ExpressionsEvaluator：准备接口与显式运行 mock
+
+固定源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `ExpressionsEvaluator.scala` 全文。[ExpressionsEvaluator](../../modules/query/catalyst/include/lemo/catalyst/expressions/expressions_evaluator.hpp)保留 protected lazy runtime、prepareExpressions(exprs, subExprEliminationEnabled)、initializeExprs(exprs, partitionIndex) 和 public initialize(partitionIndex) 的接口域；源没有 SparkPlan self-type，native helper 不强制把所有消费者改为物理节点或增加 GC 根。首个 PP 消费者见 [CreateVariableExec](spark-plan.md#create-variable-definition)。
+
+prepareExpressions 先按原列表顺序为**每次出现**的表达式调用已有 freshCopyIfContainsStatefulExpression，stateful 节点及含它的祖先得到新对象，静态子树可复用；不因结构相等而跨输入项共享新的 stateful 实例。关闭 SE 时直接返回该准备结果，保留独立可用的保守路径，空列表也无需 runtime。启用 SE 时才请求 runtime，即使输入为空亦如此；当前该 lazy 初始化点明确抛出 definition-only 错误，不偷偷关闭开关或使用空代理。
+
+SubExprEvaluationRuntime **仅为该 getter 返回域的前向声明**，没有运行对象或成功缓存；其 SQLConf-derived capacity、ExpressionProxy、当前 InternalRow/值缓存、输入切换失效、异常解包、逐值计算和淘汰均未翻译。源码已读其构造、getEval/proxyExpressions 和相应用例，但不能据此宣称机制已迁移；不把 Java Any 缓存换成新 C++ SQL 值层。失败不形成成功 lazy cache，后续访问仍明确拒绝。
+
+initialize 默认按源为空操作。initializeExprs 沿源按列表/表达式树逐项遍历，识别实际 Nondeterministic 角色，而非把所有 stateful 或 deterministic=false 节点混为一类。确定性/无该角色的输入不额外初始化；一旦遇到该角色，在 native partition 初始化依赖处明确抛出未实现错误，不声称 RNG 或其他表达式状态已初始化。既有 Nondeterministic 仍是规划分类，真实分区状态和计算归 DuckDB；本包未扩其运行 API。无 generic evaluator、row serde、数值计算器或生产 Task 路径被新增。
+
+C++ 定义断言只验证准备图、懒依赖触发、空默认方法及拒绝边界，尚未编译/运行；源 SubExprEvaluationRuntimeSuite 的缓存/容量/非确定性排除用例只供剩余合同取证，不把这些运行行为列为已支持。

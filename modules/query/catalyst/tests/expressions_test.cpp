@@ -1,4 +1,6 @@
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
+#include "lemo/catalyst/expressions/expressions_evaluator.hpp"
+#include "lemo/catalyst/expressions/random_expressions.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -190,6 +192,35 @@ void attribute_containers() {
     auto process = ExprId::current_process_id(); process[0] ^= 1;
     auto other_process = planning_node<AttributeReference>("A", duckdb::LogicalType::INTEGER, true, Metadata{}, ExprId(1, process));
     check(!a.contains(*other_process) && !map.contains(*other_process), "container must not drop UUID from identity");
+}
+class EvaluatorDefinitionProbe final : public ExpressionsEvaluator {
+public:
+    using ExpressionsEvaluator::prepare_expressions;
+    using ExpressionsEvaluator::initialize_exprs;
+    EvaluatorDefinitionProbe() = default;
+    mutable int runtime_calls = 0;
+protected:
+    RuntimePtr runtime() const override { ++runtime_calls; return ExpressionsEvaluator::runtime(); }
+};
+void evaluator_definition() {
+    EvaluatorDefinitionProbe evaluator;
+    auto pure = planning_node<PropertyLeaf>();
+    auto stateful = planning_node<PropertyLeaf>(true, true, false);
+    auto input = planning_node<Pair>(pure, stateful);
+    auto cleaned = evaluator.prepare_expressions({pure, input, input}, false);
+    check(cleaned.size() == 3 && cleaned[0] == pure && cleaned[1] != input && cleaned[2] != input && cleaned[1] != cleaned[2] &&
+        cleaned[1]->fast_equals(*input) && cleaned[1]->children()[0] == pure && cleaned[1]->children()[1] != stateful &&
+        cleaned[1]->children()[1] != cleaned[2]->children()[1] && evaluator.runtime_calls == 0,
+        "prepareExpressions freshens each stateful occurrence independently before optional runtime use");
+    check(evaluator.prepare_expressions({}, false).empty(), "empty disabled expression preparation needs no runtime");
+    evaluator.initialize(-1); evaluator.initialize_exprs({pure, input}, 7);
+    check(evaluator.runtime_calls == 0, "default initialize is a no-op; initializeExprs uses the Nondeterministic role rather than stateful flag alone");
+    auto random = planning_node<Rand>(planning_node<Literal>(duckdb::Value::BIGINT(1)));
+    auto random_parent = planning_node<Pair>(pure, random);
+    rejects([&] { evaluator.initialize_exprs({random_parent}, 0); }, "native partition initialization is not implemented");
+    rejects([&] { evaluator.prepare_expressions({input}, true); }, "SubExprEvaluationRuntime is not implemented");
+    rejects([&] { evaluator.prepare_expressions({}, true); }, "SubExprEvaluationRuntime is not implemented");
+    check(evaluator.runtime_calls == 2, "enabled preparation forces the lazy runtime even for empty input; unavailable runtime failures are not a successful cache");
 }
 void properties_and_fresh_copy() {
     auto leaf = planning_node<PropertyLeaf>(), random = planning_node<PropertyLeaf>(false, true, true);
@@ -467,7 +498,7 @@ int main() {
             check(copied && copied->child() == other && copied->nullable(),"DPP copy preserves type and follows new child nullability");
             check(marker->canonicalized()->fast_equals(*planning_node<DynamicPruningExpression>(child)->canonicalized()),
                 "DPP canonicalization preserves marker and child structural equality");
-            identity_and_names(); attribute_containers(); properties_and_fresh_copy();
+            evaluator_definition(); identity_and_names(); attribute_containers(); properties_and_fresh_copy();
             prepared_named_real_entry(); prepared_and_real_entry(); metadata_and_expression_set();
         });
         host.close();

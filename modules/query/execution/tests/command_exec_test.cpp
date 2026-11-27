@@ -9,6 +9,7 @@
 #include "lemo/catalyst/analysis/parameters.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/execution/datasources/v2/v2_command_exec.hpp"
+#include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/cli/native_subquery_result.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/runtime.hpp"
@@ -1602,11 +1603,53 @@ void replace_table_definition(Borrow<Session> session) {
     check(failing->calls == 1, "typed callback does not swallow invocation failure");
     rejects<std::invalid_argument>([&] { make<Replace>(session, capability, ident, columns, partitioning, spec, false, Callback::Ptr{}); });
 }
+void create_variable_definition(Borrow<Session> session) {
+    using Create = e::command::v2::CreateVariableExec;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Create> && std::is_base_of_v<c::ExpressionsEvaluator, Create>);
+    static_assert(std::is_convertible_v<const Create *, const e::SparkPlan *>);
+    auto catalog = make<DefinitionCatalog>("variables");
+    auto identifier = make<c::ResolvedIdentifier>(catalog, c::Identifier::of({"MixedCase", ""}, "Var"));
+    auto value = make<c::Literal>(duckdb::Value::INTEGER(42));
+    auto expression = make<c::DefaultValueExpression>(value, " 42 ");
+    auto plan = make<Create>(session, identifier, expression, true);
+    check(plan->resolved_identifier() == identifier && plan->default_expr() == expression && plan->replace() &&
+        plan->session() == session && plan->children().empty() && plan->output().empty() && plan->produced_attributes().empty() &&
+        plan->references().empty() && plan->expressions().size() == 1 && plan->expressions()[0] == expression,
+        "CreateVariable keeps three source fields, non-child identifier and one typed default expression with empty output");
+    check(plan->resolved_identifier()->identifier()->name_space() == std::vector<std::string>({"MixedCase", ""}) &&
+        plan->resolved_identifier()->identifier()->name() == "Var" && plan->default_expr()->original_sql() == " 42 ",
+        "construction preserves case, empty namespace parts and original SQL instead of running normalization");
+    const auto hash = plan->hash_code();
+    auto copied = cast<Create>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == hash && copied->session() == session &&
+        copied->default_expr() == expression && copied->resolved_identifier() == identifier, "clone retains inherited Session and three source keys");
+    auto no_replace = make<Create>(session, identifier, expression, false);
+    auto different_sql = make<Create>(session, identifier, make<c::DefaultValueExpression>(value, "42"), true);
+    auto other_identifier = make<c::ResolvedIdentifier>(catalog, c::Identifier::of({"MixedCase", ""}, "Other"));
+    check(!no_replace->fast_equals(*plan) && !different_sql->fast_equals(*plan) && !make<Create>(session, other_identifier, expression, true)->fast_equals(*plan),
+        "replace, default-expression structure/original SQL and resolved identifier participate independently in identity");
+    auto attribute = make<c::AttributeReference>("bound_default", duckdb::LogicalType::INTEGER);
+    auto changed_expression = make<c::DefaultValueExpression>(attribute, "bound_default");
+    auto changed = cast<Create>(plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return changed_expression; }));
+    check(changed && changed->default_expr() == changed_expression && changed->resolved_identifier() == identifier &&
+        changed->references() == c::AttributeSet(attribute) && changed->replace(), "typed expression replacement changes only defaultExpr and updates raw references");
+    rejects<std::invalid_argument>([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return value; }); });
+    plan->initialize(0); // Source ExpressionsEvaluator.initialize default is empty.
+    for (int attempt = 0; attempt != 2; ++attempt) {
+        bool unsupported = false;
+        try { plan->execute_collect(); } catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()) == "CreateVariableExec execution is not implemented (definition-only translation)";
+        }
+        check(unsupported && catalog->initialize_calls == 0 && catalog->default_namespace_reads == 0,
+            "run mock rejects before expression evaluation, variable-manager lookup or catalog mutation; failures do not become empty success");
+    }
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
+    create_variable_definition(session);
     describe_table_definition(session);
     describe_column_definition(session);
     show_table_properties_definition(session);
