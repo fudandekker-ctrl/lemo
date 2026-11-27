@@ -52,9 +52,10 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
     d::vector<d::unique_ptr<d::Expression>> arguments;
     for (size_t index = 0; index < types.size(); ++index)
         arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[index].native_type, index));
-    if (name == "kurtosis_pop") {
+    if (name == "kurtosis_pop" || name == "product") {
         if (types.size() != 1 || !types[0].native_type.IsNumeric())
-            throw std::invalid_argument("native population Kurtosis requires one prepared numeric value");
+            throw std::invalid_argument(name == "product" ? "native Product requires one prepared numeric value" :
+                "native population Kurtosis requires one prepared numeric value");
         d::unique_ptr<d::BoundAggregateExpression> result;
         connection.context->RunFunctionInTransaction([&] {
             auto builtin = system_aggregate(*connection.context, name, {d::LogicalType::DOUBLE});
@@ -554,10 +555,10 @@ bool native_statistical_combinable(d::Connection &connection,const c::AggregateF
     const auto &name=definition->name();
     const bool pair=name=="covar_pop" || name=="covar_samp" || name=="corr";
     const bool single=name=="sum" || name=="avg" || name=="stddev_pop" || name=="stddev_samp" ||
-        name=="var_pop" || name=="var_samp" || name=="kurtosis_pop";
+        name=="var_pop" || name=="var_samp" || name=="kurtosis_pop" || name=="product";
     if((!pair && !single) || native->children().size()!=(pair?size_t(2):size_t(1)))return false;
     for(const auto &argument:definition->argument_types())if(!argument.native_type.IsNumeric())return false;
-    // Source Sum/Average/CentralMomentAgg/Covariance/PearsonCorrelation all
+    // Source Sum/Average/Product/CentralMomentAgg/Covariance/PearsonCorrelation all
     // merge partial states. Preserve native floating order metadata and prove
     // the actual fixed implementation, including decimal scale/casts/bind data.
     const auto actual=definition->restore(connection,false);
@@ -764,6 +765,11 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_ca
         native_extremum_by_aggregate(name) ? ResultPolicy::PreserveFirstOfTwo :
             name == "min" || name == "max" || native_bitwise_aggregate(name) ?
             ResultPolicy::PreserveArgument : ResultPolicy::BoundType,true);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_product(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
+    // Source Product has a nullable Double buffer and multiplies partial
+    // buffers. Native optional-state export/combine owns NULL and IEEE values.
+    return bind_function(connection,{std::move(child)},"product",ResultPolicy::BoundType);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_kurtosis(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
     // Fixed Spark Kurtosis evaluates n*M4/(M2*M2)-3: use the native

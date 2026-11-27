@@ -21,6 +21,8 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_fi
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count(duckdb::Connection &, catalyst::Expression::Ptr);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &, catalyst::Expression::Ptr);
+// Source Product; native Double multiplication, nullable state and merge semantics.
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_product(duckdb::Connection &, catalyst::Expression::Ptr);
 // Source population excess Kurtosis; fixed native NULL/error and rounding semantics.
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_kurtosis(duckdb::Connection &, catalyst::Expression::Ptr);
 // Bind an already admitted aggregate instruction through the native semantic
