@@ -2845,7 +2845,86 @@ void ordered_quantified_lp_ingress(d::Connection &connection) {
     BoundExpression outer{ExpressionKind::Scalar,{TypeKind::BigInt},true};outer.name="__cspark_native_outer_ref";outer.integer=1;outer.children={field};
     correlated.native_blocks[0].filter=comparison_expression("=",field,std::make_shared<const BoundExpression>(outer));
     rejects([&]{(void)build_catalyst_query(connection,decode_native_query(encode_native_query(correlated)));},"uncorrelated RHS");
-    rejects([&]{(void)build_catalyst_query(connection,make_query("<>",false,integer_expression(2)));},"direct quantified comparison requires");
+    rejects([&]{(void)build_catalyst_query(connection,make_query("<>",false,failing));},"direct quantified comparison requires");
+}
+void total_leaf_quantified_lp_ingress(d::Connection &connection) {
+    const auto text=[](const std::string &value) -> Expression {
+        BoundExpression node{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};node.name=value;
+        return std::make_shared<const BoundExpression>(std::move(node));
+    };
+    const auto make_query=[](bool all,Expression left,bool owner=false) {
+        auto query=test::scan_query_fixture("total_leaf_quantified",TableDefinition({},{{1,"n",{TypeKind::BigInt},true}}));
+        auto rhs=query.native_blocks[0];rhs.parent=2;
+        BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},true};slot.name="__cspark_native_subquery_column";slot.integer=1;
+        NativeQueryBlock root;
+        if(owner){root.inputs=rhs.inputs;root.joins=rhs.joins;root.join_root=rhs.join_root;}
+        root.subqueries={{all?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any,1,
+            comparison_expression(all?"=":"<>",left,std::make_shared<const BoundExpression>(slot))}};
+        BoundExpression result{ExpressionKind::Scalar,{TypeKind::Boolean},true};result.name="__cspark_native_subquery";result.integer=1;
+        root.output_schema={{1,"result",{TypeKind::Boolean},true}};root.projections={{"result",std::make_shared<const BoundExpression>(result)}};
+        query.native_query_version=20;query.native_root=2;query.native_blocks={rhs,root};
+        return decode_native_query(encode_native_query(query));
+    };
+    struct Bag { const char *sql;std::vector<std::optional<int64_t>> values;int any,all; };
+    const std::vector<Bag> bags{
+        {"SELECT NULL::BIGINT WHERE FALSE",{},0,1},{"VALUES (NULL::BIGINT)",{std::nullopt},-1,-1},
+        {"VALUES (2::BIGINT)",{2},0,1},{"VALUES (3::BIGINT)",{3},1,0},
+        {"VALUES (2::BIGINT),(NULL::BIGINT)",{2,std::nullopt},-1,-1},
+        {"VALUES (3::BIGINT),(NULL::BIGINT)",{3,std::nullopt},1,0},
+        {"VALUES (2::BIGINT),(3::BIGINT),(2::BIGINT)",{2,3,2},1,0}};
+    for(bool all:{false,true})for(bool null_left:{false,true})for(bool owner:{false,true}) {
+        auto query=make_query(all,null_left?null_expression({TypeKind::BigInt}):integer_expression(2),owner);
+        if(owner)query.native_blocks[1].subqueries[0].test=comparison_expression(all?"=":"<>",
+            bind_column(1,query.native_blocks[1].inputs[0].alias,query.native_blocks[1].inputs[0].schema,"n"),
+            query.native_blocks[1].subqueries[0].test->children[1]);
+        const auto plan=admitted_scalar_query(connection,query);
+        auto value=planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+        if(all){const auto inverted=planning_cast<const c::Not>(value);check(bool(inverted),"direct ALL keeps the external negation");value=inverted->child();}
+        const auto in=planning_cast<const c::InSubquery>(value);
+        check(in && in->binding_matches_input() && in->query()->num_cols()==1,"total direct quantifier uses authenticated Boolean membership");
+        const auto projected=planning_cast<const c::Project>(in->query()->plan());
+        const auto predicate=planning_cast<const c::Alias>(projected->project_list()[0])->child();
+        // Both <> ANY and = ALL quantify NOT(EqualTo); ALL adds an outer NOT.
+        const auto not_equal=planning_cast<const c::Not>(predicate);check(bool(not_equal),"direct quantifier retains its row negation");
+        const auto equal=planning_cast<const c::EqualTo>(not_equal->child());
+        check(equal && !planning_cast<const c::Cast>(equal->left()) && !planning_cast<const c::Cast>(equal->right()),
+            "direct Boolean projection preserves the original same-type comparison without casts");
+        check(in->query()->outer_attrs().size()==size_t(owner),"only an actual owner field becomes a capture");
+        if(owner) {
+            const auto field=planning_cast<const c::Project>(plan)->child()->output()[0];
+            const auto capture=planning_cast<const c::OuterReference>(equal->left());
+            check(capture && capture->to_attribute()->expr_id()==field->expr_id(),"direct owner leaf retains its lexical ExprId");
+        }
+        const auto rhs=projected->child()->output()[0];
+        for(const auto &bag:bags) {
+            c::Expression::Children candidates;
+            for(const auto &row:bag.values)candidates.push_back(predicate->transform([&](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr> {
+                if(owner && planning_cast<const c::OuterReference>(node))
+                    return planning_node<c::Literal>(null_left?d::Value(d::LogicalType::BIGINT):d::Value::BIGINT(2));
+                const auto field=planning_cast<const c::AttributeReference>(node);
+                if(field && field->expr_id()==rhs->expr_id())return planning_node<c::Literal>(row?d::Value::BIGINT(*row):d::Value(d::LogicalType::BIGINT));
+                return {};
+            }));
+            CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+            c::Expression::Ptr formula=compiler.bind_in(planning_node<c::In>(in->values()[0],candidates));
+            if(all)formula=planning_node<c::Not>(formula);
+            const auto actual=compiler.evaluate_constant(formula);
+            const auto expected=null_left && !bag.values.empty()?-1:(all?bag.all:bag.any);
+            check(expected<0?actual.IsNull():!actual.IsNull() && actual.GetValue<bool>()==bool(expected),
+                "direct formula retains independent NULL, duplicate and empty-bag truth values");
+            auto oracle=connection.Query(std::string("SELECT ")+(null_left?"NULL::BIGINT":"2::BIGINT")+(all?" = ALL(":" <> ANY(")+bag.sql+")");
+            check(!oracle->HasError(),"independent native direct quantifier oracle binds");const auto reference=oracle->Fetch()->GetValue(0,0);
+            check(actual.IsNull()==reference.IsNull() && (actual.IsNull() || actual.GetValue<bool>()==reference.GetValue<bool>()),
+                "constructed Boolean formula matches original native quantified comparison");
+        }
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"subquery");
+    }
+    for(bool all:{false,true}) {
+        BoundExpression failing{ExpressionKind::Scalar,{TypeKind::BigInt},true};failing.name="abs";failing.children={integer_expression(INT64_MIN)};
+        for(const auto &left:std::vector<Expression>{std::make_shared<const BoundExpression>(failing),
+                cast_expression(integer_expression(2),{TypeKind::Double}),cast_expression(text("bad"),{TypeKind::BigInt})})
+            rejects([&]{(void)build_catalyst_query(connection,make_query(all,left));},"direct quantified comparison requires");
+    }
 }
 void duckdb_subquery_comparison_coercion(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
@@ -7245,7 +7324,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);total_leaf_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

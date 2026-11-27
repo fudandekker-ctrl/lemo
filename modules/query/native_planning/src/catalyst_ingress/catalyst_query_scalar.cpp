@@ -287,10 +287,28 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             const auto direct=native_direct_quantified_predicate(descriptor.test,plan->output().size());
             if(direct && (direct->name=="<" || direct->name=="<=" || direct->name==">" || direct->name==">="))
                 return quantified_extremum(direct,negate,plan,visible);
-            // The bridge binds a direct comparison's LHS in its owner once.
-            // Moving that computation below RHS would change empty/error and
-            // volatile semantics. Only its already-wrapped test form is here.
-            require(!native_direct_quantified_test(descriptor.test,plan->output().size()),
+            // A direct MARK comparison normally evaluates its LHS in the
+            // owner. Only a total leaf in an unchanged comparison domain can
+            // move into the existing Boolean projection without changing
+            // empty/error/volatile behavior. Computations still need staging.
+            bool total_direct=false;
+            if(direct && (direct->name=="=" || direct->name=="<>")) {
+                const auto left=scalar(direct->children[0],visible);
+                const auto right=plan->output().at(0);
+                const auto &type=left->data_type();
+                const bool leaf=bool(access.cast<const c::Literal>(left)) ||
+                    bool(access.cast<const c::AttributeReference>(left));
+                if(leaf && type.IsComplete() && !type.HasAlias() && !type.IsNested() &&
+                    type.EqualsIncludingCollation(right->data_type()) &&
+                    !left->type_annotations() && !right->type_annotations() &&
+                    (type.id()!=d::LogicalTypeId::VARCHAR || (d::StringType::GetCollation(type).empty() &&
+                        d::Settings::Get<d::DefaultCollationSetting>(*connection_.context).empty()))) {
+                    const auto target=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).find_subquery_comparison_type(
+                        c::AnnotatedType(type),c::AnnotatedType(right->data_type()));
+                    total_direct=target && !target->annotations && target->native_type.EqualsIncludingCollation(type);
+                }
+            }
+            require(!direct || total_direct,
                 "Catalyst ingress direct quantified comparison requires a standard lowering with owner evaluation");
             auto predicate_scope=visible;const auto rhs_output=plan->output();
             predicate_scope.insert(predicate_scope.end(),rhs_output.begin(),rhs_output.end());
@@ -300,6 +318,18 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             catch(...) {quantified_output_=saved;throw;}
             quantified_output_=saved;
             require(predicate->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress quantified predicate must be BOOLEAN");
+            if(total_direct) {
+                auto equality=predicate;
+                if(direct->name=="<>") {
+                    const auto inverted=access.cast<const c::Not>(equality);
+                    require(bool(inverted),"Catalyst ingress direct quantified inequality lost its negation");
+                    equality=inverted->child();
+                }
+                const auto comparison=access.cast<const c::EqualTo>(equality);
+                require(comparison && !access.cast<const c::Cast>(comparison->left()) &&
+                    !access.cast<const c::Cast>(comparison->right()),
+                    "Catalyst ingress direct quantified comparison requires a standard lowering with owner evaluation");
+            }
             // Owner fields remain captures of this new Project, not local
             // inputs of the RHS plan. Existing ancestor OuterReferences and
             // nested subquery plans retain their own lexical identities.
