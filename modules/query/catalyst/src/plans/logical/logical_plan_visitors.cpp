@@ -74,6 +74,10 @@ public:
     Statistics visit_offset(const Offset &plan) const override {
         const auto offset = evaluate_integer(plan.offset_expr());
         const auto child = plan.child()->stats(options_);
+        // A wider native OFFSET is still only a slice, not proof of empty
+        // input when the child's cardinality is unknown.
+        if (!child.row_count && plan.offset_expr()->data_type() == duckdb::LogicalType::BIGINT)
+            return Statistics(child.size_in_bytes);
         BigInt rows = child.row_count ? BigInt(*child.row_count - offset) : BigInt(0);
         if (rows < 0) rows = 0;
         return Statistics(EstimationUtils::get_output_size(plan.output(), rows, child.attribute_stats), rows);
@@ -152,8 +156,10 @@ public:
     Statistics visit_sort(const Sort &sort) const override { return sort.child()->stats(options_); }
     Statistics visit_with_cte(const WithCTE &plan) const override { return plan.plan()->stats(options_); }
 private:
-    int32_t evaluate_integer(const Expression::Ptr &expression) const {
+    int64_t evaluate_integer(const Expression::Ptr &expression) const {
         if (const auto literal = CurrentAccess::get().cast<const Literal>(expression)) {
+            if (!literal->value().IsNull() && literal->value().type() == duckdb::LogicalType::BIGINT)
+                return literal->value().GetValue<int64_t>();
             if (literal->value().IsNull() || literal->value().type() != duckdb::LogicalType::INTEGER)
                 throw std::invalid_argument("statistics row boundary requires a non-NULL native INTEGER");
             return literal->value().GetValue<int32_t>();

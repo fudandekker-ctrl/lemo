@@ -99,6 +99,7 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
         });
     result.hints.resolver = names;
     result.check_analysis.name_comparator = names;
+    result.check_analysis.native_bigint_slice_counts = true;
     result.check_analysis.grouping_type_check = decltype(result.check_analysis.grouping_type_check)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &stored, const duckdb::LogicalType &type) {
         const auto connection = std::get<0>(stored).get().get();

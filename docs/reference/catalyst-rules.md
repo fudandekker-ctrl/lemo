@@ -2422,6 +2422,11 @@ Scalar先检查一列输出；有outerAttrs且single-join关闭时，按源清�
 
 `CheckAnalysisSettings`是query-scoped能力依赖：DuckDB grouping/ordering type check、集合兼容（显式区分Union与Intersect/Except）、ConstantEvaluator，以及同一查询的名称比较器。AnalyzerSettings透传，不安装all-pass默认值；必需能力缺失、未能求值或结果类型不匹配均明确失败。常量值读取的是DuckDB Value，不新增SQL表达式求值器；求值异常原样传播。配置闭合不代表完整默认Analyzer已装配。
 
+普通 PG/DuckDB 冻结计数的[后继 BIGINT LP 适配](planning-kernel.md#bound-frozen-slice-counts)
+通过显式 `native_bigint_slice_counts` profile 接入 CheckAnalysis；默认 Spark 门禁与 Tail
+不变，窄 INTEGER 配对仍保护候选和。单遍 LimitExpressionResolver 仍是原 Spark 合同，
+未在本项扩大。新增断言仅写入源码，未编译、未运行，以下历史结果不覆盖新路径。
+
 原生语义差异：Spark的Char/Varchar保留开关及Map/Variant禁令针对其本机类型/计算限制，本项目由DuckDB能力决定。Distinct/SetOperation/Deduplicate及RepartitionByExpression验证原生key能力；不复制Spark类型枚举黑名单。源Union的structural匹配与SetOperation的非ANSI wider-type判断在接口保留区别，具体DuckDB兼容适配须由同一查询原生绑定上下文提供，不能用exact类型比较冒充完整移植。ANSI关闭后二次coercion提示依赖尚未完成的legacy coercion批次，当前hint为空，不提供未证实建议。
 
 `SupportsNonDeterministicExpression`按固定 `basicLogicalOperators.scala` 的同名trait移植到logical-plan接口，使用typed许可；不靠operator名称猜测。GROUP BY ALL检查复用ResolveReferencesInAggregate既有无状态算法，以static调用避免为纯检查制造假的CatalogManager。
@@ -3293,6 +3298,10 @@ a = NULL, b = 1
 <a id="limit-push-down"></a>
 ## LimitPushDown：局部上界、Join 存在性与 native Offset 加法
 
+原生[冻结 BIGINT 切片](planning-kernel.md#bound-frozen-slice-counts)在本规则的 int4
+求值/算术域外保留原节点，相关混合配对也不进入 int4 Add/Least。原 INTEGER 分支保持；
+本次新增的保守路径断言未编译、未运行。
+
 [永久Rule/选项](../../modules/query/catalyst/include/lemo/catalyst/optimizer/limit_push_down.hpp)和[实现](../../modules/query/catalyst/src/optimizer/limit_push_down.cpp)对照固定 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的 `Optimizer.scala:800–893`。已核 `LimitPushdownSuite.scala:1–359`、`basicLogicalOperators.scala` Limit extractor/LocalLimit/GlobalLimit/Offset上界、`literals.scala:330–334` IntegerLiteral、`arithmetic.scala:396–449` Add模式和`CheckAnalysis.scala:103–128,691–707`。主规则与suite的来源SHA256/blob对固定索引一致；未运行JVM suite。
 
 | 固定源合同 | 当前机制 |
@@ -3315,6 +3324,10 @@ a = NULL, b = 1
 <a id="eliminate-offsets"></a>
 ## EliminateOffsets：原三分支及 native 求值/加法
 
+原生[冻结 BIGINT 切片](planning-kernel.md#bound-frozen-slice-counts)在本规则的 int4
+求值/算术域外保留原节点，相关混合配对也不进入 int4 Add/Least。原 INTEGER 分支保持；
+本次新增的保守路径断言未编译、未运行。
+
 [永久Rule及选项](../../modules/query/catalyst/include/lemo/catalyst/optimizer/eliminate_offsets.hpp)、[实现](../../modules/query/catalyst/src/optimizer/eliminate_offsets.cpp)对应固定 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的 `Optimizer.scala:2157–2167` 全对象。已读取 `EliminateOffsetsSuite.scala:26–100`，并与[固定索引](spark-porting-inventory.json)逐文件核SHA256/Git blob；原suite运行真实EliminateOffsets的FixedPoint(10)，expected保留Add而非C++计算结果，未声称运行JVM。额外核 `expressions/arithmetic.scala:396–405,430–455` 的Add配置/INTEGER溢出与 `SQLConf.scala:3796–3806` ANSI默认；服务使用既有native arithmetic和constant compiler，不引入另一套求值器。
 
 | 本轮范围、触发与独立预期 | 已迁合同、消费者与完成条件 |
@@ -3333,6 +3346,10 @@ EliminateOffsets已退出未迁列表，**整Optimizer仍为移植中，完整�
 
 <a id="eliminate-limits"></a>
 ## EliminateLimits：原七分支与真实 Least/native 组合
+
+原生[冻结 BIGINT 切片](planning-kernel.md#bound-frozen-slice-counts)在本规则的 int4
+求值/算术域外保留原节点，相关混合配对也不进入 int4 Add/Least。原 INTEGER 分支保持；
+本次新增的保守路径断言未编译、未运行。
 
 限定 native read 的[默认服务工厂](../../modules/query/native_planning/src/catalyst_ingress/catalyst_optimizer_settings.cpp)现安装既有 `bind_native_least`，供原默认 EliminateLimits 及 Infer window group limit 批次消费，补齐合法嵌套 Limit 合并所需的 binder。原 Least 的操作数身份、INTEGER 与 native binding 校验保持不变，不新增函数资格、规则或支持政策。默认链组合测试归[原 native read 测试](../../modules/query/native_planning/tests/optimizer_read_test.cpp)，Optimizer补验中native_optimizer_read通过，历史直接规则报告不单独认证该接线。
 

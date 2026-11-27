@@ -439,12 +439,21 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
     c::LogicalPlan::Ptr result=project;
     if (block.distinct) result=c::NodeFactory<c::Distinct>::make(access,result);
     if(block.order.empty() && !block.has_slice)return result;
+    const auto integer_max=uint64_t(std::numeric_limits<int32_t>::max());
+    bool wide_slice=false;
     if(block.has_slice) {
-        const auto maximum=uint64_t(std::numeric_limits<int32_t>::max());
-        require(block.offset<=maximum,"Catalyst ingress terminal OFFSET exceeds INTEGER bounds");
-        if (block.limit) require(*block.limit<=maximum && block.offset<=maximum-*block.limit,
-            "Catalyst ingress terminal LIMIT plus OFFSET exceeds INTEGER bounds");
+        const auto maximum=uint64_t(std::numeric_limits<int64_t>::max());
+        require(block.offset<=maximum,"Catalyst ingress terminal OFFSET exceeds BIGINT bounds");
+        if(block.limit)require(*block.limit<=maximum,"Catalyst ingress terminal LIMIT exceeds BIGINT bounds");
+        // Keep the existing int4 plan only when its candidate upper is also
+        // representable. Never add two BIGINT counts merely to build the LP.
+        wide_slice=block.offset>integer_max || (block.limit &&
+            (*block.limit>integer_max || block.offset>integer_max-*block.limit));
     }
+    const auto slice_literal=[&](uint64_t count) -> c::Expression::Ptr {
+        return c::NodeFactory<c::Literal>::make(access,wide_slice ?
+            d::Value::BIGINT(int64_t(count)) : d::Value::INTEGER(int32_t(count)));
+    };
     if(!block.order.empty()) {
         const auto input=project->child()->output();const auto output=project->output();
         c::SortOrder::Ordering order;
@@ -521,10 +530,9 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
     // Spark AstBuilder.withQueryResultClauses: query Project, global Sort,
     // Offset, then Limit.apply (GlobalLimit(LocalLimit(...))). The original
     // strategy owns upper=limit+offset and its fallback threshold.
-    if(block.offset)result=c::NodeFactory<c::Offset>::make(access, c::NodeFactory<c::Literal>::make(access,
-        d::Value::INTEGER(int32_t(block.offset))),result);
+    if(block.offset)result=c::NodeFactory<c::Offset>::make(access,slice_literal(block.offset),result);
     if (block.limit)
-        result=c::Limit::apply(c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(int32_t(*block.limit))),result);
+        result=c::Limit::apply(slice_literal(*block.limit),result);
     return result;
 }
 

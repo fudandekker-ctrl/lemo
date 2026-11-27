@@ -65,6 +65,7 @@ LogicalPlan::Ptr LimitPushDown::apply(const Ptr &plan) const {
         return bits.contains_any_pattern({TreePattern::LIMIT, TreePattern::LEFT_SEMI_OR_ANTI_JOIN});
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
         const auto local = CurrentAccess::get().cast<const LocalLimit>(node);
+        if (local && local->limit_expr()->data_type() == duckdb::LogicalType::BIGINT) return {};
         if (local) {
             if (const auto u = CurrentAccess::get().cast<const Union>(local->child())) {
                 LogicalPlan::Children children;
@@ -95,6 +96,7 @@ LogicalPlan::Ptr LimitPushDown::apply(const Ptr &plan) const {
         }
         if (local) {
             if (const auto offset = CurrentAccess::get().cast<const Offset>(local->child())) {
+                if (offset->offset_expr()->data_type() == duckdb::LogicalType::BIGINT) return {};
                 if (!options_value().bind_add) throw std::logic_error("LimitPushDown Offset requires native Add binding");
                 const auto description = [&] { auto access = CurrentAccess::get(); return NodeFactory<Add>::make(access, local->limit_expr(), offset->offset_expr(), options_value().arithmetic_mode); }();
                 const auto add = options_value().bind_add(description);

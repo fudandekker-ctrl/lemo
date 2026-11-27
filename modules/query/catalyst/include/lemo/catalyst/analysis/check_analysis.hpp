@@ -78,12 +78,14 @@ struct CheckAnalysisSettings {
     PlanningClosure<bool(const duckdb::LogicalType &, const duckdb::LogicalType &, bool is_union)> set_operation_types_compatible;
     ConstantEvaluator constant_evaluator;
     PlanningClosure<bool(const std::string &, const std::string &)> name_comparator;
+    // PG/DuckDB frozen row counts use signed BIGINT. Default Spark remains INTEGER.
+    bool native_bigint_slice_counts = false;
 };
 class CheckAnalysisSettingsStored {
-    using Fields = PlanningFields<typename FieldCodec<decltype(CheckAnalysisSettings::grouping_type_check)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::ordering_type_check)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::set_operation_types_compatible)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::constant_evaluator)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::name_comparator)>::Stored>;
+    using Fields = PlanningFields<typename FieldCodec<decltype(CheckAnalysisSettings::grouping_type_check)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::ordering_type_check)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::set_operation_types_compatible)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::constant_evaluator)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::name_comparator)>::Stored, bool>;
     friend struct FieldCodec<CheckAnalysisSettings>;
     friend struct FieldRead<CheckAnalysisSettingsStored>;
-    explicit CheckAnalysisSettingsStored(std::tuple<typename FieldCodec<decltype(CheckAnalysisSettings::grouping_type_check)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::ordering_type_check)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::set_operation_types_compatible)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::constant_evaluator)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::name_comparator)>::Stored> &&values) noexcept : fields_(std::move(values)) {}
+    explicit CheckAnalysisSettingsStored(std::tuple<typename FieldCodec<decltype(CheckAnalysisSettings::grouping_type_check)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::ordering_type_check)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::set_operation_types_compatible)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::constant_evaluator)>::Stored, typename FieldCodec<decltype(CheckAnalysisSettings::name_comparator)>::Stored, bool> &&values) noexcept : fields_(std::move(values)) {}
 public:
     CheckAnalysisSettingsStored(CheckAnalysisSettingsStored &&) noexcept = default;
     CheckAnalysisSettingsStored(const CheckAnalysisSettingsStored &) = default;
@@ -100,14 +102,14 @@ template<> struct PlanningFieldTraits<CheckAnalysisSettingsStored> {
 template<> struct FieldCodec<CheckAnalysisSettings> {
     using Stored = CheckAnalysisSettingsStored;
     static Stored store(PlanningOwnerAccess &access, CheckAnalysisSettings value) {
-        return Stored({FieldCodec<decltype(CheckAnalysisSettings::grouping_type_check)>::store(access, value.grouping_type_check), FieldCodec<decltype(CheckAnalysisSettings::ordering_type_check)>::store(access, value.ordering_type_check), FieldCodec<decltype(CheckAnalysisSettings::set_operation_types_compatible)>::store(access, value.set_operation_types_compatible), FieldCodec<decltype(CheckAnalysisSettings::constant_evaluator)>::store(access, value.constant_evaluator), FieldCodec<decltype(CheckAnalysisSettings::name_comparator)>::store(access, value.name_comparator)});
+        return Stored({FieldCodec<decltype(CheckAnalysisSettings::grouping_type_check)>::store(access, value.grouping_type_check), FieldCodec<decltype(CheckAnalysisSettings::ordering_type_check)>::store(access, value.ordering_type_check), FieldCodec<decltype(CheckAnalysisSettings::set_operation_types_compatible)>::store(access, value.set_operation_types_compatible), FieldCodec<decltype(CheckAnalysisSettings::constant_evaluator)>::store(access, value.constant_evaluator), FieldCodec<decltype(CheckAnalysisSettings::name_comparator)>::store(access, value.name_comparator), value.native_bigint_slice_counts});
     }
 };
 template<> struct FieldRead<CheckAnalysisSettingsStored> {
     using Local = CheckAnalysisSettings;
     static Local read(PlanningOwnerAccess &access, const CheckAnalysisSettingsStored &value) {
         value.pin_into(access);
-        return {FieldRead<typename FieldCodec<decltype(CheckAnalysisSettings::grouping_type_check)>::Stored>::read(access, value.fields_.get<0>()), FieldRead<typename FieldCodec<decltype(CheckAnalysisSettings::ordering_type_check)>::Stored>::read(access, value.fields_.get<1>()), FieldRead<typename FieldCodec<decltype(CheckAnalysisSettings::set_operation_types_compatible)>::Stored>::read(access, value.fields_.get<2>()), FieldRead<typename FieldCodec<decltype(CheckAnalysisSettings::constant_evaluator)>::Stored>::read(access, value.fields_.get<3>()), FieldRead<typename FieldCodec<decltype(CheckAnalysisSettings::name_comparator)>::Stored>::read(access, value.fields_.get<4>())};
+        return {FieldRead<typename FieldCodec<decltype(CheckAnalysisSettings::grouping_type_check)>::Stored>::read(access, value.fields_.get<0>()), FieldRead<typename FieldCodec<decltype(CheckAnalysisSettings::ordering_type_check)>::Stored>::read(access, value.fields_.get<1>()), FieldRead<typename FieldCodec<decltype(CheckAnalysisSettings::set_operation_types_compatible)>::Stored>::read(access, value.fields_.get<2>()), FieldRead<typename FieldCodec<decltype(CheckAnalysisSettings::constant_evaluator)>::Stored>::read(access, value.fields_.get<3>()), FieldRead<typename FieldCodec<decltype(CheckAnalysisSettings::name_comparator)>::Stored>::read(access, value.fields_.get<4>()), value.fields_.get<5>()};
     }
 };
 // CheckAnalysis.scala's ordered validation and successful-analysis lifecycle.

@@ -40,6 +40,9 @@ LogicalPlan::Ptr EliminateOffsets::apply(const Ptr &plan) const {
         const auto *offset = dynamic_cast<const Offset *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!offset) return {};
         const auto &expression = offset->offset_expr();
+        const auto native_child = CurrentAccess::get().cast<const Offset>(offset->child());
+        if (expression->data_type() == duckdb::LogicalType::BIGINT ||
+                (native_child && native_child->offset_expr()->data_type() == duckdb::LogicalType::BIGINT)) return {};
         if (expression->foldable() && evaluate_integer(expression) == 0) return offset->child();
         if (expression->foldable()) {
             const auto bound = offset->child()->max_rows();
@@ -48,7 +51,7 @@ LogicalPlan::Ptr EliminateOffsets::apply(const Ptr &plan) const {
                     offset->child()->is_streaming()); }();
         }
         const auto *inner = dynamic_cast<const Offset *>([&] { const auto planning_checked_borrow = offset->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
-        if (!inner) return {};
+        if (!inner || inner->offset_expr()->data_type() == duckdb::LogicalType::BIGINT) return {};
         if (!options_value().bind_add)
             throw UnsupportedOptimizerPath("EliminateOffsets requires native Add binding");
         const auto description = [&] { auto access = CurrentAccess::get(); return NodeFactory<Add>::make(access, expression, inner->offset_expr(), options_value().arithmetic_mode); }();

@@ -31,6 +31,9 @@
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/optimizer/pull_out_grouping_expressions.hpp"
 #include "lemo/catalyst/optimizer/inline_cte.hpp"
+#include "lemo/catalyst/optimizer/eliminate_limits.hpp"
+#include "lemo/catalyst/optimizer/eliminate_offsets.hpp"
+#include "lemo/catalyst/optimizer/limit_push_down.hpp"
 #include <limits>
 #include <duckdb/planner/expression/expression_barrier.hpp>
 #include "lemo/duckdb/expression_definition.hpp"
@@ -348,9 +351,9 @@ void terminal_clauses(d::Connection &connection) {
     auto boundary=plain;boundary.native_blocks[0].limit=uint64_t(std::numeric_limits<int32_t>::max());
     check(bool(build_catalyst_query(connection,boundary)),"INTEGER maximum stays available to original strategy fallback");
     boundary.native_blocks[0].offset=1;
-    rejects([&]{build_catalyst_query(connection,boundary);},"LIMIT plus OFFSET exceeds INTEGER bounds");
+    check(build_catalyst_query(connection,boundary)->resolved(),"combined count beyond INTEGER preserves a wide LP");
     boundary.native_blocks[0].offset=0;boundary.native_blocks[0].limit=uint64_t(std::numeric_limits<int32_t>::max())+1;
-    rejects([&]{build_catalyst_query(connection,boundary);},"INTEGER bounds");
+    check(build_catalyst_query(connection,boundary)->resolved(),"BIGINT count preserves a standard Limit LP");
     for(bool ordered:{false,true}) {
         auto zero=query;if(!ordered)zero.native_blocks[0].order.clear();zero.native_blocks[0].limit=0;
         const auto zero_limit=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,zero));
@@ -389,6 +392,63 @@ void terminal_clauses(d::Connection &connection) {
     const auto joined_limit=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,joined));
     check(joined_limit && joined_limit->exists([](const auto &node) { return bool(planning_cast<const c::Join>(node)); }),
         "bound terminal scope keeps LIMIT above the complete Join graph");
+}
+void frozen_slice_counts(d::Connection &connection) {
+    auto access=execution::CurrentAccess::get();
+    const auto maximum=uint64_t(INT32_MAX);
+    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true}});
+    for (bool ordered : {false,true}) for (unsigned profile=0;profile<7;++profile) {
+        auto query=test::scan_query_fixture("wide_slice",source);
+        auto &block=query.native_blocks[0];block.has_slice=true;
+        block.offset=profile==0?1:profile==1?0:profile==2?maximum+1:uint64_t(INT64_MAX);
+        if(profile==0)block.limit=maximum;
+        else if(profile==1)block.limit=maximum+1;
+        else if(profile==3)block.limit=uint64_t(INT64_MAX);
+        else if(profile==4)block.limit=0;
+        else if(profile==5)block.limit=1;
+        if(ordered)block.order={{test::query_column(query,1,"k"),false,true}};
+        const auto plan=admitted_scalar_query(connection,query);
+        check(plan->resolved(),"frozen BIGINT counts preserve a resolved native LP");
+        const auto global=planning_cast<const c::GlobalLimit>(plan);
+        auto child=plan;
+        if(block.limit) {
+            const auto pair=global?c::Limit::unapply(*global):std::nullopt;
+            const auto literal=pair?planning_cast<const c::Literal>(pair->first):execution::PlanningBorrow<const c::Literal>{};
+            check(pair && literal && literal->data_type()==d::LogicalType::BIGINT &&
+                literal->value().GetValue<int64_t>()==int64_t(*block.limit),
+                "wide limit preserves exact count independently from offset");
+            child=pair->second;
+        } else check(!global,"offset-only never creates a GlobalLimit");
+        const auto offset=planning_cast<const c::Offset>(child);
+        if(block.offset) {
+            const auto literal=offset?planning_cast<const c::Literal>(offset->offset_expr()):execution::PlanningBorrow<const c::Literal>{};
+            check(literal && literal->data_type()==d::LogicalType::BIGINT &&
+                literal->value().GetValue<int64_t>()==int64_t(block.offset),"wide OFFSET never truncates");
+            child=offset->child();
+        } else check(!offset,"OFFSET zero omits the standard node");
+        check(bool(planning_cast<const c::Sort>(child))==ordered,"wide counts retain terminal ordering");
+        const auto copied=plan->with_new_children({plan->children().front()});
+        check(copied->fast_equals(*plan),"standard node copies preserve BIGINT counts");
+        // These optional int4 algorithms have no callbacks. A conservative
+        // wider plan must survive without evaluating or adding its counts.
+        for(const auto &rule : std::vector<execution::PlanningBorrow<const c::Rule<c::LogicalPlan>>>{
+                c::NodeFactory<c::EliminateLimits>::make(access),c::NodeFactory<c::EliminateOffsets>::make(access),
+                c::NodeFactory<c::LimitPushDown>::make(access)})
+            check(rule->apply(plan)->fast_equals(*plan),"int4-only optimization preserves the wide slice LP");
+    }
+    // Mixed adjacent native/Spark counts must not enter int4 Least/Add.
+    const auto wide=c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(INT64_MAX));
+    const auto small=c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(2));
+    const auto leaf=c::NodeFactory<c::Project>::make(access,c::Project::ProjectList{},c::NodeFactory<c::OneRowRelation>::make(access));
+    const auto nested_limit=c::Limit::apply(small,c::Limit::apply(wide,leaf));
+    check(c::NodeFactory<c::EliminateLimits>::make(access)->apply(nested_limit)->fast_equals(*nested_limit),
+        "mixed nested limits must not invoke int4 Least");
+    const auto nested_offset=c::NodeFactory<c::Offset>::make(access,small,c::NodeFactory<c::Offset>::make(access,wide,leaf));
+    check(c::NodeFactory<c::EliminateOffsets>::make(access)->apply(nested_offset)->fast_equals(*nested_offset),
+        "mixed nested offsets must not invoke int4 Add");
+    const auto mixed=c::NodeFactory<c::LocalLimit>::make(access,small,c::NodeFactory<c::Offset>::make(access,wide,leaf));
+    check(c::NodeFactory<c::LimitPushDown>::make(access)->apply(mixed)->fast_equals(*mixed),
+        "mixed limit/offset must not invoke int4 Add");
 }
 void materialized_cte_lp_ingress(d::Connection &connection) {
     auto access=execution::CurrentAccess::get();
@@ -1500,9 +1560,9 @@ void window_terminal_ingress(d::Connection &connection) {
     auto upper=test::window_terminal_query(source,4);upper.native_blocks[0].offset=uint64_t(std::numeric_limits<int32_t>::max())-3;
     check(admitted_scalar_query(connection,upper)->resolved(),"Window terminal must admit the exact INTEGER combined upper bound");
     auto bad=test::window_terminal_query(source,4);bad.native_blocks[0].offset=uint64_t(std::numeric_limits<int32_t>::max());
-    rejects([&]{build_readable_query(connection,bad);},"terminal LIMIT plus OFFSET");
+    check(admitted_scalar_query(connection,bad)->resolved(),"Window terminal preserves wide combined counts");
     bad=test::window_terminal_query(source,5);bad.native_blocks[0].offset=uint64_t(std::numeric_limits<int32_t>::max())+1;
-    rejects([&]{build_readable_query(connection,bad);},"terminal OFFSET exceeds INTEGER bounds");
+    check(admitted_scalar_query(connection,bad)->resolved(),"Window terminal preserves a BIGINT OFFSET");
     bad=test::window_terminal_query(source,2);auto foreign=std::make_shared<BoundExpression>(*bad.native_blocks[0].order[0].expression);
     foreign->integer=2;bad.native_blocks[0].order[0].expression=foreign;
     rejects([&]{build_readable_query(connection,bad);},"native window reference scope/signature");
@@ -2776,7 +2836,7 @@ int main(int argc,char **argv) {
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
-                {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"arithmetic_terminal_order",arithmetic_terminal_order},
+                {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},

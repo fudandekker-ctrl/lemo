@@ -53,10 +53,13 @@ LogicalPlan::Ptr EliminateLimits::apply(const Ptr &plan) const {
         const auto global = CurrentAccess::get().cast<const GlobalLimit>(node);
         const auto local = CurrentAccess::get().cast<const LocalLimit>(node);
         const auto pair = global ? Limit::unapply(*global) : std::nullopt;
+        // Spark's evaluations and Least result contract are int4. Preserve the
+        // native wider LP instead of narrowing its counts in an optional rule.
+        const auto count = global ? global->limit_expr() : local ? local->limit_expr() : Expression::Ptr{};
+        if (count && count->data_type() == duckdb::LogicalType::BIGINT) return {};
         // The complete G-L pair must be considered before a standalone Global.
         if (pair && can_eliminate(pair->first, pair->second)) return pair->second;
         if (global && can_eliminate(global->limit_expr(), global->child())) return global->child();
-        const auto count = global ? global->limit_expr() : local ? local->limit_expr() : Expression::Ptr{};
         if (!count) return {};
         if (const auto zero = IntegerLiteral::unapply(*count); zero && *zero == 0) {
             const auto child = global ? global->child() : local->child();
@@ -66,16 +69,19 @@ LogicalPlan::Ptr EliminateLimits::apply(const Ptr &plan) const {
             return original->with_new_children({child})->map_expressions([&](const Expression::Ptr &) { return expression; });
         };
         if (global) {
-            if (const auto inner = CurrentAccess::get().cast<const GlobalLimit>(global->child()))
+            if (const auto inner = CurrentAccess::get().cast<const GlobalLimit>(global->child());
+                inner && inner->limit_expr()->data_type() != duckdb::LogicalType::BIGINT)
                 return copy_count(node, inner->child(), combined_count(inner->limit_expr(), count));
         }
         if (local) {
-            if (const auto inner = CurrentAccess::get().cast<const LocalLimit>(local->child()))
+            if (const auto inner = CurrentAccess::get().cast<const LocalLimit>(local->child());
+                inner && inner->limit_expr()->data_type() != duckdb::LogicalType::BIGINT)
                 return copy_count(node, inner->child(), combined_count(inner->limit_expr(), count));
         }
         if (pair) {
             if (const auto inner = CurrentAccess::get().cast<const GlobalLimit>(pair->second)) {
-                if (const auto inner_pair = Limit::unapply(*inner)) {
+                if (const auto inner_pair = Limit::unapply(*inner);
+                        inner_pair && inner_pair->first->data_type() != duckdb::LogicalType::BIGINT) {
                     const auto expression = combined_count(inner_pair->first, count);
                     const auto new_local = copy_count(global->child(), inner_pair->second, expression);
                     return copy_count(node, new_local, expression);

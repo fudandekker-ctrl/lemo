@@ -137,6 +137,19 @@ void keys_and_statistics(){
         check(stats.size_in_bytes==400&&stats.row_count==20&&stats.attribute_stats.size()==0&&stats.is_runtime,"nonzero LocalLimit keeps child total cardinality bytes/runtime but clears column stats");
         check(make<c::LocalLimit>(integer(0),rich_source)->stats({cbo})==c::Statistics(1,c::BigInt(0)),"zero LocalLimit returns minimum positive bytes and known zero count");
     }
+    auto wide=make<c::Literal>(d::Value::BIGINT(INT64_MAX));
+    for(bool cbo:{false,true}) {
+        check(make<c::GlobalLimit>(wide,rich_source)->stats({cbo}).row_count==20,
+            "BIGINT global count uses exact native value without int4 narrowing");
+        check(make<c::LocalLimit>(wide,rich_source)->stats({cbo}).size_in_bytes==400,
+            "BIGINT local count conservatively retains child size");
+        check(make<c::Offset>(wide,rich_source)->stats({cbo}).row_count==0,
+            "BIGINT offset depletes known cardinality using wide metadata arithmetic");
+        auto unknown=make<Source>(Attrs{a,b},std::nullopt,c::DistinctKeys{},c::Statistics(400));
+        const auto remaining=make<c::Offset>(wide,unknown)->stats({cbo});
+        check(!remaining.row_count && remaining.size_in_bytes==400,
+            "BIGINT offset with unknown child cardinality cannot prove zero rows");
+    }
     auto fresh=make<Source>(Attrs{a});
     check(make<c::LocalLimit>(integer(0),fresh)->stats({})==c::Statistics(1,c::BigInt(0))&&fresh->stats_calls()==1,"zero LocalLimit still reads child statistics before choosing source zero branch");
     auto alias=make<c::Alias>(integer(1),"n");

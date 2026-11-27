@@ -150,10 +150,12 @@ void CheckAnalysis::check_limit_like_clause(const std::string &name, const Expr 
         fail("INVALID_LIMIT_LIKE_EXPRESSION." + suffix, "42K0E", std::move(extra), e->origin());
     };
     if (!e->foldable()) reject("IS_UNFOLDABLE");
-    if (e->data_type() != duckdb::LogicalType::INTEGER) reject("DATA_TYPE", {{"dataType", sql_type(e->data_type())}});
+    const bool native_bigint = name != "tail" && checks_value().native_bigint_slice_counts &&
+        e->data_type() == duckdb::LogicalType::BIGINT;
+    if (e->data_type() != duckdb::LogicalType::INTEGER && !native_bigint) reject("DATA_TYPE", {{"dataType", sql_type(e->data_type())}});
     const auto value = evaluate_constant(e);
     if (value.IsNull()) reject("IS_NULL");
-    if (value.GetValue<int32_t>() < 0) reject("IS_NEGATIVE", {{"v", value.ToSQLString()}});
+    if ((native_bigint ? value.GetValue<int64_t>() : value.GetValue<int32_t>()) < 0) reject("IS_NEGATIVE", {{"v", value.ToSQLString()}});
 }
 void CheckAnalysis::fail_type_check(const Expr &e, const TypeCheckResult &result) const {
     auto params = result.parameters;
@@ -317,7 +319,10 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
         } else if (const auto *l = dynamic_cast<const GlobalLimit *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) check_limit_like_clause("limit", l->limit_expr());
         else if (const auto *l = dynamic_cast<const LocalLimit *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             check_limit_like_clause("limit", l->limit_expr());
-            if (const auto *o = dynamic_cast<const Offset *>([&] { const auto planning_checked_borrow = l->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+            if (const auto *o = dynamic_cast<const Offset *>([&] { const auto planning_checked_borrow = l->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+                o && (!checks_value().native_bigint_slice_counts ||
+                    (l->limit_expr()->data_type() == duckdb::LogicalType::INTEGER &&
+                     o->offset_expr()->data_type() == duckdb::LogicalType::INTEGER))) {
                 const auto limit = evaluate_constant(l->limit_expr()).GetValue<int32_t>();
                 const auto offset = evaluate_constant(o->offset_expr()).GetValue<int32_t>();
                 if (std::numeric_limits<int32_t>::max() - limit < offset) fail("SUM_OF_LIMIT_AND_OFFSET_EXCEEDS_MAX_INT", "22003", {{"limit", std::to_string(limit)}, {"offset", std::to_string(offset)}}, o->origin());

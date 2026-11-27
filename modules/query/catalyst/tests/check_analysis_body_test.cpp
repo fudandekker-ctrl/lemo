@@ -219,6 +219,26 @@ void limits(Fixture &f) {
         "SUM_OF_LIMIT_AND_OFFSET_EXCEEDS_MAX_INT", "22003", {{"limit", "1000000000"}, {"offset", "2000000000"}});
     checker->check_analysis0(make_node<LocalLimit>(integer(1), make_node<Offset>(integer(2147483646), row())));
     checker->check_analysis0(make_node<Tail>(integer(1), row()));
+    auto native_settings=f.settings();native_settings.native_bigint_slice_counts=true;
+    auto native=make_node<Checker>(native_settings);
+    auto bigint=[](int64_t n) { return make_node<Literal>(duckdb::Value::BIGINT(n)); };
+    for (bool is_offset : {false,true}) {
+        auto plan=[&](Expr e) -> Plan { return is_offset ? Plan(make_node<Offset>(e,row())) : Plan(Limit::apply(e,row())); };
+        native->check_analysis0(plan(bigint(INT64_MAX)));
+        error([&] { native->check_analysis0(plan(bigint(-1))); },
+            "INVALID_LIMIT_LIKE_EXPRESSION.IS_NEGATIVE","42K0E");
+        error([&] { native->check_analysis0(plan(make_node<Literal>(duckdb::Value(duckdb::LogicalType::BIGINT)))); },
+            "INVALID_LIMIT_LIKE_EXPRESSION.IS_NULL","42K0E");
+        error([&] { native->check_analysis0(plan(make_node<Literal>(duckdb::Value::DOUBLE(1)))); },
+            "INVALID_LIMIT_LIKE_EXPRESSION.DATA_TYPE","42K0E");
+        error([&] { native->check_analysis0(plan(attribute("dynamic_count"))); },
+            "INVALID_LIMIT_LIKE_EXPRESSION.IS_UNFOLDABLE","42K0E");
+    }
+    native->check_analysis0(Limit::apply(bigint(INT64_MAX),make_node<Offset>(bigint(INT64_MAX),row())));
+    error([&] { native->check_analysis0(make_node<LocalLimit>(integer(1000000000),offset)); },
+        "SUM_OF_LIMIT_AND_OFFSET_EXCEEDS_MAX_INT","22003");
+    error([&] { native->check_analysis0(make_node<Tail>(bigint(1),row())); },
+        "INVALID_LIMIT_LIKE_EXPRESSION.DATA_TYPE","42K0E");
 }
 void dependency_guards(Fixture &f) {
     auto missing = f.settings(); missing.constant_evaluator = {};

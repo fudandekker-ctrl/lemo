@@ -276,6 +276,14 @@ void recursive_planning() {
     auto physical = e::QueryExecution::create_spark_plan(*planner, middle);
     auto filter = cast<e::FilterExec>(physical);
     check(filter && bool(cast<e::TakeOrderedAndProjectExec>(filter->child())), "TopK also appears below a real middle-plan Filter");
+    auto wide=make<c::Literal>(d::Value::BIGINT(INT64_MAX));
+    for (const LP &child : std::vector<LP>{relation,sort}) {
+        for (const LP &logical : std::vector<LP>{c::Limit::apply(wide,child),
+                make<c::Offset>(wide,child),c::Limit::apply(wide,make<c::Offset>(wide,child))}) {
+            rejects([&] { planner->plan(logical).next(); },"No plan for");
+            rejects([&] { e::QueryExecution::create_spark_plan(*planner,logical); },"No plan for");
+        }
+    }
     auto unsorted_middle = make<c::Filter>(c::Literal::true_literal(), c::Limit::apply(integer(5), relation));
     auto ordinary = planner->plan(unsorted_middle).next();
     auto ordinary_filter = cast<e::FilterExec>(ordinary);
