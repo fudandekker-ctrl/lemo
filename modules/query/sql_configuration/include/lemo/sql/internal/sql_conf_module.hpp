@@ -31,6 +31,7 @@ public:
     const Entry<bool> avoid_collapse_udf_with_expensive_expr;
     const Entry<bool> serializer_nested_schema_pruning_enabled;
     const Entry<bool> legacy_array_exists_follows_three_valued_logic;
+    const Entry<bool> legacy_negative_index_in_array_insert;
     const Entry<bool> chunk_base64_string_enabled;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<bool>> legacy_null_in_empty_list_behavior;
     const Entry<std::string> plan_change_log_level;

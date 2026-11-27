@@ -76,6 +76,7 @@ SQLConfModule::SQLConfModule()
       avoid_collapse_udf_with_expensive_expr(declaration("spark.sql.optimizer.avoidCollapseUDFWithExpensiveExpr", "Whether to avoid collapsing projections that would duplicate expensive expressions in UDFs.", "4.0.0", false)->boolean_conf().create_with_default(true)),
       serializer_nested_schema_pruning_enabled(declaration("spark.sql.optimizer.serializer.nestedSchemaPruning.enabled", "Prune nested fields from object serialization operator which are unnecessary in satisfying a query. This optimization allows object serializers to avoid executing unnecessary nested expressions.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       legacy_array_exists_follows_three_valued_logic(declaration("spark.sql.legacy.followThreeValuedLogicInArrayExists", "When true, the ArrayExists will follow the three-valued boolean logic.", "3.0.0", true)->boolean_conf().create_with_default(true)),
+      legacy_negative_index_in_array_insert(declaration("spark.sql.legacy.negativeIndexInArrayInsert", "Use zero-based negative insertion indexes; -1 inserts before the last element.", "3.4.2", true)->boolean_conf().create_with_default(false)),
       chunk_base64_string_enabled(declaration("spark.sql.chunkBase64String.enabled", "Whether Base64 strings are chunked into lines of at most 76 characters.", "3.5.2", false)->boolean_conf().create_with_default(true)),
       legacy_null_in_empty_list_behavior(declaration("spark.sql.legacy.nullInEmptyListBehavior", "Restores the legacy NULL result for NULL IN an empty list; when unset defaults to the inverse of ANSI mode.", "3.5.0", true)->boolean_conf().create_optional()),
       plan_change_log_level(declaration("spark.sql.planChangeLog.level", "Configures the log level for logging the change from the original plan to the new plan after a rule or batch is applied. The value can be 'trace', 'debug', 'info', 'warn', or 'error'. The default log level is 'trace'.", "3.1.0", true)->string_conf().transform(root_upper).check_value([](const std::string &value) { return std::set<std::string>{"TRACE", "DEBUG", "INFO", "WARN", "ERROR"}.count(value) != 0; }, "Invalid value for 'spark.sql.planChangeLog.level'. Valid values are 'trace', 'debug', 'info', 'warn' and 'error'.").create_with_default("trace")),
@@ -345,6 +346,7 @@ bool SQLConf::avoid_collapse_udf_with_expensive_expr() const { return get_conf(*
 bool SQLConf::serializer_nested_schema_pruning_enabled() const { return get_conf(*SQLConfModule::get().serializer_nested_schema_pruning_enabled); }
 bool SQLConf::legacy_array_exists_follows_three_valued_logic() const { return get_conf(*SQLConfModule::get().legacy_array_exists_follows_three_valued_logic); }
 bool SQLConf::chunk_base64_string_enabled() const { return get_conf(*SQLConfModule::get().chunk_base64_string_enabled); }
+bool SQLConf::legacy_negative_index_in_array_insert() const { return get_conf(*SQLConfModule::get().legacy_negative_index_in_array_insert); }
 bool SQLConf::legacy_null_in_empty_behavior() const {
     return get_conf(*SQLConfModule::get().legacy_null_in_empty_list_behavior).value_or(!ansi_enabled());
 }

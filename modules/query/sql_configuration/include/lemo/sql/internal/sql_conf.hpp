@@ -216,6 +216,7 @@ public:
     bool legacy_array_exists_follows_three_valued_logic() const;
     bool chunk_base64_string_enabled() const;
     bool legacy_null_in_empty_behavior() const;
+    bool legacy_negative_index_in_array_insert() const;
     std::optional<std::string> optimizer_excluded_rules() const;
     bool ansi_enabled() const override;
     bool case_sensitive_analysis() const override;

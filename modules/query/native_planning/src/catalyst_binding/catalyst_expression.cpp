@@ -1736,6 +1736,23 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto collection = compile_child(element->left());
         auto extraction = compile_child(element->right());
         result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slots);
+    } else if (auto insert = access.cast<const c::ArrayInsert>(expression)) {
+        if (!insert->resolved() || !insert->check_input_data_types().is_success())
+            throw std::invalid_argument("ArrayInsert requires prepared array/INTEGER/item types");
+        auto array = compile_child(insert->first());
+        auto position = compile_child(insert->second());
+        auto item = compile_child(insert->third());
+        result = bind_native_array_insert(connection_, std::move(array), std::move(position), std::move(item),
+            insert->legacy_negative_index(), scope.slots);
+    } else if (access.cast<const c::ArrayAppend>(expression) || access.cast<const c::ArrayPrepend>(expression)) {
+        if (!expression->resolved() || !expression->check_input_data_types().is_success())
+            throw std::invalid_argument("array append/prepend requires prepared array/item types");
+        const auto append = access.cast<const c::ArrayAppend>(expression);
+        auto array = compile_child(expression->children()[0]);
+        auto position = d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(append ? -1 : 1));
+        auto item = compile_child(expression->children()[1]);
+        result = bind_native_array_insert(connection_, std::move(array), std::move(position), std::move(item),
+            append && append->legacy_negative_index(), scope.slots);
     } else if (access.cast<const c::ArrayDistinct>(expression) || access.cast<const c::ArrayUnion>(expression) ||
             access.cast<const c::ArrayIntersect>(expression) || access.cast<const c::ArrayExcept>(expression)) {
         if (!expression->resolved() || !expression->check_input_data_types().is_success())
