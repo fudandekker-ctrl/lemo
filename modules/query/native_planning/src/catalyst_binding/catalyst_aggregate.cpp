@@ -1,4 +1,5 @@
 #include <duckdb/main/connection.hpp>
+#include <duckdb/common/types/hugeint.hpp>
 #include <duckdb/function/aggregate/distributive_functions.hpp>
 #include <core_functions/aggregate/distributive_functions.hpp>
 #include <core_functions/aggregate/regression_functions.hpp>
@@ -38,7 +39,10 @@ bool same_facts(const NativeAggregateProperties &a, const NativeAggregatePropert
         if (!a.argument_types[index].EqualsIncludingCollation(b.argument_types[index])) return false;
     return true;
 }
+d::unique_ptr<d::BoundAggregateExpression> bind_sum_template(d::Connection &connection,
+    const std::vector<c::AnnotatedType> &types, const std::optional<d::LogicalType> &raw_type = {});
 d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connection, const std::string &name, const std::vector<c::AnnotatedType> &types, bool last_ignore_nulls = false) {
+    if (name == "sum") return bind_sum_template(connection, types);
     d::vector<d::unique_ptr<d::Expression>> arguments;
     for (size_t index = 0; index < types.size(); ++index)
         arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[index].native_type, index));
@@ -155,7 +159,7 @@ void require_count_kernel(const d::BoundAggregateExpression &expression, NativeC
 // A reduced decimal sum keeps the original physical input width, including
 // SMALLINT's int64 accumulator and INTEGER's hugeint accumulator.
 d::unique_ptr<d::BoundAggregateExpression> bind_sum_template(d::Connection &connection,
-        const std::vector<c::AnnotatedType> &types, const std::optional<d::LogicalType> &raw_type = {}) {
+        const std::vector<c::AnnotatedType> &types, const std::optional<d::LogicalType> &raw_type) {
     if (types.size() != 1) throw std::invalid_argument("native Sum requires one input");
     d::vector<d::unique_ptr<d::Expression>> inputs;
     d::unique_ptr<d::Expression> input = d::make_uniq<d::BoundReferenceExpression>(types[0].native_type, 0);
@@ -274,6 +278,53 @@ public:
         // or apply generic NOT_ORDER_DEPENDENT metadata to arbitrary aggregates.
         return fields_.get<8>() != NativeCountRole::None &&
             fields_.get<5>().get().order_dependency == d::AggregateOrderDependent::NOT_ORDER_DEPENDENT;
+    }
+    bool sort_order_irrelevant(std::optional<int64_t> maximum_rows) const override {
+        if(sort_order_irrelevant())return true;
+        const auto &facts=fields_.get<5>().get();
+        if(name()!="sum" || !maximum_rows || *maximum_rows<0 ||
+            argument_types().size()!=1 || facts.argument_types.size()!=1 ||
+            facts.order_dependency!=d::AggregateOrderDependent::NOT_ORDER_DEPENDENT)return false;
+        const auto original=argument_types()[0].native_type.id();
+        if(original==d::LogicalTypeId::FLOAT || original==d::LogicalTypeId::DOUBLE)return false;
+        // Native Sum's NOT_ORDER_DEPENDENT does not certify intermediate
+        // overflow. Use the hard LP row bound, never estimated statistics,
+        // and prove every prefix/partial fits its fixed native accumulator.
+        const auto &type=facts.argument_types[0];
+        d::hugeint_t minimum,maximum;
+        switch(type.id()) {
+        case d::LogicalTypeId::BOOLEAN: minimum=0;maximum=1;break;
+        case d::LogicalTypeId::SMALLINT:
+            minimum=std::numeric_limits<int16_t>::min();maximum=std::numeric_limits<int16_t>::max();break;
+        case d::LogicalTypeId::INTEGER:
+            minimum=std::numeric_limits<int32_t>::min();maximum=std::numeric_limits<int32_t>::max();break;
+        case d::LogicalTypeId::BIGINT:
+            minimum=std::numeric_limits<int64_t>::min();maximum=std::numeric_limits<int64_t>::max();break;
+        case d::LogicalTypeId::HUGEINT:
+            minimum=d::hugeint_t(std::numeric_limits<int64_t>::min(),0);
+            maximum=d::hugeint_t(std::numeric_limits<int64_t>::max(),std::numeric_limits<uint64_t>::max());break;
+        case d::LogicalTypeId::DECIMAL:
+            maximum=d::Hugeint::POWERS_OF_TEN[d::DecimalType::GetWidth(type)]-d::hugeint_t(1);
+            minimum=-maximum;break;
+        default:return false;
+        }
+        d::hugeint_t lower,upper;
+        const d::hugeint_t rows(*maximum_rows);
+        if(!d::Hugeint::TryMultiply(minimum,rows,lower) ||
+            !d::Hugeint::TryMultiply(maximum,rows,upper))return false;
+        const auto physical=type.InternalType();
+        if(physical==d::PhysicalType::BOOL || physical==d::PhysicalType::INT16) {
+            if(lower<d::hugeint_t(std::numeric_limits<int64_t>::min()) ||
+                upper>d::hugeint_t(std::numeric_limits<int64_t>::max()))return false;
+        } else if(physical!=d::PhysicalType::INT32 && physical!=d::PhysicalType::INT64 &&
+            physical!=d::PhysicalType::INT128)return false;
+        // Decimal export/finalize retains its declared result range too.
+        const auto &result=facts.expression.type;
+        if(result.id()==d::LogicalTypeId::DECIMAL) {
+            const auto limit=d::Hugeint::POWERS_OF_TEN[d::DecimalType::GetWidth(result)];
+            if(lower<=-limit || upper>=limit)return false;
+        }
+        return true;
     }
     NativeCountRole count_role() const { return fields_.get<8>(); }
     bool builtin_sum() const { return fields_.get<9>(); }

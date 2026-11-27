@@ -51,16 +51,16 @@ LogicalPlan::Ptr EliminateSorts::recursive_remove_sort(const Ptr &plan, bool can
     });
     return plan;
 }
-bool EliminateSorts::order_irrelevant_expression(const Expression::Ptr &expression) {
+bool EliminateSorts::order_irrelevant_expression(const Expression::Ptr &expression, std::optional<int64_t> maximum_rows) {
     if (dynamic_cast<const AttributeReference *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return true;
     if (const auto aggregate = CurrentAccess::get().cast<const AggregateExpression>(expression))
-        return aggregate->aggregate_function()->sort_order_irrelevant();
+        return aggregate->aggregate_function()->sort_order_irrelevant(maximum_rows);
     if (dynamic_cast<const UserDefinedExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return false;
     // Native generic calls do not yet distinguish all source UDF/builtin
     // expression families. Unknown calls retain sorting, never gain a proof by name.
     if (dynamic_cast<const ApplyFunctionExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return false;
     return [&] { const auto planning_range_0 = expression->children().to_vector(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
-        [](const auto &child) { return order_irrelevant_expression(child); }); }();
+        [&](const auto &child) { return order_irrelevant_expression(child, maximum_rows); }); }();
 }
 LogicalPlan::Ptr EliminateSorts::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null EliminateSorts plan");
@@ -85,7 +85,7 @@ LogicalPlan::Ptr EliminateSorts::apply(const Ptr &plan) const {
         }
         if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(node)) {
             if ([&] { const auto planning_range_0 = aggregate->aggregate_expressions(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
-                    [](const auto &e) { return order_irrelevant_expression(e); }); }())
+                    [&](const auto &e) { return order_irrelevant_expression(e, aggregate->child()->max_rows()); }); }())
                 return aggregate->with_new_children({recursive_remove_sort(aggregate->child(), true)});
         }
         return {};
