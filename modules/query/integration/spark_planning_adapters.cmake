@@ -13,12 +13,12 @@ target_link_libraries(lemo_metrics_completion
 lemo_module(lemo_native_job_capture modules/query/integration/src/native_job_compilation.cpp)
 target_link_libraries(lemo_native_job_capture
   PUBLIC lemo_query_integration_headers
-  PRIVATE lemo_master_headers lemo_scheduler_core lemo_spark_task lemo_metrics_completion)
+  PRIVATE lemo_query_execution_contracts lemo_scheduler_core lemo_spark_task lemo_metrics_completion)
 
 # Read the partition ranges of Master-authenticated Shuffle materializations.
 lemo_module(lemo_aqe_shuffle_read modules/query/integration/src/native_aqe_shuffle_read.cpp)
 target_link_libraries(lemo_aqe_shuffle_read
-  PUBLIC lemo_query_integration_headers lemo_master_headers lemo_compilation_contracts lemo_spark_task)
+  PUBLIC lemo_query_integration_headers lemo_query_execution_contracts lemo_compilation_contracts lemo_spark_task)
 
 # Native binding and metadata-only host for Spark read planning.
 lemo_module(lemo_spark_read_adapters modules/query/integration/src/native_read_planner_backend.cpp

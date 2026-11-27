@@ -1,6 +1,6 @@
 #pragma once
 #include "lemo/native_planning/query.hpp"
-#include "lemo/master/compiled_query.hpp"
+#include "lemo/query/compiled_query.hpp"
 
 namespace lemo {
 // Per-request fixed source acquisition; reuse only matching name/schema/snapshot.

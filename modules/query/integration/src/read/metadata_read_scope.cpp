@@ -1,6 +1,7 @@
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
-#include "lemo/master/coordinator.hpp"
+#include "lemo/query/query_result.hpp"
+#include "lemo/cluster/resources.hpp"
 #include "lemo/common/log_record.hpp"
 #include "lemo/common/wire_text.hpp"
 #include "lemo/common/durable_metadata.hpp"

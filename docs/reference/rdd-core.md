@@ -958,13 +958,13 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 <a id="native-window-set-consumers"></a>
 #### Window 结果到 DISTINCT／集合操作（断言补强，未运行）
 
-源码基线`b2c2f4cbcf870ad807ee2ee4d0d87f0dbd16a221`。已核实仅分组Partial的实际lineage分派存在，产品源码不需增加HashOutput/PartialGroups分支；本包补Window到DISTINCT/集合操作的断言源码。未编译、测试或runner，完整隔离快照独立静态复审已完成，首轮错误根因结论已撤回，修订后无可操作问题。父项CORE-GENERAL-WINDOW-INPUT继续保留运行验收、取消恢复/GC及性能证据缺口。SUM集合入口类型适配后续讨论，不据断言存在宣布运行通过或完整类型域贯通。
+源码基线`b2c2f4cbcf870ad807ee2ee4d0d87f0dbd16a221`。已核实仅分组Partial的实际lineage分派存在，产品源码不需增加HashOutput/PartialGroups分支；本包补Window到DISTINCT/集合操作的断言源码。未编译、测试或runner，完整隔离快照独立静态复审已完成，首轮错误根因结论已撤回，修订后无可操作问题。父项CORE-GENERAL-WINDOW-INPUT继续保留运行验收、取消恢复/GC及性能证据缺口。UNION ALL原生返回型桥见[限定接入](#native-union-return-bridge)；其余集合操作的HUGEINT键域仍受原门禁限制，不据断言存在宣布运行通过或完整类型域贯通。
 
 | 范围检查点 | 本轮交付 | 保留边界 |
 |---|---|---|
 | 仅分组Partial继承Hash | 核实原共享lineage路由，增加正式入口对实际PartialGroups完整G/lineage的断言 | 不改Partial语义、不新增Exchange或宣称已修新的产品缺陷；实际运行待验收 |
 | Window→DISTINCT/集合操作 | 正式入口和独立SQL袋对照断言覆盖COUNT/MAX BIGINT窗口结果、nullable、别名重排、空侧及ALL重数 | 保原类型/比较/Hash/分区与完整块资格，不扩通用Generate |
-| 后续类型边界 | 将SUM集合入口缺项与本轮覆盖补强分开 | 内部SUM HUGEINT的集合分支对齐与HUGEINT作为分组/Join键均未开放 |
+| 后续类型边界 | 将SUM集合入口缺项与本轮覆盖补强分开 | UNION ALL的既有返回型桥按下节限定接入；HUGEINT作为分组/Join键未开放 |
 
 **已有完整路由。** DISTINCT依固定源变成仅分组Aggregate；UNION ALL已按实际Window producer/layout和每次branch occurrence交接，UNION DISTINCT再消费上述去重；INTERSECT/EXCEPT DISTINCT已有EqualNullSafe semi/anti＋去重，原物化隐藏Join键和EXCEPT限定Filter改写保留；ALL版本已有Union标记、原生COUNT/SUM/min、过滤及ReplicateRows。后者仍由既有DuckDB streaming range实现，使用既有format94，不重写算法或新增执行阶段。
 
@@ -972,7 +972,25 @@ Window实际输出Hash(R)，DISTINCT完整G包含R且捕获的ClusteredDistribut
 
 **断言依据检查点。** `native_read_planning_test.cpp`按默认/可选清理关闭及Hash→Sort替换、requireAll开关覆盖DISTINCT继承R、非前缀/别名重排、Single、隐藏原路由后的真实新Hash、nullable MAX和运行时空输入。省Exchange分支必须保实际PartialGroups及完整G/lineage；真实新Exchange和Single不合成额外Hash。伪造同型同nullable的分组source字段前先恢复原合格片段，再要求native restore按body拒绝错误lineage。六类集合操作沿真实Window分支，ALL必须到原ReplicateRows消费端，UNION ALL不新增Hash。`native_window_rdd_execution_test.cpp --aggregate`沿已有双Worker夹具增加原始重复文件上的独立SQL、双向EXCEPT ALL袋对照与冻结artifact复用，分别核NULL相等、去重和ALL重数、左右空侧；COUNT/MAX保持BIGINT，未引入SUM输出类型适配。所有内容均仅断言源码，未运行，不把静态review代替网络、取消恢复/GC或性能验收。
 
-**依据与未纳入项。** 实读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` Optimizer.scala的Distinct/Intersect/Except/ALL改写、AggUtils.planAggregateWithoutDistinct、partitioning.scala的ClusteredDistribution匹配及SetOperationSuite的Union/ALL改写断言；未审/运行全部上游suite。复用本项目已有DuckDB分组与lineage/restore，不迁JVM计算。另已核对固定DuckDB2.0.0源码归档SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00` 的bind_setop_node.cpp共同类型机制：现Builder.align_set_branch仍按公开描述对齐并拒绝内部HUGEINT，SUM集合入口未纳入本包，需后续讨论，不能提前使用公开DECIMAL桥或放开Hash门禁。正文归本owner，不另建backlog。
+**依据与未纳入项。** 实读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` Optimizer.scala的Distinct/Intersect/Except/ALL改写、AggUtils.planAggregateWithoutDistinct、partitioning.scala的ClusteredDistribution匹配及SetOperationSuite的Union/ALL改写断言；未审/运行全部上游suite。复用本项目已有DuckDB分组与lineage/restore，不迁JVM计算。另已核对固定DuckDB2.0.0源码归档SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00` 的bind_setop_node.cpp共同类型机制：普通集合分支仍按PG公开描述对齐；UNION ALL的既有原生返回型桥已按下节限定接入，其他集合对内部HUGEINT仍拒绝。公开桥和Hash键门禁各有原边界。正文归本owner，不另建backlog。
+
+<a id="native-union-return-bridge"></a>
+#### UNION ALL 的原生返回型桥（源码接通，未运行）
+
+基线`e924b6ad7f18955ca0b57349e6b4b74f7117baa6`；用户已确认限定UNION ALL的入口适配。产品和断言源码已写入，未编译、测试或runner，完整隔离快照独立静态复审已完成，未发现可操作问题。实现状态不等于运行资格，CORE-GENERAL-WINDOW-INPUT仍保留运行、取消恢复/GC及性能证据缺口。
+
+| 范围检查点 | 完成条件 | 保留边界 |
+|---|---|---|
+| 实际两侧共同类型 | Builder先构建两侧LP，按实际HUGEINT与该分支公开DECIMAL(38,0)的既有桥识别受影响位置，复用原生set-type服务 | 不按SUM名称或SQL文字特判；同一位置的其他HUGEINT分支也须有合法公开桥 |
+| 普通列与转换位置 | 未受影响位置保PG共同类型；受影响位置两侧使用同一native共同类型/注解及绑定Cast | 不提前插入公开NUMERIC导出桥；原生共同类型本身要求的Cast仍在分支原语义位置，错误正常传播 |
+| 完整消费者 | 嵌套UNION ALL、派生Filter/投影及实际Window→Union RDD/PP/Task保持native结果，最外层才导出 | 复用原occurrence/位置/nullable、完整layout和Worker协议，不新增公共描述、Stage、依赖补丁或Shuffle |
+| 其他集合 | UNION DISTINCT、INTERSECT/EXCEPT及ALL不取得新native target资格，外层DISTINCT也不能绕过HUGEINT分组门禁 | 不开放HUGEINT Hash/排序键域，原集合规则和原生计数/复制算法不变 |
+
+`Builder.align_set_branch`原单分支流程无法看到另一侧实际类型，内部HUGEINT一律拒绝；现在`build_set`收齐两侧实际输出后，仅在UNION ALL的已认证返回桥位置调用`CatalystExpressionCompiler::find_set_operation_type`，转入已有`find_native_set_operation_type`/DuckDB `ForceMaxLogicalType`。普通列依旧按PG所选类型绑定Cast，含同为BIGINT但PG共同描述为DOUBLE的反例。共同类型与注解是构造期局部值，不新增可变类型权威；类型绑定失败不回退到PG公开描述。嵌套/派生字段沿原ExprId与实际类型继承；`align_public_result`沿原最终导出规则处理HUGEINT→DECIMAL(38,0)。若native共同类型本身是DECIMAL，分支所需转换由原Cast binder负责，不把它冒称成导出桥。
+
+**断言依据检查点。** `catalyst_query_test.cpp`新增真实Builder断言：SUM/SUM、SUM/BIGINT及反向、typed NULL、真实DECIMAL混合、嵌套Union、上层Filter/重复投影、普通列PG类型、空侧和Single，检查两侧/Union实际类型、导出/必要Cast的位置与最终schema。坏的HUGEINT公开返回配对、其他集合kind及UNION ALL上方DISTINCT保拒绝，失败后原连接仍可构建。`native_read_planning_test.cpp`补默认/可选清理关闭下的完整正式入口，检查原Window消费者、公开schema与真实Hash数（夹具关闭Exchange reuse以固定occurrence）；同文件旧SUM终端断言的字段访问同步为当前`StructField.data_type`。现有双Worker夹具补原始重复文件上的独立native UNION ALL SQL与最外层NUMERIC转换，采用双向EXCEPT ALL袋对照及冻结artifact复用。均仅断言源码，未执行；无编译或网络通过声明。
+
+**源码依据与差异。** 固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的按位置/occurrence Union机制与原Analyzer WidenSetOperationTypes保持，局部类型/转换采用固定DuckDB2.0.0。实读校验和为`7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`的归档中bind_setop_node.cpp（实际children逐列ForceMax）、plan_setop.cpp（必要Cast投影）及types.cpp（ForceMax/DecimalSizeCheck），并复核已有widen_set_operation_test的类型服务/独立SQL断言源码；未运行它们或全部上游suite。仅桥位置采用原生共同类型，其余PG已定列保原适配；不迁JVM计算、不重新解析业务SQL、不引入另一个planner。
 
 <a id="native-window-join-consumers"></a>
 #### Window 结果到上层 SHJ/SMJ（源码接通，未运行）

@@ -45,7 +45,7 @@
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/plan/comparison.hpp"
 #include "lemo/catalyst/analysis/eliminate_subquery_aliases.hpp"
-#include "lemo/master/native_job.hpp"
+#include "lemo/query/native_job.hpp"
 #include "lemo/scheduler/active_job.hpp"
 #include "lemo/scheduler/result_stage.hpp"
 #include "lemo/execution/experimental_methods.hpp"

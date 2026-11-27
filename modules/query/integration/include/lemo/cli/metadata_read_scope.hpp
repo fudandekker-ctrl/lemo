@@ -1,6 +1,6 @@
 #pragma once
 #include "lemo/catalog/metadata_model.hpp"
-#include "lemo/master/compiled_query.hpp"
+#include "lemo/query/compiled_query.hpp"
 #include "lemo/plan/logical.hpp"
 namespace lemo {
 class MetadataReadScope : public ExecutionLifecycle {

@@ -202,23 +202,26 @@ c::LogicalPlan::Ptr Builder::align_public_result(const NativeQueryBlock &block,c
     return changed ? c::NodeFactory<c::Project>::make(access,std::move(projected),plan) : plan;
 }
 
-c::LogicalPlan::Ptr Builder::align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child) {
+c::LogicalPlan::Ptr Builder::align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child,
+        const std::vector<std::optional<c::AnnotatedType>> &native_targets) {
     auto access=execution::CurrentAccess::get();
     const auto output=child->output();
-    require(output.size()==block.output_schema.size(),"Catalyst ingress set branch width");
+    require(output.size()==block.output_schema.size() && native_targets.size()==output.size(),"Catalyst ingress set branch width");
     c::Project::ProjectList projected;
     for (size_t i=0;i<output.size();++i) {
         c::Expression::Ptr value=output[i];
-        const auto target=decode_duckdb_type(block.output_schema[i].type);
-        // PG has selected the common type. This is an explicit native Cast
-        // at that bound position, never a new C++ type promotion policy.
-        if (!value->data_type().EqualsIncludingCollation(target)) {
-            // A newly inferred opaque native result needs native common-
-            // type binding; PG's public descriptor cannot narrow a branch.
-            require(value->data_type()!=d::LogicalType::HUGEINT,
+        const auto &native=native_targets[i];
+        require(!native || block.kind==NativeQueryKind::UnionAll,"native set return bridge requires UNION ALL");
+        const auto target=native?native->native_type:decode_duckdb_type(block.output_schema[i].type);
+        // Ordinary columns keep PG's selected type. Only an existing native
+        // return bridge uses the common type bound from both actual children.
+        if (!value->data_type().EqualsIncludingCollation(target) ||
+                (native && !(c::AnnotatedType(value->data_type(),value->type_annotations())==*native))) {
+            require(value->data_type()!=d::LogicalType::HUGEINT || native.has_value(),
                 "Catalyst native HUGEINT set alignment requires common-type binding");
-            value=CatalystExpressionCompiler(connection_,c::AttributeSeq(output)).bind_cast(
-                c::NodeFactory<c::Cast>::make(access,value,target));
+            auto cast=c::NodeFactory<c::Cast>::make(access,value,target);
+            if(native)cast=cast->with_target_annotations(native->annotations);
+            value=CatalystExpressionCompiler(connection_,c::AttributeSeq(output)).bind_cast(cast);
         }
         projected.push_back(c::NodeFactory<c::Alias>::make(access,value,block.output_schema[i].name));
     }
@@ -231,8 +234,36 @@ c::LogicalPlan::Ptr Builder::build_set(const NativeQuery &query,const NativeQuer
     left_builder.outer_=outer_;right_builder.outer_=outer_;
     left_builder.outer_.push_back({this,block_id_,{}});
     right_builder.outer_.push_back({this,block_id_,{}});
-    auto left=align_set_branch(block,left_builder.build_block(query,block.left));
-    auto right=align_set_branch(block,right_builder.build_block(query,block.right));
+    auto left=left_builder.build_block(query,block.left);
+    auto right=right_builder.build_block(query,block.right);
+    const auto left_output=left->output(),right_output=right->output();
+    const auto width=block.output_schema.size();
+    require(left_output.size()==width && right_output.size()==width,"Catalyst ingress set branch width");
+    std::vector<std::optional<c::AnnotatedType>> native_targets(width);
+    if(block.kind==NativeQueryKind::UnionAll) {
+        const auto &left_schema=query.native_blocks.at(block.left-1).output_schema;
+        const auto &right_schema=query.native_blocks.at(block.right-1).output_schema;
+        require(left_schema.size()==width && right_schema.size()==width,"Catalyst ingress set declared branch width");
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
+        for(size_t i=0;i<width;++i) {
+            const auto bridged=[&](const c::AttributePtr &attribute,const ColumnField &declared) {
+                return attribute->data_type()==d::LogicalType::HUGEINT &&
+                    decode_duckdb_type(declared.type)==d::LogicalType::DECIMAL(38,0);
+            };
+            const bool left_bridge=bridged(left_output[i],left_schema[i]),right_bridge=bridged(right_output[i],right_schema[i]);
+            if(!left_bridge && !right_bridge)continue;
+            require((left_output[i]->data_type()!=d::LogicalType::HUGEINT || left_bridge) &&
+                (right_output[i]->data_type()!=d::LogicalType::HUGEINT || right_bridge),
+                "native UNION ALL branch has an invalid public return bridge");
+            const auto target=compiler.find_set_operation_type({
+                c::AnnotatedType(left_output[i]->data_type(),left_output[i]->type_annotations()),
+                c::AnnotatedType(right_output[i]->data_type(),right_output[i]->type_annotations())},true);
+            require(target.has_value(),"native UNION ALL return bridge has no common type");
+            native_targets[i].emplace(*target);
+        }
+    }
+    left=align_set_branch(block,left,native_targets);
+    right=align_set_branch(block,right,native_targets);
     c::LogicalPlan::Ptr result;
     // Fixed Spark set-operation mapping. ALL is carried by the real nodes;
     // unsupported execution remains a downstream qualification failure.

@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/master/execution_preparation.hpp"
+#include "lemo/query/execution_preparation.hpp"
 #include "lemo/plan/physical_lowering.hpp"
 
 namespace lemo::runtime_filter {

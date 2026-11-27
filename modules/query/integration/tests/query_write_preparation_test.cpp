@@ -7,7 +7,9 @@ static_assert(!Complete<lemo::CatalogClient>::value && !Complete<lemo::CatalogSt
     !Complete<lemo::NativePlanningRuntime>::value, "write preparation must hide its implementation collaborators");
 #include "lemo/cli/query_preparation.hpp"
 #include "lemo/cli/fixed_sources.hpp"
-#include "lemo/master/query_service.hpp"
+#include "lemo/query/query_error.hpp"
+#include "lemo/query/query_result.hpp"
+#include "lemo/query/write_execution.hpp"
 #include <iostream>
 #include <vector>
 namespace {

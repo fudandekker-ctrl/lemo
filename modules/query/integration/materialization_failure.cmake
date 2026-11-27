@@ -2,4 +2,4 @@
 lemo_module(lemo_materialization_failure modules/query/integration/src/native_materialization_failure.cpp)
 target_link_libraries(lemo_materialization_failure
   PUBLIC lemo_query_integration_headers lemo_catalyst_analysis
-  PRIVATE lemo_master_headers lemo_worker_client lemo_executor lemo_transport)
+  PRIVATE lemo_query_execution_contracts lemo_worker_client lemo_executor lemo_transport)

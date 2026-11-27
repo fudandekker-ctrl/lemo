@@ -3,7 +3,7 @@
 #include "lemo/worker/client.hpp"
 #include "lemo/transport/grpc.hpp"
 #include "lemo/executor/executor.hpp"
-#include "lemo/master/query_service.hpp"
+#include "lemo/query/query_error.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <filesystem>
 #include <any>

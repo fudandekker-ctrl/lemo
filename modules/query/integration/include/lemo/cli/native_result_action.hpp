@@ -1,6 +1,7 @@
 #pragma once
-#include "lemo/master/native_job.hpp"
-#include "lemo/master/coordinator.hpp"
+#include "lemo/query/native_job.hpp"
+#include "lemo/query/query_result.hpp"
+#include "lemo/query/compiled_query.hpp"
 #include "lemo/execution/adaptive/materialization_future.hpp"
 
 namespace lemo {

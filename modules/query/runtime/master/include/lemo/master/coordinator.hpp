@@ -4,7 +4,9 @@
 #include "lemo/master/scheduling.hpp"
 #include "lemo/master/stage_outputs.hpp"
 #include "lemo/plan/plan.hpp"
-#include "lemo/master/compiled_query.hpp"
+#include "lemo/query/compiled_query.hpp"
+#include "lemo/query/query_result.hpp"
+#include "lemo/query/write_execution.hpp"
 #include <atomic>
 #include <memory>
 
@@ -12,29 +14,6 @@ namespace lemo {
 class AdaptiveMaterializationObserver;
 class TaskSchedulerImpl;
 class ValidatedAdaptivePlan;
-struct RemoteResultFile {
-    TaskIdentity identity;
-    uint32_t output = 0;
-    Endpoint owner;
-    std::string incarnation, key;
-    uint64_t bytes = 0;
-    std::string sha256;
-    std::string archive_worker; // Stable owner for retained results across process incarnations.
-};
-enum class QueryResultDelivery { LocalFile, RemotePartitions };
-// Published query output. Remote references retain their Worker leases; local
-// delivery owns the published file. Remote consumers renew/release Worker leases.
-// Neither form authorizes table commit.
-struct DeliveredQueryResult {
-    std::filesystem::path artifact; // Local delivery only.
-    std::vector<RemoteResultFile> remote_files;
-    // Local payload fingerprint, or deterministic in-memory remote metadata fingerprint.
-    uint64_t bytes = 0;
-    std::string sha256;
-    bool sealed_empty = false; // Validated zero-task result, not a missing payload.
-};
-using TableAttemptObserver = std::function<void(const TaskSpec &, const SchedulingWorker &, const ResultManifest *,
-                                                const std::optional<SchedulingWorker> &, int, const CancellationContext &)>;
 class NetworkCoordinator {
 public:
     NetworkCoordinator(std::filesystem::path job, NetworkOptions options, SchedulingHooks scheduling,

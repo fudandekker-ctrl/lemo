@@ -1,6 +1,6 @@
 #pragma once
 
-#include <chrono>
+#include "lemo/query/execution_preparation.hpp"
 #include <algorithm>
 #include <optional>
 #include <stdexcept>
@@ -10,8 +10,8 @@ namespace lemo {
 // TaskSet or output selection. A callback may request a delay, not a dispatch.
 class OptionalPreparation {
 public:
-    using Clock = std::chrono::steady_clock;
-    using Time = Clock::time_point;
+    using Clock = PreparationClock;
+    using Time = PreparationTime;
 
     explicit OptionalPreparation(std::chrono::milliseconds limit = std::chrono::milliseconds(1000))
         : limit_(limit) {

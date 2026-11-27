@@ -1081,6 +1081,31 @@ void run_aggregate(const Directory &directory) {
         check_window_bag(compiled,"("+left+")"+operation+"("+right+")");
     }
 
+    // Native return types stay inside UNION ALL; the independent SQL oracle
+    // applies the public DECIMAL bridge only after the complete native bag.
+    for(unsigned profile=0;profile<10;++profile) {
+        auto query=test::union_native_bridge_query(fixed,profile);
+        const auto plan_id=serial+6100;
+        auto compiled=application.compile(query,{{"union_bridge",fixed}},set_conf(false,false),set_configuration(false),
+            {p::PlanId(plan_id),0},p::SessionId(plan_id+1000),[]{},query.native_blocks[query.native_root-1].output_schema);
+        const auto branch=[&](bool raw,bool missing,bool decimal,bool filtered) {
+            const auto group=profile==7?"CAST(grp AS DOUBLE)":"grp";
+            const auto window=std::string("sum(value) OVER (")+(profile==9?"":"PARTITION BY grp ")+
+                "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
+            const auto value=!raw?window:missing?std::string("CAST(NULL AS BIGINT)"):
+                decimal?std::string("CAST(value AS DECIMAL(38,0))"):std::string("value");
+            return std::string("SELECT ")+group+" AS g,"+value+" AS w FROM "+scan+
+                (filtered?(profile==8?" WHERE value>100000":" WHERE value>15"):"");
+        };
+        auto native="("+branch(profile==2,false,false,false)+") UNION ALL ("+
+            branch(profile==1 || profile==3 || profile==6,profile==3,profile==6,true)+")";
+        if(profile==4)native="("+native+") UNION ALL ("+branch(false,false,false,false)+")";
+        const auto expected=profile==5?
+            "SELECT CAST(w AS DECIMAL(38,0)),g,CAST(w AS DECIMAL(38,0)) FROM ("+native+") united WHERE w>10":
+            "SELECT g,CAST(w AS DECIMAL(38,0)) FROM ("+native+") united";
+        check_window_bag(compiled,expected);
+    }
+
     // Derived Window -> SHJ/SMJ. The oracle evaluates the original source
     // bags independently; it never consumes the compiler's chosen Join plan.
     for(bool hash:{false,true})for(unsigned profile=0;profile<11;++profile)
