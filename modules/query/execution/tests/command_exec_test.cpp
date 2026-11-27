@@ -35,6 +35,7 @@
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
 #include "lemo/execution/datasources/v2/alter_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_table_exec.hpp"
+#include "lemo/execution/datasources/v2/replace_table_exec.hpp"
 #include "lemo/catalyst/current_user_context.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
@@ -1504,6 +1505,103 @@ void create_table_definition(Borrow<Session> session) {
     }
     check(catalog->calls == 0, "definition construction, property conversion, clone and mock do not call catalog metadata");
 }
+class DefinitionInvalidateTableCache final : public e::datasources::v2::InvalidateTableCacheFunction3 {
+    using Fields = c::PlanningFields<cppgc::Member<const c::TableCatalog>, cppgc::Member<const c::Table>,
+        c::QualifiedNative<std::shared_ptr<const c::Identifier>>, bool>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<DefinitionInvalidateTableCache>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<c::TableCatalog> catalog, c::Table::Ptr table,
+            std::shared_ptr<const c::Identifier> identifier, bool fail = false) {
+        return {Fields(std::make_tuple(access.member(catalog), access.member(table), c::qualify_native(std::move(identifier)), fail))};
+    }
+public:
+    DefinitionInvalidateTableCache(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : InvalidateTableCacheFunction3(access), fields_(std::move(args.fields)) {}
+    Borrow<c::TableCatalog> captured_catalog() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
+    c::Table::Ptr captured_table() const { return e::CurrentAccess::get().local(fields_.get<1>()); }
+    void apply(Borrow<c::TableCatalog> catalog, c::Table::Ptr table, std::shared_ptr<const c::Identifier> identifier) const override {
+        auto access = e::CurrentAccess::get();
+        check(access.same_identity(catalog, captured_catalog()) && access.same_identity(table, captured_table()) && identifier &&
+            identifier->equals(*fields_.get<2>().get()), "typed invalidation callback receives catalog, actual old Table and Identifier in source order");
+        ++calls;
+        if (fields_.get<3>()) throw std::runtime_error("invalidation fixture failure");
+    }
+    void Trace(cppgc::Visitor *visitor) const override { InvalidateTableCacheFunction3::Trace(visitor); fields_.Trace(visitor); }
+    mutable int calls = 0;
+private:
+    Fields fields_;
+};
+void replace_table_definition(Borrow<Session> session) {
+    using Replace = e::datasources::v2::ReplaceTableExec;
+    using Callback = e::datasources::v2::InvalidateTableCacheFunction3;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Replace>);
+    static_assert(std::is_base_of_v<e::PlanningHeapObject, Callback> && !std::is_base_of_v<e::SparkPlan, Callback>);
+    static_assert(std::is_same_v<decltype(std::declval<const Callback &>().apply(std::declval<Borrow<c::TableCatalog>>(),
+        std::declval<c::Table::Ptr>(), std::declval<std::shared_ptr<const c::Identifier>>())), void>);
+    auto access = e::CurrentAccess::get();
+    auto catalog = make<DefinitionTableCatalog>("catalog");
+    auto capability = access.cast<const c::TableCatalog>(catalog);
+    auto old_table = make<DefinitionTable>("old_table");
+    auto ident = c::Identifier::of({"nested", ""}, "T");
+    auto invalidate = make<DefinitionInvalidateTableCache>(capability, old_table, ident);
+    auto other_invalidate = make<DefinitionInvalidateTableCache>(capability, old_table, ident);
+    check(invalidate->to_string() == "<function3>" && invalidate->captured_catalog() == capability &&
+        invalidate->captured_table() == old_table, "typed Function3 retains traced graph captures and source default rendering");
+    auto column = c::Column::create(access, "a", c::AnnotatedType(d::LogicalType::INTEGER), true);
+    auto columns = make<c::ColumnArray>(c::ColumnArray::Values{column});
+    auto ref = make<c::connector::FieldReference>(std::vector<std::string>{"a"});
+    auto transform = make<c::connector::ApplyTransform>("identity", c::connector::Expression::Children{ref});
+    Replace::Partitioning partitioning{transform, transform};
+    auto spec = make<c::TableSpec>(c::TableSpec::Properties{{"kept", "yes"}, {"owner", "spoofed"}}, std::optional<std::string>("parquet"),
+        c::TableSpec::Properties{{"k", "v"}}, std::optional<std::string>{}, std::optional<std::string>(""),
+        std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    c::CurrentUserContext::Scope alice(std::string("pg_alice"));
+    auto plan = make<Replace>(session, capability, ident, columns, partitioning, spec, false, invalidate);
+    check(plan->node_name() == "ReplaceTable" && plan->catalog() == capability && plan->ident()->equals(*ident) && plan->columns() == columns &&
+        plan->partitioning() == partitioning && plan->table_spec() == spec && !plan->or_create() && plan->invalidate_cache() == invalidate,
+        "ReplaceTableExec keeps seven raw source fields and direct LeafV2 shape independently of CreateTableExec");
+    check(plan->table_properties().at("owner") == "pg_alice" && plan->table_properties().at("provider") == "parquet" &&
+        plan->table_properties().at("option.k") == "v" && plan->table_properties().at("comment").empty(),
+        "ReplaceTable eagerly applies the shared source property conversion before execution");
+    check(plan->children().empty() && plan->output().empty() && plan->produced_attributes().empty() && plan->references().empty() &&
+        plan->expressions().empty() && plan->metrics().empty() && plan->output_ordering().empty() && plan->required_child_distribution().empty(),
+        "ReplaceTable adds no physical inputs, expressions, metrics or ordering defaults");
+    auto same = make<Replace>(session, capability, c::Identifier::of({"nested", ""}, "T"), columns, partitioning, spec, false, invalidate);
+    check(same->fast_equals(*plan) && same->hash_code() == plan->hash_code(), "source Identifier value equality and raw fields form structural identity");
+    auto other_callback = make<Replace>(session, capability, ident, columns, partitioning, spec, false, other_invalidate);
+    auto or_create = make<Replace>(session, capability, ident, columns, partitioning, spec, true, invalidate);
+    auto other_array = make<Replace>(session, capability, ident, columns->clone(), partitioning, spec, false, invalidate);
+    auto other_parts = make<Replace>(session, capability, ident, columns, Replace::Partitioning{transform}, spec, false, invalidate);
+    check(!other_callback->fast_equals(*plan) && !or_create->fast_equals(*plan) && !other_array->fast_equals(*plan) && !other_parts->fast_equals(*plan),
+        "callback/array identities, partition sequence and orCreate flag remain distinct case fields");
+    {
+        c::CurrentUserContext::Scope bob(std::string("pg_bob"));
+        auto copied = access.cast<const Replace>(plan->clone());
+        check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->columns() == columns &&
+            copied->invalidate_cache() == invalidate && copied->session() == session && copied->table_properties().at("owner") == "pg_bob" &&
+            plan->table_properties().at("owner") == "pg_alice", "clone retains raw references but recomputes eager owner outside source case key");
+        columns->update(0, c::Column::create(access, "new", c::AnnotatedType(d::LogicalType::VARCHAR), false));
+        check(copied->columns()->apply(0) == plan->columns()->apply(0), "clone shares mutable Column array slots as source Array does");
+    }
+    size_t visits = 0;
+    auto unchanged = plan->map_expressions([&](c::Expression::Ptr expression) { ++visits; return expression; });
+    check(visits == 0 && unchanged->fast_equals(*plan), "metadata descriptors and callback are opaque to expression traversal");
+    for (auto candidate : std::vector<e::SparkPlan::Ptr>{plan, or_create}) {
+        bool unsupported = false;
+        try { candidate->execute_collect(); } catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()) == "ReplaceTableExec execution is not implemented (definition-only translation)";
+        }
+        check(unsupported, "ReplaceTable mock rejects for either orCreate value before invalidation, drop or create");
+    }
+    check(catalog->calls == 0 && invalidate->calls == 0 && other_invalidate->calls == 0 &&
+        old_table->schema_reads == 0 && old_table->property_reads == 0, "definition/copy/mock do not query provider or invalidate caches");
+    invalidate->apply(capability, old_table, ident);
+    check(invalidate->calls == 1, "separate callback definition can receive its actual three typed arguments");
+    auto failing = make<DefinitionInvalidateTableCache>(capability, old_table, ident, true);
+    rejects<std::runtime_error>([&] { failing->apply(capability, old_table, ident); });
+    check(failing->calls == 1, "typed callback does not swallow invocation failure");
+    rejects<std::invalid_argument>([&] { make<Replace>(session, capability, ident, columns, partitioning, spec, false, Callback::Ptr{}); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -1526,6 +1624,7 @@ void contracts(){
     rename_table_definition(session);
     alter_table_definition(session);
     create_table_definition(session);
+    replace_table_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);

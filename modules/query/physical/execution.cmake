@@ -78,6 +78,7 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/datasources/v2/drop_index_exec.cpp
   modules/query/execution/src/datasources/v2/merge_rows_exec.cpp
   modules/query/execution/src/datasources/v2/create_table_exec.cpp
+  modules/query/execution/src/datasources/v2/replace_table_exec.cpp
   modules/query/execution/src/datasources/v2/create_index_exec.cpp
   modules/query/execution/src/datasources/v2/delete_from_table_exec.cpp
   modules/query/execution/src/datasources/v2/alter_table_exec.cpp
