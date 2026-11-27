@@ -596,6 +596,29 @@ HAVING 沿 Aggregate 输出绑定；key-only 分组、未公开引用的聚合�
 多参数位序、普通分组零值、全局空输出与非法参数的结构断言源码。
 仅静态审查，不编译、不运行测试；下游执行和 AQE 未在本单元验证。
 
+<a id="bound-first-last-value"></a>
+### First/Last value 的标准映射
+
+固定 Spark FunctionRegistry 将 first_value/last_value 分别注册为 First/Last 别名，
+不要求另一个值窗口关系节点。本 adapter 复用已有原生 First/Last 定义，并用标准
+AggregateExpression 放入 Window；PG 固定为 RESPECT NULLS，显式绑定 ignore_nulls=false。
+参数保留调用内，不能为了接线把值表达式提到更早的 Project。当前接入既有基本
+ROWS/RANGE 前缀与整分区帧，RANGE 前缀保 peer，整分区两种帧等价表示；特殊帧仍归 LP-BOUND-09。
+结果继承参数的实际 native 类型/注释，SUM 内部 HUGEINT 不提前变为公开 DECIMAL；
+复用最终公开类型桥，各公开 Alias 保独立身份。不扩 ordinary Aggregate 的 PG 函数白名单。
+
+实读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+`FunctionRegistry.scala` 别名、`FirstLastTestSuite.scala` 的 NULL/空状态断言；
+PG 17.4 / `REL_17_4` 的 `windowfuncs.c::window_first_value/window_last_value`
+按 frame head/tail 取值并保 NULL 的合同；本地 `bind_native_first/last`、NULL policy
+认证与 `compile_native_basic_window_expression` 已核读。采用现有绑定，不迁移逐行状态算法。
+
+这项对账收回“六个值窗口函数统一需要新 provider”的草稿假设：first/last_value 无需
+新增类；NthValue/LeadLag/NTile 的固定 offset/buckets 与 PG 动态、NULL、默认值求值差异
+继续独立核对，不以这两个别名接通替代剩余四个函数或完整 frame 家族。
+`first_last_value_lp_ingress` 补类型、NULL policy、frame、参数位置、重复别名和内部返回桥
+结构断言源码；未编译、未运行测试或验证 PP/执行的求值行为。
+
 <a id="bound-window-functions"></a>
 ### Window 标准函数与聚合 FILTER
 
@@ -921,7 +944,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 |---|---|---|
 | CTERelationDef.materialized | Spark 原节点无 mandatory fence；PG 共享/强制物化语义仍用 WithCTE/Def/Ref，仅需保 fence，不能由 adapter 选执行阶段 | 必要差异已按固定源码核对；fence 与两个重写保护已接线 LP-BOUND-16，运行及完整共享表达式组合未验 |
 | BoundIntegerSeries | 标准 Range 终点排除、PG inclusive；参数 NULL、零步长/溢出及 ordinality 也不能靠 Range 名称推定等价；标准 Generate 可承载 provider Generator | 有具体差异依据；仅定义+接线，仍须对账标准组合可覆盖的范围，未证明此扩展对任意表函数成立 |
-| BoundValueWindow | 标准 Window 已存在；现有 First/Last 与 NthValue/LeadLag/NTile 可复用，后几者的 foldable-control 合同与 PG 动态控制不同 | 本轮统一 provider 类接了六函数，但“六函数都必须新类”未证明；先区分标准节点可覆盖子集与确需扩展的动态/NULL 控制，再决定收敛方式 |
+| BoundValueWindow | 标准 Window 已存在；First/Last 可按固定 registry 别名直接绑定；NthValue/LeadLag/NTile 的固定控制合同与 PG 动态/NULL 控制不同 | LP-BOUND-19 已让 first/last_value 走标准 AggregateExpression，不需统一 provider；其余四函数的标准子集与控制差异继续单独收敛，草稿不视为已交付 |
 | BoundWindowFrame / BoundCalendarOffset | 标准 SpecifiedWindowFrame 有 ROWS/RANGE；PG GROUPS/EXCLUDE、动态偏移不同；月份/天/微秒不等同固定时长；普通帧/算术已有标准表达式 | 本轮保留完整描述；尚未证明所有新类/所有分支都是最小扩展，标准 ROWS/RANGE/interval 算术可复用部分需重新划界 |
 | Window 的 aggregate FILTER | AggregateExpression 已有 FILTER 字段；Spark ExtractWindowExpressions 拒绝该形状，PG 支持且不能先过滤 Window 输入行 | 属 PG 表达式准入差异，无需新关系节点；LP-BOUND-18 用标准字段保 FILTER 与参数作用域，运行/全部表达式等价未验 |
 | PG int8 LIMIT/OFFSET | 标准三个关系节点均已有表达式字段；默认 Spark Analyzer int4，不等于 LP 只能容纳 int4 | 本轮 native Analyzer profile 是准入适配；不授权本次连带修改后继 EliminateLimits/PP，不把那些未接当成本目标缺口 |
@@ -949,6 +972,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 证据缺口；扩展最小性 | 三个本轮 provider 定义及 frame API 已写，但标准组合替代与精确必要子集未完成 | 按上节逐类核最小性，保留必要差异、收回不必要扩展，再作为独立算子单元发布 |
+| LP-BOUND-19 | 已接线；first/last_value 标准映射，运行未验 | 复用 Spark First/Last 别名与已有原生绑定，固定 RESPECT NULLS；参数保调用内、基本 ROWS/RANGE 前缀与整分区帧、实际返回类型及公开桥保留 | 结构断言覆盖多类型、重复公开别名、NULL policy、参数位置与 SUM 的内部 HUGEINT；特殊帧与其余四种值窗口仍归 LP-BOUND-09 |
 | LP-BOUND-18 | 已接线；Window 函数表达，运行未验 | 标准 PercentRank/CumeDist 保 DOUBLE 和所需 ROWS/RANGE peer 帧；复用 ordinary Aggregate 的 24 名 canonical 注册及 AggregateExpression.FILTER，参数不提前越过 FILTER 求值 | 结构断言覆盖两种分数排名有序/无序、统计/布尔/回归聚合及 FILTER；PG OID/名称/类型白名单仍有 LP-BOUND-07，值导航与特殊帧归 LP-BOUND-09 |
 | LP-BOUND-17 | 已接线；Window 输入与键，运行未验 | OneRowRelation 可作 child；非恒定计算键用 Project 提取、确定性键复用，常量原样保留；无 ORDER 排名用内部常量顺序；不在入口编译完整 task-local Window | 结构断言含无 FROM/三种排名、计算键重复/方向/NULL、隐藏键恢复与无序聚合帧；函数/完整帧与易变描述仍归 LP-BOUND-07/09/10 |
 | LP-BOUND-16 | 已接线；materialized CTE，运行未验 | 复用现有 materialized 描述与标准 WithCTE/Def/Ref；仅扩 Def fence，按词法 owner 实例共享、各引用新身份；PG volatile 即使 NOT MATERIALIZED 也保共享 | 结构断言含双引用、重复 owner、祖先 owner、非物化对照，及内联/下推/复制/规范化 fence；递归和表达式全集分别保 LP-BOUND-06/07 |

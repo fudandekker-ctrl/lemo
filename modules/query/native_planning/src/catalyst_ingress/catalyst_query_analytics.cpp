@@ -73,11 +73,13 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         const bool ranking=call.function=="row_number" || call.function=="rank" || call.function=="dense_rank" ||
             call.function=="percent_rank" || call.function=="cume_dist";
         const bool aggregate=is_native_aggregate(call.function);
-        require(aggregate || (ranking && call.arguments.empty() && !call.filter),
-            "Catalyst ingress Window requires a canonical ranking or native aggregate instruction");
+        const bool first_last=call.function=="first_value" || call.function=="last_value";
+        require(aggregate || (first_last && call.arguments.size()==1 && !call.filter) ||
+            (ranking && call.arguments.empty() && !call.filter),
+            "Catalyst ingress Window requires a canonical ranking, first/last value or native aggregate instruction");
         require(ranking || ((call.frame_unit==NativeWindowFrameUnit::Rows || call.frame_unit==NativeWindowFrameUnit::Range) &&
             call.start==NativeWindowBoundary::UnboundedPreceding &&
-            (call.end==NativeWindowBoundary::CurrentRow || (aggregate && call.end==NativeWindowBoundary::UnboundedFollowing)) &&
+            (call.end==NativeWindowBoundary::CurrentRow || ((aggregate || first_last) && call.end==NativeWindowBoundary::UnboundedFollowing)) &&
             call.exclusion==NativeWindowExclusion::NoOthers && !call.start_offset && !call.end_offset &&
             !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar),
             "Catalyst ingress Window requires a basic whole-partition or prefix frame without offsets or exclusion");
@@ -124,6 +126,15 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             function=bind_native_ranking_window(connection_,raw);
             require(function->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
                 "Catalyst ingress ranking Window result type disagrees with PG descriptor");
+        } else if(first_last) {
+            // Spark registers first_value/last_value as First/Last aliases.
+            // PG always respects NULLs. Keep the value expression inside the
+            // call instead of introducing eager child-Project evaluation.
+            const auto value=scalar(call.arguments[0],input);
+            const auto native=call.function=="first_value"?bind_native_first(connection_,value,false):
+                bind_native_last(connection_,value,false);
+            function=c::NodeFactory<c::AggregateExpression>::make(access,native,c::AggregateMode::Complete,false,
+                std::optional<c::Expression::Ptr>{});
         } else {
             c::Expression::Children arguments;
             for(const auto &argument:call.arguments) {
@@ -142,7 +153,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         }
         // Only ranking has the PG prosupport ROWS/RANGE equivalence. For an
         // aggregate, retain RANGE peers; with no ORDER all rows are peers.
-        const bool whole=aggregate && (call.end==NativeWindowBoundary::UnboundedFollowing ||
+        const bool whole=(aggregate || first_last) && (call.end==NativeWindowBoundary::UnboundedFollowing ||
             (call.order.empty() && call.frame_unit==NativeWindowFrameUnit::Range));
         const auto unit=call.function=="cume_dist"?c::RangeFrame:
             (ranking || whole || call.frame_unit==NativeWindowFrameUnit::Rows?c::RowFrame:c::RangeFrame);
@@ -155,7 +166,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         // The LP carries bound functions and standard fields. Compiling a
         // whole task-local window is a later qualification responsibility.
         auto alias=c::NodeFactory<c::Alias>::make(access, expression,"__native_window_"+std::to_string(window_slots_.size()+1));
-        window_slots_.push_back(alias->to_attribute());if(aggregate)aggregate_window_slots_.insert(window_slots_.size());
+        window_slots_.push_back(alias->to_attribute());if(aggregate || first_last)aggregate_window_slots_.insert(window_slots_.size());
         outputs.push_back(alias);
         const auto type=c::window_function_type(function);
         const auto same_spec=[&](const Group &group) {

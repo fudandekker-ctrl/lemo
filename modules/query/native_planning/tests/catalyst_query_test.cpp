@@ -1503,6 +1503,62 @@ void window_terminal_ingress(d::Connection &connection) {
     foreign->integer=2;bad.native_blocks[0].order[0].expression=foreign;
     rejects([&]{build_readable_query(connection,bad);},"native window reference scope/signature");
 }
+void first_last_value_lp_ingress(d::Connection &connection) {
+    const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"text",{TypeKind::Varchar},true},
+        {63,"decimal",{TypeKind::Decimal,18,4},true}});
+    for(const auto &name:{"first_value","last_value"})for(const auto &field:{"k","text","decimal"})for(unsigned mode=0;mode<5;++mode) {
+        auto query=test::scan_query_fixture("frame_value",source);query.native_query_version=19;
+        const auto argument=test::query_column(query,1,field);
+        NativeQueryWindow call;call.function=name;call.type=argument->type;call.arguments={argument};
+        call.frame_unit=mode==0 || mode==2?NativeWindowFrameUnit::Rows:NativeWindowFrameUnit::Range;
+        if(mode<4)call.order={{test::query_column(query,1,"k"),false,false}};
+        if(mode==2 || mode==3)call.end=NativeWindowBoundary::UnboundedFollowing;
+        query.native_blocks[0].windows={call};auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type=call.type;
+        test::query_outputs(query,{{"value",marker},{"again",marker}});
+        const auto plan=build_catalyst_query(connection,query);size_t windows=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto window=planning_cast<const c::Window>(node)) {
+                ++windows;const auto alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
+                const auto expression=planning_cast<const c::WindowExpression>(alias->child());
+                const auto aggregate=planning_cast<const c::AggregateExpression>(expression->window_function());
+                const auto native=aggregate?planning_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):execution::PlanningBorrow<const c::NativeAggregateFunction>{};
+                check(native && native->binding_matches_input() && native->children().size()==1 && !aggregate->filter(),
+                    "first/last value uses the existing bound aggregate expression instead of a new value provider");
+                const auto policy=call.function=="first_value"?native_first_ignore_nulls(connection,*native):native_last_ignore_nulls(connection,*native);
+                check(policy && !*policy,"PG first/last value always retains RESPECT NULLS");
+                const auto frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+                check(frame && frame->frame_type()==(mode==1?c::RangeFrame:c::RowFrame),
+                    "first/last value retains prefix peers and equivalent whole-partition frames");
+                check(alias->nullable() && alias->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
+                    "nullable frame value preserves its native result type");
+            }
+        });
+        check(plan->resolved() && windows==1 && plan->output().size()==2 && plan->output()[0]->expr_id()!=plan->output()[1]->expr_id(),
+            "repeated first/last slot consumers keep separate public aliases");
+    }
+    auto expression=test::scan_query_fixture("frame_value_expression",source);expression.native_query_version=19;
+    NativeQueryWindow call;call.function="first_value";call.type={TypeKind::BigInt};
+    call.arguments={arithmetic_expression(ExpressionKind::Add,test::query_column(expression,1,"k"),integer_expression(INT64_MAX))};
+    call.frame_unit=NativeWindowFrameUnit::Range;expression.native_blocks[0].windows={call};
+    test::query_outputs(expression,{{"value",window_slot(1)}});
+    const auto plan=build_catalyst_query(connection,expression);size_t arguments=0;
+    plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+        for(const auto &value:node->expressions())value->foreach([&](const c::Expression::Ptr &child) {
+            if(planning_cast<const c::Add>(child)) {++arguments;check(bool(planning_cast<const c::Window>(node)),
+                "frame value argument is not moved to an eager child Project");}
+        });
+    });
+    check(arguments==1 && plan->resolved(),"frame value keeps its argument occurrence inside the call");
+    auto bridge=test::scan_query_fixture("frame_value_bridge",source);bridge.native_query_version=19;
+    auto &block=bridge.native_blocks[0];block.aggregation=true;block.aggregates={{"sum",{TypeKind::Decimal,38,0},{test::query_column(bridge,1,"k")},false,{}}};
+    call.type={TypeKind::Decimal,38,0};call.arguments={test::aggregate_reference(call.type,1)};block.windows={call};
+    auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type=call.type;test::query_outputs(bridge,{{"value",marker}});
+    const auto bridged=build_catalyst_query(connection,bridge);bool actual_type=false;
+    bridged->foreach([&](const c::LogicalPlan::Ptr &node) {
+        if(const auto window=planning_cast<const c::Window>(node))actual_type=window->window_expressions()[0]->data_type()==d::LogicalType::HUGEINT;
+    });
+    check(actual_type && bridged->output()[0]->data_type()==d::LogicalType::DECIMAL(38,0),"frame value inherits an aggregate's actual native type until final public export");
+}
 void window_function_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"x",{TypeKind::Double},true},
         {63,"y",{TypeKind::Double},true},{95,"flag",{TypeKind::Boolean},true}});
@@ -2220,7 +2276,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;
