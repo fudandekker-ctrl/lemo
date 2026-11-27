@@ -10,6 +10,7 @@
 
 namespace lemo {
 class TaskSchedulerImpl;
+class ValidatedAdaptivePlan;
 struct RemoteResultFile {
     TaskIdentity identity;
     uint32_t output = 0;
@@ -40,6 +41,8 @@ public:
         AsyncLogFile history = {});
     ~NetworkCoordinator();
     void attach_table_attempt_observer(TableAttemptObserver);
+    // Query-local test seam. A true result aborts only an admitted graph before its first write.
+    void attach_graph_install_abort_check(std::function<bool(const ValidatedAdaptivePlan &)>);
     void attach_lifecycle(std::shared_ptr<ExecutionLifecycle>);
     DeliveredQueryResult execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(const CompiledQuery &plan, QueryResultDelivery delivery);

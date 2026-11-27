@@ -1,7 +1,7 @@
 #include "lemo/common/environment.hpp"
 #pragma once
 #include "lemo/master/output_tracker.hpp"
-#include "lemo/protocol/remote_task.hpp"
+#include "lemo/protocol/worker_wire.hpp"
 #include <atomic>
 #include <charconv>
 #include <cstdlib>

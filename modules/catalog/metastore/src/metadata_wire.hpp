@@ -1,6 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #pragma once
-#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_model.hpp"
 #include "lemo/transport/value_wire.hpp"
 #include <transport.pb.h>
 namespace lemo::protobuf {

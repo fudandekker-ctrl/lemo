@@ -1,8 +1,8 @@
-#include "lemo/transport/detail/runtime.hpp"
+#include "lemo/transport/endpoint.hpp"
+#include "lemo/common/wire_text.hpp"
 
 namespace lemo {
-namespace fs = std::filesystem;
-using namespace transport_detail;
+using namespace wire_text;
 std::string Endpoint::str() const { return host + ":" + std::to_string(port); }
 Endpoint Endpoint::parse(const std::string &value) {
     auto split = value.rfind(':');

@@ -70,6 +70,7 @@ macro(lemo_register_foundation_tests_part_076)
 # Included in the root source scope; original ordering/conditions are preserved.
 
   add_executable(transport_rpc_test modules/foundation/transport/tests/rpc_test.cpp)
+  target_link_libraries(transport_rpc_test PRIVATE lemo_task_wire)
   target_link_libraries(transport_rpc_test PRIVATE lemo_transport lemo_cluster_client lemo_protocol lemo_master_headers)
   target_compile_options(transport_rpc_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME transport_rpc COMMAND transport_rpc_test)

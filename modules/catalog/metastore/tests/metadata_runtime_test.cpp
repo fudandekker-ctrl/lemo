@@ -1,3 +1,4 @@
+#include "lemo/catalog/metadata_client.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "service.hpp"
 #include "sqlite_write_transaction.hpp"

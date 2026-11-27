@@ -1,0 +1,216 @@
+--- a/src/include/duckdb/function/aggregate_state_layout.hpp
++++ b/src/include/duckdb/function/aggregate_state_layout.hpp
+@@ -119,16 +119,18 @@
+ //! SOURCE describes where the list's logical type comes from.
+ //! SOURCE may be a StateSortKey<ELEMENT_SOURCE, ORDER>, signalling that the linked list physically stores binary
+ //! sort keys (string_t): export decodes each element via CreateSortKeyHelpers, import re-encodes them.
+-template <class SOURCE>
++template <class SOURCE, bool EMPTY_AS_NULL = true, bool REJECT_NULL_ELEMENTS = false>
+ struct StateListType {
+ 	using SOURCE_TYPE = SOURCE;
++	static constexpr bool empty_as_null = EMPTY_AS_NULL;
++	static constexpr bool reject_null_elements = REJECT_NULL_ELEMENTS;
+ };
+ 
+ //! Detection trait: true when T is StateListType<SOURCE> for some SOURCE.
+ template <class T>
+ struct IsStateListType : std::false_type {};
+-template <class S>
+-struct IsStateListType<StateListType<S>> : std::true_type {};
++template <class S, bool E, bool R>
++struct IsStateListType<StateListType<S, E, R>> : std::true_type {};
+ 
+ //! Detection trait: true when STATE is itself a C++ primitive type mappable to a LogicalType via PrimitiveToLogicalType
+ template <class T>
+@@ -225,7 +227,7 @@
+ 	//! sort_key_order carries the ordering. Always appears as children[0] of an OPTIONAL_VALUE field.
+ 	SORT_KEY,
+ 	//! Linked list of values (stored as a LinkedList, see list_segment.hpp). field_offset = byte offset of the
+-	//! LinkedList. Exported as a LIST value; an empty linked list is exported as NULL.
++	//! LinkedList. Exported as a LIST value; empty lists are NULL unless the field policy overrides it.
+ 	//! The segment functions used to read/write the linked list live in AggregateStateField::list_functions.
+ 	LIST,
+ };
+@@ -250,6 +252,8 @@
+ 	ListSegmentFunctions list_functions;
+ 	//! For LIST: whether the linked list cannot contain NULL elements - importing a NULL element is an error
+ 	bool reject_null_elements = false;
++	//! For LIST: whether an empty linked list is exported as NULL rather than an empty LIST.
++	bool empty_list_as_null = true;
+ 
+ 	//! The alignment of this field when placed as a struct member, mirroring the C++ struct layout rules.
+ 	//! For OPTIONAL_VALUE the alignment is that of the wrapped value - the trailing is_set bool does not affect it.
+@@ -446,6 +450,8 @@
+ 		field.field_alignment = alignof(typename T::PHYSICAL_TYPE);
+ 	} else if constexpr (IsStateListType<T>::value) {
+ 		field.kind = AggregateFieldKind::LIST;
++		field.empty_list_as_null = T::empty_as_null;
++		field.reject_null_elements = T::reject_null_elements;
+ 		field.field_size = sizeof(LinkedList);
+ 		field.field_alignment = alignof(LinkedList);
+ 		using SRC = typename T::SOURCE_TYPE;
+--- a/src/include/duckdb/common/types/list_segment.hpp
++++ b/src/include/duckdb/common/types/list_segment.hpp
+@@ -76,8 +76,9 @@
+ 	idx_t Scan(ListSegmentScanState &state, Vector &result) const;
+ 
+ 	//! Build a LIST result vector from a set of linked lists - one per row, written at rows [offset, offset + count).
+-	//! Rows with an empty linked list (total_capacity == 0) are set to NULL.
+-	void BuildLists(const vector<LinkedList> &linked_lists, Vector &result, idx_t offset) const;
++	//! Empty linked lists are NULL by default; non-NULL collections may request empty LISTs.
++	void BuildLists(const vector<LinkedList> &linked_lists, Vector &result, idx_t offset,
++	                bool empty_as_null = true) const;
+ };
+ 
+ void GetSegmentDataFunctions(ListSegmentFunctions &functions, const LogicalType &type);
+--- a/src/common/types/list_segment.cpp
++++ b/src/common/types/list_segment.cpp
+@@ -698,7 +698,8 @@
+ 	scan_data(*this, state, NumericLimits<idx_t>::Maximum(), result, total_count);
+ }
+ 
+-void ListSegmentFunctions::BuildLists(const vector<LinkedList> &linked_lists, Vector &result, idx_t offset) const {
++void ListSegmentFunctions::BuildLists(const vector<LinkedList> &linked_lists, Vector &result, idx_t offset,
++                                     bool empty_as_null) const {
+ 	D_ASSERT(result.GetType().id() == LogicalTypeId::LIST);
+ 	const idx_t count = linked_lists.size();
+ 
+@@ -712,8 +713,12 @@
+ 		const auto rid = offset + i;
+ 		result_data[rid].offset = total_len;
+ 		if (linked_list.total_capacity == 0) {
+-			// empty linked list - set the result row to NULL
+-			mask.SetInvalid(rid);
++			// The caller owns the empty-collection policy; keep the original list default.
++			if (empty_as_null) {
++				mask.SetInvalid(rid);
++			} else {
++				mask.SetValid(rid);
++			}
+ 			result_data[rid].length = 0;
+ 			continue;
+ 		}
+--- a/src/function/aggregate_state_serialization.cpp
++++ b/src/function/aggregate_state_serialization.cpp
+@@ -145,13 +145,13 @@
+ 		if (element.kind != AggregateFieldKind::SORT_KEY) {
+ 			// elements are stored directly - build the result LIST vector from each state's linked list
+ 			// (BuildLists appends to the result's child, writing the list entries at [offset, offset + count))
+-			field.list_functions.BuildLists(linked_lists, result, offset);
++			field.list_functions.BuildLists(linked_lists, result, offset, field.empty_list_as_null);
+ 			break;
+ 		}
+ 		// the elements are sort keys: build the physically stored (BLOB) elements into a temporary LIST vector, then
+ 		// decode each sort key into the result child while rebuilding the result's list entries
+ 		Vector physical_list(LogicalType::LIST(LogicalType::BLOB), count);
+-		field.list_functions.BuildLists(linked_lists, physical_list, 0);
++		field.list_functions.BuildLists(linked_lists, physical_list, 0, field.empty_list_as_null);
+ 
+ 		// append to the result child, starting after any rows already written at a lower offset
+ 		idx_t child_offset = ListVector::GetListSize(result);
+@@ -270,7 +270,10 @@
+ 
+ 		RecursiveUnifiedVectorFormat child_data;
+ 		Vector::RecursiveToUnifiedFormat(*physical_child, child_data);
+-		const auto child_validity = logical_child.Validity();
++		UnifiedVectorFormat logical_child_format;
++		if (field.reject_null_elements) {
++			logical_child.ToUnifiedFormat(logical_child_format);
++		}
+ 		for (idx_t i = 0; i < count; i++) {
+ 			LinkedList linked_list;
+ 			const auto entry = values[i];
+@@ -278,7 +281,8 @@
+ 				if (field.reject_null_elements) {
+ 					const auto &list_entry = entry.GetValue();
+ 					for (idx_t child_idx = 0; child_idx < list_entry.length; child_idx++) {
+-						if (!child_validity.IsValid(list_entry.offset + child_idx)) {
++						const auto logical_index = logical_child_format.sel->get_index(list_entry.offset + child_idx);
++						if (!logical_child_format.validity.RowIsValid(logical_index)) {
+ 							throw InvalidInputException(
+ 							    "Invalid aggregate state - the list cannot contain NULL values");
+ 						}
+--- a/extension/core_functions/aggregate/nested/list.cpp
++++ b/extension/core_functions/aggregate/nested/list.cpp
+@@ -1,10 +1,12 @@
+ #include "duckdb/function/aggregate/list_aggregate.hpp"
+ #include "core_functions/aggregate/nested_functions.hpp"
++#include <type_traits>
+ 
+ namespace duckdb {
+ 
+ namespace {
+ 
++template <bool EMPTY_AS_NULL>
+ void ListFinalize(Vector &states_vector, AggregateFinalizeInputData &aggr_input_data, Vector &result, idx_t count,
+                   idx_t offset) {
+ 	auto states = states_vector.Values<ListAggState *>();
+@@ -19,20 +21,40 @@
+ 	for (idx_t i = 0; i < count; i++) {
+ 		linked_lists.push_back(states[i].GetValue()->linked_list);
+ 	}
+-	functions.BuildLists(linked_lists, result, offset);
++	functions.BuildLists(linked_lists, result, offset, EMPTY_AS_NULL);
+ }
+ 
++// Reuse the native list state and algorithms. Only the semantic descriptor
++// changes: empty states are valid [], and imported states cannot contain NULLs.
++struct CollectListAggState : ListAggState {
++	using STATE_TYPE = StateListType<StateReturnType, false, true>;
++};
++static_assert(std::is_standard_layout<CollectListAggState>::value, "native list state prefix layout");
++static_assert(sizeof(CollectListAggState) == sizeof(ListAggState), "native list state size");
++static_assert(alignof(CollectListAggState) == alignof(ListAggState), "native list state alignment");
+ } // namespace
+ 
+ AggregateFunction ListFun::GetFunction() {
+ 	auto func = AggregateFunction(
+ 	    {}, LogicalType::LIST(LogicalType::TEMPLATE("T")), AggregateFunction::StateSize<ListAggState>,
+ 	    AggregateFunction::StateInitialize<ListAggState, ListFunction>, ListUpdateFunction<>,
+-	    ListCombineFunction<ListFunction>, ListFinalize, ListClusterUpdate<>, nullptr, nullptr, nullptr);
++	    ListCombineFunction<ListFunction>, ListFinalize<true>, ListClusterUpdate<>, nullptr, nullptr, nullptr);
+ 	func.GetSignature().AddParameter("arg", LogicalType::TEMPLATE("T"));
+ 	AggregateFunction::WireStructStateType<ListAggState>(func);
+ 
+ 	return func;
+ }
+ 
++AggregateFunction CollectListFun::GetFunction() {
++	auto func = AggregateFunction(
++	    {}, LogicalType::LIST(LogicalType::TEMPLATE("T")), AggregateFunction::StateSize<CollectListAggState>,
++	    AggregateFunction::StateInitialize<CollectListAggState, ListFunction>, ListUpdateFunction<true>,
++	    ListCombineFunction<ListFunction>, ListFinalize<false>, ListClusterUpdate<true>, nullptr, nullptr, nullptr);
++	func.GetSignature().AddParameter("arg", LogicalType::TEMPLATE("T"));
++	func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
++	func.SetFallible();
++	AggregateFunction::WireStructStateType<CollectListAggState>(func);
++	return func;
++}
++
+ } // namespace duckdb
+--- a/extension/core_functions/aggregate/nested/functions.json
++++ b/extension/core_functions/aggregate/nested/functions.json
+@@ -15,6 +15,13 @@
+         "type": "aggregate_function"
+     },
+     {
++        "name": "collect_list",
++        "parameters": "arg",
++        "description": "Collects non-NULL values, returning an empty list for empty input.",
++        "example": "collect_list(A)",
++        "type": "aggregate_function"
++    },
++    {
+         "name": "list",
+         "parameters": "arg",
+         "description": "Returns a LIST containing all the values of a column.",
+--- a/src/include/duckdb/main/extension_entries.hpp
++++ b/src/include/duckdb/main/extension_entries.hpp
+@@ -282,6 +282,7 @@
+     {"collate_zh_sg", "icu", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"collate_zh_tw", "icu", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"collate_zu", "icu", CatalogType::SCALAR_FUNCTION_ENTRY},
++    {"collect_list", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"corr", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"cos", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"cosh", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},

@@ -1,3 +1,4 @@
+#include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_maintenance.hpp"
 #include "lemo/cli/metadata_execution.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"

@@ -488,13 +488,13 @@ lemo_label_tests(e2e
   pg_native_analyzer pg_native_default pg_native_generators pg_native_insert pg_native_lifecycle
   pg_native_query pg_native_relations pg_native_set_scope pg_native_sql_udf pg_native_subqueries
   pg_native_values pg_native_with_ties pg_network_frontend pg_quantified_subquery pg_resident
-  pg_resident_shared_aqe_recovery pg_resident_shared_aqe_rejection
+  pg_resident_shared_aqe_recovery pg_resident_shared_aqe_rejection pg_resident_shared_aqe_install_abort pg_resident_shared_aqe_install_cancel
   pg_resident_blob pg_resident_catalog pg_resident_integer_types pg_resident_temporal pg_resident_timestamp
   pg_resident_uuid pg_sql_udf pg_window_frames pg_window_initialization pg_window_prefix
   pg_window_values
 )
 lemo_label_tests(engineering
-  query_compilation_api native_read_api
+  query_compilation_api native_read_api task_contracts metadata_model
   lemo_identity
   module_boundaries
 )
@@ -573,7 +573,7 @@ lemo_label_tests(frontend
   pg_internal pg_lag_lead pg_lazy_offset pg_native_analyzer pg_native_default
   pg_native_generators pg_native_insert pg_native_lifecycle pg_native_query pg_native_relations
   pg_native_set_scope pg_native_sql_udf pg_native_subqueries pg_native_values pg_native_with_ties
-  pg_network_frontend pg_quantified_subquery pg_resident pg_resident_shared_aqe_recovery pg_resident_shared_aqe_rejection pg_resident_blob pg_resident_catalog
+  pg_network_frontend pg_quantified_subquery pg_resident pg_resident_shared_aqe_recovery pg_resident_shared_aqe_rejection pg_resident_shared_aqe_install_abort pg_resident_shared_aqe_install_cancel pg_resident_blob pg_resident_catalog
   pg_resident_integer_types pg_resident_temporal pg_resident_timestamp pg_resident_uuid pg_sql_udf
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
@@ -1048,6 +1048,7 @@ lemo_label_tests(plan
   typed_execution shared_shuffle
 )
 lemo_label_tests(protocol
+  task_contracts metadata_model
   log_record
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution

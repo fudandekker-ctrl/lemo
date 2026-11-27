@@ -1,6 +1,6 @@
 #pragma once
 #include "warehouse.hpp"
-#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_model.hpp"
 #include <iceberg/manifest/manifest_entry.h>
 #include <iceberg/schema.h>
 #include <iceberg/partition_spec.h>

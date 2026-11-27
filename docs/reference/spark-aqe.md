@@ -14,6 +14,10 @@ Spark 规划路径显式设置 `--query-exchange-reuse-enabled on` 后，普通�
 
 `pg_resident_shared_aqe_rejection` 使用同一条 SQL，在原有候选校验通过后注入一次拒绝。夹具核对拒绝回执、原图全部任务选中、新图零派发、原图零重试，以及 PG 与 DuckDB 完整行袋一致。注入点位于安装前，覆盖候选拒绝后的继续执行。
 
+`pg_resident_shared_aqe_install_abort` 沿用同一条 PG SQL。候选通过准入、Native Job 和 DAG 的安装准备以及物化围栏检查后，在第一次写入前中止一次。Coordinator 将本次安装报告为 `installed=false`，沿当前图继续调度。夹具核查新图零派发、旧图全部任务选中、共享 Shuffle 零补算及与 DuckDB 完整行袋一致。
+
+`pg_resident_shared_aqe_install_cancel` 在同一写入前位置暂停，等 Master 确认接受 PG CancelRequest 后释放暂停点。Coordinator 在写入前沿原取消路径退出。夹具核对 PG 的 SQLSTATE `57014`、查询未返回结果、无新图安装事件、暂停点后无任务派发或重试，以及同一 PG 连接仍可查询。
+
 换图后的 Join 沿实际 Shuffle 列位追踪直接引用和别名。引用校验沿用已有绑定规则，允许保守可空性和无关 qualifier 差异，继续核对 ExprId、类型及原输入位置。`UnionExec` 在 RDD 构造时对齐实际执行子节点，并验证子 RDD 身份和输出属性。
 
 ## PG 单 Hash source AQE 入口

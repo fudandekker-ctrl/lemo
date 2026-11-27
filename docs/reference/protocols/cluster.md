@@ -28,7 +28,7 @@
 |---|---|
 | 成员固定兼容性 | [registry.cpp](../../../modules/cluster/membership/src/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 9及duckdb_hash_2_0_0精确匹配，Task范围5..40；实际派发另检查片段最低Task能力 |
 | 同 incarnation 能力稳定 | resource_update 拒绝 Task/Remote 和 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
-| inventory 值与缺省 | [worker_wire.cpp](../../../modules/cluster/protocol/src/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
+| inventory 值与缺省 | [worker_wire.cpp](../../../modules/cluster/protocol_wire/src/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../modules/query/runtime/master/src/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
 | 准备顺序 | 主查询先并发生成与 Worker 无关的不可变快照，再在发送额度内取得 offer/预留、绑定 Attempt/registration；发送池执行 validate_worker 及异步 Submit。调度调用者必须显式提供独立准备回调，不支持预留后的有状态准备入口。目标能力拒绝不构成全查询派发前预检 |
 

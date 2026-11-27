@@ -1,0 +1,213 @@
+--- a/extension/core_functions/aggregate/nested/list.cpp
++++ b/extension/core_functions/aggregate/nested/list.cpp
+@@ -1,15 +1,18 @@
+ #include "duckdb/function/aggregate/list_aggregate.hpp"
+ #include "core_functions/aggregate/nested_functions.hpp"
+ #include <type_traits>
++#include <cstddef>
++#include "duckdb/common/owning_string_map.hpp"
++#include "duckdb/function/create_sort_key.hpp"
+ 
+ namespace duckdb {
+ 
+ namespace {
+ 
+-template <bool EMPTY_AS_NULL>
++template <bool EMPTY_AS_NULL, class STATE = ListAggState>
+ void ListFinalize(Vector &states_vector, AggregateFinalizeInputData &aggr_input_data, Vector &result, idx_t count,
+                   idx_t offset) {
+-	auto states = states_vector.Values<ListAggState *>();
++	auto states = states_vector.Values<STATE *>();
+ 
+ 	D_ASSERT(result.GetType().id() == LogicalTypeId::LIST);
+ 
+@@ -32,6 +35,144 @@
+ static_assert(std::is_standard_layout<CollectListAggState>::value, "native list state prefix layout");
+ static_assert(sizeof(CollectListAggState) == sizeof(ListAggState), "native list state size");
+ static_assert(alignof(CollectListAggState) == alignof(ListAggState), "native list state alignment");
++// The LIST is the complete exported state. The index is a derived native cache:
++// import initializes the full state before restoring its LIST prefix, so the
++// cache starts empty and is rebuilt only if the imported state is updated.
++struct CollectSetAggState {
++	using STATE_TYPE = StateListType<StateReturnType, false, true>;
++	LinkedList linked_list;
++	OwningStringMap<bool> *index;
++};
++static_assert(std::is_standard_layout<CollectSetAggState>::value, "native collection state layout");
++static_assert(offsetof(CollectSetAggState, linked_list) == 0, "native collection LIST prefix");
++
++struct CollectSetOperation {
++	template <class STATE>
++	static void Destroy(STATE &state, AggregateInputData &) {
++		delete state.index;
++		state.index = nullptr;
++	}
++};
++
++template <class VISITOR>
++void VisitCollectSetValues(const ListSegmentFunctions &functions, const LinkedList &values,
++                          const LogicalType &type, VISITOR &&visitor) {
++	ListSegmentScanState scan;
++	functions.InitializeScan(values, scan);
++	while (true) {
++		Vector input(type);
++		const auto count = functions.Scan(scan, input);
++		if (!count) {
++			break;
++		}
++		visitor(input, count);
++	}
++}
++
++void BuildCollectSetKeys(const Vector &input, idx_t count, Vector &keys) {
++	// This is the same native nested-value key encoding used by histogram and
++	// list_distinct. Values themselves stay in the native list segments.
++	CreateSortKeyHelpers::CreateSortKey(input, count,
++	    OrderModifiers(OrderType::ASCENDING, OrderByNullType::NULLS_LAST), keys);
++}
++
++void EnsureCollectSetIndex(CollectSetAggState &state, const ListSegmentFunctions &functions,
++                           const LogicalType &type) {
++	if (state.index) {
++		return;
++	}
++	// Build under RAII: a failed reconstruction must not leave a partial cache.
++	auto index = make_uniq<OwningStringMap<bool>>(Allocator::DefaultAllocator());
++	VisitCollectSetValues(functions, state.linked_list, type, [&](Vector &values, idx_t count) {
++		Vector keys(LogicalType::BLOB);
++		BuildCollectSetKeys(values, count, keys);
++		auto key_values = keys.Values<string_t>();
++		for (idx_t i = 0; i < count; i++) {
++			index->emplace(make_pair(key_values[i].GetValue(), true));
++		}
++	});
++	state.index = index.release();
++}
++
++void AppendCollectSetValue(CollectSetAggState &state, const ListSegmentFunctions &functions,
++                           const LogicalType &type, RecursiveUnifiedVectorFormat &values,
++                           idx_t row, string_t key, ArenaAllocator &allocator) {
++	EnsureCollectSetIndex(state, functions, type);
++	if (!state.index->emplace(make_pair(key, true)).second) {
++		return;
++	}
++	allocator.AlignNext();
++	functions.AppendRows(allocator, state.linked_list, values, row, 1);
++}
++
++void CollectSetUpdate(Vector inputs[], AggregateInputData &aggr_input, idx_t input_count,
++                      Vector &states_vector, idx_t count) {
++	D_ASSERT(input_count == 1);
++	auto &input = inputs[0];
++	ListSegmentFunctions functions;
++	GetSegmentDataFunctions(functions, input.GetType());
++	RecursiveUnifiedVectorFormat values;
++	Vector::RecursiveToUnifiedFormat(input, values);
++	Vector keys(LogicalType::BLOB);
++	BuildCollectSetKeys(input, count, keys);
++	auto key_values = keys.Values<string_t>();
++	auto states = states_vector.Values<CollectSetAggState *>();
++	for (idx_t i = 0; i < count; i++) {
++		if (!values.unified.validity.RowIsValid(values.unified.sel->get_index(i))) {
++			continue;
++		}
++		AppendCollectSetValue(*states[i].GetValue(), functions, input.GetType(), values, i,
++		                      key_values[i].GetValue(), aggr_input.allocator);
++	}
++}
++
++void CollectSetCombine(Vector &source_vector, Vector &target_vector,
++                       AggregateInputData &aggr_input, idx_t count) {
++	const auto &type = ListType::GetChildType(aggr_input.function.GetReturnType());
++	ListSegmentFunctions functions;
++	GetSegmentDataFunctions(functions, type);
++	auto sources = source_vector.Values<CollectSetAggState *>();
++	auto targets = target_vector.Values<CollectSetAggState *>();
++	UnifiedVectorFormat multiplicities;
++	const int64_t *multiplicity_data = nullptr;
++	if (aggr_input.combine_multiplicities) {
++		aggr_input.combine_multiplicities->ToUnifiedFormat(multiplicities);
++		multiplicity_data = UnifiedVectorFormat::GetData<int64_t>(multiplicities);
++	}
++	for (idx_t i = 0; i < count; i++) {
++		if (multiplicity_data) {
++			const auto row = multiplicities.sel->get_index(i);
++			if (!multiplicities.validity.RowIsValid(row)) {
++				continue;
++			}
++			if (multiplicity_data[row] < 0) {
++				throw InvalidInputException("combine_aggr multiplicity must be non-negative");
++			}
++			if (multiplicity_data[row] == 0) {
++				continue;
++			}
++		}
++		// Positive multiplicity cannot change a set union. Never absorb a source
++		// list: both destructive and non-destructive calls must deduplicate it.
++		auto &source = *sources[i].GetValue();
++		auto &target = *targets[i].GetValue();
++		if (&source == &target) {
++			continue;
++		}
++		VisitCollectSetValues(functions, source.linked_list, type, [&](Vector &input, idx_t size) {
++			RecursiveUnifiedVectorFormat values;
++			Vector::RecursiveToUnifiedFormat(input, values);
++			Vector keys(LogicalType::BLOB);
++			BuildCollectSetKeys(input, size, keys);
++			auto key_values = keys.Values<string_t>();
++			for (idx_t row = 0; row < size; row++) {
++				AppendCollectSetValue(target, functions, type, values, row,
++				                      key_values[row].GetValue(), aggr_input.allocator);
++			}
++		});
++	}
++}
++
+ } // namespace
+ 
+ AggregateFunction ListFun::GetFunction() {
+@@ -57,4 +198,18 @@
+ 	return func;
+ }
+ 
++AggregateFunction CollectSetFun::GetFunction() {
++	auto func = AggregateFunction(
++	    {}, LogicalType::LIST(LogicalType::TEMPLATE("T")), AggregateFunction::StateSize<CollectSetAggState>,
++	    AggregateFunction::StateInitialize<CollectSetAggState, CollectSetOperation>, CollectSetUpdate,
++	    CollectSetCombine, ListFinalize<false, CollectSetAggState>, nullptr, nullptr,
++	    AggregateFunction::StateDestroy<CollectSetAggState, CollectSetOperation>);
++	func.GetSignature().AddParameter("arg", LogicalType::TEMPLATE("T"));
++	func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
++	func.SetFallible();
++	func.SetDistinctDependent(AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT);
++	AggregateFunction::WireStructStateType<CollectSetAggState>(func);
++	return func;
++}
++
+ } // namespace duckdb
+--- a/extension/core_functions/aggregate/nested/functions.json
++++ b/extension/core_functions/aggregate/nested/functions.json
+@@ -22,6 +22,13 @@
+         "type": "aggregate_function"
+     },
+     {
++        "name": "collect_set",
++        "parameters": "arg",
++        "description": "Collects unique non-NULL values; empty input returns an empty list.",
++        "example": "collect_set(A)",
++        "type": "aggregate_function"
++    },
++    {
+         "name": "list",
+         "parameters": "arg",
+         "description": "Returns a LIST containing all the values of a column.",
+--- a/src/include/duckdb/main/extension_entries.hpp
++++ b/src/include/duckdb/main/extension_entries.hpp
+@@ -283,6 +283,7 @@
+     {"collate_zh_tw", "icu", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"collate_zu", "icu", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"collect_list", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
++    {"collect_set", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"corr", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"cos", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"cosh", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},

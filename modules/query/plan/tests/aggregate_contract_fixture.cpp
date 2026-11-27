@@ -2,7 +2,7 @@
 #include "lemo/plan/native_query.hpp"
 #include "lemo/plan/source_binding.hpp"
 #include "lemo/table/table.hpp"
-#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_model.hpp"
 #include <fstream>
 #include <iostream>
 #include <iomanip>

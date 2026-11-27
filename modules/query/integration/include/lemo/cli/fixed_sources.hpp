@@ -1,6 +1,7 @@
 #pragma once
+#include "lemo/transport/endpoint.hpp"
 
-#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_model.hpp"
 #include "lemo/common/cancellation.hpp"
 #include <functional>
 #include <set>

@@ -12,7 +12,7 @@
 #include <grpcpp/generic/generic_stub.h>
 #include "lemo/worker/client.hpp"
 #include "lemo/catalog/catalog_service.hpp"
-#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_model.hpp"
 #include <sstream>
 #include <sys/stat.h>
 #include <chrono>
