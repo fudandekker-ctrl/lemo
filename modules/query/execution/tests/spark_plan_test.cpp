@@ -1,5 +1,6 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/objects.hpp"
+#include "lemo/execution/append_columns_exec.hpp"
 #include "lemo/execution/object_consumer_exec.hpp"
 #include "lemo/execution/datasources/v2/supports_v1_write.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
@@ -709,6 +710,95 @@ void merge_rows_definition() {
     }
     check(unsupported, "MergeRows refuses execution instead of planning predicates, starting a child iterator or applying instructions");
 }
+// Any is transient at the callback boundary. This fixture stores only traced
+// graph captures and a Boolean, never an erased value or an evaluator closure.
+class AnyIdentityFunction final : public e::AnyFunction1 {
+    using GCArgs = std::tuple<cppgc::Member<const State>, bool>;
+    friend struct c::NodeFactory<AnyIdentityFunction>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, State::Ptr state, bool fail = false) { return {access.member(state), fail}; }
+public:
+    AnyIdentityFunction(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : AnyFunction1(access), fields_(std::move(args)) {}
+    State::Ptr capture() const { return c::CurrentAccess::get().local(fields_.get<0>()); }
+    std::any apply(const std::any &value) const override {
+        ++capture()->updates();
+        if (fields_.get<1>()) throw std::runtime_error("Any function definition fixture failure");
+        return value;
+    }
+    void Trace(cppgc::Visitor *visitor) const override { AnyFunction1::Trace(visitor); fields_.Trace(visitor); }
+private:
+    c::PlanningFields<cppgc::Member<const State>, bool> fields_;
+};
+void append_columns_definition() {
+    using Append = e::AppendColumnsExec;
+    using Serializer = Append::Serializer;
+    using Attributes = e::SparkPlan::Attributes;
+    static_assert(std::is_base_of_v<e::UnaryExecNode, Append> && !std::is_base_of_v<e::ObjectConsumerExec, Append>);
+    static_assert(!std::is_base_of_v<e::ObjectProducerExec, Append> && !std::is_base_of_v<e::SparkPlan, e::AnyFunction1>);
+    static_assert(std::is_same_v<decltype(std::declval<const e::AnyFunction1 &>().apply(std::declval<const std::any &>())), std::any>);
+    static_assert(!c::PlanningFieldTraits<std::any>::allowed, "erased call values must not become persistent planning fields");
+    auto state = make<State>();
+    auto function = make<AnyIdentityFunction>(state);
+    auto same_capture = make<AnyIdentityFunction>(state);
+    auto input = make<c::AttributeReference>("input", duckdb::LogicalType::INTEGER, true);
+    auto unused = make<c::AttributeReference>("unused", duckdb::LogicalType::VARCHAR, false);
+    auto added = make<c::Alias>(input, "added");
+    auto copied_name = make<c::Alias>(input, "copy");
+    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{input, unused, input}));
+    auto grouped = make<e::CoalesceExec>(1, leaf);
+    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(unused, c::SortDirection::ascending())}, false, grouped);
+    auto plan = make<Append>(function, input, Serializer{added, added, copied_name}, ordered);
+    check(plan->func() == function && plan->deserializer() == input && plan->serializer() == Serializer{added, added, copied_name} &&
+        plan->child() == ordered && function->capture() == state && function->to_string() == "<function1>",
+        "AppendColumns keeps four source fields with the generic function value, not an LP class/schema or typed scalar callable");
+    auto output = plan->output();
+    check(output.size() == 6 && output[0] == input && output[1] == unused && output[2] == input &&
+        output[3]->expr_id() == added->expr_id() && output[4]->expr_id() == added->expr_id() && output[5]->expr_id() == copied_name->expr_id() &&
+        output[3]->name() == "added" && output[3]->nullable(), "output appends serializer attributes to child slots with original order, identities and duplicates");
+    check(plan->references() == c::AttributeSet(input) && plan->produced_attributes().empty() && plan->metrics().empty(),
+        "source default references visit only deserializer/serializers; no all-input or produced-attribute override is invented");
+    auto expressions = plan->expressions();
+    check(expressions.size() == 4 && expressions[0] == input && expressions[1] == added && expressions[2] == added && expressions[3] == copied_name,
+        "Product expression traversal excludes the function value and physical child and preserves serializer order");
+    check(bool(cast<c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering().empty() &&
+        bool(cast<c::UnspecifiedDistribution>(plan->required_child_distribution()[0])) && plan->required_child_ordering()[0].empty(),
+        "AppendColumns delegates partitioning but keeps default empty output ordering and unspecified input requirements");
+    auto copied = cast<Append>(plan->clone());
+    check(copied && copied->func() == function && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() &&
+        copied->output()[3]->expr_id() == added->expr_id(), "clone preserves the source function identity, expressions and alias output ids");
+    auto another_function = make<Append>(same_capture, input, plan->serializer(), ordered);
+    auto another_order = make<Append>(function, input, Serializer{copied_name, added, added}, ordered);
+    check(!another_function->fast_equals(*plan) && !another_order->fast_equals(*plan), "function identity and serializer ordering remain structural fields");
+    auto empty_leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{}));
+    auto changed_child = cast<Append>(plan->with_new_children({empty_leaf}));
+    check(changed_child && changed_child->output().size() == 3 && changed_child->func() == function &&
+        bool(cast<c::UnknownPartitioning>(changed_child->output_partitioning())), "child replacement rebuilds output/partitioning without a single-object child restriction");
+    auto changed = cast<Append>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == added ? c::Expression::Ptr(copied_name) : expression;
+    }));
+    check(changed && changed->serializer() == Serializer{copied_name, copied_name, copied_name} && changed->func() == function &&
+        changed->output()[3]->expr_id() == copied_name->expr_id(), "serializer rewrite retains NamedExpression type and rebuilds appended output");
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == added ? c::Expression::Ptr(c::Literal::true_literal()) : expression;
+    }); });
+    auto empty = make<Append>(function, c::Literal::true_literal(), Serializer{}, empty_leaf);
+    check(empty->output().empty() && empty->expressions().size() == 1 && empty->references().empty(),
+        "empty serializers and zero-column child are valid definition fields without parser/encoder restrictions");
+    auto child_state = make<State>();
+    auto probe = make<ObjectProducerProbe>(input, child_state);
+    auto mock = make<Append>(function, input, Serializer{added}, probe);
+    bool unsupported = false;
+    try { mock->execute(); } catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()) == "AppendColumnsExec execution is not implemented (definition-only translation)";
+    }
+    check(unsupported && child_state->rows() == 0 && state->updates() == 0,
+        "mock does not execute the child, invoke the callback, project/serialize an object or join rows");
+    check(std::any_cast<int32_t>(function->apply(std::any(int32_t(7)))) == 7 &&
+        std::any_cast<std::string>(function->apply(std::any(std::string("object")))) == "object" && !function->apply(std::any{}).has_value(),
+        "transient Any callback protocol is not narrowed to one native scalar class and does not retain the erased payload");
+    auto failing = make<AnyIdentityFunction>(state, true);
+    rejects([&] { failing->apply(std::any{}); });
+    rejects([&] { make<Append>(e::AnyFunction1::Ptr{}, input, Serializer{}, empty_leaf); });
+}
 void run() {
     multi_result_definition();
     explain_only_definition();
@@ -718,6 +808,7 @@ void run() {
     object_consumer_definition();
     supports_v1_write_definition();
     merge_rows_definition();
+    append_columns_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");
