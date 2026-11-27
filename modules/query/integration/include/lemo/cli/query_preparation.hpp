@@ -1,0 +1,65 @@
+#pragma once
+#include "lemo/catalog/metadata_model.hpp"
+#include "lemo/master/compiled_query.hpp"
+#include "lemo/plan/native_query.hpp"
+#include "lemo/plan/native_optimizer.hpp"
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace lemo {
+class FixedSourceResolver;
+class MetadataReadScope;
+class MetadataReadManager;
+class NativePlanningRuntime;
+class NativeReadPlanningApplication;
+enum class SourceAccess;
+enum class QueryPlanningEngine { DuckDB, Spark };
+
+// Copyable query-owned replacement for the original fixed-source closure.
+// The callable copies its resolver/authorization state, rather than sharing it.
+class FixedQuerySources final {
+public:
+    FixedQuerySources(FixedSourceResolver, std::function<void(const std::string &)> authorize,
+        bool iceberg_partition_pruning, bool iceberg_join_partition_pruning);
+    TableCatalog operator()(const NativeQuery &, const std::string &principal, SourceAccess,
+        const PlanningCheck &check_cancelled = {}, const std::shared_ptr<MetadataReadScope> &scope = {},
+        std::optional<MetadataIntegerEquality> delete_equality = {}, bool master_scan = false,
+        PartitionFileSelectors *selectors = nullptr) const;
+private:
+    using Resolve = std::function<TableCatalog(const NativeQuery &, const std::string &, SourceAccess,
+        const PlanningCheck &, const std::shared_ptr<MetadataReadScope> &,
+        std::optional<MetadataIntegerEquality>, bool, PartitionFileSelectors *)>;
+    Resolve resolve_;
+};
+
+// Already-resolved entry settings: defaults and command parsing stay in application.
+struct ScopedQueryCompilerOptions {
+    JoinStrategy strategy;
+    NativeOptimizerOptions native_optimizer;
+    bool auto_broadcast;
+    int64_t auto_broadcast_threshold_bytes;
+    uint64_t non_equi_broadcast_max_rows;
+    bool adaptive_coalesce, source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse;
+    bool reuse_hash_partitioning, exchange_reuse, state_aggregates;
+};
+class ScopedQueryCompiler final {
+public:
+    using ManagedTarget = std::function<std::optional<std::string>(const std::string &)>;
+    ScopedQueryCompiler(std::shared_ptr<MetadataReadManager>, std::map<std::string, std::string> catalog_tables,
+        ManagedTarget, std::shared_ptr<NativePlanningRuntime>, std::shared_ptr<NativeReadPlanningApplication>,
+        FixedQuerySources, ScopedQueryCompilerOptions);
+    CompiledQuery operator()(const NativeQuery &, uint32_t partitions, const std::string &principal,
+        const PlanningCheck &, std::optional<MetadataIntegerEquality> delete_equality,
+        const std::vector<std::string> &rewrite_files, bool master_scan, QueryPlanningEngine,
+        PlanningJobExecutor *jobs = nullptr) const;
+private:
+    using Compile = std::function<CompiledQuery(const NativeQuery &, uint32_t, const std::string &,
+        const PlanningCheck &, std::optional<MetadataIntegerEquality>, const std::vector<std::string> &,
+        bool, QueryPlanningEngine, PlanningJobExecutor *)>;
+    Compile compile_;
+};
+} // namespace lemo

@@ -176,6 +176,7 @@ include(modules/query/integration/spark_aqe.cmake)
 include(modules/query/integration/spark_read_application.cmake)
 include(modules/query/integration/query_data_adapter.cmake)
 include(modules/query/integration/metadata_maintenance.cmake)
+include(modules/query/integration/query_preparation.cmake)
 include(modules/application/program.cmake)
 # Guard the actual transitive link graph, not just directory names.
 function(lemo_forbid_dependencies target)
@@ -205,7 +206,7 @@ function(lemo_forbid_dependencies target)
     endforeach()
   endwhile()
 endfunction()
-set(lemo_role_targets lemo_pg lemo_frontend_runtime lemo_master lemo_worker lemo_catalog lemo_table lemo_transaction lemo_spark_read_application lemo_query_compilation lemo_materialization_failure lemo_query_data_adapter lemo_duckdb_planning lemo_physical_optimizer)
+set(lemo_role_targets lemo_query_preparation lemo_pg lemo_frontend_runtime lemo_master lemo_worker lemo_catalog lemo_table lemo_transaction lemo_spark_read_application lemo_query_compilation lemo_materialization_failure lemo_query_data_adapter lemo_duckdb_planning lemo_physical_optimizer)
 foreach(foundation lemo_native_state_binding lemo_native_fragment lemo_planning_owner lemo_native_source lemo_sql_configuration lemo_configuration lemo_catalyst_ingress lemo_scheduler_core lemo_rdd lemo_spark_execution lemo_catalyst lemo_catalyst_expressions lemo_catalyst_plans lemo_catalyst_optimizer lemo_catalyst_analysis lemo_cluster_client lemo_common lemo_storage_base lemo_transport lemo_query_protocol lemo_query_plan lemo_protocol lemo_plan lemo_duckdb_types lemo_duckdb_semantics lemo_catalyst_duckdb)
   lemo_forbid_dependencies(${foundation} ${lemo_role_targets} lemo_executor)
 endforeach()
@@ -294,6 +295,13 @@ lemo_forbid_dependencies(lemo_spark_read_application lemo_worker lemo_query_data
 lemo_forbid_dependencies(lemo_query_data_adapter lemo_spark_read_application lemo_query_compilation lemo_materialization_failure lemo_master lemo_worker lemo_transaction)
 lemo_forbid_dependencies(lemo_master lemo_query_data_adapter)
 lemo_forbid_dependencies(lemo_worker lemo_query_data_adapter)
+
+# Query preparation is consumed by the product, never by the lower-level services it composes.
+foreach(owner lemo_master lemo_worker lemo_query_compilation lemo_query_data_adapter lemo_spark_read_application)
+  lemo_forbid_dependencies(${owner} lemo_query_preparation)
+endforeach()
+lemo_forbid_public_dependencies(lemo_query_preparation lemo_query_data_adapter lemo_query_compilation
+  lemo_spark_read_application lemo_master lemo_worker lemo_metadata_client lemo_catalog lemo_transaction)
 
 # Public consumers need planning contracts, never a planner or Session implementation.
 lemo_forbid_public_dependencies(lemo_query_compilation lemo_master_planning lemo_duckdb_planning)
