@@ -1118,7 +1118,8 @@ void NativeWindowGroupLimitPlanningRDD::validate() const {
     auto access=execution::CurrentAccess::get();
     const auto node=actual();const auto input=parent();
     const auto function=node?access.cast<const catalyst::RankingWindowFunction>(node->rank_like_function()):nullptr;
-    require(node && function && function->kind()==catalyst::RankingWindowKind::RowNumber && node->limit()>0 &&
+    require(node && function && function->kind()==catalyst::RankingWindowKind::RowNumber && function->binding_matches_input() &&
+        node->limit()>0 && node->limit()<=1000 &&
         (node->mode()==execution::window::WindowGroupLimitMode::Partial || node->mode()==execution::window::WindowGroupLimitMode::Final) &&
         node->partition_spec().size()==1 && !node->order_spec().empty() && input->get_num_partitions()>0 &&
         !node->output().empty() && input->context()==context() && input->services()==services() &&
@@ -1155,7 +1156,10 @@ void NativeWindowGroupLimitPlanningRDD::validate() const {
             "WindowGroupLimit Final requires its actual Partial producer");
         partial->validate();
         const auto original=partial->actual();
-        require(original->limit()==node->limit() && original->partition_spec().size()==1 &&
+        const auto original_function=access.cast<const catalyst::RankingWindowFunction>(original->rank_like_function());
+        require(original_function && original_function->binding_matches_input() &&
+            original_function->definition()->equals(*function->definition()) &&
+            original->limit()==node->limit() && original->partition_spec().size()==1 &&
             original->partition_spec()[0]->fast_equals(*node->partition_spec()[0]) &&
             original->order_spec().size()==node->order_spec().size(),"WindowGroupLimit Final differs from its Partial contract");
         for(size_t i=0;i<node->order_spec().size();++i)

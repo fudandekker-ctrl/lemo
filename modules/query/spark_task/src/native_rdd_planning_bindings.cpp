@@ -1393,13 +1393,23 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
         require(frame && frame->frame_type()==c::RowFrame && c::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()),
             "WindowGroupLimit cannot truncate a complete/peer aggregate frame");
         const auto final=candidate->actual();
-        require(final->mode()==e::window::WindowGroupLimitMode::Final && node.partition_spec().size()==1 &&
+        require(final->mode()==e::window::WindowGroupLimitMode::Final && final->limit()<=1000 && node.partition_spec().size()==1 &&
             final->partition_spec()[0]->fast_equals(*node.partition_spec()[0]) &&
             final->order_spec().size()==node.order_spec().size(),
             "native Window requires its matching complete WindowGroupLimit Final");
         for(size_t i=0;i<node.order_spec().size();++i)
             require(final->order_spec()[i]->fast_equals(*node.order_spec()[i]),
                 "native Window ORDER differs from WindowGroupLimit Final");
+        const auto function=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(final->rank_like_function());
+        require(function && function->binding_matches_input(),"native Window requires an actual bound Final ROW_NUMBER");
+        for(auto named:node.window_expressions()) {
+            const auto window_alias=c::CurrentAccess::get().cast<const c::Alias>(named);
+            const auto window_expression=c::CurrentAccess::get().cast<const c::WindowExpression>(window_alias->child());
+            if(const auto rank=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(window_expression->window_function()))
+                require(rank->kind()==c::RankingWindowKind::RowNumber && rank->binding_matches_input() &&
+                    rank->definition()->equals(*function->definition()),
+                    "native Window ranking differs from its actual Final ROW_NUMBER definition");
+        }
         return candidate->hash_reader()->hash_binding();
     }
     const auto sorted=dynamic_cast<const NativeNarrowPlanningRDD *>(&parent);
@@ -1513,9 +1523,24 @@ void NativeWindowBinding::revalidate_prepared(d::Connection &connection, const e
         NativeHashShuffleBinding::Ptr hash) {
     validate_prepared(node, actual, layout, hash, *layout->owner());
     auto access = e::CurrentAccess::get();
-    const auto sorted = access.cast<const NativeNarrowPlanningRDD>(layout->owner());
-    if(sorted)sorted->sort_binding()->revalidate(connection, *access.cast<const e::SortExec>(node.child()));
-    else require(node.required_child_ordering().at(0).empty(),"native Window direct input acquired ordering");
+    if(const auto candidate=access.cast<const NativeWindowGroupLimitPlanningRDD>(layout->owner())) {
+        // validate_prepared authenticated the actual Final / Partial / Hash
+        // chain. Its ordered output is a computed producer, not a Sort RDD.
+        const auto final=candidate->actual();
+        const auto sorted=access.cast<const NativeNarrowPlanningRDD>(candidate->parent());
+        const auto sort=access.cast<const e::SortExec>(final->child());
+        require(sorted && sort && sorted->sort_binding(),"native Window Final parent lost its actual Sort binding");
+        sorted->sort_binding()->revalidate(connection,*sort);
+        const auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,
+            c::NodeFactory<c::UnboundedPreceding>::make(access),c::NodeFactory<c::CurrentRow>::make(access));
+        const auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,final->partition_spec(),final->order_spec(),frame);
+        const auto expression=c::NodeFactory<c::WindowExpression>::make(access,final->rank_like_function(),spec);
+        // Restore the existing definition; issuing a replacement here would
+        // hide a foreign provider or a changed native binding environment.
+        (void)compile_native_ranking_window_expression(connection,*expression,c::AttributeSeq(final->child()->output()));
+    } else if(const auto sorted=access.cast<const NativeNarrowPlanningRDD>(layout->owner())) {
+        sorted->sort_binding()->revalidate(connection,*access.cast<const e::SortExec>(node.child()));
+    } else require(node.required_child_ordering().at(0).empty(),"native Window direct input acquired ordering");
     const c::AttributeSeq input(node.child()->output());
     for (const auto &named : node.window_expressions()) {
         const auto alias = access.cast<const c::Alias>(named);

@@ -135,7 +135,11 @@
 
 实读固定Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的WindowExecBase、WindowEvaluatorFactoryBase、WindowExec、windowExpressions及DataFrameWindowFunctionsSuite，保留完整分区、必需排序和frame/peers约束；采用DuckDB 2.0.0 `bind_window_expression.cpp` 的真实聚合函数/bind_info/children交接及 `window_aggregate_function.cpp`、`physical_window.cpp` 的局部原生计算，不迁JVM窗口循环。未运行上游测试，未测量性能。
 
-断言依据：同值排序行的RANGE前缀必须共享peer聚合结果；ROWS前缀按实际行域累计；完整窗口不可被候选前缀截断；空输入零行，非空全NULL组COUNT(value)=0而SUM/AVG/MIN/MAX为NULL；重复文件/行保持bag，函数输出沿原生类型/nullable。新增正式compile默认/可选关闭、绑定和拒绝断言源码，以及独立注册的双Worker聚合窗口用例（完整/ROWS/RANGE、Single/Hash、NULL、重复文件/行、typed空输入、重放）；业务expected由独立DuckDB FULL窗口SQL和双向EXCEPT ALL给出，不从actual回填。所有新增断言均未编译、未运行；两位独立agent在完整隔离快照静态复审未发现本轮新增可操作问题。正向参数主要是BIGINT，不能外推全部既有类型；默认/关闭仅为compile断言，网络矩阵显式关闭AQE。基线已有WGL父级重绑定疑点另归[原owner](spark-plan.md#native-window-group-limit)，真实child图扩展仍归[输入包](rdd-core.md#native-general-window-input)；本包不据源码或历史ranking结果声称运行贯通。
+断言依据：同值排序行的RANGE前缀必须共享peer聚合结果；ROWS前缀按实际行域累计；完整窗口不可被候选前缀截断；空输入零行，非空全NULL组COUNT(value)=0而SUM/AVG/MIN/MAX为NULL；重复文件/行保持bag，函数输出沿原生类型/nullable。新增正式compile默认/可选关闭、绑定和拒绝断言源码，以及独立注册的双Worker聚合窗口用例（完整/ROWS/RANGE、Single/Hash、NULL、重复文件/行、typed空输入、重放）；业务expected由独立DuckDB FULL窗口SQL和双向EXCEPT ALL给出，不从actual回填。所有新增断言均未编译、未运行；两位独立agent在完整隔离快照静态复审未发现本轮新增可操作问题。正向参数主要是BIGINT，不能外推全部既有类型；默认/关闭仅为compile断言，网络矩阵显式关闭AQE。WGL父级重绑定现已按[原owner](spark-plan.md#native-window-group-limit)补源码，仍未编译/运行，真实child图扩展仍归[输入包](rdd-core.md#native-general-window-input)；本包不据源码或历史ranking结果声称运行贯通。
+
+### WindowGroupLimit Final 父级重绑定收口（源码，未运行）
+
+本包只修已授权的Final → Window接缝。Root cause、完成条件、阶段/排序/函数身份与范围、断言依据集中维护在[候选执行owner](spark-plan.md#native-window-group-limit)：Window重证Final自身Sort与既有ROW_NUMBER定义；原Partial/Final/Hash、同query完整layout、实际Final cutoff及普通Sort/Single分支保留。原生BIGINT谓词仍按源IntegerLiteral资格保守不推导；正式compile默认/排除路径证明普通Window合法，显式候选链另承担Final回归。既有单键/ROW_NUMBER/N≤1000门禁不放宽，无新Stage、Worker数据协议或DuckDB补丁。仅静态源码与新增未运行断言，不把生产者推导资格、默认接入和运行验证合并为“已支持”。
 
 ### 可选或专项能力
 

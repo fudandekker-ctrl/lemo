@@ -851,6 +851,8 @@ LP/PP profile保相同确定性P/F root资格；优化前透明SubqueryAlias保�
 
 <a id="native-window-rdd"></a>
 
+Final候选作为Window父级的重绑定源码已按实际父级分支补齐；继续消费Final计算产物并保留原Hash witness/完整布局，不把Final当作Sort或无ORDER Single reader。阶段/函数身份、typed空输入、候选关闭及未运行证据统一见[原owner](spark-plan.md#native-window-group-limit)，不据此关闭[一般child图输入包](#native-general-window-input)。
+
 普通聚合窗口的完整Single/Hash输入与原生frame消费者已有源码接续：无排序需求的global完整窗口可直接绑定原Single reader，有排序需求仍要求实际Sort及其原Shuffle；其余原始producer/同query/完整bucket/OneToOne证明保留。六函数/共同frame范围与全部未运行状态见[唯一owner](catalyst-rules.md#optimizer-basic-sql-closure)，不能借本节历史ranking验收结果宣称普通聚合窗口已验证。
 
 ### global Window 的真实 RDD 与原生 Task 交接
