@@ -1,10 +1,10 @@
 #pragma once
 
 #include "lemo/catalog/metadata_client.hpp"
-#include "lemo/master/compiled_query.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <functional>
 #include <set>
-#include "lemo/native_planning/query.hpp"
+#include "lemo/plan/native_query.hpp"
 #include "lemo/table/scan.hpp"
 
 namespace lemo {
@@ -22,7 +22,7 @@ public:
         SourceAccess, const std::shared_ptr<MetadataReadScope> &scope = {},
         std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
         const IcebergPartitionDomains &partitions = {}, PartitionFileSelectors *selectors = nullptr,
-        const PlanningCheck &check_cancelled = {}) const;
+        const CancellationContext &check_cancelled = {}) const;
 
 private:
     TableCatalog tables_;

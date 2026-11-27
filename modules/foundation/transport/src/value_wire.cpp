@@ -1,5 +1,5 @@
 #include "lemo/common/wire_namespace.hpp"
-#include "value_wire.hpp"
+#include "lemo/transport/value_wire.hpp"
 #include <stdexcept>
 namespace lemo::protobuf {
 namespace {

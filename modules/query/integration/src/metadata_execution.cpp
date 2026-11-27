@@ -1,10 +1,10 @@
-#include "metadata_execution.hpp"
+#include "lemo/cli/metadata_execution.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/protocol/task.hpp"
 #include "lemo/storage/immutable_file.hpp"
-#include "../../../foundation/common/src/durable_metadata.hpp"
+#include "lemo/common/durable_metadata.hpp"
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>

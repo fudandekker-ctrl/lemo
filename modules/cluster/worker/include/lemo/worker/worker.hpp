@@ -1,12 +1,16 @@
 #pragma once
 #include "lemo/common/log_context.hpp"
-#include "lemo/executor/executor.hpp"
+#include "lemo/executor/resources.hpp"
+#include <memory>
+#include <mutex>
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/protocol/worker_resources.hpp"
 #include <filesystem>
 #include <utility>
 
 namespace lemo {
+class DuckDBInstance;
+class DuckDBExecutor;
 struct MaterializedShuffleBlock;
 class ResultCursor;
 class ShuffleBlockStore;

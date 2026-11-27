@@ -1,6 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/result/cursor.hpp"
-#include "../../../api/protocol/src/result_wire.hpp"
+#include "lemo/protocol/result_wire.hpp"
 #include <filesystem>
 #include <functional>
 #include <iostream>

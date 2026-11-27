@@ -184,6 +184,13 @@ def main():
                 except ValueError:
                     errors.append(f"{source.relative_to(ROOT)}: include escapes source tree: {name}")
                     continue
+                source_parts = source.relative_to(ROOT).parts
+                target_parts = target.relative_to(ROOT).parts
+                if (len(source_parts) > 2 and len(target_parts) > 2
+                        and source_parts[0] == target_parts[0] == "modules"
+                        and source_parts[1] != target_parts[1]
+                        and "tests" not in source_parts and "src" in target_parts):
+                    errors.append(f"{source.relative_to(ROOT)}: cross-module private include {name}; use the owner's declared header contract")
                 # The master uses the remote Worker client, never the Worker implementation.
                 client_api = source_owner in {"master", "cluster"} and target == ROOT / WORKER / "include/lemo/worker/client.hpp"
                 fingerprint_api = source_owner == "executor" and target == ROOT / "modules/storage/files/include/lemo/storage/immutable_file.hpp"
@@ -202,10 +209,14 @@ def main():
                                    and name == "lemo/configuration/spark_exception.hpp")
                 catalog_engine_adapter = (source == ROOT / MODULES["catalog"] / "src/iceberg_references.cpp"
                                           and name == "lemo/executor/executor.hpp")
+                # This header belongs to lemo_query_plan_wire, not the pure
+                # lemo_query_plan target; only its encoding contract uses wire values.
+                query_wire_adapter = (source == ROOT / MODULES["plan"] / "include/lemo/plan/query_wire.hpp"
+                                      and name == "lemo/transport/value_wire.hpp")
                 if target_owner == "application" and source_owner != "application":
                     errors.append(f"{source.relative_to(ROOT)}: product assembly must not be a module dependency")
                 allowed = (catalog_engine_adapter or target_owner in ALLOWED[source_owner] or client_api or fingerprint_api or cancelled_identity
-                           or native_batch_api or metrics_receipt or metrics_tap or write_exception)
+                           or native_batch_api or metrics_receipt or metrics_tap or write_exception or query_wire_adapter)
                 if source_owner not in {"cli", "application"} and not allowed:
                     errors.append(f"{source.relative_to(ROOT)}: {source_owner} must not include {name}")
     # The production frontend's public plan closure cannot pull Stage/Task or

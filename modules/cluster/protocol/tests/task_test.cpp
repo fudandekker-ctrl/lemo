@@ -3,7 +3,7 @@
 #include "lemo/common/wire_size.hpp"
 #include "../../../../tests/saved_artifact_fixture.hpp"
 #include "../../../../tests/native_resource_fixture.hpp"
-#include "../src/worker_wire.hpp"
+#include "lemo/protocol/worker_wire.hpp"
 #include "../src/task_replay.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/worker/client.hpp"

@@ -2,7 +2,7 @@
 #include "lemo/master/coordinator.hpp"
 #include "lemo/common/log_record.hpp"
 #include "lemo/common/wire_text.hpp"
-#include "../../../foundation/common/src/durable_metadata.hpp"
+#include "lemo/common/durable_metadata.hpp"
 #include <condition_variable>
 #include <algorithm>
 #include <fstream>

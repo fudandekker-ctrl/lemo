@@ -12,6 +12,7 @@
 #include "lemo/worker/client.hpp"
 #include "shuffle_metadata_cache.hpp"
 #include "lemo/worker/worker.hpp"
+#include "lemo/executor/executor.hpp"
 #include "lemo/worker/shuffle_io.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include "lemo/storage/storage.hpp"
@@ -28,17 +29,17 @@
 #include "resource_configuration.hpp"
 #include "memory_admission.hpp"
 #include "result_store.hpp"
-#include "../../../foundation/common/src/runtime_sessions.hpp"
-#include "../../../foundation/common/src/durable_metadata.hpp"
+#include "lemo/common/runtime_sessions.hpp"
+#include "lemo/common/durable_metadata.hpp"
 #include <sys/stat.h>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #endif
-#include "../../../foundation/common/src/runtime_log.hpp"
+#include "lemo/common/runtime_log.hpp"
 #include "lemo/result/cursor.hpp"
-#include "../../../query/api/protocol/src/result_wire.hpp"
-#include "../../../foundation/transport/src/grpc_detail.hpp"
-#include "../../protocol/src/worker_wire.hpp"
+#include "lemo/protocol/result_wire.hpp"
+#include "lemo/transport/detail/grpc.hpp"
+#include "lemo/protocol/worker_wire.hpp"
 
 namespace lemo {
 namespace fs = std::filesystem;

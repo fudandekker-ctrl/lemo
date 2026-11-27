@@ -1,6 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #pragma once
-#include "detail.hpp"
+#include "lemo/transport/detail/runtime.hpp"
 #include "lemo/transport/grpc.hpp"
 #include <grpcpp/grpcpp.h>
 #include <transport.grpc.pb.h>

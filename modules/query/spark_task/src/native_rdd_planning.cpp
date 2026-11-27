@@ -383,6 +383,9 @@ NativeBatchPlanningRDD::Ptr NativeNarrowPlanningRDD::parent() const { return act
 std::shared_ptr<NativeNarrowRDD> NativeNarrowPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeNarrowRDD>(native_core()); }
 NativeSortBinding::Ptr NativeNarrowPlanningRDD::sort_binding() const { return execution::CurrentAccess::get().local(fields_.get<0>()); }
 NativeLimitBinding::Ptr NativeNarrowPlanningRDD::limit_binding() const { return execution::CurrentAccess::get().local(fields_.get<1>()); }
+void NativeNarrowPlanningRDD::validate() const {
+    validate_input(region(), parent(), sort_binding(), limit_binding(), services(), context());
+}
 
 NativeBatchPlanningRDD::Ptr NativeAggregatePlanningRDD::parent() const { return actual_parent(*this); }
 std::shared_ptr<NativeAggregateRDD> NativeAggregatePlanningRDD::typed_core() const { return std::static_pointer_cast<NativeAggregateRDD>(native_core()); }
@@ -780,7 +783,7 @@ void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent,bool complete_b
     }
     const auto full=access.cast<const NativeNarrowPlanningRDD>(leaf);
     const bool full_stage=full && access.cast<const e::joins::FullOuterStageExec>(full->region());
-    if(full_stage)NativeNarrowPlanningRDD::validate_input(full->region(),full->parent(),{},{},full->services(),full->context());
+    if(full_stage)full->validate();
     const bool supported=full_stage || access.cast<const NativeDataSourcePlanningRDD>(leaf) ||
         access.cast<const NativeAggregatePlanningRDD>(leaf) || access.cast<const NativeJoinPlanningRDD>(leaf) ||
         access.cast<const NativeBroadcastJoinPlanningRDD>(leaf) || access.cast<const NativeShuffledPlanningRDD>(leaf) ||

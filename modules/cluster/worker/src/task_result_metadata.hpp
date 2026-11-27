@@ -1,8 +1,8 @@
 #include "lemo/common/wire_namespace.hpp"
 #pragma once
 #include <transport.pb.h>
-#include "../../protocol/src/worker_wire.hpp"
-#include "../../../foundation/transport/src/detail.hpp"
+#include "lemo/protocol/worker_wire.hpp"
+#include "lemo/transport/detail/runtime.hpp"
 namespace lemo::worker_detail {
 // Build the owned wire Manifest once. Reserve an upper bound for one SHA256
 // field per output and the envelope/observation fields before filesystem work.

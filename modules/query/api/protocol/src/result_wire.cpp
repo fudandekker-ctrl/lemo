@@ -1,5 +1,5 @@
 #include "lemo/common/wire_namespace.hpp"
-#include "result_wire.hpp"
+#include "lemo/protocol/result_wire.hpp"
 #include "lemo/common/wire_text.hpp"
 namespace lemo::protobuf {
 using wire_text::require;

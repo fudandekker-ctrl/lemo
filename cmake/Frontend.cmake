@@ -18,6 +18,7 @@ lemo_forbid_public_dependencies(lemo_frontend_runtime lemo_cluster_client lemo_q
 include(modules/frontend/postgres/server.cmake)
 # Enforce the production dependency closure in both build entry points.
 set(frontend_allowed lemo_pg lemo_frontend_runtime lemo_cluster_client lemo_query_plan
+  lemo_query_plan_wire lemo_query_result_wire
   lemo_query_protocol lemo_transport lemo_common lemo_common_headers lemo_storage_headers lemo_fingerprint Threads::Threads lemo_grpc_wire OpenSSL::Crypto)
 set(frontend_pending lemo_pg)
 set(frontend_seen "")

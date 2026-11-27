@@ -2,7 +2,7 @@
 #include "result_store.hpp"
 #include "lemo/worker/hdfs_results.hpp"
 #include "staging_cleanup.hpp"
-#include "../../../foundation/common/src/durable_metadata.hpp"
+#include "lemo/common/durable_metadata.hpp"
 #include "lemo/common/wire_text.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include "lemo/storage/hdfs.hpp"

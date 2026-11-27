@@ -1,6 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #include <google/protobuf/unknown_field_set.h>
-#include "worker_wire.hpp"
+#include "lemo/protocol/worker_wire.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include <stdexcept>
 #include "lemo/common/wire_text.hpp"

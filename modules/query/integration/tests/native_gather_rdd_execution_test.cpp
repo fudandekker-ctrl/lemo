@@ -14,6 +14,7 @@
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/task.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
@@ -1271,9 +1272,14 @@ Built compile_expand(const TableDefinition &fixed,bool empty=false,bool owner_ca
         check(is_native_region(direct.computation->fragment()),
             "Expand consumers must compose separate seed/body computations in the existing native Region");
         const auto region=decode_native_region(direct.computation->fragment());
-        const auto bodies=std::count_if(region.nodes.begin(),region.nodes.end(),[](const auto &node) {
-            return node.fragment.format_version==82 && node.fragment.expand && node.fragment.sources.size()==1 &&
-                !node.fragment.range_input && !node.fragment.collection_partitions;
+        const auto bodies=std::count_if(region.nodes.begin(),region.nodes.end(),[&](const auto &node) {
+            if(node.fragment.format_version!=82 || node.fragment.sources.size()!=1 ||
+                node.fragment.range_input || node.fragment.collection_partitions)return false;
+            // The Task envelope has no Expand flag. Re-prove its exact native
+            // body through the same receiving-side validation used by Workers.
+            d::Connection receiver(runtime->database());
+            const auto restored=restore_native_task_plan(receiver,node.fragment);
+            return bool(restored.root);
         });
         check(region.nodes.size()>=3 && bodies==1 &&
             region.nodes.back().fragment.partitioning.scope==NativePartitionScope::RowLocal,
@@ -1319,8 +1325,8 @@ void run_expand(const Directory &directory) {
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "Expand network/replay changed generated rows, NULLs, duplicates or same-ExprId output values");
-        unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
-        check(selected==3,"Expand changed its actual source Task count");
+        unsigned selected_attempts=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected_attempts;
+        check(selected_attempts==3,"Expand changed its actual source Task count");
     }
 }
 void run(const Directory &directory,bool hash) {

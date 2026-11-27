@@ -2,6 +2,7 @@
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/protocol/remote_task.hpp"
 #include "lemo/worker/worker.hpp"
+#include "lemo/executor/executor.hpp"
 #include "lemo/worker/block_store.hpp"
 #include "lemo/result/cursor.hpp"
 #include "lemo/storage/immutable_file.hpp"

@@ -1,7 +1,7 @@
 #include "lemo/common/wire_namespace.hpp"
 #pragma once
 #include "lemo/catalog/metadata_client.hpp"
-#include "../../../foundation/transport/src/value_wire.hpp"
+#include "lemo/transport/value_wire.hpp"
 #include <transport.pb.h>
 namespace lemo::protobuf {
 wire::MetadataTable to_wire(const MetadataTable &value);

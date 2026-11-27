@@ -1,7 +1,7 @@
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/transport/rpc_trace.hpp"
-#include "grpc_detail.hpp"
+#include "lemo/transport/detail/grpc.hpp"
 #include "lemo/transport/client.hpp"
 #include <array>
 #include <list>

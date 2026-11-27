@@ -1,6 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #pragma once
-#include "../../../foundation/transport/src/value_wire.hpp"
+#include "lemo/transport/value_wire.hpp"
 #include "lemo/protocol/remote_task.hpp"
 #include <functional>
 namespace lemo::protobuf {

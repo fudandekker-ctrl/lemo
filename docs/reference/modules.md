@@ -77,6 +77,18 @@ ScalarSubqueryReference 纯临时表达式归 expressions，MergeScalarSubquerie
 
 CollectMetricsExec、AggregatingAccumulator 的源生命周期归 `lemo_spark_execution`，Task 指标完成适配归应用侧 `lemo_metrics_completion`；Task103/metric receipt 的结构归 `lemo_protocol`，编译资格归 `lemo_spark_task`，DuckDB 状态和 runtime tap 归 `lemo_duckdb_planning`。后者依赖 `lemo_rdd` 的实际 TaskContext；关闭的 immutable batch owner 实现在 `lemo_duckdb_types`，RDD 仅持有 common 声明，不反向依赖 DuckDB。master 只调用 entry 注入的完成准备函数，不链接 execution 聚合实现，见[指标 owner](spark-aqe.md#collect-metrics-translation-design)。
 
+## 跨模块接口与实现隔离
+
+跨顶层模块的生产代码不得包含其他模块 `src/` 下的私有头；模块边界检查覆盖这一约束。跨模块确实共用的能力由其 owner 的 `include/lemo/...` 契约提供，测试访问私有实现仍按原夹具范围保留。foundation 的持久元信息、运行日志和会话工具，以及 storage 的 HDFS backend 是既有共享能力，不在调用方复制实现。
+
+纯值合同与网络适配分开构建：`lemo_query_protocol` 只实现 read context/write result，`lemo_query_result_wire` 实现结果 protobuf 适配；`lemo_query_plan` 拥有 bound query/statement，`lemo_query_plan_wire` 实现 Query protobuf 适配。纯模型不链接 gRPC 或 transport；网络调用方显式组合 wire target。adapter 公开头保留原 wire 命名和转换行为，未改变协议。transport 的 `detail/` 头仅供已有 RPC adapter 协作，仍属于基础传输实现支持，不是业务模型接口。
+
+Worker 的资源配置契约归 `executor/resources.hpp`，`worker.hpp` 只声明执行器类型，不再通过资源配置带入 DuckDB 执行器定义；真正执行任务的调用方显式包含执行器头。固定来源解析的公开契约不再引入完整 CompiledQuery 或 native planner options。
+
+`cli/metadata_maintenance.hpp` / `metadata_maintenance.cpp` 的 `MetadataMaintenanceService` 拥有原自动 rewrite 协调流程，独立 target `lemo_metadata_maintenance` 组合 query service 与 catalog handoff。application 只配置、创建和销毁服务。原线程退出顺序、`auto-rewrite.pending` 日志、操作身份、限速、提交/恢复及 read-drain 判断保持；catalog 仍拥有表提交，query 仍拥有维护查询状态，未新增状态权威。实现藏在 Pimpl 中，产品启动文件不再编译该恢复流程。
+
+本轮是兼容结构调整，主程序、PG 前端和独立 metadata 服务构建通过；限定运行验证仍有两项未通过，见[实际证据及待恢复入口](../testing/README.md#module-decoupling-20261127)，不宣称运行验收通过。query/cluster 已有 SchedulingHooks/SchedulerBackend 接缝继续保留；成员容量、Attempt 选择和取消恢复不为解耦增加第二套实现。进一步剥离这些状态需要完整失败路径依据，不能仅凭库依赖认定职责冲突。
+
 ## 服务、运行管理与协议源码
 
 | 原入口 | 当前实现归属 | 边界 |
@@ -207,7 +219,7 @@ Worker 服务通过 PRIVATE `lemo_rdd` 依赖复用原 TaskContext 监听器/TLS
 V2 connector 的可选统计值快照归原 Catalyst connector/read 描述；DataSourceV2Relation/ScanRelation 的统一转换仍在原 `lemo_catalyst_analysis`，只依赖已有 plans/expressions，固定来源 producer 归 `lemo_catalyst_ingress/fixed_scan.cpp`。不让通用 statistics 反向依赖引擎，不新增库/链接依赖或运行时统计权威；见[列统计交接](optimizer-statistics.md#catalyst-v2-source-statistics)。
 
 2026-10-29 新增独立的 `native_planning/` / `lemo_duckdb_planning`，
-普通 NativeQuery 编译组合由 `cli/query_planning.hpp/.cpp` 的 `compile_native_query` 提供，属于 `lemo_query_compilation`；统一拥有策略注入、必要物理准备、RDD/Stage 展开、AQE/可选执行准备附件装配及既有编译回退。完整编译与分层构造的调用方直接包含 `cli/query_planning.hpp`；`cli/sql_execution.hpp/.cpp` 只提供来源解析和入口选项适配，不再转导编译或 master 规划接口。组合层向原生桥接注入独立优化库的 Join 选择回调。`cli/query_planning.hpp/.cpp` 的 `build_native_physical_query` 显式调用 `build_native_logical_query` 取得拥有会话和优化后树的 `NativeLogicalBuild`，再由 `build_native_physical_plan` 消费为 Draft PP，并拥有有限候选的编译及选中对象。底层 LP 便利入口也由组合层适配 `NativeJoinConstruction`，原生 `bind_native_logical_query` 只接收已接线的选择回调及键准备要求，不解释 JoinStrategy 或默认 build 侧。桥接提供 `join_order_statistics()` 的资格与估计事实，`optimizer/join_order.cpp` 拥有原等值边候选、代价公式和严格优胜比较。随后进入 master prepare/RDD/Stage，以回调编码片段。native bridge 只持有原生对象和编码，不调用角色服务。来源绑定只返回 NativeTaskSource。
+普通 NativeQuery 编译组合由 `cli/query_planning.hpp/.cpp` 的 `compile_native_query` 提供，属于 `lemo_query_compilation`；统一拥有策略注入、必要物理准备、RDD/Stage 展开、AQE/可选执行准备附件装配及既有编译回退。普通完整编译的调用方包含不引入原生物理对象的 `cli/query_compilation.hpp`，需要分层构造的调用方包含 `cli/query_planning.hpp`（兼容包含完整编译声明）；`cli/sql_execution.hpp/.cpp` 只提供来源解析和入口选项适配，不再转导编译或 master 规划接口。组合层向原生桥接注入独立优化库的 Join 选择回调。`cli/query_planning.hpp/.cpp` 的 `build_native_physical_query` 显式调用 `build_native_logical_query` 取得拥有会话和优化后树的 `NativeLogicalBuild`，再由 `build_native_physical_plan` 消费为 Draft PP，并拥有有限候选的编译及选中对象。底层 LP 便利入口也由组合层适配 `NativeJoinConstruction`，原生 `bind_native_logical_query` 只接收已接线的选择回调及键准备要求，不解释 JoinStrategy 或默认 build 侧。桥接提供 `join_order_statistics()` 的资格与估计事实，`optimizer/join_order.cpp` 拥有原等值边候选、代价公式和严格优胜比较。随后进入 master prepare/RDD/Stage，以回调编码片段。native bridge 只持有原生对象和编码，不调用角色服务。来源绑定只返回 NativeTaskSource。
 
 AQE 编译上下文按三方职责交接：`native_planning/adaptive.cpp` 识别原生 Join/RowLocal 区域资格、映射外部输入键，并返回持有查询局部 session/区域封装的重编码能力；`plan/physical_lowering.hpp::AdaptiveFragmentTemplate` 是不含 DuckDB 对象的编译期回调合同，不编码进 Task。`master/planning/adaptive_compilation.cpp` 按 Stage、lowering trace 和计算身份匹配唯一 Hash Join 请求，核对原样重编码后才登记模板；CLI 只注入桥接与广播策略回调并组合流水线，不解码或重组原生区域。可选规则关闭、候选不合格和重编码不一致仍保留原计划，运行时物化选择与安装围栏不变。
 
@@ -463,9 +475,12 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 
 | 构建库 | 公开编译依赖 | 私有实现依赖 |
 |---|---|---|
-| `lemo_query_protocol` | common | transport |
-| `lemo_query_plan` | query_protocol | transport、生成的 gRPC/Protobuf 编码 |
+| `lemo_query_protocol` | common | 无 RPC 实现依赖 |
+| `lemo_query_plan` | query_protocol、storage_headers | 无 RPC 实现依赖 |
+| `lemo_query_result_wire` | query_protocol、transport | 结果 protobuf 转换 |
+| `lemo_query_plan_wire` | query_plan、transport | Query protobuf 转换 |
 | `lemo_frontend_runtime` | 公共 C ABI 不要求角色库 | cluster_client |
+| `lemo_metadata_maintenance` | 应用契约头、metadata_client | master、query_data_adapter |
 | `lemo_query_compilation` | 应用契约头、master_planning、duckdb_planning、configuration | SQL 配置、物理优化和运行时过滤 |
 | `lemo_spark_read_application` | 读会话、Master 规划、DuckDB 规划、SQL 配置、Spark 执行模型、规划堆 | AQE 观察与自适应结果装配、RDD 编译和普通结果阶段 |
 | `lemo_planning_request_context` | 应用契约头、RDD、SQL 配置 | 规划请求作用域 |
@@ -484,7 +499,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `lemo_native_adaptive_result` | 自适应计划、重规划、读会话、普通结果 Stage | 通过 Master Coordinator 提交并交付自适应结果 |
 | `lemo_metrics_completion` | 指标累加器和任务协议值 | 指标回执校验及完成合并 |
 | `lemo_materialization_failure` | 应用契约头、Catalyst 分析 | Master 契约、Worker 客户端、执行器和传输错误类型 |
-| `lemo_query_data_adapter` | 应用与 Master 契约头、plan、metadata_client | table、storage_base、duckdb_planning |
+| `lemo_query_data_adapter` | 应用与 Master 契约头、plan、metadata_client、table | storage_base、duckdb_planning |
 | `lemo_master` | master_planning、cluster_contracts | cluster_membership、result、worker_client、executor、storage_base |
 | `lemo_cluster_membership` | cluster_contracts | worker_client |
 | `lemo_table_metadata` | catalog、storage | executor |
@@ -670,7 +685,7 @@ SchedulerBackend 提供异步任务传输；阻塞式测试 Worker 适配位于 
 
 ## 共用结果读取适配
 
-`modules/query/result/src/`、`modules/query/result/include/lemo/result/` 与 `lemo_result` 拥有批次大小、最近序号重放、粘性错误和关闭取消，不拥有查询调度、Worker 注册或结果保留账本。依赖 executor、protocol 和 transport；Master 与 Worker 分别组合远端批次与本地文件读取。`modules/foundation/common/src/runtime_sessions.hpp` 只在调用方持有根目录进程独占锁时回收生成临时会话；持久配置、日志及表存储不在其扫描范围。
+`modules/query/result/src/`、`modules/query/result/include/lemo/result/` 与 `lemo_result` 拥有批次大小、最近序号重放、粘性错误和关闭取消，不拥有查询调度、Worker 注册或结果保留账本。依赖 executor、protocol 和 transport；Master 与 Worker 分别组合远端批次与本地文件读取。`modules/foundation/common/include/lemo/common/runtime_sessions.hpp` 只在调用方持有根目录进程独占锁时回收生成临时会话；持久配置、日志及表存储不在其扫描范围。
 
 Worker 的 `modules/cluster/worker/src/shuffle_inputs.{hpp,cpp}` 拥有进程内只读输入路由及共享缓冲额度，按 artifact 读者保护同进程数据；其中 `shuffle_inputs.hpp` 保持无引擎依赖，DuckDB 文件系统工厂声明单独归 `shuffle_input_filesystem.hpp`，仅由执行适配和实现消费；transport 仅提供不强制落盘的有界块回调与本地 artifact 借用（可携带闭合不可变文件的摘要回执，身份变更拒绝复用），不理解 Task 或选择 Attempt。运行时输入绑定只在 Worker 内交接，不扩展 Task wire 或共享给 frontend。
 
@@ -707,7 +722,7 @@ Worker Shuffle 的进程内取消与代次事件由 [common/cancellation.hpp](..
 
 `storage/hdfs_writer.cpp` / `storage/hdfs_writer.hpp` 只拥有原生字节客户端、调用排空与原始读取适配；不接收 Query 身份、选择、额度和删除策略。`worker/hdfs_results.cpp` / `worker/hdfs_results.hpp` 属于 `lemo_worker`，拥有候选登记、字节计费、持有、选中结果交接和后台删除重试；ResultStore 继续拥有交付租约、游标与保留额度。未选中候选影响 Query draining，已交付租约独立。无 storage→worker 或 frontend→storage 运行库依赖；前端仅消费不含执行器的格式值头。
 
-`modules/foundation/common/src/durable_metadata.hpp` 为 master/Worker 的结果元信息提供有界、带摘要的原子文件与目录同步，不保存计算 payload。master 的 `result-history` 固定成功与期限；Worker 的 `retained-results` / `hdfs-candidates` 保留已确认文件及创建意图，原维护线程执行物理删除。protocol 拥有 `ArchiveResult` 的纯元信息交接，未增加计算阶段、服务进程或 master 对 Worker 实现的依赖。
+`modules/foundation/common/include/lemo/common/durable_metadata.hpp` 为 master/Worker 的结果元信息提供有界、带摘要的原子文件与目录同步，不保存计算 payload。master 的 `result-history` 固定成功与期限；Worker 的 `retained-results` / `hdfs-candidates` 保留已确认文件及创建意图，原维护线程执行物理删除。protocol 拥有 `ArchiveResult` 的纯元信息交接，未增加计算阶段、服务进程或 master 对 Worker 实现的依赖。
 
 结果根的纯配置校验 `query_result_storage_root` 由 `storage/uri.cpp` 的 `lemo_storage_base` 拥有，master 不因此依赖 Worker 实现或完整远端引擎适配。
 

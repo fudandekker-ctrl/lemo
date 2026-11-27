@@ -1,5 +1,5 @@
 #include "admin_commands.hpp"
-#include "../../query/integration/src/metadata_execution.hpp"
+#include "lemo/cli/metadata_execution.hpp"
 #include <charconv>
 #include <filesystem>
 #include <fstream>

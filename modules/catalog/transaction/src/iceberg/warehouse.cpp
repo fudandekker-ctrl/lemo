@@ -2,7 +2,7 @@
 #include "warehouse.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/storage/hdfs_writer.hpp"
-#include "../../../../foundation/common/src/durable_metadata.hpp"
+#include "lemo/common/durable_metadata.hpp"
 #include <google/protobuf/struct.pb.h>
 #include <google/protobuf/util/json_util.h>
 #include <algorithm>

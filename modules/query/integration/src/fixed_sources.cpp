@@ -1,4 +1,4 @@
-#include "fixed_sources.hpp"
+#include "lemo/cli/fixed_sources.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/startup_trace.hpp"

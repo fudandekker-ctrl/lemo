@@ -73,6 +73,21 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 ## 当前回归证据与待恢复入口
 
+<a id="module-decoupling-20261127"></a>
+### 八模块接口解耦与构建（2026-11-27）
+
+制品来自基线 `ac9a1eae5` 叠加本轮接口解耦及必要编译修复；源码、依赖和实际制品摘要以 runner 报告为准。先完成解耦及独立静态审查，再通过 `prepare_dev.py` 构建主程序和 PG 前端，通过 runner 独立构建 C++23 metadata 服务，三类构建均通过。仅链接 Master 的 `cluster_membership_server_fixture` 也已实际链接通过。未升级固定依赖；Boost 目录身份补入原回执已检查的输入，旧目录保留，metadata 依赖包首次准备后正常命中。
+
+构建报告：`runs/decoupling-native-build-4/report.json`、`runs/decoupling-metadata-build-3/report.json`；最终验证制品准备报告：`runs/decoupling-verification-prepare-2/report.json`。前序环境输入拒绝和源码编译失败分别保留，不将 runner 在准备阶段的 `environment-failure` 标签误报为机器故障或测试失败。
+
+`runs/decoupling-final-verification/report.json` 的八项选择为 **6 过、2 失败**：模块边界、PG adapter、结果批次、结果游标、metadata runtime 和 documentation 通过；documentation 内部 12 项、194 篇 Markdown，0 errors / 0 review hints。两个真实运行失败保持原断言、规模和超时：
+
+- `native_full_outer_broadcast_nested_loop_join_rdd_execution`：180 秒超时。Stage0 已完成两项选中输出，共 8 行、896 字节；Stage1 进入 running 后没有候选输出发布。尚不能区分派发、读取、执行或收尾阻塞，也没有最终结果袋通过证据。
+- `native_expand_rdd_execution`：在 `compile_expand` 的消费者 Region 结构断言失败，发生在 Worker 启动和网络结果比较之前。需分别记录节点数、Format82 body 数及末节点 partition scope 后归因；不能凭当前日志删除任一条件。测试编译修复使用公开的接收端计划恢复重证 Expand，恢复未抛异常且不会修改已解码的 const Region，原结构和结果断言均保留。
+
+现有证据不足以将两项失败归因于本轮解耦，也不足以认定是历史问题：原对应测试源码存在编译错误，缺少同代码基线运行对照。失败现场及实际路径记于本次报告和诊断记录，留待原消费者 owner 继续调查；编译通过不等于运行验收通过。本轮未执行 nightly、全仓或真实多机验收，不把静态审查无 finding 外推为全仓正确。
+
+
 ### 规划职责与旧 EP 读取清理（2026-11-19）
 
 实现检查点为 `d8a7aa4e`。本轮验证沿 LP/PP、必要准备、RDD/EP 和受限 AQE 的实际交接选择，未执行全仓或多机验收。测试夹具修复只补齐心跳中的 Worker 重启身份字段，不改变生产注册、调度或恢复合同，也未放宽超时、数据量或断言。

@@ -1,5 +1,5 @@
 #include "lemo/common/wire_namespace.hpp"
-#include "../../../query/api/protocol/src/result_wire.hpp"
+#include "lemo/protocol/result_wire.hpp"
 #include <functional>
 #include <google/protobuf/unknown_field_set.h>
 #include <iostream>

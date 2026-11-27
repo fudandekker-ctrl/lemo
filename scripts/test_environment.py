@@ -224,7 +224,10 @@ class Environment:
         self.deps = self.root / '.deps'
         self.base = local_path(root, self.deps / 'test-runner')
         self.grpc = self.base / 'grpc-1.76.0'
-        self.boost = self.base / ('boost-1.84.0-' + fingerprint(self.root, ['scripts/bootstrap_boost.py', 'scripts/boost-headers.json'])[:12])
+        # Match every input checked by the Boost provenance receipt. A changed
+        # receipt helper needs a new directory, never an overwrite of the old kit.
+        self.boost = self.base / ('boost-1.84.0-' + fingerprint(self.root, [
+            'scripts/bootstrap_boost.py', 'scripts/bootstrap_provenance.py', 'scripts/boost-headers.json'])[:12])
         self.hdfs_writer = Path(args.hdfs_writer_root).absolute() if getattr(args, 'hdfs_writer_root', None) else self.base / 'hdfs-writer'
         self.hdfspp = Path(args.hdfspp_root).absolute() if getattr(args, 'hdfspp_root', None) else self.base / 'hdfspp-3.4.2'
         self.duckdb = Path(args.duckdb_root).absolute() if args.duckdb_root else self.base / 'duckdb-2.0.0'

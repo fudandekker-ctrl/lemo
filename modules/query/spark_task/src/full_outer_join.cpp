@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/spark_task/full_outer_join.hpp"
+#include "lemo/spark_task/completed_subquery.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
@@ -120,7 +121,7 @@ d::unique_ptr<d::LogicalOperator> compile_native_full_outer_stage(d::Connection 
     predicate->GetChildrenMutable().push_back(value->Copy());
     auto filter=d::make_uniq<d::LogicalFilter>(std::move(predicate));filter->children.push_back(std::move(input));
     auto result=d::make_uniq<d::LogicalAggregate>(index,aggregate_index,d::vector<d::unique_ptr<d::Expression>>{});
-    result->groups.push_back(std::move(value));result->grouping_sets.push_back({0});result->children.push_back(std::move(filter));
+    result->groups.push_back(std::move(value));result->grouping_sets.push_back({d::ProjectionIndex(0)});result->children.push_back(std::move(filter));
     result->ResolveOperatorTypes();return result;
 }
 }

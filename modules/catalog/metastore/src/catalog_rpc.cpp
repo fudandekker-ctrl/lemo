@@ -1,7 +1,7 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/catalog/catalog_service.hpp"
 #include "lemo/transport/grpc.hpp"
-#include "../../../foundation/transport/src/value_wire.hpp"
+#include "lemo/transport/value_wire.hpp"
 #include <transport.grpc.pb.h>
 namespace lemo {
 namespace {

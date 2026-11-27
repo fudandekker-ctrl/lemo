@@ -11,7 +11,7 @@
 #include <mutex>
 #include <map>
 #include <stdexcept>
-#include "../../../foundation/common/src/durable_metadata.hpp"
+#include "lemo/common/durable_metadata.hpp"
 #include <transport.pb.h>
 #include <set>
 #include <algorithm>

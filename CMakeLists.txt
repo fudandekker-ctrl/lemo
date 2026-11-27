@@ -174,6 +174,7 @@ include(modules/query/integration/spark_query_components.cmake)
 include(modules/query/integration/spark_aqe.cmake)
 include(modules/query/integration/spark_read_application.cmake)
 include(modules/query/integration/query_data_adapter.cmake)
+include(modules/query/integration/metadata_maintenance.cmake)
 include(modules/application/program.cmake)
 # Guard the actual transitive link graph, not just directory names.
 function(lemo_forbid_dependencies target)
@@ -251,6 +252,13 @@ lemo_forbid_dependencies(lemo_catalog lemo_frontend_runtime lemo_master lemo_wor
 lemo_forbid_dependencies(lemo_transaction lemo_frontend_runtime lemo_master lemo_worker lemo_spark_read_application
   lemo_plan lemo_table lemo_duckdb_planning lemo_spark_execution)
 
+# Owned query values do not depend on their protobuf/RPC adapter targets.
+lemo_forbid_dependencies(lemo_query_protocol lemo_transport lemo_grpc_wire lemo_query_result_wire)
+lemo_forbid_dependencies(lemo_query_plan lemo_transport lemo_grpc_wire lemo_query_plan_wire)
+# Maintenance composition must never become a lower-level runtime dependency.
+lemo_forbid_dependencies(lemo_master lemo_metadata_maintenance)
+lemo_forbid_dependencies(lemo_query_data_adapter lemo_metadata_maintenance)
+lemo_forbid_dependencies(lemo_worker lemo_metadata_maintenance)
 lemo_forbid_dependencies(lemo_query_compilation lemo_spark_read_application lemo_query_data_adapter
   lemo_materialization_failure lemo_master lemo_worker lemo_catalog lemo_table lemo_transaction)
 lemo_forbid_dependencies(lemo_materialization_failure lemo_spark_read_application lemo_query_data_adapter

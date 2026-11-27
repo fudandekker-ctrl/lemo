@@ -1,6 +1,6 @@
 #include "lemo/common/environment.hpp"
 #include "control_fixture.hpp"
-#include "../../../../cluster/protocol/src/worker_wire.hpp"
+#include "lemo/protocol/worker_wire.hpp"
 #include "lemo/transport/grpc.hpp"
 #include <algorithm>
 #include <condition_variable>

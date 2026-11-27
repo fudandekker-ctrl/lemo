@@ -4,6 +4,7 @@
 #include "lemo/cli/query_planning.hpp"
 #include <limits>
 #include "lemo/worker/worker.hpp"
+#include "lemo/executor/executor.hpp"
 #include "lemo/executor/native_plan.hpp"
 #include <duckdb/storage/buffer_manager.hpp>
 #include <duckdb/main/config.hpp>
