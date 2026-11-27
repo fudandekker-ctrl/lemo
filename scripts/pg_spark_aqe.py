@@ -7,7 +7,7 @@ import struct
 import threading
 import time
 
-from plan_description import task_counts, source_stages
+from plan_description import producer_stages, stage_sections, task_counts, source_stages
 from rpc_fixture import observe_queries
 from test_pg_custom_scan import packet
 
@@ -348,7 +348,48 @@ def _sync_after_result(client):
             return
 
 
-def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False, completion_gate=None, result_retention=False, result_read_loss=False):
+def _assert_branch_switches(observation, reuse_enabled):
+    plan = observation.execution_plan
+    joins = {int(stage.split()[0]): stage for stage in stage_sections(plan)
+             if '\nrequired_task_protocol 86\n' in stage}
+    assert len(joins) == 2, plan
+    readers = []
+    for join in joins.values():
+        inputs = re.findall(r'(?m)^input_summary port (\d+) kind 2 exchange (\d+) producer_stage_id (\d+)', join)
+        assert len(inputs) == len({port for port, _, _ in inputs}) == 2, join
+        readers.append({(int(exchange), int(producer)) for _, exchange, producer in inputs})
+
+    producers = [{stage for _, stage in branch} for branch in readers]
+    original = task_counts(plan)
+    selected = {}
+    for line in observation.stage_statistics.splitlines():
+        if line.startswith('stage '):
+            stage = int(line.split()[1])
+            selected[stage] = 0
+        elif line.startswith('selected '):
+            selected[stage] += 1
+    required = producers[0] | producers[1] | joins.keys()
+    assert all(selected.get(stage) == original[stage] > 0 for stage in required), selected
+    result = re.search(r'(?m)^result_stage (\d+)$', plan)
+    assert result, plan
+    reachable = {int(result[1])}
+    pending = list(reachable)
+    while pending:
+        for parent in producer_stages(plan, pending.pop()) - reachable:
+            pending.append(parent)
+            reachable.add(parent)
+    assert required <= reachable, (required, reachable, plan)
+    if reuse_enabled:
+        assert len(readers[0]) == 1 and readers[0] == readers[1], readers
+        assert selected == original, (original, selected)
+        assert '"event":"adaptive_source_revision"' not in observation.events, observation.events
+        assert '"event":"adaptive_decision"' not in observation.events, observation.events
+    else:
+        assert all(len(branch) == 2 for branch in producers), readers
+        assert producers[0].isdisjoint(producers[1]), readers
+
+
+def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False, completion_gate=None, result_retention=False, result_read_loss=False, reuse_switch=None):
     aggregates = 'count(*),count(r.amount)' if shared else 'count(*)'
     sql = (f'SELECT l.amount,{aggregates} FROM business.orders l JOIN business.orders r '
            'ON l.user_id=r.user_id ' + ('' if shared else 'WHERE r.amount IS NOT NULL ') +
@@ -418,6 +459,12 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     assert any(stage.startswith('format 26 ') and
                '\nrequired_task_protocol 86\n' in stage
                for stage in plan.split(' native_fragment\n')[1:]), plan
+    if reuse_switch is not None:
+        _assert_branch_switches(observation, reuse_switch)
+        _sync_after_result(client)
+        mode = 'AQE off, Exchange reuse on' if reuse_switch else 'AQE on, Exchange reuse off'
+        print(f'PASS PG dual branches ({mode}): {len(rows)} rows match DuckDB', flush=True)
+        return
     if sibling_proof is not None:
         _sync_after_result(client)
         _assert_sibling_order(root, endpoint, sibling_proof, rows)
@@ -510,6 +557,9 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
         return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, result_retention=True)
     if case == 'spark-shared-branches-recovery':
         return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, recovery=True)
+    if case in ('spark-shared-branches-aqe-off', 'spark-shared-branches-reuse-off'):
+        return check_ordered_region(client, db, scan, endpoint, root, True, branches=True,
+                                    reuse_switch=case == 'spark-shared-branches-aqe-off')
     if case in ('spark-ordered-region', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches'):
         return check_ordered_region(client, db, scan, endpoint, root, case != 'spark-ordered-region', grouped=case == 'spark-shared-grouping', branches=case == 'spark-shared-branches')
     evidence = []
