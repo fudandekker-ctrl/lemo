@@ -17,7 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/catalyst/expressions/attribute_map.hpp"
-#include "lemo/catalyst/expressions/struct_field.hpp"
+#include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/catalyst/expressions/attribute_set.hpp"
 #include "lemo/catalyst/expressions/plan_expression.hpp"
 #include "lemo/catalyst/trees/planning_fields.hpp"
@@ -26,12 +26,6 @@
 
 namespace lemo::catalyst {
 class SortOrder;
-// StructType's field annotations, with DuckDB as the sole computational type.
-using PlanSchemaField = StructField;
-struct PlanSchema {
-    std::vector<PlanSchemaField> fields;
-    duckdb::LogicalType data_type() const;
-};
 template<> struct NativeQualification<PlanSchema> {
     static PlanSchema prepare(PlanSchema schema) {
         for (auto &field : schema.fields) field = NativeQualification<StructField>::prepare(std::move(field));

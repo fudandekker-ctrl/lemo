@@ -1,3 +1,4 @@
+#include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "../../../../tests/native_sort_aggregate_fixture.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/cli/query_planning.hpp"

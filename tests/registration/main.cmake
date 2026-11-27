@@ -10,7 +10,10 @@ macro(lemo_register_integration_tests_part_001)
   add_executable(native_read_api_fixture tests/native_read_api_fixture.cpp)
   target_link_libraries(native_read_api_fixture PRIVATE lemo_spark_read_application)
   add_test(NAME native_read_api COMMAND native_read_api_fixture)
-  set_tests_properties(query_compilation_api native_read_api PROPERTIES TIMEOUT 30)
+  add_executable(native_read_result_api_fixture tests/native_read_result_api_fixture.cpp)
+  target_link_libraries(native_read_result_api_fixture PRIVATE lemo_native_read_result_headers)
+  add_test(NAME native_read_result_api COMMAND native_read_result_api_fixture)
+  set_tests_properties(query_compilation_api native_read_api native_read_result_api PROPERTIES TIMEOUT 30)
 # Included in the root source scope; original ordering/conditions are preserved.
   lemo_register_foundation_tests()
 endmacro()
@@ -138,7 +141,10 @@ macro(lemo_register_integration_tests_part_088)
     add_test(NAME pg_resident_shared_aqe_install_cancel COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py"
       $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg>
       --case spark-shared-branches-install-cancel --aqe-fixture $<TARGET_FILE:native_aqe_rdd_execution_test>)
-    set_tests_properties(pg_resident_shared_aqe_recovery pg_resident_shared_aqe_rejection pg_resident_shared_aqe_install_abort pg_resident_shared_aqe_install_cancel PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+    add_test(NAME pg_resident_shared_aqe_post_install_cancel COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py"
+      $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg>
+      --case spark-shared-branches-post-install-cancel --aqe-fixture $<TARGET_FILE:native_aqe_rdd_execution_test>)
+    set_tests_properties(pg_resident_shared_aqe_recovery pg_resident_shared_aqe_rejection pg_resident_shared_aqe_install_abort pg_resident_shared_aqe_install_cancel pg_resident_shared_aqe_post_install_cancel PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     add_test(NAME pg_resident_windows COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case resident-windows)
     set_tests_properties(pg_resident_windows PROPERTIES TIMEOUT 300)
     add_test(NAME pg_resident_relations COMMAND "${LEMO_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:lemo> "${LEMO_PG_FRONTEND_DEPS}" $<TARGET_FILE:lemo_pg> --case resident-relations)

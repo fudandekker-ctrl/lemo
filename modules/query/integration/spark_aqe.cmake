@@ -5,6 +5,13 @@ target_link_libraries(lemo_native_aqe_observer
   PRIVATE lemo_native_rdd_graph lemo_aqe_controller_context lemo_aqe_shuffle_read
     lemo_materialization_failure lemo_spark_task lemo_scheduler_core)
 
+# Compose graph lowering with the existing AQE observer factory. Neither
+# collaborator links back to this host entry.
+lemo_module(lemo_native_rdd_lowering modules/query/integration/src/native_rdd_lowering.cpp)
+target_link_libraries(lemo_native_rdd_lowering
+  PUBLIC lemo_native_read_result_headers lemo_spark_execution
+  PRIVATE lemo_native_rdd_graph lemo_native_aqe_observer)
+
 # Compile and replay source revisions against the observer's admitted inputs.
 lemo_module(lemo_native_aqe_replanning modules/query/integration/src/native_source_replan.cpp
   modules/query/integration/src/native_source_replan_graph.cpp
@@ -13,7 +20,7 @@ lemo_module(lemo_native_aqe_replanning modules/query/integration/src/native_sour
 target_link_libraries(lemo_native_aqe_replanning
   PUBLIC lemo_query_integration_headers lemo_native_adaptive_plan
     lemo_spark_read_session
-  PRIVATE lemo_native_rdd_graph lemo_aqe_shuffle_read lemo_spark_task lemo_scheduler_core
+  PRIVATE lemo_native_rdd_lowering lemo_native_rdd_graph lemo_aqe_shuffle_read lemo_spark_task lemo_scheduler_core
     lemo_planning_request_context)
 
 # Own the adaptive plan state and the Result action integration separately.

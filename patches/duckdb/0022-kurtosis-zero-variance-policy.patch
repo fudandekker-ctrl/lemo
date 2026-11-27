@@ -1,0 +1,73 @@
+--- a/extension/core_functions/aggregate/distributive/kurtosis.cpp
++++ b/extension/core_functions/aggregate/distributive/kurtosis.cpp
+@@ -4,6 +4,7 @@
+ #include "duckdb/common/vector_operations/vector_operations.hpp"
+ #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+ #include "duckdb/common/algorithm.hpp"
++#include <limits>
+ 
+ namespace duckdb {
+ 
+@@ -118,6 +119,23 @@
+ 	}
+ };
+ 
++// Preserve the native online moments, merge and exported state. Only the
++// explicitly bound legacy zero-variance result differs from kurtosis_pop.
++struct KurtosisPopNanOperation : KurtosisOperation<KurtosisFlagNoBiasCorrection> {
++	template <class TARGET_TYPE, class STATE>
++	static void Finalize(STATE &state, TARGET_TYPE &target, AggregateFinalizeData &finalize_data) {
++		if (state.n == 0) {
++			finalize_data.ReturnNull();
++			return;
++		}
++		if (state.m2 <= 0) {
++			target = std::numeric_limits<TARGET_TYPE>::quiet_NaN();
++			return;
++		}
++		KurtosisOperation<KurtosisFlagNoBiasCorrection>::Finalize<TARGET_TYPE, STATE>(state, target, finalize_data);
++	}
++};
++
+ } // namespace
+ 
+ AggregateFunction KurtosisFun::GetFunction() {
+@@ -138,4 +156,12 @@
+ 	return result;
+ }
+ 
++AggregateFunction KurtosisPopNanFun::GetFunction() {
++	auto result = AggregateFunction::UnaryAggregate<KurtosisState, double, double, KurtosisPopNanOperation>(
++	    LogicalType::DOUBLE, LogicalType::DOUBLE);
++	result.GetSignature().GetParameter(0).SetName("x");
++	result.SetFallible();
++	return result;
++}
++
+ } // namespace duckdb
+--- a/extension/core_functions/aggregate/distributive/functions.json
++++ b/extension/core_functions/aggregate/distributive/functions.json
+@@ -130,6 +130,13 @@
+         "type": "aggregate_function"
+     },
+     {
++        "name": "kurtosis_pop_nan",
++        "parameters": "x",
++        "description": "Population excess kurtosis with NaN for zero variance.",
++        "example": "kurtosis_pop_nan(A)",
++        "type": "aggregate_function"
++    },
++    {
+         "name": "product",
+         "parameters": "arg",
+         "description": "Calculates the product of all tuples in arg.",
+--- a/src/include/duckdb/main/extension_entries.hpp
++++ b/src/include/duckdb/main/extension_entries.hpp
+@@ -617,6 +617,7 @@
+     {"kahan_sum", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"kurtosis", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"kurtosis_pop", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
++    {"kurtosis_pop_nan", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"lcm", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"least", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"least_common_multiple", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},

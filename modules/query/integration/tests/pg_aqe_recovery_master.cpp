@@ -55,6 +55,34 @@ struct Recovery {
     std::optional<TaskIdentity> removed;
     std::map<uint32_t, std::set<uint32_t>> branches;
 
+    void report_installed_branches(const ExecutionPlanSnapshot &base, const ExecutionPlanSnapshot &installed) {
+        const auto ready = root / "aqe-post-install-ready";
+        if (fs::exists(ready)) return;
+        std::set<uint32_t> original;
+        for (const auto &stage : base.plan().stages) original.insert(stage.id);
+        std::map<uint32_t, std::set<uint32_t>> readers;
+        for (const auto &stage : installed.plan().stages) {
+            if (original.count(stage.id)) continue;
+            for (const auto &task : stage.tasks)
+                for (const auto &input : task.inputs)
+                    if (input.producer && selected.count(input.producer->stage_id) &&
+                            original.count(input.producer->stage_id))
+                        readers[input.producer->stage_id].insert(stage.id);
+        }
+        for (const auto &[producer, branches] : readers) {
+            if (branches.size() != 2) continue;
+            const auto temporary = root / "aqe-post-install-ready.tmp";
+            std::ofstream out(temporary);
+            out << installed.query() << ' ' << producer;
+            for (const auto branch : branches) out << ' ' << branch;
+            out << std::endl;
+            out.close();
+            require(bool(out), "could not record installed shared Shuffle branches");
+            fs::rename(temporary, ready);
+            return;
+        }
+    }
+
     void lose_output(const ExecutionPlan &base, const ExecutionPlan &installed) {
         if (removed) return;
         std::set<uint32_t> original;
@@ -164,7 +192,9 @@ public:
             std::shared_ptr<const ExecutionPlanSnapshot> base,
             std::shared_ptr<const ExecutionPlanSnapshot> proposed, bool installed) override {
         next_->finish(access, controller, base, proposed, installed);
-        if (recovery_->scenario != PgAqeScenario::ShuffleLoss) {
+        if (recovery_->scenario == PgAqeScenario::PostInstallCancel) {
+            if (installed) recovery_->report_installed_branches(*base, *proposed);
+        } else if (recovery_->scenario != PgAqeScenario::ShuffleLoss) {
             require(!installed, "PG rejection fixture unexpectedly installed a candidate");
             if (proposed == recovery_->rejected) ++recovery_->rejection_receipts;
         } else if (installed) {
@@ -232,7 +262,8 @@ public:
             }
             throw;
         }
-        require(recovery_->scenario != PgAqeScenario::InstallCancel, "cancelled PG graph published a result");
+        require(recovery_->scenario != PgAqeScenario::InstallCancel && recovery_->scenario != PgAqeScenario::PostInstallCancel,
+            "cancelled PG graph published a result");
         if (recovery_->scenario != PgAqeScenario::ShuffleLoss) {
             require(recovery_->rejected && recovery_->rejection_receipts == 1,
                 "expected one rejected graph installation receipt");

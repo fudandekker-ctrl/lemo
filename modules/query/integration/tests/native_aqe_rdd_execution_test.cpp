@@ -1,3 +1,4 @@
+#include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "aqe_replan_fixture.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "native_job_running_cancel_fault.hpp"
@@ -3668,11 +3669,13 @@ int main(int argc,char **argv) {
         if (argc == 6) {
             const std::string mode = argv[1];
             if (mode == "--pg-shared-graph-recovery" || mode == "--pg-shared-graph-rejection" ||
-                    mode == "--pg-shared-graph-install-abort" || mode == "--pg-shared-graph-install-cancel") {
+                    mode == "--pg-shared-graph-install-abort" || mode == "--pg-shared-graph-install-cancel" ||
+                    mode == "--pg-shared-graph-post-install-cancel") {
                 const auto scenario = mode == "--pg-shared-graph-recovery" ? lemo::test::PgAqeScenario::ShuffleLoss :
                     mode == "--pg-shared-graph-rejection" ? lemo::test::PgAqeScenario::AdmissionRejection :
                     mode == "--pg-shared-graph-install-abort" ? lemo::test::PgAqeScenario::InstallAbort :
-                    lemo::test::PgAqeScenario::InstallCancel;
+                    mode == "--pg-shared-graph-install-cancel" ? lemo::test::PgAqeScenario::InstallCancel :
+                    lemo::test::PgAqeScenario::PostInstallCancel;
                 lemo::test::run_pg_aqe_recovery_master(argv[2], {argv[3], argv[4], argv[5]}, scenario);
                 return 0;
             }

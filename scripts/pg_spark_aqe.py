@@ -3,6 +3,7 @@ from collections import Counter
 import json
 import re
 import struct
+import threading
 import time
 
 from plan_description import task_counts, source_stages
@@ -10,7 +11,161 @@ from rpc_fixture import observe_queries
 from test_pg_custom_scan import packet
 
 
-def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False):
+class LateCompletionGate:
+    """Hold one real Worker success until PG cancellation has been accepted."""
+
+    def __init__(self, endpoint, root):
+        from grpc_transport import ProxyServer
+
+        self.ready = root / 'aqe-post-install-ready'
+        self.held = threading.Event()
+        self.lock = threading.Lock()
+        self.request = None
+        self.proxy = ProxyServer(endpoint, self.handle)
+        self.proxy.start()
+
+    def handle(self, request, context, connection):
+        from grpc_transport import RpcCall, forward, message_class, method_descriptor
+
+        if request.method != 'TaskStatusUpdates' or not self.ready.is_file():
+            return forward(connection, request)
+        query, _, *branches = self.ready.read_text().split()
+        stages = set(map(int, branches))
+        updates = request.message.updates
+        intercepted = False
+        with self.lock:
+            for index, update in enumerate(updates):
+                if self.request is not None:
+                    held = self.request.message.updates[0]
+                    if (request.message.registration != self.request.message.registration or
+                            update.identity != held.identity or update.sequence != held.sequence):
+                        continue
+                else:
+                    if (update.state != 'succeeded' or update.identity.query_id != query or
+                            update.identity.stage_id not in stages):
+                        continue
+                    message = type(request.message)(
+                        worker_id=request.message.worker_id, incarnation=request.message.incarnation,
+                        registration=request.message.registration, updates=[update])
+                    self.request = RpcCall(request.service, request.method, message)
+                del updates[index]
+                intercepted = True
+                break
+        if updates or not intercepted:
+            ack = forward(connection, request)
+        else:
+            method = method_descriptor(request.service, request.method)
+            ack = message_class(method.output_type)(state='accepted')
+        if intercepted:
+            self.held.set()
+        return ack
+
+    def release(self):
+        from grpc_transport import forward
+
+        assert self.held.is_set()
+        assert forward(self.proxy.connection, self.request).state == 'accepted'
+
+
+def _cancel_after_install(client, endpoint, root, gate):
+    from grpc_transport import call, channel
+
+    def events(path, query_id):
+        if not path.is_file():
+            return []
+        complete, _, _ = path.read_text().rpartition('\n')
+        records = (json.loads(line) for line in complete.splitlines() if line.startswith('{'))
+        return [record for record in records if record.get('query_id') == query_id]
+
+    def wait_for(read, label):
+        deadline = time.monotonic() + 20
+        while True:
+            value = read()
+            if value:
+                return value
+            assert time.monotonic() < deadline, label
+            time.sleep(.02)
+
+    assert gate.held.wait(20), 'no successful Worker notification for an installed branch'
+    query, producer, *branches = gate.ready.read_text().split()
+    notice = gate.request.message
+    completion = notice.updates[0]
+    identity = completion.identity
+    assert identity.query_id == query and str(identity.stage_id) in branches
+    assert completion.state == 'succeeded'
+    log = root / 'coordinator.log'
+    log_dir = root / 'master' / 'logs'
+    attempts_log = log_dir / 'query-history.log'
+    schedule_log = log_dir / 'scheduling.log'
+    identity_fields = ('stage_id', 'task_id', 'attempt_id')
+    task = tuple(getattr(identity, field) for field in identity_fields)
+
+    def dispatches():
+        return [event for event in events(schedule_log, query) if event['event'] == 'dispatch']
+
+    def matches_task(event):
+        return tuple(event.get(field) for field in identity_fields) == task
+
+    wait_for(lambda: any(matches_task(event) and event['worker_id'] == notice.worker_id
+                         and event['registration'] == notice.registration for event in dispatches()),
+             'new branch task was not dispatched to the Worker that reported success')
+    client.cancel()
+    cancelled = wait_for(lambda: next((event for event in events(log, query)
+                                       if event['event'] == 'query_cancel_requested'), None),
+                         'Master did not accept cancellation for the installed graph')
+    # Dispatch timestamps are recorded at the scheduler, before the records
+    # reach the log file. Keep the replay in a later clock tick than acceptance.
+    wait_for(lambda: time.time_ns() // 1_000_000 > cancelled['timestamp_ms'],
+             'clock did not advance past cancellation acceptance')
+    gate.release()
+    rows, errors, _, kind = client.read_until(b's')
+    assert not rows and kind == b'E' and [error['C'] for error in errors] == ['57014'], (rows, kind, errors)
+    client.socket.sendall(packet(b'S'))
+    assert not client.read_until(b'Z')[1]
+
+    with channel(endpoint) as connection:
+        def workers_drained():
+            members = call(connection, 'Cluster', 'Members').members
+            return len(members) == 2 and all(member.state == 'alive' and not member.occupied and
+                                             not member.reserved for member in members)
+
+        wait_for(workers_drained, 'Worker occupancy or reservations did not drain')
+    attempt_pattern = 'session-*/tasks/q' + query.encode().hex() + '-*'
+    wait_for(lambda: not any(path for worker in ('worker', 'native-worker')
+                             for path in (root / worker).glob(attempt_pattern)),
+             'cancelled query left Worker attempt artifacts')
+    history = wait_for(lambda: [event for event in events(attempts_log, query)
+                                if event['event'] == 'query_state' and event['state'] == 'cancelled'],
+                       'Master did not record terminal cancellation')
+    assert history[-1]['sqlstate'] == '57014', history
+    records = events(attempts_log, query)
+    assert not any(event.get('state') == 'selected' and matches_task(event) for event in records), records
+    assert not any(event['event'] == 'result_cursor_opened' or
+                   (event['event'] == 'query_state' and event['state'] == 'succeeded')
+                   for event in records), records
+    final_dispatches = dispatches()
+    assert all(event['timestamp_ms'] <= cancelled['timestamp_ms'] for event in final_dispatches), final_dispatches
+    assert all(event['attempt_id'] == 0 for event in final_dispatches), final_dispatches
+    # Dispatch diagnostics include placements rejected before Worker admission.
+    # Count actual producer outputs by Task identity across both Workers.
+    map_tasks = {event['task_id'] for event in final_dispatches if event['stage_id'] == int(producer)}
+    map_outputs = [event for worker_log in ('worker.log', 'worker-native.log')
+                   for event in events(root / worker_log, query)
+                   if event['event'] == 'candidate_output_published' and event['stage_id'] == int(producer)]
+    assert map_tasks and Counter(event['task_id'] for event in map_outputs) == Counter(map_tasks), map_outputs
+    rows, errors, _, _ = client.query('SELECT 1')
+    assert rows == [['1']] and not errors
+    (root / 'aqe-post-install-cancel.json').write_text(json.dumps({
+        'query': query, 'shared_shuffle_stage': int(producer), 'replacement_branches': list(map(int, branches)),
+        'late_success': task, 'worker_id': notice.worker_id, 'status_sequence': completion.sequence,
+        'acknowledged_after_cancel': True, 'sqlstate': '57014', 'rows': 0,
+        'dispatches_before_cancel': len(final_dispatches), 'dispatches_after_cancel': 0, 'shuffle_recomputations': 0,
+        'late_success_selected': False, 'workers_drained': True,
+    }, indent=2) + '\n')
+    print('PASS PG post-install cancellation: 57014, no result, Workers drained, late success ignored, zero dispatches or Shuffle recomputations after cancellation', flush=True)
+
+
+def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False, completion_gate=None):
     aggregates = 'count(*),count(r.amount)' if shared else 'count(*)'
     sql = (f'SELECT l.amount,{aggregates} FROM business.orders l JOIN business.orders r '
            'ON l.user_id=r.user_id ' + ('' if shared else 'WHERE r.amount IS NOT NULL ') +
@@ -33,6 +188,8 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     bind = portal + b'\0shared_graph\0' + struct.pack('!HHH', 0, 0, 0)
     client.socket.sendall(packet(b'P', parse) + packet(b'B', bind) +
                           packet(b'E', portal + b'\0' + struct.pack('!I', 0)) + packet(b'H'))
+    if completion_gate is not None:
+        return _cancel_after_install(client, endpoint, root, completion_gate)
     if cancel:
         deadline = time.monotonic() + 20
         log = root / 'coordinator.log'
@@ -105,11 +262,14 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
         print('PASS PG ordered Inner Join inside Region (Task86); DuckDB row bags match', flush=True)
 
 
-def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, case):
+def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, case, completion_gate=None):
     assert len(source_files) == 3 and source_files[0] == source_files[2], source_files
     enabled = case == 'spark-aqe'
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
+    if case == 'spark-shared-branches-post-install-cancel':
+        assert completion_gate is not None
+        return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, completion_gate=completion_gate)
     if case == 'spark-shared-branches-install-cancel':
         return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, cancel=True)
     if case == 'spark-shared-branches-install-abort':

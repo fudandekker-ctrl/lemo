@@ -87,6 +87,14 @@ Catalog 元信息值、错误、限制和原文本编解码归 `modules/catalog/
 
 `lemo_native_rdd_service_contracts` 只传播既有 services/lease/attachment 声明所需的头与 Catalyst 基础契约，不链接 Task 实现。Task 实现及读应用分别消费此契约；公开依赖检查拒绝该契约反向链接角色/Task/完整规划库。`query_compilation_api`、`native_read_api` 各自只包含一个公开头、只链接一个入口，分别核对头文件完整性及入口符号链接，并拒绝重新暴露原生规划 Session、读 Session 和固定扫描完整类型。
 
+公开编译结果由 [native_read_result.hpp](../../modules/query/integration/include/lemo/cli/native_read_result.hpp) 的 `NativeReadCompilationResult` 提供，保留 CompiledQuery、ResultContract、公开 PlanSchema 和输出 ExprId；这是编译元信息，不是结果数据批次，也不是与引擎类型无关的 wire 模型。`lemo_native_read_result_headers` 只传播这些值声明所需的契约和基础库，不传播完整 execution、Task、图编译或 AQE 实现。PlanSchema 的值声明归 Catalyst [plan_schema.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/plan_schema.hpp)；原 query_plan.hpp 兼容包含它并继续拥有规划堆值资格，data_type 实现仍归原 Catalyst plans 库。
+
+内部 lowering 契约归 [detail/native_rdd_lowering.hpp](../../modules/query/integration/include/lemo/cli/detail/native_rdd_lowering.hpp)：NativeRDDExecution 以非多态值继承包含一份公开结果，并保留 NativeResultPlanBinding、NativeRDDPath 和 lower_native_rdd_execution。ResultStage、AQE 及来源重规划消费内部产物；binding 继续用原 plan/occurrence 身份和 validation 校验，不持有规划图，不进入 sealed RDD core 或 Task。原 native_rdd_execution.hpp 已删除，内部调用方及夹具显式包含 detail 契约，产品层不能包含此内部入口。
+
+[读应用](../../modules/query/integration/src/native_read_planning.cpp)在原 owner 上完成 lowering、ResultActionFactory 构造与最后一次取消检查，再移动公开结果返回。factory 仍在挂回 query 前保存内部产物，避免自引用；其原显式 roots、请求上下文和控制器持有方式不变。编译局部的 proof 随内部产物在原 owner 上退出，factory 的原内部副本继续保留；公开结果只保留既有执行附件；读取 scope 仍由 query_preparation 的原交接流程附加，不由 lowering 新建或结束。
+
+`lemo_native_rdd_lowering` 独立编译 [native_rdd_lowering.cpp](../../modules/query/integration/src/native_rdd_lowering.cpp)，只组合图编译器和原 observer builder，二者均 PRIVATE；graph、observer 和底层角色不得反向依赖此组装目标。图编译器仍接收原 ObserverBuilder，不选择新策略。调用 lowering 的生产实现及夹具显式链接此入口，不再从 observer 库间接取得符号。`native_read_result_api` 单独包含结果头并链接值声明目标，检查结果不暴露完整 SparkPlan、PlanningRDD、lowering 产物或 proof；`native_read_api` 检查应用返回公开结果且隐藏 proof，并通过实际读应用入口消费 PlanSchema、ExprId、Metadata 的原非 inline 方法符号；仅链接值声明目标的结构夹具不宣称独立提供这些方法实现。源码闭包门禁同时拒绝结果头重新包含 QueryPlan/PlanningRDD，及读应用头重新包含内部 lowering。夹具和门禁已更新，本次仅做静态审查，未配置、编译、运行测试或执行门禁。
+
 `query_preparation.hpp/.cpp` 的 `FixedQuerySources` 和 `ScopedQueryCompiler` 归 `lemo_query_preparation`，拥有原 application 的固定来源准备和带 read scope 的编译流程。application 只在原构造位置注入 resolver、授权、已解析选项及原 runtime/read manager，按值复制具名 callable；它们内部保留独立的原闭包副本，不引入共享回调状态。公开头只声明编译协作者，完整读应用和数据接入实现通过 PRIVATE 链接，master/Worker 及底层编译库不能反向依赖该组合目标。DDL 和表提交适配不纳入本次迁移。
 
 读取交接保留原顺序：Describe 调用不创建 execution scope；编译在 try 外创建 scope，在 try 内固定来源、限制 rewrite 输入、设置选项、检查取消及选择编译路径，成功后把同一 scope 挂到 CompiledQuery.lifecycle。固定版本准备 Job 的绑定及局部对象销毁顺序保留；try 内异常仍调用 finish(false)，忽略其次生异常并重抛原错误。scope 创建失败仍直接传播；没有新增析构结束或提前释放。Manager 激活、StopReads 和后续写入失败处理仍位于原产品组装位置；实际释放仍由既有本地 drained 与 Worker 关闭证明控制。

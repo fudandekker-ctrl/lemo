@@ -1,3 +1,4 @@
+#include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -62,8 +63,8 @@
 namespace lemo {
 namespace execution {
 // This entry returns protocol computations and owner-proxied AQE attachments.
-// Other arbitrary NativeRDDExecution producers do not gain an escape guarantee.
-template<> struct PlanningOwnerResultTraits<NativeRDDExecution> : std::true_type {};
+// Other arbitrary NativeReadCompilationResult producers do not gain an escape guarantee.
+template<> struct PlanningOwnerResultTraits<NativeReadCompilationResult> : std::true_type {};
 }
 
 // The Master accepts this source-owned proof, not an arbitrary "preparation"
@@ -662,11 +663,11 @@ NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<Nat
         (void)access.borrow(roots_.experimental); (void)access.borrow(roots_.diagnostics);
     });
 }
-NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &query, TableCatalog fixed,
+NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQuery &query, TableCatalog fixed,
         std::shared_ptr<sql::internal::SQLConf> query_conf, Configure configure,
         physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
         const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs) const {
-    return native_read_errors([&]() -> NativeRDDExecution {
+    return native_read_errors([&]() -> NativeReadCompilationResult {
         if (!query_conf || !configure || !check_cancelled || !identity.plan || !session)
             throw std::invalid_argument("native read compilation requires actual configuration, source policy, identities and cancellation check");
         const auto request = PlanningRequestContext::capture(context_, query_conf);
@@ -780,7 +781,7 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                     record.field("query_execution_id", state->query()->id()).field("stages", result.query.stages.size());
                     emit_log(std::clog, std::move(record));
                 });
-                check_cancelled();return result;
+                check_cancelled();return std::move(static_cast<NativeReadCompilationResult &>(result));
             });
         });
     });

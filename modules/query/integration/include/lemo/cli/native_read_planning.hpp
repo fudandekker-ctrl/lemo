@@ -19,7 +19,7 @@
 #include "lemo/cli/native_read_contracts.hpp"
 #include "lemo/cli/native_adaptive_revision_factory.hpp"
 #include "lemo/execution/planning_heap.hpp"
-#include "lemo/cli/native_rdd_execution.hpp"
+#include "lemo/cli/native_read_result.hpp"
 #include "lemo/plan/native_query.hpp"
 #include "lemo/native_planning/fixed_split_provider.hpp"
 #include "lemo/spark_task/native_rdd_services.hpp"
@@ -72,7 +72,7 @@ public:
     NativeReadPlanningApplication(std::shared_ptr<NativePlanningRuntime>, std::shared_ptr<NativeSparkContext>);
     NativeReadPlanningApplication(std::shared_ptr<NativePlanningRuntime>, std::shared_ptr<NativeSparkContext>,
         std::shared_ptr<execution::PlanningHeapHost>, NativeReadPlanningRoots);
-    NativeRDDExecution compile(const NativeQuery &, TableCatalog fixed,
+    NativeReadCompilationResult compile(const NativeQuery &, TableCatalog fixed,
         std::shared_ptr<sql::internal::SQLConf>, Configure,
         physical::PlanIdentity, physical::SessionId, const PlanningCheck &,
         const std::optional<Schema> &storage_output_schema = {}, PlanningJobExecutor *jobs = nullptr) const;

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "lemo/cli/native_aqe_observer.hpp"
-#include "lemo/cli/native_rdd_execution.hpp"
+#include "lemo/cli/detail/native_rdd_lowering.hpp"
 
 namespace lemo {
 struct NativeRDDGraphCompiler {
