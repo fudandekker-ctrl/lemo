@@ -1,4 +1,4 @@
-#include "lemo/master/planning.hpp"
+#include "lemo/compilation/table_output.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/runtime.hpp"

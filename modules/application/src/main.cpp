@@ -6,7 +6,6 @@
 #include "lemo/cli/query_compilation.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/task_execution.hpp"
-#include "lemo/master/planning.hpp"
 #include "cluster.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/protocol/task.hpp"

@@ -6,7 +6,7 @@
 
 结果投影属于末端计算片段。ExecutionPlan 仅选择结果 Stage/端口，不保存可执行结果 SQL；保存格式中的历史 SQL 槽固定为 `SELECT * FROM input`，读取非固定值立即拒绝。协调器只收集选中结果，单文件复用、多文件按既有规则合并，不增加结果计算步骤。
 
-正常查询由 NativeQuery 经 DuckDB LogicalPlan 构造 PhysicalPlan，再通过 `master/planning/physical_rdd.cpp` 和 `physical_stages.cpp` 展开为 ExecutionPlan。`plan/rdd.hpp` 的 PhysicalRDDGraph 保存已选物理输出的分区、来源切片与窄/宽依赖。
+正常查询由 NativeQuery 经 DuckDB LogicalPlan 构造 PhysicalPlan，再通过 `lowering/physical/src/physical_rdd.cpp` 和 `physical_stages.cpp` 展开为 ExecutionPlan。`plan/rdd.hpp` 的 PhysicalRDDGraph 保存已选物理输出的分区、来源切片与窄/宽依赖。
 
 来源分区由固定范围 provider 展开，Stage 携带原生片段。执行计划校验逐端口 Schema、输入块覆盖和任务级片段覆盖。废弃的旧计算图编码及旧多输出图不予解码。
 

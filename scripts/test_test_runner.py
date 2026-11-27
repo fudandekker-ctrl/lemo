@@ -785,6 +785,19 @@ class Contracts(unittest.TestCase):
                 self.assertEqual(boundaries.main(), 1)
             self.assertIn('duplicate public include spelling: lemo/protocol/result_batch.hpp', errors.getvalue())
             duplicate.unlink()
+            # Compilation contract closure must reject runtime state even when
+            # introduced via a private relative helper, then recover on restore.
+            contract = root / 'modules/query/compilation/include/lemo/compilation/adaptive_plan.hpp'
+            original_contract = contract.read_text()
+            contract.write_text(original_contract + '\n#include "owner_leak.inc"\n')
+            indirect = contract.with_name('owner_leak.inc')
+            indirect.write_text('#include "lemo/master/adaptive_plan_state.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('static physical compiler reaches runtime/adapter header', errors.getvalue())
+            contract.write_text(original_contract)
+            indirect.unlink()
             # Pure legacy codecs and write contracts must not regain a client,
             # even through a private relative include. Product must only compose.
             codec = root / 'modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp'

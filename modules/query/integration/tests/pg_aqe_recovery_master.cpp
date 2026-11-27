@@ -4,7 +4,7 @@
 #include "lemo/cli/sql_execution.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "lemo/master/materialization.hpp"
-#include "lemo/master/planning.hpp"
+#include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/master/plan_comparison.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/native_planning/analysis.hpp"

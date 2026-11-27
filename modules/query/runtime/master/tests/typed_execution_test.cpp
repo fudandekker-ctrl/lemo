@@ -17,7 +17,8 @@
 #include "../../../../../tests/native_task_fragment_fixture.hpp"
 #include "lemo/master/coordinator.hpp"
 #include "lemo/common/cancellation.hpp"
-#include "lemo/master/planning.hpp"
+#include "lemo/master/adaptive_planning.hpp"
+#include "lemo/compilation/table_output.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/master/stage_statistics.hpp"
 #include <fstream>
