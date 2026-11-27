@@ -5,7 +5,7 @@
 #include "lemo/common/floating_point.hpp"
 #include <duckdb/common/types/uuid.hpp>
 #include "query_internal.hpp"
-#include "../shared/runtime_functions.hpp"
+#include "lemo/native_planning/detail/runtime_functions.hpp"
 #include "../shared/fixed_source.hpp"
 #include "lemo/plan/native_scalar.hpp"
 #include "lemo/plan/native_aggregate.hpp"

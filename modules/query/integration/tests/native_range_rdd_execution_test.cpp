@@ -11,6 +11,7 @@
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/native_read_session.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include <condition_variable>
 #include <mutex>

@@ -16,11 +16,12 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/cli/native_read_session.hpp"
+#include "lemo/cli/native_read_contracts.hpp"
+#include "lemo/cli/native_adaptive_revision_factory.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/cli/native_rdd_execution.hpp"
-#include "lemo/native_planning/catalyst_query.hpp"
-#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/plan/native_query.hpp"
+#include "lemo/native_planning/fixed_split_provider.hpp"
 #include "lemo/spark_task/native_rdd_services.hpp"
 #include "lemo/plan/source_partitions.hpp"
 #include "lemo/native_planning/runtime.hpp"

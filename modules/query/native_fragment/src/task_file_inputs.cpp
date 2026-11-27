@@ -32,7 +32,7 @@
 #include <duckdb/common/multi_file/multi_file_states.hpp>
 #include <duckdb/common/multi_file/multi_file_reader.hpp>
 #include <duckdb/common/multi_file/multi_file_function.hpp>
-#include "../shared/row_domains.hpp"
+#include "lemo/native_planning/detail/row_domains.hpp"
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>

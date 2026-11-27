@@ -584,7 +584,7 @@ SortAggregate 输出排序有明确后端差异：固定 Spark 4.0.1 `SortBasedA
 <a id="native-state-boundary-input"></a>
 ### Task 输入代理的原生状态身份
 
-[compile_native_boundary_input](../../modules/query/spark_task/src/input.cpp)沿现有输入签名，在注册metadata source前按实际永久PP输出和positional mapping恢复完整native类型。每列先验证实际native类型经原[native_boundary_storage_type](../../modules/query/native_planning/src/fragment/state.cpp)得到的carrier与wire schema相符，并保留NULL资格；重复映射必须具有相同完整native类型，private列另比较原serialized类型身份。不同函数/参数的state即使storage carrier相同也不能互换，不通过去alias、BLOB cast或函数显示名模拟状态。
+[compile_native_boundary_input](../../modules/query/spark_task/src/input.cpp)沿现有输入签名，在注册metadata source前按实际永久PP输出和positional mapping恢复完整native类型。每列先验证实际native类型经原[native_boundary_storage_type](../../modules/query/native_fragment/src/state.cpp)得到的carrier与wire schema相符，并保留NULL资格；重复映射必须具有相同完整native类型，private列另比较原serialized类型身份。不同函数/参数的state即使storage carrier相同也不能互换，不通过去alias、BLOB cast或函数显示名模拟状态。
 
 含private/state列时mapping须覆盖完整source布局，允许重排/重复；缺列明确拒绝，storage schema不能推测未映射state的身份。普通Scan的局部/重复映射仍沿原入口。所有资格检查在register前完成，失败不发布半个source定义。公共API、Task协议和既有payload格式未变；原payload携带完整native types，finalize/task_sources按carrier复验，Worker仍由原NativeBoundaryDecoder校验完整metadata并交DuckDB combine/finalize，没有新row/value serde、计算器或IO权威。
 
@@ -646,7 +646,7 @@ Partitioning 本身不是 Expression：Hash/Range 按实际 Expression 身份进
 
 EP 使用既有 `GeneratorSpec(function="spark_expand", seed=PerSeedRow, partitioned_seed=true)`，输入为完整实际 parent 的 PerPartition cutoff。seed computation、82 body 和后继计算由现有窄依赖/Region 融合成同一个 Task，不新增 Stage、wire 字段、一般 UNNEST、物化、数据 serde 或状态权威。Range/Collection 的分片 recipe 保留在其原计算节点中，不能把来源 flags 塞入82。
 
-[fragment_expand.cpp](../../modules/query/native_planning/src/fragment/fragment_expand.cpp) 的 `format82 / Task93` 仍只证明一个 typed proxy 输入、ordinal-only 封口 Projection、按位置抽取 Projection、单一 LogicalUnnest、非空同类型 builtin list_value/struct_pack 投影组。三个 builtin 按 system/main 原定义核对并重绑私有 bind data；类型、字段索引、确定性及字段 `!CanThrow()` 在编译与 Worker 恢复两端重验。82 不承接 Range/Collection recipe、Sort/Limit、Join、聚合或混合能力本身；这些保留独立原生计算节点。旧 Worker92 仍拒绝82，包含既有 V4 recipe 的总 Region 按实际能力要求 Task99；见 [Task owner](protocols/task.md#native-expand)。
+[fragment_expand.cpp](../../modules/query/native_fragment/src/fragment_expand.cpp) 的 `format82 / Task93` 仍只证明一个 typed proxy 输入、ordinal-only 封口 Projection、按位置抽取 Projection、单一 LogicalUnnest、非空同类型 builtin list_value/struct_pack 投影组。三个 builtin 按 system/main 原定义核对并重绑私有 bind data；类型、字段索引、确定性及字段 `!CanThrow()` 在编译与 Worker 恢复两端重验。82 不承接 Range/Collection recipe、Sort/Limit、Join、聚合或混合能力本身；这些保留独立原生计算节点。旧 Worker92 仍拒绝82，包含既有 V4 recipe 的总 Region 按实际能力要求 Task99；见 [Task owner](protocols/task.md#native-expand)。
 
 零分区 seed 保留零个 Expand Task；有分区零行仍保留原 Task，由原生 UNNEST 产生零行。非空组的零业务列输出不等于零行：内部82 producer 为每个组生成固定 BIGINT=1 的单字段 STRUCT，只承担行数、不创建 Catalyst Attribute/ExprId。Generator metadata 仅允许规范唯一非 NULL BIGINT RowWitness，不能混 Business/其它角色或继承 seed ValueId。随后普通零业务 Projection 调用 `retain_native_row_domains`，对其真实最终 root 颁发并校验 NativeRowDomainBinding；marker producer 不得冒领该证明。两个既有物理计算仍融合在同一 Task。
 

@@ -18,6 +18,7 @@ extern char **environ;
 #include "../../../../tests/registered_cluster_fixture.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/native_read_session.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/duckdb/local_relation_data.hpp"

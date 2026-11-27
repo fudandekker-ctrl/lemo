@@ -1,6 +1,6 @@
 #include "fragment_internal.hpp"
 #include "lemo/native_planning/full_outer_join.hpp"
-#include "../shared/window_limit.hpp"
+#include "lemo/native_planning/detail/window_limit.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>

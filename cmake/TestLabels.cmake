@@ -494,6 +494,7 @@ lemo_label_tests(e2e
   pg_window_values
 )
 lemo_label_tests(engineering
+  query_compilation_api native_read_api
   lemo_identity
   module_boundaries
 )
@@ -613,6 +614,7 @@ lemo_label_tests(storage
   metadata_runtime s3_scan s3_write
 )
 lemo_label_tests(plan
+  query_compilation_api native_read_api
   native_materialization_failure
   catalyst_planning_deferred catalyst_managed_rules catalyst_planning_sql_conf planning_failure_record
   planning_collector planning_heap

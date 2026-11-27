@@ -2,7 +2,7 @@
 #include <limits>
 #include <iomanip>
 #include <sstream>
-#include "../shared/window_limit.hpp"
+#include "lemo/native_planning/detail/window_limit.hpp"
 #include "lemo/native_planning/distribution.hpp"
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/function/table_function.hpp>

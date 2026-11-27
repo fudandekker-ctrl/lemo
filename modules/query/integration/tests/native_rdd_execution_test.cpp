@@ -7,6 +7,9 @@
 #include <unistd.h>
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/native_read_session.hpp"
+#include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"

@@ -16,68 +16,12 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/execution/query_execution.hpp"
-#include "lemo/execution/cache_manager.hpp"
-#include "lemo/execution/columnar/cached_batch_serializer.hpp"
-#include "lemo/execution/datasources/v2/cache_table_command_host.hpp"
-#include "lemo/catalyst/analysis/check_analysis.hpp"
-#include "lemo/execution/spark_planner.hpp"
+#include "lemo/cli/native_read_contracts.hpp"
 #include "lemo/cli/native_read_attachments.hpp"
 #include "lemo/cli/native_adaptive_revision_factory.hpp"
-#include "lemo/sql/internal/sql_conf.hpp"
 #include <duckdb.hpp>
-namespace lemo::catalyst { class CatalogManager; class HintErrorHandler; }
+
 namespace lemo {
-struct NativeRDDExecution;
-class PlanningRequestContext;
-class ResultActionFactory;
-enum class NativeReadCachePolicy { DisabledRegistration, SharedRegistry };
-class NativeReadAnalysisDiagnostics : public execution::PlanningHeapObject {
-public:
-    using Ptr = execution::PlanningBorrow<const NativeReadAnalysisDiagnostics>;
-    virtual ~NativeReadAnalysisDiagnostics() = default;
-    // Owner-local collaborators receive local views, never a shared graph or
-    // an external failure Root hidden in a persistent callback field.
-    virtual void analysis_error(execution::QueryExecution::Ptr, catalyst::PlanningFailure::Ptr) const = 0;
-protected:
-    explicit NativeReadAnalysisDiagnostics(execution::PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
-};
-struct NativeReadSessionOptions {
-    using LogicalRules = execution::QueryExecutionSession::LogicalRules;
-    using ExtendedChecks = std::vector<catalyst::CheckAnalysis::ExtendedCheck>;
-    execution::SparkPlannerSettings planner;
-    execution::NativeBatchPreparationOptions preparations;
-    execution::QueryExecutionSession::LogicalRules normalization_rules;
-    using Warning = catalyst::PlanningClosure<void(const std::string &)>;
-    std::optional<Warning> warning;
-    execution::PlanningBorrow<const execution::adaptive::AdaptiveRulesHolder> adaptive_rules;
-    // Query-owned SessionState Analyzer extensions, in source batch order.
-    LogicalRules resolution_rules;
-    LogicalRules hint_resolution_rules;
-    LogicalRules post_hoc_resolution_rules;
-    ExtendedChecks extended_check_rules;
-    execution::PlanningBorrow<const execution::ScalarSubqueryRuntime> scalar_subquery_runtime;
-    execution::PlanningBorrow<const execution::InSubqueryRuntime> in_subquery_runtime;
-    execution::PlanningBorrow<const execution::columnar::CacheRuntime> cache_runtime;
-    execution::PlanningBorrow<const execution::columnar::CachedBatchSerializer> cache_serializer;
-    execution::PlanningBorrow<const execution::CacheManagerHost> cache_host;
-    execution::PlanningBorrow<const execution::datasources::v2::CacheTableCommandHost> cache_command_host;
-    execution::PlanningBorrow<const execution::datasources::v2::DistributionAndOrderingResolution> write_resolution;
-    using StoredRules = typename catalyst::FieldCodec<LogicalRules>::Stored;
-    using StoredChecks = typename catalyst::FieldCodec<ExtendedChecks>::Stored;
-    using Stored = std::tuple<execution::SparkPlannerSettings::Stored,
-        execution::NativeBatchPreparationOptions::Stored,
-        std::vector<cppgc::Member<const catalyst::Rule<catalyst::LogicalPlan>>>,
-        typename catalyst::FieldCodec<std::optional<Warning>>::Stored,
-        cppgc::Member<const execution::adaptive::AdaptiveRulesHolder>,
-        StoredRules, StoredRules, StoredRules, StoredChecks,
-        cppgc::Member<const execution::ScalarSubqueryRuntime>, cppgc::Member<const execution::InSubqueryRuntime>,
-        cppgc::Member<const execution::columnar::CacheRuntime>, cppgc::Member<const execution::columnar::CachedBatchSerializer>,
-        cppgc::Member<const execution::CacheManagerHost>, cppgc::Member<const execution::datasources::v2::CacheTableCommandHost>,
-        cppgc::Member<const execution::datasources::v2::DistributionAndOrderingResolution>>;
-    Stored store(execution::PlanningOwnerAccess &) const;
-    static NativeReadSessionOptions read(execution::PlanningOwnerAccess &, const Stored &);
-};
 class NativeReadSession final : public execution::QueryExecutionSession {
 public:
     using Ptr = execution::PlanningBorrow<const NativeReadSession>;

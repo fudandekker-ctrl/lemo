@@ -1,6 +1,13 @@
 # Module-owned registration; macros preserve the original caller scope.
 
 macro(lemo_register_integration_tests_part_001)
+  add_executable(query_compilation_api_fixture tests/query_integration_api_fixture.cpp)
+  target_link_libraries(query_compilation_api_fixture PRIVATE lemo_query_compilation)
+  add_test(NAME query_compilation_api COMMAND query_compilation_api_fixture)
+  add_executable(native_read_api_fixture tests/native_read_api_fixture.cpp)
+  target_link_libraries(native_read_api_fixture PRIVATE lemo_spark_read_application)
+  add_test(NAME native_read_api COMMAND native_read_api_fixture)
+  set_tests_properties(query_compilation_api native_read_api PROPERTIES TIMEOUT 30)
 # Included in the root source scope; original ordering/conditions are preserved.
   lemo_register_foundation_tests()
 endmacro()

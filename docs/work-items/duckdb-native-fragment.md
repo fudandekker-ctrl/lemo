@@ -8,7 +8,7 @@
 ## 实际实现
 
 - 新增 `cspark_duckdb_planning`，源码
-  [fragment.cpp](../../modules/query/native_planning/src/fragment/fragment.cpp)，入口
+  [fragment.cpp](../../modules/query/native_fragment/src/fragment.cpp)，入口
   [fragment.hpp](../../modules/query/native_planning/include/lemo/native_planning/fragment.hpp)。无生产调用方，
   与 PG、master、Worker、Catalog、存储和 executor 实现库隔离。
 - `plan_native_query` 接受原生 SQLStatement，调用 Planner::CreatePlan / Optimize，

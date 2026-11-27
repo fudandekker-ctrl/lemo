@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/duckdb/semantic.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
 #include "lemo/catalyst/trees/planning_fields.hpp"
 #include "lemo/catalyst/optimizer/optimize_window_functions.hpp"

@@ -1,4 +1,4 @@
-#include "../shared/runtime_functions.hpp"
+#include "lemo/native_planning/detail/runtime_functions.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/catalog/catalog.hpp>
