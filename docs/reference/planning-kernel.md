@@ -400,6 +400,8 @@ db5e1c7e全6文件独立固定源码快照审查确认上述fixture P2、未发�
 <a id="native-pg-hash-ranking-window"></a>
 ### PG direct PARTITION BY 到同一 Hash Window 主干
 
+本节记录历史限定执行域；LP 的无 FROM、计算键与无 ORDER 排名接入见[Window 输入/键合同](#bound-window-input-keys)，不受本节 direct-key 执行资格限制。
+
 兼容实现已接入，产品构建prepared、限定C++/正式PG运行及独立源码审查完成：保[global排名入口](#native-pg-ranking-window)的单block/单fixed source、三种零参数native BIGINT排名、canonical ROWS/等价RANGE、WHERE/public Project及原拒绝边界，仅接受所有call共同的完整direct input属性PARTITION BY tuple。每个键沿已有owned occurrence/field ID绑定实际child属性；tuple按顺序和重复项逐位置比较，同一WindowSpec与实际Window持同一共同tuple，不以名称/集合/兼容Hash代替身份。不同spec、computed key、尚未发布的Window slot或外来字段明确拒绝。
 
 原PG plan_adapter::native_window_value已导出partitionClause、pg_adapter::composition_build已复制NativeQueryWindow.partitions，本批不改前端/DTO/权限/wire。adapter不插Repartition或Sort；原默认Session/EnsureRequirements根据真实Window ClusteredDistribution建立Hash/本地Sort，走[已验证Hash RDD/EP合同](rdd-core.md#native-hash-window-rdd)。Before proof仍在Session前严格检查typed frame/私有native Definition/实际属性，不代跑Analyzer或分片发现；完整child隐藏partition/ORDER列与final public Project分离，重复slot/public Alias身份保持。
@@ -594,6 +596,32 @@ HAVING 沿 Aggregate 输出绑定；key-only 分组、未公开引用的聚合�
 多参数位序、普通分组零值、全局空输出与非法参数的结构断言源码。
 仅静态审查，不编译、不运行测试；下游执行和 AQE 未在本单元验证。
 
+<a id="bound-window-input-keys"></a>
+### Window 的输入与键合同
+
+Window child 来自实际关系树，包括无 FROM 的 OneRowRelation，不要求一定有 fixed input。
+分区/排序键按 Aggregate/HAVING 后的实际 child 作用域解析；确定性计算表达式提取到
+子 Project 的 Alias/Attribute 并复用，重复分区键仍保留 tuple 中的顺序和次数，
+foldable 键原样保留。排序绑定使用包含提取列的完整输入，公开输出恢复原字段/窗口槽，
+不泄漏辅助键。不再在 LP 构造时调用完整 task-local Window compiler；函数绑定保留，
+完整执行规格资格由原后继 read/PP 路径承担，没有因此开放 PP 键域。
+
+PG 允许无 ORDER 的 row_number/rank/dense_rank，Spark 排名要求 orderSpec。
+最小适配为内部常量排序：row_number 保未指定行序，rank/dense_rank 保所有行同 peer；
+不添加公开 Sort 或用户可见顺序承诺。无 ORDER 的聚合 ROWS 前缀保原帧，
+RANGE 无 ORDER 则全分区同 peer，沿既有 whole-partition 表达。
+
+实读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+`Analyzer.scala::ExtractWindowExpressions`（extractExpr/partition/order 与按 spec 分组），
+`windowExpressions.scala` 及 `DataFrameWindowFunctionsSuite.scala` 的无 ORDER 拒绝、
+提取别名与排名断言；PG 17.4 / `REL_17_4` 的 `windowfuncs.c` 排名/peer 机制及
+`regress/sql/window.sql` 的无序排名、计算分区键用例。采用标准提取节点，PG 的无序排名
+差异用标准常量组合表达，无新增 provider、协议或执行代码。
+
+`window_scope_lp_ingress` 及原分区入口断言源码覆盖上述字段/身份/恢复关系；仅静态审查，
+未编译、未运行。仍仅登记既有三种排名与基本聚合；完整 Window 函数、帧、FILTER、
+PG 目标身份及易变表达式共享合同继续按 LP-BOUND-07/09/10 补齐。
+
 <a id="bound-materialized-cte-lp"></a>
 ### Materialized CTE 的词法定义与引用
 
@@ -721,7 +749,7 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | Distinct | child；输出不变，去重整个输出元组 | 已承接；普通 DISTINCT 与 UNION DISTINCT 组合使用 |
 | Aggregate | groupingExpressions/aggregateExpressions/hint；输出为具名结果；组内表达式作用域与 BOOLEAN FILTER 分离；空 group 的 maxRows 为 1 | 已承接结构；函数/类型承接仍是有限集合 |
 | Expand | projections/output/child；输出显式给定，生成字段和 references 独立，不继承不成立的 child 约束 | 已承接；grouping analytics 降低产生，不由 PG 伪造展开行 |
-| Window | windowExpressions/partitionSpec/orderSpec/hint；输出 child + 具名窗口结果，producedAttributes 只含新窗口字段 | 已承接关系节点；表达式与帧有本轮扩展，见下表 |
+| Window | windowExpressions/partitionSpec/orderSpec/hint；输出 child + 具名窗口结果，producedAttributes 只含新窗口字段 | 输入/键已接线 LP-BOUND-17，计算键用子 Project，函数/帧完整差异仍待接 |
 | Generate | generator/unrequiredChildIndex/outer/qualifier/generatorOutput/child；required child + generated，outer 时生成列 nullable，校验元素宽度 | 已承接关系节点；仅整数 series 单生成器接线 |
 | Sort | order/global/hint/child；输出不变；保方向、NULL 顺序、outputOrdering | 已承接；PG 终端 global Sort 接线 |
 | GlobalLimit | limitExpr/child；输出不变、全局上界 | 部分：节点已承接；本轮 native profile 接 PG int8，默认 Spark profile 仍 int4 |
@@ -798,7 +826,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | UNION/INTERSECT/EXCEPT、ALL | 按位置 Project 对齐后用标准集合节点；UNION DISTINCT 为 Distinct(Union) | 六种集合 kind 均使用标准节点；既有 native 返回桥的共同类型绑定已补齐六种 kind（LP-BOUND-14），普通列保 PG 共同类型；运行未验 |
 | GROUP BY / Aggref | Aggregate + AggregateExpression；保 DISTINCT、FILTER、全参数元组 | 已登记函数接线；有有限函数/类型门禁，不是所有 PG aggregate |
 | ROLLUP/CUBE/GROUPING SETS / GROUPING | 有序 grouping-set 描述 → GroupingSets 表达式 → 标准 Expand/Aggregate 降低；Grouping 位组合 | 本轮多键、重复/空集合、HAVING、多参数接入；共享求值和所有表达式组合尚未证明 |
-| windowClause / WindowFunc | 标准 Window；提取键并保公开 slot 身份 | 关系接线存在；本轮专属表达式/帧的最小性和标准组合覆盖见下一节 |
+| windowClause / WindowFunc | 标准 Window；提取键并保公开 slot 身份 | LP-BOUND-17 补无 FROM/计算键/无 ORDER 排名；完整函数/帧及专属 provider 最小性仍归下节 |
 | DISTINCT | 标准 Distinct，去重公开结果元组 | 已接；不能把隐藏排序键加进 DISTINCT 域 |
 | DISTINCT ON | 标准 Window(RowNumber) → Filter(row=1) → Sort/公开 Project | 已接线（LP-BOUND-15），运行未验；无 ORDER 不承诺选哪行，键先物化、无关输出留选行之后；完整易变描述仍归 LP-BOUND-07/10 |
 | WITH TIES | 标准 Window(Rank/RowNumber) → Filter(rank≤offset+limit、row>offset) → Sort/公开 Project | 已接线（LP-BOUND-15），运行未验；LIMIT 0 单独处理，不以普通 Limit 截断 peer，int8 截止比较饱和防溢出 |
@@ -893,6 +921,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 证据缺口；扩展最小性 | 三个本轮 provider 定义及 frame API 已写，但标准组合替代与精确必要子集未完成 | 按上节逐类核最小性，保留必要差异、收回不必要扩展，再作为独立算子单元发布 |
+| LP-BOUND-17 | 已接线；Window 输入与键，运行未验 | OneRowRelation 可作 child；非恒定计算键用 Project 提取、确定性键复用，常量原样保留；无 ORDER 排名用内部常量顺序；不在入口编译完整 task-local Window | 结构断言含无 FROM/三种排名、计算键重复/方向/NULL、隐藏键恢复与无序聚合帧；函数/完整帧与易变描述仍归 LP-BOUND-07/09/10 |
 | LP-BOUND-16 | 已接线；materialized CTE，运行未验 | 复用现有 materialized 描述与标准 WithCTE/Def/Ref；仅扩 Def fence，按词法 owner 实例共享、各引用新身份；PG volatile 即使 NOT MATERIALIZED 也保共享 | 结构断言含双引用、重复 owner、祖先 owner、非物化对照，及内联/下推/复制/规范化 fence；递归和表达式全集分别保 LP-BOUND-06/07 |
 | LP-BOUND-15 | 已接线；DISTINCT ON/WITH TIES，运行未验 | 用标准 Window/Filter/Sort/Project 保分组首行与完整 peer；选行键物化复用，非键输出留末端；int8 计数用原生 BIGINT 排名比较 | 结构断言覆盖隐藏键/零列、排序/NULL、offset/zero/unbounded、普通 DISTINCT 及两者组合；一般计数表达式归 LP-BOUND-04，完整易变目标身份仍归 LP-BOUND-07/10 |
 | LP-BOUND-14 | 已接线；集合操作，运行未验 | 六种 set kind 的既有 HUGEINT→公开 DECIMAL 返回桥统一按实际两侧绑定 native 共同类型；保 ALL、位置/身份/NULL性，导出桥留最终边界 | 结构断言含混合类型、NULL性不对称、嵌套/派生及错误配对；普通表达式/类型全集仍归 LP-BOUND-07，PP 资格独立 |

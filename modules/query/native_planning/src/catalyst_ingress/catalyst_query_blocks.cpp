@@ -65,12 +65,6 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
     // receives the explicit lexical outer scope assembled below.
     require(block.aggregation || (block.groups.empty() && block.aggregates.empty()),
         "Catalyst ingress aggregate descriptors require an Aggregate scope");
-    if (!block.windows.empty()) {
-        // Join/Aggregate/HAVING build the actual child below Window. Their
-        // own validators retain input and scope qualification. The common
-        // terminal builder consumes the final Window output below.
-        require(!block.inputs.empty(),"Catalyst ingress Window requires an actual input");
-    }
     require(!block.having || block.aggregation,
         "Catalyst ingress HAVING requires the PG aggregate scope");
     if (!block.grouping_sets.empty()) require(block.aggregation,

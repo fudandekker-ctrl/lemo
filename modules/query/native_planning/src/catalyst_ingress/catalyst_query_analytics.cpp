@@ -39,7 +39,6 @@ namespace lemo::catalyst_ingress_detail {
 c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
     auto access = execution::CurrentAccess::get();
     const auto input=child->output();
-    CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
     struct Group {
         c::Expression::Children partitions;
         c::SortOrder::Ordering order;
@@ -54,9 +53,9 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         if(argument->foldable())return argument;
         if(const auto named=access.cast<const c::NamedExpression>(argument))return named->to_attribute();
         const auto canonical=argument->canonicalized();
-        for(const auto &entry:extracted)if(entry.first->fast_equals(*canonical))return entry.second;
+        if(argument->deterministic())for(const auto &entry:extracted)if(entry.first->fast_equals(*canonical))return entry.second;
         const auto alias=c::NodeFactory<c::Alias>::make(access,argument,"__native_window_arg_"+std::to_string(extracted.size()+1));
-        ordinary.push_back(alias);extracted.emplace_back(canonical,alias->to_attribute());
+        consume_entries(1);ordinary.push_back(alias);extracted.emplace_back(canonical,alias->to_attribute());
         return alias->to_attribute();
     };
     for (const auto &call:block.windows) {
@@ -64,7 +63,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         const bool aggregate=call.function=="count_star" || call.function=="count" || call.function=="sum" ||
             call.function=="avg" || call.function=="min" || call.function=="max";
         require((ranking || aggregate) && !call.filter &&
-            (ranking?call.arguments.empty() && !call.order.empty():
+            (ranking?call.arguments.empty():
                 (call.function=="count_star"?call.arguments.empty():call.arguments.size()==1)),
             "Catalyst ingress Window requires a canonical ranking or basic aggregate instruction");
         require((call.frame_unit==NativeWindowFrameUnit::Rows || call.frame_unit==NativeWindowFrameUnit::Range) &&
@@ -76,12 +75,11 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         // Resolve against the immediate child after Aggregate/HAVING. A
         // group descriptor or aggregate marker may name its actual output
         // slot; raw source columns and Window results cannot escape scope.
-        // Only actual Attributes qualify, never an unmaterialized expression.
+        // Extract computed keys into the child Project before Window.
+        // Foldable keys remain ordinary standard literals, as in Spark.
         const auto key_attribute=[&](const Expression &key) {
             require(bool(key),"Catalyst ingress Window key is missing");
-            auto attribute=access.cast<const c::AttributeReference>(scalar(key,input));
-            require(bool(attribute),"Catalyst ingress Window key requires an actual child output attribute");
-            return attribute;
+            return extract_argument(scalar(key,input));
         };
         c::Expression::Children partitions;
         for (const auto &key:call.partitions) partitions.push_back(key_attribute(key));
@@ -89,10 +87,22 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         c::Expression::Children internal_order;
         for (const auto &key:call.order) {
             auto attribute=key_attribute(key.expression);
-            orders.push_back(compiler.bind_order(c::NodeFactory<c::SortOrder>::make(access, attribute,
+            c::LogicalPlan::Attributes fields;
+            for(const auto &named:ordinary)fields.push_back(named->to_attribute());
+            orders.push_back(CatalystExpressionCompiler(connection_,c::AttributeSeq(fields)).bind_order(c::NodeFactory<c::SortOrder>::make(access, attribute,
                 key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
                 key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())));
             internal_order.push_back(attribute);
+        }
+        if(ranking && orders.empty()) {
+            // PG permits an unspecified row order. A constant makes the
+            // standard ranking spec ordered while keeping all rows peers.
+            const auto constant=c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(0));
+            c::LogicalPlan::Attributes fields;
+            for(const auto &named:ordinary)fields.push_back(named->to_attribute());
+            orders.push_back(CatalystExpressionCompiler(connection_,c::AttributeSeq(fields)).bind_order(
+                c::NodeFactory<c::SortOrder>::make(access,constant,c::SortDirection::ascending(),c::NullOrdering::nulls_first())));
+            internal_order.push_back(constant);
         }
         c::Expression::Ptr function;
         if(ranking) {
@@ -113,7 +123,6 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         // aggregate, retain RANGE peers; with no ORDER all rows are peers.
         const bool whole=aggregate && (call.end==NativeWindowBoundary::UnboundedFollowing ||
             (call.order.empty() && call.frame_unit==NativeWindowFrameUnit::Range));
-        require(ranking || whole || !orders.empty(),"native aggregate Window ROWS prefix requires ORDER");
         const auto unit=ranking || whole || call.frame_unit==NativeWindowFrameUnit::Rows?c::RowFrame:c::RangeFrame;
         c::Expression::Ptr end=whole?c::Expression::Ptr(c::NodeFactory<c::UnboundedFollowing>::make(access)):
             c::Expression::Ptr(c::NodeFactory<c::CurrentRow>::make(access));
@@ -121,9 +130,8 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             c::NodeFactory<c::UnboundedPreceding>::make(access),end);
         auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,orders,frame);
         auto expression=c::NodeFactory<c::WindowExpression>::make(access,function,spec);
-        c::LogicalPlan::Attributes bound_input;
-        for(const auto &named:ordinary)bound_input.push_back(named->to_attribute());
-        (void)compile_native_basic_window_expression(connection_,*expression,c::AttributeSeq(bound_input));
+        // The LP carries bound functions and standard fields. Compiling a
+        // whole task-local window is a later qualification responsibility.
         auto alias=c::NodeFactory<c::Alias>::make(access, expression,"__native_window_"+std::to_string(window_slots_.size()+1));
         window_slots_.push_back(alias->to_attribute());if(aggregate)aggregate_window_slots_.insert(window_slots_.size());
         outputs.push_back(alias);

@@ -1368,12 +1368,18 @@ void ranking_window_ingress(d::Connection &connection) {
     const auto reject_query=[&](const auto &change) {
         auto bad=query;change(bad);rejects([&]{build_catalyst_query(connection,bad,provider);},"");
     };
-    // Mixed global/partitioned calls still require separate Window scopes.
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].partitions={test::query_column(bad,1,"k")};});
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].order.clear();});
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].order[0].descending=true;});
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].order[0].nulls_first=true;});
-    reject_query([](auto &bad){bad.native_blocks[0].windows[0].order[0].expression=integer_expression(1);});
+    const auto accept_spec=[&](const auto &change) {
+        auto changed=query;change(changed);const auto plan=build_catalyst_query(connection,changed,provider);
+        check(plan->resolved() && plan->output().size()==query.native_blocks[0].output_schema.size(),
+            "standard Window grouping preserves declared output across valid specifications");
+    };
+    // Mixed specifications use separate standard Window groups. Unordered
+    // and constant ordering are valid PG LP inputs, independent of PP gates.
+    accept_spec([](auto &value){value.native_blocks[0].windows[0].partitions={test::query_column(value,1,"k")};});
+    accept_spec([](auto &value){value.native_blocks[0].windows[0].order.clear();});
+    accept_spec([](auto &value){value.native_blocks[0].windows[0].order[0].descending=true;});
+    accept_spec([](auto &value){value.native_blocks[0].windows[0].order[0].nulls_first=true;});
+    accept_spec([](auto &value){value.native_blocks[0].windows[0].order[0].expression=integer_expression(1);});
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].arguments={test::query_column(bad,1,"k")};});
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].filter=comparison_expression("=",integer_expression(1),integer_expression(1));});
     reject_query([](auto &bad){bad.native_blocks[0].windows[0].function="percent_rank";bad.native_blocks[0].windows[0].type={TypeKind::Double};});
@@ -1446,7 +1452,7 @@ void window_child_ingress(d::Connection &connection) {
             rejects([&]{build_readable_query(connection,bad);},"aggregate reference scope/signature");
         }
         auto bad=query;bad.native_blocks[0].windows[0].order[0].expression=integer_expression(1);
-        rejects([&]{build_readable_query(connection,bad);},"actual child output attribute");
+        check(build_readable_query(connection,bad)->resolved(),"constant Window ordering remains in its actual child scope");
     }
 }
 void window_terminal_ingress(d::Connection &connection) {
@@ -1486,6 +1492,54 @@ void window_terminal_ingress(d::Connection &connection) {
     bad=test::window_terminal_query(source,2);auto foreign=std::make_shared<BoundExpression>(*bad.native_blocks[0].order[0].expression);
     foreign->integer=2;bad.native_blocks[0].order[0].expression=foreign;
     rejects([&]{build_readable_query(connection,bad);},"native window reference scope/signature");
+}
+void window_scope_lp_ingress(d::Connection &connection) {
+    NativeQuery source_free;source_free.native_query_version=19;source_free.native_root=1;source_free.relational=LogicalPlan{};
+    NativeQueryBlock block;
+    for(const auto &name:{"row_number","rank","dense_rank"}) {
+        NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
+        block.windows.push_back(call);
+    }
+    block.projections={{"row",window_slot(1)},{"rank",window_slot(2)},{"dense",window_slot(3)}};
+    block.output_schema={{1,"row",{TypeKind::BigInt},true},{2,"rank",{TypeKind::BigInt},true},{3,"dense",{TypeKind::BigInt},true}};
+    source_free.native_blocks={block};
+    const auto singleton=build_catalyst_query(connection,source_free);
+    check(singleton->resolved() && singleton->output().size()==3 && singleton->exists([](const auto &node){return bool(planning_cast<const c::OneRowRelation>(node));}),
+        "Window without FROM uses its real one-row logical input");
+    singleton->foreach([&](const c::LogicalPlan::Ptr &node) {
+        if(const auto window=planning_cast<const c::Window>(node)) {
+            check(window->order_spec().size()==1 && window->order_spec()[0]->child()->foldable(),
+                "PG unordered ranking uses a constant internal order with all rows peers");
+            check(window->order_spec()[0]->native_binding() && window->order_spec()[0]->binding_matches_input(),
+                "internal ranking order carries ordinary native type facts");
+        }
+        check(!planning_cast<const c::Sort>(node),"unordered Window does not invent public output ordering");
+    });
+    auto query=test::scan_query_fixture("computed_window",TableDefinition({},{{7,"k",{TypeKind::BigInt},true}}));
+    query.native_query_version=19;
+    const auto key=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));
+    NativeQueryWindow ranked;ranked.function="rank";ranked.type={TypeKind::BigInt};ranked.partitions={key,key};ranked.order={{key,true,true}};
+    query.native_blocks[0].windows={ranked};test::query_outputs(query,{{"rank",window_slot(1)}});
+    const auto computed=build_catalyst_query(connection,query);
+    check(computed->resolved() && computed->output().size()==1,"computed Window keys do not leak helper fields");
+    size_t windows=0;
+    computed->foreach([&](const c::LogicalPlan::Ptr &node) {
+        if(const auto window=planning_cast<const c::Window>(node)) {
+            ++windows;const auto keys=window->partition_spec();const auto order=window->order_spec();
+            const auto projected=planning_cast<const c::Project>(window->child());
+            check(projected && projected->output().size()==2 && keys.size()==2 && keys[0]->semantic_equals(*keys[1]) &&
+                keys[0]->semantic_equals(*order[0]->child()) && keys[0]->references().subset_of(projected->output_set()),
+                "deterministic computed keys share one child Project identity across ordered tuples");
+            check(!order[0]->is_ascending() && order[0]->null_ordering().is_nulls_first(),"computed order preserves direction and NULL policy");
+        }
+    });
+    check(windows==1,"one standard Window owns the computed specification");
+    auto prefix=source_free;auto &aggregate=prefix.native_blocks[0];aggregate.windows.clear();
+    NativeQueryWindow count;count.function="count_star";count.type={TypeKind::BigInt};aggregate.windows={count};
+    aggregate.projections={{"n",window_slot(1)}};aggregate.output_schema={{1,"n",{TypeKind::BigInt},true}};
+    check(build_catalyst_query(connection,prefix)->resolved(),"unordered ROWS aggregate prefix remains expressible in standard LP");
+    aggregate.windows[0].frame_unit=NativeWindowFrameUnit::Range;
+    check(build_catalyst_query(connection,prefix)->resolved(),"unordered RANGE aggregate retains its whole-peer-partition semantics");
 }
 void partitioned_ranking_window_ingress(d::Connection &connection) {
     const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true},
@@ -1590,10 +1644,10 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
         validate_native_analyzer_read_plan(connection,plan);
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
     }
-    // Direct-key admission is an adapter contract; these valid DTO expression
-    // families must not turn this increment into a computed-key materializer.
-    reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=integer_expression(1);},"Window key requires an actual child output attribute");
-    reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=comparison_expression("=",integer_expression(1),integer_expression(1));},"Window key requires an actual child output attribute");
+    for(const auto &key:std::vector<Expression>{integer_expression(1),comparison_expression("=",integer_expression(1),integer_expression(1))}) {
+        auto computed=query;computed.native_blocks[0].windows[0].partitions[0]=key;
+        check(build_catalyst_query(connection,computed,provider)->resolved(),"standard Window accepts foldable partition expressions");
+    }
     // Owned DTO validation independently authenticates input occurrence, field
     // signature and legal Window-reference scope before Builder runs.
     reject([](auto &bad){auto key=std::make_shared<BoundExpression>(*bad.native_blocks[0].windows[0].partitions[0]);key->relation_id=2;bad.native_blocks[0].windows[0].partitions[0]=key;},"native composition column scope");
@@ -1603,7 +1657,8 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
     // Existing global restrictions remain independent of partition support.
     reject([](auto &bad){bad.native_blocks[0].windows[0].end=NativeWindowBoundary::UnboundedFollowing;},"canonical unbounded-preceding/current-row frame");
     reject([](auto &bad){bad.native_blocks[0].windows[0].arguments={test::query_column(bad,1,"k")};},"native window argument count");
-    reject([](auto &bad){bad.native_blocks[0].has_slice=true;bad.native_blocks[0].limit=2;},"one fixed nonaggregate input without terminal clauses");
+    auto sliced=query;sliced.native_blocks[0].has_slice=true;sliced.native_blocks[0].limit=2;
+    check(build_catalyst_query(connection,sliced,provider)->resolved(),"standard Window retains a separate terminal Limit");
     check(splits->value()==0,"partitioned Window negative contracts called the fixed-input split provider");
 }
 void expression_subquery_ingress(d::Connection &connection) {
@@ -2091,7 +2146,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;
