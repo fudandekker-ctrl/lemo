@@ -1004,6 +1004,18 @@ Window实际输出Hash(R)，DISTINCT完整G包含R且捕获的ClusteredDistribut
 
 新增`union_aggregate_consumer_query`的11类组合由Builder、正式compile与双Worker断言共同覆盖；Builder单独核原生参数、Union occurrence、分组域、HAVING和公开桥位置，正式compile保原状态消费者与必要Exchange。源码依据实读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`AggUtils.planAggregateWithoutDistinct`、`UnionExec`和`SetOperationSuite`相关分组/Union断言；固定DuckDB2.0.0上述归档的`sum.cpp` INT128分支以HUGEINT输入、HUGEINT累加值及HUGEINT结果实现原生SUM。分布机制复用Spark适配，局部求值/状态仍归DuckDB；未审或运行全部上游suite。完整隔离源码快照独立静态复审已完成，状态片段断言补强及每片段独立恢复连接修订已复核，无剩余可操作问题；全部新增断言未编译、未测试、未运行runner，不能据此宣称该组合获得运行资格。原CORE-GENERAL-WINDOW-INPUT的运行、取消恢复/GC及性能证据缺口保持。
 
+
+**UNION ALL → 上层 Window（配套断言源码，未运行）。** 在`8d9c581baa6c3b0e9de111d54fa4e359c1cd457b`上核对实际消费者后，未确认新的产品机制缺口，本包只补断言与原状态文档。派生输入保实际native类型/ExprId，`Builder.window`按实际child参数绑定原生函数，保普通标量partition/order、既有ROWS/RANGE frame及最终公开桥。`NativeWindowBinding`核真实Sort/Shuffle或已满足要求的完整父域，`task_inputs`、collector和computed cutoff承接实际计算产物，PP/EP继续核完整布局、同桶lineage及完整块覆盖；DuckDB拥有局部Window计算。Union仍为UnknownPartitioning，不能因各分支Hash相同或各自Single而跳过上层所需的Hash/Single准备。没有新公共描述、Worker协议、Stage、产品实现或强加Shuffle；HUGEINT payload不授予Hash/Range键资格，局部排序按原独立资格恢复，不能把一种键门禁外推为所有排序统一拒绝。
+
+| 断言依据检查点 | 生产入口与观察位置 | 独立预期与保留边界 |
+|---|---|---|
+| 分区／全局SUM、MAX、COUNT(w)、COUNT(*) | Builder实际参数/frame/公开桥；正式compile及恢复后的LogicalWindow参数类型 | 参数保HUGEINT，桥在最终输出；分布排序沿固定Spark WindowExecBase/EnsureRequirements，实际函数与frame由DuckDB恢复 |
+| 混合BIGINT、嵌套Union、typed NULL、空侧／全空、全NULL、RANGE peers、两侧Single | 同一Union夹具派生的12类组合，默认／可选清理关闭的正式入口 | 非空且未被常量化的组合核必要Hash数量、实际Window消费者及上层HUGEINT参数；不继承分支完整域证明 |
+| RANK/DENSE_RANK、ROW_NUMBER及ROWS前缀COUNT | 原始重复文件上的独立SQL，双向EXCEPT ALL袋对照与冻结制品重比 | RANK保peer语义；ROW_NUMBER组合只公开g、whole MAX和ROW_NUMBER/前缀COUNT，不要求peer内部为不同payload指定固定赋号；MAX保持原生payload仍活跃 |
+| HUGEINT分区键及失败后复用 | 正式compile拒绝，再编译合法payload Window | 保既有Hash键门禁；正向partition/order限普通BIGINT域，不给其他集合或Range新增HUGEINT键资格 |
+
+`union_window_consumer_query`和既有Builder、正式compile、双Worker `--aggregate`夹具共同补覆盖；片段恢复使用每片段独立Connection，避免局部source port登记互相污染。实读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`WindowExecBase`（AllTuples/ClusteredDistribution及partition+order）、`EnsureRequirements`的已满足／真实Exchange分支和`DataFrameWindowFunctionsSuite`相关聚合窗口断言；固定DuckDB2.0.0上述归档的`physical_window.cpp`原生WindowAggregateExecutor分派与`window_aggregate_function.cpp`入口。保Spark完整域约束，局部计算适配DuckDB，不搬JVM循环；未审或运行全部上游suite。完整不可变Git tree源码快照独立静态复审已完成，frame上下界增量亦已复核，无剩余可操作问题；全部新增内容仅断言源码，未编译、未测试、未运行runner，不构成实际运行资格。原CORE-GENERAL-WINDOW-INPUT的运行、取消恢复/GC和性能证据缺口保持。
+
 <a id="native-window-join-consumers"></a>
 #### Window 结果到上层 SHJ/SMJ（源码接通，未运行）
 

@@ -1610,6 +1610,64 @@ void union_aggregate_consumers(d::Connection &connection) {
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
     }
 }
+void union_window_consumers(d::Connection &connection) {
+    const TableDefinition source({"union-window-must-not-open.parquet"},
+        {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+    for(unsigned profile=0;profile<12;++profile) {
+        const auto query=test::union_window_consumer_query(source,profile);
+        const auto plan=build_catalyst_query(connection,query);
+        size_t unions=0,upper_windows=0,calls=0,exports=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto united=planning_cast<const c::Union>(node)) {
+                ++unions;check(united->output()[1]->data_type()==d::LogicalType::HUGEINT,
+                    "upper Window must consume actual native UNION payloads");
+            }
+            if(const auto window=planning_cast<const c::Window>(node)) {
+                bool above_union=false;
+                window->child()->foreach([&](const c::LogicalPlan::Ptr &child){above_union|=bool(planning_cast<const c::Union>(child));});
+                if(above_union) {
+                    ++upper_windows;
+                    for(const auto &key:window->partition_spec())check(key->data_type()==d::LogicalType::BIGINT,
+                        "UNION Window must retain ordinary scalar partition keys");
+                    for(const auto &key:window->order_spec())check(key->child()->data_type()==d::LogicalType::BIGINT,
+                        "native payload eligibility must not widen ordering keys");
+                    for(const auto &named:window->window_expressions())named->foreach([&](const c::Expression::Ptr &value) {
+                        if(const auto aggregate=planning_cast<const c::AggregateExpression>(value)) {
+                            ++calls;
+                            for(const auto &argument:aggregate->aggregate_function()->children())
+                                check(argument->data_type()==d::LogicalType::HUGEINT,
+                                    "upper Window aggregate must bind its actual native UNION argument");
+                        }
+                        if(const auto expression=planning_cast<const c::WindowExpression>(value)) {
+                            const auto frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+                            const bool prefix=profile==8 || profile==10 ||
+                                (profile==11 && !expression->window_spec()->order_spec().empty());
+                            check(frame && frame->frame_type()==(profile==8?c::RangeFrame:c::RowFrame) &&
+                                planning_cast<const c::UnboundedPreceding>(frame->lower()) &&
+                                (prefix?bool(planning_cast<const c::CurrentRow>(frame->upper())):
+                                    bool(planning_cast<const c::UnboundedFollowing>(frame->upper()))),
+                                "UNION Window changed its original peer/ROWS frame or boundaries");
+                        }
+                    });
+                }
+            }
+            for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &value) {
+                if(const auto cast=planning_cast<const c::Cast>(value))
+                    if(cast->child()->data_type()==d::LogicalType::HUGEINT && cast->data_type()==d::LogicalType::DECIMAL(38,0)) {
+                        ++exports;check(node==plan && cast->native_binding(),"public bridge must remain above all UNION Window computations");
+                    }
+            });
+        });
+        check(unions==(profile==3?2u:1u) && upper_windows==(profile==11?2u:1u) &&
+            calls==(profile==10?0u:profile==11?2u:4u) && exports==(profile>=10?1u:3u),
+            "UNION Window lost actual occurrences, bound aggregate calls or final public bridges");
+        const auto &schema=query.native_blocks.back().output_schema;
+        for(size_t i=0;i<schema.size();++i)check(plan->output()[i]->data_type()==decode_duckdb_type(schema[i].type),
+            "UNION Window changed its declared public output");
+        validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+    }
+}
 void source_free(d::Connection &connection) {
     TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
     test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
@@ -1631,7 +1689,7 @@ int main(int argc,char **argv) {
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
                 {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
-                 {"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"source_free",source_free}};
+                 {"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"source_free",source_free}};
             std::string failures;
             for(const auto &test:cases)try { test.second(connection); }
             catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }
