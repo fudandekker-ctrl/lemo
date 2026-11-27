@@ -128,6 +128,71 @@ Native bind_native_element_at(d::Connection &connection, const catalyst::Element
     for (const auto index : captures) arguments.push_back(reference(input_types[index], index));
     return invoke(connection, std::move(outer), std::move(arguments));
 }
+namespace {
+Native reverse_list(d::Connection &connection, Native value) {
+    d::vector<Native> args;
+    args.push_back(std::move(value));
+    args.push_back(constant(d::Value::BIGINT(-1)));
+    args.push_back(constant(d::Value::BIGINT(1)));
+    args.push_back(constant(d::Value::BIGINT(-1)));
+    return bind_native_scalar(connection, "main", "array_slice", std::move(args));
+}
+}
+Native bind_native_reverse(d::Connection &connection, Native input) {
+    if (!input) throw std::invalid_argument("native Reverse requires its operand");
+    const auto type = input->GetReturnType();
+    Native body;
+    if (type.id() == d::LogicalTypeId::VARCHAR) {
+        // Native reverse uses grapheme clusters. Source UTF8String.reverse
+        // reverses code points: split on the empty separator, reverse the
+        // native list, then concatenate without a separator.
+        d::vector<Native> split;
+        split.push_back(reference(type, 0)); split.push_back(constant(d::Value("")));
+        auto characters = bind_native_scalar(connection, "main", "string_split", std::move(split));
+        d::vector<Native> joined;
+        joined.push_back(reverse_list(connection, std::move(characters)));
+        joined.push_back(constant(d::Value("string_agg"))); joined.push_back(constant(d::Value("")));
+        body = bind_native_scalar(connection, "main", "list_aggr", std::move(joined));
+    } else if (type.id() == d::LogicalTypeId::LIST || type.id() == d::LogicalTypeId::ARRAY) {
+        body = reverse_list(connection, reference(type, 0));
+    } else throw std::invalid_argument("native Reverse requires a prepared string or array");
+    body = bind_native_cast(connection, std::move(body), type);
+    body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(type, 0)), constant(d::Value(type)), std::move(body));
+    d::vector<Native> args; args.push_back(std::move(input));
+    return invoke(connection, std::move(body), std::move(args));
+}
+Native bind_native_flatten(d::Connection &connection, Native input) {
+    if (!input) throw std::invalid_argument("native Flatten requires its operand");
+    const auto type = input->GetReturnType();
+    if (type.id() != d::LogicalTypeId::LIST && type.id() != d::LogicalTypeId::ARRAY)
+        throw std::invalid_argument("native Flatten requires an array of arrays");
+    const auto inner = type.id() == d::LogicalTypeId::LIST ? d::ListType::GetChildType(type) : d::ArrayType::GetChildType(type);
+    if (inner.id() != d::LogicalTypeId::LIST && inner.id() != d::LogicalTypeId::ARRAY)
+        throw std::invalid_argument("native Flatten requires array-valued elements");
+    const auto output = d::LogicalType::LIST(inner.id() == d::LogicalTypeId::LIST ?
+        d::ListType::GetChildType(inner) : d::ArrayType::GetChildType(inner));
+    auto flattened = bind_native_cast(connection, call(connection, "flatten", reference(type, 0)), output);
+    auto lengths = bind_native_list_transform(connection, reference(type, 0),
+        call(connection, "array_length", reference(inner, 0)), 1);
+    d::vector<Native> add;
+    add.push_back(reference(d::LogicalType::BIGINT, 1)); add.push_back(reference(d::LogicalType::BIGINT, 0));
+    auto total = bind_native_list_fold(connection, std::move(lengths), constant(d::Value::BIGINT(0)),
+        bind_native_scalar(connection, "main", "+", std::move(add), true));
+    // Fixed Spark ByteArrayUtils.MAX_ROUNDED_ARRAY_LENGTH is Int.MaxValue-15.
+    // Check before native flatten allocates/materializes the joined elements.
+    auto too_large = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHAN,
+        std::move(total), constant(d::Value::BIGINT(std::numeric_limits<int32_t>::max() - 15)));
+    Native body = d::make_uniq<d::BoundCaseExpression>(std::move(too_large),
+        execution_error(connection, output, "flatten exceeds the source array element-count domain"), std::move(flattened));
+    // Inspect only child-container validity. Searching for a NULL nested
+    // value through list_position would first materialize native sort keys
+    // for the leaf values, before the source NULL/size checks can finish.
+    auto has_null = bind_native_list_exists(connection, reference(type, 0), null_test(reference(inner, 0)), false);
+    body = d::make_uniq<d::BoundCaseExpression>(std::move(has_null), constant(d::Value(output)), std::move(body));
+    body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(type, 0)), constant(d::Value(output)), std::move(body));
+    d::vector<Native> args; args.push_back(std::move(input));
+    return invoke(connection, std::move(body), std::move(args));
+}
 Native bind_native_array_search(d::Connection &connection, NativeArraySearchKind kind, Native array, Native value,
         const std::vector<d::LogicalType> &input_types) {
     if (!array || !value) throw std::invalid_argument("native array search requires both operands");
