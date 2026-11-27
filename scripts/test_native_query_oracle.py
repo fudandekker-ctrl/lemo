@@ -1,7 +1,8 @@
-"""Mutation and multiplicity contracts for the typed native numeric oracle."""
+"""Mutation contracts for native numeric oracles and query descriptions."""
 from decimal import Decimal
 from pathlib import Path
 import unittest
+import shlex
 
 from pg_native_query_checks import assert_native_numeric_bag, make_checks
 
@@ -97,3 +98,32 @@ class NativeNumericOracleTests(unittest.TestCase):
         self.assertEqual(db.calls[-1], ("SELECT amount FROM read_parquet('/values.parquet') WHERE id=$1", [7]))
         self.assertEqual(query_calls, [])
         advanced(body, [7], [['1.000000000000000001']])
+
+    def test_composition_envelope_tracks_scoped_query_versions(self):
+        class Database:
+            def execute(self, body):
+                return self
+            def fetchall(self):
+                return []
+        check=make_checks(query=None,db=Database(),file='/unused',native_files={},
+                          root=Path('/unused'),explain_native=None,literal=repr)[0]
+        # Only the structural assertion's headers are under test here. This
+        # fixture does not claim to be a semantically qualified native query.
+        payload=('LEMO_NATIVE_COMPOSITION 12\nrelations 0\nblocks 1 1\n'
+                 'block 0 0 0 0 0 0\ninputs 0\nprojections 0\nend')
+        wire='LEMO_NATIVE_QUERY 20 '+shlex.quote(payload)
+        self.assertEqual(check(wire),payload.splitlines())
+        for version,composition in [(9,1),(18,10),(19,11),(21,13),(22,14),(23,15),(24,16)]:
+            with self.subTest(version=version):
+                updated=payload.replace('COMPOSITION 12','COMPOSITION '+str(composition))
+                self.assertEqual(check('LEMO_NATIVE_QUERY '+str(version)+' '+shlex.quote(updated)),updated.splitlines())
+        for invalid in [wire.replace('QUERY 20','QUERY 19'),
+                        wire.replace('QUERY 20','QUERY 25'),
+                        wire.replace('QUERY 20','QUERY 8'),
+                        wire.replace('LEMO_NATIVE_QUERY','CSPARK_NATIVE_QUERY'),
+                        'LEMO_NATIVE_QUERY 20 '+shlex.quote(payload.replace('LEMO_NATIVE_COMPOSITION','CSPARK_NATIVE_COMPOSITION')),
+                        'LEMO_NATIVE_QUERY 20 '+shlex.quote(''),
+                        'LEMO_NATIVE_QUERY 20 '+shlex.quote(payload.replace('blocks 1 1','blocks 1 2'))]:
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(AssertionError):
+                    check(invalid)

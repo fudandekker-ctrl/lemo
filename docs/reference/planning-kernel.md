@@ -2242,6 +2242,21 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 依用户要求未编译/运行测试或实际 PG/PP 执行；ILIKE/RLIKE、完整 collation/
 函数/类型及运行认证继续留 LP-BOUND-07/10，不据此关闭整个 regex 家族。
 
+#### LP 描述断言的协议边界（源码已修正，未运行）
+
+LP-BOUND-10 的共享 PG 描述断言 `pg_native_query_checks.py::assert_composition`
+原先仍锁定 `CSPARK_NATIVE_QUERY 19` / `CSPARK_NATIVE_COMPOSITION 11`，与当前
+`native_query.cpp` / `native_values.cpp` 的 LEMO 标识及 v9–v24 支持域不一致，
+会在结构检查前拒绝 CTE/LATERAL 等已接线描述。本项按实际 codec 校验 LEMO 标识、
+v9–v24 和 composition=version−8 的严格配对，不接受未知未来版本；原 relation/
+block/root、inputs/projections 数量断言保留。此 helper 仍是局部结构断言，
+不冒充完整 codec/语义验证，不改变生产协议或已有拒绝资格。
+
+`test_native_query_oracle.py` 补版本边界、CTE/LATERAL 版本、旧标识、错配版本、
+空 payload 和坏 root 的断言源码，使用仅覆盖 helper 合同的描述片段，不声称片段
+通过生产解码。未运行 tooling 或真实 PG 场景，也未编译；本项修复验证代码，
+不新增 LP/PP 能力。完整语义与组合证据继续归 LP-BOUND-10。
+
 <a id="bound-pg-lp-gaps"></a>
 #### 真实缺口与下一交付单元
 

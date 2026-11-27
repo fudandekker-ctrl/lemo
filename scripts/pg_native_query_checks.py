@@ -121,8 +121,12 @@ def make_checks(*, query, db, file, native_files, root, explain_native, literal)
     expected=[[None if value is None else str(value) for value in row] for row in db.execute(sql.replace('business.orders',"read_parquet("+literal(file)+")")).fetchall()]
 
     def assert_composition(wire):
-        envelope=shlex.split(wire);assert len(envelope)==3 and envelope[:2]==['CSPARK_NATIVE_QUERY','19'],wire[:100]
-        lines=envelope[2].splitlines();assert lines[0]=='CSPARK_NATIVE_COMPOSITION 11' and lines[-1]=='end',lines[:2]
+        envelope=shlex.split(wire)
+        assert len(envelope)==3 and envelope[0]=='LEMO_NATIVE_QUERY',wire[:100]
+        assert envelope[1] in {str(version) for version in range(9,25)},wire[:100]
+        version=int(envelope[1])
+        lines=envelope[2].splitlines()
+        assert lines and lines[0]=='LEMO_NATIVE_COMPOSITION '+str(version-8) and lines[-1]=='end',lines[:2]
         relations=[line for line in lines if line.startswith('relation ')]
         count=int(next(line.split()[1] for line in lines if line.startswith('relations ')))
         assert count==len(relations) and len({int(shlex.split(line)[1]) for line in relations})==count,relations
