@@ -27,7 +27,7 @@
 
 Worker 整体归 cluster/worker，仅链接共享 lemo_native_fragment 而不链接完整 lemo_duckdb_planning，封装 DuckDB 执行固定任务，负责注册、接纳、取消、候选输出发布及资源退出；不选择全局计划或有效 Attempt。Worker 侧 Shuffle 输入输出实现仍在该节点宿主，Exchange 布局与有效输出控制归 query。
 
-表访问混合实现按三层拆开：`lemo_storage` 拥有 `storage/file_io.hpp` 的 Local/S3/HDFS FileIO；`lemo_table_metadata` 拥有 Catalog 的内部快照/manifest 编解码与 Iceberg 引用遍历，不依赖查询 plan；`lemo_table` 仅拥有 query/table_access 的扫描规划、文件元数据到 TableDefinition 的适配与 InternalTableFormat。Parquet Schema/页脚/行组/列统计算法归 storage 的 `storage/parquet.hpp` 与 `modules/storage/formats/src/parquet.cpp`，返回不含查询身份的 ParquetSourceMetadata；调用期视图原地更新调用方元数据，保留原有校验与失败边界。旧事务调用 Storage 文件检查接口，链接 table_metadata 与 Task 协议，不再依赖 lemo_table 或 lemo_plan。`lemo/table/scan.hpp`、`lemo/table/internal.hpp` 保留原调用方兼容包含；异常身份、元信息大小限制、读取固定性与提交语义保持不变。
+表访问按实际依赖分开：`lemo_storage` 拥有 Local/S3/HDFS FileIO 及 DuckDB 文件系统适配；`lemo_internal_metadata` 拥有 Catalog 内部快照/manifest 的原编解码与基于 FileIO 的引用读取，仅依赖 catalog_model/common/storage_base；`lemo_iceberg_references` 拥有 JSON/Avro 的保守引用遍历，实际 DuckDBExecutor 依赖为 PRIVATE；原混合目标 lemo_table_metadata 已拆除。`lemo_table` 拥有 query/table_access 的扫描规划、文件元信息到 TableDefinition 的适配和 InternalTableFormat，内部消费 CatalogClient，不公开包含 RPC 服务。Parquet Schema/页脚/行组/列统计算法仍归 storage 的 `storage/parquet.hpp` 与 `modules/storage/formats/src/parquet.cpp`，返回 ParquetSourceMetadata。旧事务显式链接 internal_metadata、Task 协议与 endpoint，并私有消费 CatalogClient、Storage 和 Executor；实际文件/NULL 校验保留原引擎依赖，不依赖 lemo_table 或 lemo_plan。异常、大小限制、固定读取及提交语义不变。
 
 基础设施的实现与公共头保持同一物理归属：指纹实现及 SHA-256 helper 位于 foundation/common；规划线程 owner 与规划堆分别位于 foundation/planning_memory/owner、heap，仅导出各自所需公共头，不再通过整个 query/execution include 目录提供基础接口。保留 `lemo/execution/planning_*` 拼写是源码兼容，不引入 query 依赖。
 
@@ -81,6 +81,12 @@ CollectMetricsExec、AggregatingAccumulator 的源生命周期归 `lemo_spark_ex
 
 Catalog 元信息值、错误、限制和原文本编解码归 `modules/catalog/model` 的 `metadata_model.hpp/.cpp` 与 `lemo_metadata_model`；原 `metadata_client.hpp` 兼容包含模型，仅再声明客户端，具体 RPC/错误映射归 `lemo_metadata_client`。模型不含 Endpoint、客户端或 transport；需要客户端的实现显式包含客户端头，按引用声明的头可前置声明客户端。独立 C++23 metadata 服务重新编译同一份模型源码，不与主工程跨工具链共享对象。
 
+旧自有 Catalog 与独立 Iceberg metadata 模型分别维护。[catalog_model.hpp](../../modules/catalog/model/include/lemo/catalog/catalog_model.hpp) 和 `lemo_catalog_model` 只提供原 CatalogSnapshot/CatalogCommit/PublishedFile/ReferenceIndex/WriteState 及冲突类型；[catalog.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog.hpp) 兼容包含模型并声明 SQLite CatalogStore，原 `lemo_catalog` 仅编译 store。CatalogClient 由 [catalog_client.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog_client.hpp) 和 `lemo_catalog_client` 提供，公开依赖模型和 endpoint；[catalog_rpc_service.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog_rpc_service.hpp) 只声明 RPC 宿主，`lemo_catalog_rpc` 私有链接 store 和 transport。二者共用一份私有 catalog_wire.cpp 中的原 protobuf 转换；客户端调用、服务处理、状态/异常映射及字段均未改变。旧 catalog_service.hpp 保留兼容聚合包含，生产消费者和夹具改为显式消费实际角色；只使用客户端不再连带 SQLite store 或服务实现。
+
+[internal_metadata.hpp](../../modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp) 只消费值模型和 FileIO/指纹契约，不再包含 catalog_service.hpp；编解码与 manifest 校验正文保持。Iceberg 引用遍历仍保留固定 DuckDB 版本检查、Avro 加载、边界限制及原失败行为，未重写为通用解析器。FileIO 的 configure 引擎接缝、旧事务文件校验和独立 C++23 metadata 服务不在此次结构调整范围。
+
+`catalog_contracts`、`internal_metadata_contracts` 与 `catalog_client_api` 分别只链接值、原编解码、客户端入口。夹具检查完整类型隔离、固定 v2 文本及原符号消费；CMake 拒绝模型/编解码引入 store/RPC/引擎，客户端夹具拒绝引入服务或 SQLite。原 catalog/catalog_gc 两个 store 夹具只链接 CatalogStore 与 SQLite，不再经旧事务或读应用带入客户端和引擎；HDFS 扫描夹具移除旧聚合 Catalog 依赖。源码门禁沿归一化的相对 include 检查窄头闭包。上述夹具及门禁已登记；本次未配置、编译、运行测试或执行门禁，不能据此宣称文件恢复或真实 RPC 已验证。
+
 `task_contracts` 与 `metadata_model` 各自只链接对应值库，覆盖公开契约和原有符号消费；CMake 拒绝其传递引入 RPC/wire，源码检查覆盖模型及 Endpoint 的 include 闭包。这些夹具和门禁已登记，本轮仅静态审查，未配置、编译或运行测试。
 
 普通编译入口 `lemo_query_compilation` 和读应用 `lemo_spark_read_application` 的公开依赖只传播契约头和公开值类型所需基础库；完整 `lemo_master_planning`、`lemo_duckdb_planning` 与读会话实现通过 PRIVATE 链接，静态库最终链接仍保留这些实现。`native_read_contracts.hpp` 拥有原诊断及配置值定义，`fixed_split_provider.hpp` 拥有原纯分区策略别名及其值资格；原会话/扫描头继续兼容包含。字段顺序、Stored 元组、所有权、工厂及回调签名均不变。只需要读应用配置的调用方不再包含 `NativeReadSession` 或固定扫描实现，实际构造这些对象的源码显式包含对应头。
@@ -95,11 +101,17 @@ Catalog 元信息值、错误、限制和原文本编解码归 `modules/catalog/
 
 `lemo_native_rdd_lowering` 独立编译 [native_rdd_lowering.cpp](../../modules/query/integration/src/native_rdd_lowering.cpp)，只组合图编译器和原 observer builder，二者均 PRIVATE；graph、observer 和底层角色不得反向依赖此组装目标。图编译器仍接收原 ObserverBuilder，不选择新策略。调用 lowering 的生产实现及夹具显式链接此入口，不再从 observer 库间接取得符号。`native_read_result_api` 单独包含结果头并链接值声明目标，检查结果不暴露完整 SparkPlan、PlanningRDD、lowering 产物或 proof；`native_read_api` 检查应用返回公开结果且隐藏 proof，并通过实际读应用入口消费 PlanSchema、ExprId、Metadata 的原非 inline 方法符号；仅链接值声明目标的结构夹具不宣称独立提供这些方法实现。源码闭包门禁同时拒绝结果头重新包含 QueryPlan/PlanningRDD，及读应用头重新包含内部 lowering。夹具和门禁已更新，本次仅做静态审查，未配置、编译、运行测试或执行门禁。
 
-`query_preparation.hpp/.cpp` 的 `FixedQuerySources` 和 `ScopedQueryCompiler` 归 `lemo_query_preparation`，拥有原 application 的固定来源准备和带 read scope 的编译流程。application 只在原构造位置注入 resolver、授权、已解析选项及原 runtime/read manager，按值复制具名 callable；它们内部保留独立的原闭包副本，不引入共享回调状态。公开头只声明编译协作者，完整读应用和数据接入实现通过 PRIVATE 链接，master/Worker 及底层编译库不能反向依赖该组合目标。DDL 和表提交适配不纳入本次迁移。
+`query_preparation.hpp/.cpp` 的 `FixedQuerySources` 和 `ScopedQueryCompiler` 归 `lemo_query_preparation`，拥有原 application 的固定来源准备和带 read scope 的编译流程。application 只在原构造位置注入 resolver、授权、已解析选项及原 runtime/read manager，按值复制具名 callable；它们内部保留独立的原闭包副本，不引入共享回调状态。公开头只声明编译协作者，完整读应用和数据接入实现通过 PRIVATE 链接，master/Worker 及底层编译库不能反向依赖该组合目标。写入准备与 DDL/回执适配由下述独立组合目标承接。
 
 读取交接保留原顺序：Describe 调用不创建 execution scope；编译在 try 外创建 scope，在 try 内固定来源、限制 rewrite 输入、设置选项、检查取消及选择编译路径，成功后把同一 scope 挂到 CompiledQuery.lifecycle。固定版本准备 Job 的绑定及局部对象销毁顺序保留；try 内异常仍调用 finish(false)，忽略其次生异常并重抛原错误。scope 创建失败仍直接传播；没有新增析构结束或提前释放。Manager 激活、StopReads 和后续写入失败处理仍位于原产品组装位置；实际释放仍由既有本地 drained 与 Worker 关闭证明控制。
 
 `query_preparation` 聚焦夹具登记取消先于授权、可调用对象复制后回调状态独立、来源异常身份保留，并检查公开头不暴露完整读应用。夹具不创建读 manager 或执行 SQL；真实读取租约交接的本轮依据是原流程正文与独立静态审查，不将这些断言当作远端释放验证。本次尚未配置、编译或运行测试。
+
+[query_write_preparation.hpp/.cpp](../../modules/query/integration/include/lemo/cli/query_write_preparation.hpp) 的 QueryWritePreparer、QuerySchemaControl、QueryWriteReceiptLookup 归 `lemo_query_write_preparation`。application 在原服务回调构造位置注入同一编译器、runtime、授权、目标解析、Catalog 配置和清理宿主；具名 callable 按值复制原闭包，完整客户端、事务和规划实现留在 PRIVATE 依赖中。master、Worker、读准备、Catalog 及事务库不能反向依赖这一组合目标。
+
+写入流程保留取消→授权→statement 校验的顺序；受管路径按原 operation 查回执、准备目标、编译，再设置 table output 和持久写入交接，原 lifecycle 失败补偿仍只包围同一段。旧自有路径保留固定目标核对、原文件规划、选中文件指纹/行数检查、原 commit 未知重放及错误映射；未新增或转移事务状态权威。DDL 保留解析先于授权、名称绑定/返回身份复核及原错误映射；回执查询仍先授权。读取 manager 激活、StopReads、维护线程及服务销毁顺序仍归产品组装。三个流程的迁移依据是原正文和静态审查，不宣称新增事务或恢复能力。
+
+`query_write_preparation` 聚焦夹具覆盖取消先于授权/校验、授权异常身份保留、复制回执 callable 后授权状态独立、DDL 解析与元信息可用性检查顺序；不发 RPC、不创建事务或实际编译，不能替代受管/旧自有写入及真实租约释放验证。本次未配置、编译或运行测试。
 
 本轮生命周期核查沿原实现读取：MetadataReadScope 的 finish 只记录结束意图，实际释放要求本地 drained 和全部 Worker 关闭证明，Catalog 客户端执行原 read commit/cancel；Manager.stop 停止轮询并保留未完成日志，不把停止等同于远端已释放。Result action observer 经原 publication fence 结算实际 Outcome，保留原错误身份；失败无法表示时不制造成功或第二份终态。这里是限定源码核查，不是完整并发/恢复认证；本轮不修改这些状态机或对象持有/销毁顺序，已知 FullOuter/Expand 运行问题仍沿原证据记录。
 
@@ -134,7 +146,7 @@ Worker 的资源配置契约归 `executor/resources.hpp`，`worker.hpp` 只声�
 | 交接 | 源码入口 |
 |---|---|
 | PG 绑定与执行 | [plan_adapter.c](../../modules/frontend/postgres/src/pg/plan_adapter.c) 适配绑定后的计划，[runtime.c](../../modules/frontend/postgres/src/pg/runtime.c) 管理执行句柄，[pg_gateway.cpp](../../modules/frontend/postgres/src/pg_gateway.cpp) 的 `Session::refresh/execute` 刷新固定读取上下文并提交查询 |
-| 来源解析与物理规划 | [cluster.cpp](../../modules/application/src/cluster.cpp) 组装配置、协作者及表提交回调，[query_preparation.cpp](../../modules/query/integration/src/query_preparation.cpp) 的 `FixedQuerySources/ScopedQueryCompiler` 固定来源并交接编译读取租约，[sql_execution.cpp](../../modules/query/integration/src/sql_execution.cpp) 固定来源，[query_planning.cpp](../../modules/query/integration/src/query_planning.cpp) 的 `compile_native_query` 组织 LP→PP→物理准备→RDD/Stage 和编译附件，[physical_rdd.cpp](../../modules/query/runtime/master/src/planning/physical_rdd.cpp) 的 `lower_physical_partitions` 落实物理分区。实例归属见[共享规划实例](planning-kernel.md#master-共享规划实例) |
+| 来源解析与物理规划 | [cluster.cpp](../../modules/application/src/cluster.cpp) 组装配置及查询协作者，[query_preparation.cpp](../../modules/query/integration/src/query_preparation.cpp) 的 `FixedQuerySources/ScopedQueryCompiler` 固定来源并交接编译读取租约，[sql_execution.cpp](../../modules/query/integration/src/sql_execution.cpp) 固定来源，[query_planning.cpp](../../modules/query/integration/src/query_planning.cpp) 的 `compile_native_query` 组织 LP→PP→物理准备→RDD/Stage 和编译附件，[physical_rdd.cpp](../../modules/query/runtime/master/src/planning/physical_rdd.cpp) 的 `lower_physical_partitions` 落实物理分区。实例归属见[共享规划实例](planning-kernel.md#master-共享规划实例) |
 | 计划校验与比较 | [typed_execution.cpp](../../modules/query/plan/src/typed_execution.cpp) 维护不可变校验记录和依赖失效传播，[plan_codec.cpp](../../modules/query/plan/src/plan_codec.cpp) 构造快照。[plan/comparison.hpp](../../modules/query/plan/include/lemo/plan/comparison.hpp) 比较执行定义，[master/plan_comparison.hpp](../../modules/query/runtime/master/include/lemo/master/plan_comparison.hpp) 补充 AQE 版本身份 |
 | 查询接纳与终态 | [query_service.cpp](../../modules/query/runtime/master/src/query/query_service.cpp) 管理提交、执行、取消和释放 |
 | 调度、资源与 AQE | [dag_scheduler.cpp](../../modules/query/runtime/master/src/query/dag_scheduler.cpp) 推进 Stage，[task_scheduler.cpp](../../modules/query/runtime/master/src/scheduling/task_scheduler.cpp) 推进跨查询调度，[task_set_manager.cpp](../../modules/query/runtime/master/src/scheduling/task_set_manager.cpp) 验收并选择 Attempt，[registry.cpp](../../modules/cluster/membership/src/registry.cpp) 管理资源预留，[coordinator.cpp](../../modules/query/runtime/master/src/query/coordinator.cpp) 核验并安装 AQE 修订 |
@@ -142,6 +154,7 @@ Worker 的资源配置契约归 `executor/resources.hpp`，`worker.hpp` 只声�
 | Shuffle 交接 | [output_tracker.cpp](../../modules/query/runtime/master/src/query/output_tracker.cpp) 登记有效输出，[shuffle_manager.cpp](../../modules/query/runtime/master/src/query/shuffle_manager.cpp) 解析布局，[shuffle_io.cpp](../../modules/cluster/worker/src/shuffle_io.cpp) 管理读取及暂存许可 |
 | 类型与原生批次 | [schema.cpp](../../modules/foundation/common/src/schema.cpp) 校验公共 Schema，[native_plan.cpp](../../modules/engine/executor/src/native_plan.cpp) 提交原生片段，[result_stream.cpp](../../modules/engine/executor/src/result_stream.cpp) 适配结果读取，[output_writer.cpp](../../modules/engine/executor/src/output_writer.cpp) 适配批次写出 |
 | 结果消费 | [result_store.cpp](../../modules/cluster/worker/src/result_store.cpp) 管理结果文件及租约，[cursor.cpp](../../modules/query/result/src/cursor.cpp) 的 `fetch_batch_shared/close` 管理批次重放和读者退出 |
+| 写入准备、DDL 与回执 | [query_write_preparation.cpp](../../modules/query/integration/src/query_write_preparation.cpp) 的 QueryWritePreparer/QuerySchemaControl/QueryWriteReceiptLookup 协调编译与表提交交接；[metadata_execution.cpp](../../modules/query/integration/src/metadata_execution.cpp) 维护受管写入持久交接，实际表提交仍归 Catalog |
 | 自有内部表提交 | [internal.cpp](../../modules/catalog/transaction/src/internal.cpp) 的 `seal/commit/status` 处理持久操作，[catalog.cpp](../../modules/catalog/metastore/src/catalog.cpp) 维护条件提交与回执 |
 
 <a id="跨模块主链路核对"></a>
@@ -516,7 +529,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `lemo_aqe_shuffle_read` | 应用契约头、Master 规划、Spark 任务编译 | 通过已认证物化读取原 Shuffle 分区范围 |
 | `lemo_spark_read_adapters` | 应用契约头、Spark 执行模型、DuckDB 类型 | Catalyst 绑定、原生片段和 Spark 任务编译 |
 | `lemo_spark_read_session` | 应用契约头、Spark 执行模型、DuckDB 类型、SQL 配置 | 读规划协作者与端口绑定 |
-| `lemo_native_rdd_graph` | 应用契约头、Master 规划、Spark 任务编译 | 组装执行图，调用宿主提供的观察者工厂 |
+| `lemo_native_rdd_graph` | 公开编译结果契约、Spark 执行模型 | Master 规划、Spark 任务编译、region、Job capture、SQL 配置 |
 | `lemo_aqe_controller_context` | 应用契约头、Master 规划、Spark 执行模型 | 同一编译定义的 Stage ID 上下文 |
 | `lemo_native_result_stage` | 结果动作、读会话、请求上下文 | 普通结果 Stage 接入 Coordinator |
 | `lemo_native_rdd_regions` | 通过编排层消费 | Master 规划、Spark 任务编译、SQL 配置 |
@@ -527,10 +540,18 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `lemo_native_adaptive_result` | 自适应计划、重规划、读会话、普通结果 Stage | 通过 Master Coordinator 提交并交付自适应结果 |
 | `lemo_metrics_completion` | 指标累加器和任务协议值 | 指标回执校验及完成合并 |
 | `lemo_materialization_failure` | 应用契约头、Catalyst 分析 | Master 契约、Worker 客户端、执行器和传输错误类型 |
-| `lemo_query_data_adapter` | 应用与 Master 契约头、plan、metadata_client、table | storage_base、duckdb_planning |
+| `lemo_query_data_adapter` | 应用与 Master 契约头、plan、metadata_model、table | catalog_client、metadata_client、storage_base、duckdb_planning |
 | `lemo_master` | master_planning、cluster_contracts | cluster_membership、result、worker_client、executor、storage_base |
 | `lemo_cluster_membership` | cluster_contracts | worker_client |
-| `lemo_table_metadata` | catalog、storage | executor |
+| `lemo_catalog_model` | common 值合同 | 无 |
+| `lemo_catalog` | catalog_model | storage_base、SQLite |
+| `lemo_catalog_client` | catalog_model、endpoint | catalog_wire、transport |
+| `lemo_catalog_rpc` | catalog_model | catalog store、catalog_wire、transport |
+| `lemo_catalog_wire` | 无公开使用要求 | catalog_model、transport |
+| `lemo_internal_metadata` | catalog_model、storage_base | 无 |
+| `lemo_iceberg_references` | storage_base | executor |
+| `lemo_query_preparation` | integration/Master 契约头、plan、metadata_model | query_data_adapter、query_compilation、读应用 |
+| `lemo_query_write_preparation` | integration/Master 契约头、plan、metadata_model、endpoint | 读准备、数据适配、Catalog/metadata 客户端、事务、表访问、Master 规划、transport |
 | `lemo_worker` | worker_client、executor | result、storage、native_fragment、cluster_client、rdd |
 
 公共头确实暴露的原生 DuckDB 类型和 gRPC 模板仍保留相应依赖；不以隐藏依赖为由改变接口。各模块的公共头保留 `lemo/...` 路径，由所属 CMake target 导出 include 目录。只需准备契约或声明的调用方可以依赖相应的头文件接口目标，例如 `lemo_master_headers`。独立 Catalog 构建也通过目标声明模块头目录。源码 include 规则继续检查归属。CMake 分别检查实际链接闭包和公开编译依赖闭包，公开检查跳过静态库的 `$<LINK_ONLY:...>`，实际链接检查仍遍历私有依赖，不能靠改成 `PRIVATE` 绕过角色隔离。

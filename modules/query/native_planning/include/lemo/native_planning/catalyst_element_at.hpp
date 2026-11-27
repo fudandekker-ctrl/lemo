@@ -8,4 +8,10 @@ namespace lemo {
 duckdb::unique_ptr<duckdb::Expression> bind_native_element_at(duckdb::Connection &,
     const catalyst::ElementAt &, duckdb::unique_ptr<duckdb::Expression> left,
     duckdb::unique_ptr<duckdb::Expression> right, const std::vector<duckdb::LogicalType> &input_types);
-} // namespace lemo
+// Prepared array membership/position. The lexical layout preserves left-to-right
+// NULL short-circuit and evaluates each operand once through native invoke.
+enum class NativeArraySearchKind { Contains, Position, Overlap };
+duckdb::unique_ptr<duckdb::Expression> bind_native_array_search(duckdb::Connection &, NativeArraySearchKind,
+    duckdb::unique_ptr<duckdb::Expression> array, duckdb::unique_ptr<duckdb::Expression> value,
+    const std::vector<duckdb::LogicalType> &input_types);
+}

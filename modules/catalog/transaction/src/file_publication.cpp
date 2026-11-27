@@ -1,3 +1,4 @@
+#include "lemo/catalog/catalog_client.hpp"
 #include "lemo/transaction/file_publication.hpp"
 #include "lemo/storage/s3_write.hpp"
 #include "lemo/storage/storage.hpp"

@@ -1,6 +1,7 @@
 #include "lemo/common/wire_namespace.hpp"
 #pragma once
-#include "lemo/catalog/catalog_service.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/transport/server.hpp"
 #include "lemo/transport/grpc.hpp"
 #include <transport.grpc.pb.h>
 namespace lemo {

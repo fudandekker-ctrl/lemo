@@ -296,7 +296,7 @@ lemo_label_tests(ut
   task_protocol log_record transport_channel_cache
 )
 lemo_label_tests(it
-  query_preparation
+  query_preparation query_write_preparation
   catalyst_push_foldable_into_branches
   catalyst_optimize_window_functions
   catalyst_optimize_one_row_plan
@@ -496,6 +496,7 @@ lemo_label_tests(e2e
 )
 lemo_label_tests(engineering
   query_compilation_api native_read_api native_read_result_api task_contracts metadata_model
+  catalog_contracts internal_metadata_contracts catalog_client_api
   lemo_identity
   module_boundaries
 )
@@ -615,7 +616,7 @@ lemo_label_tests(storage
   metadata_runtime s3_scan s3_write
 )
 lemo_label_tests(plan
-  query_preparation
+  query_preparation query_write_preparation
   query_compilation_api native_read_api native_read_result_api
   native_materialization_failure
   catalyst_planning_deferred catalyst_managed_rules catalyst_planning_sql_conf planning_failure_record

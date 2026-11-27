@@ -1,3 +1,4 @@
+#include "lemo/catalog/iceberg_references.hpp"
 #include "admin_commands.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/common/environment.hpp"
@@ -19,7 +20,10 @@
 #include "lemo/native_planning/optimizer.hpp"
 #include <set>
 #include "lemo/table/table.hpp"
-#include "lemo/catalog/catalog_service.hpp"
+#include "lemo/catalog/catalog.hpp"
+#include "lemo/catalog/catalog_client.hpp"
+#include "lemo/catalog/catalog_rpc_service.hpp"
+#include "lemo/transport/client.hpp"
 #include "lemo/table/scan.hpp"
 #include "lemo/storage/storage.hpp"
 #include "lemo/transaction/file_publication.hpp"

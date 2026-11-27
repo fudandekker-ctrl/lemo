@@ -1,3 +1,4 @@
+#include "lemo/catalog/catalog_client.hpp"
 #include "lemo/table/scan.hpp"
 #include "lemo/common/floating_point.hpp"
 #include "lemo/storage/storage.hpp"

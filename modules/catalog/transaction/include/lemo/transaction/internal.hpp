@@ -1,8 +1,12 @@
 #pragma once
 #include "lemo/catalog/internal_metadata.hpp"
 #include "lemo/protocol/task.hpp"
+#include <memory>
+#include <optional>
 
 namespace lemo {
+class CatalogClient;
+struct Endpoint;
 enum class InternalWriteMode { Create, Append, Overwrite };
 struct InternalSelectedFile {
     TaskIdentity identity;

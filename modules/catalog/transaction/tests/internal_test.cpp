@@ -1,3 +1,6 @@
+#include "lemo/catalog/catalog.hpp"
+#include "lemo/catalog/catalog_client.hpp"
+#include "lemo/catalog/catalog_rpc_service.hpp"
 #include "lemo/table/internal.hpp"
 #include "lemo/transaction/internal.hpp"
 #include "lemo/executor/executor.hpp"

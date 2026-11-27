@@ -53,6 +53,9 @@ struct Recovery {
 
     std::map<uint32_t, std::shared_ptr<const Materialization>> selected;
     std::optional<TaskIdentity> removed;
+    std::optional<TaskIdentity> original_invalidation;
+    size_t producer_invalidations = 0;
+    bool replayed = false;
     std::map<uint32_t, std::set<uint32_t>> branches;
 
     void report_installed_branches(const ExecutionPlanSnapshot &base, const ExecutionPlanSnapshot &installed) {
@@ -158,6 +161,10 @@ public:
         next_->completed(stage, std::move(result));
     }
     void invalidated(const TaskIdentity &task) override {
+        if (recovery_->removed && task.stage_id == recovery_->removed->stage_id) {
+            ++recovery_->producer_invalidations;
+            if (task == *recovery_->removed) recovery_->original_invalidation = task;
+        }
         recovery_->selected.erase(task.stage_id);
         next_->invalidated(task);
     }
@@ -219,6 +226,28 @@ public:
     DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition definition,
             QueryResultDelivery delivery) override {
         const auto original = definition.plan;
+        if (recovery_->scenario == PgAqeScenario::ShuffleLoss) {
+            coordinator.attach_observed_materialization([recovery = recovery_](AdaptiveMaterializationObserver &observer,
+                    const std::shared_ptr<const Materialization> &current) {
+                if (!recovery->original_invalidation || recovery->replayed ||
+                        current->statistics.stage_id != recovery->original_invalidation->stage_id) return;
+                const auto &old = *recovery->original_invalidation;
+                const auto replacement = std::find_if(current->statistics.selected.begin(), current->statistics.selected.end(),
+                    [&](const auto &id) { return id.query_id == old.query_id && id.stage_id == old.stage_id &&
+                        id.task_id == old.task_id && id.attempt_id > old.attempt_id; });
+                require(replacement != current->statistics.selected.end(), "shared Shuffle has not selected the replacement map");
+                const auto is_current = [&] {
+                    const auto selected = recovery->selected.find(old.stage_id);
+                    return selected != recovery->selected.end() && selected->second == current;
+                };
+                require(is_current(), "source revision driver did not observe the replacement Shuffle");
+                const auto invalidations = recovery->producer_invalidations;
+                observer.invalidated(old, "fixture replay of the old shared Shuffle invalidation");
+                require(recovery->producer_invalidations == invalidations && is_current(),
+                    "stale invalidation revoked the current source Shuffle");
+                recovery->replayed = true;
+            });
+        }
         if (recovery_->scenario == PgAqeScenario::InstallAbort || recovery_->scenario == PgAqeScenario::InstallCancel) {
             coordinator.attach_graph_install_abort_check([recovery = recovery_, original](const ValidatedAdaptivePlan &proof) {
                 if (recovery->rejected) return false;
@@ -299,10 +328,12 @@ public:
             fetched |= attempt.state == "fetch_failed";
             if (attempt.state == "selected") completed[id.stage_id].insert(id.task_id);
         }
+        require(recovery_->replayed && recovery_->producer_invalidations == 1,
+            "PG recovery must replay exactly one old invalidation after selecting the replacement");
         require(repairs == 1 && repaired && fetched && completed == recovery_->branches,
             "PG recovery must retry the lost map once and select both installed branches");
         std::cout << "PG_SHARED_GRAPH_RECOVERY map_retries=" << repairs
-            << " selected_branches=" << completed.size() << std::endl;
+            << " selected_branches=" << completed.size() << " stale_invalidations_replayed=1" << std::endl;
         return result;
     }
 

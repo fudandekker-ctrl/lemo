@@ -904,7 +904,9 @@ void validate_parameters(const WindowSpec &spec, const NodeDescription &node, Ph
         check_keys(*spec.routing_keys,node);
         for(const auto &route:*spec.routing_keys)
             require(std::any_of(spec.partition_keys.begin(),spec.partition_keys.end(),
-                [&](const auto &group){return same_key(route,group);}),"Window route is outside its logical grouping tuple");
+                [&](const auto &group) {
+                    return route.output == group.output && route.ordinal == group.ordinal && route.value == group.value;
+                }),"Window route is outside its logical grouping tuple");
     }
     if (spec.hash) {
         require(!spec.partition_keys.empty(), "partitioned Window has no partition key");

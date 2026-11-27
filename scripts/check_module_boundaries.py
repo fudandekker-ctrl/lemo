@@ -308,6 +308,37 @@ def main():
                 errors.append(f"pure value contract reaches client/wire adapter: {source.relative_to(ROOT)}: {name}")
             if target.is_relative_to(ROOT) and target.is_file():
                 pending.append(target)
+    # The legacy model/codecs are independent of Catalog roles and engine IO.
+    # Resolve targets rather than comparing spelling so relative edges count.
+    entries = [ROOT / "modules/catalog/model/include/lemo/catalog/catalog_model.hpp",
+               ROOT / "modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp",
+               ROOT / "modules/catalog/metastore/src/internal_metadata.cpp",
+               ROOT / "modules/query/integration/include/lemo/cli/query_write_preparation.hpp"]
+    denied_names = {"lemo/catalog/catalog.hpp", "lemo/catalog/catalog_service.hpp",
+                    "lemo/catalog/catalog_client.hpp", "lemo/catalog/catalog_rpc_service.hpp",
+                    "lemo/catalog/metadata_client.hpp", "lemo/executor/executor.hpp",
+                    "lemo/storage/storage.hpp", "lemo/transaction/internal.hpp",
+                    "lemo/transport/client.hpp", "lemo/transport/server.hpp", "lemo/transport/grpc.hpp"}
+    denied_paths = {PUBLIC_HEADERS[name] for name in denied_names if name in PUBLIC_HEADERS}
+    for entry in entries:
+        pending, seen = [entry], set()
+        while pending:
+            source = pending.pop()
+            if source in seen:
+                continue
+            seen.add(source)
+            text = source.read_text()
+            if re.search(r'#\s*include\s*[<"](?:duckdb|grpc|google/protobuf|[^">]*\.pb\.h)', text):
+                errors.append(f"narrow catalog/write contract reaches engine/RPC header: {source.relative_to(ROOT)}")
+            for name in includes(text):
+                target = include_target(source, name)
+                if name in denied_names or target in denied_paths:
+                    errors.append(f"narrow catalog/write contract reaches implementation: {source.relative_to(ROOT)}: {name}")
+                if target.is_relative_to(ROOT) and target.is_file():
+                    pending.append(target)
+    product = ROOT / "modules/application/src/cluster.cpp"
+    if re.search(r'\b(?:prepare_managed_iceberg_target|make_cluster_metadata_write|plan_table_output|InternalTransaction|SchemaControlRequest|SchemaControlResponse)\b', product.read_text()):
+        errors.append("application write/DDL flow belongs to query integration: modules/application/src/cluster.cpp")
     # The materialized Shuffle core and row routing must not acquire an engine
     # dependency through either a direct or a transitive public include.
     pending = [ROOT / WORKER / "include/lemo/worker/shuffle_io.hpp", ROOT / WORKER / "src/shuffle_io.cpp",

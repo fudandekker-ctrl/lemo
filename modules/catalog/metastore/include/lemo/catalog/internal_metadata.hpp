@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/catalog/catalog_service.hpp"
+#include "lemo/catalog/catalog_model.hpp"
 #include "lemo/storage/file_io.hpp"
 #include "lemo/storage/immutable_file.hpp"
 

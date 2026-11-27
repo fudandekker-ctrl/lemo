@@ -785,6 +785,27 @@ class Contracts(unittest.TestCase):
                 self.assertEqual(boundaries.main(), 1)
             self.assertIn('duplicate public include spelling: lemo/protocol/result_batch.hpp', errors.getvalue())
             duplicate.unlink()
+            # Pure legacy codecs and write contracts must not regain a client,
+            # even through a private relative include. Product must only compose.
+            codec = root / 'modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp'
+            original_codec = codec.read_text()
+            codec.write_text(original_codec + '\n#include "client_leak.inc"\n')
+            indirect = codec.with_name('client_leak.inc')
+            indirect.write_text('#include "catalog_client.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('narrow catalog/write contract reaches implementation', errors.getvalue())
+            codec.write_text(original_codec)
+            indirect.unlink()
+            product = root / 'modules/application/src/cluster.cpp'
+            original_product = product.read_text()
+            product.write_text(original_product + '\nvoid misplaced() { plan_table_output(); }\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('application write/DDL flow belongs to query integration', errors.getvalue())
+            product.write_text(original_product)
             # Public results and the read application may not re-export the
             # internal proof/entry, including via a value header's indirect edge.
             result = root / 'modules/query/integration/include/lemo/cli/native_read_result.hpp'

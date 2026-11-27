@@ -38,7 +38,9 @@ BASE_PATCHES = {
                '0019-collect-set-semantics.patch',
                '0020-population-skewness.patch',
                '0021-last-state-merge-and-null-policy.patch',
-               '0022-kurtosis-zero-variance-policy.patch'),
+               '0022-kurtosis-zero-variance-policy.patch',
+               '0023-sample-variance-singleton-policy.patch',
+               '0024-paired-statistics-singleton-policy.patch'),
     'httpfs': ('0001-request-cancellation.patch',),
 }
 

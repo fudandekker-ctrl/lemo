@@ -3,7 +3,7 @@
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/startup_trace.hpp"
-#include "lemo/catalog/catalog_service.hpp"
+#include "lemo/catalog/catalog_client.hpp"
 #include "lemo/table/internal.hpp"
 #include "lemo/common/floating_point.hpp"
 #include <duckdb/common/types/date.hpp>

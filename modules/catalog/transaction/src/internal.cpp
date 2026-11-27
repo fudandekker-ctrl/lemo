@@ -1,3 +1,4 @@
+#include "lemo/catalog/catalog_client.hpp"
 #include "lemo/transaction/internal.hpp"
 #include "lemo/storage/parquet.hpp"
 #include "lemo/common/log_record.hpp"

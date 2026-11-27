@@ -1,15 +1,16 @@
 #pragma once
-#include "lemo/catalog/catalog_service.hpp"
+#include "lemo/catalog/catalog_model.hpp"
 #include "lemo/storage/file_io.hpp"
-#include "lemo/catalog/iceberg_references.hpp"
 #include "lemo/plan/logical.hpp"
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
 namespace lemo {
+class CatalogClient;
 struct PlannedScan {
     CatalogSnapshot catalog_snapshot;
     int64_t table_snapshot_id = 0;
