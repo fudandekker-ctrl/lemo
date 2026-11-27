@@ -383,7 +383,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         require(!result->check_input_data_types().is_failure(),"Catalyst ingress CASE result types are not aligned");
         return result;
     }
-    if(value->kind==ExpressionKind::Scalar && (value->name=="length" || value->name=="char_length" || value->name=="octet_length")) {
+    if(value->kind==ExpressionKind::Scalar && (value->name=="length" || value->name=="char_length" || value->name=="octet_length" || value->name=="bit_length")) {
         require(value->children.size()==1,"Catalyst ingress text length requires one operand");
         const auto child=scalar(value->children[0],visible);
         require(child->data_type().id()==d::LogicalTypeId::VARCHAR ||
@@ -391,6 +391,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             "Catalyst ingress text length requires VARCHAR or an admitted BLOB overload");
         c::Expression::Ptr result;
         if(value->name=="octet_length")result=bind_native_string_unary(connection_,c::NodeFactory<c::OctetLength>::make(access,child));
+        else if(value->name=="bit_length")result=bind_native_string_unary(connection_,c::NodeFactory<c::BitLength>::make(access,child));
         else result=bind_native_string_unary(connection_,c::NodeFactory<c::Length>::make(access,child));
         // Keep the native BIGINT node. These PG aliases have an established
         // INTEGER result boundary in the analysis Binder (query.cpp).

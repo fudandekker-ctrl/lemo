@@ -66,6 +66,7 @@ ScalarContract scalar_contract(const std::string &name) {
         {"length","length",1,1,ScalarFamily::TextMeasure},
         {"char_length","length",1,1,ScalarFamily::TextMeasure},
         {"octet_length","strlen",1,1,ScalarFamily::TextMeasure},
+        {"bit_length","bit_length",1,1,ScalarFamily::TextMeasure},
         {"btrim","trim",1,2,ScalarFamily::TextTransform},
         {"ltrim","ltrim",1,2,ScalarFamily::TextTransform},
         {"rtrim","rtrim",1,2,ScalarFamily::TextTransform},

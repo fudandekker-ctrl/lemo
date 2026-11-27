@@ -2570,9 +2570,9 @@ void text_length_lp_ingress(d::Connection &connection) {
         check(bool(project),"text length remains a standard Project");
         return planning_cast<const c::Alias>(project->project_list()[0])->child();
     };
-    for(const auto *name:{"length","char_length","octet_length"}) {
+    for(const auto *name:{"length","char_length","octet_length","bit_length"}) {
         std::vector<std::pair<Expression,std::string>> inputs;
-        for(const auto &value:std::vector<std::string>{"","a花花c","🦆","S̈","trailing  "})
+        for(const auto &value:std::vector<std::string>{"","a花花c","🦆","S̈","trailing  ","$","¢","€","𐍈"})
             inputs.emplace_back(text(value),d::Value(value).ToSQLString());
         inputs.emplace_back(null_expression(varchar),"NULL::VARCHAR");
         if(std::string(name)!="char_length") {
@@ -2593,6 +2593,10 @@ void text_length_lp_ingress(d::Connection &connection) {
                 const auto native=planning_cast<const c::OctetLength>(bridge->child());
                 check(native && native->binding_matches_input() && native->nullable()==native->child()->nullable(),
                     "octet_length maps to standard OctetLength and preserves its actual input NULL facts");
+            } else if(std::string(name)=="bit_length") {
+                const auto native=planning_cast<const c::BitLength>(bridge->child());
+                check(native && native->binding_matches_input() && native->nullable()==native->child()->nullable(),
+                    "bit_length maps to standard BitLength and preserves actual input NULL facts");
             } else {
                 const auto native=planning_cast<const c::Length>(bridge->child());
                 check(native && native->binding_matches_input() && native->nullable()==native->child()->nullable(),
@@ -2600,7 +2604,12 @@ void text_length_lp_ingress(d::Connection &connection) {
             }
             const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(bridge);
             const auto function=input.first->type==blob?"octet_length":std::string(name)=="octet_length"?"strlen":"length";
-            auto reference=connection.Query(std::string("SELECT CAST(")+function+"("+input.second+") AS INTEGER)");
+            // Independently count bytes and multiply by eight, rather than
+            // comparing BitLength against the same patched native overload.
+            const auto reference_value=std::string(name)=="bit_length"?
+                "8 * "+std::string(input.first->type==blob?"octet_length":"strlen")+"("+input.second+")":
+                std::string(function)+"("+input.second+")";
+            auto reference=connection.Query("SELECT CAST("+reference_value+" AS INTEGER)");
             check(!reference->HasError(),"independent native codepoint/byte length reference binds");
             const auto chunk=reference->Fetch();check(chunk && chunk->size()==1,"length reference returns one row");
             const auto expected=chunk->GetValue(0,0);
@@ -2626,6 +2635,9 @@ void text_length_lp_ingress(d::Connection &connection) {
         rejects([&]{build_readable_query(connection,query);},"text length requires VARCHAR or an admitted BLOB overload");
         auto bad=*call(name,column);bad.children.push_back(column);
         test::query_outputs(query,{{"bad",std::make_shared<const BoundExpression>(std::move(bad))}});
+        rejects([&]{build_readable_query(connection,query);},"native scalar function arity");
+        auto empty=*call(name,column);empty.children.clear();
+        test::query_outputs(query,{{"bad",std::make_shared<const BoundExpression>(std::move(empty))}});
         rejects([&]{build_readable_query(connection,query);},"native scalar function arity");
     }
     // The aliases keep the pre-existing INTEGER ABI even if a descriptor

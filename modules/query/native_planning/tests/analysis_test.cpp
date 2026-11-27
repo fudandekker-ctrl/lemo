@@ -51,7 +51,7 @@ void text_length_analysis() {
         BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
     };
-    for(const auto *name:{"length","char_length","octet_length"}) {
+    for(const auto *name:{"length","char_length","octet_length","bit_length"}) {
         std::vector<Expression> values{text("a花花c"),null_expression({TypeKind::Varchar})};
         if(std::string(name)!="char_length") {
             values.push_back(cast_expression(text("a\\x00\\xFF"),{TypeKind::Blob}));

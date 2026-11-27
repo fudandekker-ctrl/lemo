@@ -1339,6 +1339,28 @@ codec/ABI/缓存签名、整图 Binder 和 LP 断言源码覆盖 INNER/LEFT、�
 依用户要求未编译、运行测试或实际 PG/PP 执行；直接 lateral VALUES/函数输入、
 完整表达式域、祖先组合和执行仍保 LP-BOUND-03/07/10 的未完成边界。
 
+<a id="bound-bit-length"></a>
+#### BIT_LENGTH：标准节点与 bytea 准入
+
+LP-BOUND-32 在既有 VARCHAR/BLOB 类型域接 `bit_length`：PG 仅按既有
+pg_catalog 名称、格式、ACL/依赖准入导出，公有 scalar contract 限一个参数，
+LP 直接生成已存在的标准 `BitLength` 并认证原 native provider。其原生结果仍为
+BIGINT，外层 checked INTEGER Cast 沿现有 TextMeasure/PG ABI；非 VARCHAR/BLOB
+和原 BIT 类型的其它重载不因此开放。未新增 wire 字段、LP 类、内核或 PP。
+
+实际核读固定 Spark 4.0.1 `stringExpressions.scala::BitLength` 与
+`StringExpressionsSuite` 的 string/binary 长度案例，保 Unary/NULL-intolerant
+和按字节计位结构。计算由 DuckDB 2.0.0 `BitLenOperator` / `BitLengthFun`
+承担；`test_bit_length.test` 的 NULL、空、1–4 字节 UTF-8 及 arity 错误为依据。
+PG REL_17_4 `pg_proc.dat` 的 text/bytea 两种函数返回 int4；BLOB 复用已有
+`0011-bit-length-blob.patch` 的原生重载，未修改依赖或构建配方，不转文本。
+
+`analysis_test.cpp` 增加 bit_length 的实际 INTEGER 描述断言；既有长度 LP
+断言增加标准 BitLength、Unicode/空/NULL/非法 UTF-8 二进制、Filter/Sort/
+分组键、独立重复输出及零/多参数拒绝。值预期用独立 native 字节长度 × 8
+计算，不以相同 bit_length provider 自证。依用户要求未编译/运行；其它 scalar
+及完整 PG/PP 行为仍归 LP-BOUND-07/10，不以本接线关闭整个类型/函数域。
+
 <a id="bound-pg-lp-gaps"></a>
 #### 真实缺口与下一交付单元
 
@@ -1356,6 +1378,7 @@ codec/ABI/缓存签名、整图 Binder 和 LP 断言源码覆盖 INNER/LEFT、�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-32 | 已接线；BIT_LENGTH，运行未验 | PG 名称/scalar contract 接标准 BitLength，复用原生 UTF-8 字节/BLOB 内核和公开 INTEGER Cast | metadata/LP/Unicode字节对照、关系消费、NULL及arity拒绝断言源码已补；其它 scalar/类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-31 | 已接线；派生 LATERAL 中的相关 VALUES，运行未验 | v24 完整 parent/prefix 保行内 OuterReference；标准逐行 Project/Union 不求值，前端使用整图分析 | codec/ABI/分析/捕获/重复/NULL/单行及拒绝断言源码已补；直接 VALUES/函数 lateral、完整类型与执行仍归 LP-BOUND-03/07/10 |
 | LP-BOUND-30 | 已接线；LENGTH/CHAR_LENGTH/OCTET_LENGTH，运行未验 | 标准 Length/OctetLength + 原生 BIGINT provider，外层 checked INTEGER Cast 保既有 PG ABI；BLOB 分析与 LP 同步使用字节内核 | metadata/codec/两读边界/Unicode与字节对照、关系消费及拒绝断言源码已补；完整 scalar 域与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-29 | 已接线；UPPER/LOWER bound 入口，运行未验 | 原标准 Upper/Lower 和 native provider 直接承接注册 scalar，保 Unicode/NULL/实际字段，不新增协议/PP | codec/两读边界/Unicode 对照、重复身份、嵌套/子查询和拒绝断言源码已补；locale/完整 scalar 域仍归 LP-BOUND-07/10 |
