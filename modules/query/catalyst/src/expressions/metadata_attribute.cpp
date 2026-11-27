@@ -32,7 +32,10 @@ Metadata MetadataAttribute::metadata(const std::string &name, const Metadata &so
 namespace {
 bool preserved(const Attribute &attribute, const char *key, bool default_value) {
     const auto metadata = attribute.metadata();
-    return metadata.contains(key) ? metadata.get<bool>(key) : default_value;
+    if(!metadata.contains(key))return default_value;
+    // Spark Metadata.getBoolean unboxes a stored null to false.
+    if(std::holds_alternative<std::monostate>(metadata.entries().at(key).value))return false;
+    return metadata.get<bool>(key);
 }
 }
 bool MetadataAttribute::is_preserved_on_delete(const Attribute &attribute) { return preserved(attribute, "__preserve_on_delete", true); }

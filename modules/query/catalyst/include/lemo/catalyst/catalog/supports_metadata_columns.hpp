@@ -17,8 +17,8 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/catalyst/catalog/table.hpp"
+#include "lemo/catalyst/catalog/metadata_column.hpp"
 namespace lemo::catalyst {
-class MetadataColumn;
 class SupportsMetadataColumns : public cppgc::GarbageCollectedMixin {
 public:
     void Trace(cppgc::Visitor *) const override {}

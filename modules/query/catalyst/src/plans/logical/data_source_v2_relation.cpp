@@ -22,8 +22,75 @@
 #include "lemo/catalyst/catalog/supports_read.hpp"
 #include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
 #include <cmath>
+#include <yyjson.hpp>
+#include "lemo/sql/internal/sql_conf.hpp"
+#include <duckdb/common/string_util.hpp>
 namespace lemo::catalyst {
 namespace {
+using namespace duckdb_yyjson;
+using MetadataDocument=std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)>;
+MetadataDocument read_metadata_json(const std::string &json,yyjson_read_flag flags) {
+    MetadataDocument document(yyjson_read_opts(const_cast<char *>(json.data()),json.size(),flags,nullptr,nullptr),yyjson_doc_free);
+    if(!document)throw std::invalid_argument("invalid metadata column JSON");
+    return document;
+}
+bool integer_json_number(yyjson_val *value) {
+    if(!yyjson_is_raw(value))return false;
+    const std::string token(yyjson_get_raw(value),yyjson_get_len(value));
+    return token.find_first_of(".eE")==std::string::npos;
+}
+int64_t metadata_json_long(yyjson_val *value) {
+    // Spark JInt.toLong retains the low signed 64 bits, including big integers.
+    const std::string token(yyjson_get_raw(value),yyjson_get_len(value));
+    const bool negative=token[0]=='-';uint64_t bits=0;
+    for(size_t i=negative?1:0;i<token.size();++i)bits=bits*10+uint64_t(token[i]-'0');
+    if(negative)bits=uint64_t(0)-bits;
+    return bits<=uint64_t(INT64_MAX)?int64_t(bits):INT64_MIN+int64_t(bits-(uint64_t(INT64_MAX)+1));
+}
+double metadata_json_double(yyjson_val *value) {
+    const std::string token(yyjson_get_raw(value),yyjson_get_len(value));
+    const auto number=read_metadata_json(token,YYJSON_READ_ALLOW_INF_AND_NAN);
+    return yyjson_get_num(yyjson_doc_get_root(number.get()));
+}
+Metadata metadata_json_object(yyjson_val *object);
+MetadataValue metadata_json_value(yyjson_val *value) {
+    if(yyjson_is_null(value))return {std::monostate{}};
+    if(yyjson_is_bool(value))return {yyjson_get_bool(value)};
+    if(yyjson_is_str(value))return {std::string(yyjson_get_str(value),yyjson_get_len(value))};
+    if(yyjson_is_raw(value)) {
+        if(integer_json_number(value))return {metadata_json_long(value)};
+        return {metadata_json_double(value)};
+    }
+    if(yyjson_is_obj(value))return {metadata_json_object(value)};
+    if(yyjson_is_arr(value)) {
+        const auto size=yyjson_arr_size(value);
+        if(!size)return {std::vector<int64_t>{}}; // Source empty arrays are Long[].
+        const auto first=yyjson_arr_get(value,0);
+        const auto array=[&](auto sample,auto accepts,auto convert)->MetadataValue {
+            using T=decltype(sample);std::vector<T> result;result.reserve(size);
+            for(size_t i=0;i<size;++i) {
+                const auto element=yyjson_arr_get(value,i);
+                if(!accepts(element))throw std::invalid_argument("metadata column JSON requires homogeneous non-null arrays");
+                result.push_back(convert(element));
+            }
+            return {std::move(result)};
+        };
+        if(yyjson_is_bool(first))return array(bool{},[](auto v){return yyjson_is_bool(v);},[](auto v){return yyjson_get_bool(v);});
+        if(yyjson_is_str(first))return array(std::string{},[](auto v){return yyjson_is_str(v);},[](auto v){return std::string(yyjson_get_str(v),yyjson_get_len(v));});
+        if(integer_json_number(first))return array(int64_t{},integer_json_number,metadata_json_long);
+        if(yyjson_is_raw(first))return array(double{},[](auto v){return yyjson_is_raw(v) && !integer_json_number(v);},metadata_json_double);
+        if(yyjson_is_obj(first))return array(Metadata{},[](auto v){return yyjson_is_obj(v);},metadata_json_object);
+        throw std::invalid_argument("unsupported metadata column JSON array");
+    }
+    throw std::invalid_argument("unsupported metadata column JSON value");
+}
+Metadata metadata_json_object(yyjson_val *object) {
+    if(!yyjson_is_obj(object))throw std::invalid_argument("metadata column JSON requires an object");
+    Metadata::Entries entries;auto iterator=yyjson_obj_iter_with(object);
+    while(const auto key=yyjson_obj_iter_next(&iterator))
+        entries[std::string(yyjson_get_str(key),yyjson_get_len(key))]=metadata_json_value(yyjson_obj_iter_get_val(key));
+    return Metadata(std::move(entries));
+}
 std::string quote_if_needed(const std::string &part) {
     auto letter = [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };
     bool valid = !part.empty() && letter(part[0]);
@@ -187,9 +254,34 @@ LogicalPlan::Ptr DataSourceV2Relation::new_instance() const {
 }
 LogicalPlan::Attributes DataSourceV2Relation::metadata_output() const {
     auto access = CurrentAccess::get();
-    if (access.cast<const SupportsMetadataColumns>(table()))
-        throw UnsupportedAnalysisPath("DataSourceV2Relation MetadataColumn.toAttributes");
-    return {};
+    auto &cached=metadata_.get<0>();
+    if(!cached) {
+        Attributes result;
+        if(const auto provider=access.cast<const SupportsMetadataColumns>(table())) {
+            std::vector<PlanningBorrow<const AttributeReference>> attributes;
+            for(const auto &column:provider->metadata_columns()) {
+                if(!column)throw std::invalid_argument("null V2 MetadataColumn");
+                MetadataBuilder metadata;
+                if(const auto &json=column->metadata_in_json()) {
+                    const auto document=read_metadata_json(*json,YYJSON_READ_NUMBER_AS_RAW);
+                    metadata.with_metadata(metadata_json_object(yyjson_doc_get_root(document.get())));
+                }
+                metadata.put(metadata_col_attr_key,column->name());
+                if(const auto &comment=column->comment())metadata.put("comment",*comment);
+                const auto &type=column->data_type();
+                attributes.push_back(NodeFactory<AttributeReference>::make(access,column->name(),type.native_type,
+                    column->nullable(),metadata.build(),ExprId::new_expr_id(),std::vector<std::string>{},type.annotations));
+            }
+            const bool sensitive=sql::internal::SQLConf::get()->case_sensitive_analysis();
+            Resolver resolver=[sensitive](const std::string &left,const std::string &right) {
+                return sensitive?left==right:duckdb::StringUtil::CIEquals(left,right);
+            };
+            const auto available=metadata_output_without_conflicts(attributes,resolver,provider->can_rename_conflicting_metadata_columns());
+            result.assign(available.begin(),available.end());
+        }
+        cached.emplace(FieldCodec<Attributes>::store(access,std::move(result)));
+    }
+    return FieldRead<StoredOutput>::read(access,*cached);
 }
 LogicalPlan::Ptr DataSourceV2Relation::with_metadata_columns() const {
     auto access = CurrentAccess::get();

@@ -23,6 +23,10 @@
 #include <type_traits>
 #include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
+#include <cmath>
+#include "lemo/catalyst/analysis/add_metadata_columns.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 namespace {
 using namespace lemo::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -56,12 +60,28 @@ public:
 private:mutable PlanningFields<Columns,std::vector<TableCapability>,unsigned> fields_;
 };
 class Hidden final : public Data, public SupportsMetadataColumns {
-    struct GCArgs{Data::GCArgs base;};friend struct NodeFactory<Hidden>;
-    static GCArgs prepare(PlanningOwnerAccess &access){return {Data::prepare(access)};}
+    using Fields=PlanningFields<QualifiedNative<PlanSchema>,bool,unsigned,std::vector<std::optional<std::string>>,bool>;
+    struct GCArgs{Data::GCArgs base;Fields fields;};friend struct NodeFactory<Hidden>;
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanSchema schema={},bool rename=false,
+            std::vector<std::optional<std::string>> json={},bool null_column=false){
+        return {Data::prepare(access),Fields(std::make_tuple(qualify_native(std::move(schema)),rename,unsigned(0),std::move(json),null_column))};
+    }
 public:
-    Hidden(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Data(access,std::move(args.base)){}
-    void Trace(cppgc::Visitor *v)const override{Data::Trace(v);SupportsMetadataColumns::Trace(v);}
-    std::vector<std::shared_ptr<const MetadataColumn>> metadata_columns() const override { return {}; }
+    Hidden(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Data(access,std::move(args.base)),metadata_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{Data::Trace(v);SupportsMetadataColumns::Trace(v);metadata_.Trace(v);}
+    std::vector<std::shared_ptr<const MetadataColumn>> metadata_columns() const override {
+        ++metadata_.get<2>();if(metadata_.get<4>())return {std::shared_ptr<const MetadataColumn>{}};
+        std::vector<std::shared_ptr<const MetadataColumn>> result;const auto &json=metadata_.get<3>();
+        for(const auto &field:metadata_.get<0>().get().fields) {
+            const auto comment=field.metadata.contains("comment")?std::optional<std::string>(field.metadata.get<std::string>("comment")):std::nullopt;
+            result.push_back(std::make_shared<const MetadataColumn>(field.name,AnnotatedType(field.data_type,field.type_annotations),
+                field.nullable,comment,result.size()<json.size()?json[result.size()]:std::nullopt));
+        }
+        return result;
+    }
+    bool can_rename_conflicting_metadata_columns()const override{return metadata_.get<1>();}
+    unsigned metadata_reads()const{return metadata_.get<2>();}
+private:mutable Fields metadata_;
 };
 class Functions final : public CatalogPlugin, public FunctionCatalog {
     struct GCArgs{std::tuple<> fields;};friend struct NodeFactory<Functions>;
@@ -80,6 +100,87 @@ private:PlanningFields<> fields_;
 // the private relation consuming constructor; public construction stays fallible.
 static_assert(!std::is_nothrow_move_constructible_v<CaseInsensitiveStringMap>);
 static_assert(std::is_nothrow_move_constructible_v<std::unique_ptr<const CaseInsensitiveStringMap>>);
+void metadata_source_contracts() {
+    using SQLConf=lemo::sql::internal::SQLConf;
+    auto conf=SQLConf::create_native_safe();
+    SQLConf::with_existing_conf(conf,[&] {
+        auto access=CurrentAccess::get();
+        const auto list=duckdb::LogicalType::LIST(duckdb::LogicalType::BIGINT);
+        const auto annotations=TypeAnnotations::collection(list,false);
+        PlanSchema schema;schema.fields={{"INDEX",list,false,MetadataBuilder().put("comment",std::string("doc")).build(),annotations},
+            {"partition",duckdb::LogicalType::BIGINT,true}};
+        const std::string json=R"({"__metadata_col":"spoof","comment":"old","__preserve_on_delete":false,"__preserve_on_update":false,"__preserve_on_reinsert":true,"n":18446744073709551617,"negative":-18446744073709551617,"empty":[],"longs":[1,9223372036854775808],"doubles":[-0.0,1.25],"bools":[true,false],"strings":["a","b"],"nested":{"key":"value"},"objects":[{"x":1}],"null":null,"nul":"a\u0000b","same":1,"same":2})";
+        for(bool sensitive:{false,true})for(bool rename:{false,true}) {
+            conf->set_conf_string("spark.sql.caseSensitive",sensitive?"true":"false");
+            const auto table=make<Hidden>(schema,rename,std::vector<std::optional<std::string>>{json});
+            table->add_column(Column::create(access,"index",AnnotatedType(duckdb::LogicalType::BIGINT)));
+            table->add_column(Column::create(access,"_INDEX",AnnotatedType(duckdb::LogicalType::BIGINT)));
+            const auto relation=DataSourceV2Relation::create(access,table);
+            const auto metadata=relation->metadata_output();
+            check(metadata.size()==size_t(sensitive || rename?2:1),"metadata conflict policy uses the active resolver");
+            check(relation->metadata_output()[0]->expr_id()==metadata[0]->expr_id() && table->metadata_reads()==1,
+                "metadata output is a lazy stable ExprId sequence");
+            const auto expanded=cast<const DataSourceV2Relation>(relation->with_metadata_columns());
+            check(expanded && expanded->output().size()==2+metadata.size() && expanded->with_metadata_columns()==expanded,
+                "adding metadata appends once and preserves already-exposed identity");
+            for(size_t i=0;i<metadata.size();++i)check(expanded->metadata_output()[i]->expr_id()==metadata[i]->expr_id(),
+                "exposed metadata comes from actual output instead of regenerated attributes");
+            const auto instance=cast<const DataSourceV2Relation>(expanded->new_instance());
+            check(instance && instance->metadata_output()[0]->expr_id()!=metadata[0]->expr_id() &&
+                instance->metadata_output()[0]->expr_id()==instance->output()[2]->expr_id(),
+                "new source occurrence retains metadata but allocates independent output identities");
+            auto project=make<Project>(Project::ProjectList{metadata.back()},relation);
+            check(!project->missing_input().empty(),"hidden field initially lies outside normal source output");
+            const auto propagated=cast<const Project>(make<AddMetadataColumns>()->apply(project));
+            check(propagated && propagated->missing_input().empty() && propagated->output()[0]->expr_id()==metadata.back()->expr_id(),
+                "real AddMetadataColumns admits the required field without changing its public ExprId");
+            if(!sensitive && !rename)continue;
+            const auto column=metadata[0];const auto facts=column->metadata();
+            check(column->name()==(sensitive?"INDEX":"__INDEX") && facts.get<std::string>(metadata_col_attr_key)=="INDEX" &&
+                facts.get<std::string>("comment")=="doc" && !column->nullable() && same_type_annotations(column->type_annotations(),annotations),
+                "logical metadata name, comment, nullability and nested type facts survive conflict renaming");
+            check(!MetadataAttribute::is_preserved_on_delete(*column) && !MetadataAttribute::is_preserved_on_update(*column) &&
+                MetadataAttribute::is_preserved_on_reinsert(*column),"source JSON preserve flags survive read-side conversion");
+            check(facts.get<int64_t>("n")==1 && facts.get<int64_t>("negative")==-1 && facts.get<int64_t>("same")==2 &&
+                facts.get<std::vector<int64_t>>("empty").empty() && facts.get<std::vector<int64_t>>("longs")[1]==INT64_MIN &&
+                std::signbit(facts.get<std::vector<double>>("doubles")[0]) && facts.get<std::vector<double>>("doubles")[1]==1.25 &&
+                facts.get<std::vector<bool>>("bools")[0] && facts.get<std::vector<std::string>>("strings")[1]=="b" &&
+                facts.get<Metadata>("nested").get<std::string>("key")=="value" &&
+                facts.get<std::vector<Metadata>>("objects")[0].get<int64_t>("x")==1 &&
+                std::holds_alternative<std::monostate>(facts.entries().at("null").value) && facts.get<std::string>("nul").size()==3,
+                "metadata JSON retains source integer wrapping, homogeneous arrays, nested objects, NULL, duplicate keys and embedded NUL");
+        }
+        PlanSchema one;one.fields={{"m",duckdb::LogicalType::BIGINT}};
+        for(const auto &json:std::vector<std::string>{"[]","{",R"({"x":[1,1.0]})",R"({"x":[null]})",R"({"x":[[]]})"}) {
+            const auto table=make<Hidden>(one,false,std::vector<std::optional<std::string>>{json});
+            const auto relation=DataSourceV2Relation::create(access,table);
+            for(unsigned i=0;i<2;++i)rejects<std::invalid_argument>([&]{relation->metadata_output();},"bad JSON must not publish a partial metadata cache");
+            check(table->metadata_reads()==2,"failed lazy metadata initialization remains retryable");
+        }
+        const auto null_flag=DataSourceV2Relation::create(access,make<Hidden>(one,false,
+            std::vector<std::optional<std::string>>{R"({"__preserve_on_delete":null,"__preserve_on_update":null,"__preserve_on_reinsert":null})"}));
+        const auto flags=null_flag->metadata_output()[0];
+        check(!MetadataAttribute::is_preserved_on_delete(*flags) && !MetadataAttribute::is_preserved_on_update(*flags) &&
+            !MetadataAttribute::is_preserved_on_reinsert(*flags),"stored NULL flags follow source Boolean unboxing instead of absent-key defaults");
+        const auto null=DataSourceV2Relation::create(access,make<Hidden>(one,false,std::vector<std::optional<std::string>>{},true));
+        rejects<std::invalid_argument>([&]{null->metadata_output();},"null metadata descriptor must reject before dereference");
+    });
+}
+void metadata_gc_contracts(lemo::execution::PlanningHeapHost &host) {
+    std::optional<ExprId> identity;
+    auto root=host.export_root([&](PlanningOwnerAccess &access) {
+        PlanSchema schema;schema.fields={{"hidden",duckdb::LogicalType::BIGINT,false}};
+        const auto relation=DataSourceV2Relation::create(access,make<Hidden>(schema));
+        identity=relation->metadata_output()[0]->expr_id();return relation;
+    });
+    host.collect();
+    host.invoke([&](PlanningOwnerAccess &access) {
+        const auto relation=access.borrow(root);const auto metadata=relation->metadata_output();
+        check(metadata.size()==1 && metadata[0]->expr_id()==*identity && metadata[0]->name()=="hidden" &&
+            !metadata[0]->nullable() && cast<const Hidden>(relation->table())->metadata_reads()==1,
+            "GC retains the actual lazy metadata attribute and provider through the relation Root");
+    });
+}
 void prepared_source_contracts() {
     auto access=CurrentAccess::get();
     auto table = make<Data>();
@@ -149,7 +250,7 @@ void prepared_source_contracts() {
 int main() {
     try {
         lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &access){
-        prepared_source_contracts();
+        prepared_source_contracts();metadata_source_contracts();
         auto table = make<Data>();
         const auto type = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
         const auto annotation = TypeAnnotations::collection(type, false);
@@ -190,7 +291,7 @@ int main() {
         auto unqualified = DataSourceV2Relation::create(access,table);
         check(unqualified->name() == "native table" && !unqualified->fun_catalog(), "no catalog falls back to table name");
         auto hidden = DataSourceV2Relation::create(access,make<Hidden>());
-        rejects<UnsupportedAnalysisPath>([&] { hidden->metadata_output(); }, "unported metadata column conversion must reject");
+        check(hidden->metadata_output().empty() && hidden->with_metadata_columns()==hidden,"empty metadata provider preserves relation identity");
         StatisticsOptions testing; testing.testing = true;
         rejects<CatalystInternalError>([&] { relation->compute_stats(testing); }, "source prepushdown test statistics guard");
         rejects<UnsupportedAnalysisPath>([&] { relation->compute_stats({}); }, "unported native scan statistics cannot masquerade as fallback");
@@ -208,7 +309,7 @@ int main() {
         for (const auto &field : relation->json_fields())
             if (field.first == "options") original_option = field.second.find("PaTh") != std::string::npos;
         check(original_option, "diagnostics preserve original options");
-        });std::cout << "DataSourceV2Relation contracts passed\n";
+        });metadata_gc_contracts(host);std::cout << "DataSourceV2Relation contracts passed\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

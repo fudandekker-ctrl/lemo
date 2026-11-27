@@ -969,6 +969,48 @@ function.cpp/.hpp、function_binder.cpp 与 cast_rules.cpp 提供类型/NULL/错
 子查询探针、generic read 拒绝及输入/arity/转换错误。未编译、未执行测试，完整输入/
 环境/组合与运行仍归 LP-BOUND-07/10，不能据有限接线关闭整个 SQL 表达式域。
 
+<a id="bound-v2-metadata"></a>
+### DataSourceV2Relation 的 metadata 输出（LP-BOUND-81，源码已接，运行未验）
+
+本项补第一层标准来源节点合同：原 metadata_output 遇 SupportsMetadataColumns 即
+拒绝，现在采用固定 Spark 的 MetadataColumnsHelper.asStruct/toAttributes、
+MetadataAttribute.metadata、metadataOutputWithOutConflicts 与 lazy metadataOutput。
+没有增加 PG 隐藏列语法、数据扫描、行元数据合成、PP 或协议，现有 provider/下游
+资格仍分别受检，不把这个 LP 字段迁入写成实际元数据查询已可执行。
+
+保留既有 SupportsMetadataColumns 的 shared_ptr 返回边界。MetadataColumn 是
+仅含 name/AnnotatedType/nullable/comment/metadata JSON 的 final 不可变 owned
+读描述，不携 GC 图引用或用户回调；LP 的 toAttributes 本来不读取 connector
+transform，故这里不迁 Java transform/写接口，不新增另一份扫描计算权威。
+标准 AttributeReference 保实际类型/注释/NULL 性，metadata JSON 合并后用真实
+name 覆盖 __metadata_col，显式 comment 覆盖 JSON comment，逻辑名在冲突改名后保留。
+
+JSON 转换限编译列附件，复用固定 DuckDB 归档的 yyjson，沿 Spark Metadata.fromJson
+保字符串/布尔/Long/Double/NULL、嵌套对象及同类数组，空数组为 Long[]，重复键最后
+胜出；JInt.toLong 按低 64 位转换，不让大整数先过 DOUBLE。数值 raw token 保整数/
+浮点类别与嵌入 NUL；异型、NULL 元素或嵌套数组按源不支持类型拒绝。存储 NULL 的
+preserve 布尔标记按源 Boolean unboxing 为 false，和缺失时默认 true/true/false 分开。
+解析只在关系第一次取得 metadata 字段时发生，不是业务数据 codec、执行 kernel 或
+通用 Metadata.fromJson 公共入口；普通 Column 的 JSON/default 编码拒绝边界未放宽。
+
+metadata 输出用可追踪 Member 缓存，配置沿现有 SQLConf 在首次 lazy 计算时取 resolver
+大小写选择。冲突按 provider 策略抑制或逐次加下划线；已在 output 暴露的 metadata
+优先使用真实属性，with_metadata_columns 不重复追加，new_instance 给新 occurrence
+独立 ExprId。解析或 provider 错误不发布部分缓存，失败可重试；不新增运行时恢复状态。
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实际核读
+DataSourceV2Relation.scala、DataSourceV2Implicits.scala、MetadataColumn.java、
+LogicalPlan.scala 的冲突 helper、namedExpressions.scala 的 MetadataAttribute、
+Metadata.scala 与 MetadataSuite/MetadataColumnSuite（字段投影、数据列优先、星号
+排除隐藏列、冲突及 metadata 实例去重）。C++ 值接口和 GC 缓存为必要的所有权适配。
+
+扩展 data_source_v2_relation_test 的断言源码包含 resolver 双模式/rename 双策略、
+稳定缓存/身份、logical name/JSON/comment/嵌套注释/NULL、真实 AddMetadataColumns、
+newInstance、跨 frame Root/GC、JSON 全类型/大整数/数组/重复键/错误重试与 NULL
+provider。复用现有 SDK yyjson 私有 include，没有新增运行依赖；按用户要求未编译、
+未运行测试或 module-boundary 检查。真实 PG/scan/PP、普通 Column JSON 和完整目录
+组合仍未认证，父目标不关闭。
+
 <a id="bound-temporal-extract"></a>
 ### TIMESTAMP / TIME EXTRACT（LP-BOUND-80，源码已接，运行未验）
 
@@ -1998,7 +2040,7 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | OneRowRelation | 无字段输入、逻辑一行，支持无 FROM 的 Project/Aggregate | 已承接；无 FROM 接线存在 |
 | LocalRelation | 显式 output、不可变 native data；newInstance 分配新身份，数据宽度/类型校验 | 已承接；常量 VALUES 可物化，非可物化值不应被拒绝 |
 | ResolvedInlineTable（analysis/unresolved.scala） | rows/output；标准普通单元 foldable，保持显式输出列，不要求已执行物化 | 已接常量 VALUES 未物化路径；非恒定行使用标准 Project/Union 组合 |
-| DataSourceV2Relation | table/output/catalog/identifier/options；表输出身份与 occurrence 分离 | 已承接所用表接缝；PG mapped relation 接线，非所有 connector 语义证明 |
+| DataSourceV2Relation | table/output/catalog/identifier/options；表输出身份与 occurrence 分离 | 已承接所用表接缝；metadata 输出见 LP-BOUND-81；PG mapped relation 接线，非所有 connector/扫描语义证明 |
 | DataSourceV2ScanRelation | relation/scan/output/partitioning/ordering；扫描输出契约校验 | 节点存在；扫描准备产生，PG 不应提前选择 Scan/PP |
 | CTERelationDef | child/id/originalPlanWithPredicates/underSubquery；输出归 child；PG materialized fence 是必要最小扩展 | 已接线 LP-BOUND-16；复制/规范化及 InlineCTE/引用下推保 fence，运行未验 |
 | CTERelationRef | cteId/resolved/output/isStreaming/stats/recursive；引用输出可独立实例化 | materialized 引用已接线 LP-BOUND-16；共享定义 ID、各 occurrence 分配新字段 ID |
@@ -3126,6 +3168,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-81 | 节点合同已接；DataSourceV2Relation metadata 输出，运行未验 | owned 读描述/JSON/标记、resolver 冲突策略、GC lazy 字段及实例身份，复用 AddMetadataColumns；不新增 PG/scan/PP | 双策略/双 resolver、JSON/NULL/GC/真实规则及拒绝断言源码已补，未运行；普通 Column JSON、生产 provider/扫描及执行仍未认证 |
 | LP-BOUND-80 | 已接线；非时区 TIMESTAMP/TIME Extract，运行未验 | 标准 Extract/private DatePart 保实际输入类型、NULL 裁剪和 BIGINT/DOUBLE；SQL-syntax PG 元数据回填保分数结果，不扩协议/PP | 独立值/类型/行槽/子查询/ABI/错误拒绝与 PG 输出 OID 断言源码已补，未运行；时区/interval、完整环境/组合及执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-79 | 已接线；直接 =ALL / <>ANY 的同类型 total 叶子，运行未验 | 标准 Boolean Project/ListQuery/InSubquery 保空集/NULL 与 owner 捕获；无转换叶子资格，不扩协议/PP | codec/前读/三值代数/独立 oracle/身份及拒绝断言源码已补，未运行；一般 owner/异型/嵌套及执行仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-78 | 已接线；MOD 标准 Remainder，运行未验 | 固定原生余数/类型协调、IEEE/除零冻结事实、实际 NULL 裁剪及非交换身份；不扩协议/PP | 四组设置/独立值/类型/极值/NULL/错误/行槽/改写/子查询与拒绝断言源码已补，未运行；DECIMAL fallback 旧快照拒绝及全类型/环境/执行仍归 LP-BOUND-07/10 |

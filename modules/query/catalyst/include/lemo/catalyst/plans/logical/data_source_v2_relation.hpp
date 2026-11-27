@@ -64,14 +64,16 @@ private:
 };
 class DataSourceV2Relation final : public ExposesMetadataColumns<DataSourceV2RelationBase> {
     using Base = ExposesMetadataColumns<DataSourceV2RelationBase>;
-    struct GCArgs { BaseGCArgs base; };
+    struct GCArgs { BaseGCArgs base; std::tuple<std::optional<StoredOutput>> metadata; };
     friend struct NodeFactory<DataSourceV2Relation>;
     static GCArgs prepare(PlanningOwnerAccess &access, TablePtr table, Attributes output, CatalogPtr catalog = {},
             IdPtr identifier = {}, CaseInsensitiveStringMap options = CaseInsensitiveStringMap{}) {
-        return {prepare_base(access, std::move(table), std::move(output), std::move(catalog), std::move(identifier), std::move(options))};
+        return {prepare_base(access, std::move(table), std::move(output), std::move(catalog), std::move(identifier), std::move(options)), {std::nullopt}};
     }
 public:
-    DataSourceV2Relation(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Base(access, std::move(args.base)) {}
+    DataSourceV2Relation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access, std::move(args.base)), metadata_(std::move(args.metadata)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); metadata_.Trace(visitor); }
     static Statistics transform_v2_stats(const ScanStatistics &, std::optional<BigInt> default_row_count,
         int64_t default_size_in_bytes, const Attributes &output = {}, const std::optional<PlanSchema> &read_schema = {});
     static PlanningBorrow<const DataSourceV2Relation> create(PlanningOwnerAccess &, TablePtr,
@@ -83,5 +85,7 @@ public:
 protected:
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;
+private:
+    mutable PlanningFields<std::optional<StoredOutput>> metadata_;
 };
 } // namespace lemo::catalyst

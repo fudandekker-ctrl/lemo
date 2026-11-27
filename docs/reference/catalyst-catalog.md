@@ -224,15 +224,15 @@ create 从 Table.columns 经源 CatalogV2Util.v2ColumnsToStructType 机制产生
 
 name 按源选择完整 catalog.identifier（QuotingUtils.scala 的 ASCII 标识符判断/反引号转义）或 table.name；fun_catalog 仅在 catalog 真实具备 FunctionCatalog 接口时返回。skip_schema_resolution 只反映 TableCapability.ACCEPT_ANY_SCHEMA。new_instance 只刷新输出 ExprId，保留 Table/catalog/identifier/options、native 类型及全部属性注解；clone 不刷新 ExprId。表达式改写必须保持 AttributeReference，树复制、相等/hash 与诊断输出包含关系 payload，table/catalog 以同 owner 的实际对象身份适配 JVM 引用。options 按 CaseInsensitiveStringMap 的标准化 entries 比较，诊断保留原始拼写。
 
-无 SupportsMetadataColumns 能力时 metadata_output 为空，with_metadata_columns 返回自身。[SupportsMetadataColumns](../../modules/query/catalyst/include/lemo/catalyst/catalog/supports_metadata_columns.hpp)接口按上游同名 Java 文件移植，MetadataColumn 仍 typed 前置声明；具备该能力时当前明确拒绝未移植的 toAttributes/冲突处理，不能伪造空成功。统计保留源 testing 模式的下推前 internal error；下推前非 testing 模式的原 SupportsRead/Scan reporter fallback 及统一列统计转换已有后继源码，见[统计 owner](optimizer-statistics.md#catalyst-v2-source-statistics)，未运行验收。simpleString/code/JSON 为 C++ 诊断，不承诺 JVM 文本完全一致或计划反序列化。
+无 SupportsMetadataColumns 能力时 metadata_output 为空，with_metadata_columns 返回自身。[SupportsMetadataColumns](../../modules/query/catalyst/include/lemo/catalyst/catalog/supports_metadata_columns.hpp)接口按上游同名 Java 文件移植，MetadataColumn 已为不可变 owned 读描述；metadata_output 按固定 Spark 转成带逻辑名/JSON/comment 的实际 AttributeReference，按 resolver 冲突策略 rename/suppress，缓存经 Member 追踪，已暴露字段和 newInstance 保身份合同。范围、原生 JSON 适配和未运行断言见 [LP-BOUND-81](planning-kernel.md#bound-v2-metadata)；不含扫描元数据计算或新的 PG/PP 准入。统计保留源 testing 模式的下推前 internal error；下推前非 testing 模式的原 SupportsRead/Scan reporter fallback 及统一列统计转换已有后继源码，见[统计 owner](optimizer-statistics.md#catalyst-v2-source-statistics)，未运行验收。simpleString/code/JSON 为 C++ 诊断，不承诺 JVM 文本完全一致或计划反序列化。
 
-源码依据包括上述节点、CatalogV2Util、SupportsMetadataColumns 和 QuotingUtils 实现。已实际核读 CatalogV2UtilSuite:26–40 的 relation factory 用例，以及 MetadataColumnSuite 中 metadata 自连接/去重案例；后者对应尚未支持的 metadata 分支，仅作后续验收依据，未运行 JVM。[本地合同测试](../../modules/query/catalyst/tests/data_source_v2_relation_test.cpp)验证真实 Table.columns 到关系属性、复杂 native 注解/comment、名称/能力/options、clone/newInstance、表达式重建及未支持路径拒绝；不读取数据，也不证明 PG SQL、权限、真实目录、扫描统计或 Task 计划闭合。
+源码依据包括上述节点、CatalogV2Util、SupportsMetadataColumns 和 QuotingUtils 实现。已实际核读 CatalogV2UtilSuite:26–40 的 relation factory 用例，以及 MetadataColumnSuite 中 metadata 自连接/去重案例；后者的字段/冲突/去重机制已接 LP-BOUND-81 读合同，但未运行 JVM 或本地测试。[本地合同测试](../../modules/query/catalyst/tests/data_source_v2_relation_test.cpp)验证真实 Table.columns 到关系属性、复杂 native 注解/comment、名称/能力/options、clone/newInstance、表达式重建及未支持路径拒绝；不读取数据，也不证明 PG SQL、权限、真实目录、扫描统计或 Task 计划闭合。
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | RelationResolution load/cache/identity 组合 / analysis、catalog | 永久V2 batch load/cache/identity 已按[下节](#relation-resolution)接通，包括属性刷新、tags/Connect隔离及无负缓存；仍缺生产目录、临时View展开和完整time travel绑定 |
 | Metadata.fromJson 与 encodeDefaultValue / expressions、catalog、DuckDB 适配 | 有 JSON/default 的列明确拒绝；须按源恢复全部元数据和原生 literal SQL，不另写计算或忽略未知字段 |
-| MetadataColumn 与冲突列 / catalog、analysis | 当前具备能力则拒绝；按源元数据属性标记、冲突 rename/suppress、稳定 lazy 输出及 ExprId 集合接通后验证 metadata join/dedup |
+| MetadataColumn 与冲突列 / catalog、analysis | LP-BOUND-81 已接字段标记/JSON、冲突 rename/suppress、稳定 GC lazy 输出与实例身份，新增真实 AddMetadataColumns/GC 断言源码未运行；生产扫描/metadata join/dedup 执行仍待验证 |
 | Scan / SupportsRead / V2 统计 / connector、optimizer | 已实现未验证：实际Scan可通过SupportsReportStatistics报告独立optional rows/bytes；NativeFixedScan只消费固定catalog的已知且可表示行数，bytes未知走原默认值，列统计为空。下推前关系统计与完整字节估算仍未闭合 |
 
 
