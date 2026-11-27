@@ -886,6 +886,48 @@ DuckDB Binder/边界实现、test_boundary_expr.test 的 peer 帧/NULL ROWS 边�
 依用户要求未编译、运行任何测试或实际 PG/PP；原生窗口 NULL 执行资格、一般初始化、
 EXCLUDE/日历及完整组合仍归 LP-BOUND-09/10，父目标未关闭。
 
+<a id="bound-repeat"></a>
+### REPEAT 文本（LP-BOUND-63，源码已接，运行未验）
+
+本项承接 LP-BOUND-07 已有 repeat 白名单：PG 内置文本 repeat 已导出 Scalar，
+Builder 补接标准 StringRepeat(str,times) 二元节点。输入为 plain VARCHAR 与整型计数；
+计数通过绑定 Cast 到 DuckDB BIGINT，保持负数和完整 64 位域，不按 Spark INTEGER
+截断。聚合等内部宽整数仍以实际类型进入 Cast，超范围按原生失败处理。
+不新增描述字段、版本或 PP；现有表达式 consumer 可复用，未具备下游仍按既有门禁拒绝。
+
+永久节点保两子项、源参数名、输入字符串类型/annotations、换子/复制与绑定合同。
+未绑定节点不声明 resolved；换子类型不匹配需要重新绑定。专用 provider 复用现有
+NativeExpressionFunction 快照机制，核验固定 RepeatFun 的全 overload family、
+实际 text/BIGINT 内核及槽位/类型；同名 generic provider 不能冒充本项资格。
+analyzer、optimizer 两入口及真实 compiler 均认证该私有 provider，包含延迟编译的 owner。
+共同类型查询认证相同 provider 后使用计算类型 slot probe，不编译真实子项；
+因此 repeat 作为 IN 左值可保留尚未下推的标量子查询输入。
+运行恢复先重新绑定并比较快照，再认证恢复内核，不依赖函数名或仅靠保存的 bytes。
+
+编译实际子项后重新走已认证 native binder，而非把真实参数简单塞进冻结模板。
+保 DuckDB 的 typed NULL 常量裁剪及另一参数的异常行为：例如
+repeat(NULL::VARCHAR, CAST('bad' AS BIGINT)) 与
+repeat(CAST(CAST('bad' AS DATE) AS VARCHAR), NULL::BIGINT) 沿原生 binder 返回 NULL；
+非 NULL 的非法 count 则报错。字符串容量/乘法溢出交原生实现，不在 LP 做文本计算，
+不把失败改为空串或 NULL。
+
+实际上游证据：Spark 4.0.1 固定提交
+29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 stringExpressions.scala::StringRepeat、
+StringExpressionsSuite.scala 的 repeat 案例、UTF8String.java::repeat；DuckDB 2.0.0
+固定源码包的 extension/core_functions/scalar/string/repeat.cpp、
+test/sql/function/string/test_repeat.test，以及 function_binder.cpp 的
+DEFAULT_NULL_HANDLING/HasNullConstantArgument。采用 Spark 标准二元节点；
+计数位宽、容量限制、常量 NULL 裁剪和实际错误采用 DuckDB，保留上述明确差异。
+本项只接 PG 文本入口；DuckDB 额外 BLOB/LIST overload 不属于该已声明入口。
+正式 SDK 的现有 checksum staging 表增加 core_functions/scalar/string_functions.hpp，
+固定归档 SHA256 为 762fdcb0da6c7fe2f9f1fb064984f0b6633338f729ea4fa7d7e3fbc520484454；
+SDK 导出覆盖断言源码已补，不更换引擎版本、不修改旧只读 SDK，也未执行包准备。
+
+repeat_lp_ingress 断言源码覆盖 codec、标准节点、Unicode/组合字符、零/负数/
+空串配 BIGINT 极值、NULL/错误裁剪、溢出前拒绝、实际列与显式计数 Cast、
+换子/失效绑定、IN/LEAST 组合与标量子查询类型探针、generic 同名伪造在编译/两 read 入口拒绝、非法 arity/类型。
+未编译、未执行测试；真实 PG、优化后执行、完整环境/类型/组合验收仍归 LP-BOUND-07/10。
+
 <a id="bound-in-list"></a>
 ### IN / NOT IN 列表（LP-BOUND-62，部分接线，运行未验）
 
@@ -2415,9 +2457,10 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
 | LP-BOUND-05 | 未实现目标；来源描述，入口拒绝已静态核对 | 标准 Sample 字段/输出/校验已承接；实际业务 foreign-table 在固定 PG parse analysis 即拒绝 TABLESAMPLE，非当前静默忽略缺陷；adapter/DTO 仍无 method/args/repeatable | [逐项证据与拒绝边界](#bound-sample-admission)；新增具体诊断/嵌套/空消费者断言源码未运行；实际接线需保方法/表达式/种子，SYSTEM 不冒充行采样 |
 | LP-BOUND-06 | 部分接线+未实现目标；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；真实递归缺描述且入口明确拒绝，无自引用 WITH RECURSIVE 复用普通 CTE（LP-BOUND-58）；SEARCH/CYCLE 与完整相关/易变组合未闭合 | 先按固定 PG CTE 和 Spark Def/Ref/Loop 合同明确递归描述/作用域扩展及必要确认，再补 adapter/LP 接线与结构断言；不把节点定义当入口完成 |
-| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，仍缺 repeat/concat_ws/lpad/rpad/date_extract/trunc/mod/btrim/ltrim/rtrim/replace/reverse/strpos/left/right 共 15 名；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
+| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63；仍缺 concat_ws/lpad/rpad/date_extract/trunc/mod/btrim/ltrim/rtrim/replace/reverse/strpos/left/right 共 14 名；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-63 | 已接线；文本 REPEAT 标准 StringRepeat，运行未验 | BIGINT 计数与固定原生文本内核；真实参数重新绑定保 NULL 裁剪和错误；两 read 门禁，不扩协议/PP | codec/值/NULL/容量错误/列/复制/资格拒绝断言源码已补；完整环境/类型/组合及执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-62 | 部分接线；IN/NOT IN 列表，运行未验 | 标准 In/Not、列表原生共同类型和 Cast；仅 total/deterministic 候选保 DuckDB eager 求值，不扩协议/PP | codec/节点/真值/类型/实际槽及候选错误拒绝断言源码已补；风险候选和完整类型/组合仍归 LP-BOUND-07/10 |
 | LP-BOUND-61 | 部分接线；固定日历 RANGE，运行未验 | 标准 Literal(INTERVAL) 保月份/天/微秒与 NULL，逐端算术资格；复用既有 consumer，NULL 下游仍拒绝 | ABI/codec/类型/方向/双端/边界/混合端点/月末反例及拒绝断言源码已补；混合符号、一般树/初始化、完整执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-60 | 已接线；安全整数 Cast 的 RANGE 端点，运行未验 | 逐层范围证明与真实原生 Cast 结果认证，保两端实际类型/符号和原算术资格；无协议/PP 扩展 | ABI/codec/参数签名/窄化宽化嵌套/极值/双端方向及拒绝断言源码已补；一般初始化和完整执行仍归 LP-BOUND-09/10 |

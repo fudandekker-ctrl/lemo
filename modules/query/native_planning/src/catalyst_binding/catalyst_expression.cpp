@@ -652,6 +652,12 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             });
     } else if (auto transform = access.cast<const c::TransformExpression>(expression)) {
         result = compile_child(transform->resolved_function());
+    } else if (auto repeat = access.cast<const c::StringRepeat>(expression)) {
+        if(!repeat->binding_matches_input() || !is_native_repeat_function(*repeat->function()))
+            throw std::invalid_argument("StringRepeat requires its qualified native definition");
+        std::vector<d::unique_ptr<d::Expression>> arguments;
+        for(const auto &child:repeat->children())arguments.push_back(compile_child(child));
+        result=compile_native_repeat_function(connection_,*repeat->function(),std::move(arguments));
     } else if (auto substring = access.cast<const c::Substring>(expression)) {
         if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
             throw std::invalid_argument("Substring requires its qualified native definition");

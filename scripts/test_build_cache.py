@@ -834,6 +834,8 @@ class Contracts(unittest.TestCase):
         required = {path for path in required if not path.startswith('src/include')}
         self.assertTrue(required)
         exports = set(native_package.DUCKDB_SOURCE_HEADERS)
+        # StringRepeat authenticates the fixed core scalar declaration in sealed SDKs.
+        self.assertIn('extension/core_functions/include/core_functions/scalar/string_functions.hpp', exports)
         self.assertLessEqual(required, exports)
         # json_common.hpp -> cast_helpers.hpp -> fmt/format.h -> fmt/core.h.
         # These are DuckDB's renamed duckdb_fmt declarations, not system fmt.

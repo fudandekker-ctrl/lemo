@@ -4282,6 +4282,103 @@ void ascii_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(1)})));},"requires VARCHAR");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob})})));},"requires VARCHAR");
 }
+void repeat_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar},bigint{TypeKind::BigInt};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto call=[&](std::vector<Expression> children) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name="repeat";value.children=std::move(children);
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {Expression str,times;std::string sql;};
+    const std::vector<Case> cases{
+        {text("hi"),integer_expression(2),"repeat('hi',2::BIGINT)"},
+        {text("Motör花🦆"),cast_expression(integer_expression(3),{TypeKind::SmallInt}),"repeat('Motör花🦆',3::SMALLINT)"},
+        {text("é"),integer_expression(2),"repeat('é',2)"},
+        {text("hi"),integer_expression(0),"repeat('hi',0)"},
+        {text("hi"),integer_expression(-4294967295LL),"repeat('hi',-4294967295::BIGINT)"},
+        {text(""),integer_expression(std::numeric_limits<int64_t>::max()),"repeat('',9223372036854775807::BIGINT)"},
+        {null_expression(varchar),integer_expression(3),"repeat(NULL::VARCHAR,3)"},
+        {text("hi"),null_expression(bigint),"repeat('hi',NULL::BIGINT)"},
+        {null_expression(varchar),null_expression(bigint),"repeat(NULL::VARCHAR,NULL::BIGINT)"},
+        {text("hi"),cast_expression(text("bad"),bigint),"repeat('hi',CAST('bad' AS BIGINT))"},
+        {null_expression(varchar),cast_expression(text("bad"),bigint),"repeat(NULL::VARCHAR,CAST('bad' AS BIGINT))"},
+        {cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar),null_expression(bigint),"repeat(CAST(CAST('bad' AS DATE) AS VARCHAR),NULL::BIGINT)"}};
+    for(const auto &item:cases) {
+        const auto plan=admitted_scalar_query(connection,query_for(call({item.str,item.times})));const auto expression=value_of(plan);
+        const auto repeat=planning_cast<const c::StringRepeat>(expression);
+        check(repeat && repeat->binding_matches_input() && repeat->children().size()==2 && repeat->right()->data_type()==d::LogicalType::BIGINT &&
+            repeat->data_type()==d::LogicalType::VARCHAR && repeat->throwable(),"REPEAT has standard binary shape and native fallible BIGINT binding");
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        auto reference=connection.Query("SELECT "+item.sql);
+        if(reference->HasError())rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);},"convert");
+        else {
+            const auto chunk=reference->Fetch();check(chunk && chunk->size()==1,"REPEAT oracle returns one row");
+            const auto expected=chunk->GetValue(0,0),actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+            check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() &&
+                (actual.IsNull() || actual.GetValue<std::string>()==expected.GetValue<std::string>()),"REPEAT preserves native Unicode/zero/negative/NULL pruning semantics");
+        }
+    }
+    // Multiplication overflows before allocation; no huge successful fixture.
+    const auto oversized=value_of(admitted_scalar_query(connection,query_for(call({text("1234567890123456"),integer_expression(std::numeric_limits<int64_t>::max())}))));
+    auto oversized_reference=connection.Query("SELECT repeat('1234567890123456',9223372036854775807::BIGINT)");
+    check(oversized_reference->HasError(),"native REPEAT capacity oracle rejects multiplication overflow");
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(oversized);},"Cannot create a string");
+    auto query=test::scan_query_fixture("repeat_source",TableDefinition({},{{1,"s",varchar,true},{2,"n",{TypeKind::Integer},false}}));
+    test::query_outputs(query,{{"v",call({test::query_column(query,1,"s"),test::query_column(query,1,"n")})}});
+    const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+    const auto repeat=planning_cast<const c::StringRepeat>(value_of(plan));
+    check(repeat && repeat->references().size()==2 && repeat->nullable() && !repeat->foldable(),"REPEAT retains both row inputs");
+    const auto fields=planning_cast<const c::Project>(plan)->child()->output();
+    const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(repeat);
+    check(compiled->GetReturnType()==d::LogicalType::VARCHAR,"row REPEAT compiles through existing expression consumer");
+    validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+    for(const auto *consumer:{"in","least"}) {
+        auto composite=query;
+        BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;
+        value.children={call({test::query_column(query,1,"s"),test::query_column(query,1,"n")}),text("hihi")};
+        if(value.name=="in")value.type={TypeKind::Boolean};
+        test::query_outputs(composite,{{"v",std::make_shared<const BoundExpression>(value)}});
+        const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(composite)));
+        validate_native_optimizer_read_plan(connection,combined,c::OptimizerReadPhase::After);
+        check(value_of(combined)->data_type()==decode_duckdb_type(value.type),"REPEAT computed text participates in IN/LEAST consumers");
+    }
+    BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
+    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
+    membership.children={call({std::make_shared<const BoundExpression>(marker),integer_expression(2)}),text("hihi")};
+    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+    root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("hi")}};
+    subquery.native_blocks={child,root};
+    const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    check(value_of(combined)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),
+        "REPEAT IN type probe qualifies its definition without compiling the real scalar-subquery input");
+    const auto unbound=planning_node<c::StringRepeat>(planning_node<c::Literal>(d::Value("x")),planning_node<c::Literal>(d::Value::INTEGER(2)));
+    check(!unbound->resolved(),"unbound standard StringRepeat cannot pretend to have native qualification");
+    const auto changed=planning_cast<const c::StringRepeat>(repeat->with_new_children({repeat->left(),planning_node<c::Literal>(d::Value::BIGINT(2))}));
+    check(changed && changed->binding_matches_input() && !changed->fast_equals(*repeat),"REPEAT replacement retains qualified types and real count identity");
+    const auto stale=repeat->with_new_children({repeat->left(),planning_node<c::Literal>(d::Value::INTEGER(2))});
+    check(!stale->resolved(),"REPEAT changed count type requires rebinding");
+    const auto ordinary=bind_native_scalar_function(connection,"main","repeat",{{d::LogicalType::VARCHAR},{d::LogicalType::BIGINT}});
+    const auto forged=planning_node<c::StringRepeat>(repeat->left(),repeat->right(),ordinary);
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(forged);},"qualified native definition");
+    const auto forged_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(forged,"v")},planning_cast<const c::Project>(plan)->child());
+    rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
+    rejects([&]{validate_native_optimizer_read_plan(connection,forged_plan,c::OptimizerReadPhase::After);},"qualified native definition");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),integer_expression(1)})));},"plain VARCHAR");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a"),cast_expression(integer_expression(1),{TypeKind::Double})})));},"integral count");
+}
 void in_list_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
@@ -5702,7 +5799,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

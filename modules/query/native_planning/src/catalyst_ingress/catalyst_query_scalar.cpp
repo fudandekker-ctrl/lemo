@@ -557,6 +557,22 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         if(greatest)return bind_native_greatest(connection_,c::NodeFactory<c::Greatest>::make(access,children));
         return bind_native_least(connection_,c::NodeFactory<c::Least>::make(access,children));
     }
+    if(value->kind==ExpressionKind::Scalar && value->name=="repeat") {
+        require(value->children.size()==2,"Catalyst ingress REPEAT arity");
+        auto str=scalar(value->children[0],visible),times=scalar(value->children[1],visible);
+        require(str->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR) && !str->type_annotations(),
+            "Catalyst ingress REPEAT requires plain VARCHAR input");
+        require(times->data_type().IsIntegral() && !times->type_annotations(),
+            "Catalyst ingress REPEAT requires integral count");
+        if(!times->data_type().EqualsIncludingCollation(d::LogicalType::BIGINT)) {
+            consume_entries(1);
+            times=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
+                c::NodeFactory<c::Cast>::make(access,times,d::LogicalType::BIGINT));
+        }
+        auto definition=bind_native_repeat_function(connection_,{
+            {str->data_type(),str->type_annotations()},{times->data_type(),times->type_annotations()}});
+        return c::NodeFactory<c::StringRepeat>::make(access,str,times,std::move(definition));
+    }
     if(value->kind==ExpressionKind::Scalar && value->name=="substring") {
         require(value->children.size()==2 || value->children.size()==3,"Catalyst ingress SUBSTRING arity");
         c::Expression::Children children;for(const auto &child:value->children)children.push_back(scalar(child,visible));

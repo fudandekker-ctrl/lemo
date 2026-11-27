@@ -150,6 +150,13 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         (void)restore_native_string_unary(connection,*ascii);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
+    if(const auto *repeat=dynamic_cast<const c::StringRepeat *>(&*expression)) {
+        if(!repeat->binding_matches_input() || !is_native_repeat_function(*repeat->function()))
+            throw c::UnsupportedAnalysisPath("native conditional StringRepeat requires qualified provider");
+        (void)restore_native_scalar_function(connection,*repeat->function());
+        // Preserve a computed VARCHAR without compiling subquery/aggregate inputs.
+        return d::make_uniq<d::BoundReferenceExpression>(type,0);
+    }
     if(const auto *chr=dynamic_cast<const c::Chr *>(&*expression)) {
         (void)restore_native_string_unary(connection,*chr);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);

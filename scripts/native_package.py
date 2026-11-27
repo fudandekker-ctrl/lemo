@@ -145,6 +145,8 @@ DUCKDB_SOURCE_HEADERS = {
         '15c6883391b12fece575cf427f68c602801394bff290a64777212e25156f6c6c',
     'extension/core_functions/include/core_functions/scalar/math_functions.hpp':
         '53aca0f9fb3e02f92be6213cf0bbe0e958162ee322af65b5fe8397710175ced3',
+    'extension/core_functions/include/core_functions/scalar/string_functions.hpp':
+        '762fdcb0da6c7fe2f9f1fb064984f0b6633338f729ea4fa7d7e3fbc520484454',
     'extension/json/include/json_functions.hpp':
         {'archive': '9190b79b4d1888cd4966d2f06c72ecda2aef6a2c802712d70d6690b3059cec31',
          # 0013/0014 export the existing JSON transform/writer intrinsics.
