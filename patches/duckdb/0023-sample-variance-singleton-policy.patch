@@ -1,0 +1,93 @@
+--- a/extension/core_functions/aggregate/algebraic/stddev.cpp
++++ b/extension/core_functions/aggregate/algebraic/stddev.cpp
+@@ -1,8 +1,27 @@
+ #include "core_functions/aggregate/algebraic_functions.hpp"
+ #include "duckdb/function/function_set.hpp"
+ #include "core_functions/aggregate/algebraic/stddev.hpp"
++#include <limits>
+ 
+ namespace duckdb {
++
++namespace {
++
++// Reuse the native Welford updates, combine and exported state. The bound
++// legacy policy changes only the singleton sample result; empty stays NULL.
++template <class SAMPLE_OPERATION>
++struct SampleNanOperation : SAMPLE_OPERATION {
++	template <class TARGET_TYPE, class STATE>
++	static void Finalize(STATE &state, TARGET_TYPE &target, AggregateFinalizeData &finalize_data) {
++		if (state.count == 1) {
++			target = std::numeric_limits<TARGET_TYPE>::quiet_NaN();
++			return;
++		}
++		SAMPLE_OPERATION::template Finalize<TARGET_TYPE, STATE>(state, target, finalize_data);
++	}
++};
++
++} // namespace
+ 
+ AggregateFunction StdDevSampFun::GetFunction() {
+ 	auto fun = AggregateFunction::UnaryAggregate<StddevState, double, double, STDDevSampOperation>(LogicalType::DOUBLE,
+@@ -39,4 +58,20 @@
+ 	return fun;
+ }
+ 
++AggregateFunction StdDevSampNanFun::GetFunction() {
++	auto fun = AggregateFunction::UnaryAggregate<StddevState, double, double, SampleNanOperation<STDDevSampOperation>>(
++	    LogicalType::DOUBLE, LogicalType::DOUBLE);
++	fun.GetSignature().GetParameter(0).SetName("x");
++	fun.SetFallible();
++	return fun;
++}
++
++AggregateFunction VarSampNanFun::GetFunction() {
++	auto fun = AggregateFunction::UnaryAggregate<StddevState, double, double, SampleNanOperation<VarSampOperation>>(
++	    LogicalType::DOUBLE, LogicalType::DOUBLE);
++	fun.GetSignature().GetParameter(0).SetName("x");
++	fun.SetFallible();
++	return fun;
++}
++
+ } // namespace duckdb
+--- a/extension/core_functions/aggregate/algebraic/functions.json
++++ b/extension/core_functions/aggregate/algebraic/functions.json
+@@ -62,6 +62,21 @@
+         "struct": "StdDevSampFun"
+     },
+     {
++        "name": "stddev_samp_nan",
++        "parameters": "x",
++        "description": "Returns the sample standard deviation with NaN for a singleton input.",
++        "example": "stddev_samp_nan(A)",
++        "type": "aggregate_function",
++        "struct": "StdDevSampNanFun"
++    },
++    {
++        "name": "var_samp_nan",
++        "parameters": "x",
++        "description": "Returns the sample variance with NaN for a singleton input.",
++        "example": "var_samp_nan(A)",
++        "type": "aggregate_function"
++    },
++    {
+         "name": "var_pop",
+         "parameters": "x",
+         "description": "Returns the population variance.",
+--- a/src/include/duckdb/main/extension_entries.hpp
++++ b/src/include/duckdb/main/extension_entries.hpp
+@@ -982,6 +982,7 @@
+     {"stddev", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"stddev_pop", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"stddev_samp", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
++    {"stddev_samp_nan", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"stem", "fts", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"stop_ui_server", "ui", CatalogType::TABLE_FUNCTION_ENTRY},
+     {"string_agg", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+@@ -1047,6 +1048,7 @@
+     {"uuidv7", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"var_pop", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"var_samp", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
++    {"var_samp_nan", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"variance", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
+     {"variant_bytes_to_variant", "parquet", CatalogType::SCALAR_FUNCTION_ENTRY},
+     {"variant_group_object", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
