@@ -1274,3 +1274,17 @@ SubExprEvaluationRuntime **仅为该 getter 返回域的前向声明**，没有�
 initialize 默认按源为空操作。initializeExprs 沿源按列表/表达式树逐项遍历，识别实际 Nondeterministic 角色，而非把所有 stateful 或 deterministic=false 节点混为一类。确定性/无该角色的输入不额外初始化；一旦遇到该角色，在 native partition 初始化依赖处明确抛出未实现错误，不声称 RNG 或其他表达式状态已初始化。既有 Nondeterministic 仍是规划分类，真实分区状态和计算归 DuckDB；本包未扩其运行 API。无 generic evaluator、row serde、数值计算器或生产 Task 路径被新增。
 
 C++ 定义断言只验证准备图、懒依赖触发、空默认方法及拒绝边界，尚未编译/运行；源 SubExprEvaluationRuntimeSuite 的缓存/容量/非确定性排除用例只供剩余合同取证，不把这些运行行为列为已支持。
+
+<a id="variable-reference-definition"></a>
+
+### VariableReference：绑定变量快照与管理目标标记（定义完成）
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `VariableReference.scala` 全文及 QuotingUtils 的 quoteIfNeeded/quoteIdentifier；相关 SqlScriptingExecutionSuite 中 SET/local/session/重复赋值场景只作为后续分析/执行合同取证，未运行。[VariableReference](../../modules/query/catalyst/include/lemo/catalyst/expressions/variable_reference.hpp)保留五字段 originalNameParts、CatalogPlugin、Identifier、VariableDefinition、canFold（默认 true），直接 LeafExpression，不替为 Attribute、Literal 或可变 manager lookup。名称顺序/大小写/重复和独立 identifier/varDef.identifier 都保留；用于管理变量的 canFold=false 可禁止常量折叠，不在 PP 构造时重写该值。
+
+数据类型、原生类型注释和 nullable 委托捕获 varDef.currentValue 的既有 DuckDB Literal；foldable 仅由 canFold 决定，叶引用为空。varDef 复用既有受管 VariableDefinitionStored（identifier/defaultValueSQL/Literal），其 Literal 为 Member，不是另建 SQL 值单元或运行缓存；catalog/表达式定义均 Trace，Identifier 沿既有 sealed native 字段边界。读取/修改返回的 native VariableDefinition 值副本不改变保留快照，也不会自动重新读取 manager。
+
+字段参与结构相等/hash，catalog 按已有 native 目录身份，Identifier 与 varDef 内容按值比较；originalNameParts 和 varDef.defaultValueSQL 不因显示相同而被丢弃。clone 保留捕获 Literal 身份和字段。sql/toString 使用 catalog.name + identifier namespace/name 的限定名，逐段沿源 ASCII 标识符规则决定反引号引用并双写内嵌反引号，再接当前 Literal.sql；原生 Literal SQL 沿 DuckDB 词法，不承诺 JVM SQL 文本逐字节相同。
+
+只完成表达式定义与显示/规划属性；Source eval/doGenCode 到 Literal 的运行委托未加入 native 编译器，本项目 Expression 本身也没有 JVM eval/Java codegen API。本增量没有 C++ 解释器、GenericInternalRow、Any 值缓存或逐行 serde。ColumnResolutionHelper 对已填充变量 manager 的 lookup/resolve 仍明确拒绝，native compiler 未增加该类型分支；常量折叠标记不等于生产计算已支持。首个 PP 消费者为 [SetVariableExec 定义](spark-plan.md#set-variable-definition)，其 run 仍 mock。
+
+C++ 定义断言覆盖五字段/默认 canFold、不同 case 字段/目录身份、非 Attribute 引用、Literal 类型/nullability、复制与独立 varDef 快照、特殊限定名引用。断言未编译/运行，未认证变量解析、折叠执行或赋值。

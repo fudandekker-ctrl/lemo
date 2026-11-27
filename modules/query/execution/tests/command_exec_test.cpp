@@ -10,6 +10,7 @@
 #include "lemo/common/cancelled.hpp"
 #include "lemo/execution/datasources/v2/v2_command_exec.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
+#include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/cli/native_subquery_result.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/runtime.hpp"
@@ -1644,11 +1645,98 @@ void create_variable_definition(Borrow<Session> session) {
             "run mock rejects before expression evaluation, variable-manager lookup or catalog mutation; failures do not become empty success");
     }
 }
+class SetVariableQueryProbe final : public e::LeafExecNode {
+    using Stored = std::vector<cppgc::Member<const c::Attribute>>;
+    struct GCArgs { GCBase base; Stored attributes; };
+    friend struct c::NodeFactory<SetVariableQueryProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Attributes attributes) { return {prepare_base(access), c::FieldCodec<Attributes>::store(access, attributes)}; }
+public:
+    SetVariableQueryProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : LeafExecNode(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.attributes))) {}
+    Attributes output() const override { auto access = e::CurrentAccess::get(); return c::FieldRead<Stored>::read(access, fields_.get<0>()); }
+    c::PartitioningPtr output_partitioning() const override { return make<c::SinglePartition>(); }
+    c::SortOrder::Ordering output_ordering() const override { return output().empty() ? c::SortOrder::Ordering{} : c::SortOrder::Ordering{make<c::SortOrder>(output()[0], c::SortDirection::ascending())}; }
+    e::CollectedPlanResult::Ptr execute_collect() const override { ++collect_calls; throw std::logic_error("query collection fixture must not run"); }
+    std::string node_name() const override { return "SetVariableQueryDefinitionFixture"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
+    mutable int collect_calls = 0;
+protected:
+    Expressions expression_arguments() const override { auto values = output(); return Expressions(values.begin(), values.end()); }
+    Ptr copy_with_children(Children children) const override { check(children.empty(), "query fixture is leaf"); return make<SetVariableQueryProbe>(output()); }
+    Ptr copy_with_expressions(Expressions expressions) const override { c::ExpressionFieldRewriter rewrite(expressions); auto attributes = rewrite.rewrite(output()); rewrite.require_consumed(); return make<SetVariableQueryProbe>(attributes); }
+    bool same_parameters(const e::SparkPlan &plan) const override { const auto &other = static_cast<const SetVariableQueryProbe &>(plan); return output() == other.output(); }
+    size_t parameter_hash() const override { size_t hash = 0; for (auto value : output()) hash = hash * 31U + value->hash_code(); return hash; }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("query fixture has no execution"); }
+private:
+    c::PlanningFields<Stored> fields_;
+};
+void set_variable_definition(Borrow<Session> session) {
+    using Ref = c::VariableReference;
+    using Set = e::command::v2::SetVariableExec;
+    static_assert(std::is_base_of_v<c::LeafExpression, Ref> && !std::is_base_of_v<c::Attribute, Ref>);
+    static_assert(std::is_base_of_v<e::datasources::v2::V2CommandExec, Set> && !std::is_base_of_v<e::UnaryExecNode, Set>);
+    static_assert(std::is_base_of_v<c::UnaryLike<e::datasources::v2::V2CommandExec>, Set> && std::is_convertible_v<const Set *, const e::SparkPlan *>);
+    auto catalog = make<DefinitionCatalog>("catalog");
+    auto ident = c::Identifier::of({"", "a.b", "ti`ck"}, "target");
+    auto value = make<c::Literal>(d::Value::INTEGER(42));
+    c::VariableDefinition definition{ident, " 42 ", value};
+    const std::vector<std::string> original{"MiXed", "Name.Part", "MiXed"};
+    auto target = make<Ref>(original, catalog, ident, definition, false);
+    auto foldable = make<Ref>(original, catalog, ident, definition);
+    check(target->original_name_parts() == original && target->catalog() == catalog && target->identifier()->equals(*ident) &&
+        target->var_def().identifier->equals(*ident) && target->var_def().default_value_sql == " 42 " && target->var_def().current_value == value &&
+        !target->can_fold() && !target->foldable() && foldable->can_fold() && foldable->foldable() && target->data_type() == d::LogicalType::INTEGER &&
+        !target->nullable() && target->children().empty() && target->references().empty(), "VariableReference keeps five fields/default foldability and delegates captured Literal metadata without becoming an Attribute");
+    check(target->sql() == "variablereference(catalog.``.`a.b`.`ti``ck`.target=" + value->sql() + ")" && target->simple_string() == target->sql(),
+        "display uses qualified catalog/identifier parts with source quoteIfNeeded and underlying native Literal SQL");
+    auto reference_copy = cast<Ref>(target->clone());
+    check(reference_copy && reference_copy->fast_equals(*target) && reference_copy->hash_code() == target->hash_code() && !foldable->fast_equals(*target), "reference clone retains raw key and canFold remains an independent key");
+    auto changed_definition = definition; changed_definition.default_value_sql = "42";
+    check(!make<Ref>(std::vector<std::string>{"other"}, catalog, ident, definition, false)->fast_equals(*target) &&
+        !make<Ref>(original, make<DefinitionCatalog>("catalog"), ident, definition, false)->fast_equals(*target) &&
+        !make<Ref>(original, catalog, c::Identifier::of({}, "target"), definition, false)->fast_equals(*target) &&
+        !make<Ref>(original, catalog, ident, changed_definition, false)->fast_equals(*target), "original names, catalog identity, identifier and varDef are independently retained");
+    auto null_value = make<c::Literal>(d::Value(d::LogicalType::VARCHAR));
+    changed_definition.current_value = null_value;
+    auto null_ref = make<Ref>(original, catalog, ident, changed_definition, false);
+    check(null_ref->nullable() && null_ref->data_type() == d::LogicalType::VARCHAR && target->var_def().current_value == value,
+        "captured definitions are independent snapshots and literal type/nullability are preserved");
+    auto a = make<c::AttributeReference>("result", d::LogicalType::INTEGER);
+    auto query = make<SetVariableQueryProbe>(e::SparkPlan::Attributes{a, a});
+    auto plan = make<Set>(session, Set::Variables{target, target}, query);
+    check(plan->variables() == Set::Variables{target, target} && plan->query() == query && plan->child() == query && plan->children().size() == 1 &&
+        plan->session() == session && plan->output().empty() && plan->produced_attributes().empty() && plan->references().empty() && plan->expressions().size() == 2,
+        "SetVariable retains target order/duplicates and query as the sole child without synthesizing result columns");
+    check(bool(cast<c::UnknownPartitioning>(plan->output_partitioning())) && plan->output_partitioning()->num_partitions() == 0 && plan->output_ordering().empty(),
+        "V2CommandExec with UnaryLike preserves SparkPlan defaults rather than forwarding query properties");
+    auto copied = cast<Set>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->session() == session && copied->variables() == plan->variables(),
+        "command clone retains targets and inherited actual Session outside the case-class key");
+    auto shorter = make<Set>(session, Set::Variables{target}, query);
+    auto different = make<Set>(session, Set::Variables{foldable, target}, query);
+    check(!shorter->fast_equals(*plan) && !different->fast_equals(*plan), "target vector size and each typed expression participate in the structural key");
+    auto replacement = make<SetVariableQueryProbe>(e::SparkPlan::Attributes{});
+    auto replaced = cast<Set>(plan->with_new_children({replacement}));
+    check(replaced && replaced->query() == replacement && replaced->variables() == plan->variables(), "withNewChild replaces query without rewriting targets");
+    auto changed = cast<Set>(plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return foldable; }));
+    check(changed && changed->variables() == Set::Variables{foldable, foldable} && changed->query() == query, "typed target rewrite preserves query and both duplicate slots");
+    rejects<std::invalid_argument>([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return value; }); });
+    auto empty = make<Set>(session, Set::Variables{}, replacement);
+    check(empty->variables().empty() && empty->expressions().empty(), "empty raw target list is not rejected by the physical definition constructor");
+    for (int attempt = 0; attempt != 2; ++attempt) {
+        bool unsupported = false;
+        try { plan->execute_collect(); } catch (const std::logic_error &error) { unsupported = std::string(error.what()) == "SetVariableExec execution is not implemented (definition-only translation)"; }
+        check(unsupported && query->collect_calls == 0, "run mock does not collect RHS query, choose variable managers or assign values; repeated failure is not empty success");
+    }
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
+    set_variable_definition(session);
     create_variable_definition(session);
     describe_table_definition(session);
     describe_column_definition(session);
