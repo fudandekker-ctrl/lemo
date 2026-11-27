@@ -1,4 +1,7 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/catalyst/expressions/ranking_window_functions.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
@@ -275,6 +278,52 @@ void exercise(const TableDefinition &fixed) {
                 "Right/Full SMJ lost its explicit Worker qualification");
             check(full_outer ? merge->output_ordering().empty() : !merge->output_ordering().empty(),
                 "Right/Full SMJ declared the wrong output ordering contract");
+        }
+        // Same permanent Window parents, including semi/anti which have no
+        // direct NativeQueryJoinKind descriptor. Spark ShuffledJoin keeps only
+        // the left output for these types and requires BuildRight for SHJ.
+        const auto with_window=[&](e::SparkPlan::Ptr input,NativeBatchPlanningRDD::Ptr parent) {
+            auto session=services->open_compile_session();
+            CatalystExpressionCompiler compiler(session->connection(),c::AttributeSeq(input->output()));
+            const auto order=[&](size_t i){return compiler.bind_order(test::native_rdd::make<c::SortOrder>(input->output()[i],
+                c::SortDirection::ascending(),c::NullOrdering::nulls_first()));};
+            c::SortOrder::Ordering orders{order(1)},full_order{order(0),orders[0]};
+            c::Expression::Children partition{input->output()[0]};
+            auto function=bind_native_ranking_window(session->connection(),test::native_rdd::make<c::RowNumber>());
+            auto spec=test::native_rdd::make<c::WindowSpecDefinition>(partition,orders,
+                test::native_rdd::make<c::SpecifiedWindowFrame>(c::RowFrame,test::native_rdd::make<c::UnboundedPreceding>(),test::native_rdd::make<c::CurrentRow>()));
+            auto alias=test::native_rdd::make<c::Alias>(test::native_rdd::make<c::WindowExpression>(function,spec),"rn");
+            auto sorted=test::native_rdd::make<e::SortExec>(full_order,false,input);
+            auto sorted_rdd=backend->sort(sorted,parent);
+            auto window=test::native_rdd::make<e::window::WindowExec>(e::window::WindowExec::NamedList{alias},partition,orders,sorted);
+            return test::native_rdd::cast<NativeBatchPlanningRDD>(backend->window(window,sorted_rdd));
+        };
+        const auto window_left=with_window(left_plan,left),window_right=with_window(right_plan,right);
+        for(bool merge:{false,true})for(const auto type:{c::JoinType::Ptr(test::native_rdd::make<c::LeftSemi>()),
+                c::JoinType::Ptr(test::native_rdd::make<c::LeftAnti>())}) {
+            e::SparkPlan::Ptr physical;
+            if(merge)physical=test::native_rdd::make<e::joins::SortMergeJoinExec>(plan->left_keys(),plan->right_keys(),type,
+                std::nullopt,window_left->region(),window_right->region());
+            else physical=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),type,c::BuildRight,
+                std::nullopt,window_left->region(),window_right->region());
+            const auto actual=test::native_rdd::cast<NativeJoinPlanningRDD>(merge?
+                backend->sort_merge_join(test::native_rdd::cast<e::joins::SortMergeJoinExec>(physical),window_left,window_right):
+                backend->shuffled_hash_join(test::native_rdd::cast<e::joins::ShuffledHashJoinExec>(physical),window_left,window_right));
+            const auto inputs=actual->task_inputs();
+            check(inputs.size()==2 && inputs[0].owner==window_left && inputs[1].owner==window_right &&
+                actual->computed_input(false) && actual->computed_input(true) && !actual->single_input_domain(),
+                "semi/anti Window Join must cut its actual complete computed parents");
+            const auto compiled=compile_native_rdd_region(*actual);
+            check(compiled.computation->fragment().sources.size()==2 && compiled.computation->fragment().sources[0].schema.size()==3 &&
+                compiled.computation->fragment().output_schema.size()==3,"semi/anti Window Join lost left payload or retained right output");
+            auto projected=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+                test::native_rdd::make<c::Alias>(physical->output()[0],"k"),test::native_rdd::make<c::Alias>(physical->output()[2],"rn")},physical);
+            const auto local=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(projected,actual));
+            check(compile_native_rdd_region(*local).computation->fragment().output_schema.size()==2,
+                "whole P/F above Window Join must use the same actual child cutoffs");
+            NativeRDDRegionSelection invalid{actual,{{window_left->region(),window_left,native_rdd_task_output_schema(*window_left)},
+                {inputs[1].boundary,window_right,native_rdd_task_output_schema(*window_right)}}};
+            rejects([&]{compile_native_rdd_region(invalid);},"actual owner/physical child");
         }
         const auto probe_scan=physical_scan(fixed,splits),build_scan=physical_scan(fixed,splits);
         auto bhj=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(e::SparkPlan::Expressions{probe_scan->output()[0]},

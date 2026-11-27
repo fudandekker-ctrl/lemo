@@ -388,6 +388,12 @@ public:
     Ptr right_input() const;
     execution::PlanningBorrow<const NativeShuffledPlanningRDD> left() const;
     execution::PlanningBorrow<const NativeShuffledPlanningRDD> right() const;
+    // Derived from immutable actual parents; no new stored domain authority.
+    bool computed_input(bool right) const;
+    bool single_input_domain() const;
+    NativeHashShuffleBinding::Ptr input_hash_binding(bool right) const;
+    std::vector<uint32_t> input_key_ordinals(bool right) const;
+    void validate_inputs() const;
     static bool matches_hash_input_key(Ptr, execution::PlanningBorrow<const NativeShuffledPlanningRDD>,
         size_t, catalyst::Expression::Ptr);
     std::shared_ptr<NativeJoinRDD> typed_core() const;

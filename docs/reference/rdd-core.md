@@ -955,6 +955,29 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 
 **固定源依据与差异。** 实读Spark4.0.1 commit`29434ea766b0fc3c3bf6eaadb43a8f931133649e`的WindowExecBase.scala、WindowExec.scala、EnsureRequirements.scala的分布已满足分支，以及Analyzer.scala::ExtractWindowExpressions的聚合/非聚合与HAVING路径：先Aggregate、再HAVING Filter、再Window和最终Project，Window不规定child必须scan；实读DataFrameWindowFunctionsSuite相关窗口/聚合片段，未运行上游suite。采用其阶段/作用域与完整分布排序约束，不迁JVM窗口循环；局部计算仍复用固定DuckDB原生构图。本轮已按确认范围修改源码及断言，未编译、未运行测试或runner；完整隔离快照独立静态复审已完成：一处前置validator异常文本断言已修正并复核，未发现剩余可操作问题；新增正向矩阵仅ROW_NUMBER，不能外推更多函数/类型。typed空域、取消恢复、GC寿命及性能仍待后续授权验证，不以本轮六类断言源码关闭父问题全部证据缺口。
 
+<a id="native-window-join-consumers"></a>
+#### Window 结果到上层 SHJ/SMJ（源码接通，未运行）
+
+源码起点`20e5cd6eac36bfa217405c1afe1ec3a389f850ab`。本包接通已完成Window/PF/必要local Sort到上层普通SHJ/SMJ的实际输入，未编译、测试或runner，完整隔离源码快照独立静态复审已完成，未发现可操作问题。运行验收、取消恢复/GC及性能证据仍归CORE-GENERAL-WINDOW-INPUT；不从源码接通推导生产或运行资格。
+
+**范围检查点。**
+
+| 本轮子项 | 源码完成条件 | 父问题剩余范围 |
+|---|---|---|
+| 实际computed Hash父级 | Join完整有序键与真实Hash族/分区相符，Window结果不被旧reader替换 | 正式入口与双Worker执行未运行 |
+| 实际Single双方 | 使用原SingleJoinSpec与Complete读域，不合成Hash或额外Shuffle | 空侧、NULL和外连接运行验收开放 |
+| 原消费者与拒绝边界 | 保原类型/build-side/非skew、真实新Exchange、精确元组与普通桶身份 | 原semi/anti门禁保留并新增底层computed父级/整段P/F编译断言；跨Worker全组合仍未验收 |
+
+**实际承接。** Builder已有独立派生块/occurrence/ExprId路径，broadcast已有Window输入资格，均未重写。`NativeJoinRDD`原双泛型parent/OneToOne/JoinPartition继续复用。`NativeJoinPlanningRDD`新增的是从冻结actual left/right与输出布局推导的访问方法，没有新增存储字段、公共规划描述、可变路由权威或Worker协议。旧direct-reader分支继续按原reader认证；computed分支只承接Window及其P/F/必要local Sort，保原Join类型、build-side、直接键、native类型与非skew资格。多分区仍要求两侧完整、同序、同Hash族的实际Join元组；不套用Window/Aggregate的路由子集放宽。
+
+collector以实际computed producer为父级，correspondence/task selection在真实child occurrence截断；其完整结果schema和business-to-storage映射送到DuckDB代理，窗口payload、别名与重排不再使用旧reader的列宽或ordinal。旧reader仍消费原Shuffle map output。SMJ代理恢复实际child已准备的本地排序，原DuckDB Join lowering继续保ON候选对域、输出排序及outer/semi/anti规则；Full输出仍不宣称Hash/order。实际只有一分区的双方使用现有SingleJoinNode与Complete输入，其他情形使用现有JoinSpec精确键和CoPartitioned输入。Task沿实际分区建Narrow或原Shuffle端口，不增加Stage类型或物化边界；源需要真实新Exchange时照常消费它。
+
+EP复用原`native_tuple_layout`沿Worker可重证output_lineage追完整真实Hash元组及桶身份；既有ordered SMJ格式65/72/76/77/92/93与composite SHJ格式60可承接精确证明成功的Narrow。ordered codec仍重证双侧Sort、完整成对键和类型；未知格式、错序/缺键、错桶、不完整读域不能凭元数据通过。Worker字段/格式与DuckDB依赖均未改，无另一个planner或业务SQL重解析后备。
+
+**断言依据检查点。** `native_read_planning_test.cpp`正式入口按原测试专用算法选项选SHJ/SMJ，覆盖左右/双侧Window、完整Single、复合键、真实新Exchange、别名重排、SUM payload、运行时空侧、残余ON和Inner/Left/Right/Full；默认/可选清理关闭沿原循环。兼容Hash不得新增Shuffle，Single不得合成Hash，复合路由逆序即使仍满足Window同域也须被Join exact校验拒绝。`native_window_rdd_execution_test.cpp --aggregate`现有双Worker夹具补对应独立原始文件SQL的EXCEPT ALL双向袋对照，包含重复文件、NULL和补NULL语义及冻结artifact复用。`native_join_rdd_test.cpp`另补原LeftSemi/LeftAnti的SHJ/SMJ实际Window父级、只保左输出、整段P/F之下的Join child cutoff与错误脱离clone的cut拒绝断言。整段默认编译也从实际correspondence取得同一Join child资格，不要求Join必须是编译根。这些仅是断言源码，全部未运行；semi/anti跨Worker、跨GC/取消/恢复和错误端口/缺块的完整组合仍需运行证据，不宣称已验收。
+
+**实际源依据与差异。** 实读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ShuffledJoin.requiredChildDistribution/outputPartitioning/output、ShuffledHashJoinExec.doExecute、SortMergeJoinExec.doExecute、EnsureRequirements已满足/配对分支及JoinSuite算法/类型片段；未审全部上游测试。采用实际父RDD配对与原分布/类型/终止约束，局部Join/Sort继续由当前DuckDB原生lowering执行，不迁JVM执行方式；未新增DuckDB实现或核查全部内核恢复测试。正文归本owner及CORE-GENERAL-WINDOW-INPUT，不另建backlog。
+
 <a id="native-window-aggregate-consumers"></a>
 #### Window 结果到上层 Aggregate/HAVING
 

@@ -267,6 +267,9 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     std::vector<NativeInputProjection> projections;
     for (size_t i=0;i<selection.inputs.size();++i) {
         const auto &input=selection.inputs[i];
+        const auto shuffled=computed_join_input_owner(allowed,input.boundary,input.owner);
+        const bool computed_join_input=bool(shuffled);
+        if(computed_join_input)shuffled->validate_inputs();
         require(input.owner && input.boundary && cutoffs.insert((input.boundary ? &*input.boundary : nullptr)).second,
             "native region selection requires distinct physical cutoff identities");
         const auto occurrence=std::find_if(allowed.begin(),allowed.end(),[&](const auto &candidate) {
@@ -286,12 +289,12 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
             const bool broadcast_input=broadcast && ((broadcast->logical_input(false)==input.owner && rdd.region()->children()[0]==input.boundary) ||
                 (broadcast->logical_input(true)==input.owner && rdd.region()->children()[1]==input.boundary));
-            const bool selected_parent=broadcast_input || (aggregate && aggregate->parent()==input.owner) ||
+            const bool selected_parent=computed_join_input || broadcast_input || (aggregate && aggregate->parent()==input.owner) ||
                 (narrow && (e::CurrentAccess::get().cast<const e::SortExec>(rdd.region()) ||
                     e::CurrentAccess::get().cast<const e::BaseLimitExec>(rdd.region())) && narrow->parent()==input.owner) ||
                 (ordered_local && input.role==NativeRDDRegionInputRole::OrderedLocalInput && narrow && narrow->parent()==input.owner);
             require(e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner) && (input.owner ? &*input.owner : nullptr)!=(selection.root ? &*selection.root : nullptr) &&
-                selected_parent && (broadcast_input || (rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary)),
+                selected_parent && (computed_join_input || broadcast_input || (rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary)),
                 "native Source output requires its selected immediate Sort/Aggregate/Limit parent");
             require(input.storage_schema && *input.storage_schema==native_rdd_task_output_schema(*input.owner),
                 "native Source output cannot replace its complete positional schema");
@@ -386,7 +389,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
                 "Cartesian cutoff changed its complete map output schema");
             const bool candidate_parent=candidate && candidate->parent()==input.owner &&
                 rdd.region()->children()[0]==input.boundary;
-            require(candidate_parent || e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(input.owner) ||
+            require(computed_join_input || candidate_parent || e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(input.owner) ||
                 cartesian_input || e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(input.owner) ||
                 e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input.owner) ||
                 e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(input.owner) || broadcast_input || immediate_sort_parent || local_above_sort ||
@@ -398,7 +401,12 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             native.identity="__native_rdd_region_input";
             native.schema=native_rdd_task_output_schema(*input.owner,input.storage_schema);
         }
-        if(input.boundary->output().empty()) {
+        if(computed_join_input) {
+            const auto layout=native_rdd_output_layout(input.owner,native.schema);
+            layout->validate(*input.owner,native.schema);
+            mapping=layout->business_to_storage();
+            projections.push_back(NativeInputProjection::columns(mapping));
+        } else if(input.boundary->output().empty()) {
             const auto layout=native_rdd_output_layout(input.owner,native.schema);
             require(layout->row_carrier_ordinal() && layout->business_to_storage().empty(),
                 "zero-column input has no actual row-domain output layout");
@@ -464,12 +472,14 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             const auto root_limit = e::CurrentAccess::get().cast<const e::BaseLimitExec>(rdd.region());
             const bool ordered_limit = root_limit && !root_limit->child()->output_ordering().empty() &&
                 rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary;
-            if(ordered_local || ordered_limit) {
+            const auto shuffled=computed_join_input_owner(allowed,input.boundary,input.owner);
+            const bool ordered_join=shuffled && bool(e::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(shuffled->region()));
+            if(ordered_local || ordered_limit || ordered_join) {
                 // Task proxies do not inherit an input stream's ordering. Like
                 // the original TaskProxy OrderModifier, restore the actual
                 // boundary order before evaluating its one Project/Filter.
-                require(rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary,
-                    "ordered local input must be its actual immediate child");
+                require(ordered_join || (rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary),
+                    "ordered input must be its actual immediate child");
                 const auto attributes=input.boundary->output();
                 const auto ordering=input.boundary->output_ordering();
                 require(!ordering.empty(),"ordered local computation has no actual input order");

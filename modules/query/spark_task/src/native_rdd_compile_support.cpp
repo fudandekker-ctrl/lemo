@@ -138,6 +138,14 @@ NativeBatchPlanningRDD::Ptr local_owner(const NativeBatchPlanningRDD &rdd) { ret
 } // namespace native_rdd_compile_detail
 
 namespace native_rdd_compile_detail {
+e::PlanningBorrow<const NativeJoinPlanningRDD> computed_join_input_owner(const Correspondence &allowed,
+        e::SparkPlan::Ptr boundary,NativeBatchPlanningRDD::Ptr owner) {
+    for(const auto &candidate:allowed)if(const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(candidate.owner))
+        for(size_t side=0;side<2;++side)if(join->computed_input(side!=0) &&
+                candidate.boundary->children()[side]==boundary && (side?join->right_input():join->left_input())==owner)
+            return join;
+    return {};
+}
 void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD> &rdd, const e::SparkPlan::Ptr &node,
         Correspondence &result, bool leaves_only) {
     require(rdd && node && node->fast_equals(*rdd->region()) && same_attributes(node->output(),rdd->region()->output()),
@@ -200,8 +208,13 @@ void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD
     }
     if (const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(rdd)) {
         require(node->children().size()==2,"native Join physical child arity differs");
-        collect_correspondence(join->left_input(),node->children()[0],result,leaves_only);
-        collect_correspondence(join->right_input(),node->children()[1],result,leaves_only);return;
+        join->validate_inputs();
+        for(size_t side=0;side<2;++side) {
+            const auto input=side?join->right_input():join->left_input();
+            if(join->computed_input(side!=0))result.push_back({node->children()[side],input});
+            else collect_correspondence(input,node->children()[side],result,leaves_only);
+        }
+        return;
     }
     throw std::invalid_argument("native region contains an unknown RDD role");
 }
