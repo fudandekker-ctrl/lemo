@@ -30,6 +30,7 @@
 #include "lemo/execution/datasources/v2/truncate_table_exec.hpp"
 #include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_index_exec.hpp"
+#include "lemo/execution/datasources/v2/create_index_exec.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
@@ -1028,6 +1029,74 @@ void drop_index_definition(Borrow<Session> session) {
         column_props.find(access.cast<const c::connector::NamedReference>(other_field)) == column_props.end(),
         "SupportsIndex column-property map respects NamedReference value equality and segment boundaries");
 }
+void create_index_definition(Borrow<Session> session) {
+    using Create = e::datasources::v2::CreateIndexExec;
+    using Props = Create::Properties;
+    using Columns = Create::Columns;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Create>);
+    auto access = e::CurrentAccess::get();
+    auto table = make<DefinitionIndexTable>("table");
+    auto capability = access.cast<const c::index::SupportsIndex>(table);
+    auto first = make<c::connector::FieldReference>(std::vector<std::string>{"nested", "first"});
+    auto second = make<c::connector::FieldReference>(std::vector<std::string>{"second"});
+    const Props original{{"type", "property_type"}, {"Key", ""}, {"key", "value"}};
+    Columns input{{first, Props{{"encoding", "first"}}}, {second, Props{}}, {first, Props{{"encoding", "last"}}}};
+    Props properties = original;
+    auto plan = make<Create>(session, capability, "MixedIndex", "BTREE", false, input, properties);
+    input[0].second["encoding"] = "external mutation";
+    properties["type"] = "external mutation";
+    const auto columns = plan->columns();
+    check(access.same_identity(plan->table(), table) && plan->index_name() == "MixedIndex" && plan->index_type() == "BTREE" &&
+        !plan->ignore_if_exists() && plan->properties() == original && columns.size() == 3 &&
+        columns[0].first == first && columns[1].first == second && columns[2].first == first &&
+        columns[0].second.at("encoding") == "first" && columns[1].second.empty() && columns[2].second.at("encoding") == "last" &&
+        plan->children().empty() && plan->output().empty() && plan->expressions().empty() &&
+        plan->produced_attributes().empty() && plan->references().empty(),
+        "CreateIndex preserves six raw fields, case-sensitive properties and ordered duplicate columns without runtime conversions");
+    auto copied = access.cast<const Create>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->session() == session &&
+        access.same_identity(copied->table(), table) && copied->columns()[0].first == first && copied->columns()[2].first == first &&
+        copied->properties().at("type") == "property_type", "CreateIndex clone preserves raw maps, duplicate slots and managed identities");
+    auto same_first = make<c::connector::FieldReference>(std::vector<std::string>{"nested", "first"});
+    auto same_second = make<c::connector::FieldReference>(std::vector<std::string>{"second"});
+    Columns equivalent{{same_first, Props{{"encoding", "first"}}}, {same_second, Props{}}, {same_first, Props{{"encoding", "last"}}}};
+    Props reordered; reordered.emplace("key", "value"); reordered.emplace("type", "property_type"); reordered.emplace("Key", "");
+    auto same = make<Create>(session, capability, "MixedIndex", "BTREE", false, equivalent, reordered);
+    check(same->fast_equals(*plan) && same->hash_code() == plan->hash_code(),
+        "CreateIndex compares NamedReference values and map entries independently of object or insertion history");
+    auto other_table = make<DefinitionIndexTable>("table");
+    auto other_identity = make<Create>(session, access.cast<const c::index::SupportsIndex>(other_table), "MixedIndex", "BTREE", false, columns, original);
+    auto other_name = make<Create>(session, capability, "mixedindex", "BTREE", false, columns, original);
+    auto other_type = make<Create>(session, capability, "MixedIndex", "", false, columns, original);
+    auto ignored = make<Create>(session, capability, "MixedIndex", "BTREE", true, columns, original);
+    Columns reordered_columns{columns[1], columns[0], columns[2]};
+    auto other_order = make<Create>(session, capability, "MixedIndex", "BTREE", false, reordered_columns, original);
+    Columns changed_column = columns; changed_column[2].second["encoding"] = "different";
+    auto other_column_properties = make<Create>(session, capability, "MixedIndex", "BTREE", false, changed_column, original);
+    auto other_properties = make<Create>(session, capability, "MixedIndex", "BTREE", false, columns, Props{{"type", "different"}});
+    check(!other_identity->fast_equals(*plan) && !other_name->fast_equals(*plan) && !other_type->fast_equals(*plan) &&
+        !ignored->fast_equals(*plan) && !other_order->fast_equals(*plan) && !other_column_properties->fast_equals(*plan) &&
+        !other_properties->fast_equals(*plan), "CreateIndex structural equality includes all six fields and each ordered column-property pair");
+    auto empty = make<Create>(session, capability, "", "", true, Columns{}, Props{});
+    check(empty->index_name().empty() && empty->index_type().empty() && empty->columns().empty() && empty->properties().empty(),
+        "CreateIndex does not introduce parser constraints or infer properties at construction");
+    int expression_visits = 0;
+    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
+    check(expression_visits == 0 && mapped->fast_equals(*plan), "CreateIndex connector NamedReferences are not Catalyst expression fields");
+    for (auto candidate : {plan, other_type, ignored, empty}) {
+        bool unsupported = false;
+        try { candidate->execute_collect(); }
+        catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()).find("CreateIndexExec execution is not implemented") != std::string::npos;
+        }
+        check(unsupported, "CreateIndex mock never builds an index or treats ignored/empty input as success");
+    }
+    check(table->calls == 0 && other_table->calls == 0 && plan->properties() == original,
+        "CreateIndex definition and mock neither call providers nor overwrite the original type property");
+    rejects<std::invalid_argument>([&] { make<Create>(session, Borrow<c::index::SupportsIndex>{}, "name", "", false, Columns{}, Props{}); });
+    rejects<std::invalid_argument>([&] { make<Create>(session, capability, "name", "", false,
+        Columns{{Borrow<c::connector::NamedReference>{}, Props{}}}, Props{}); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -1045,6 +1114,7 @@ void contracts(){
     truncate_table_definition(session);
     set_catalog_and_namespace_definition(session);
     drop_index_definition(session);
+    create_index_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
