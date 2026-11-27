@@ -2,8 +2,8 @@
 #include <duckdb/common/types/hugeint.hpp>
 #include <duckdb/function/aggregate/distributive_functions.hpp>
 #include <core_functions/aggregate/distributive_functions.hpp>
-#include <core_functions/aggregate/regression_functions.hpp>
-#include <core_functions/aggregate/algebraic_functions.hpp>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include "lemo/plan/native_aggregate.hpp"
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include <duckdb/function/function_binder.hpp>
@@ -29,6 +29,12 @@
 namespace lemo {
 namespace {
 namespace d = duckdb; namespace c = catalyst;
+d::AggregateFunction system_aggregate(d::ClientContext &context, const std::string &name,
+        const d::vector<d::LogicalType> &types) {
+    auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(context,
+        d::QualifiedName("system", "main", name));
+    return *entry.functions.GetFunctionByArguments(context, types);
+}
 bool same_facts(const NativeAggregateProperties &a, const NativeAggregateProperties &b) {
     if (!a.expression.type.EqualsIncludingCollation(b.expression.type) || a.argument_types.size() != b.argument_types.size() ||
         a.expression.consistent != b.expression.consistent || a.expression.volatile_expression != b.expression.volatile_expression ||
@@ -116,10 +122,7 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
             throw std::invalid_argument("native bit aggregate requires one prepared integral operand");
         d::unique_ptr<d::BoundAggregateExpression> result;
         connection.context->RunFunctionInTransaction([&] {
-            auto functions=name=="bit_and"?d::BitAndFun::GetFunctions():
-                name=="bit_or"?d::BitOrFun::GetFunctions():d::BitXorFun::GetFunctions();
-            auto builtin=*functions.GetFunctionByArguments(*connection.context,{types[0].native_type});
-            builtin.SetName(name);
+            auto builtin = system_aggregate(*connection.context, name, {types[0].native_type});
             result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
         });
         return result;
@@ -129,18 +132,10 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
         for(const auto &type:types)
             if(!type.native_type.IsNumeric())
                 throw std::invalid_argument("native regression aggregate requires prepared numeric operands");
-        // Bind the pinned native callable directly; a same-name catalog UDAF
-        // cannot substitute another NULL-pair, state or finalization contract.
-        auto builtin=name=="regr_avgx"?d::RegrAvgxFun::GetFunction():
-            name=="regr_avgy"?d::RegrAvgyFun::GetFunction():
-            name=="regr_slope"?d::RegrSlopeFun::GetFunction():
-            name=="regr_intercept"?d::RegrInterceptFun::GetFunction():
-            name=="regr_r2"?d::RegrR2Fun::GetFunction():
-            name=="regr_sxx"?d::RegrSXXFun::GetFunction():
-            name=="regr_syy"?d::RegrSYYFun::GetFunction():d::RegrSXYFun::GetFunction();
-        builtin.SetName(name);
+        // Resolve through the system catalog so a same-name UDAF cannot shadow the builtin.
         d::unique_ptr<d::BoundAggregateExpression> result;
         connection.context->RunFunctionInTransaction([&] {
+            auto builtin = system_aggregate(*connection.context, name, {d::LogicalType::DOUBLE, d::LogicalType::DOUBLE});
             result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
         });
         return result;
@@ -214,24 +209,10 @@ d::unique_ptr<d::BoundAggregateExpression> bind_statistical_template(d::Connecti
     }
     d::unique_ptr<d::BoundAggregateExpression> result;
     connection.context->RunFunctionInTransaction([&] {
-        if(name=="avg") {
-            auto functions=d::AvgFun::GetFunctions();
-            auto builtin=*functions.GetFunctionByArguments(*connection.context,inputs);
-            builtin.SetName(name);
-            result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
-        } else {
-            // Caller proves numeric arity before entering the direct DOUBLE
-            // factory, so explicit casts cannot expand the source input domain.
-            auto builtin=name=="stddev_samp"?d::StdDevSampFun::GetFunction():
-                name=="stddev_pop"?d::StdDevPopFun::GetFunction():
-                name=="var_samp"?d::VarSampFun::GetFunction():
-                name=="var_pop"?d::VarPopFun::GetFunction():
-                name=="covar_samp"?d::CovarSampFun::GetFunction():
-                name=="covar_pop"?d::CovarPopFun::GetFunction():
-                name=="kurtosis_pop"?d::KurtosisPopFun::GetFunction():d::CorrFun::GetFunction();
-            builtin.SetName(name);
-            result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
-        }
+        const auto signature = name == "avg" ? inputs :
+            d::vector<d::LogicalType>(inputs.size(), d::LogicalType::DOUBLE);
+        auto builtin = system_aggregate(*connection.context, name, signature);
+        result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
     });
     return result;
 }

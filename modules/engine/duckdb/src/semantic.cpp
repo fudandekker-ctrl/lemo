@@ -200,7 +200,9 @@ bool native_try_child_is_repeatable(d::Connection &connection, const d::Expressi
                 // an error-named UDF or volatile message does not qualify.
                 const bool pure_error = actual.GetName() == error->GetName() && !function->BindInfo() &&
                         actual.GetReturnType() == error->GetReturnType() &&
-                        actual.GetArguments() == error->GetArguments() &&
+                        actual.GetDefinition() &&
+                        actual.GetDefinition()->GetSignature().IsSameOverload(error->GetSignature()) &&
+                        actual.GetLogicalArguments() == d::vector<d::LogicalType>{d::LogicalType::VARCHAR} &&
                         actual.GetCallbacks() == error->GetCallbacks() &&
                         actual.GetProperties() == error->GetProperties() &&
                         function->GetChildren().size() == 1 &&
@@ -220,8 +222,8 @@ bool native_try_child_is_repeatable(d::Connection &connection, const d::Expressi
             // These nodes only inherit volatility from their children. Keep
             // the original rejection for unknown native volatile node kinds.
             switch (node.GetExpressionClass()) {
-            case d::ExpressionClass::BOUND_CASE: case d::ExpressionClass::BOUND_CAST:
-            case d::ExpressionClass::BOUND_COMPARISON: case d::ExpressionClass::BOUND_CONJUNCTION:
+            // Bound casts and comparisons are scalar function expressions in DuckDB 2.0.
+            case d::ExpressionClass::BOUND_CASE: case d::ExpressionClass::BOUND_CONJUNCTION:
             case d::ExpressionClass::BOUND_OPERATOR: break;
             default: if (node.IsVolatile()) return false; break;
             }

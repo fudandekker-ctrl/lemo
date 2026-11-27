@@ -131,7 +131,7 @@ SparkPlan::Ptr retract_unsupported_window_candidates(const SparkPlan::Ptr &plan)
                 (native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                  !aggregate->is_distinct() && !aggregate->filter());
             const auto frame=expression?access.cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):nullptr;
-            if(!bound_function || !frame || frame->frame_type()!=c::RowFrame ||
+            if(!bound_function || !frame || !(frame->frame_type()==c::RowFrame) ||
                 !access.cast<const c::UnboundedPreceding>(frame->lower()) ||
                 !access.cast<const c::CurrentRow>(frame->upper()) ||
                 (!same_expressions(expression->window_spec()->partition_spec(),final->partition_spec()) &&
