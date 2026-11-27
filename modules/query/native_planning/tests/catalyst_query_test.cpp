@@ -1710,17 +1710,74 @@ void union_native_return_bridge(d::Connection &connection) {
     }
     auto invalid=test::union_native_bridge_query(source,10);
     rejects([&]{build_catalyst_query(connection,invalid);},"invalid public return bridge");
-    for(auto kind:{NativeQueryKind::UnionDistinct,NativeQueryKind::IntersectDistinct,NativeQueryKind::ExceptDistinct,
-            NativeQueryKind::IntersectAll,NativeQueryKind::ExceptAll}) {
-        auto query=test::union_native_bridge_query(source,0);query.native_blocks[2].kind=kind;
-        rejects([&]{build_catalyst_query(connection,query);},"HUGEINT set alignment requires common-type binding");
-    }
     auto distinct=test::union_native_bridge_query(source,0);distinct.native_blocks[2].distinct=true;
     const auto plan=build_catalyst_query(connection,distinct);
     rejects([&]{validate_native_analyzer_read_plan(connection,plan);},"DISTINCT requires its qualified direct scalar grouping tuple");
     // A refused bridge must not leave query-local type binding unusable.
     check(build_catalyst_query(connection,test::union_native_bridge_query(source,0))->output()[1]->data_type()==d::LogicalType::DECIMAL(38,0),
         "native UNION return binding must remain query-local after failure");
+}
+// Only LP construction is exercised here. Backend set/key eligibility is
+// deliberately outside the standard set-node and type-alignment contract.
+void set_native_return_bridge(d::Connection &connection) {
+    const TableDefinition source({"set-native-must-not-open.parquet"},
+        {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+    for(auto kind:{NativeQueryKind::UnionDistinct,NativeQueryKind::IntersectDistinct,NativeQueryKind::ExceptDistinct,
+            NativeQueryKind::IntersectAll,NativeQueryKind::ExceptAll}) {
+        for(unsigned profile=0;profile<10;++profile) {
+            auto query=test::union_native_bridge_query(source,profile);
+            if(profile==1 || profile==2) {
+                auto &raw=query.native_blocks[profile==1?1:0];
+                raw.projections.back().expression=integer_expression(7);raw.output_schema.back().nullable=false;
+            }
+            for(auto &block:query.native_blocks)if(block.kind==NativeQueryKind::UnionAll)block.kind=kind;
+            const auto plan=build_catalyst_query(connection,query);
+            const auto expected=profile==6?d::LogicalType::DECIMAL(38,0):d::LogicalType::HUGEINT;
+            size_t sets=0,distincts=0,narrowing=0;
+            plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+                for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &value) {
+                    const auto cast=planning_cast<const c::Cast>(value);
+                    if(cast && cast->child()->data_type()==d::LogicalType::HUGEINT && cast->data_type()==d::LogicalType::DECIMAL(38,0)) {
+                        ++narrowing;check(cast->native_binding() && (profile==6 || node==plan),
+                            "set equality and multiplicity use native values before the public export bridge");
+                    }
+                });
+                bool matched=false;
+                if(const auto operation=planning_cast<const c::Intersect>(node)) {
+                    check(kind==NativeQueryKind::IntersectDistinct || kind==NativeQueryKind::IntersectAll,"INTERSECT node kind");
+                    check(operation->is_all()==(kind==NativeQueryKind::IntersectAll),"INTERSECT retains ALL flag");matched=true;
+                } else if(const auto operation=planning_cast<const c::Except>(node)) {
+                    check(kind==NativeQueryKind::ExceptDistinct || kind==NativeQueryKind::ExceptAll,"EXCEPT node kind");
+                    check(operation->is_all()==(kind==NativeQueryKind::ExceptAll),"EXCEPT retains ALL flag");matched=true;
+                } else if(planning_cast<const c::Union>(node)) {
+                    check(kind==NativeQueryKind::UnionDistinct,"UNION DISTINCT keeps its standard Union child");matched=true;
+                }
+                distincts+=bool(planning_cast<const c::Distinct>(node));
+                if(!matched)return;
+                ++sets;check(node->resolved() && node->output()[1]->data_type()==expected,
+                    "set LP retains its actual native common type and resolved identities");
+                for(const auto &child:node->children())check(child->output()[1]->data_type()==expected,
+                    "both set operands bind the same native common type");
+                const auto left=node->children()[0]->output(),right=node->children()[1]->output();
+                check(left[1]->expr_id()!=right[1]->expr_id(),"set occurrences have independent field identities");
+                const bool nullable=kind==NativeQueryKind::UnionDistinct?(left[1]->nullable() || right[1]->nullable()):
+                    ((kind==NativeQueryKind::IntersectDistinct || kind==NativeQueryKind::IntersectAll)?
+                        (left[1]->nullable() && right[1]->nullable()):left[1]->nullable());
+                check(node->output()[1]->nullable()==nullable,"set node retains standard output NULL contract");
+                if(profile==7)check(node->output()[0]->data_type()==d::LogicalType::DOUBLE,
+                    "ordinary set columns retain PG common type");
+            });
+            const size_t occurrences=profile==4?2:1;
+            check(sets==occurrences && distincts==(kind==NativeQueryKind::UnionDistinct?occurrences:0),
+                "set kind retains nested occurrences and UNION DISTINCT wrapper");
+            check(narrowing==(profile==5?2u:1u),"set native/public casts stay at their required boundaries");
+            const auto &schema=query.native_blocks[query.native_root-1].output_schema;
+            for(size_t i=0;i<schema.size();++i)check(plan->output()[i]->data_type().EqualsIncludingCollation(decode_duckdb_type(schema[i].type)),
+                "set public output contract is preserved after native computation");
+        }
+        auto invalid=test::union_native_bridge_query(source,10);invalid.native_blocks[2].kind=kind;
+        rejects([&]{build_catalyst_query(connection,invalid);},"invalid public return bridge");
+    }
 }
 void union_aggregate_consumers(d::Connection &connection) {
     const TableDefinition source({"union-aggregate-must-not-open.parquet"},
@@ -1895,7 +1952,7 @@ int main(int argc,char **argv) {
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
                 {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
-                 {"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
+                 {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;
             for(const auto &test:cases)try { test.second(connection); }
             catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }

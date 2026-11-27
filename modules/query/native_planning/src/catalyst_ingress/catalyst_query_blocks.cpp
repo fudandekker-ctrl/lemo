@@ -203,7 +203,6 @@ c::LogicalPlan::Ptr Builder::align_set_branch(const NativeQueryBlock &block,c::L
     for (size_t i=0;i<output.size();++i) {
         c::Expression::Ptr value=output[i];
         const auto &native=native_targets[i];
-        require(!native || block.kind==NativeQueryKind::UnionAll,"native set return bridge requires UNION ALL");
         const auto target=native?native->native_type:decode_duckdb_type(block.output_schema[i].type);
         // Ordinary columns keep PG's selected type. Only an existing native
         // return bridge uses the common type bound from both actual children.
@@ -232,7 +231,10 @@ c::LogicalPlan::Ptr Builder::build_set(const NativeQuery &query,const NativeQuer
     const auto width=block.output_schema.size();
     require(left_output.size()==width && right_output.size()==width,"Catalyst ingress set branch width");
     std::vector<std::optional<c::AnnotatedType>> native_targets(width);
-    if(block.kind==NativeQueryKind::UnionAll) {
+    {
+        // All positional set nodes compare/produce the same bound tuple.
+        // Native return bridges therefore need common types before either
+        // UNION or INTERSECT/EXCEPT; execution qualification is downstream.
         const auto &left_schema=query.native_blocks.at(block.left-1).output_schema;
         const auto &right_schema=query.native_blocks.at(block.right-1).output_schema;
         require(left_schema.size()==width && right_schema.size()==width,"Catalyst ingress set declared branch width");
@@ -246,11 +248,11 @@ c::LogicalPlan::Ptr Builder::build_set(const NativeQuery &query,const NativeQuer
             if(!left_bridge && !right_bridge)continue;
             require((left_output[i]->data_type()!=d::LogicalType::HUGEINT || left_bridge) &&
                 (right_output[i]->data_type()!=d::LogicalType::HUGEINT || right_bridge),
-                "native UNION ALL branch has an invalid public return bridge");
+                "native set branch has an invalid public return bridge");
             const auto target=compiler.find_set_operation_type({
                 c::AnnotatedType(left_output[i]->data_type(),left_output[i]->type_annotations()),
                 c::AnnotatedType(right_output[i]->data_type(),right_output[i]->type_annotations())},true);
-            require(target.has_value(),"native UNION ALL return bridge has no common type");
+            require(target.has_value(),"native set return bridge has no common type");
             native_targets[i].emplace(*target);
         }
     }
