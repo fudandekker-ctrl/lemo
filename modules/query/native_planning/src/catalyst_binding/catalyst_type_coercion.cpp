@@ -130,7 +130,8 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
     }
     if (dynamic_cast<const c::Base64Encode *>(&*expression) || dynamic_cast<const c::FindInSet *>(&*expression) ||
         dynamic_cast<const c::ArrayAggregate *>(&*expression) || dynamic_cast<const c::ArrayContains *>(&*expression) ||
-        dynamic_cast<const c::ArrayPosition *>(&*expression) || dynamic_cast<const c::GetDateField *>(&*expression) ||
+        dynamic_cast<const c::ArrayPosition *>(&*expression) || dynamic_cast<const c::ArraysOverlap *>(&*expression) ||
+        dynamic_cast<const c::GetDateField *>(&*expression) ||
         dynamic_cast<const c::DateDiff *>(&*expression) || dynamic_cast<const c::BitwiseNot *>(&*expression) ||
         dynamic_cast<const c::BitwiseCount *>(&*expression) || dynamic_cast<const c::BitwiseGet *>(&*expression) ||
         dynamic_cast<const c::BitShiftOperation *>(&*expression)) {

@@ -12,6 +12,7 @@
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 #include <algorithm>
+#include <duckdb/common/type_visitor.hpp>
 #include <limits>
 
 namespace lemo {
@@ -127,10 +128,11 @@ Native bind_native_element_at(d::Connection &connection, const catalyst::Element
     for (const auto index : captures) arguments.push_back(reference(input_types[index], index));
     return invoke(connection, std::move(outer), std::move(arguments));
 }
-Native bind_native_array_search(d::Connection &connection, bool position, Native array, Native value,
+Native bind_native_array_search(d::Connection &connection, NativeArraySearchKind kind, Native array, Native value,
         const std::vector<d::LogicalType> &input_types) {
     if (!array || !value) throw std::invalid_argument("native array search requires both operands");
     const auto array_type = array->GetReturnType(), value_type = value->GetReturnType();
+    const bool position = kind == NativeArraySearchKind::Position;
     const auto output_type = position ? d::LogicalType::BIGINT : d::LogicalType::BOOLEAN;
     std::vector<d::idx_t> captures;
     input_references(*value, [&](d::BoundReferenceExpression &ref) {
@@ -149,7 +151,53 @@ Native bind_native_array_search(d::Connection &connection, bool position, Native
         return bind_native_scalar(connection, "main", name, std::move(args));
     };
     Native body;
-    if (position) {
+    if (kind == NativeArraySearchKind::Overlap) {
+        const auto element = array_type.id() == d::LogicalTypeId::LIST ?
+            d::ListType::GetChildType(array_type) : d::ArrayType::GetChildType(array_type);
+        Native hit, missed;
+        if (element.id() == d::LogicalTypeId::SQLNULL) {
+            // Two NullType element arrays have no non-NULL match. Their
+            // lengths alone distinguish empty FALSE from nonempty NULL.
+            hit = constant(d::Value::BOOLEAN(false));
+            missed = constant(d::Value(output_type));
+        } else {
+            const bool collated = d::TypeVisitor::Contains(element, [](const d::LogicalType &type) {
+                return type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty();
+            });
+            if (collated) {
+                // list_has_any uses raw native sort keys. list_contains has
+                // PUSH_COMBINABLE_COLLATIONS; retain its binding for these keys.
+                d::vector<Native> args;
+                args.push_back(reference(value_type, 1)); args.push_back(reference(element, 0));
+                auto contains = bind_native_scalar(connection, "main", "list_contains", std::move(args));
+                d::vector<Native> lambda_captures;
+                lambda_captures.push_back(reference(value_type, 0));
+                auto matches = bind_native_list_transform(connection, reference(array_type, 1),
+                    std::move(contains), 1, std::move(lambda_captures));
+                d::vector<Native> any;
+                any.push_back(std::move(matches)); any.push_back(constant(d::Value::BOOLEAN(true)));
+                hit = bind_native_scalar(connection, "main", "list_contains", std::move(any));
+            } else {
+                hit = search("list_has_any", reference(value_type, 0));
+            }
+            d::vector<Native> right_null_args;
+            right_null_args.push_back(reference(value_type, 0));
+            right_null_args.push_back(constant(d::Value(element)));
+            auto both_no_nulls = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND,
+                null_test(search("list_position", constant(d::Value(element)))),
+                null_test(bind_native_scalar(connection, "main", "list_position", std::move(right_null_args))));
+            missed = d::make_uniq<d::BoundCaseExpression>(std::move(both_no_nulls),
+                constant(d::Value::BOOLEAN(false)), constant(d::Value(output_type)));
+        }
+        body = d::make_uniq<d::BoundCaseExpression>(std::move(hit),
+            constant(d::Value::BOOLEAN(true)), std::move(missed));
+        auto empty = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR,
+            d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_EQUAL,
+                call(connection, "array_length", reference(array_type, 1)), constant(d::Value::BIGINT(0))),
+            d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_EQUAL,
+                call(connection, "array_length", reference(value_type, 0)), constant(d::Value::BIGINT(0))));
+        body = d::make_uniq<d::BoundCaseExpression>(std::move(empty), constant(d::Value::BOOLEAN(false)), std::move(body));
+    } else if (position) {
         auto found = bind_native_cast(connection, search("list_position", reference(value_type, 0)), output_type);
         auto coalesce = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE, output_type);
         coalesce->GetChildrenMutable().push_back(std::move(found));
