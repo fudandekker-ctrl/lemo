@@ -5,6 +5,7 @@
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
+#include "lemo/plan/statement.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/write_execution.hpp"
 #include "lemo/compilation/table_output.hpp"
