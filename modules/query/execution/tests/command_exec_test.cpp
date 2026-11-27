@@ -25,6 +25,7 @@
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
+#include "lemo/execution/datasources/v2/refresh_table_exec.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
@@ -684,6 +685,86 @@ void describe_namespace_definition(Borrow<Session> session) {
     rejects<std::invalid_argument>([&] { make<Describe>(session, plan->output(), Borrow<c::SupportsNamespaces>{}, parts, false); });
     rejects<std::invalid_argument>([&] { make<Describe>(session, e::SparkPlan::Attributes{c::AttributePtr{}}, capability, parts, false); });
 }
+class DefinitionTableCatalog final : public c::CatalogPlugin, public c::TableCatalog {
+    using GCArgs = std::tuple<std::string>;
+    friend struct c::NodeFactory<DefinitionTableCatalog>;
+    static GCArgs prepare(e::PlanningOwnerAccess &, std::string name) { return {std::move(name)}; }
+public:
+    DefinitionTableCatalog(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : CatalogPlugin(access), fields_(std::move(args)) {}
+    void initialize(std::string, c::CaseInsensitiveStringMap) const override { ++calls; }
+    std::string name() const override { ++calls; return fields_.get<0>(); }
+    std::vector<std::shared_ptr<const c::Identifier>> list_tables(const std::vector<std::string> &) const override { ++calls; return {}; }
+    TablePtr load_table(const c::Identifier &) const override { ++calls; return {}; }
+    void invalidate_table(const c::Identifier &) const override { ++calls; }
+    TablePtr alter_table(const c::Identifier &, const std::vector<std::shared_ptr<const c::TableChange>> &) override { ++calls; return {}; }
+    bool drop_table(const c::Identifier &) const override { ++calls; return false; }
+    void rename_table(const c::Identifier &, const c::Identifier &) const override { ++calls; }
+    void Trace(cppgc::Visitor *visitor) const override {
+        CatalogPlugin::Trace(visitor); TableCatalog::Trace(visitor); fields_.Trace(visitor);
+    }
+    mutable int calls = 0;
+private:
+    c::PlanningFields<std::string> fields_;
+};
+class DefinitionUnitFunction final : public e::UnitFunction0 {
+    using GCArgs = std::tuple<cppgc::Member<const DefinitionTableCatalog>>;
+    friend struct c::NodeFactory<DefinitionUnitFunction>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<DefinitionTableCatalog> captured) { return {access.member(captured)}; }
+public:
+    DefinitionUnitFunction(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : UnitFunction0(access), fields_(std::move(args)) {}
+    void apply() const override { ++calls; }
+    Borrow<DefinitionTableCatalog> captured_catalog() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { UnitFunction0::Trace(visitor); fields_.Trace(visitor); }
+    mutable int calls = 0;
+private:
+    c::PlanningFields<cppgc::Member<const DefinitionTableCatalog>> fields_;
+};
+void refresh_table_definition(Borrow<Session> session) {
+    using Refresh = e::datasources::v2::RefreshTableExec;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Refresh>);
+    static_assert(!std::is_base_of_v<e::SparkPlan, e::UnitFunction0>);
+    auto access = e::CurrentAccess::get();
+    auto catalog = make<DefinitionTableCatalog>("catalog");
+    auto capability = access.cast<const c::TableCatalog>(catalog);
+    auto callback = make<DefinitionUnitFunction>(catalog);
+    auto ident = c::Identifier::of({"a.b", "MixedCase"}, "TableName");
+    auto plan = make<Refresh>(session, capability, ident, callback);
+    check(access.same_identity(plan->catalog(), catalog) && plan->ident()->equals(*ident) &&
+        plan->refresh_cache() == callback && callback->captured_catalog() == catalog && callback->to_string() == "<function0>" &&
+        plan->children().empty() && plan->output().empty() && plan->expressions().empty() &&
+        plan->produced_attributes().empty() && plan->references().empty(),
+        "RefreshTable preserves catalog capability, identifier value, traced function identity and empty command contracts");
+    auto copied = access.cast<const Refresh>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() &&
+        access.same_identity(copied->catalog(), catalog) && copied->ident()->equals(*ident) &&
+        copied->refresh_cache() == callback && copied->session() == session,
+        "RefreshTable clone retains identifier value, function/catalog identities and inherited Session");
+    auto same = make<Refresh>(session, capability, c::Identifier::of({"a.b", "MixedCase"}, "TableName"), callback);
+    auto other_catalog = make<DefinitionTableCatalog>("catalog");
+    auto other_identity = make<Refresh>(session, access.cast<const c::TableCatalog>(other_catalog), ident, callback);
+    auto other_ident = make<Refresh>(session, capability, c::Identifier::of({"a", "b", "MixedCase"}, "TableName"), callback);
+    auto other_case = make<Refresh>(session, capability, c::Identifier::of({"a.b", "MixedCase"}, "tablename"), callback);
+    auto another_function = make<DefinitionUnitFunction>(catalog);
+    auto other_callback = make<Refresh>(session, capability, ident, another_function);
+    check(same->fast_equals(*plan) && same->hash_code() == plan->hash_code() &&
+        !other_identity->fast_equals(*plan) && !other_ident->fast_equals(*plan) &&
+        !other_case->fast_equals(*plan) && !other_callback->fast_equals(*plan),
+        "RefreshTable compares identifier values and catalog/function identities without merging equivalent callback bodies");
+    int expression_visits = 0;
+    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
+    check(expression_visits == 0 && mapped->fast_equals(*plan), "RefreshTable fields are not expressions");
+    bool unsupported = false;
+    try { plan->execute_collect(); }
+    catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()).find("RefreshTableExec execution is not implemented") != std::string::npos;
+    }
+    check(unsupported && catalog->calls == 0 && other_catalog->calls == 0 && callback->calls == 0 && another_function->calls == 0,
+        "RefreshTable mock neither invalidates table metadata nor invokes refresh callbacks");
+    rejects<std::invalid_argument>([&] { make<Refresh>(session, Borrow<c::TableCatalog>{}, ident, callback); });
+    rejects<std::invalid_argument>([&] { make<Refresh>(session, capability, std::shared_ptr<const c::Identifier>{}, callback); });
+    rejects<std::invalid_argument>([&] { make<Refresh>(session, capability, ident, e::UnitFunction0::Ptr{}); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -696,6 +777,7 @@ void contracts(){
     alter_namespace_set_properties_definition(session);
     create_namespace_definition(session);
     describe_namespace_definition(session);
+    refresh_table_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
