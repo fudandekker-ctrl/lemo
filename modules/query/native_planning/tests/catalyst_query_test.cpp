@@ -2,6 +2,7 @@
 #include "lemo/duckdb/types.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/string_expressions.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
@@ -2500,6 +2501,79 @@ void lateral_lp_ingress(d::Connection &connection) {
         child->missing_input().empty(),
         "nested lateral boundaries distinguish external fields from values produced inside the RHS");
 }
+void case_conversion_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression expression{ExpressionKind::TextLiteral,varchar,false};expression.name=value;
+        return std::make_shared<const BoundExpression>(std::move(expression));
+    };
+    const auto call=[&](const char *name,Expression child) -> Expression {
+        BoundExpression expression{ExpressionKind::Scalar,varchar,child->nullable};expression.name=name;expression.children={child};
+        return std::make_shared<const BoundExpression>(std::move(expression));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        const auto project=planning_cast<const c::Project>(plan);
+        check(bool(project),"case conversion remains a standard Project");
+        return planning_cast<const c::Alias>(project->project_list()[0])->child();
+    };
+    for(const auto *name:{"upper","lower"}) {
+        for(const auto &input:std::vector<Expression>{text(""),text("MotörHead"),text("ΑαΣσςω"),text("İıS̈"),null_expression(varchar)}) {
+            NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+            test::query_outputs(query,{{"converted",call(name,input)}});
+            query=decode_native_query(encode_native_query(query));
+            const auto plan=admitted_scalar_query(connection,query);const auto expression=value_of(plan);
+            validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+            const auto converted=planning_cast<const c::CaseConversionExpression>(expression);
+            check(converted && converted->binding_matches_input() && converted->nullable()==input->nullable &&
+                converted->data_type()==d::LogicalType::VARCHAR &&
+                (std::string(name)=="upper"?bool(planning_cast<const c::Upper>(expression)):bool(planning_cast<const c::Lower>(expression))),
+                "bound text call maps to the exact standard node with actual native facts");
+            const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+            const auto literal=input->kind==ExpressionKind::Null?"NULL::VARCHAR":d::Value(input->name).ToSQLString();
+            auto reference=connection.Query(std::string("SELECT ")+name+"("+literal+")");
+            check(!reference->HasError(),"independent native case-conversion reference binds");
+            const auto chunk=reference->Fetch();check(chunk && chunk->size()==1,"case-conversion reference returns one row");
+            const auto expected=chunk->GetValue(0,0);
+            check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() &&
+                (actual.IsNull() || actual.ToString()==expected.ToString()),"Unicode/empty/NULL result matches DuckDB rather than an ASCII translation");
+        }
+        auto query=test::scan_query_fixture("case_source",TableDefinition({},{{1,"s",varchar,true}}));
+        const auto column=test::query_column(query,1,"s");const auto converted=call(name,column);
+        query.native_blocks[0].filter=comparison_expression("=",converted,text("MOTÖRHEAD"));
+        query.native_blocks[0].order={{converted,false,true}};
+        test::query_outputs(query,{{"converted",converted},{"again",converted}});
+        const auto plan=admitted_scalar_query(connection,query);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        check(plan->output().size()==2 && plan->output()[0]->expr_id()!=plan->output()[1]->expr_id(),
+            "repeated case projections retain separate public output occurrences");
+        bool actual_input=false;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node){for(const auto &expression:node->expressions())
+            expression->foreach([&](const c::Expression::Ptr &child){if(const auto conversion=planning_cast<const c::CaseConversionExpression>(child))
+                actual_input|=bool(planning_cast<const c::AttributeReference>(conversion->child()));});});
+        check(actual_input,"case conversion retains actual scoped input fields in Filter/Sort/Project");
+        query.native_blocks[0].filter={};query.native_blocks[0].order.clear();
+        auto nested=call(name,call(std::string(name)=="upper"?"lower":"upper",column));test::query_outputs(query,{{"nested",nested}});
+        const auto nested_value=planning_cast<const c::CaseConversionExpression>(value_of(admitted_scalar_query(connection,query)));
+        check(nested_value && planning_cast<const c::CaseConversionExpression>(nested_value->child()),
+            "bound ingress retains both Unicode conversion occurrences for the existing optimizer to qualify");
+        // Scalar subquery contents stay deferred, with the native provider
+        // authenticated at both read boundaries before relational lowering.
+        NativeQuery scoped;scoped.native_query_version=20;scoped.native_root=2;scoped.relational=LogicalPlan{};
+        NativeQueryBlock child;child.parent=2;child.projections={{"s",text("MotörHead")}};child.output_schema={{1,"s",varchar,false}};
+        NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+        BoundExpression slot{ExpressionKind::Scalar,varchar,true};slot.name="__cspark_native_subquery";slot.integer=1;
+        root.projections={{"s",call(name,std::make_shared<const BoundExpression>(slot))}};root.output_schema={{1,"s",varchar,true}};
+        scoped.native_blocks={child,root};
+        const auto subquery_value=planning_cast<const c::CaseConversionExpression>(value_of(admitted_scalar_query(connection,scoped)));
+        check(subquery_value && subquery_value->binding_matches_input() && planning_cast<const c::ScalarSubquery>(subquery_value->child()),
+            "case provider binds scalar-subquery metadata without compiling or executing its plan");
+        auto invalid=query;test::query_outputs(invalid,{{"bad",call(name,integer_expression(7))}});
+        rejects([&]{build_readable_query(connection,invalid);},"Case conversion binding requires a resolved VARCHAR child");
+        auto extra=*call(name,column);extra.children.push_back(column);
+        test::query_outputs(invalid,{{"bad",std::make_shared<const BoundExpression>(std::move(extra))}});
+        rejects([&]{build_readable_query(connection,invalid);},"native scalar function arity");
+    }
+}
 void conditional_result_types(d::Connection &connection) {
     const auto conditional=[](bool is_case,Expression first,Expression fallback,DataType type,bool take_first=true) -> Expression {
         BoundExpression value{is_case?ExpressionKind::Case:ExpressionKind::Coalesce,type,true};
@@ -3213,7 +3287,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

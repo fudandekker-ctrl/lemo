@@ -1245,6 +1245,30 @@ BOOLEAN 条件继续要求显式成立，不复制 DuckDB parser 的隐式 BOOLE
 `catalyst_query_test.cpp` 补混合整数/DECIMAL、NULL、未选坏 Cast、公开类型拒绝
 及 scalar SUM 保宽断言源码。依用户要求未编译、未运行，不能据此宣称执行等价。
 
+<a id="bound-case-conversion"></a>
+#### UPPER/LOWER：补标准表达式的 bound 入口
+
+LP-BOUND-29 将已通过 PG 名称/ACL/类型检查的 `upper` / `lower` scalar 描述
+直接接到现有标准 `Upper` / `Lower` 和私有 native case-conversion provider。
+未新增 LP 类、协议、函数内核或 PP；原来 descriptor codec 和 DuckDB analysis
+Binder 已接受名称，两处 LP read validator 也已认证该 provider，本次补齐
+`Builder::scalar_value` 的缺失分派。要求单个已绑定 VARCHAR 参数，保实际引用
+身份、NULL 性和嵌套调用顺序；同名未知函数不能通过本已有名称准入门禁。
+
+实际读取固定 Spark 4.0.1 `stringExpressions.scala` 的两类及
+`SimplifyStringCaseConversionSuite`；采用标准 Unary/NULL-intolerant 节点结构。
+字符转换按 DuckDB 2.0.0 `caseconvert.cpp` 的 `UpperFun` / `LowerFun`，
+UTF-8 码点映射和 NULL/空串依据 `test_caseconvert.test`，不复刻 Spark JVM/ICU
+映射，也不使用旧兼容 scalar contract 的 ASCII `translate` 内核。已有 PG
+C character-classification/collation 准入条件保留，非默认 collation 和完整
+PG locale 兼容未纳入。跨 Unicode 的嵌套转换由既有 optimizer 按 native
+资格决定，入口不自行消去调用。
+
+`catalyst_query_test.cpp` 补 codec→实际 LP→双读边界、Unicode/空/NULL 的
+独立 DuckDB SQL 对照、Filter/Sort/重复 Project 身份、双层调用、scalar
+subquery 元信息及类型/arity 拒绝断言源码。依用户要求未编译或运行，
+不据下游已有 compiler 宣称 PP 已端到端支持；实际 PP 准入仍独立判断。
+
 <a id="bound-pg-lp-gaps"></a>
 #### 真实缺口与下一交付单元
 
@@ -1262,6 +1286,7 @@ BOOLEAN 条件继续要求显式成立，不复制 DuckDB parser 的隐式 BOOLE
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-29 | 已接线；UPPER/LOWER bound 入口，运行未验 | 原标准 Upper/Lower 和 native provider 直接承接注册 scalar，保 Unicode/NULL/实际字段，不新增协议/PP | codec/两读边界/Unicode 对照、重复身份、嵌套/子查询和拒绝断言源码已补；locale/完整 scalar 域仍归 LP-BOUND-07/10 |
 | LP-BOUND-28 | 已接线；CASE/COALESCE 共同结果类型，运行未验 | 标准节点的异型结果复用 native coercion 查询并在分支内 Cast；实际子查询类型参与、HUGEINT 留内部 | 混合类型/NULL/短路/拒绝及 scalar SUM 断言源码已补；simple CASE 一次求值与完整类型/表达式域仍归 LP-BOUND-07/10 |
 | LP-BOUND-27 | 已接线；LATERAL 派生输入，运行未验 | v24/ABI 保显式标记和真实左前缀；标准 LateralJoin/Subquery 承接复合与嵌套 RHS，捕获/NULL/身份由实际字段构造 | codec/ABI/分析及 LP 断言含左右域、版本/owner/前向拒绝、嵌套/复合/零列；不新增 PP，相关 VALUES/函数及完整执行仍归 LP-BOUND-03/07/10 |
 | LP-BOUND-26 | 已接线；ScalarSubquery/OuterReference 实际类型，运行未验 | 标准访问器沿实际 child/词法属性取得 native 类型，adapter 不以 PG 临时声明收窄；显式 Cast、DTO/作用域和公开桥保持 | 结构断言含 scalar SUM/消费/空域、DECIMAL、两层引用身份及坏签名/宽度/作用域；未执行子查询，通用量词及相关组合仍归 LP-BOUND-01/07/10 |

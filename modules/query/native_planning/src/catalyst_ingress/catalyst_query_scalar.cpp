@@ -10,6 +10,7 @@
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_type_coercion.hpp"
+#include "lemo/native_planning/catalyst_case_conversion.hpp"
 #include "lemo/plan/native_subquery.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
@@ -380,6 +381,13 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         }
         require(!result->check_input_data_types().is_failure(),"Catalyst ingress CASE result types are not aligned");
         return result;
+    }
+    if(value->kind==ExpressionKind::Scalar && (value->name=="upper" || value->name=="lower")) {
+        require(value->children.size()==1,"Catalyst ingress case conversion requires one operand");
+        // Keep the standard Spark node; the existing private native provider
+        // owns Unicode conversion and authenticates its actual kernel.
+        return bind_native_case_conversion(connection_,value->name=="upper"?c::CaseConversionKind::Upper:
+            c::CaseConversionKind::Lower,scalar(value->children[0],visible));
     }
     if (value->kind==ExpressionKind::Scalar && value->name=="abs") {
         require(value->children.size()==1,"Catalyst ingress ABS arity");

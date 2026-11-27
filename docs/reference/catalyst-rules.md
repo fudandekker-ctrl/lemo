@@ -1398,6 +1398,8 @@ Timestamp→Date 的日期加1用既有 DateAdd→native date-days binder→常�
 <a id="simplify-case-conversion"></a>
 ## SimplifyCaseConversionExpressions
 
+PG bound ingress 现直接生成同一标准 Upper/Lower，入口接线、Unicode 语义及未运行边界见 [LP-BOUND-29](planning-kernel.md#bound-case-conversion)；不以本节旧规则测试记录作为该入口的运行证据。
+
 [接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/simplify_case_conversion_expressions.hpp)/[实现](../../modules/query/catalyst/src/optimizer/simplify_case_conversion_expressions.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/expressions.scala:1128–1139`。实际核读该完整 object、stringExpressions.scala 的 Upper/Lower，以及真正的 SimplifyStringCaseConversionSuite 全部90行（不是同名规则 Suite 文件）；未运行 JVM suites。保留 plan 向下、expression 向上、两层 UPPER_OR_LOWER 剪枝/同一 ruleId 和源 Once 批次，四种 Upper/Lower 嵌套形状均由原模式承接。
 
 必要 native 差异已有真实反例：DuckDB 的 `upper(lower('İ'))` 与 `upper('İ')` 可不同，`lower(upper('ı'))`、`lower(upper('ς'))` 同样不能无条件删除内层。固定 caseconvert.cpp 按 codepoint 使用 utf8proc 简单映射，不能照搬 Spark CollationSupport 的 JVM/ICU/locale 值转换。源 suite 四个案例只比较计划，不证明这些 native Unicode 等式。
