@@ -102,11 +102,12 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
              value->kind == ExpressionKind::Coalesce ||
              (value->kind == ExpressionKind::Scalar && (value->name=="null_if" || value->name=="least" || value->name=="greatest")));
         // PG FuncExpr does not carry a NUMERIC result typmod. Its default
-        // DECIMAL(38,0) description is provisional; the analyzed native Floor
+        // DECIMAL(38,0) description is provisional; the analyzed native rounding
         // result and the separate explicit/public Cast retain their own types.
-        const bool provisional_floor_decimal=value->kind==ExpressionKind::Scalar && value->name=="floor" &&
+        const bool provisional_rounding_decimal=value->kind==ExpressionKind::Scalar &&
+            (value->name=="floor" || value->name=="ceil" || value->name=="ceiling") &&
             declared==d::LogicalType::DECIMAL(38,0) && result->data_type().id()==d::LogicalTypeId::DECIMAL;
-        require(wide_integer_result || provisional_floor_decimal || result->data_type().EqualsIncludingCollation(declared),
+        require(wide_integer_result || provisional_rounding_decimal || result->data_type().EqualsIncludingCollation(declared),
             "Catalyst ingress scalar type disagrees with PG descriptor");
     }
     return result;
@@ -525,6 +526,12 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         // owns Unicode conversion and authenticates its actual kernel.
         return bind_native_case_conversion(connection_,value->name=="upper"?c::CaseConversionKind::Upper:
             c::CaseConversionKind::Lower,scalar(value->children[0],visible));
+    }
+    if(value->kind==ExpressionKind::Scalar && (value->name=="ceil" || value->name=="ceiling")) {
+        require(value->children.size()==1,"Catalyst ingress CEIL/CEILING arity");
+        const auto node=c::NodeFactory<c::Ceil>::make(access,scalar(value->children[0],visible));
+        node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
+        return bind_native_unary_math(connection_,node);
     }
     if(value->kind==ExpressionKind::Scalar && value->name=="floor") {
         require(value->children.size()==1,"Catalyst ingress FLOOR arity");

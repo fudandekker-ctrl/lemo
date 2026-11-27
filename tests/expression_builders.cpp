@@ -154,9 +154,7 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
         if(contract.family==ScalarFamily::NumericSign) {
             // Existing LocalPlan SIGN result ABI is an explicit compatibility cast.
             result=args[0]->type;if(result.kind==TypeKind::Decimal)result.scale=0;
-        } else if(name!="floor" && (args[0]->type.kind==TypeKind::SmallInt || args[0]->type.kind==TypeKind::Integer || args[0]->type.kind==TypeKind::BigInt))
-            result=args[0]->type; // Retained legacy CEIL identity; FLOOR uses actual native overload resolution.
-        else result=scalar_signature(contract.native_name,args).result;
+        } else result=scalar_signature(contract.native_name,args).result;
     }else if(contract.family==ScalarFamily::Modulo){
         for(const auto &arg:args)require(numeric(arg->type) && arg->type.kind!=TypeKind::Float && arg->type.kind!=TypeKind::Double,"MOD requires integer or DECIMAL");
         result=common_numeric_type(args[0]->type,args[1]->type);for(auto &arg:args)arg=cast_expression(arg,result);

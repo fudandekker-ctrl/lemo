@@ -1399,13 +1399,43 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+
+<a id="bound-ceil"></a>
+#### CEIL/CEILING：标准 Ceil 与显示别名
+
+LP-BOUND-42 将 PG 已有 `ceil` / `ceiling` scalar 描述接到同一标准 Ceil 节点
+与既有 unary-math provider。FUNC_ALIAS tag 保原调用名，绑定和 clone 后
+pretty_name 仍为相应别名，func_name 和真实计算保持 ceil。两处 read/compiler
+已有对应资格，未新增 LP/PP、协议、函数内核或初始化执行阶段。
+
+实际核读固定 Spark 4.0.1 `mathExpressions.scala::Ceil` 及 MathExpressionsSuite
+的 ceil 主题，保具体 UnaryMath 结构。固定 DuckDB 2.0.0 `numeric.cpp::CeilFun/
+CeilOperator/CeilDecimalOperator/GenericRoundFunctionDecimalResolveTypes` 与
+`test_floor_ceil.test` 是类型和值依据，`functions.json` 明定 ceiling 为 ceil
+别名。无 integral overload，输入转换由原生 binder 决定，不能把整数调用
+直接消去；FLOAT/DOUBLE 保浮点结果、DECIMAL 保原 width/scale0，不采用
+Spark LONG/Decimal p−s+1 的计算类型。测试构造 helper 的 NumericIntegral
+统一用实际 native signature；不再保 CEIL 的旧整数恒等假设。
+
+沿 LP-BOUND-41 的 PG `pg_proc.dat` / `exprTypmod(FuncExpr)` 证据，仅将
+ceil/ceiling 加入通用 DECIMAL(38,0) 占位识别；实际原生 DECIMAL 结果独立保留，
+外层显式 Cast 和最终输出 Schema 强校验不变，不放宽其它函数或固定类型
+不匹配。别名只影响显示，不改已冻结 provider 的 kind、输入、输出及环境身份。
+
+断言源码对两个入口补 ABI/codec/analysis、别名/clone、多 numeric 类型、
+NULL/NaN/Infinity/负零、原生 SQL 类型和值、动态 Decimal、混合 COALESCE、
+通用 NUMERIC 与外部 Cast、最终类型拒绝、Scalar SUM/HUGEINT 真实输入与
+子查询不提前编译，以及参数/文本类型拒绝。依用户要求未编译/运行任何
+测试或真实 PG/PP；其它数学函数/完整类型与运行认证继续留 LP-BOUND-07/10，
+父目标未关闭。
+
 <a id="bound-floor"></a>
 #### FLOOR：原生返回类型与 NUMERIC 声明边界
 
 LP-BOUND-41 将 PG 已有 `floor` scalar 描述接到标准 Floor 与已有 unary-math
 provider；read/compiler 的原生定义资格和恢复路径复用，无新 LP/PP、wire、
 计算内核或参数求值。测试构造 helper 的 FLOOR 不再把 signed integral 当
-恒等式，而由实际 native signature 提供结果；CEIL 的旧 helper 未在本项改动。
+恒等式，而由实际 native signature 提供结果；CEIL 配对接线及 helper 续接见 LP-BOUND-42。
 
 实际核读固定 Spark 4.0.1 `mathExpressions.scala::Floor` / MathExpressionsSuite
 的 floor 断言，保具体 UnaryMath 节点/child/复制等结构。计算按固定 DuckDB
@@ -1418,17 +1448,17 @@ FLOAT/DOUBLE 保浮点结果（包括 native NaN/Infinity/负零），DECIMAL �
 固定 PG 17.4 `pg_proc.dat` 有 float8/numeric 两个 FLOOR 重载；
 `nodeFuncs.c::exprTypmod(FuncExpr)` 只识别 length-coercion，普通函数结果
 无 typmod。当前 ABI 把未限定 NUMERIC 记作 DECIMAL(38,0)。因此 scalar
-接缝仅对“floor + 该通用描述 + 实际原生 DECIMAL 结果”保 provider 的真实
+接线对“floor + 该通用描述 + 实际原生 DECIMAL 结果”保 provider 的真实
 类型；外层显式 Cast 和最终输出 Schema 继续独立校验。没有把实际 DECIMAL
 强行改成 38,0，也没有放宽普通固定类型不匹配；直接伪装最终 38,0 而没有
-显式转换的描述仍拒绝。其它函数的未限定 NUMERIC 域未因此开放。
+显式转换的描述仍拒绝。未登记函数的未限定 NUMERIC 域未因此开放；CEIL/CEILING 的同类占位接线另见 LP-BOUND-42。
 
 断言源码补 codec/analysis、FLOAT/DOUBLE/DECIMAL、零尺度/大数/整数、NULL/
 NaN/Infinity/负零的独立原生 SQL 类型和值对照、动态 Decimal/异型 COALESCE、
 Scalar SUM 的实际 HUGEINT 输入及不提前编译子查询、PG ABI 的 provisional
 NUMERIC 与外部 Cast 区分、固定输出不匹配拒绝和参数/类型拒绝。依用户要求
 未编译/运行任何测试或真实 PG/PP；原 unary-math 旧证据不认证本次 bound
-入口。CEIL/完整函数类型/输出与运行认证继续留 LP-BOUND-07/10，父目标未关闭。
+入口。完整函数类型/输出与运行认证继续留 LP-BOUND-07/10，父目标未关闭。
 
 <a id="bound-chr"></a>
 #### CHR：Unicode codepoint 与原生整数参数准入
@@ -1710,6 +1740,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-42 | 已接线；CEIL/CEILING 标准 Ceil，运行未验 | 原生类型/转换与通用 NUMERIC 占位适配，别名经 tag 保留；最终输出仍严格校验 | 双入口 ABI/codec/analysis/别名/多类型/特殊值/动态与宽 SUM 子查询断言源码已补；完整函数/类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-41 | 已接线；FLOOR 标准节点与原生结果，运行未验 | 保浮点/Decimal native 结果和真实输入；仅识别 FLOOR 通用 NUMERIC 占位，显式 Cast/最终输出仍独立校验 | ABI/codec/analysis/多类型/NULL/非有限/动态/混合与宽 SUM 子查询断言源码已补；其它数学函数/完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-40 | 已接线；CHR codepoint 标准节点入口，运行未验 | 原生 INTEGER overload、字面量转换资格与显式 Cast；保 VARCHAR 计算类型，普通宽列不窄化 | ABI/codec/analysis/Unicode/NUL/NULL/错误/动态/字面量与子查询组合断言源码已补；完整类型、输出与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-39 | 已接线；ASCII 标准节点入口，运行未验 | PG 名称/scalar 合同接既有 Ascii/provider，保 VARCHAR→INTEGER 和 codepoint/NULL 语义 | ABI/codec/analysis/Unicode/空/NUL/动态及拒绝断言源码已补；CHR、完整函数/类型和执行仍归 LP-BOUND-07/10 |

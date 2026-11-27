@@ -54,6 +54,17 @@ int main(){
             check(value->kind==ExpressionKind::Cast && value->type==DataType{TypeKind::Decimal,9,0} && value->children[0]->name=="floor" && value->children[0]->type==DataType{TypeKind::Decimal,38,0},
                 "FLOOR ABI separates PG FuncExpr provisional NUMERIC from its explicit public result typmod");
         }
+        for(const auto *alias:{"ceil","ceiling"}) {
+            LemoPgExpr number{LEMO_PG_DECIMAL,1,0,0,0,"-1.25",nullptr};number.precision=9;number.scale=2;
+            const LemoPgExpr *args[]={&number};LemoPgExpr ceil{LEMO_PG_SCALAR,1,0,0,1,alias,args};
+            const LemoPgExpr *outer_args[]={&ceil};LemoPgExpr cast{LEMO_PG_CAST,1,0,0,1,nullptr,outer_args};cast.precision=9;
+            LemoPgField field{1,1,9,0,1,"v"};LemoPgOutput target{"v",&cast};LemoPgNativeBlock block{};
+            block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
+            const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks[0].projections[0].expression;
+            check(value->kind==ExpressionKind::Cast && value->type==DataType{TypeKind::Decimal,9,0} && value->children[0]->name==alias && value->children[0]->type==DataType{TypeKind::Decimal,38,0},
+                "CEIL/CEILING ABI separates PG FuncExpr provisional NUMERIC from its explicit public result typmod");
+        }
         {
             LemoPgExpr number{LEMO_PG_INTEGER,5,0,0,0,"128512",nullptr};const LemoPgExpr *args[]={&number};
             LemoPgExpr call{LEMO_PG_SCALAR,3,0,0,1,"chr",args};LemoPgField field{1,3,0,0,1,"v"};LemoPgOutput target{"v",&call};
