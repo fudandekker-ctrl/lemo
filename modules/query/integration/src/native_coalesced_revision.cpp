@@ -9,6 +9,7 @@
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/native_preparations.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
+#include "lemo/master/adaptive_planning.hpp"
 #include "lemo/master/native_job.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
 #include <algorithm>
