@@ -46,6 +46,17 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
     d::vector<d::unique_ptr<d::Expression>> arguments;
     for (size_t index = 0; index < types.size(); ++index)
         arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[index].native_type, index));
+    if (name == "kurtosis_pop") {
+        if (types.size() != 1 || !types[0].native_type.IsNumeric())
+            throw std::invalid_argument("native population Kurtosis requires one prepared numeric value");
+        d::unique_ptr<d::BoundAggregateExpression> result;
+        connection.context->RunFunctionInTransaction([&] {
+            auto builtin = d::KurtosisPopFun::GetFunction();
+            builtin.SetName(name);
+            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
+        });
+        return result;
+    }
     if (name == "avg") {
         if (types.size() != 1) throw std::invalid_argument("native Average requires one prepared value");
         d::unique_ptr<d::BoundAggregateExpression> result;
@@ -216,7 +227,8 @@ d::unique_ptr<d::BoundAggregateExpression> bind_statistical_template(d::Connecti
                 name=="var_samp"?d::VarSampFun::GetFunction():
                 name=="var_pop"?d::VarPopFun::GetFunction():
                 name=="covar_samp"?d::CovarSampFun::GetFunction():
-                name=="covar_pop"?d::CovarPopFun::GetFunction():d::CorrFun::GetFunction();
+                name=="covar_pop"?d::CovarPopFun::GetFunction():
+                name=="kurtosis_pop"?d::KurtosisPopFun::GetFunction():d::CorrFun::GetFunction();
             builtin.SetName(name);
             result=d::FunctionBinder(*connection.context).BindAggregateFunction(builtin,std::move(arguments));
         }
@@ -572,7 +584,7 @@ bool native_statistical_combinable(d::Connection &connection,const c::AggregateF
     const auto &name=definition->name();
     const bool pair=name=="covar_pop" || name=="covar_samp" || name=="corr";
     const bool single=name=="sum" || name=="avg" || name=="stddev_pop" || name=="stddev_samp" ||
-        name=="var_pop" || name=="var_samp";
+        name=="var_pop" || name=="var_samp" || name=="kurtosis_pop";
     if((!pair && !single) || native->children().size()!=(pair?size_t(2):size_t(1)))return false;
     for(const auto &argument:definition->argument_types())if(!argument.native_type.IsNumeric())return false;
     // Source Sum/Average/CentralMomentAgg/Covariance/PearsonCorrelation all
@@ -782,6 +794,11 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_ca
         native_extremum_by_aggregate(name) ? ResultPolicy::PreserveFirstOfTwo :
             name == "min" || name == "max" || native_bitwise_aggregate(name) ?
             ResultPolicy::PreserveArgument : ResultPolicy::BoundType,true);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_kurtosis(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
+    // Fixed Spark Kurtosis evaluates n*M4/(M2*M2)-3: use the native
+    // population kernel, not DuckDB's bias-corrected sample kurtosis.
+    return bind_function(connection,{std::move(child)},"kurtosis_pop",ResultPolicy::BoundType);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
     return bind_function(connection, {std::move(child)}, "sum", ResultPolicy::BoundType);
