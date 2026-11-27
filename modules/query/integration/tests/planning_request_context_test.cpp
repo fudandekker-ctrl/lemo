@@ -22,10 +22,13 @@ void contracts() {
         return util::CallSite{"actual caller", "actual caller stack"};
     });
     auto conf = std::make_shared<SQLConf>();
+    LogContext diagnostic;diagnostic.request_id="captured-request";
+    CompilationDiagnosticScope diagnostic_scope(diagnostic);
     auto unbound = PlanningRequestContext::capture(context, conf);
     check(!util::ThreadContext::is_bound(), "temporary caller root is released");
     {
         auto active = unbound.activate();
+        check(CompilationDiagnosticScope::context().request_id=="captured-request", "planning owner retains captured diagnostic identity");
         check(context->get_call_site() == util::CallSite{"actual caller", "actual caller stack"},
             "fallback callsite is captured before owner handoff");
         check(SQLConf::get() == conf, "scope retains actual SQLConf identity");
@@ -34,6 +37,8 @@ void contracts() {
     check(!util::ThreadContext::is_bound(), "owner request unbinds after success");
     util::DynamicVariable<int> dynamic(0);
     auto make_request = [&](const std::string &name, int value) {
+        LogContext diagnostic;diagnostic.request_id=name;
+        CompilationDiagnosticScope diagnostic_scope(diagnostic);
         auto root = util::ThreadContext::bind_root();
         context->set_local_property("request", name);
         context->set_call_site(util::CallSite{name, name + " stack"});
@@ -53,6 +58,7 @@ void contracts() {
         try {
             auto scope = request.first.activate();
             check(SQLConf::get() == request.second, "per-request SQLConf identity");
+            check(CompilationDiagnosticScope::context().request_id==name,"each captured diagnostic request remains distinct");
             check(context->get_local_property("request") == name, "local properties are deep copied");
             check(dynamic.value() == value, "real inheritable DynamicVariable reaches owner");
             check(context->get_call_site() == util::CallSite{name, name + " stack"}, "caller callsite reaches owner");
@@ -61,6 +67,7 @@ void contracts() {
         } catch (const std::runtime_error &error) {
             if (!fail || std::string(error.what()) != "expected body failure") throw;
         }
+        check(CompilationDiagnosticScope::context().request_id=="captured-request","caller diagnostic identity restores after each request");
         check(!util::ThreadContext::is_bound(), "owner unbinds on normal and exceptional exit");
         check(SQLConf::get() == outside, "owner SQLConf restores on normal and exceptional exit");
     };
@@ -69,7 +76,9 @@ void contracts() {
     verify(first, "first", 11, false);
     execution::PlanningOwnerExecutor executor;
     executor.invoke([&] {
+        check(CompilationDiagnosticScope::context().request_id.empty(),"owner executor starts without caller diagnostic TLS");
         auto outer = first.first.activate();
+        check(CompilationDiagnosticScope::context().request_id=="first","owner receives captured diagnostic identity");
         const auto original = context->get_local_properties();
         executor.invoke([&] {
             auto inner = PlanningRequestContext::activate_current(context, second.second);

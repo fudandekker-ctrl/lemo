@@ -17,6 +17,15 @@ from run_tests import parser
 
 
 class StageContracts(unittest.TestCase):
+    def test_native_execute_only_reaches_remote_workflow(self):
+        from run_tests import main
+        with patch('nightly_native_tests.workflow', return_value=0) as workflow:
+            self.assertEqual(main(['--nightly', '--nightly-check-tests',
+                'native_optimizer_read', '--execute-only']), 0)
+        self.assertTrue(workflow.call_args.args[1].execute_only)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main(['--nightly', '--execute-only']), 2)
+
     def test_optimization_is_explicit_and_reset_when_omitted(self):
         from run_tests import optimization_arguments
         chosen = parser().parse_args(['--build-type', 'Release', '--optimization', 'O2'])

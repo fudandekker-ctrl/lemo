@@ -387,6 +387,7 @@ def preview_cspark_once(directory, baseline):
     directory, baseline = Path(directory).resolve(), Path(baseline).resolve()
     config = read(directory/'nightly-config.json')
     single = read(directory/'cspark-single-round.json')
+    skipped = config.get('skip_oracle', False)
     previous = read(baseline/'nightly-config.json')
     validate_config(previous)
     if single.get('status') != 'complete' or single.get('main_commit') != config['main_commit']:
@@ -439,8 +440,8 @@ def preview_cspark_once(directory, baseline):
     rows = []
     for item in single['queries']:
         q = item['query']
-        ref = read(directory/'oracle'/('q%d.json' % q))
-        actual = read(directory/'results'/('q%d-r0-actual.json' % q))
+        ref = {'status': 'skipped'} if skipped else read(directory/'oracle'/('q%d.json' % q))
+        actual = None if skipped else read(directory/'results'/('q%d-r0-actual.json' % q))
         samples, checks, oracle_checks = [], [], []
         for round_id in (1, 2, 3):
             prefix = 'q%d-r%d' % (q, round_id)
@@ -467,7 +468,7 @@ def preview_cspark_once(directory, baseline):
         rows.append({'query': q,
             'cspark': {'success': item['cspark']['status'] == 'succeeded', 'seconds': item['cspark']['seconds'], 'samples': [item['cspark']]},
             'spark': {'success': all(v['status'] == 'succeeded' for v in samples), 'seconds': statistics.mean(v['seconds'] for v in samples), 'samples': samples},
-            'checks': aggregate(checks), 'oracle_checks': item['check']['comparison_ok'] if item['check']['status'] == 'compared' else None,
+            'checks': aggregate(checks), 'oracle_checks': item['check']['comparison_ok'] if not skipped and item['check']['status'] == 'compared' else None,
             'spark_oracle_checks': aggregate(oracle_checks)})
     provenance = {'directory': str(baseline), 'time': previous['nightly']['time'],
                   'main_commit': previous['main_commit'], 'rounds': [1, 2, 3], 'files': files}
@@ -480,6 +481,10 @@ def preview_cspark_once(directory, baseline):
     metadata['procedure'] = ['cspark 本次执行 99 SQL 各一次，无独立预热；同文件 oracle 对照',
         'Spark 复用记录在 spark_reuse 的原始 R1–R3；按实际结果重新计算双引擎及 Spark/oracle 比较',
         '未运行新的 Spark SQL；不补造 cspark 其他轮次；非完整 nightly，不自动归档']
+    if skipped:
+        metadata['procedure'] = ['cspark 本次执行 99 SQL 各一次，无独立预热；按要求跳过 oracle',
+            'Spark 复用原始 R1–R3；oracle 与双引擎结果比较均未验证（缺少本轮顺序语义证据）',
+            '未运行新的 Spark SQL；非完整 nightly，不自动归档']
     totals = []
     for size in (65, 91, 99):
         ids = metadata['cohorts'][str(size)]

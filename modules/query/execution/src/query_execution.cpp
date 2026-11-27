@@ -1,3 +1,4 @@
+#include "lemo/common/compilation_diagnostic_scope.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/execution/expand_exec.hpp"
@@ -664,6 +665,7 @@ PlanningBorrow<const QueryExecution::NativeBatchProfile> QueryExecution::native_
     });
 }
 QueryExecution::LogicalPtr QueryExecution::analyzed() const {
+    return lemo::diagnose_compilation("lp.analysis",__FILE__,__LINE__,[&] { return "QueryExecution"; },[&]() -> LogicalPtr {
     return analyzed_.get([&] {
         try {
             auto plan = execute_phase(c::QueryPlanningTracker::analysis, [&] {
@@ -676,8 +678,11 @@ QueryExecution::LogicalPtr QueryExecution::analyzed() const {
         catch (const lemo::Cancelled &) { throw; }
         catch (...) { tracker()->set_analysis_failed(logical()); throw; }
     });
+
+    });
 }
 QueryExecution::LogicalPtr QueryExecution::command_executed() const {
+    return lemo::diagnose_compilation("lp.command",__FILE__,__LINE__,[&] { return "QueryExecution"; },[&]() -> LogicalPtr {
     return command_executed_.get([&]() -> LogicalPtr {
         switch (command_execution_mode()) {
         case CommandExecutionMode::NonRoot:
@@ -687,22 +692,31 @@ QueryExecution::LogicalPtr QueryExecution::command_executed() const {
         }
         throw std::logic_error("invalid CommandExecutionMode");
     });
+
+    });
 }
 QueryExecution::LogicalPtr QueryExecution::normalized() const {
+    return lemo::diagnose_compilation("lp.normalize",__FILE__,__LINE__,[&] { return "QueryExecution"; },[&]() -> LogicalPtr {
     return normalized_.get([&] {
         auto current_tracker = tracker();
         return normalize(*session(), command_executed(), &*current_tracker, log_settings());
     });
+
+    });
 }
 QueryExecution::LogicalPtr QueryExecution::with_cached_data() const {
+    return lemo::diagnose_compilation("lp.cache",__FILE__,__LINE__,[&] { return "QueryExecution"; },[&]() -> LogicalPtr {
     return cached_.get([&] {
         auto active = session()->activate_query();
         if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
         assert_analyzed(); assert_supported();
         return require_logical(session()->use_cached_data(normalized()->clone()));
     });
+
+    });
 }
 QueryExecution::LogicalPtr QueryExecution::optimized_plan() const {
+    return lemo::diagnose_compilation("lp.optimize",__FILE__,__LINE__,[&] { return "QueryExecution"; },[&]() -> LogicalPtr {
     return optimized_.get([&] {
         assert_command_executed();
         return execute_phase(c::QueryPlanningTracker::optimization, [&] {
@@ -712,16 +726,22 @@ QueryExecution::LogicalPtr QueryExecution::optimized_plan() const {
             return plan;
         });
     });
+
+    });
 }
 QueryExecution::PhysicalPtr QueryExecution::spark_plan() const {
+    return lemo::diagnose_compilation("pp.plan",__FILE__,__LINE__,[&] { return "QueryExecution"; },[&]() -> PhysicalPtr {
     return spark_.get([&] {
         assert_optimized();
         return execute_phase(c::QueryPlanningTracker::planning, [&] {
             return create_spark_plan(*require(planner(), "SparkPlanner unavailable"), optimized_plan()->clone());
         });
     });
+
+    });
 }
 QueryExecution::PhysicalPtr QueryExecution::executed_plan() const {
+    return lemo::diagnose_compilation("pp.prepare",__FILE__,__LINE__,[&] { return "QueryExecution"; },[&]() -> PhysicalPtr {
     return executed_.get([&] {
         assert_optimized();
         auto plan = execute_phase(c::QueryPlanningTracker::planning, [&] {
@@ -735,8 +755,11 @@ QueryExecution::PhysicalPtr QueryExecution::executed_plan() const {
         tracker()->set_ready_for_execution();
         return plan;
     });
+
+    });
 }
 PlanningRDD::Ptr QueryExecution::to_rdd() const {
+    return lemo::diagnose_compilation("rdd.build",__FILE__,__LINE__,[&] { return "QueryExecution"; },[&]() -> PlanningRDD::Ptr {
     return rdd_.get([&]() -> PlanningRDD::Ptr {
         auto plan = executed_plan();
         const auto profile = native_batch_profile();
@@ -754,6 +777,8 @@ PlanningRDD::Ptr QueryExecution::to_rdd() const {
         auto conf = require(session()->sql_conf(), "SQLConf unavailable");
         auto access = CurrentAccess::get();
         return access.cast<const PlanningRDD>(c::NodeFactory<SQLPlanningRDD>::make(access, parent, *conf));
+    });
+
     });
 }
 void QueryExecution::Trace(cppgc::Visitor *visitor) const {

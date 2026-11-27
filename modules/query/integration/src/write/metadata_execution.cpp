@@ -3,6 +3,7 @@
 #include "lemo/plan/statement.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/write_execution.hpp"
+#include "lemo/plan/statement.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/protocol/task.hpp"
 #include "lemo/storage/immutable_file.hpp"

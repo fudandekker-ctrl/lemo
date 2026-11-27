@@ -87,6 +87,10 @@ class NightlyReport(unittest.TestCase):
             self.assertIsNone(report['oracle_matched'])
             self.assertEqual(report['queries'][0]['oracle_status'], 'skipped')
             self.assertIsNone(report['queries'][0]['check']['comparison_ok'])
+            config.update(mode='cspark-single-round', skip_oracle=True)
+            report = assemble_cspark_once(directory, config, render_preview=False)
+            self.assertIsNone(report['oracle_matched'])
+            self.assertEqual(report['queries'][0]['oracle_status'], 'skipped')
 
 
 
@@ -1210,6 +1214,17 @@ class AllocationReporting(unittest.TestCase):
             preview_cspark_once(current,baseline)
             self.assertTrue((current/'nightly.html').is_file())
             self.assertTrue((current/'spark-reuse/manifest.json').is_file())
+            config['skip_oracle'] = True
+            write(current/'nightly-config.json', config)
+            for path in (current/'oracle').iterdir():
+                path.unlink()
+            report = preview_cspark_once(current, baseline)
+            self.assertTrue(all(row['checks'] is None and row['oracle_checks'] is None
+                                and row['spark_oracle_checks'] is None for row in report['queries']))
+            self.assertIn('跳过 oracle', (current/'nightly.html').read_text())
+            config.pop('skip_oracle')
+            for q in range(1, 100):
+                write(current/'oracle'/('q%d.json'%q), dict(status='succeeded', rows=[[str(q)]], types=['BIGINT'], ordered=False))
             previous['nightly']['environment']['images']['build'] = 'previous-builder'
             config['nightly']['environment']['images']['build'] = 'current-builder'
             write(baseline/'nightly-config.json',previous)

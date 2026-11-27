@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include <sstream>
+#include "lemo/common/compilation_diagnostic_scope.hpp"
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/rules/query_execution_metering.hpp"
 #include "lemo/catalyst/query_planning_tracker.hpp"
@@ -174,6 +175,8 @@ public:
             bool more = true;
             while (more) {
                 for (const auto &rule : batch.rules) {
+                    lemo::diagnose_compilation("rule.apply",__FILE__,__LINE__,
+                        [&] { return "batch="+batch.name+" rule="+(rule?rule->rule_name():std::string("null"))+" iteration="+std::to_string(iteration); },[&] {
                     if (!rule) throw std::invalid_argument("null Catalyst rule");
                     const auto start = std::chrono::steady_clock::now();
                     auto result = rule->apply(current);
@@ -195,6 +198,8 @@ public:
                     meter.inc_num_execution(rule->rule_name());
                     if (tracker) tracker->record_rule_invocation(rule->rule_name(), time, effective);
                     current = std::move(result);
+
+                    });
                 }
                 ++iteration;
                 // Preserve upstream ordering: exceeding the limit is considered

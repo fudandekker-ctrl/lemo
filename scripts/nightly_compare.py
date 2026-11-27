@@ -82,7 +82,8 @@ def assemble_cspark_once(directory, config, *, render_preview=True):
     """A reduced observation, deliberately separate from the nightly schema/history."""
     directory = Path(directory)
     read = lambda p: json.loads(p.read_text())
-    skipped = config.get('mode') == 'cspark-trace' and config.get('trace_skip_oracle')
+    skipped = ((config.get('mode') == 'cspark-trace' and config.get('trace_skip_oracle'))
+               or (config.get('mode') == 'cspark-single-round' and config.get('skip_oracle')))
     items = []
     for q in config.get('queries', range(1, 100)):
         prefix = 'q%d-r0' % q

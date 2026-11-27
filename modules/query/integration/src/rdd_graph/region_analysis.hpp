@@ -7,7 +7,7 @@ namespace lemo::native_rdd_execution_detail {
 using BatchRDD = rdd::RDD<duckdb::DataChunk>;
 RequestedRead locate_read(const e::PlanningBorrow<const NativeBatchPlanningRDD> &root,
         const std::vector<Region> &lineage, const NativeRDDPath &path);
-void require(bool value, const char *message);
+void require(bool value, const char *message, const char *file=__builtin_FILE(), int line=__builtin_LINE());
 void unmaterialized(const std::shared_ptr<BatchRDD> &node);
 void one_to_one(const std::shared_ptr<BatchRDD> &child, const std::shared_ptr<BatchRDD> &parent);
 void unmaterialized(NativeBatchPlanningRDD::Ptr node);

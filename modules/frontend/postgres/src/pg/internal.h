@@ -54,6 +54,8 @@ extern bool lemo_pg_control_command;
 extern char *lemo_master_endpoint;
 extern int lemo_partition_count, lemo_batch_rows, lemo_batch_bytes;
 void lemo_pg_unsupported(const char *message) pg_attribute_noreturn();
+void lemo_pg_unsupported_at(const char *message,const char *file,const char *function,int line) pg_attribute_noreturn();
+#define lemo_pg_unsupported(message) lemo_pg_unsupported_at(message,__FILE__,__func__,__LINE__)
 void lemo_pg_abi_error(const LemoPgError *error) pg_attribute_noreturn();
 void lemo_pg_wait_fd(int fd);
 bool lemo_pg_mapped(Oid relid);

@@ -18,6 +18,7 @@
 #include "lemo/native_planning/catalyst_optimizer_settings.hpp"
 #include "lemo/catalyst/analysis/function_registry.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
 #include "lemo/native_planning/catalyst_concat.hpp"
@@ -28,6 +29,9 @@
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/plans/logical/return_answer.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
@@ -156,6 +160,66 @@ struct Fixture {
 };
 LP project(c::Expression::Ptr expression, const LP &input) {
     return node<c::Project>(c::Project::ProjectList{node<c::Alias>(std::move(expression), "result")}, input);
+}
+void optimizer_diagnostic_contract(Fixture &f) {
+    std::vector<std::string> records;
+    LogContext context;context.request_id="optimizer-diagnostic-request";
+    CompilationDiagnosticScope scope(context,[&](LogRecord record) {records.push_back(record.str());});
+    const auto plan=node<c::ReturnAnswer>(f.scan());
+    for (const auto phase : {c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After}) {
+        rejects<c::UnsupportedOptimizerPath>([&] {validate_native_optimizer_read_plan(*f.connection,plan,phase);});
+        const auto &record=records.back();
+        check(record.find("node=ReturnAnswer")!=std::string::npos &&
+            record.find(phase==c::OptimizerReadPhase::Before?"phase=before":"phase=after")!=std::string::npos &&
+            record.find("source_line")!=std::string::npos && record.find("optimizer-diagnostic-request")!=std::string::npos,
+            "native rejection identifies actual node, phase, source and request");
+    }
+    check(records.size()==2,"recursive plan checking emits one diagnostic per failure");
+}
+void subquery_optimizer_boundary(Fixture &f) {
+    const auto input=f.scan();
+    const auto child=project(input->output().front(),input);
+    const auto optimizer=node<e::SparkOptimizer>(f.manager,f.session,f.extensions,f.settings());
+    // Spark OptimizeSubqueries invokes this exact recursive optimizer entry.
+    // Both boundary modes remain wrappers; they grant no outer scope.
+    for (const bool correlated : {false,true}) {
+        const auto boundary=node<c::Subquery>(child,correlated);
+        validate_native_optimizer_read_plan(*f.connection,boundary,c::OptimizerReadPhase::Before);
+        const auto optimized=optimizer->execute(boundary);
+        const auto result=cast_node<const c::Subquery>(optimized);
+        check(result && result->correlated()==correlated,"recursive optimizer retains Subquery boundary metadata");
+        validate_native_optimizer_read_plan(*f.connection,optimized,c::OptimizerReadPhase::After);
+        for (const auto phase : {c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After}) {
+            rejects<c::UnsupportedOptimizerPath>([&] {
+                validate_native_optimizer_read_plan(*f.connection,
+                    node<c::Subquery>(node<c::ReturnAnswer>(result->child()),correlated),phase);
+            });
+            rejects<std::invalid_argument>([&] {
+                const auto outside=node<c::AttributeReference>("outside",d::LogicalType::BIGINT,false);
+                validate_native_optimizer_read_plan(*f.connection,
+                    node<c::Subquery>(project(node<c::OuterReference>(outside),result->child()),correlated),phase);
+            });
+            rejects<std::invalid_argument>([&] {
+                validate_native_optimizer_read_plan(*f.connection,
+                    project(result->output().front(),result),phase);
+            });
+        }
+    }
+    // Exercise the production rule, not only a hand-made boundary. The
+    // original child contains an unprepared source that must be optimized.
+    const auto scalar=node<c::ScalarSubquery>(child);
+    const auto expression_plan=project(scalar,node<c::OneRowRelation>());
+    const auto rule=node<c::Optimizer::OptimizeSubqueries>(*optimizer);
+    const auto rewritten=rule->apply(expression_plan);
+    bool found=false;
+    rewritten->expressions().front()->foreach([&](const c::Expression::Ptr &expression) {
+        if (const auto sub=cast_node<const c::ScalarSubquery>(expression)) {
+            found=true;
+            check(!cast_node<const c::Subquery>(sub->plan()),"OptimizeSubqueries consumes its temporary boundary");
+            validate_native_optimizer_read_plan(*f.connection,sub->plan(),c::OptimizerReadPhase::After);
+        }
+    });
+    check(found,"OptimizeSubqueries retains the scalar expression");
 }
 PlanningBorrow<const c::Window> ranking_window(d::Connection &connection,const LP &input,
         bool partitioned=false,bool raw=false,bool wrong_frame=false) {
@@ -1712,17 +1776,22 @@ void factory_lifetime_contract(e::PlanningHeapHost &heap,bool ansi){
 }
 
 } // namespace
-int main() {
+int main(int argc, char **argv) {
     try {
+        const bool subquery_only=argc==2 && std::string(argv[1])=="--subquery-boundary";
+        const bool diagnostics_only=argc==2 && std::string(argv[1])=="--diagnostics";
+        if (argc!=1 && !subquery_only && !diagnostics_only) throw std::invalid_argument("unknown optimizer test selection");
         e::PlanningHeapHost heap;d::DuckDB database(nullptr);
         for (const bool ansi : {false, true}) {
             heap.invoke([&](PlanningOwnerAccess &){
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
+            if (diagnostics_only) { optimizer_diagnostic_contract(fixture); return; }
+            if (subquery_only) { subquery_optimizer_boundary(fixture); return; }
             original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); case_conversion_default_profile(fixture); combine_concats_default_profile(fixture); like_simplification_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
             });
-            factory_lifetime_contract(heap,ansi);
+            if (!subquery_only && !diagnostics_only) factory_lifetime_contract(heap,ansi);
         }
         std::cout << "Original native read SparkOptimizer default assembly contracts passed\n";
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

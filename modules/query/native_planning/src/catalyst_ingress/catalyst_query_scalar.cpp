@@ -1,3 +1,4 @@
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "catalyst_query_builder.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
 #include <duckdb/main/connection.hpp>
@@ -67,6 +68,9 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
         if (present!=visible.end() && same_group_descriptor(value,group.first)) return *present;
     }
     auto result=scalar_value(value,visible);
+    return lemo::diagnose_compilation("lp.expression.result",__FILE__,__LINE__,[&] {
+        return "expected_type="+decode_duckdb_type(value->type).ToString()+" actual_type="+result->data_type().ToString();
+    },[&]() -> c::Expression::Ptr {
     // An aggregate slot resolves by its actual bound output identity.
     // Its PG marker carries a provisional return type, not an instruction
     // to change the DuckDB calculation or narrow the slot for consumers.
@@ -86,9 +90,11 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
             "Catalyst ingress scalar type disagrees with PG descriptor");
     }
     return result;
+    });
 }
 
 c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible) {
+    return lemo::diagnose_compilation("lp.expression",__FILE__,__LINE__,[&] { return "block_id="+std::to_string(block_id_)+" expression_kind="+(value?std::to_string(int(value->kind)):"null")+" function="+(value && value->kind==ExpressionKind::Scalar?value->name:std::string("none"))+" visible_columns="+std::to_string(visible.size()); },[&]() -> c::Expression::Ptr {
     consume_entries(1);
     auto access = execution::CurrentAccess::get();
     require(bool(value),"Catalyst ingress missing expression");
@@ -376,6 +382,8 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         return bound;
     }
     throw std::invalid_argument("Catalyst ingress scalar family is not yet supported");
+
+    });
 }
 
 bool Builder::offset_descriptor(const Expression &value) const {

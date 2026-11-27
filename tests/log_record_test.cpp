@@ -1,6 +1,7 @@
 #include "log_gate_fixture.hpp"
 #include "lemo/common/async_log.hpp"
 #include "lemo/common/log_record.hpp"
+#include "lemo/common/compilation_diagnostic.hpp"
 #include <iostream>
 #include <locale>
 #include <stdexcept>
@@ -61,8 +62,80 @@ struct CaptureStderr {
 };
 void check(bool value) { if (!value) throw std::runtime_error("invalid log encoding"); }
 }
+void compilation_diagnostic_contracts() {
+    using namespace lemo;
+    std::vector<std::string> records;
+    LogContext context;context.request_id="request-one";
+    CompilationDiagnosticScope scope(context,[&](LogRecord record) {records.push_back(record.str());});
+    int descriptions=0;
+    auto describe=[&] {++descriptions;return std::string("node=Filter");};
+    check(diagnose_compilation("success",__FILE__,__LINE__,describe,[]{return 7;})==7);
+    check(descriptions==0 && records.empty());
+    struct ExactFailure : std::invalid_argument { using std::invalid_argument::invalid_argument; int code=17; };
+    try {
+        diagnose_compilation("lp.optimize",__FILE__,__LINE__,describe,[&] {
+            diagnose_compilation("rule.apply",__FILE__,__LINE__,[]{return std::string("rule=Example batch=Subquery");},[] {
+                throw ExactFailure("original reason");
+            });
+        });
+        check(false);
+    } catch(const ExactFailure &error) {check(error.code==17 && std::string(error.what())=="original reason");}
+    check(records.size()==1 && records[0].find("request-one")!=std::string::npos);
+    check(records[0].find("lp.optimize")!=std::string::npos && records[0].find("rule=Example")!=std::string::npos);
+    check(records[0].find("source_line")!=std::string::npos);
+    try {diagnose_compilation("cancel",__FILE__,__LINE__,describe,[]{throw Cancelled();});}
+    catch(const Cancelled &) {}
+    check(records.size()==1);
+    {
+        CompilationDiagnosticScope broken(context,[](LogRecord){throw std::runtime_error("broken sink");});
+        try {diagnose_compilation("broken",__FILE__,__LINE__,describe,[]{throw ExactFailure("kept");});}
+        catch(const ExactFailure &error) {check(std::string(error.what())=="kept");}
+    }
+    try {diagnose_compilation("bounded",__FILE__,__LINE__,[]{return std::string(20000,'x');},[]{throw ExactFailure("bounded reason");});}
+    catch(const ExactFailure &) {}
+    check(records.size()==2 && records.back().size()<11000 && records.back().find("[truncated]")!=std::string::npos);
+    try {diagnose_compilation("utf8",__FILE__,__LINE__,[]{return std::string(511,'x')+u8"中文";},[]{throw ExactFailure(std::string(4095,'y')+u8"中文");});}
+    catch(const ExactFailure &) {}
+    check(records.size()==3 && records.back().find(std::string(511,'x')+"...[truncated]")!=std::string::npos &&
+        records.back().find(std::string(4095,'y')+"...[truncated]")!=std::string::npos &&
+        records.back().find("\"context_truncated\":1")!=std::string::npos);
+    try {diagnose_compilation("bad-description",__FILE__,__LINE__,[]()->std::string{throw std::runtime_error("bad renderer");},[]{throw ExactFailure("original survives");});}
+    catch(const ExactFailure &error) {check(std::string(error.what())=="original survives");}
+    check(records.size()==4 && records.back().find("diagnostic unavailable")!=std::string::npos &&
+        records.back().find("\"context_incomplete\":1")!=std::string::npos);
+    const auto before_recovery=records.size();
+    try {
+        diagnose_compilation("recovery-parent",__FILE__,__LINE__,describe,[&] {
+            try {diagnose_compilation("first-failure",__FILE__,__LINE__,describe,[]{throw ExactFailure("first");});}
+            catch(const ExactFailure &) {}
+            diagnose_compilation("second-failure",__FILE__,__LINE__,describe,[]{throw ExactFailure("second");});
+        });
+    } catch(const ExactFailure &error) {check(std::string(error.what())=="second");}
+    check(records.size()==before_recovery+2);
+    struct CopyFailureSink {
+        bool *fail;
+        explicit CopyFailureSink(bool *value):fail(value) {}
+        CopyFailureSink(const CopyFailureSink &other):fail(other.fail) {if(*fail)throw std::bad_alloc();}
+        void operator()(LogRecord) const {}
+    };
+    check(capture_compilation_log_context([]()->LogContext {throw std::bad_alloc();}).request_id.empty());
+    bool fail_copy=false;
+    CompilationDiagnosticScope::Sink failure_sink=CopyFailureSink(&fail_copy);
+    fail_copy=true;
+    try {throw ExactFailure("activation original");}
+    catch(const ExactFailure &error) {
+        record_compilation_failure(context,"request.activate",__FILE__,__LINE__,&error,error.what(),failure_sink);
+        check(error.code==17 && std::string(error.what())=="activation original");
+    }
+    auto independent=std::async(std::launch::async,[]{return CompilationDiagnosticScope::context().request_id;});
+    check(independent.get().empty());
+    try {diagnose_compilation("nonstandard",__FILE__,__LINE__,describe,[]{throw 42;});}
+    catch(int value) {check(value==42);}
+    check(records.size()==7 && records.back().find("non-standard compilation exception")!=std::string::npos);
+}
 int main() {
     try {
+        compilation_diagnostic_contracts();
         // A blocked sink keeps its in-flight budget, while admission returns
         // immediately. Formatting and failures belong to the writer thread.
         std::promise<void> entered,release;

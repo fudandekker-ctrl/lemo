@@ -201,6 +201,9 @@ def main():
             native_batch_leaf = ROOT / "modules/foundation/common/include/lemo/common/native_batch_iterator.hpp"
             if source == native_batch_leaf and any(quoted or angled != "memory" for quoted, angled in INCLUDE.findall(text)):
                 errors.append(f"{source.relative_to(ROOT)}: native batch cursor must remain an opaque standard-library-only interface")
+            diagnostic_leaf = ROOT / "modules/foundation/common/include/lemo/common/compilation_diagnostic_scope.hpp"
+            if source == diagnostic_leaf and any(quoted or angled not in {"exception", "string", "utility"} for quoted, angled in INCLUDE.findall(text)):
+                errors.append(f"{source.relative_to(ROOT)}: compilation diagnostic scope must remain standard-library-only")
             for name in includes(text):
                 target = include_target(source, name)
                 if not target.is_file():
@@ -224,7 +227,7 @@ def main():
                 # Native NonFatal classification needs only the existing exception
                 # identity, never cancellation state/callbacks or a runtime library.
                 cancelled_leaf = ROOT / "modules/foundation/common/include/lemo/common/cancelled.hpp"
-                cancelled_identity = source_owner in {"catalyst", "execution"} and target == cancelled_leaf
+                cancelled_identity = source_owner in {"catalyst", "execution"} and target in {cancelled_leaf, diagnostic_leaf}
                 native_batch_api = source_owner in {"catalyst", "execution"} and target == native_batch_leaf
                 # Metrics exchange carries an opaque engine-owned batch; RDD only stores the receipt.
                 metrics_receipt = source_owner == "rdd" and name == "lemo/common/task_metrics_state.hpp"

@@ -1,11 +1,13 @@
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "physical_compilation.hpp"
 #include <algorithm>
 #include <set>
 
 namespace lemo::physical::compilation {
 namespace {
-void require(bool value, const std::string &message) {
-    if (!value) throw InvalidPhysicalPlan("Physical compilation: " + message);
+void require(bool value, const std::string &message, const char *file=__builtin_FILE(), int line=__builtin_LINE()) {
+    if (value) return;
+    lemo::diagnose_compilation("contract.refused",file,line,[&] { return std::string(message); },[&] { throw InvalidPhysicalPlan("Physical compilation: " + message); });
 }
 }
 FragmentRequest make_fragment_request(const PreparedPhysicalPlan &prepared, const PhysicalNode &node) {
@@ -189,6 +191,7 @@ void bind_public_result(const PreparedPhysicalPlan &prepared, FragmentRequest &r
     validate_storage_schema(requested.output_schema);
 }
 EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const NativeFragmentFactory &factory) {
+    return lemo::diagnose_compilation("task.fragment",__FILE__,__LINE__,[&] { return "plan_id="+std::to_string(request.identity.plan.value)+" revision="+std::to_string(request.identity.revision)+" operator_kind="+std::to_string(int(request.kind))+" output_columns="+std::to_string(request.output_schema.size()); },[&]() -> EncodedPhysicalFragment {
     auto encoded = factory(request);
     if(!encoded.checked || !same_native_task_fragment(encoded.checked->fragment(),encoded.fragment))
         encoded.checked=make_task_computation_base(encoded.fragment);
@@ -357,5 +360,7 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
             "native codec changed selected Range factory contract");
     }
     return encoded;
+
+    });
 }
 }

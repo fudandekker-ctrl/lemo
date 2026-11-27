@@ -24,9 +24,16 @@ static void assign_session_trace(bool enabled,void *extra) {
     lemo_query_trace_exchange(enabled ? 1 : 0);
 }
 int lemo_partition_count=2,lemo_batch_rows=256,lemo_batch_bytes=262144;
-void lemo_pg_unsupported(const char *message) {ereport(ERROR,(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),errmsg("lemo: %s",message)));}
+void lemo_pg_unsupported_at(const char *message,const char *file,const char *function,int line) {
+    const char *relative=strstr(file,"modules/");
+    ereport(ERROR,(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),errmsg("lemo: %s",message),
+        errdetail_log("component=frontend_pg phase=adapt reason_code=frontend_unsupported source=%s:%d function=%s",
+            relative ? relative : file,line,function)));
+}
+void (lemo_pg_unsupported)(const char *message) {lemo_pg_unsupported_at(message,__FILE__,__func__,__LINE__);}
 void lemo_pg_abi_error(const LemoPgError *e) {
-    ereport(ERROR,(errcode(MAKE_SQLSTATE(e->sqlstate[0],e->sqlstate[1],e->sqlstate[2],e->sqlstate[3],e->sqlstate[4])),errmsg("lemo: %s",e->message)));
+    ereport(ERROR,(errcode(MAKE_SQLSTATE(e->sqlstate[0],e->sqlstate[1],e->sqlstate[2],e->sqlstate[3],e->sqlstate[4])),errmsg("lemo: %s",e->message),
+        errdetail_log("component=frontend_pg phase=abi_error origin=forwarded; inspect the originating service failure diagnostic")));
 }
 void lemo_pg_wait_fd(int fd) {
     if(fd<0)ereport(ERROR,(errcode(ERRCODE_INTERNAL_ERROR),errmsg("lemo: missing completion descriptor")));

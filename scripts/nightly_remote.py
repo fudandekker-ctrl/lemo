@@ -772,7 +772,7 @@ class Deployment:
                 self.wait(engine+'-round'+str(round_id)+'.done',33000,workload)
         # Oracle runs only after both timed workloads. Free their resource reservations.
         for name in workload:self.docker('stop','--time','30',name)
-        if not config.get('trace_skip_oracle'):
+        if not (config.get('trace_skip_oracle') or config.get('skip_oracle')):
             oracle=self.launch('oracle',s['images']['cspark'],['python3','/work/source/scripts/nightly/oracle.py'],r['spark_worker_cpus'],'48g',mounts+[(s['oracle_python'],'/oracle-python',True)],{'PYTHONPATH':'/oracle-python'})
             self.wait('oracle.done',33000,[oracle])
         data=self.remote.run(['tar','-czf','-','--exclude=results/frontend','--exclude=results/socket','--exclude=results/password','--exclude=oracle/temp','-C',b,'results','spark-results','oracle','logs'],binary=True,timeout=600)

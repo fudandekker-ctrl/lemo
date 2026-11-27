@@ -4,6 +4,7 @@
 #include "lemo/cli/metrics_completion.hpp"
 #include "lemo/query/compiled_query.hpp"
 #include "lemo/query/native_job.hpp"
+#include "lemo/query/compiled_query.hpp"
 #include "lemo/plan/physical_nodes.hpp"
 #include "lemo/scheduler/native_stage_input.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"

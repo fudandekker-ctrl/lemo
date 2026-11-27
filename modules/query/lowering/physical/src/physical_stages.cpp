@@ -1,3 +1,4 @@
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "physical_compilation.hpp"
 #include "lemo/plan/source_inputs.hpp"
@@ -8,8 +9,9 @@
 namespace lemo::physical {
 using namespace compilation;
 namespace {
-void require(bool value, const std::string &message) {
-    if (!value) throw InvalidPhysicalPlan("Stage lowering: " + message);
+void require(bool value, const std::string &message, const char *file=__builtin_FILE(), int line=__builtin_LINE()) {
+    if (value) return;
+    lemo::diagnose_compilation("contract.refused",file,line,[&] { return std::string(message); },[&] { throw InvalidPhysicalPlan("Stage lowering: " + message); });
 }
 struct ComputationContext : VisitContext {
     const PreparedPhysicalPlan &prepared;
@@ -476,6 +478,7 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
         const PartitionedPhysicalPlan &partitioned, const NativeFragmentFactory &factory,
         const PhysicalStageLoweringOptions &options,
         const PhysicalExchangeReusePlan *reuse, const ExchangeReuseProofVerifier &verify) {
+    return lemo::diagnose_compilation("ep.stages",__FILE__,__LINE__,[&] { return "plan_id="+std::to_string(prepared.plan().identity().plan.value)+" revision="+std::to_string(prepared.plan().identity().revision); },[&]() -> LoweringResult {
     require(bool(factory), "missing native fragment factory"); validate_physical_rdd_graph(prepared, partitioned.graph());
     if(reuse)validate_physical_exchange_reuse(prepared,partitioned,*reuse,verify);
     ComputationContext context(prepared, partitioned); PhysicalLoweringVisitor visitor;
@@ -528,5 +531,7 @@ LoweringResult lower_physical_stages(const PreparedPhysicalPlan &prepared,
     { StartupTrace timing("master","stages.plan_validate");
         (void)validate_plan_reusing(result.execution, nullptr, result.validation, validation_reuse); }
     return result;
+
+    });
 }
 } // namespace lemo::physical

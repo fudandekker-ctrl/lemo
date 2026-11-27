@@ -4,6 +4,7 @@
 #include "lemo/rdd/thread_context.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <thread>
+#include "lemo/common/compilation_diagnostic.hpp"
 namespace lemo {
 // Captures caller-owned diagnostic and inheritable state before owner submission.
 // SQLConf keeps its real object identity, as withExistingConf does. Active Session
@@ -26,6 +27,7 @@ public:
         const std::shared_ptr<NativeSparkContext> context_;
         const std::shared_ptr<LocalProperties> previous_properties_;
         sql::internal::SQLConf::ExistingScope configuration_;
+        CompilationDiagnosticScope diagnostic_scope_;
         const std::thread::id thread_ = std::this_thread::get_id();
     };
     static PlanningRequestContext capture(std::shared_ptr<NativeSparkContext>, sql::internal::SQLConf::Ptr);
@@ -48,5 +50,6 @@ private:
     const util::CallSite call_site_;
     const std::shared_ptr<LocalProperties> properties_;
     const util::ThreadContext::Snapshot thread_context_;
+    const LogContext diagnostic_context_;
 };
 } // namespace lemo

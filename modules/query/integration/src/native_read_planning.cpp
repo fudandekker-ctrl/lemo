@@ -1,3 +1,4 @@
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 /*
@@ -204,7 +205,10 @@ template<class T> std::shared_ptr<T> require_owner(std::shared_ptr<T> owner, con
     if (!owner) throw std::invalid_argument(std::string("native read planning requires ") + role);
     return owner;
 }
-void require_range(bool value,const char *message) { if(!value)throw std::invalid_argument(message); }
+void require_range(bool value,const char *message, const char *file=__builtin_FILE(), int line=__builtin_LINE()) {
+    if (value) return;
+    lemo::diagnose_compilation("contract.refused",file,line,[&] { return std::string(message); },[&] { throw std::invalid_argument(message); });
+}
 // The native Task fuses the input and mapPartitions sampling function. Its
 // real RDD dependency/partitions remain those of MapPartitionsRDD; only the
 // compilation graph and callbacks stay out of the execution core.
@@ -668,14 +672,18 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         std::shared_ptr<sql::internal::SQLConf> query_conf, Configure configure,
         physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
         const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs) const {
+
     return native_read_errors([&]() -> NativeReadCompilationResult {
         if (!query_conf || !configure || !check_cancelled || !identity.plan || !session)
-            throw std::invalid_argument("native read compilation requires actual configuration, source policy, identities and cancellation check");
+            lemo::diagnose_compilation("query.compile.admission",__FILE__,__LINE__,[] {return "configuration/source/identity/cancellation admission";},[] {
+                throw std::invalid_argument("native read compilation requires actual configuration, source policy, identities and cancellation check");
+            });
         const auto request = PlanningRequestContext::capture(context_, query_conf);
         NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
         auto construction = planning_heap_->export_root([&, fixed=std::move(fixed), configure=std::move(configure)](e::PlanningOwnerAccess &access) mutable {
             return native_read_errors([&] {
                 auto scope=request.activate_captured();
+                    return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                 check_cancelled();
                 auto configuration=configure(access);
                 decorate_source_revision = std::move(configuration.decorate_source_revision);
@@ -692,12 +700,17 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     access.borrow(roots_.diagnostics),NativeReadCachePolicy::DisabledRegistration,std::move(configuration.session));
                 return c::NodeFactory<NativeReadConstruction>::make(access,native_session,native_session->execute_plan(logical),backend,
                     configuration.source_coalesced_aqe,configuration.source_single_hash_aqe);
-            });
+
+                    });
+                });
         });
         const PlanningCheck check_execution=[&] {
             planning_heap_->invoke([&](e::PlanningOwnerAccess &) {
-                auto scope=request.activate_captured();check_cancelled();
-            });
+                auto scope=request.activate_captured();
+                    return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {check_cancelled();
+
+                    });
+                });
         };
         for(;;) {
             check_execution();
@@ -706,7 +719,10 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
                 native_read_errors([&] {
                     auto scope=request.activate_captured();
+                    return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                     access.borrow(construction)->next(access,*query_conf,pending,subquery_pending);
+
+                    });
                 });
             });
             if(subquery_pending) {
@@ -714,37 +730,44 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 try { (void)e::CurrentAccess::get();on_owner=true; } catch(const std::logic_error &) {}
                 require_range(!on_owner,"subquery preparation must execute outside the planning owner");
                 auto active=request.activate_captured();
-                if(!jobs)throw ClusterQueryError("0A000","subquery requires the query's preparation Job executor");
-                const auto delivered=jobs->run_job(std::move(subquery_pending->query));
+                if(!jobs) lemo::diagnose_compilation("preparation.admission",__FILE__,__LINE__,[] {return "subquery Job executor missing";},[] {throw ClusterQueryError("0A000","subquery requires the query's preparation Job executor");});
+                const auto delivered=lemo::diagnose_compilation("preparation.execute",__FILE__,__LINE__,[] {return "subquery preparation Job";},[&] {return jobs->run_job(std::move(subquery_pending->query));});
                 check_execution();
-                auto rows=read_subquery_preparation(delivered,*subquery_pending,runtime_,check_execution);
+                auto rows=lemo::diagnose_compilation("preparation.result.read",__FILE__,__LINE__,[] {return "subquery result";},[&] {return read_subquery_preparation(delivered,*subquery_pending,runtime_,check_execution);});
                 planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
                     auto scope=request.activate_captured();
+                    return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                     access.borrow(construction)->complete_subquery(access,std::move(rows));
+
+                    });
                 });
                 continue;
             }
             if(!pending)break;
-            if(!jobs)throw ClusterQueryError("0A000","Range Exchange requires the query's preparation Job executor");
+            if(!jobs) lemo::diagnose_compilation("preparation.admission",__FILE__,__LINE__,[] {return "Range Job executor missing";},[] {throw ClusterQueryError("0A000","Range Exchange requires the query's preparation Job executor");});
             bool on_owner=false;
             try { (void)e::CurrentAccess::get();on_owner=true; } catch(const std::logic_error &) {}
             require_range(!on_owner,"Range sampling must execute outside the planning owner");
             NativeRangeSamplingInput input(std::move(pending->query),pending->source,std::move(pending->keys),
                 query_conf,runtime_,request,*jobs,check_execution,std::move(pending->inputs),std::move(pending->captures),pending->general);
             constexpr const char *hint_key="spark.sql.execution.rangeExchange.sampleSizePerPartition";
-            const auto hint=internal::config::ConfigHelpers::to_int(query_conf->get_conf_string(hint_key,std::string("100")).value(),hint_key);
-            NativeRangeShuffleFacts facts(rdd::RangePartitioner<std::string>(pending->requested,input,true,hint));
+            const auto hint=lemo::diagnose_compilation("preparation.config",__FILE__,__LINE__,[&] {return std::string("key=")+hint_key;},[&] {return internal::config::ConfigHelpers::to_int(query_conf->get_conf_string(hint_key,std::string("100")).value(),hint_key);});
+            NativeRangeShuffleFacts facts=lemo::diagnose_compilation("preparation.range",__FILE__,__LINE__,[&] {return "requested_partitions="+std::to_string(pending->requested);},[&] {return NativeRangeShuffleFacts(rdd::RangePartitioner<std::string>(pending->requested,input,true,hint));});
             check_execution();
             planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
                 native_read_errors([&] {
                     auto scope=request.activate_captured();
+                    return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                     access.borrow(construction)->complete(access,std::move(facts));
+
+                    });
                 });
             });
         }
         return planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
             return native_read_errors([&] {
                 auto scope=request.activate_captured();
+                    return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                 auto state=access.borrow(construction);auto rdd=state->query()->to_rdd();
                 check_cancelled();
                 auto result=lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher());
@@ -783,8 +806,12 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     emit_log(std::clog, std::move(record));
                 });
                 check_cancelled();return std::move(static_cast<NativeReadCompilationResult &>(result));
-            });
+
+                    });
+                });
         });
     });
+
+
 }
 } // namespace lemo

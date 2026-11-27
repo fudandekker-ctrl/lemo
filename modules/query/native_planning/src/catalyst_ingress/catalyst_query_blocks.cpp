@@ -1,3 +1,4 @@
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "catalyst_query_builder.hpp"
 #include <duckdb/main/connection.hpp>
 #include <unordered_set>
@@ -48,6 +49,7 @@ void Builder::consume_entries(size_t count) {
 }
 
 c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
+    return lemo::diagnose_compilation("lp.construct",__FILE__,__LINE__,[&] { return "block_id="+std::to_string(id)+" blocks="+std::to_string(query.native_blocks.size()); },[&]() -> c::LogicalPlan::Ptr {
     auto access = execution::CurrentAccess::get();
     require(id && id<=query.native_blocks.size(),"Catalyst ingress query block ID is missing");
     // Shared descriptors expand per occurrence, allocating independent IDs.
@@ -154,6 +156,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
     auto project=c::NodeFactory<c::Project>::make(access, std::move(projections),root);
     auto result=terminal(block,std::move(project));
     return wrap_ctes(check_block_output(block,result));
+    });
 }
 
 c::LogicalPlan::Ptr Builder::materialized_input(const NativeQuery &query,uint32_t id) {

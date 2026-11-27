@@ -296,6 +296,7 @@ def parser():
     result.add_argument('--spark-baseline', type=Path, help='Existing complete nightly evidence directory supplying reused Spark samples')
     result.add_argument('--tpcds-trace', type=int, nargs='+', metavar='Q', help='Trace selected SF10 queries once on lemo with oracle; no Spark or archive')
     result.add_argument('--trace-skip-oracle', action='store_true', help='Collect selected SQL execution and trace without running the DuckDB oracle')
+    result.add_argument('--skip-oracle', action='store_true', help='Run the lemo single round without oracle; result comparisons remain unverified')
     result.add_argument('--trace-runtime-filter', choices=['on','off'], help='Trace-only runtime filter comparison; fixes AQE off in both groups')
     result.add_argument('--trace-shuffle-parquet', choices=['baseline','no-bloom','no-dictionary','no-statistics'], help='Trace-only partitioned Shuffle Parquet experiment; defaults remain unchanged')
     result.add_argument('--trace-shuffle-memory-bytes', type=int, help='Trace-only output block memory budget; 0 keeps the file baseline')
@@ -738,7 +739,7 @@ class Runner:
     def run(self):
         if self.args.native_package_only and not (self.args.prepare_only or self.args.list or self.args.preflight_only):
             raise EnvironmentError('--native-package-only requires --prepare-only')
-        if self.args.nightly and (self.args.environment_only or self.args.build_only or self.args.execute_only):
+        if self.args.nightly and not self.args.nightly_check_tests and (self.args.environment_only or self.args.build_only or self.args.execute_only):
             raise EnvironmentError('nightly uses --prepare-only for explicit preparation and --nightly-prepared for execution')
         if self.args.prepare_target and not (self.args.prepare_only or self.args.build_only or self.args.environment_only or self.args.list or self.args.preflight_only or self.args.prepare_materials_only or self.args.export_cppgc_package_only):
             raise EnvironmentError('--prepare-target requires --prepare-only')
@@ -955,6 +956,8 @@ def _main(args):
         print('Runtime filter comparison requires --tpcds-trace', file=sys.stderr); return 2
     if args.trace_skip_oracle and not args.tpcds_trace:
         print('--trace-skip-oracle requires --tpcds-trace', file=sys.stderr); return 2
+    if args.skip_oracle and not args.tpcds_cspark_once:
+        print('--skip-oracle requires --tpcds-lemo-once', file=sys.stderr); return 2
     if args.trace_shuffle_parquet and (not args.tpcds_trace or not args.duckdb_parquet_diagnostics):
         print('Shuffle Parquet experiments require --tpcds-trace and --duckdb-parquet-diagnostics', file=sys.stderr); return 2
     if args.trace_shuffle_memory_bytes is not None or args.trace_shuffle_disk_bytes is not None:

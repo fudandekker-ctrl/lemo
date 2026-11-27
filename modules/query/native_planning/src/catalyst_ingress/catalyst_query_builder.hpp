@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -14,8 +15,9 @@ namespace lemo::catalyst_ingress_detail {
 namespace c = catalyst;
 namespace d = duckdb;
 
-inline void require(bool value, const char *message) {
-    if (!value) throw std::invalid_argument(message);
+inline void require(bool value, const char *message, const char *file=__builtin_FILE(), int line=__builtin_LINE()) {
+    if (value) return;
+    lemo::diagnose_compilation("contract.refused",file,line,[&] { return std::string(message); },[&] { throw std::invalid_argument(message); });
 }
 
 // Construction-local immutable VALUES templates. The descriptor address is

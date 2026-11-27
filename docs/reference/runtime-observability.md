@@ -74,6 +74,41 @@ Console 和离线分析工具接受当前 JSON 事件，并保留对历史 Attem
 
 诊断回收的排队/消费分离与退出排空核对 Spark v4.0.1 AsyncEventQueue.scala / SparkListenerSuite.scala；只复用顺序交接，不在 Query 释放时全局 waitUntilEmpty。统计边界另核对 [MapOutputStatistics.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/MapOutputStatistics.scala) 和 [ShuffleMapStage.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/ShuffleMapStage.scala)：采用独立统计对象的读取寿命，C++ 以 shared_ptr<const Materialization> 适配，不把旧统计变成有效性权威。文件故障处理核对 glog **v0.7.1** [logging.cc](https://github.com/google/glog/blob/v0.7.1/src/logging.cc) 的 LogFileObject::Write / FlushUnlocked / CreateLogfile 与 [logging_unittest.cc](https://github.com/google/glog/blob/v0.7.1/src/logging_unittest.cc) 的文件/刷新用例；保留错误可观察、后续输出可以重试的原则，适配为标准文件流关闭重开及记录边界恢复，不采用其全局 stop_writing 时间窗或额外库。未运行上游测试，未宣称移植其完整磁盘故障、轮转或恢复机制。
 
+### 查询编译失败诊断
+
+查询编译链在失败点输出 `compilation_failure`，现有 QueryService 仍独立记录权威
+查询终态。诊断事件只解释局部编译失败，不改变 SQLSTATE、异常动态类型、能力拒绝、
+取消或任何计划选择；内部候选失败本身不等于 Query 失败。取消沿原路径传播，不输出
+该 ERROR。普通转抛不新增同一条诊断事件。
+
+事件沿用 JSON Lines 和已有 LogContext，增加 `phase`、`reason_code`（当前为失败阶段
+类别，不是每个检查的独立错误编号）、`diagnostic_path`、`source_file`、`source_line`、
+`context_truncated` 与 `context_incomplete`。`message` 保留原始原因，最多 4096 字节；
+栈上上下文最多 32 层、每层 512 字节、总路径 8192 字节，截断有显式标记。
+节点摘要只含节点及直接子节点名称和数量，不调用包含字面量的 tree_string/arg_string，
+不新增完整 SQL、参数值、数据行或凭据日志。原始错误文本沿原有可见性，未新增文本脱敏器。
+
+第一批接入 PG 拒绝来源（PG 服务日志 DETAIL，保原错误码及 ABI）、NativeQuery 查询块/
+表达式构造、原生 Analyzer/Optimizer 的每节点资格校验、RuleExecutor 规则/批次/迭代、
+QueryExecution 的分析/规范化/优化/PP/准备/RDD 阶段，以及原生 EP lowering、物理区域/
+片段编译和 Task 展开。部分检查能提供调用点，其余异常提供最近的诊断边界；不宣称
+每个 throw 都已有独立原因码或自动提取了预期/实际值。未覆盖 Worker、Shuffle、存储和
+Catalog 的完整错误链，后续沿各 owner 补齐。
+
+诊断身份在 QueryService 绑定，并由 PlanningRequestContext 只复制已有 LogContext 到
+规划 owner；线程退出恢复原绑定，不复制诊断回调或计划对象。成功路径只维护栈帧，
+不构造计划摘要；失败时同步提取脱离计划对象的字符串，再交现有异步队列。日志捕获/
+摘要渲染失败不替换原异常；沿用队列拒收、写出失败和计数的已有丢失边界。
+
+`compilation_diagnostic_scope.hpp` 是仅依赖标准库的栈上上下文/观察接口，Catalyst 和
+Execution 只消费该叶接口；`compilation_diagnostic.hpp` 在外层将其连接到 common 日志，
+不把运行日志后端带入优化器。没有新 RPC 字段或 PG ABI 字段。
+
+依据固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+`Logging.scala` MessageWithContext/MDC 与 `StructuredLoggingSuite` 的字段/转义场景，
+采用原因与诊断属性分离，复用本项目日志输出，不引入 Log4j、JVM MDC 或错误裁决。
+本轮未运行 Spark 上游测试；原规则顺序和异常资格合同保持不变。
+
 ### 生命周期覆盖与去重
 
 同一事实由实际状态所有者记录，不在 RPC 重放、状态读取、心跳、资源轮询或每行/每批数据路径重复记录。不同层的事实不能按错误文本合并：Worker 的本地候选发布不等于 master 选中；Attempt 失败不等于 Stage/Query 失败；计算成功不等于结果消费/释放成功。

@@ -96,6 +96,7 @@ def workload_config(root, site, directory, run_id, package, args, facts):
             raise ValueError('single-round testing requires --spark-baseline; Spark will not be restarted')
         config.update(mode='cspark-single-round', engines=['cspark'], rounds=[0],
                       spark_baseline=str(args.spark_baseline.resolve()))
+        config['skip_oracle'] = args.skip_oracle
         for suffix in ('build_image_difference', 'cpu_affinity_difference'):
             key = 'spark_baseline_allow_' + suffix
             config[key] = site.get(key, False)
@@ -276,6 +277,8 @@ def test_deployment(root, args):
             if value is not None and value != config.get('shuffle_output_budgets', {}).get(key):
                 raise ValueError('Shuffle budgets are fixed by installation')
         if args.trace_skip_oracle and not config.get('trace_skip_oracle'):
+            raise ValueError('oracle selection is fixed by installation')
+        if args.skip_oracle and not config.get('skip_oracle'):
             raise ValueError('oracle selection is fixed by installation')
         if args.nightly_exclusive and not saved['request']['exclusive']:
             raise ValueError('exclusive mode is fixed by installation')

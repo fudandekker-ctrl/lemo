@@ -940,3 +940,14 @@ PG 等价映射 → 必要最小差异 → 配套结构断言/静态审查 → �
 AST 内携带命名的 INTEGER 行标记，并在结果出口严格核对名称/类型/宽度后剥离。
 NativeQuery、PG 公开 Schema、实际 Catalyst LP 均为零列，未在业务 LP 注入假常量。
 该适配不执行查询，也不改变 Worker/PP；普通非空输出保持原路径。
+
+### 原生优化器的子查询递归边界
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+`Optimizer.scala::OptimizeSubqueries` 将表达式子查询包装成 `Subquery`，递归调用同一
+优化器，再消费其 child；`PullupCorrelatedPredicatesSuite` 保留相关标量子查询的
+去关联及重复优化合同。原生读校验识别优化器根部的该包装，在 Before/After 两阶段
+继续递归检查 child，不赋予额外外引用作用域，也不将包装作为可执行算子。
+内部不支持节点、越界列和残留外引用仍按原合同拒绝。此适配不表示一般相关子查询
+的 PP/EP 或 Q6 已端到端通过；新增独立选择 `native_optimizer_subquery_boundary`（复用原测试程序）覆盖边界保留、
+真实 OptimizeSubqueries 递归调用及非法 child/嵌套包装/外引用拒绝，运行状态以本次报告为准。

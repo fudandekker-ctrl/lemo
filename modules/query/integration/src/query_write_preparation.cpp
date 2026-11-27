@@ -8,6 +8,7 @@
 #include "lemo/plan/statement.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/write_execution.hpp"
+#include "lemo/plan/statement.hpp"
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/table/internal.hpp"
 #include "lemo/transaction/internal.hpp"

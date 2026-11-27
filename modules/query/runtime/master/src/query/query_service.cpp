@@ -1,3 +1,4 @@
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/common/wire_namespace.hpp"
@@ -1462,6 +1463,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     void execute_query(const std::shared_ptr<Query> &q) {
         RpcTraceContext trace_context(q->trace_parent);
+        auto diagnostic_context=capture_compilation_log_context([&] {return query_context(*q);});
+        CompilationDiagnosticScope diagnostic_scope(diagnostic_context);
         {
             std::lock_guard<std::mutex> guard(mutex);
             if(q->cancel_accepted)return;

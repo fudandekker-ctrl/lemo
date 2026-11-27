@@ -414,6 +414,8 @@ Nightly 是手动触发的测试，不代替默认功能回归。外部驱动 `L
 
 ### lemo 单轮专项
 
+单轮安装时可加 `--skip-oracle`，跳过本轮 DuckDB oracle；执行阶段沿用安装时固定的选择（也可重复传入同一参数）。该参数仅允许 `--tpcds-lemo-once`，不改变 trace 的 `--trace-skip-oracle`。报告保留执行状态、耗时与历史 Spark 原始证据，但 oracle 和双引擎结果比较均标为未验证，不据此声称结果正确或等价性能。
+
 站点可用 `planning_engine: "spark"` 显式选择本轮 lemo 的 C++ Spark 规划路径；省略时仍使用产品默认的 `duckdb`。入口将选择传给 master 的 `--planning-engine`，并在报告配置 `nightly.planning_engine` 中记录。它不改变是否启动 Spark 引擎，也不为当前 Spark 规划路径未支持的 SQL 回退旧规划器。
 
 只有用户明确允许本次历史参考的构建镜像差异时，站点才可设置 `spark_baseline_allow_build_image_difference: true`。默认仍要求全部镜像一致；例外只允许双方 `build` 镜像不同，运行镜像集合、主机、数据、SQL 和资源仍按原规则校验。报告正文及 `spark_reuse.environment_differences` 保留双方构建镜像及本次例外说明，不改写基线，也不形成同期性能结论。

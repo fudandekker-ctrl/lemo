@@ -1,5 +1,7 @@
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "native_rdd_graph_compiler.hpp"
 #include "rdd_graph/input_analysis.hpp"
+#include "rdd_graph/region_analysis.hpp"
 #include "rdd_graph/computation_records.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include <typeinfo>
@@ -12,6 +14,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema,
         execution::PlanningDispatcher planning_owner, NativeJobCaptures *action_captures,
         const std::vector<NativeRDDPath> &source_read_paths, ObserverBuilder &build_observer) {
+    return lemo::diagnose_compilation("ep.lower",__FILE__,__LINE__,[&] { return "plan_id="+std::to_string(identity.plan.value)+" revision="+std::to_string(identity.revision)+" session="+std::to_string(session.value); },[&]() -> NativeRDDExecution {
     auto access = e::CurrentAccess::get();
     if (planning_owner) planning_owner.assert_owner_thread();
     else planning_owner = access.dispatcher();
@@ -30,5 +33,6 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
     auto inputs = analyze_inputs(root,source_read_paths);
     auto descriptions = describe_computations(root,inputs,identity,session,storage_output_schema);
     return assemble(wrapped,sql,identity,session,planning_owner,action_captures,build_observer,inputs,descriptions);
+    });
 }
 } // namespace lemo

@@ -1,3 +1,4 @@
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "native_rdd_execution_internal.hpp"
@@ -23,7 +24,10 @@
 #include <unordered_map>
 #include <unordered_set>
 namespace lemo::native_rdd_execution_detail {
-void require(bool value, const char *message) { if (!value) throw p::InvalidPhysicalPlan(message); }
+void require(bool value, const char *message, const char *file, int line) {
+    if (value) return;
+    lemo::diagnose_compilation("ep.contract",file,line,[&] { return std::string(message); },[&] { throw p::InvalidPhysicalPlan(message); });
+}
 
 void unmaterialized(const std::shared_ptr<BatchRDD> &node) {
     require(node->get_storage_level()->equals(*storage::StorageLevel::none()) && !node->is_checkpointed_and_materialized(),

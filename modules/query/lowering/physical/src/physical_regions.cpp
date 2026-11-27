@@ -1,3 +1,4 @@
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "physical_compilation.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include <algorithm>
@@ -5,8 +6,9 @@
 
 namespace lemo::physical::compilation {
 namespace {
-void require(bool value, const std::string &message) {
-    if (!value) throw InvalidPhysicalPlan("Execution regions: " + message);
+void require(bool value, const std::string &message, const char *file=__builtin_FILE(), int line=__builtin_LINE()) {
+    if (value) return;
+    lemo::diagnose_compilation("contract.refused",file,line,[&] { return std::string(message); },[&] { throw InvalidPhysicalPlan("Execution regions: " + message); });
 }
 void validate_computation_graph(const PhysicalComputationPlan &plan) {
     std::map<uint32_t, const PhysicalComputation *> records;
@@ -235,6 +237,7 @@ namespace {
 #include "physical_multi_output_regions.inc"
 }
 CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, const NativeFragmentFactory &factory) {
+    return lemo::diagnose_compilation("ep.regions",__FILE__,__LINE__,[&] { return "execution region compilation"; },[&]() -> CompiledExecutionPlan {
     auto computations = std::move(selected.computations_);
     LoweringResult result;
     result.identity = computations.identity;
@@ -509,9 +512,12 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
         stage.range_map.reset();
     }
     return CompiledExecutionPlan(std::move(result), std::move(regions));
+
+    });
 }
 
 LoweringResult expand_execution_tasks(CompiledExecutionPlan compiled) {
+    return lemo::diagnose_compilation("task.expand",__FILE__,__LINE__,[&] { return "execution Task expansion"; },[&]() -> LoweringResult {
     auto result = std::move(compiled.metadata_);
     require(result.execution.stages.empty(), "native compiler produced schedulable Stages");
     auto &regions = compiled.regions_;
@@ -581,6 +587,8 @@ LoweringResult expand_execution_tasks(CompiledExecutionPlan compiled) {
         result.execution.stages.push_back(std::move(stage));
     }
     return result;
+
+    });
 }
 
 LoweringResult lower_execution_regions(PhysicalComputationPlan computations,

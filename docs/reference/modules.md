@@ -1402,3 +1402,8 @@ CollectMetrics 的 `with_native_input` 视图及 traced 原 observation 引用�
 候选编译器的 CollectMetrics 归一化与 source/Task observation Roots 复核归 `lemo_native_aqe_replanning`；prefix Job metadata 和原 `lemo_master` NativeJob 安装保活仅共享既有指标 factory 的原生句柄，不重新创建运行中完成账本或导入规划图。prefix historical_stages 按最终 EP Task 可达性重算，source Job 父域认证不替代该字段。实现与未验证范围归[指标配方/寿命 owner](spark-aqe.md#native-source-replan-graph)。
 
 生产 SourceReplan 与候选 API 现共用 entry 的 NativeSourceReplanCompilation/prefix/read replay；sealed prefix 是 prepared registry 的公开输入，raw cut/Job 准备仅是私有实现。原 master observer 的 validate_source_revision 只转交 source 输入观察，Worker 准入后与采用回执处的复核不接管安装/选中输出。固定外部 PlanInput 对账迁入原合并器；无新反向依赖、Worker wire 或执行阶段，见[共用生产准备链](spark-aqe.md#native-source-replan-graph)。
+
+查询编译诊断的 `common/compilation_diagnostic_scope.hpp` 是纯标准库栈帧/观察叶接口，
+Catalyst/Execution 只允许引用该头，不依赖 common 日志后端。边界检查约束其标准头白名单；
+common/compilation_diagnostic.hpp 在原生适配与角色组装层连接已有 JSON 日志。
+跨线程只交接 LogContext 的原有值身份，范围与限制见[运行诊断](runtime-observability.md#查询编译失败诊断)。

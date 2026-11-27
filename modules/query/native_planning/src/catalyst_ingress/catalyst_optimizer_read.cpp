@@ -1,3 +1,4 @@
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/native_planning/catalyst_normalize_floating.hpp"
 #include "lemo/native_planning/catalyst_set_operations.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
@@ -34,6 +35,7 @@
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -72,8 +74,13 @@ using LP = c::LogicalPlan::Ptr;
 using Expr = c::Expression::Ptr;
 using Attributes = c::LogicalPlan::Attributes;
 template<class T, class Node> bool exact(const Node &node) { return typeid(node) == typeid(T); }
-[[noreturn]] void unsupported(const char *feature) { throw c::UnsupportedOptimizerPath(feature); }
-void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
+[[noreturn]] void unsupported(const char *feature, const char *file=__builtin_FILE(), int line=__builtin_LINE()) {
+    lemo::diagnose_compilation("capability.refused",file,line,[&] { return std::string(feature); },[&] { throw c::UnsupportedOptimizerPath(feature); });
+}
+void require(bool value, const char *message, const char *file=__builtin_FILE(), int line=__builtin_LINE()) {
+    if (value) return;
+    lemo::diagnose_compilation("contract.refused",file,line,[&] { return std::string(message); },[&] { throw std::invalid_argument(message); });
+}
 void check_union(const c::Union &node) {
     if (node.by_name() || node.allow_missing_col() || node.children().size() < 2 ||
             node.children().size() > 128 || node.is_streaming())
@@ -672,9 +679,18 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
     SubqueryReadScope subqueries{phase,{},{}};
     std::function<void(const LP &)> visit;
     visit = [&](const LP &node) {
+    return lemo::diagnose_compilation("lp.optimizer.validate",__FILE__,__LINE__,[&] { return lemo::compilation_node_summary(node) +" phase="+(phase==c::OptimizerReadPhase::Before?"before":"after"); },[&]() -> void {
         require(bool(node), "null native read optimizer node");
         check_composition_consumer(node);
         require(!node->is_streaming(), "native read optimizer does not accept streaming plans");
+        if (const auto boundary=c::CurrentAccess::get().cast<const c::Subquery>(node)) {
+            // OptimizeSubqueries recursively executes the same optimizer on
+            // this root boundary, then consumes its child. It is not a
+            // physical operator and grants no new outer-reference scope.
+            require(node==plan,"native read Subquery boundary must be the optimizer root");
+            visit(boundary->child());
+            return;
+        }
         if (const auto expand = c::CurrentAccess::get().cast<const c::Expand>(node)) {
             if (expand->projections().empty())
                 unsupported("native read Expand requires at least one projection");
@@ -886,7 +902,9 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                 (void)compiler.compile_order(*order);
             else (void)compiler.compile(expression);
         }
-    };
+
+    });
+};
     subqueries.visit=visit;
     visit(plan);
 }

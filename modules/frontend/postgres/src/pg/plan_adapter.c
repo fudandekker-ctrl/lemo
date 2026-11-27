@@ -30,10 +30,13 @@
 
 /* Stable frontend capability refusals are planning errors, never a signal to
  * retry business execution through another engine. Permissions retain PG codes. */
-static void native_unsupported(const char *code,const char *reason) pg_attribute_noreturn();
-static void native_unsupported(const char *code,const char *reason) {
+static void native_unsupported_at(const char *code,const char *reason,const char *file,const char *function,int line) pg_attribute_noreturn();
+#define native_unsupported(code,reason) native_unsupported_at(code,reason,__FILE__,__func__,__LINE__)
+static void native_unsupported_at(const char *code,const char *reason,const char *file,const char *function,int line) {
+    const char *relative=strstr(file,"modules/");
     ereport(ERROR,(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
         errmsg("lemo native planning [frontend/%s]: %s",code,reason),
+        errdetail_log("component=frontend_pg phase=adapt reason_code=%s source=%s:%d function=%s",code,relative ? relative : file,line,function),
         errhint("Unsupported business queries are not retried through a legacy planner.")));
 }
 

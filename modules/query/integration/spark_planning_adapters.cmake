@@ -1,7 +1,7 @@
 # Planning request scopes bind the existing RDD thread context and SQLConf.
 lemo_module(lemo_planning_request_context modules/query/integration/src/planning_request_context.cpp)
 target_link_libraries(lemo_planning_request_context
-  PUBLIC lemo_query_integration_headers lemo_rdd lemo_sql_configuration)
+  PUBLIC lemo_query_integration_headers lemo_rdd lemo_sql_configuration lemo_common)
 
 # Merge finished Task metrics across the existing result publication fence.
 lemo_module(lemo_metrics_completion modules/query/integration/src/metrics_completion.cpp)

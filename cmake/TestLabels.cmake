@@ -51,6 +51,8 @@ lemo_label_tests(ut
   native_fixed_scan_contract
   native_analyzer_settings
   native_optimizer_read
+  native_optimizer_subquery_boundary
+  native_optimizer_diagnostics
   native_analyzer_read
   stage_metadata
   stage_core
@@ -663,6 +665,8 @@ lemo_label_tests(plan
   native_fixed_scan_contract
   native_analyzer_settings
   native_optimizer_read
+  native_optimizer_subquery_boundary
+  native_optimizer_diagnostics
   native_analyzer_read
   stage_metadata
   stage_core
