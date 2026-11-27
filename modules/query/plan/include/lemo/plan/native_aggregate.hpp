@@ -23,7 +23,7 @@ inline void native_aggregate_contract(const std::string &name, size_t arguments,
         if(arguments || distinct)throw std::invalid_argument("native count_star arguments/distinct");
         return;
     }
-    const bool pair=name=="covar_samp" || name=="covar_pop" || name=="corr" ||
+    const bool pair=name=="covar_samp" || name=="covar_samp_nan" || name=="covar_pop" || name=="corr" || name=="corr_null" ||
         native_regression_aggregate(name) || native_extremum_by_aggregate(name);
     const bool single=name=="count" || name=="sum" || name=="avg" || name=="min" || name=="max" ||
         name=="stddev_samp" || name=="stddev_samp_nan" || name=="stddev_pop" || name=="var_samp" || name=="var_samp_nan" || name=="var_pop" || name=="kurtosis_pop" || name=="kurtosis_pop_nan" || name=="skewness_pop" || name=="skewness_pop_nan" || name=="product" ||

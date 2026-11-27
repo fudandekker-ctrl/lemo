@@ -29,6 +29,9 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_co
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &, catalyst::Expression::Ptr);
 // Source Product; native Double multiplication, nullable state and merge semantics.
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_product(duckdb::Connection &, catalyst::Expression::Ptr);
+// Source paired statistics; policy applies after pairwise NULL skipping and merge.
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_covar_samp(duckdb::Connection &, catalyst::Expression::Ptr, catalyst::Expression::Ptr, bool null_on_divide_by_zero = true);
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_corr(duckdb::Connection &, catalyst::Expression::Ptr, catalyst::Expression::Ptr, bool null_on_divide_by_zero = true);
 // Source sample statistics; the bound singleton policy is part of native identity.
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_var_samp(duckdb::Connection &, catalyst::Expression::Ptr, bool null_on_divide_by_zero = true);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_stddev_samp(duckdb::Connection &, catalyst::Expression::Ptr, bool null_on_divide_by_zero = true);

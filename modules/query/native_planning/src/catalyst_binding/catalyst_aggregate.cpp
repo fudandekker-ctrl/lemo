@@ -99,6 +99,16 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
         });
         return result;
     }
+    if (name == "covar_samp" || name == "covar_samp_nan" || name == "corr" || name == "corr_null") {
+        if (types.size() != 2 || !types[0].native_type.IsNumeric() || !types[1].native_type.IsNumeric())
+            throw std::invalid_argument("native paired statistic requires two prepared numeric values");
+        d::unique_ptr<d::BoundAggregateExpression> result;
+        connection.context->RunFunctionInTransaction([&] {
+            auto builtin = system_aggregate(*connection.context, name, {d::LogicalType::DOUBLE, d::LogicalType::DOUBLE});
+            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
+        });
+        return result;
+    }
     if (name == "avg") {
         if (types.size() != 1) throw std::invalid_argument("native Average requires one prepared value");
         d::unique_ptr<d::BoundAggregateExpression> result;
@@ -608,7 +618,7 @@ bool native_statistical_combinable(d::Connection &connection,const c::AggregateF
     const auto definition=c::CurrentAccess::get().cast<const Definition>(native->definition());
     if(!definition)return false;
     const auto &name=definition->name();
-    const bool pair=name=="covar_pop" || name=="covar_samp" || name=="corr";
+    const bool pair=name=="covar_pop" || name=="covar_samp" || name=="covar_samp_nan" || name=="corr" || name=="corr_null";
     const bool single=name=="sum" || name=="avg" || name=="stddev_pop" || name=="stddev_samp" ||
         name=="var_pop" || name=="var_samp" || name=="var_samp_nan" || name=="stddev_samp_nan" || name=="kurtosis_pop" || name=="kurtosis_pop_nan" || name=="skewness_pop" || name=="skewness_pop_nan" || name=="product";
     if((!pair && !single) || native->children().size()!=(pair?size_t(2):size_t(1)))return false;
@@ -786,6 +796,20 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_co
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_catalyst_aggregate(
         duckdb::Connection &connection, const std::string &name, catalyst::Expression::Children children) {
+    if (name == "covar_samp" || name == "corr") {
+        if (children.size() < 2 || children.size() > 3)
+            throw std::invalid_argument("native paired statistic requires two values and optional Boolean literal singleton policy");
+        bool null_on_singleton = true;
+        if (children.size() == 3) {
+            const auto literal = c::CurrentAccess::get().cast<const c::Literal>(children[2]);
+            if (!literal || literal->data_type() != d::LogicalType::BOOLEAN || literal->value().IsNull())
+                throw std::invalid_argument("native paired statistic singleton policy requires a non-NULL Boolean literal");
+            null_on_singleton = literal->value().GetValue<bool>();
+        }
+        return name == "covar_samp" ?
+            bind_native_covar_samp(connection, children[0], children[1], null_on_singleton) :
+            bind_native_corr(connection, children[0], children[1], null_on_singleton);
+    }
     if (name == "var_samp" || name == "variance" || name == "stddev_samp" || name == "stddev") {
         if (children.empty() || children.size() > 2)
             throw std::invalid_argument("native sample statistic requires a value and optional Boolean literal singleton policy");
@@ -900,6 +924,14 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sk
     // bound zero-variance policy in the actual native function/state identity.
     return bind_function(connection, {std::move(child)},
         null_on_divide_by_zero ? "skewness_pop" : "skewness_pop_nan", ResultPolicy::BoundType);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_covar_samp(duckdb::Connection &connection, catalyst::Expression::Ptr left, catalyst::Expression::Ptr right, bool null_on_divide_by_zero) {
+    return bind_function(connection, {std::move(left), std::move(right)},
+        null_on_divide_by_zero ? "covar_samp" : "covar_samp_nan", ResultPolicy::BoundType);
+}
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_corr(duckdb::Connection &connection, catalyst::Expression::Ptr left, catalyst::Expression::Ptr right, bool null_on_divide_by_zero) {
+    return bind_function(connection, {std::move(left), std::move(right)},
+        null_on_divide_by_zero ? "corr_null" : "corr", ResultPolicy::BoundType);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_var_samp(duckdb::Connection &connection, catalyst::Expression::Ptr child, bool null_on_divide_by_zero) {
     return bind_function(connection, {std::move(child)},
