@@ -1427,3 +1427,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 `execution/base_script_transformation_exec.hpp`、`spark_script_transformation_exec.hpp/.cpp` 与既有 ScriptTransformationIOSchema 同归 `lemo_spark_execution`，只沿 SparkPlan/Catalyst 元数据依赖。运行进程、流、Hadoop/iterator/thread 仅是不透明签名域，未引入 JVM/外部库、Task codec 或实际执行；见[PP owner](spark-plan.md#script-transformation-definition)。
+
+
+`execution/codegen_support.hpp/.cpp` 属于 `lemo_spark_execution`，只沿原 SparkPlan/规划堆与既有 sql 配置公共接口读取 SQLConfRuntime 的 testing 观察；不直接包含 configuration 实现头，无新增库/模块。封闭 trait mixin 的唯一 parent Member 由组合树根 Trace，CodegenContext/ExprCode 为临时不透明名义域，未引入 JVM、SQL 值 codec 或 Task 执行；见[抽象 owner](spark-plan.md#codegen-support-definition)。

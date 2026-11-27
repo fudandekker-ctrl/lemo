@@ -1,4 +1,6 @@
 #include "lemo/execution/spark_plan.hpp"
+#include "lemo/execution/codegen_support.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
 #include "lemo/execution/script_transformation_io_schema.hpp"
 #include "lemo/execution/spark_script_transformation_exec.hpp"
 #include "lemo/execution/objects.hpp"
@@ -1173,6 +1175,122 @@ void map_groups_definition() {
     try { adapted->apply(std::any(int32_t(1)), {}); } catch (const std::logic_error &error) { state_mock = std::string(error.what()) == "MapGroupsExec batch GroupState creation is not implemented (definition-only translation)"; }
     check(state_mock && state->updates() == 0 && function->to_string() == "<function2>" && stateful->to_string() == "<function3>", "state mock fails at callback invocation before calling user function or inventing state/clock data");
 }
+// Definition fixture only: no generated code, fake RDD or codegen context.
+class CodegenDefinitionProbe final : public e::CodegenSupportNode<e::SparkPlan> {
+    using Shape = e::CodegenSupportNode<e::SparkPlan>;
+    using StoredChildren = c::FieldCodec<Children>::Stored;
+    using StoredOutput = c::FieldCodec<Attributes>::Stored;
+    using Fields = c::PlanningFields<StoredChildren, StoredOutput, std::optional<bool>, std::optional<std::vector<std::string>>, int>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    friend struct c::NodeFactory<CodegenDefinitionProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Children children = {}, Attributes output = {},
+            std::optional<bool> stop = {}, std::optional<std::vector<std::string>> checks = {}) {
+        return {capture_origin(), Fields(std::make_tuple(c::FieldCodec<Children>::store(access, children),
+            c::FieldCodec<Attributes>::store(access, output), stop, std::move(checks), 0))};
+    }
+public:
+    CodegenDefinitionProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    c::PlanningChildrenView<const e::SparkPlan> children() const override { return member_view(fields_.get<0>()); }
+    Attributes output() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredOutput>::read(access, fields_.get<1>()); }
+    std::string node_name() const override { return "CodegenDefinitionProbe"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    e::CodegenSupport::InputRDDs input_rdds() const override { return {}; }
+    bool need_stop_check() const override { return fields_.get<2>() ? *fields_.get<2>() : CodegenSupport::need_stop_check(); }
+    std::vector<std::string> limit_not_reached_checks() const override {
+        ++fields_.get<4>();
+        return fields_.get<3>() ? *fields_.get<3>() : CodegenSupport::limit_not_reached_checks();
+    }
+    int check_reads() const { return fields_.get<4>(); }
+    void attach(e::CodegenSupport::Ptr value) const { set_parent(value); }
+    e::CodegenSupport::Ptr attached() const { return parent(); }
+    bool may_check_limit() const { return can_check_limit_not_reached(); }
+    using CodegenSupport::evaluate_variables;
+    using CodegenSupport::evaluate_required_variables;
+    using CodegenSupport::evaluate_nondeterministic_variables;
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    Expressions expression_arguments() const override { return c::collect_expression_arguments(output()); }
+    Ptr copy_with_children(Children children) const override {
+        return make<CodegenDefinitionProbe>(std::move(children), output(), fields_.get<2>(), fields_.get<3>());
+    }
+    Ptr copy_with_expressions(Expressions replacement) const override {
+        c::ExpressionFieldRewriter rewrite(replacement); auto attributes = rewrite.rewrite(output()); rewrite.require_consumed();
+        return make<CodegenDefinitionProbe>(Children(children().begin(), children().end()), std::move(attributes), fields_.get<2>(), fields_.get<3>());
+    }
+    bool same_parameters(const e::SparkPlan &other) const override {
+        const auto &probe = static_cast<const CodegenDefinitionProbe &>(other);
+        const auto ours = output(), theirs = probe.output();
+        if (fields_.get<2>() != probe.fields_.get<2>() || fields_.get<3>() != probe.fields_.get<3>() || ours.size() != theirs.size()) return false;
+        for (size_t i = 0; i < ours.size(); ++i) if (!ours[i]->fast_equals(*theirs[i])) return false;
+        return true;
+    }
+    size_t parameter_hash() const override { return output().size(); }
+    std::string do_produce(Context &) const override { throw std::logic_error("definition fixture does not generate code"); }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("definition fixture does not execute"); }
+private:
+    mutable Fields fields_;
+};
+void codegen_support_definition() {
+    using Role = e::CodegenSupport;
+    using Fixture = CodegenDefinitionProbe;
+    class TestingHost final : public lemo::sql::internal::SQLConfRuntime {
+    public:
+        bool is_scheduler_event_loop_thread() const override { return false; }
+        bool is_testing() const override { return true; }
+    };
+    lemo::sql::internal::SQLConf::set_runtime(std::make_shared<TestingHost>());
+    static_assert(std::is_abstract_v<Role> && !std::is_default_constructible_v<Role> && !std::is_copy_constructible_v<Role>);
+    static_assert(std::is_base_of_v<cppgc::GarbageCollectedMixin, Role> && !std::is_base_of_v<e::PlanningHeapObject, Role>);
+    static_assert(std::is_convertible_v<const Fixture *, const e::SparkPlan *> && std::is_convertible_v<const Fixture *, const e::PlanningHeapObject *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Role &>().produce(std::declval<Role::Context &>(), Role::Ptr{})), std::string>);
+    static_assert(std::is_same_v<decltype(std::declval<const Role &>().consume(std::declval<Role::Context &>(), Role::ExprCodes{})), std::string>);
+    static_assert(std::is_same_v<decltype(std::declval<const Fixture &>().evaluate_variables(Role::ExprCodes{})), std::string>);
+    static_assert(std::is_same_v<decltype(std::declval<const Role &>().input_rdds()), Role::InputRDDs>);
+    Role::ExprCodes absent;
+    Role::ExprCodes empty = std::vector<Role::ExprCode>{};
+    check(!absent && empty && empty->empty(), "null ExprCode Seq remains distinct from empty Seq without constructing an ExprCode or context");
+    auto input = make<c::AttributeReference>("codegen input", duckdb::LogicalType::INTEGER);
+    auto leaf = make<Fixture>(e::SparkPlan::Children{}, e::SparkPlan::Attributes{input});
+    auto access = e::CurrentAccess::get(); auto leaf_role = access.cast<const Role>(leaf);
+    check(leaf_role && !leaf->attached() && leaf_role->support_codegen() && !leaf_role->need_copy_result() && leaf->may_check_limit() &&
+        leaf_role->used_inputs() == leaf->references() && leaf_role->used_inputs() == c::AttributeSet(input),
+        "source role defaults to true codegen, null parent, no leaf copy and actual references/leaf limit predicate");
+    leaf->attach(leaf_role); check(leaf->attached() == leaf_role, "source first operator may use itself as parent without a second owner"); leaf->attach({});
+    auto unary = make<Fixture>(e::SparkPlan::Children{leaf});
+    check(!unary->need_copy_result() && !unary->may_check_limit(), "unary copy default delegates to actual CodegenSupport child; limit eligibility remains leaf only");
+    auto plain = make<Probe>("non-codegen child");
+    rejects([&] { make<Fixture>(e::SparkPlan::Children{plain})->need_copy_result(); });
+    rejects([&] { make<Fixture>(e::SparkPlan::Children{leaf, leaf})->need_copy_result(); });
+    rejects([&] { leaf_role->need_stop_check(); });
+    rejects([&] { leaf_role->limit_not_reached_checks(); });
+    const std::vector<std::string> checks{"left_limit", "", "left_limit"};
+    auto root = make<Fixture>(e::SparkPlan::Children{}, e::SparkPlan::Attributes{}, true, std::optional<std::vector<std::string>>(checks));
+    auto root_role = access.cast<const Role>(root); leaf->attach(root_role);
+    {
+        unary->attach(root_role); const auto before = root->check_reads();
+        bool rejected = false;
+        try { unary->limit_not_reached_cond(); } catch (const std::logic_error &error) {
+            rejected = std::string(error.what()) == "INTERNAL_ERROR: Only leaf nodes and blocking nodes need to call 'limitNotReachedCond' in its data producing loop.";
+        }
+        check(rejected && root->check_reads() == before, "testing mode rejects non-leaf eligibility before reading parent checks");
+    }
+    const auto reads = root->check_reads();
+    check(leaf_role->need_stop_check() && leaf_role->should_stop_check_code() == "if (shouldStop()) return;" &&
+        leaf_role->limit_not_reached_cond() == "left_limit &&  && left_limit &&" && root->check_reads() == reads + 2,
+        "parent defaults preserve exact stop string, ordered/duplicate/empty limit checks and source two reads for nonempty checks");
+    auto no_stop = make<Fixture>(e::SparkPlan::Children{}, e::SparkPlan::Attributes{}, false, std::optional<std::vector<std::string>>(std::vector<std::string>{}));
+    leaf->attach(access.cast<const Role>(no_stop)); const auto empty_reads = no_stop->check_reads();
+    check(leaf_role->should_stop_check_code() == "// shouldStop check is eliminated" && leaf_role->limit_not_reached_cond().empty() &&
+        no_stop->check_reads() == empty_reads + 1, "false stop and empty-check defaults preserve source exact values and one read");
+    auto copy = cast<Fixture>(leaf->clone());
+    check(copy && !copy->attached() && copy->fast_equals(*leaf) && copy->hash_code() == leaf->hash_code(),
+        "parent is mutable non-case state: fresh copies reset null, and parent does not change structural equality/hash");
+    leaf->attach({}); check(!leaf->attached(), "protected mutable parent can reset to null without changing the plan");
+}
+
 // Source protected helper signatures remain visible to subclasses. This is
 // an abstract access declaration, not a runtime writer/process implementation.
 class ScriptHelperSignatureProbe : public e::BaseScriptTransformationExec {
@@ -1387,4 +1505,4 @@ void concurrent_lifecycle() {
 }
 
 }
-int main() { try { lemo::test::physical::owner_run(run); concurrent_lifecycle(); std::cout << "SparkPlan tree and execution lifecycle contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+int main() { try { lemo::test::physical::owner_run(run); lemo::test::physical::owner_run(codegen_support_definition); concurrent_lifecycle(); std::cout << "SparkPlan tree and execution lifecycle contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
