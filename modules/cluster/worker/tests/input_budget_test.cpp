@@ -7,7 +7,7 @@
 #include <cstring>
 #include <fstream>
 #include "../src/cancellation_marks.hpp"
-#include "../../../foundation/common/src/runtime_sessions.hpp"
+#include "lemo/common/runtime_sessions.hpp"
 #include <atomic>
 #include <filesystem>
 #include <future>

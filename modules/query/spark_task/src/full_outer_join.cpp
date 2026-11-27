@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/spark_task/full_outer_join.hpp"
+#include "lemo/spark_task/completed_subquery.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
@@ -25,7 +26,6 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/full_outer_join.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
-#include "lemo/spark_task/completed_subquery.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>

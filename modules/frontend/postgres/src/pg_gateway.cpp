@@ -3,7 +3,7 @@
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/frontend/pg_bridge.h"
 #include "pg_plan_handle.hpp"
-#include "../../../query/plan/src/query_wire.hpp"
+#include "lemo/plan/query_wire.hpp"
 #include "lemo/plan/statement.hpp"
 #include "lemo/plan/native_analysis.hpp"
 #include "lemo/protocol/write_result.hpp"
@@ -13,7 +13,7 @@
 #include "lemo/protocol/query_status.hpp"
 #include "lemo/protocol/result_batch.hpp"
 #include "lemo/client/cluster.hpp"
-#include "../../../query/api/protocol/src/result_wire.hpp"
+#include "lemo/protocol/result_wire.hpp"
 #include <algorithm>
 #include <map>
 #include <atomic>

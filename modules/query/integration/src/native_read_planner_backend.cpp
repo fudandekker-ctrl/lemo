@@ -180,7 +180,7 @@ public:
         e::SparkPlan::Ptr result=c::NodeFactory<e::aggregate::HashAggregateExec>::make(access,request.required_child_distribution_expressions,
             request.is_streaming,request.num_shuffle_partitions,std::move(request.grouping_expressions),
             std::move(request.aggregate_expressions),std::move(request.aggregate_attributes),request.initial_input_buffer_offset,
-            std::move(request.result_expressions),std::move(request.child),support);
+            std::move(request.result_expressions),std::move(request.child),support,c::AliasProjectionOptions{},fields_.get<2>());
         if (project_key_results)
             return c::NodeFactory<e::ProjectExec>::make(access,requested_results,result);
         return result;
@@ -208,22 +208,22 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); SparkPlannerBackend::Trace(visitor); }
 private:
     friend struct c::NodeFactory<NativeReadPlannerBackend>;
-    using GCArgs = std::tuple<c::QualifiedNative<NativeReadConnectionAttachment>, cppgc::Member<const c::HintErrorHandler>>;
+    using GCArgs = std::tuple<c::QualifiedNative<NativeReadConnectionAttachment>, cppgc::Member<const c::HintErrorHandler>, bool>;
     static GCArgs prepare(e::PlanningOwnerAccess &access, NativeReadConnectionAttachment connection,
-            e::PlanningBorrow<const c::HintErrorHandler> hints) {
-        return {c::qualify_native(std::move(connection)), access.member(required(hints, "HintErrorHandler"))};
+            e::PlanningBorrow<const c::HintErrorHandler> hints, bool require_all) {
+        return {c::qualify_native(std::move(connection)), access.member(required(hints, "HintErrorHandler")), require_all};
     }
 public:
     NativeReadPlannerBackend(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : SparkPlannerBackend(access), fields_(std::move(args)) {}
 private:
-    c::PlanningFields<c::QualifiedNative<NativeReadConnectionAttachment>, cppgc::Member<const c::HintErrorHandler>> fields_;
+    c::PlanningFields<c::QualifiedNative<NativeReadConnectionAttachment>, cppgc::Member<const c::HintErrorHandler>, bool> fields_;
 };
 } // namespace
 
 execution::PlanningBorrow<const execution::SparkPlannerBackend> make_native_read_planner_backend(
         execution::PlanningOwnerAccess &access, NativeReadConnectionAttachment connection,
-        execution::PlanningBorrow<const catalyst::HintErrorHandler> hints) {
-    return catalyst::NodeFactory<NativeReadPlannerBackend>::make(access, std::move(connection), hints);
+        execution::PlanningBorrow<const catalyst::HintErrorHandler> hints, bool require_all) {
+    return catalyst::NodeFactory<NativeReadPlannerBackend>::make(access, std::move(connection), hints, require_all);
 }
 } // namespace lemo

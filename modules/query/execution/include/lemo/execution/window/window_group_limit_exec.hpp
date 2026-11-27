@@ -22,11 +22,11 @@ enum class WindowGroupLimitMode { Partial, Final };
 class WindowGroupLimitExec final : public UnaryExecNode {
     using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
     using StoredOrdering = std::vector<cppgc::Member<const catalyst::SortOrder>>;
-    using Stored = std::tuple<StoredExpressions, StoredOrdering, cppgc::Member<const catalyst::Expression>, int32_t, WindowGroupLimitMode>;
+    using Stored = std::tuple<StoredExpressions, StoredOrdering, cppgc::Member<const catalyst::Expression>, int32_t, WindowGroupLimitMode, bool>;
     struct GCArgs { GCBase base; Stored fields; };
     struct Prepared { GCArgs args; };
     friend struct catalyst::NodeFactory<WindowGroupLimitExec>;
-    static Prepared prepare(PlanningOwnerAccess &, Expressions, catalyst::SortOrder::Ordering, catalyst::Expression::Ptr, int32_t, WindowGroupLimitMode, Ptr);
+    static Prepared prepare(PlanningOwnerAccess &, Expressions, catalyst::SortOrder::Ordering, catalyst::Expression::Ptr, int32_t, WindowGroupLimitMode, Ptr, bool = false);
 public:
     WindowGroupLimitExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
     void Trace(cppgc::Visitor *visitor) const override { UnaryExecNode::Trace(visitor); fields_.Trace(visitor); }
@@ -41,6 +41,7 @@ public:
     catalyst::Expression::Ptr rank_like_function() const { return catalyst::CurrentAccess::get().local(std::get<2>(fields_.get<0>())); }
     int32_t limit() const { return std::get<3>(fields_.get<0>()); }
     WindowGroupLimitMode mode() const { return std::get<4>(fields_.get<0>()); }
+    bool require_all_cluster_keys_for_distribution() const { return std::get<5>(fields_.get<0>()); }
     Attributes output() const override { return child()->output(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }

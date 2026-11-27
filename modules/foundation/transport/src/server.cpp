@@ -6,7 +6,7 @@
 #include "lemo/transport/server.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/common/cancellation.hpp"
-#include "grpc_detail.hpp"
+#include "lemo/transport/detail/grpc.hpp"
 #include "work_pool.hpp"
 #include <iostream>
 #include <sys/stat.h>

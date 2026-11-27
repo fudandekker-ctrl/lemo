@@ -8,7 +8,7 @@
 #include <iostream>
 #include <tuple>
 #include <unistd.h>
-#include "../../../cluster/protocol/src/worker_wire.hpp"
+#include "lemo/protocol/worker_wire.hpp"
 
 using namespace lemo;
 namespace {

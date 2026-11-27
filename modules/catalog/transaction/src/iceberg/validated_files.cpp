@@ -1,6 +1,6 @@
 #include "lemo/common/environment.hpp"
 #include "validated_files.hpp"
-#include "../../../../foundation/common/src/durable_metadata.hpp"
+#include "lemo/common/durable_metadata.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/inheritable_metadata.h>

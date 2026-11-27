@@ -21,7 +21,7 @@
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/cli/metrics_completion.hpp"
-#include "../../../cluster/protocol/src/worker_wire.hpp"
+#include "lemo/protocol/worker_wire.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/execution/sort_exec.hpp"

@@ -5,7 +5,7 @@
 #include "lemo/master/query_service.hpp"
 #include "lemo/client/cluster.hpp"
 #include "lemo/common/environment.hpp"
-#include "../../../foundation/common/src/durable_metadata.hpp"
+#include "lemo/common/durable_metadata.hpp"
 #include <transport.pb.h>
 #include <chrono>
 #include <algorithm>

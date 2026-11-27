@@ -6,6 +6,7 @@
 #include "lemo/common/fingerprint.hpp"
 #include "lemo/common/async_log.hpp"
 #include "lemo/worker/worker.hpp"
+#include "lemo/executor/executor.hpp"
 #include "lemo/worker/shuffle_io.hpp"
 #include "../../../../tests/native_task_fragment_fixture.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
@@ -16,9 +17,9 @@
 #include "lemo/worker/registration.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/client/cluster.hpp"
-#include "../../../foundation/common/src/durable_metadata.hpp"
-#include "../../../query/api/protocol/src/result_wire.hpp"
-#include "../../../cluster/protocol/src/worker_wire.hpp"
+#include "lemo/common/durable_metadata.hpp"
+#include "lemo/protocol/result_wire.hpp"
+#include "lemo/protocol/worker_wire.hpp"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>

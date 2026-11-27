@@ -120,7 +120,7 @@
 
 资格保持现有安全分解域：ON 的原生表达式必须 `!CanThrow()`、非 volatile、一致且无子查询；输入原有确定性/未缓存门禁保留。含可能抛错的 BIGINT 算术谓词继续拒绝，Rand 资格不扩大。源码依据实读固定 Spark `BroadcastNestedLoopJoinExec.scala::defaultJoin/getMatchedBroadcastRowsRDD/doExecute` 及 `OuterJoinSuite`：保留每个 build 行的全局匹配事实和一次性未匹配尾部，使用原生编号/去重/ANTI 替代 JVM bitmap/行循环；DuckDB 2.0.0 `physical_nested_loop_join.cpp`、`physical_blockwise_nl_join.cpp`、`outer_join_marker.cpp` 的局部匹配状态不能当作跨 Task 匹配归并。本项目已有旧原生 Full 分解可复用机制证据，旧入口固定右 build 与新路径保留实际 build 的差异见[算子合同](../design/planning/operators.md#非等值与任意条件-joindistinct-on)。未运行上游测试。
 
-新增断言源码：正式 compile 默认/可选关闭的专用95/96消费者、两 build 方向的实际 RDD 分支/身份、codec 空/NULL/重复行编号和匹配集合及篡改拒绝、Task106 全封套/旧 Worker 拒绝，以及注册的双 Worker 非等值 Full bag oracle 场景（多分区、重复文件/行、NULL、两侧空域、上层过滤、OR/区间、两 build 方向及重复执行）。预期来自固定 Spark 与独立 DuckDB FULL oracle，未编译、未运行。实现、默认接线、DuckDB资格仅为静态源码状态；两位独立agent在完整隔离快照静态审查发现新用例分类/资源登记及旧Join拓扑/计数断言遗漏，修正后复审确认关闭且无新增可操作问题；运行验收仍未执行，不据静态结论声称运行通过。
+新增断言源码：正式 compile 默认/可选关闭的专用95/96消费者、两 build 方向的实际 RDD 分支/身份、codec 空/NULL/重复行编号和匹配集合及篡改拒绝、Task106 全封套/旧 Worker 拒绝，以及注册的双 Worker 非等值 Full bag oracle 场景（多分区、重复文件/行、NULL、两侧空域、上层过滤、OR/区间、两 build 方向及重复执行）。预期来自固定 Spark 与独立 DuckDB FULL oracle，初始交付只完成静态审查。2026-11-27 的八模块后工作区已构建并执行该 Full 用例，结果为 Stage0 完成后 Stage1 未完成、180 秒超时；同时运行的 Expand 消费者结构断言失败。范围、报告和待归因边界见[实际验证证据](../testing/README.md#module-decoupling-20261127)。实现、默认接线、DuckDB资格仅为静态源码状态；两位独立agent在完整隔离快照静态审查发现新用例分类/资源登记及旧Join拓扑/计数断言遗漏，修正后复审确认关闭且无新增可操作问题；上述初始复审限于静态源码；当前限定运行验收未通过，不据静态结论声称运行通过。
 
 ### 普通聚合窗口消费者接续（源码接入，未运行）
 

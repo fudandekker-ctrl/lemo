@@ -38,6 +38,8 @@ public:
     virtual bool duplicate_agnostic() const { return false; }
     // Qualified EliminateSorts fact; unknown aggregate families retain ordering.
     virtual bool sort_order_irrelevant() const { return false; }
+    // A hard input bound may prove native accumulation safe in any order.
+    virtual bool sort_order_irrelevant(std::optional<int64_t>) const { return sort_order_irrelevant(); }
     PlanningBorrow<const AggregateExpression> to_aggregate_expression(bool is_distinct=false,std::optional<Ptr> filter={}) const;
     using Expression::sql;
     virtual std::string sql(bool is_distinct) const;

@@ -2,10 +2,10 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/common/rpc_trace.hpp"
 #include "lemo/client/cluster.hpp"
-#include "../../protocol/src/worker_wire.hpp"
+#include "lemo/protocol/worker_wire.hpp"
 #include "lemo/transport/client.hpp"
 #include "lemo/worker/registration.hpp"
-#include "../../protocol/src/cluster_detail.hpp"
+#include "lemo/protocol/cluster_identity.hpp"
 #include <condition_variable>
 #include <thread>
 #include <random>

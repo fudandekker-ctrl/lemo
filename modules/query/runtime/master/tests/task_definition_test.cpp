@@ -11,9 +11,9 @@
 #include "../../../../cluster/worker/src/task_definition_cache.hpp"
 #include "../../../../cluster/worker/src/archive_retry.hpp"
 #include "lemo/transport/grpc.hpp"
-#include "../../../../cluster/protocol/src/worker_wire.hpp"
+#include "lemo/protocol/worker_wire.hpp"
 #include "../../../../cluster/protocol/src/task_replay.hpp"
-#include "../../../../foundation/transport/src/detail.hpp"
+#include "lemo/transport/detail/runtime.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include <atomic>

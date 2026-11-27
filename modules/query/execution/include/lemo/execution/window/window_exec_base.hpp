@@ -25,6 +25,7 @@ public:
     using NamedList = std::vector<PlanningBorrow<const catalyst::NamedExpression>>;
     virtual NamedList window_expressions() const = 0;
     virtual Expressions partition_spec() const = 0;
+    virtual bool require_all_cluster_keys_for_distribution() const { return false; }
     virtual catalyst::SortOrder::Ordering order_spec() const = 0;
     Attributes output() const override {
         auto result = child()->output();
@@ -34,7 +35,7 @@ public:
     std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override {
         auto access = catalyst::CurrentAccess::get();
         if (partition_spec().empty()) return {catalyst::NodeFactory<catalyst::AllTuples>::make(access)};
-        return {catalyst::NodeFactory<catalyst::ClusteredDistribution>::make(access, partition_spec())};
+        return {catalyst::NodeFactory<catalyst::ClusteredDistribution>::make(access, partition_spec(), require_all_cluster_keys_for_distribution())};
     }
     std::vector<catalyst::SortOrder::Ordering> required_child_ordering() const override {
         auto access = catalyst::CurrentAccess::get();

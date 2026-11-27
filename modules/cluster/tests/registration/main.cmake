@@ -93,7 +93,7 @@ macro(lemo_register_cluster_tests_part_093)
 
 
   add_executable(result_batch_test modules/cluster/protocol/tests/result_batch_test.cpp)
-  target_link_libraries(result_batch_test PRIVATE lemo_protocol)
+  target_link_libraries(result_batch_test PRIVATE lemo_protocol lemo_query_result_wire)
   add_test(NAME result_batch COMMAND result_batch_test)
   set_tests_properties(result_batch PROPERTIES TIMEOUT 30)
 endmacro()

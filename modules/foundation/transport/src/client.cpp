@@ -1,6 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/transport/client.hpp"
-#include "grpc_detail.hpp"
+#include "lemo/transport/detail/grpc.hpp"
 #include "download_timeout.hpp"
 #include <algorithm>
 #include <iomanip>

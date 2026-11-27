@@ -33,6 +33,6 @@ private:
     static Ptr recursive_remove_sort(const Ptr &, bool can_remove_global_sort);
     static bool can_eliminate_sort(const Ptr &);
     static bool can_eliminate_global_sort(const Ptr &);
-    static bool order_irrelevant_expression(const Expression::Ptr &);
+    static bool order_irrelevant_expression(const Expression::Ptr &, std::optional<int64_t>);
 };
 } // namespace lemo::catalyst

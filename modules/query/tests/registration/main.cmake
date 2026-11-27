@@ -1587,7 +1587,7 @@ macro(lemo_register_query_tests_part_098)
   set_tests_properties(consumption PROPERTIES TIMEOUT 30)
 
   add_executable(result_cursor_test modules/query/runtime/master/tests/result_cursor_test.cpp)
-  target_link_libraries(result_cursor_test PRIVATE lemo_result)
+  target_link_libraries(result_cursor_test PRIVATE lemo_result lemo_query_result_wire)
   add_test(NAME result_cursor COMMAND result_cursor_test)
   set_tests_properties(result_cursor PROPERTIES TIMEOUT 30)
 

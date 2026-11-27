@@ -50,7 +50,7 @@ NativePartitionContract full_outer_stage_contract(d::Connection &connection,d::L
         require(node->type==O::LOGICAL_AGGREGATE_AND_GROUP_BY && node->children.size()==1 && node->types==d::vector<d::LogicalType>{d::LogicalType::BIGINT},
             "Full BNLJ match set requires its single native BIGINT group");
         const auto &group=node->Cast<d::LogicalAggregate>();
-        require(group.expressions.empty() && group.groups.size()==1 && group.grouping_sets==d::vector<d::GroupingSet>{{0}} &&
+        require(group.expressions.empty() && group.groups.size()==1 && group.grouping_sets==d::vector<d::GroupingSet>{{d::ProjectionIndex(0)}} &&
             group.groups[0]->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF,"Full BNLJ match set changed its grouping domain");
         auto &filter=*node->children[0];
         require(filter.type==O::LOGICAL_FILTER && filter.children.size()==1 && filter.expressions.size()==1,

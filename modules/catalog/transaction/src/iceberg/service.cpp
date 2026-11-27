@@ -13,7 +13,7 @@
 #include "../../../metastore/src/catalog_manager.hpp"
 #include "../../../metastore/src/iceberg/provider.hpp"
 #include "../../../metastore/src/external_catalog.hpp"
-#include "../../../../foundation/common/src/durable_metadata.hpp"
+#include "lemo/common/durable_metadata.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/avro/avro_register.h>

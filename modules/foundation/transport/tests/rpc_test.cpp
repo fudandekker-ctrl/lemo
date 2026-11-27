@@ -2,7 +2,7 @@
 #include "lemo/common/rpc_trace.hpp"
 #include "lemo/common/async_log.hpp"
 #include "../../../../tests/rpc_fixture.hpp"
-#include "../src/grpc_detail.hpp"
+#include "lemo/transport/detail/grpc.hpp"
 #include "../src/work_pool.hpp"
 #include "lemo/transport/client.hpp"
 #include "lemo/transport/server.hpp"

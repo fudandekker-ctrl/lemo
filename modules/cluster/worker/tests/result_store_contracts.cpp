@@ -1,6 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "../src/result_store.hpp"
-#include "../../../foundation/common/src/durable_metadata.hpp"
+#include "lemo/common/durable_metadata.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include <fstream>
 #include <iostream>

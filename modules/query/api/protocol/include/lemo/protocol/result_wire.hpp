@@ -1,6 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #pragma once
-#include "../../../../foundation/transport/src/value_wire.hpp"
+#include "lemo/transport/value_wire.hpp"
 #include "lemo/protocol/result_batch.hpp"
 #include "lemo/protocol/query_status.hpp"
 #include "lemo/protocol/write_result.hpp"

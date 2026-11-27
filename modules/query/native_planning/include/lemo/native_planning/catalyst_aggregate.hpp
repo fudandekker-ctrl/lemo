@@ -15,6 +15,7 @@ std::string native_aggregate_definition_identity(
 // ClientContext transaction callback.
 // Native MinBy preserves NULL value arguments while ignoring NULL ordering.
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_min_by(duckdb::Connection &, catalyst::Expression::Ptr value, catalyst::Expression::Ptr ordering);
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_max_by(duckdb::Connection &, catalyst::Expression::Ptr value, catalyst::Expression::Ptr ordering);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_max(duckdb::Connection &, catalyst::Expression::Ptr);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_first(duckdb::Connection &, catalyst::Expression::Ptr, bool ignore_nulls);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count(duckdb::Connection &, catalyst::Expression::Ptr);
@@ -77,8 +78,9 @@ bool native_regression_combinable(duckdb::Connection &, const catalyst::Aggregat
 // Numeric Sum/Avg, moments, covariance/correlation and the regression family:
 // authenticate fixed kernels and native state without claiming order invariance.
 bool native_statistical_combinable(duckdb::Connection &, const catalyst::AggregateFunction &);
-// Source-defined native state merges: numeric statistics and integral bit
-// aggregates. The private provider authenticates every admitted callable.
+// Source-defined native state merges: numeric statistics, integral bit and
+// First (both NULL policies), MinBy/MaxBy. The private provider authenticates each callable
+// and exported state; this does not certify order independence.
 bool native_source_combinable_aggregate(duckdb::Connection &, const catalyst::AggregateFunction &);
 // Exact BOOLEAN first(..., false), required by predicate-subquery wrappers.
 // Its native order dependence remains visible; this does not certify sorting.

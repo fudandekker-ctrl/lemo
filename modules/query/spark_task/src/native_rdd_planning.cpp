@@ -788,8 +788,7 @@ void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent,bool complete_b
         if(sort || limit) {
             // These are complete computed outputs, not row-local steps to
             // replay inside the Join or a newly discovered fixed-file scan.
-            NativeNarrowPlanningRDD::validate_input(narrow->region(),narrow->parent(),
-                narrow->sort_binding(),narrow->limit_binding(),narrow->services(),narrow->context());
+            narrow->validate();
             if(sort) {
                 require(bool(narrow->sort_binding()),"broadcast Sort input lost its native binding");
                 narrow->sort_binding()->validate(*sort,narrow->parent()->region()->output(),

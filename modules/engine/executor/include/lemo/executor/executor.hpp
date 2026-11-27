@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lemo/common/cancellation.hpp"
+#include "lemo/executor/resources.hpp"
 #include "lemo/duckdb/types.hpp"
 #include <duckdb.h>
 
@@ -20,14 +21,7 @@ namespace lemo {
 namespace executor_detail { struct OutputFingerprintRegistry; class NativeQueryState; }
 struct DuckDBPlan;
 
-struct ExecutorResources {
-    uint64_t threads = 2;
-    uint64_t memory_bytes = 256000000; // DuckDB decimal MB, preserving the original 256MB.
-    // Unset preserves DuckDB's default; zero disables disk spill. Shared by all connections.
-    std::optional<uint64_t> max_temp_bytes = std::nullopt;
-    bool process_partial = false;
-    void validate() const;
-};
+
 
 enum class DuckDBQueryPhase { Prepare, Pending, Execute, Fetch };
 

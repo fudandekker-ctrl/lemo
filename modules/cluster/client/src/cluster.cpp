@@ -1,7 +1,7 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/client/cluster.hpp"
-#include "../../../query/api/protocol/src/result_wire.hpp"
-#include "../../../query/plan/src/query_wire.hpp"
+#include "lemo/protocol/result_wire.hpp"
+#include "lemo/plan/query_wire.hpp"
 #include "lemo/common/wire_text.hpp"
 namespace lemo {
 namespace {

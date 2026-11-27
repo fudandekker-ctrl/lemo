@@ -2,7 +2,7 @@
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/log_record.hpp"
-#include "lemo/cli/query_planning.hpp"
+#include "lemo/cli/query_compilation.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/master/planning.hpp"

@@ -1,7 +1,7 @@
 #include "lemo/common/async_log.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/cluster/registry.hpp"
-#include "../../protocol/src/cluster_detail.hpp"
+#include "lemo/protocol/cluster_identity.hpp"
 #include <algorithm>
 
 namespace lemo {

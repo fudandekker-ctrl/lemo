@@ -35,6 +35,7 @@ public:
     virtual bool order_dependent() const = 0;
     virtual bool duplicate_agnostic() const { return false; }
     virtual bool sort_order_irrelevant() const { return false; }
+    virtual bool sort_order_irrelevant(std::optional<int64_t>) const { return sort_order_irrelevant(); }
     // Backend pattern hints aid tree pruning; optimizers still require typed identity evidence.
     virtual std::vector<TreePattern> node_patterns() const { return {}; }
     virtual bool equals(const NativeAggregateDefinition &) const = 0;
@@ -66,6 +67,9 @@ public:
     bool order_dependent() const { return definition()->order_dependent(); }
     bool duplicate_agnostic() const override { return binding_matches_input() && definition()->duplicate_agnostic(); }
     bool sort_order_irrelevant() const override { return binding_matches_input() && definition()->sort_order_irrelevant(); }
+    bool sort_order_irrelevant(std::optional<int64_t> rows) const override {
+        return binding_matches_input() && definition()->sort_order_irrelevant(rows);
+    }
     duckdb::LogicalType agg_buffer_schema() const override;
     BufferAttributes agg_buffer_attributes() const override;
     BufferAttributes input_agg_buffer_attributes() const override;

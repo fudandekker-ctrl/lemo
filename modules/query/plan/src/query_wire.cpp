@@ -1,5 +1,5 @@
 #include "lemo/common/wire_namespace.hpp"
-#include "query_wire.hpp"
+#include "lemo/plan/query_wire.hpp"
 #include <stdexcept>
 namespace lemo::protobuf {
 wire::SourceSnapshot to_wire(const SourceSnapshot &value) {

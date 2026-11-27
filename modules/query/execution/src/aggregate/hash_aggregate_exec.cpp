@@ -22,7 +22,7 @@ namespace lemo::execution::aggregate {
 HashAggregateExec::Prepared HashAggregateExec::prepare(PlanningOwnerAccess &access,
         std::optional<Expressions> required, bool streaming, std::optional<int32_t> partitions,
         NamedList groups, AggregateList aggregates, Attributes attributes, int32_t offset,
-        NamedList results, Ptr child, HashAggregateSupport support, catalyst::AliasProjectionOptions options) {
+        NamedList results, Ptr child, HashAggregateSupport support, catalyst::AliasProjectionOptions options, bool require_all) {
     std::vector<catalyst::AnnotatedType> group_types, buffers;
     for (auto group : groups) group_types.emplace_back(group->data_type(), group->type_annotations());
     for (auto aggregate : aggregates) for (auto buffer : aggregate->aggregate_function()->agg_buffer_attributes())
@@ -35,7 +35,7 @@ HashAggregateExec::Prepared HashAggregateExec::prepare(PlanningOwnerAccess &acce
     return {{prepare_base(access, options, std::move(child)),
         {std::move(stored_required), streaming, partitions, store_sequence(access, groups),
          store_sequence(access, aggregates), store_sequence(access, attributes), offset,
-         store_sequence(access, results), catalyst::qualify_native(std::move(support))}}};
+         store_sequence(access, results), catalyst::qualify_native(std::move(support)), require_all}}};
 }
 HashAggregateExec::HashAggregateExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : Base(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.fields))) {}
@@ -46,7 +46,7 @@ SparkPlan::Ptr HashAggregateExec::copy_with_children(Children children) const {
     auto access = catalyst::CurrentAccess::get();
     if (children.size() != 1) throw std::invalid_argument("HashAggregate requires one child");
     return catalyst::NodeFactory<HashAggregateExec>::make(access, required_child_distribution_expressions(), is_streaming(), num_shuffle_partitions(), grouping_expressions(), aggregate_expressions(), aggregate_attributes(), initial_input_buffer_offset(), result_expressions(),
-        children[0], native_support(), alias_projection_options());
+        children[0], native_support(), alias_projection_options(), require_all_cluster_keys_for_distribution());
 }
 SparkPlan::Ptr HashAggregateExec::copy_with_expressions(Expressions expressions) const {
     auto access = catalyst::CurrentAccess::get();
@@ -58,10 +58,11 @@ SparkPlan::Ptr HashAggregateExec::copy_with_expressions(Expressions expressions)
     auto results = rewrite.rewrite(result_expressions());
     rewrite.require_consumed();
     return catalyst::NodeFactory<HashAggregateExec>::make(access, required, is_streaming(), num_shuffle_partitions(), groups, aggregates, attributes, initial_input_buffer_offset(), results,
-        child(), native_support(), alias_projection_options());
+        child(), native_support(), alias_projection_options(), require_all_cluster_keys_for_distribution());
 }
 bool HashAggregateExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const HashAggregateExec &>(plan);
+    if(require_all_cluster_keys_for_distribution()!=other.require_all_cluster_keys_for_distribution())return false;
     if (required_child_distribution_expressions().has_value() != other.required_child_distribution_expressions().has_value() || is_streaming() != other.is_streaming() || num_shuffle_partitions() != other.num_shuffle_partitions() ||
         initial_input_buffer_offset() != other.initial_input_buffer_offset() || !(native_support() == other.native_support()) || alias_projection_options().candidate_limit != other.alias_projection_options().candidate_limit ||
         alias_projection_options().empty_to_null_ordering_compatible != other.alias_projection_options().empty_to_null_ordering_compatible) return false;
@@ -79,6 +80,7 @@ size_t HashAggregateExec::parameter_hash() const {
     append(required_child_distribution_expressions().has_value()); append(num_shuffle_partitions() ? std::hash<int32_t>{}(*num_shuffle_partitions()) : 0);
     append(grouping_expressions().size()); append(aggregate_expressions().size()); append(aggregate_attributes().size()); append(result_expressions().size());
     append(static_cast<size_t>(alias_projection_options().candidate_limit)); append(alias_projection_options().empty_to_null_ordering_compatible);
+    append(require_all_cluster_keys_for_distribution());
     for (const auto &expr : expression_arguments()) append(expr->hash_code());
     return hash;
 }

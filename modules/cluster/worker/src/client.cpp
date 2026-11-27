@@ -3,9 +3,9 @@
 #include <algorithm>
 #include "lemo/worker/client.hpp"
 #include "lemo/common/cancellation.hpp"
-#include "../../../foundation/transport/src/grpc_detail.hpp"
-#include "../../protocol/src/worker_wire.hpp"
-#include "../../../query/api/protocol/src/result_wire.hpp"
+#include "lemo/transport/detail/grpc.hpp"
+#include "lemo/protocol/worker_wire.hpp"
+#include "lemo/protocol/result_wire.hpp"
 #include "archive_retry.hpp"
 #include "lemo/common/fingerprint.hpp"
 #include <mutex>

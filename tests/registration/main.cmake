@@ -24,7 +24,7 @@ macro(lemo_register_integration_tests_part_075)
   add_test(NAME module_boundaries COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/check_module_boundaries.py")
   add_test(NAME console_diagnostics COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_console_diagnostics.py")
   add_executable(protocol_wire_fixture tests/protocol_wire_fixture.cpp)
-  target_link_libraries(protocol_wire_fixture PRIVATE lemo_protocol lemo_query_plan lemo_duckdb_types lemo_duckdb_planning)
+  target_link_libraries(protocol_wire_fixture PRIVATE lemo_protocol lemo_query_plan_wire lemo_duckdb_types lemo_duckdb_planning)
   add_dependencies(lemo protocol_wire_fixture)
 endmacro()
 

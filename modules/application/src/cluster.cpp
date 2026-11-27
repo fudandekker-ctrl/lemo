@@ -1,19 +1,19 @@
-#include "../../query/api/protocol/src/result_wire.hpp"
+#include "lemo/protocol/result_wire.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/common/log_record.hpp"
-#include "../../foundation/common/src/durable_metadata.hpp"
+#include "lemo/cli/metadata_maintenance.hpp"
 #include "lemo/client/cluster.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/worker/registration.hpp"
 #include "lemo/master/planning.hpp"
 #include "cluster.hpp"
-#include "../../query/integration/src/fixed_sources.hpp"
+#include "lemo/cli/fixed_sources.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/cli/sql_execution.hpp"
-#include "lemo/cli/query_planning.hpp"
+#include "lemo/cli/query_compilation.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/catalyst/plans/logical/hints.hpp"
@@ -28,7 +28,7 @@
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/transaction/internal.hpp"
-#include "../../query/integration/src/metadata_execution.hpp"
+#include "lemo/cli/metadata_execution.hpp"
 #include <set>
 #include <any>
 #include "lemo/storage/immutable_file.hpp"
@@ -87,169 +87,6 @@ lemo::Endpoint bind_endpoint(const std::string &s) {
     }
     return lemo::Endpoint::parse(s);
 }
-lemo::StatementPlan preview_statement(const std::string &source, const lemo::MetadataRewritePreview &preview) {
-    const auto &base = preview.base;
-    lemo::SourceBinding target{source,base.schema,
-        lemo::SourceSnapshot{base.table_id,base.revision,base.metadata,base.snapshot}};
-    lemo::StatementPlan rewrite{lemo::rewrite_files_query(target),std::move(target)};
-    rewrite.rewrite_partition = preview.partition;
-    for (const auto &file : preview.files) rewrite.rewrite_files.push_back(file.path);
-    return rewrite;
-}
-struct AutoRewriteConfig {
-    std::string source, principal;
-    std::optional<int64_t> partition;
-    bool enabled = true;
-    uint64_t target_bytes = lemo::metadata_rewrite_byte_limit;
-    uint64_t bytes_per_second = 8 * 1024 * 1024;
-    int interval_ms = 10000;
-    size_t min_files = 4;
-};
-bool terminal_rewrite(const std::string &state) {
-    return state == "committed" || state == "conflict" || state == "aborted";
-}
-class AutoRewriteScheduler {
-public:
-    using Targets = std::map<std::string,lemo::MetadataTable>;
-    using Discover = std::function<Targets(lemo::MetadataClient &)>;
-    using Resolve = std::function<lemo::MetadataTable(const std::string &)>;
-    AutoRewriteScheduler(AutoRewriteConfig config, Discover discover, Resolve resolve,
-        const lemo::Endpoint &metadata, lemo::ClusterQueryService &coordinator, const fs::path &root,
-        std::shared_ptr<lemo::MetadataReadManager> reads)
-        : config_(std::move(config)), discover_(std::move(discover)), resolve_(std::move(resolve)),
-          metadata_(metadata), coordinator_(coordinator),
-          journal_(fs::absolute(root / "auto-rewrite.pending").lexically_normal()), reads_(std::move(reads)),
-          worker_([this] { run(); }) {}
-    ~AutoRewriteScheduler() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stopping_ = true;
-        }
-        wake_.notify_one();
-        worker_.join();
-    }
-
-private:
-    void report(const char *event, const std::string &operation, const std::string &message) {
-        lemo::capture_log([&] {
-            lemo::LogRecord record("master","auto_rewrite","INFO",event);
-            record.field("operation_id",operation).field("source",active_source_).field("message",message);
-            lemo::emit_log(std::clog,std::move(record));
-        });
-    }
-    void step() {
-        if (!fs::exists(fs::symlink_status(journal_))) {
-            const auto now = std::chrono::steady_clock::now();
-            if (!config_.enabled || now < next_rewrite_ || !coordinator_.maintenance_available()) return;
-            const auto targets = discover_(metadata_);
-            if (targets.empty()) return;
-            auto candidate = targets.upper_bound(active_source_);
-            if (candidate == targets.end()) candidate = targets.begin();
-            const auto &[source, table] = *candidate;
-            active_source_ = source;
-            const auto preview = config_.partition
-                ? metadata_.preview_rewrite(table,config_.partition,5000)
-                : metadata_.preview_rewrite(table,std::nullopt,5000,config_.min_files,config_.target_bytes);
-            if (preview.files.size() < (config_.partition ? config_.min_files : 2)) return;
-            uint64_t bytes = 0;
-            for (const auto &file : preview.files) bytes += file.bytes;
-            next_rewrite_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(
-                (bytes * 1000 + config_.bytes_per_second - 1) / config_.bytes_per_second);
-            const auto rewrite = preview_statement(source,preview);
-            lemo::validate_statement(rewrite);
-            std::random_device random;
-            std::ostringstream id;
-            id << "auto-rewrite-";
-            for (int i = 0; i < 4; ++i) id << std::hex << std::setw(8) << std::setfill('0') << random();
-            std::ostringstream payload;
-            payload << std::quoted(source) << ' ' << std::quoted(config_.principal) << ' '
-                    << std::quoted(id.str()) << '\n';
-            lemo::metadata_rewrite_preview(payload,preview);
-            lemo::durable_metadata::write(journal_,payload.str());
-            query_ = coordinator_.submit_maintenance_rewrite(id.str(),config_.principal,rewrite);
-            report("auto_rewrite_submitted",id.str(),query_);
-            return;
-        }
-        std::istringstream input(lemo::durable_metadata::read(journal_));
-        std::string source,principal,operation;
-        require(bool(input >> std::quoted(source) >> std::quoted(principal) >> std::quoted(operation)),
-            "invalid automatic rewrite journal");
-        const auto preview = lemo::metadata_rewrite_preview(input);
-        input >> std::ws;
-        const auto table = resolve_(source);
-        require(input.eof() && preview.base.table.catalog == table.catalog &&
-            preview.base.table.ns == table.ns && preview.base.table.name == table.name,
-            "pending automatic rewrite belongs to a different table mapping");
-        active_source_ = source;
-        if (!query_.empty()) {
-            if (coordinator_.maintenance_query_running(query_)) return;
-            query_.clear();
-        }
-        auto result = metadata_.rewrite_operation(table,operation,false,5000);
-        bool no_handoff = false;
-        if (result.state == "preparing" || result.state == "unknown") {
-            const std::string prefix = "auto-rewrite-";
-            require(operation.size() == prefix.size()+32 && operation.rfind(prefix,0)==0 &&
-                operation.find_first_not_of("0123456789abcdef",prefix.size())==operation.npos,
-                "invalid recovered automatic rewrite identity");
-            const auto job = journal_.parent_path() / "metadata-writes" / operation;
-            no_handoff = result.state == "unknown" && !fs::exists(fs::symlink_status(job / "metadata-write.txt"));
-            if (!no_handoff) {
-                const auto write = lemo::read_metadata_write(job);
-                std::vector<std::string> paths;
-                for (const auto &candidate : preview.files) paths.push_back(candidate.path);
-                require(write.operation == operation && write.table.catalog == table.catalog &&
-                    write.table.ns == table.ns && write.table.name == table.name &&
-                    write.table_id == preview.base.table_id && write.base_metadata == preview.base.metadata &&
-                    write.rewrite_partition == preview.partition && write.rewrite_files == paths,
-                    "recovered rewrite handoff differs from its pending record");
-                if (reads_->query_drained(write.query))
-                    result.state = metadata_.abort_unsealed_rewrite(write,5000);
-            }
-        }
-        if (result.state == "ready" || result.state == "committing")
-            result = metadata_.rewrite_operation(table,operation,true,10000);
-        if (no_handoff || terminal_rewrite(result.state)) {
-            lemo::durable_metadata::erase(journal_);
-            query_.clear();
-            last_message_.clear();
-            report("auto_rewrite_finished",operation,no_handoff ? "not_submitted" : result.state);
-        } else if (result.state != last_message_) {
-            last_message_ = result.state;
-            report("auto_rewrite_waiting",operation,result.state);
-        }
-    }
-    void run() {
-        std::unique_lock<std::mutex> lock(mutex_);
-        while (!wake_.wait_for(lock,std::chrono::milliseconds(config_.interval_ms),[&] { return stopping_; })) {
-            lock.unlock();
-            try {
-                step();
-                last_error_.clear();
-            } catch (const std::exception &error) {
-                if (last_error_ != error.what()) {
-                    last_error_ = error.what();
-                    report("auto_rewrite_retry",{},last_error_);
-                }
-            }
-            lock.lock();
-        }
-    }
-
-    AutoRewriteConfig config_;
-    Discover discover_;
-    Resolve resolve_;
-    lemo::MetadataClient metadata_;
-    lemo::ClusterQueryService &coordinator_;
-    fs::path journal_;
-    std::shared_ptr<lemo::MetadataReadManager> reads_;
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    bool stopping_ = false;
-    std::string active_source_, query_, last_message_, last_error_;
-    std::chrono::steady_clock::time_point next_rewrite_{};
-    std::thread worker_;
-};
 std::string qtext(const std::string &s) { std::ostringstream out; out<<std::quoted(s); return out.str(); }
 struct Status { std::string state,detail,key,sha256; uint64_t bytes=0; bool sealed_empty=false; lemo::Schema empty_schema; };
 Status status(const lemo::Endpoint &coordinator,const std::string &id) {
@@ -309,7 +146,7 @@ bool run_cluster_cli(int argc,char **argv) {
         bool iceberg_partition_pruning=true, iceberg_join_partition_pruning=true;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
         fs::path extensions=".deps/duckdb_extensions";lemo::QueryConsumptionOptions consumption;std::set<std::string> roles;
-        AutoRewriteConfig auto_rewrite;
+        lemo::MetadataMaintenanceOptions auto_rewrite;
         ParameterSpellings spellings("master");
         for(int i=4;i<argc;i+=2) {
             const std::string option=spellings.parse(argv[i]);
@@ -533,7 +370,7 @@ bool run_cluster_cli(int argc,char **argv) {
             if(!internal_tables.count(source))throw lemo::ClusterQueryError("0A000","target is not a registered internal table");
             return lemo::resolve_metadata_table(catalog_tables.at(source));
         };
-        AutoRewriteScheduler::Targets registered_rewrite_tables;
+        lemo::MetadataMaintenanceService::Targets registered_rewrite_tables;
         if (iceberg_metadata) {
             if (auto_rewrite.source.empty()) {
                 auto_rewrite.principal = *roles.begin();
@@ -777,7 +614,7 @@ bool run_cluster_cli(int argc,char **argv) {
         if(read_manager)read_manager->activate([&service](const lemo::SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {
             service.watch_query_drain(worker,query,std::move(closed));
         });
-        std::optional<AutoRewriteScheduler> rewrite_scheduler;
+        std::optional<lemo::MetadataMaintenanceService> rewrite_scheduler;
         if (iceberg_metadata)
             rewrite_scheduler.emplace(std::move(auto_rewrite),discover_rewrites,internal_target,
                 *catalog_endpoint,service,argv[3],read_manager);
@@ -857,7 +694,7 @@ bool run_cluster_cli(int argc,char **argv) {
             const auto preview = lemo::metadata_rewrite_preview(in);
             in >> std::ws;
             require(in.eof() && !preview.files.empty(), "preview has no eligible group or contains trailing data");
-            rewrite = preview_statement(argv[4],preview);
+            rewrite = lemo::make_metadata_rewrite_statement(argv[4],preview);
         } else {
             const int first_file = mode == "--partition" ? 8 : 6;
             require(argc >= first_file + 2 && argc <= first_file + 32, "rewrite requires 2 to 32 files");

@@ -6,7 +6,7 @@
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/executor/executor.hpp"
-#include "../modules/query/api/protocol/src/result_wire.hpp"
+#include "lemo/protocol/result_wire.hpp"
 #include <thread>
 #include <future>
 #include <fstream>

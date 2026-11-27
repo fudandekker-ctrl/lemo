@@ -1,6 +1,6 @@
 #include "resource_configuration.hpp"
 #include "resource_publication.hpp"
-#include "../../../foundation/transport/src/detail.hpp"
+#include "lemo/transport/detail/runtime.hpp"
 #include <fstream>
 
 namespace lemo::worker_detail {

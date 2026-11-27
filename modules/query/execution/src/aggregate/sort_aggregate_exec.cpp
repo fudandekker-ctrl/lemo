@@ -22,13 +22,13 @@ namespace lemo::execution::aggregate {
 SortAggregateExec::Prepared SortAggregateExec::prepare(PlanningOwnerAccess &access,
         std::optional<Expressions> required, bool streaming, std::optional<int32_t> partitions,
         NamedList groups, AggregateList aggregates, Attributes attributes, int32_t offset,
-        NamedList results, Ptr child, catalyst::AliasProjectionOptions options) {
+        NamedList results, Ptr child, catalyst::AliasProjectionOptions options, bool require_all) {
     std::optional<StoredExpressions> stored_required;
     if (required) stored_required = store_sequence(access, *required);
     return {{prepare_base(access, options, std::move(child)),
         {std::move(stored_required), streaming, partitions, store_sequence(access, groups),
          store_sequence(access, aggregates), store_sequence(access, attributes), offset,
-         store_sequence(access, results)}}};
+         store_sequence(access, results), require_all}}};
 }
 SortAggregateExec::SortAggregateExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : Base(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.fields))) {}
@@ -45,7 +45,7 @@ SparkPlan::Expressions SortAggregateExec::expression_arguments() const {
 PlanningBorrow<const SortAggregateExec> SortAggregateExec::with_aggregate_expressions_and_child(AggregateList expressions, Ptr new_child) const {
     auto access = catalyst::CurrentAccess::get();
     auto result = catalyst::NodeFactory<SortAggregateExec>::make(access, required_child_distribution_expressions(), is_streaming(), num_shuffle_partitions(), grouping_expressions(), std::move(expressions),
-        aggregate_attributes(), initial_input_buffer_offset(), result_expressions(), std::move(new_child), alias_projection_options());
+        aggregate_attributes(), initial_input_buffer_offset(), result_expressions(), std::move(new_child), alias_projection_options(), require_all_cluster_keys_for_distribution());
     result->copy_tags_from(*this);
     return result;
 }
@@ -53,7 +53,7 @@ SparkPlan::Ptr SortAggregateExec::copy_with_children(Children children) const {
     auto access = catalyst::CurrentAccess::get();
     if (children.size() != 1) throw std::invalid_argument("SortAggregate requires one child");
     return catalyst::NodeFactory<SortAggregateExec>::make(access, required_child_distribution_expressions(), is_streaming(), num_shuffle_partitions(), grouping_expressions(), aggregate_expressions(), aggregate_attributes(), initial_input_buffer_offset(), result_expressions(),
-        children[0], alias_projection_options());
+        children[0], alias_projection_options(), require_all_cluster_keys_for_distribution());
 }
 SparkPlan::Ptr SortAggregateExec::copy_with_expressions(Expressions expressions) const {
     auto access = catalyst::CurrentAccess::get();
@@ -65,10 +65,11 @@ SparkPlan::Ptr SortAggregateExec::copy_with_expressions(Expressions expressions)
     auto results = rewrite.rewrite(result_expressions());
     rewrite.require_consumed();
     return catalyst::NodeFactory<SortAggregateExec>::make(access, required, is_streaming(), num_shuffle_partitions(), groups, aggregates, attributes, initial_input_buffer_offset(), results,
-        child(), alias_projection_options());
+        child(), alias_projection_options(), require_all_cluster_keys_for_distribution());
 }
 bool SortAggregateExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const SortAggregateExec &>(plan);
+    if(require_all_cluster_keys_for_distribution()!=other.require_all_cluster_keys_for_distribution())return false;
     if (required_child_distribution_expressions().has_value() != other.required_child_distribution_expressions().has_value() || is_streaming() != other.is_streaming() || num_shuffle_partitions() != other.num_shuffle_partitions() ||
         initial_input_buffer_offset() != other.initial_input_buffer_offset() || alias_projection_options().candidate_limit != other.alias_projection_options().candidate_limit ||
         alias_projection_options().empty_to_null_ordering_compatible != other.alias_projection_options().empty_to_null_ordering_compatible) return false;
@@ -85,6 +86,7 @@ size_t SortAggregateExec::parameter_hash() const {
     append(required_child_distribution_expressions().has_value()); append(num_shuffle_partitions() ? std::hash<int32_t>{}(*num_shuffle_partitions()) : 0);
     append(grouping_expressions().size()); append(aggregate_expressions().size()); append(aggregate_attributes().size()); append(result_expressions().size());
     append(static_cast<size_t>(alias_projection_options().candidate_limit)); append(alias_projection_options().empty_to_null_ordering_compatible);
+    append(require_all_cluster_keys_for_distribution());
     for (const auto &expr : expression_arguments()) append(expr->hash_code());
     return hash;
 }
@@ -124,9 +126,9 @@ PlanningBorrow<const SortAggregateExec> detail::make_sort_aggregate(std::optiona
     bool streaming, std::optional<int32_t> partitions, std::vector<PlanningBorrow<const catalyst::NamedExpression>> groups,
     std::vector<PlanningBorrow<const catalyst::AggregateExpression>> aggregates, SparkPlan::Attributes attributes,
     int32_t offset, std::vector<PlanningBorrow<const catalyst::NamedExpression>> results, SparkPlan::Ptr child,
-    catalyst::AliasProjectionOptions options) {
+    catalyst::AliasProjectionOptions options, bool require_all) {
     auto access = catalyst::CurrentAccess::get();
     return catalyst::NodeFactory<SortAggregateExec>::make(access, std::move(required), streaming, partitions, std::move(groups), std::move(aggregates),
-        std::move(attributes), offset, std::move(results), std::move(child), options);
+        std::move(attributes), offset, std::move(results), std::move(child), options, require_all);
 }
 } // namespace lemo::execution::aggregate
