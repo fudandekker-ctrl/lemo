@@ -1153,6 +1153,16 @@ NamePlaceholder 为 unresolved、不可空、不可fold的 Unevaluable 叶子，
 普通DateAdd/Sub的可折叠字符串天数已接[独立StringLiteralCoercion](catalyst-rules.md#string-literal-type-coercion)：分析期由DuckDB严格转换/求值后生成INTEGER Literal，不能与ANSI保留运行期Cast的分支混同。非foldable字符串列保持原式，NULL结果和未核资格明确拒绝；完整默认Analyzer/生产接线仍缺，细节及待办归原规则owner。
 
 <a id="like-family"></a>
+## NullIf：标准 replacement 包装（仅源码）
+
+固定 Spark NullIf 的主构造保原始 left/right 和唯一 replacement 树孩子；
+继承 InheritAnalysisRules 的 SQL 参数展示与 RuntimeReplaceable 类型/
+canonicalization，复制孩子不丢原参数，GC Trace 同时覆盖两部分。
+PG bound 入口用 DuckDB 固定 NULLIF macro 的 If/EqualTo 组合，比较转换不
+改变左参数返回类型。接线、与默认 Spark With 的差异及剩余边界见
+[LP-BOUND-36](planning-kernel.md#bound-nullif)。未移植 unresolved initializer
+配置或 With 执行降低；新增断言源码未编译/运行，不代表执行认证。
+
 ## Substring：标准三元文本切片（仅源码）
 
 固定 Spark 4.0.1 `Substring` 的永久节点保 str/pos/len 三孩子、类型/NULL/

@@ -17,8 +17,44 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/catalyst/expressions/predicates.hpp"
+#include "lemo/catalyst/expressions/runtime_replaceable.hpp"
 
 namespace lemo::catalyst {
+// Fixed source primary constructor. Bound ingress supplies the analyzed
+// replacement; unresolved initialization/configuration is owned by analysis.
+class NullIf final : public InheritAnalysisRules {
+    using Fields=PlanningFields<cppgc::Member<const Expression>,cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; Fields fields; };
+    friend struct NodeFactory<NullIf>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Ptr left,Ptr right,Ptr replacement) {
+        if(!left || !right || !replacement)throw std::invalid_argument("NullIf requires two parameters and its replacement");
+        auto origin=capture_origin();
+        auto children=UnaryLike<RuntimeReplaceable>::prepare_children(access,{replacement});
+        return {std::move(origin),std::move(children),Fields(std::make_tuple(access.member(left),access.member(right)))};
+    }
+public:
+    NullIf(PlanningOwnerAccess &access,GCArgs &&args) noexcept
+        : InheritAnalysisRules(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
+    Ptr left() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<0>()); }
+    Ptr right() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<1>()); }
+    Children parameters() const override { return {left(),right()}; }
+    std::string node_name() const override { return "NullIf"; }
+    std::string pretty_name() const override { return "nullif"; }
+    std::string code_arguments() const override { return left()->as_code()+","+right()->as_code()+","+replacement()->as_code(); }
+    JsonFields json_fields() const override { return {{"left",left()->to_json()},{"right",right()->to_json()},{"replacement",replacement()->to_json()}}; }
+    void Trace(cppgc::Visitor *v) const override { InheritAnalysisRules::Trace(v);fields_.Trace(v); }
+protected:
+    Ptr copy_with_children(Children children) const override {
+        if(children.size()!=1)throw std::invalid_argument("NullIf replacement arity");
+        auto access=execution::CurrentAccess::get();return NodeFactory<NullIf>::make(access,left(),right(),children[0]);
+    }
+    bool same_parameters(const Expression &other) const override {
+        const auto &node=static_cast<const NullIf &>(other);return left()->fast_equals(*node.left()) && right()->fast_equals(*node.right());
+    }
+    size_t parameter_hash() const override { return left()->hash_code()^(right()->hash_code()<<1); }
+private:
+    const Fields fields_;
+};
 class IsNull final : public Predicate<UnaryExpression> {
     struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
     struct Prepared { GCArgs args; Children pins; };

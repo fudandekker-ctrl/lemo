@@ -341,6 +341,10 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         // still comes from the actual native comparison and routing contract.
         require((expression->data_type()==duckdb::LogicalType::FLOAT || expression->data_type()==duckdb::LogicalType::DOUBLE) &&
             !expression->type_annotations(), "native read normalized tag requires a plain floating scalar");
+    } else if (exact<c::NullIf>(*expression)) {
+        require(expression->resolved(),"native read NULLIF requires an analyzed replacement");
+        // Its sole tree child is the standard replacement. Original parameters
+        // are source display/identity fields; validate the actual child below.
     } else if (exact<c::If>(*expression) || exact<c::CaseWhen>(*expression)) {
         require(expression->resolved() && !expression->check_input_data_types().is_failure(),
             "native read conditional requires BOOLEAN tests and aligned branch types");

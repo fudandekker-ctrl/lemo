@@ -2559,6 +2559,80 @@ void lateral_values_lp_ingress(d::Connection &connection) {
         }
     }
 }
+void nullif_lp_ingress(d::Connection &connection) {
+    const auto text=[](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto call=[](Expression left,Expression right) -> Expression {
+        BoundExpression expression{ExpressionKind::Scalar,left->type,true};expression.name="null_if";expression.children={left,right};
+        return std::make_shared<const BoundExpression>(std::move(expression));
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {Expression left,right;std::string sql;};
+    const std::vector<Case> cases{
+        {integer_expression(7),integer_expression(7),"nullif(7::BIGINT,7::BIGINT)"},
+        {integer_expression(7),integer_expression(8),"nullif(7::BIGINT,8::BIGINT)"},
+        {null_expression({TypeKind::BigInt}),integer_expression(7),"nullif(NULL::BIGINT,7)"},
+        {integer_expression(7),null_expression({TypeKind::BigInt}),"nullif(7::BIGINT,NULL::BIGINT)"},
+        {null_expression({TypeKind::Varchar}),null_expression({TypeKind::Varchar}),"nullif(NULL::VARCHAR,NULL::VARCHAR)"},
+        {text("42"),integer_expression(42),"nullif('42'::VARCHAR,42::BIGINT)"},
+        {text("43"),integer_expression(42),"nullif('43'::VARCHAR,42::BIGINT)"},
+        {cast_expression(integer_expression(42),{TypeKind::Integer}),cast_expression(text("42.5"),{TypeKind::Double}),"nullif(42::INTEGER,42.5::DOUBLE)"},
+        {text("🦆花"),text("🦆"),"nullif('🦆花','🦆')"},
+        {cast_expression(text("NaN"),{TypeKind::Double}),cast_expression(text("NaN"),{TypeKind::Double}),"nullif('NaN'::DOUBLE,'NaN'::DOUBLE)"},
+        {cast_expression(integer_expression(1),{TypeKind::Decimal,6,2}),cast_expression(text("1.00"),{TypeKind::Decimal,9,2}),"nullif(1::DECIMAL(6,2),1.00::DECIMAL(9,2))"}};
+    for(const auto &item:cases) {
+        const auto plan=admitted_scalar_query(connection,query_for(call(item.left,item.right)));const auto expression=value_of(plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        const auto nullif=planning_cast<const c::NullIf>(expression);check(bool(nullif),"NULLIF keeps its standard source wrapper");
+        const auto replacement=planning_cast<const c::If>(nullif->replacement());
+        check(nullif->children().size()==1 && nullif->parameters().size()==2 && replacement &&
+            replacement->false_value()->fast_equals(*nullif->left()) && nullif->nullable() &&
+            nullif->data_type()==decode_duckdb_type(item.left->type),"NULLIF replacement keeps original left result type and source parameters");
+        const auto comparison=planning_cast<const c::EqualTo>(replacement->predicate());
+        check(comparison && comparison->binding_matches_input(),"NULLIF comparison has a native equality definition");
+        const auto copy=planning_cast<const c::NullIf>(nullif->clone());
+        check(copy && copy->fast_equals(*nullif) && copy->left()->fast_equals(*nullif->left()) && copy->right()->fast_equals(*nullif->right()),
+            "NULLIF clone retains parameters and replacement identity");
+        auto reference=connection.Query("SELECT "+item.sql);check(!reference->HasError(),"NULLIF native oracle binds");const auto chunk=reference->Fetch();
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression),expected=chunk->GetValue(0,0);
+        check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() &&
+            (actual.IsNull() || actual.ToString()==expected.ToString()),"NULLIF value, NULL and original left type match fixed DuckDB macro");
+    }
+    auto query=test::scan_query_fixture("nullif_source",TableDefinition({},{{1,"a",{TypeKind::Integer},true},{2,"b",{TypeKind::BigInt},true}}));
+    test::query_outputs(query,{{"v",call(test::query_column(query,1,"a"),test::query_column(query,1,"b"))}});
+    const auto plan=admitted_scalar_query(connection,query);const auto nullif=planning_cast<const c::NullIf>(value_of(plan));
+    validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+    const auto replacement=planning_cast<const c::If>(nullif->replacement());const auto comparison=planning_cast<const c::EqualTo>(replacement->predicate());
+    check(nullif->references().size()==2 && nullif->data_type()==d::LogicalType::INTEGER && comparison->left()->data_type()==d::LogicalType::BIGINT &&
+        planning_cast<const c::Cast>(comparison->left()) && replacement->false_value()->data_type()==d::LogicalType::INTEGER,
+        "comparison-only widening cannot widen NULLIF return slot");
+    const auto fields=planning_cast<const c::Project>(plan)->child()->output();
+    const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(nullif);
+    check(compiled->GetReturnType()==d::LogicalType::INTEGER,"row NULLIF reuses existing native CASE compiler");
+    // Replacement is the actual tree child; display parameters keep source identity.
+    const auto alternate=planning_node<c::Literal>(d::Value::INTEGER(99));
+    const auto changed=planning_cast<const c::NullIf>(nullif->with_new_children({alternate}));
+    check(changed && changed->replacement()->fast_equals(*alternate) && changed->left()->fast_equals(*nullif->left()) &&
+        !changed->fast_equals(*nullif),"withNewChild updates replacement while preserving original parameters");
+    auto nested=std::make_shared<BoundExpression>();nested->kind=ExpressionKind::Coalesce;nested->type={TypeKind::BigInt};nested->nullable=true;
+    nested->children={call(cast_expression(integer_expression(9),{TypeKind::Integer}),cast_expression(integer_expression(8),{TypeKind::Integer})),integer_expression(7)};
+    const auto nested_plan=admitted_scalar_query(connection,query_for(nested));
+    check(value_of(nested_plan)->data_type()==d::LogicalType::BIGINT,"NULLIF participates in native conditional common-type probing");
+    auto bad=std::make_shared<BoundExpression>(*call(integer_expression(1),integer_expression(2)));bad->children.pop_back();
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(bad));},"arity");
+    auto invalid=query_for(call(text("not-a-number"),integer_expression(7)));
+    const auto invalid_plan=admitted_scalar_query(connection,invalid);const auto invalid_expression=value_of(invalid_plan);
+    auto reference=connection.Query("SELECT nullif('not-a-number'::VARCHAR,7::BIGINT)");check(reference->HasError(),"NULLIF reference conversion fails");
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(invalid_expression);},"convert");
+}
 void substring_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar},bigint{TypeKind::BigInt};
     const auto text=[&](const std::string &value) -> Expression {
@@ -3097,7 +3171,7 @@ void native_subquery_output_types(d::Connection &connection) {
         });
         check(bool(result),"native scalar subquery is retained in the actual plan");return result;
     };
-    for(unsigned profile=0;profile<5;++profile) {
+    for(unsigned profile=0;profile<6;++profile) {
         auto query=make_query();auto &root=query.native_blocks.back();
         if(profile==1) {
             BoundExpression add{ExpressionKind::Add,numeric,true};add.children={scalar_marker,integer_expression(1)};
@@ -3106,6 +3180,10 @@ void native_subquery_output_types(d::Connection &connection) {
         else if(profile==3) {query.native_blocks[0].has_slice=true;query.native_blocks[0].limit=0;}
         else if(profile==4)query.native_blocks[0].filter=std::make_shared<const BoundExpression>(
             BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false});
+        else if(profile==5) {
+            BoundExpression nullif{ExpressionKind::Scalar,numeric,true};nullif.name="null_if";nullif.children={scalar_marker,integer_expression(0)};
+            output(root,"result",std::make_shared<const BoundExpression>(std::move(nullif)));
+        }
         const auto plan=admitted_scalar_query(connection,query);const auto scalar=find_scalar(plan);
         check(scalar->data_type()==d::LogicalType::HUGEINT && scalar->nullable() &&
             scalar->plan()->output()[0]->data_type()==d::LogicalType::HUGEINT &&
@@ -3704,7 +3782,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

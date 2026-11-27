@@ -96,7 +96,8 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
             declared == d::LogicalType::DECIMAL(38,0) &&
             (value->kind == ExpressionKind::Add || value->kind == ExpressionKind::Subtract ||
              value->kind == ExpressionKind::Multiply || value->kind == ExpressionKind::Case ||
-             value->kind == ExpressionKind::Coalesce);
+             value->kind == ExpressionKind::Coalesce ||
+             (value->kind == ExpressionKind::Scalar && value->name=="null_if"));
         require(wide_integer_result || result->data_type().EqualsIncludingCollation(declared),
             "Catalyst ingress scalar type disagrees with PG descriptor");
     }
@@ -483,6 +484,21 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         auto child=scalar(value->children[0],visible);
         require(child->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress NOT operand");
         return c::NodeFactory<c::Not>::make(access,child);
+    }
+    if (value->kind==ExpressionKind::Scalar && value->name=="null_if") {
+        require(value->children.size()==2,"Catalyst ingress NULLIF arity");
+        const auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);
+        auto comparison_left=left,comparison_right=right;
+        coerce_comparison_inputs(comparison_left,comparison_right,d::ExpressionType::COMPARE_EQUAL,visible);
+        auto comparison=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_comparison(
+            c::NodeFactory<c::EqualTo>::make(access,comparison_left,comparison_right));
+        // Fixed DuckDB nullif macro: CASE WHEN a=b THEN NULL ELSE a END.
+        // The comparison's casts must not change the ELSE/result type.
+        consume_entries(3); // EqualTo, typed NULL and If, in addition to wrapper.
+        auto null=c::NodeFactory<c::Literal>::make(access,d::Value(left->data_type()));
+        require(!left->type_annotations(),"Catalyst ingress NULLIF result annotations require qualified replacement");
+        auto replacement=c::NodeFactory<c::If>::make(access,comparison,null,left);
+        return c::NodeFactory<c::NullIf>::make(access,left,right,replacement);
     }
     if (value->kind==ExpressionKind::Scalar && value->name=="distinct_from") {
         require(value->children.size()==2,"Catalyst ingress DISTINCT FROM arity");

@@ -1393,6 +1393,40 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+
+<a id="bound-nullif"></a>
+#### NULLIF：标准 replacement 节点与左参数结果类型
+
+LP-BOUND-36 补固定 Spark 4.0.1 `nullExpressions.scala::NullIf(left,right,
+replacement)` 的主构造节点：继承 RuntimeReplaceable/InheritAnalysisRules，
+真正树孩子仅 replacement，原始左右参数用于 parameters/SQL/身份/JSON 与
+Trace；替换孩子保原参数，canonicalization 沿 replacement。本次入口是已绑定
+LP，不新增 Spark unresolved initializer、ALWAYS_INLINE_COMMON_EXPR 配置或
+With 的执行降低；显式 With replacement 仍受已有未降低表达式门禁。
+
+PG 已有 NullIfExpr → `null_if` 描述与二参数合同，复用 wire 和 native Binder
+元信息。adapter 将原参数留在标准节点，并按固定 DuckDB 2.0.0
+`default_functions.cpp` 的 `nullif(a,b) AS CASE WHEN a=b THEN NULL ELSE a END`
+构造标准 If/EqualTo/Literal：比较分支复用原生 comparison domain 与显式
+Cast，返回分支保原左参数类型，不把 equality 的共同类型误作结果类型。
+NULL 条件由 CASE 当未满足，NULL/NaN/错误及实际向量执行归 DuckDB；不套用
+Spark 默认 With 共享求值策略，不承诺 volatile 左参数只求值一次。
+
+两处 read 校验标准 replacement 的实际树；compiler 复用现有 CASE/比较/
+Cast 路径，不增加 PP、通用 callable 准入或协议字段。条件共同类型探针将
+NullIf 当实际计算结果，避免把孩子中的 literal 类型当作结果。Scalar SUM
+的实际 HUGEINT 继续穿过 NULLIF，既有公开 DECIMAL(38,0) 桥仅留最终边界；
+显式业务 Cast 保留，左参数 annotations 未资格域明确拒绝。
+
+依据实际核读上述固定 Spark 节点和 RuntimeReplaceable/With 合同、固定 DuckDB
+macro 及 `test/sql/function/generic/test_null_if.test`（嵌套、字符串、子查询）。
+固定 Spark NullExpressionsSuite / RewriteWithExpressionSuite 已核读相关结构，
+其中没有专门 NullIf case，未将其算成 NullIf 执行证明。新增断言源码覆盖
+codec/标准包装/复制与替换、INT4/BIGINT/DOUBLE/DECIMAL、Unicode/NaN/NULL、
+VARCHAR/整数比较保左类型、动态列编译、转换错误、COALESCE 消费、scalar SUM
+内部宽类型和分析元信息。依用户要求未编译/运行测试或真实 PG/PP，完整
+函数/类型、单次求值配置和执行认证继续留 LP-BOUND-07/10，父目标未关闭。
+
 <a id="bound-sample-admission"></a>
 #### Sample：标准节点与 PG foreign-table 入口拒绝（仅静态核对）
 
@@ -1507,6 +1541,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-36 | 已接线；NULLIF 标准 replacement 节点，运行未验 | 固定 DuckDB CASE macro、比较分支原生 Cast，返回保原左类型；原始参数和 replacement 独立 | codec/NULL/多类型/错误/动态/复制/条件消费与 SUM 宽类型断言源码已补；With 初始化配置、完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-35 | 已接线；SUBSTRING 标准三元节点，运行未验 | plain 文本与 BIGINT 控制接专用固定原生证明，二参默认按 DuckDB，保零/负/NULL/错误 | codec/节点/原生对照/动态与伪造拒绝断言源码已补；BLOB/regex/完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-34 | 已接线；LIKE/NOT LIKE 与完整 ESCAPE 表达式，运行未验 | 固定字符接标准 Like，其余三参接标准 ApplyFunctionExpression 的专用原生证明；Not 保未知逻辑 | metadata/ABI/codec/原生值与错误/NUL区别/同名拒绝及环境断言源码已补；其它regex/collation/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-33 | 已接线；CONCAT / text与bytea的 ||，运行未验 | 独立 scalar 身份接标准 Concat Function/Operator provider，保 NULL policy、实际参数 Cast 和 BLOB 域 | metadata/ABI签名/codec/LP/NULL/Unicode/变参/子查询与拒绝断言源码已补；完整函数类型和执行仍归 LP-BOUND-07/10 |
