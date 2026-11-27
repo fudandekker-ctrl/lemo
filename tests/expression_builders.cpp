@@ -129,6 +129,8 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     if(contract.family==ScalarFamily::Extremum){
         result=args[0]->type;nullable=true;for(const auto &arg:args){result=common_numeric_type(result,arg->type);nullable&=arg->nullable;}
         for(auto &arg:args)arg=cast_expression(arg,result);
+    }else if(contract.family==ScalarFamily::Character){
+        require(decode_duckdb_type(args[0]->type).IsIntegral(),"CHR requires an integral input candidate");result={TypeKind::Varchar};
     }else if(contract.family==ScalarFamily::NullIf){
         comparison_expression("=",args[0],args[1]);result=args[0]->type;nullable=true;
     }else if(contract.family==ScalarFamily::NullSafeEquality){

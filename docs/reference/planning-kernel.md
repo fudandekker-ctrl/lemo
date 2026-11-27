@@ -1397,6 +1397,39 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+
+<a id="bound-chr"></a>
+#### CHR：Unicode codepoint 与原生整数参数准入
+
+LP-BOUND-40 将 pg_catalog `chr` 显式调用接入既有名称准入，新增内部
+Character scalar family 及一参数 `chr` 名称合同（不添加 wire 字段/版本）。
+PG 17.4 `pg_proc.dat::chr(int4)` 返回 text；metadata 复用 native function
+Binder，adapter 构造已有标准 Chr/provider，结果 VARCHAR。测试构造 helper
+也按 integral candidate 保参数类型，不把它误归要求文本输入的字符串变换。
+
+实际核读固定 Spark 4.0.1 `stringExpressions.scala::Chr` 和
+`StringExpressionsSuite`：保独立 Unary/ImplicitCast/DefaultStringProducing
+节点，计算不沿用 Spark LONG 的负数空串及低八位截断。固定 DuckDB 2.0.0
+`chr.cpp::ChrOperator/GetCodepoint/ChrFun` / `test_ascii.test` 用 INTEGER
+Unicode codepoint，0 保 NUL，补充平面完整保留，负数、surrogate 和越界由
+原生抛 Invalid UTF8 Codepoint；无 C++ 编码器、数据 codec 或错误替代策略。
+
+普通 integral 表达式交已有 provider 选择原生 overload，不能为普通 BIGINT
+列/显式 BIGINT Cast 擅自窄化。字面量有独立的原生绑定资格：依据固定
+`ExpressionBinder::GetExpressionReturnType`、`cast_rules.cpp::ImplicitCast`
+和 `CastFunctionSet::ImplicitCastCost`，仅非 NULL integral Literal 用真实
+INTEGER_LITERAL 类型资格查询；符合者在 LP 显式 Cast 到 INTEGER，超范围
+拒绝。查询行、参数或子查询不在构造时求值，也不以字面量特例放宽一般列。
+
+共同类型探针先恢复核验不可变 Chr provider，再发布 VARCHAR 计算类型槽；
+不会把函数结果当 STRING_LITERAL 或编译真实子查询孩子。原 read/compiler/
+provider 的环境、签名和恢复校验复用；没有新增 PP 或扩函数/类型全域。
+断言源码包含 ABI/codec/analysis、标准节点、NUL/Unicode/NULL/非法值的原生
+SQL 对照、宽字面量与 typed BIGINT 的区分、动态列编译、错误参数/类型、
+混合 COALESCE 拒绝和子查询输入 IN 的 metadata 路径。依用户要求未编译/
+运行测试或真实 PG/PP；完整表达式/类型/输出及运行认证继续留 LP-BOUND-07/10，
+父目标未关闭。
+
 <a id="bound-ascii"></a>
 #### ASCII：已有标准节点的 PG bound 入口
 
@@ -1645,6 +1678,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-40 | 已接线；CHR codepoint 标准节点入口，运行未验 | 原生 INTEGER overload、字面量转换资格与显式 Cast；保 VARCHAR 计算类型，普通宽列不窄化 | ABI/codec/analysis/Unicode/NUL/NULL/错误/动态/字面量与子查询组合断言源码已补；完整类型、输出与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-39 | 已接线；ASCII 标准节点入口，运行未验 | PG 名称/scalar 合同接既有 Ascii/provider，保 VARCHAR→INTEGER 和 codepoint/NULL 语义 | ABI/codec/analysis/Unicode/空/NUL/动态及拒绝断言源码已补；CHR、完整函数/类型和执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-38 | 已接线；GREATEST 独立标准节点，运行未验 | 独立 Greatest 类与固定 GreaterOp 内核；共同类型、单参数计算身份和 canonical 边界对齐 LEAST | 多类型/NULL/动态/codec/analysis/嵌套/宽 SUM/canonical 与未知内核拒绝断言源码已补；完整类型与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-37 | 已接线；LEAST 原生共同类型，运行未验 | 同型 plain 标量复用标准 Least/provider，异型显式 Cast、单参数恒等；非 INTEGER canonical 保序 | codec/analysis/多类型/NULL/动态/环境/宽 SUM 与重排边界断言源码已补；完整类型与执行仍归 LP-BOUND-07/10 |

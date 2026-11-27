@@ -26,6 +26,7 @@
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/function/cast/cast_function_set.hpp>
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_inline_table.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
@@ -474,6 +475,21 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         // The existing provider resolves the native primitive domain: ||
         // keeps all-BLOB inputs binary, while concat always produces VARCHAR.
         return bind_native_concat(connection_,std::move(children),operation?c::NativeConcatKind::Operator:c::NativeConcatKind::Function);
+    }
+    if(value->kind==ExpressionKind::Scalar && value->name=="chr") {
+        require(value->children.size()==1,"Catalyst ingress CHR arity");
+        auto child=scalar(value->children[0],visible);
+        require(child->data_type().IsIntegral(),"Catalyst ingress CHR requires an integral input");
+        if(const auto literal=access.cast<const c::Literal>(child);literal && !literal->value().IsNull() && child->data_type()!=d::LogicalType::INTEGER) {
+            bool accepted=false;
+            connection_.context->RunFunctionInTransaction([&]{
+                accepted=d::CastFunctionSet::ImplicitCastCost(*connection_.context,d::LogicalType::INTEGER_LITERAL(literal->value()),d::LogicalType::INTEGER)>=0;
+            });
+            require(accepted,"Catalyst ingress CHR integer literal cannot bind INTEGER");
+            consume_entries(1);
+            child=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(c::NodeFactory<c::Cast>::make(access,child,d::LogicalType::INTEGER));
+        }
+        return bind_native_string_unary(connection_,c::NodeFactory<c::Chr>::make(access,child));
     }
     if(value->kind==ExpressionKind::Scalar && value->name=="ascii") {
         require(value->children.size()==1,"Catalyst ingress ASCII arity");

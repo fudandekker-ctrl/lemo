@@ -2560,6 +2560,75 @@ void lateral_values_lp_ingress(d::Connection &connection) {
         }
     }
 }
+void chr_lp_ingress(d::Connection &connection) {
+    const auto number=[](int64_t value,DataType type=DataType{TypeKind::Integer}) -> Expression {
+        BoundExpression literal{ExpressionKind::Integer,type,false};literal.integer=value;
+        return std::make_shared<const BoundExpression>(literal);
+    };
+    const auto text=[](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        return std::make_shared<const BoundExpression>(literal);
+    };
+    const auto call=[](std::vector<Expression> args) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,{TypeKind::Varchar},true};value.name="chr";value.children=std::move(args);
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    for(int32_t value:{0,65,149,256,937,128512,1114111,-1,55296,1114112}) {
+        const auto plan=admitted_scalar_query(connection,query_for(call({number(value)})));const auto expression=value_of(plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        const auto chr=planning_cast<const c::Chr>(expression);
+        check(chr && chr->binding_matches_input() && chr->throwable() && chr->data_type()==d::LogicalType::VARCHAR,
+            "CHR keeps its bound standard node, native VARCHAR and fallibility");
+        auto reference=connection.Query("SELECT chr("+std::to_string(value)+"::INTEGER)");
+        if(reference->HasError())rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);},"Invalid UTF8 Codepoint");
+        else {
+            const auto chunk=reference->Fetch();const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+            check(actual.GetValue<std::string>()==chunk->GetValue(0,0).GetValue<std::string>(),"CHR Unicode and embedded NUL match native bytes without Spark low-byte truncation");
+        }
+    }
+    const auto null_plan=admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Integer})})));
+    check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(null_plan)).IsNull(),"CHR preserves NULL input");
+    const auto literal_plan=admitted_scalar_query(connection,query_for(call({number(128512,{TypeKind::BigInt})})));
+    const auto literal_chr=planning_cast<const c::Chr>(value_of(literal_plan));
+    check(literal_chr && planning_cast<const c::Cast>(literal_chr->child()) && literal_chr->child()->data_type()==d::LogicalType::INTEGER,
+        "wide integer literal gets only the conversion admitted by native INTEGER_LITERAL rules");
+    auto literal_reference=connection.Query("SELECT chr(128512)");check(!literal_reference->HasError(),"native literal CHR binds");
+    const auto literal_chunk=literal_reference->Fetch();
+    check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(literal_chr).GetValue<std::string>()==literal_chunk->GetValue(0,0).GetValue<std::string>(),"literal conversion preserves native codepoint result");
+    auto query=test::scan_query_fixture("chr_source",TableDefinition({},{{1,"n",{TypeKind::Integer},true},{2,"wide",{TypeKind::BigInt},true}}));
+    test::query_outputs(query,{{"v",call({test::query_column(query,1,"n")})}});
+    const auto plan=admitted_scalar_query(connection,query);const auto chr=planning_cast<const c::Chr>(value_of(plan));
+    check(chr && chr->references().size()==1 && !chr->foldable(),"CHR retains actual input attribute");
+    validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+    const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(chr);
+    check(compiled->GetReturnType()==d::LogicalType::VARCHAR,"dynamic CHR uses existing native compiler");
+    auto wide=query;test::query_outputs(wide,{{"v",call({test::query_column(wide,1,"wide")})}});
+    auto wide_reference=connection.Query("SELECT chr(n) FROM (VALUES(65::BIGINT)) t(n)");check(wide_reference->HasError(),"native typed BIGINT cannot implicitly narrow for CHR");
+    rejects([&]{(void)admitted_scalar_query(connection,wide);},"chr");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({cast_expression(number(65),{TypeKind::BigInt})})));},"chr");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({number(INT64_MAX,{TypeKind::BigInt})})));},"cannot bind INTEGER");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({number(1),number(2)})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("65")})));},"requires an integral input");
+    BoundExpression mixed{ExpressionKind::Coalesce,{TypeKind::Varchar},true};mixed.children={call({number(65)}),cast_expression(number(7),{TypeKind::BigInt})};
+    auto mixed_reference=connection.Query("SELECT coalesce(chr(65),7::BIGINT)");check(mixed_reference->HasError(),"computed CHR is VARCHAR, not a STRING_LITERAL");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(std::make_shared<const BoundExpression>(mixed)));},"no native common result type");
+    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::Integer},true};marker.name="__cspark_native_subquery";marker.integer=1;
+    BoundExpression in{ExpressionKind::Scalar,{TypeKind::Boolean},true};in.name="in";in.children={call({std::make_shared<const BoundExpression>(marker)}),text("a")};
+    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",{TypeKind::Integer},false}};child.projections={{"n",number(97)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(in)}};
+    subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    check(value_of(subquery_plan)->data_type()==d::LogicalType::BOOLEAN && value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),
+        "CHR metadata probe can bind IN without compiling its actual scalar-subquery child");
+}
 void ascii_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
@@ -3990,7 +4059,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

@@ -141,6 +141,10 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         (void)restore_native_string_unary(connection,*ascii);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
+    if(const auto *chr=dynamic_cast<const c::Chr *>(&*expression)) {
+        (void)restore_native_string_unary(connection,*chr);
+        return d::make_uniq<d::BoundReferenceExpression>(type,0);
+    }
     if (dynamic_cast<const c::Base64Encode *>(&*expression) || dynamic_cast<const c::FindInSet *>(&*expression) ||
         dynamic_cast<const c::ArrayAggregate *>(&*expression) || dynamic_cast<const c::ArrayContains *>(&*expression) ||
         dynamic_cast<const c::MapFromEntries *>(&*expression) || dynamic_cast<const c::MapEntries *>(&*expression) || dynamic_cast<const c::MapContainsKey *>(&*expression) ||

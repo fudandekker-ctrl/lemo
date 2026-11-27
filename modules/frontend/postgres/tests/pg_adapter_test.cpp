@@ -44,6 +44,16 @@ int main(){
                 !lemo_pg_native_signature(wire.c_str(),operation.get(),&error),"concat ABI/cache signature erased the operator NULL policy");
         }
         {
+            LemoPgExpr number{LEMO_PG_INTEGER,5,0,0,0,"128512",nullptr};const LemoPgExpr *args[]={&number};
+            LemoPgExpr call{LEMO_PG_SCALAR,3,0,0,1,"chr",args};LemoPgField field{1,3,0,0,1,"v"};LemoPgOutput target{"v",&call};
+            LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};
+            query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
+            const auto decoded=decode_native_query(lemo_pg_plan_wire(adapted.get()));const auto value=decoded.native_blocks[0].projections[0].expression;
+            check(value->name=="chr" && value->type==DataType{TypeKind::Varchar} && value->children[0]->type==DataType{TypeKind::Integer} && value->children[0]->integer==128512,
+                "CHR ABI preserves its registered scalar identity, codepoint input and VARCHAR output");
+        }
+        {
             LemoPgExpr text{LEMO_PG_TEXT,3,0,0,0,"🦆",nullptr};const LemoPgExpr *args[]={&text};
             LemoPgExpr call{LEMO_PG_SCALAR,5,0,0,1,"ascii",args};LemoPgField field{1,5,0,0,1,"v"};LemoPgOutput target{"v",&call};
             LemoPgNativeBlock block{};block.outputs=1;block.schema=&field;block.target=&target;LemoPgQuery query{};
