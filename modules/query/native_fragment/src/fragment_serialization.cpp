@@ -411,6 +411,20 @@ NativeFragment serialize_native_ordered_window_group_limit_fragment(d::Connectio
     return result;
 }
 
+NativeFragment serialize_native_general_window_group_limit_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
+    require(window_candidate_graph(*plan.root,true,true),"invalid general ordered window candidate graph");
+    auto result=serialize_native_fragment(connection,plan);
+    require(result.window && !result.state_codec && !result.composition && !result.topn && !result.range &&
+        !result.values && !result.subqueries && !result.generators && !result.window_values && !result.window_ranges &&
+        !result.any_join && !result.set_operations && result.output_lineage.empty(),
+        "general ordered window candidate mixed capability");
+    result.partitioning=ordered_window_candidate_contract(*plan.root,true);
+    result.ordered_window_candidates=true;
+    result.general_window_candidates=true;
+    result.output_lineage=ordered_window_candidate_lineage(*plan.root);
+    return result;
+}
+
 NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
     auto result=serialize_native_fragment(connection,plan);
     if(result.partitioning && result.partitioning->scope==NativePartitionScope::PartialAggregate) {

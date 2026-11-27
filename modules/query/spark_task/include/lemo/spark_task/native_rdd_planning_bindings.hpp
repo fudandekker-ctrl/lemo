@@ -5,6 +5,7 @@
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/window/window_exec.hpp"
+#include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/execution/aggregate/agg_utils.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
@@ -358,6 +359,9 @@ private:
     void revalidate_actual(duckdb::Connection &, const execution::SparkPlan &) const;
     catalyst::PlanningFields<Stored> fields_;
 };
+NativeHashShuffleBinding::Ptr qualify_native_window_group_limit_input(
+    const execution::window::WindowGroupLimitExec &, const NativeBatchPlanningRDD &,
+    NativeHashShuffleBinding::Ptr sealed_hash = {});
 class NativeWindowBinding final : public execution::PlanningHeapObject {
     using StoredOrdering = catalyst::FieldCodec<catalyst::SortOrder::Ordering>::Stored;
     struct GCArgs { std::tuple<cppgc::Member<const execution::window::WindowExec>,

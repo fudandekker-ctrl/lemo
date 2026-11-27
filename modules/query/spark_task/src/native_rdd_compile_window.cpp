@@ -281,17 +281,18 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_window_group_limit(du
     namespace c = catalyst;
     auto access = execution::CurrentAccess::get();
     const auto function = access.cast<const c::RankingWindowFunction>(node.rank_like_function());
-    require(function && function->kind() == c::RankingWindowKind::RowNumber && node.limit() > 0 &&
-        node.partition_spec().size() == 1 && !node.order_spec().empty(),
-        "WindowGroupLimit first domain requires single-key ROW_NUMBER with positive N and ordering");
+    require(function && function->binding_matches_input() &&
+        (function->kind()==c::RankingWindowKind::RowNumber || function->kind()==c::RankingWindowKind::Rank ||
+         function->kind()==c::RankingWindowKind::DenseRank) && node.limit()>0 && !node.order_spec().empty(),
+        "WindowGroupLimit requires its bound ranking, positive limit and ordering");
     require(bool(child) && window_index != projection_index, "WindowGroupLimit requires distinct native indexes and input");
     const auto input = node.child()->output();
     child->ResolveOperatorTypes();
     require(child->types.size() == input.size(), "WindowGroupLimit native input width differs");
     for (size_t i = 0; i < input.size(); ++i)
         require(child->types[i].EqualsIncludingCollation(input[i]->data_type()), "WindowGroupLimit native input type differs");
-    require(bool(access.cast<const c::AttributeReference>(node.partition_spec()[0])),
-        "WindowGroupLimit first domain requires a direct partition key");
+    for(const auto &key:node.partition_spec())
+        require(bool(access.cast<const c::AttributeReference>(key)),"WindowGroupLimit requires direct partition keys");
     for (const auto &order : node.order_spec())
         require(bool(access.cast<const c::AttributeReference>(order->child())), "WindowGroupLimit first domain requires direct order keys");
     auto frame = c::NodeFactory<c::SpecifiedWindowFrame>::make(access, c::RowFrame,
@@ -319,7 +320,12 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_window_group_limit(du
     CatalystExpressionCompiler compiler(connection, c::AttributeSeq(input));
     const auto projected = projection->GetColumnBindings();
     d::vector<d::BoundOrderByNode> orders;
-    for (const auto &key : node.output_ordering()) {
+    // Publish the exact grouping/rank prefix, then retain any stronger child
+    // suffix (including equivalent SMJ keys) in its original order.
+    auto output_ordering=node.required_child_ordering().at(0);
+    const auto inherited=node.output_ordering();
+    output_ordering.insert(output_ordering.end(),inherited.begin(),inherited.end());
+    for (const auto &key : output_ordering) {
         require(bool(access.cast<const c::AttributeReference>(key->child())),
             "WindowGroupLimit ordered candidate requires direct output order keys");
         auto order = compiler.compile_order(*compiler.bind_order(key));

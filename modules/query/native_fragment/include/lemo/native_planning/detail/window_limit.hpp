@@ -6,6 +6,7 @@
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <optional>
+#include <limits>
 #include <algorithm>
 #include <duckdb/function/window_function.hpp>
 
@@ -49,7 +50,7 @@ inline bool projections(d::LogicalOperator *&node, d::vector<d::ColumnBinding> &
     return true;
 }
 struct Bound { d::ColumnBinding binding; uint64_t limit; };
-inline std::optional<Bound> upper_bound(const d::Expression &expression) {
+inline std::optional<Bound> upper_bound(const d::Expression &expression, bool general_candidate = false) {
     if(!d::BoundComparisonExpression::IsComparison(expression))return {};
     const auto &call=expression.Cast<d::BoundFunctionExpression>();
     auto *value=&d::BoundComparisonExpression::Left(call), *constant=&d::BoundComparisonExpression::Right(call);
@@ -68,7 +69,7 @@ inline std::optional<Bound> upper_bound(const d::Expression &expression) {
     auto limit=v.GetValue<int64_t>();
     if(type==d::ExpressionType::COMPARE_LESSTHAN) { if(limit<=1)return {};--limit; }
     else if(type!=d::ExpressionType::COMPARE_LESSTHANOREQUALTO && type!=d::ExpressionType::COMPARE_EQUAL)return {};
-    if(limit<=0 || limit>1000)return {};
+    if(limit<=0 || limit>(general_candidate ? std::numeric_limits<int32_t>::max() : 1000))return {};
     return Bound{value->Cast<d::BoundColumnRefExpression>().Binding(),static_cast<uint64_t>(limit)};
 }
 } // namespace lemo::native_window_limit
