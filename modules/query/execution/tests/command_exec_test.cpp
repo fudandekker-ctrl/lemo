@@ -18,6 +18,8 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
+#include "lemo/execution/datasources/v2/describe_table_exec.hpp"
+#include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
 #include <cstdlib>
@@ -286,11 +288,64 @@ void shared_entry_points(e::SparkPlan::Ptr plan,Borrow<State> state,Borrow<e::Sp
     while(iterator->has_next())count+=iterator->next()->size();context->mark_task_completed();
     check(count==3&&state->calls==2,"single-partition native RDD consumes exact command rows without rerunning side effects");
 }
+class DefinitionTable final : public c::Table {
+    using GCArgs = std::tuple<std::string>;
+    friend struct c::NodeFactory<DefinitionTable>;
+    static GCArgs prepare(e::PlanningOwnerAccess &, std::string name) { return {std::move(name)}; }
+public:
+    DefinitionTable(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Table(access), fields_(std::move(args)) {}
+    std::string name() const override { return fields_.get<0>(); }
+    c::PlanSchema schema() const override { ++schema_reads; return {}; }
+    std::set<c::TableCapability> capabilities() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); fields_.Trace(visitor); }
+    mutable int schema_reads = 0;
+private:
+    c::PlanningFields<std::string> fields_;
+};
+void describe_table_definition(Borrow<Session> session) {
+    using Describe = e::datasources::v2::DescribeTableExec;
+    auto attribute = make<c::AttributeReference>("description", d::LogicalType::VARCHAR, true);
+    auto table = make<DefinitionTable>("definition_table");
+    auto plan = make<Describe>(session, e::SparkPlan::Attributes{attribute, attribute}, table, true);
+    const auto output = plan->output();
+    check(plan->children().empty() && plan->inner_children().empty() && output.size() == 2 &&
+        output[0]->expr_id() == attribute->expr_id() && output[1]->expr_id() == attribute->expr_id() &&
+        output[0]->nullable() && output[0]->data_type() == d::LogicalType::VARCHAR,
+        "DescribeTable is a V2 leaf retaining the declared output slots, type, nullability and identity");
+    check(plan->table() == table && plan->is_extended() && plan->session() == session &&
+        plan->produced_attributes() == plan->output_set() && plan->references().empty() && plan->expressions().size() == 2,
+        "DescribeTable retains its three source parameters and inherited Session/output roles");
+    auto access = e::CurrentAccess::get();
+    auto copied = access.cast<const Describe>(plan->clone());
+    check(copied && copied->table() == table && copied->session() == session && copied->is_extended() &&
+        copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code(),
+        "DescribeTable copy preserves source fields and borrowed catalog identity");
+    auto basic = make<Describe>(session, plan->output(), table, false);
+    auto same_name = make<Describe>(session, plan->output(), make<DefinitionTable>("definition_table"), true);
+    check(!basic->fast_equals(*plan) && !same_name->fast_equals(*plan),
+        "DescribeTable equality includes extended mode and actual table identity rather than display name");
+    auto renamed = access.cast<const Describe>(plan->map_expressions([&](const c::Expression::Ptr &) {
+        return c::Expression::Ptr(attribute->with_name("renamed"));
+    }));
+    check(renamed && renamed->output().size() == 2 && renamed->output()[0]->name() == "renamed" &&
+        renamed->output()[0]->expr_id() == attribute->expr_id() && renamed->table() == table && renamed->is_extended(),
+        "DescribeTable expression rewriting replaces output attributes without losing other parameters");
+    bool unsupported = false;
+    try { plan->execute_collect(); }
+    catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()).find("DescribeTableExec execution is not implemented") != std::string::npos;
+    }
+    check(unsupported && table->schema_reads == 0, "DescribeTable mock does not read schema or fabricate metadata rows");
+    rejects<std::invalid_argument>([&] { make<Describe>(session, plan->output(), Borrow<c::Table>{}, false); });
+    rejects<std::invalid_argument>([&] { make<Describe>(e::QueryExecutionSession::Ptr{}, plan->output(), table, false); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
+    describe_table_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
