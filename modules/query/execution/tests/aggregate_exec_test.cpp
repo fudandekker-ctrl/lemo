@@ -1,5 +1,6 @@
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/object_hash_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/merging_sessions_exec.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
@@ -241,8 +242,79 @@ void object_hash_definition() {
     rejects([&] { plan->execute(); }, "ObjectHashAggregateExec execution is not implemented");
     rejects([&] { global->execute(); }, "ObjectHashAggregateExec execution is not implemented");
 }
+void merging_sessions_definition() {
+    using Merge = agg::MergingSessionsExec;
+    static_assert(std::is_base_of_v<agg::BaseAggregateExec<>, Merge>);
+    auto key = attr("merge_key"), value = attr("merge_value"), buffer = attr("merge_buffer"), incoming = attr("merge_input_buffer");
+    auto window = make<c::AttributeReference>("window", d::LogicalType::STRUCT({{"start", d::LogicalType::TIMESTAMP}, {"end", d::LogicalType::TIMESTAMP}}));
+    auto fn = make<Function>(value, c::AggregateFunction::BufferAttributes{buffer}, c::AggregateFunction::BufferAttributes{incoming});
+    auto aggregate = make<c::AggregateExpression>(fn, c::AggregateMode::Complete, false);
+    auto descending = make<c::SortOrder>(key, c::SortDirection::descending());
+    auto child = make<Input>(Attrs{window, key, value, value}, make<c::HashPartitioning>(c::Expression::Children{key}, 4), c::SortOrder::Ordering{descending});
+    auto session = make<ObjectAggregateSession>(), other_session = make<ObjectAggregateSession>();
+    e::PlanningBorrow<const Merge> plan;
+    { auto active = session->activate_query();
+      plan = make<Merge>(std::nullopt, false, std::optional<int32_t>(4), Names{window, key, window}, window, AExprs{aggregate}, Attrs{value}, 7, Names{key}, child); }
+    check(!plan->required_child_distribution_expressions() && !plan->is_streaming() && plan->num_shuffle_partitions() == std::optional<int32_t>(4) &&
+        plan->grouping_expressions() == Names({window, key, window}) && plan->session_expression() == window &&
+        plan->aggregate_expressions() == AExprs{aggregate} && plan->aggregate_attributes() == Attrs{value} && plan->initial_input_buffer_offset() == 7 &&
+        plan->result_expressions() == Names{key} && plan->child() == child, "MergingSessions keeps ten raw source fields including its independent session expression");
+    check(plan->output() == child->output() && plan->output().size() == 4 && plan->output_ordering() == child->output_ordering() &&
+        plan->all_attributes() == child->output(), "source output and ordering preserve child occurrences; allAttributes stays the inherited child-only default");
+    const auto required = plan->required_child_ordering();
+    check(required.size() == 1 && required[0].size() == 3 && required[0][0]->child() == key && required[0][1]->child() == window &&
+        required[0][2]->child() == window && required[0][0]->is_ascending() && required[0][0]->null_ordering() == c::NullOrdering::nulls_first(),
+        "Seq.diff removes exactly one structural session occurrence before appending the session key; source Ascending uses NullsFirst");
+    check(bool(cast<c::UnspecifiedDistribution>(plan->required_child_distribution()[0])) && session->context_calls == 0,
+        "None distribution permits local merging with ordering still required, and definition getters leave metrics cold");
+    auto cosmetic = window->with_name("same_id_different_name");
+    auto structural = make<Merge>(std::nullopt, false, std::nullopt, Names{cosmetic}, window, AExprs{}, Attrs{}, 0, Names{}, child);
+    const auto structural_order = structural->required_child_ordering()[0];
+    check(cosmetic->expr_id() == window->expr_id() && structural_order.size() == 2 && structural_order[0]->child() == cosmetic &&
+        structural_order[1]->child() == window, "source diff uses structural equality rather than ExprId or semantic equality");
+    auto absent = make<Merge>(std::nullopt, false, std::nullopt, Names{key}, window, AExprs{}, Attrs{}, 0, Names{}, child);
+    check(absent->required_child_ordering()[0].size() == 2 && absent->required_child_ordering()[0][1]->child() == window,
+        "a session expression absent from grouping keys is still appended; the definition adds no analyzer-only restriction");
+    auto no_groups = make<Merge>(c::Expression::Children{}, false, std::nullopt, Names{}, window, AExprs{}, Attrs{}, 0, Names{}, child);
+    check(no_groups->required_child_ordering()[0].size() == 1 && bool(cast<c::AllTuples>(no_groups->required_child_distribution()[0])),
+        "empty groups still require a session ordering key and Some(empty) keeps AllTuples");
+    auto required_keys = make<Merge>(c::Expression::Children{key}, false, std::optional<int32_t>(4), Names{key}, window, AExprs{}, Attrs{}, 0, Names{}, child);
+    check(bool(cast<c::ClusteredDistribution>(required_keys->required_child_distribution()[0])), "nonempty required distribution delegates to BaseAggregate");
+    auto different_window = make<c::AttributeReference>("other_window", window->data_type());
+    auto changed_session_key = make<Merge>(std::nullopt, false, std::optional<int32_t>(4), Names{window, key, window}, different_window, AExprs{aggregate}, Attrs{value}, 7, Names{key}, child);
+    check(!changed_session_key->fast_equals(*plan), "sessionExpression participates in case-class identity independently of grouping expressions");
+    const auto original_hash = plan->hash_code();
+    e::PlanningBorrow<const Merge> copy;
+    e::metric::SQLMetricMap metrics;
+    session->fail_context = true;
+    rejects([&] { plan->metrics(); }, "fixture context failure");
+    session->fail_context = false;
+    { auto active = other_session->activate_query(); metrics = plan->metrics(); copy = cast<Merge>(plan->clone()); }
+    check(metrics.size() == 1 && metrics.at("numOutputRows")->is_registered() && metrics.at("numOutputRows")->metric_type() == "sum" &&
+        metrics.at("numOutputRows")->name() == std::optional<std::string>("number of output rows") &&
+        session->context_calls == 2 && other_session->context_calls == 0 && plan->metrics().at("numOutputRows") == metrics.at("numOutputRows"),
+        "the one source metric retries initialization failure, then stays registered in the captured actual Session");
+    check(copy && copy->fast_equals(*plan) && copy->hash_code() == original_hash && plan->hash_code() == original_hash &&
+        copy->required_child_ordering()[0].size() == 3 && copy->session_expression() == window, "clone retains source keys and recomputes the derived diff");
+    check(copy->metrics().at("numOutputRows") != metrics.at("numOutputRows") && session->context_calls == 3,
+        "clone has a cold metric cache independent of the source structural key");
+    auto rewritten = cast<Merge>(plan->transform_expressions_down([&](const Expr &expr) -> std::optional<Expr> {
+        if (expr->fast_equals(*window)) return cosmetic;
+        return {};
+    }));
+    check(rewritten && rewritten->session_expression()->name() == "same_id_different_name" && rewritten->required_child_ordering()[0].size() == 3 &&
+        rewritten->initial_input_buffer_offset() == 7 && rewritten->aggregate_expressions()[0]->result_id() == aggregate->result_id(),
+        "expression rewrite retains NamedExpression type and rebuilds the derived ordering keys");
+    auto new_child = make<Input>(Attrs{key, window}, make<c::UnknownPartitioning>(2));
+    auto replaced = cast<Merge>(plan->with_new_children({new_child}));
+    check(replaced && replaced->output() == new_child->output() && replaced->output_ordering().empty() && replaced->session_expression() == window &&
+        replaced->required_child_ordering()[0].size() == 3, "child replacement recomputes pass-through output/order without changing required source keys");
+    rejects([&] { plan->execute(); }, "MergingSessionsExec execution is not implemented");
+    rejects([&] { no_groups->execute(); }, "MergingSessionsExec execution is not implemented");
+}
 void run() {
     object_hash_definition();
+    merging_sessions_definition();
     auto k = attr("key"), value = attr("value"), old_input = attr("old_input"), current_input = attr("current_input"), buffer = attr("buffer");
     auto fn = make<Function>(value, c::AggregateFunction::BufferAttributes{buffer}, c::AggregateFunction::BufferAttributes{current_input});
     auto partial = make<c::AggregateExpression>(fn, c::AggregateMode::Partial, false);
