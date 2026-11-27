@@ -1,4 +1,5 @@
 #include "lemo/execution/spark_plan.hpp"
+#include "lemo/execution/script_transformation_io_schema.hpp"
 #include "lemo/execution/objects.hpp"
 #include "lemo/execution/append_columns_exec.hpp"
 #include "lemo/execution/append_columns_with_object_exec.hpp"
@@ -1171,7 +1172,69 @@ void map_groups_definition() {
     try { adapted->apply(std::any(int32_t(1)), {}); } catch (const std::logic_error &error) { state_mock = std::string(error.what()) == "MapGroupsExec batch GroupState creation is not implemented (definition-only translation)"; }
     check(state_mock && state->updates() == 0 && function->to_string() == "<function2>" && stateful->to_string() == "<function3>", "state mock fails at callback invocation before calling user function or inventing state/clock data");
 }
+void script_io_schema_definition() {
+    using Schema = e::ScriptTransformationIOSchema;
+    using Properties = Schema::Properties;
+    static_assert(!std::is_same_v<Schema, c::ScriptInputOutputSchema> && !std::is_default_constructible_v<Schema>);
+    static_assert(std::is_copy_constructible_v<Schema> && std::is_final_v<Schema>);
+    static_assert(c::PlanningFieldTraits<c::QualifiedNative<Schema>>::allowed &&
+        c::PlanningFieldTraits<c::QualifiedNative<Schema>>::graph_free);
+    const auto &defaults = Schema::default_io_schema();
+    check(&defaults == &Schema::default_io_schema() && defaults.input_row_format().empty() && defaults.output_row_format().empty() &&
+        !defaults.input_serde_class() && !defaults.output_serde_class() && defaults.input_serde_props().empty() && defaults.output_serde_props().empty() &&
+        !defaults.record_reader_class() && !defaults.record_writer_class() && !defaults.schema_less(), "defaultIOSchema has nine exact source defaults and stable value identity");
+    const auto &format = Schema::default_format();
+    check(format.size() == 3 && format.at("TOK_TABLEROWFORMATFIELD") == std::string(1, '\1') &&
+        format.at("TOK_TABLEROWFORMATLINES") == "\n" && format.at("TOK_TABLEROWFORMATNULL") == "\\N",
+        "source default format bytes are control-A, newline and backslash-N");
+    const auto &input_defaults = defaults.input_row_format_map();
+    check(input_defaults.entries().empty() && defaults.output_row_format_map().entries().empty() &&
+        input_defaults.apply("TOK_TABLEROWFORMATFIELD") == std::string(1, '\1') && !input_defaults.get("TOK_TABLEROWFORMATFIELD") &&
+        !input_defaults.contains("TOK_TABLEROWFORMATFIELD") && input_defaults.entries().empty(),
+        "withDefault affects apply only and does not insert fallback entries or change get/contains/iteration");
+    rejects([&] { input_defaults.apply("unknown"); });
+    c::ScriptInputOutputSchema logical;
+    logical.input_row_format = {{"TOK_TABLEROWFORMATFIELD", ","}, {"TOK_TABLEROWFORMATFIELD", "|"}, {"custom", "x"}};
+    logical.output_row_format = {{"TOK_TABLEROWFORMATNULL", ""}};
+    logical.input_serde_class = "input.Serde"; logical.output_serde_class = std::string();
+    logical.input_serde_props = {{"key", "first"}, {"key", "second"}};
+    logical.output_serde_props = {{"key", "output"}};
+    logical.record_reader_class = "Reader"; logical.record_writer_class = "Writer"; logical.schema_less = true;
+    auto schema = Schema::apply(logical);
+    check(schema.input_row_format() == logical.input_row_format && schema.output_row_format() == logical.output_row_format &&
+        schema.input_serde_class() == logical.input_serde_class && schema.output_serde_class() == logical.output_serde_class &&
+        schema.input_serde_props() == logical.input_serde_props && schema.output_serde_props() == logical.output_serde_props &&
+        schema.record_reader_class() == logical.record_reader_class && schema.record_writer_class() == logical.record_writer_class && schema.schema_less(),
+        "logical-to-physical companion keeps all nine fields, duplicate sequences and Some(empty) metadata");
+    check(schema.input_row_format_map().entries().size() == 2 && schema.input_row_format_map().apply("TOK_TABLEROWFORMATFIELD") == "|" &&
+        schema.input_row_format_map().get("custom") == std::optional<std::string>("x") && schema.input_row_format_map().apply("custom") == "x" &&
+        schema.input_row_format_map().apply("TOK_TABLEROWFORMATLINES") == "\n" && schema.output_row_format_map().get("TOK_TABLEROWFORMATNULL") == std::optional<std::string>("") &&
+        schema.output_row_format_map().apply("TOK_TABLEROWFORMATNULL").empty(), "toMap is right biased, preserves explicit unknown keys and does not replace empty values with defaults");
+    auto copied = schema;
+    auto qualified = c::qualify_native(schema);
+    check(copied == schema && copied.hash_code() == schema.hash_code() && qualified.get() == schema &&
+        copied.input_row_format_map() == schema.input_row_format_map(), "copy/qualification retain raw-field equality and derived-map behavior");
+    auto collapsed_logical = logical;
+    collapsed_logical.input_row_format.erase(collapsed_logical.input_row_format.begin());
+    auto collapsed = Schema::apply(collapsed_logical);
+    check(collapsed.input_row_format_map() == schema.input_row_format_map() && collapsed != schema,
+        "equal derived maps do not erase source sequence duplicates from case-class identity");
+    auto verify_changed = [&](c::ScriptInputOutputSchema changed) { check(Schema::apply(changed) != schema, "each of the nine raw source fields participates in structural identity"); };
+    auto changed = logical; changed.input_row_format.push_back({"extra", "input"}); verify_changed(changed);
+    changed = logical; changed.output_row_format.push_back({"extra", "output"}); verify_changed(changed);
+    changed = logical; changed.input_serde_class.reset(); verify_changed(changed);
+    changed = logical; changed.output_serde_class.reset(); verify_changed(changed);
+    changed = logical; changed.input_serde_props.clear(); verify_changed(changed);
+    changed = logical; changed.output_serde_props.clear(); verify_changed(changed);
+    changed = logical; changed.record_reader_class.reset(); verify_changed(changed);
+    changed = logical; changed.record_writer_class.reset(); verify_changed(changed);
+    changed = logical; changed.schema_less = false; verify_changed(changed);
+    logical.input_row_format[1].second = "mutated"; logical.input_serde_props.clear();
+    check(schema.input_row_format()[1].second == "|" && schema.input_serde_props().size() == 2 &&
+        schema.input_row_format_map().apply("TOK_TABLEROWFORMATFIELD") == "|", "physical schema owns its input snapshot and is not an alias of the mutable native logical descriptor");
+}
 void run() {
+    script_io_schema_definition();
     multi_result_definition();
     explain_only_definition();
     attach_distributed_sequence_definition();

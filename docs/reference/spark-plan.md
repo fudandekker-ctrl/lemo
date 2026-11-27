@@ -245,7 +245,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 |---|---|---|
 | PartitioningPreservingUnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala:29 | UnaryExecNode, AliasAwareOutputExpression |
 | OrderPreservingUnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala:73 | UnaryExecNode, AliasAwareQueryOutputOrdering |
-| BaseScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/BaseScriptTransformationExec.scala:44 | UnaryExecNode |
+| BaseScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/BaseScriptTransformationExec.scala:44 | UnaryExecNode；[物理 I/O schema 定义](#script-io-schema-definition)已翻译，基类本身仍待迁移 |
 | ColumnarToRowTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:58 | UnaryExecNode, CodegenSupport |
 | RowToColumnarTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:426 | UnaryExecNode  [定义已翻译](#row-to-columnar-definition) |
 | DataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:50 | LeafExecNode, StreamSourceAwareSparkPlan |
@@ -2431,3 +2431,25 @@ output 沿 WindowExecBase，为 child.output 后接窗口 NamedExpression.toAttr
 执行体在 doExecute 明确抛出 definition-only 未实现错误，不执行孩子、不创建 WindowInPandasEvaluatorFactory、不计算帧上下界、不启动 Python 或触碰 spill 数据。既有 SparkStrategies.Window 仍只承接原生 SQL window，不由本次节点定义自动开放 Python window 入口；生产分类/策略、Python evaluator/runner、实际指标填充及 Task/Worker 生命周期仍未迁移，四处自定义 PP 尚未替换。没有从字段和指标推导 bounded/unbounded pandas window 已支持。
 
 已补 C++ 定义断言覆盖四字段及默认属性、重复窗口槽、分布/排序、环境默认值、clone/孩子替换/typed rewrite、六 eager + 一 lazy 指标、原 Session/失败重试/复制隔离以及执行 mock。使用 NamedExpression 元数据夹具，不执行任何 SQL window 或 Python 值计算。遵守用户要求未编译、未运行 C++ 断言；脚本级文档/模块边界检查及独立静态审查报告单独交付，不外推帧算法、spill 或分布式行为。
+
+<a id="script-io-schema-definition"></a>
+
+### ScriptTransformationIOSchema：物理脚本 I/O 元信息（所需抽象定义完成）
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `BaseScriptTransformationExec.scala:356–402`，以及 BaseScriptTransformationSuite 中 defaultIOSchema、schemaLess 和上游异常传播用例；补充固定 Scala 2.13.16 immutable Map.scala 的 withDefault/WithDefault 源码，核对 apply 与 get/contains/iterator 的区别。读取测试源码不代表运行脚本或执行这些测试。
+
+[ScriptTransformationIOSchema](../../modules/query/execution/include/lemo/execution/script_transformation_io_schema.hpp)保留独立的物理类型，与既有逻辑 ScriptInputOutputSchema **不是别名或同一类型**。九字段依序为 inputRowFormat、outputRowFormat、inputSerdeClass、outputSerdeClass、inputSerdeProps、outputSerdeProps、recordReaderClass、recordWriterClass、schemaLess。四个属性序列保留顺序和重复；Option 字段保留 None/Some(空串)，schemaLess 独立保存。复用逻辑 descriptor 的 owned 九字段存储、相等和 native hash 工具，物理类仍有自己的构造/getter/default/companion 和两个派生 map；native hash 保证相等对象一致，不保证 JVM 数字 hash 相同。没有以两个派生 map 取代原序列或参与 case-class key。
+
+inputRowFormatMap/outputRowFormatMap 按源在构造时执行 Seq.toMap，重复键取最后值，然后包只影响 apply 的默认查询；显式 entries 不与默认表合并。`apply(k)` 先查显式条目，再查 defaultFormat，两个 map 都没有该键时明确抛出原生 out_of_range；`get(k)`/`contains(k)`/`entries()` 只看显式条目，查询默认键不会插入 map。显式未知键可正常返回；显式空字符串不会被默认值覆盖。ScriptRowFormatMap 是该返回值域的 C++ 适配工具，不是新 PP、SQL map 值或通用 Scala 集合实现。
+
+| defaultFormat 的源键 | 默认元信息字符串 |
+|---|---|
+| TOK_TABLEROWFORMATFIELD | 单个 control-A 字符（U+0001） |
+| TOK_TABLEROWFORMATLINES | 单个换行字符 |
+| TOK_TABLEROWFORMATNULL | 两字符 `\N` |
+
+defaultIOSchema 保留四个空序列、四个 None 和 schemaLess=false；两个派生 map 的显式 entries 仍为空。companion apply(ScriptInputOutputSchema) 逐项复制九字段并建立新的派生 map，不与可变 native 逻辑 descriptor 共享可变存储。普通 native 值复制保留原字段和 map 默认查询行为。一般 Scala Product/Serializable/集合转换库不在本字段适配内。
+
+该 final 类型只含自有字符串、属性序列、Option、bool 及派生字符串 map，经独立 NativeQualification 进入规划元数据；没有外部共享控制块、规划指针、回调、加载的 SerDe/reader/writer 类或数据对象。这里只保存描述如何处理输入/输出的**配置文字**，不实现逐行 serde、值转换、脚本进程、writer thread、Hadoop/Hive 或 Task/wire 协议。
+
+本增量只完成两个脚本 PP 所需的物理 I/O schema；BaseScriptTransformationExec、SparkScriptTransformationExec、HiveScriptTransformationExec 和实际脚本执行仍未迁移，不新增执行路径或将 PP 状态改为已实现。已补 C++ 定义断言覆盖九字段/相等与复制、默认字符、重复键右偏、raw 序列与派生 map 身份区别、apply/get/contains/entries 默认语义、未知键/空值和逻辑输入快照隔离。断言未编译、未运行；脚本级文档/模块边界检查及独立静态审查报告单独交付，不外推实际文本读写或失败清理。
