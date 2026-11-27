@@ -12,6 +12,7 @@
 #include "lemo/execution/append_columns_exec.hpp"
 #include "lemo/execution/append_columns_with_object_exec.hpp"
 #include "lemo/execution/map_partitions_exec.hpp"
+#include "lemo/execution/serialize_from_object_exec.hpp"
 #include "lemo/execution/co_group_exec.hpp"
 #include "lemo/execution/map_groups_exec.hpp"
 #include "lemo/execution/object_consumer_exec.hpp"
@@ -1449,6 +1450,75 @@ void input_rdd_codegen_definition() {
     }
 }
 
+void serialize_from_object_definition() {
+    using Serialize = e::SerializeFromObjectExec;
+    using Serializer = Serialize::Serializer;
+    using Attributes = e::SparkPlan::Attributes;
+    static_assert(std::is_base_of_v<e::ObjectConsumerExec, Serialize> && std::is_base_of_v<e::CodegenSupport, Serialize>);
+    static_assert(!std::is_base_of_v<e::ObjectProducerExec, Serialize> && std::is_convertible_v<const Serialize *, const e::SparkPlan *>);
+    static_assert(std::is_convertible_v<const Serialize *, const e::PlanningHeapObject *>);
+    auto input = make<c::AttributeReference>("input object", duckdb::LogicalType::BIGINT, false);
+    auto alias = make<c::Alias>(input, "serialized");
+    auto constant = make<c::Alias>(c::Literal::true_literal(), "constant");
+    auto state = make<State>(); auto producer = make<ObjectProducerProbe>(input, state);
+    auto grouped = make<e::CoalesceExec>(1, producer);
+    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(input, c::SortDirection::ascending())}, false, grouped);
+    const Serializer fields{alias, constant, alias};
+    auto plan = make<Serialize>(fields, ordered);
+    check(plan->serializer() == fields && plan->child() == ordered && plan->input_object_type() == c::AnnotatedType(duckdb::LogicalType::BIGINT),
+        "SerializeFromObject retains the serializer sequence and actual single-field child without inventing another object type restriction");
+    const auto output = plan->output();
+    check(output.size() == 3 && output[0]->expr_id() == alias->expr_id() && output[2]->expr_id() == alias->expr_id() &&
+        output[0]->name() == "serialized" && output[0]->data_type() == duckdb::LogicalType::BIGINT && !output[0]->nullable() &&
+        output[1]->expr_id() == constant->expr_id() && output[1]->data_type() == duckdb::LogicalType::BOOLEAN,
+        "serializer toAttribute preserves declared order, duplicate output ids, types and NULL metadata");
+    check(plan->expressions().size() == 3 && plan->expressions()[0] == alias && plan->expressions()[1] == constant && plan->expressions()[2] == alias &&
+        plan->references() == c::AttributeSet(input) && plan->used_inputs() == c::AttributeSet(input) && plan->produced_attributes().empty() && plan->metrics().empty(),
+        "serializer is the expression field; ReferenceAllColumns consumes the input object independently of serializer expressions");
+    check(bool(cast<c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering().empty() &&
+        bool(cast<c::UnspecifiedDistribution>(plan->required_child_distribution()[0])) && plan->required_child_ordering()[0].empty() && plan->support_codegen(),
+        "SerializeFromObject forwards partitioning, not ordering, and retains CodegenSupport/unary defaults");
+    auto copied = cast<Serialize>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->output()[0]->expr_id() == alias->expr_id(),
+        "copy preserves concrete type, serializer key and output identity");
+    check(!make<Serialize>(Serializer{constant, alias, alias}, ordered)->fast_equals(*plan) &&
+        !make<Serialize>(fields, producer)->fast_equals(*plan), "serializer sequence and child independently participate in structural identity");
+    auto other = make<c::AttributeReference>("other input", duckdb::LogicalType::VARCHAR, true);
+    auto replacement = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{other}));
+    auto replaced = cast<Serialize>(plan->with_new_children({replacement}));
+    check(replaced && replaced->serializer() == fields && replaced->references() == c::AttributeSet(other) &&
+        replaced->input_object_type() == c::AnnotatedType(duckdb::LogicalType::VARCHAR) && bool(cast<c::UnknownPartitioning>(replaced->output_partitioning())),
+        "child replacement rechecks arity and refreshes lazy input references/type/properties without rewriting serializer");
+    auto mapped = cast<Serialize>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == alias ? c::Expression::Ptr(constant) : expression;
+    }));
+    check(mapped && mapped->serializer() == Serializer{constant, constant, constant} && mapped->output()[2]->expr_id() == constant->expr_id() &&
+        mapped->references() == c::AttributeSet(input), "typed serializer rewrite rebuilds output without weakening final all-input references");
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return c::Literal::true_literal(); }); });
+    auto empty = make<Serialize>(Serializer{}, producer);
+    check(empty->output().empty() && empty->expressions().empty() && empty->references() == c::AttributeSet(input) && empty->used_inputs() == c::AttributeSet(input),
+        "empty serializer is a valid zero-column definition and still consumes the sole input object");
+    auto missing = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{}));
+    auto duplicate = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{input, input}));
+    rejects([&] { make<Serialize>(fields, missing); }); rejects([&] { make<Serialize>(fields, duplicate); });
+    rejects([&] { plan->with_new_children({missing}); }); rejects([&] { plan->with_new_children({duplicate}); });
+    rejects([&] { make<Serialize>(fields, e::SparkPlan::Ptr{}); });
+    auto codegen_child = make<CodegenDefinitionProbe>(e::SparkPlan::Children{}, Attributes{input});
+    auto over_codegen = make<Serialize>(fields, codegen_child); const auto reads = codegen_child->input_rdd_reads();
+    check(over_codegen->input_rdds().empty() && codegen_child->input_rdd_reads() == reads + 1 && !over_codegen->need_copy_result(),
+        "inputRDDs delegates to the actual child role and copy requirement uses inherited unary CodegenSupport behavior");
+    auto needs_copy = make<e::SampleExec>(0.0, 1.0, true, int64_t(7), codegen_child);
+    check(make<Serialize>(fields, needs_copy)->need_copy_result(), "serialization does not invent a false copy override when child requires true");
+    rejects([&] { plan->input_rdds(); });
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        bool unsupported = false;
+        try { empty->execute(); } catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()) == "SerializeFromObjectExec execution is not implemented (definition-only translation)";
+        }
+        check(unsupported && state->rows() == 0, "execution rejects before child.execute, projection/partition initialization, object access or row serialization");
+    }
+}
+
 void sample_definition() {
     using Sample = e::SampleExec;
     using Attributes = e::SparkPlan::Attributes;
@@ -1650,6 +1720,7 @@ void script_io_schema_definition() {
         schema.input_row_format_map().apply("TOK_TABLEROWFORMATFIELD") == "|", "physical schema owns its input snapshot and is not an alias of the mutable native logical descriptor");
 }
 void run() {
+    serialize_from_object_definition();
     blocking_codegen_definition();
     input_rdd_codegen_definition();
     sample_definition();

@@ -1439,3 +1439,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 `execution/blocking_operator_with_codegen.hpp` 是 `lemo_spark_execution` 的 header-only 描述抽象，沿既有 CodegenSupport 组合/Trace 与 private 固定子 trait 构造；无新源库、buffer、计算、Task codec 或状态权威。见[抽象 owner](spark-plan.md#blocking-codegen-definition)。
+
+
+`execution/serialize_from_object_exec.hpp/.cpp` 归 `lemo_spark_execution`，沿既有 ObjectConsumer/ReferenceAllColumns/CodegenSupport 和 Catalyst NamedExpression 受管字段依赖，无新库、RDD/Task 执行、值 codec 或状态权威；见[PP owner](spark-plan.md#serialize-from-object-definition)。
