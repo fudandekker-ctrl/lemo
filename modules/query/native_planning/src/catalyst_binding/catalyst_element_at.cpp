@@ -127,4 +127,57 @@ Native bind_native_element_at(d::Connection &connection, const catalyst::Element
     for (const auto index : captures) arguments.push_back(reference(input_types[index], index));
     return invoke(connection, std::move(outer), std::move(arguments));
 }
+Native bind_native_array_search(d::Connection &connection, bool position, Native array, Native value,
+        const std::vector<d::LogicalType> &input_types) {
+    if (!array || !value) throw std::invalid_argument("native array search requires both operands");
+    const auto array_type = array->GetReturnType(), value_type = value->GetReturnType();
+    const auto output_type = position ? d::LogicalType::BIGINT : d::LogicalType::BOOLEAN;
+    std::vector<d::idx_t> captures;
+    input_references(*value, [&](d::BoundReferenceExpression &ref) {
+        const auto index = ref.Index();
+        if (index >= input_types.size() || !ref.GetReturnType().EqualsIncludingCollation(input_types[index]))
+            throw std::invalid_argument("array search value reference differs from lexical input layout");
+        if (std::find(captures.begin(), captures.end(), index) == captures.end()) captures.push_back(index);
+    });
+    input_references(*value, [&](d::BoundReferenceExpression &ref) {
+        ref.IndexMutable() = captures.size() - 1 -
+            (std::find(captures.begin(), captures.end(), ref.Index()) - captures.begin());
+    });
+    const auto search = [&](const std::string &name, Native needle) {
+        d::vector<Native> args;
+        args.push_back(reference(array_type, 1)); args.push_back(std::move(needle));
+        return bind_native_scalar(connection, "main", name, std::move(args));
+    };
+    Native body;
+    if (position) {
+        auto found = bind_native_cast(connection, search("list_position", reference(value_type, 0)), output_type);
+        auto coalesce = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE, output_type);
+        coalesce->GetChildrenMutable().push_back(std::move(found));
+        coalesce->GetChildrenMutable().push_back(constant(d::Value::BIGINT(0)));
+        body = std::move(coalesce);
+        // Spark arrays have an Int element count; do not expose the native
+        // position kernel's 32-bit cast to a larger native-only list domain.
+        auto too_large = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHAN,
+            call(connection, "array_length", reference(array_type, 1)),
+            constant(d::Value::BIGINT(std::numeric_limits<int32_t>::max())));
+        body = d::make_uniq<d::BoundCaseExpression>(std::move(too_large),
+            execution_error(connection, output_type, "array_position exceeds the source array element-count domain"), std::move(body));
+    } else {
+        auto no_null = null_test(search("list_position", constant(d::Value(value_type))));
+        auto missed = d::make_uniq<d::BoundCaseExpression>(std::move(no_null),
+            constant(d::Value::BOOLEAN(false)), constant(d::Value(output_type)));
+        body = d::make_uniq<d::BoundCaseExpression>(search("list_contains", reference(value_type, 0)),
+            constant(d::Value::BOOLEAN(true)), std::move(missed));
+    }
+    body = d::make_uniq<d::BoundCaseExpression>(null_test(reference(value_type, 0)),
+        constant(d::Value(output_type)), std::move(body));
+    d::vector<Native> inner;
+    inner.push_back(reference(array_type, captures.size())); inner.push_back(std::move(value));
+    auto selected = invoke(connection, std::move(body), std::move(inner));
+    auto outer = d::make_uniq<d::BoundCaseExpression>(null_test(reference(array_type, captures.size())),
+        constant(d::Value(output_type)), std::move(selected));
+    d::vector<Native> arguments; arguments.push_back(std::move(array));
+    for (auto index : captures) arguments.push_back(reference(input_types[index], index));
+    return invoke(connection, std::move(outer), std::move(arguments));
+}
 } // namespace lemo

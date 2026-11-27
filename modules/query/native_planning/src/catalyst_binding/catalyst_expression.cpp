@@ -1736,6 +1736,14 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto collection = compile_child(element->left());
         auto extraction = compile_child(element->right());
         result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slots);
+    } else if (access.cast<const c::ArrayContains>(expression) || access.cast<const c::ArrayPosition>(expression)) {
+        if (!expression->resolved() || !expression->check_input_data_types().is_success())
+            throw std::invalid_argument("array search requires prepared identical element/value types");
+        const auto operands = expression->children();
+        auto array = compile_child(operands[0]);
+        auto value = compile_child(operands[1]);
+        result = bind_native_array_search(connection_, bool(access.cast<const c::ArrayPosition>(expression)),
+            std::move(array), std::move(value), scope.slots);
     } else if (auto item = access.cast<const c::GetArrayItem>(expression)) {
         auto child = compile_child(item->child());
         auto ordinal = compile_child(item->ordinal());

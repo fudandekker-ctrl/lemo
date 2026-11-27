@@ -16,8 +16,23 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/expressions/collection_operations.hpp"
+#include <duckdb/common/type_visitor.hpp>
 namespace lemo::catalyst {
 namespace {
+TypeCheckResult check_array_search(const Expression::Ptr &array, const Expression::Ptr &value) {
+    const auto type = array->data_type();
+    if (type.id() != duckdb::LogicalTypeId::LIST && type.id() != duckdb::LogicalTypeId::ARRAY)
+        return {TypeCheckResult::Kind::Failure, "array search requires a prepared array", {}};
+    const auto element = type.id() == duckdb::LogicalTypeId::LIST ?
+        duckdb::ListType::GetChildType(type) : duckdb::ArrayType::GetChildType(type);
+    if (value->data_type().id() == duckdb::LogicalTypeId::SQLNULL ||
+        !element.EqualsIncludingCollation(value->data_type()))
+        return {TypeCheckResult::Kind::Failure, "array search requires identical prepared element/value types", {}};
+    if (duckdb::TypeVisitor::Contains(element, [](const duckdb::LogicalType &child) {
+            return child.id() == duckdb::LogicalTypeId::MAP || child.id() == duckdb::LogicalTypeId::UNION;
+        })) return {TypeCheckResult::Kind::Failure, "array search requires orderable non-MAP element types", {}};
+    return {};
+}
 duckdb::LogicalType map_part_type(const Expression::Ptr &child, bool keys) {
     const auto type = child->data_type();
     if (type.id() != duckdb::LogicalTypeId::MAP) throw std::invalid_argument("MapKeys/MapValues requires MAP input");
@@ -30,6 +45,13 @@ TypeAnnotationsPtr map_part_annotations(const Expression::Ptr &child, const duck
     return TypeAnnotations::collection(result, true, annotations ? annotations->children().at(ordinal) : TypeAnnotationsPtr{});
 }
 }
+TypeCheckResult ArrayContains::check_input_data_types() const { return check_array_search(left(), right()); }
+TypeCheckResult ArrayPosition::check_input_data_types() const { return check_array_search(left(), right()); }
+bool ArrayContains::nullable() const {
+    const auto facts = left()->type_annotations();
+    return left()->nullable() || right()->nullable() || !facts || facts->contains_null().value_or(true);
+}
+bool ArrayPosition::nullable() const { return left()->nullable() || right()->nullable(); }
 duckdb::LogicalType MapKeys::data_type() const { return map_part_type(child(), true); }
 duckdb::LogicalType MapValues::data_type() const { return map_part_type(child(), false); }
 TypeAnnotationsPtr MapKeys::type_annotations() const { return map_part_annotations(child(), data_type(), 0); }
