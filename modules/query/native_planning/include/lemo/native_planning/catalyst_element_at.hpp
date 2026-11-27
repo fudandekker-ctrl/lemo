@@ -23,7 +23,7 @@ duckdb::unique_ptr<duckdb::Expression> bind_native_slice(duckdb::Connection &,
 duckdb::unique_ptr<duckdb::Expression> bind_native_array_repeat(duckdb::Connection &,
     duckdb::unique_ptr<duckdb::Expression> element, duckdb::unique_ptr<duckdb::Expression> count,
     const std::vector<duckdb::LogicalType> &input_types);
-enum class NativeArraySearchKind { Contains, Position, Overlap };
+enum class NativeArraySearchKind { Contains, Position, Overlap, Remove };
 duckdb::unique_ptr<duckdb::Expression> bind_native_array_search(duckdb::Connection &, NativeArraySearchKind,
     duckdb::unique_ptr<duckdb::Expression> array, duckdb::unique_ptr<duckdb::Expression> value,
     const std::vector<duckdb::LogicalType> &input_types);

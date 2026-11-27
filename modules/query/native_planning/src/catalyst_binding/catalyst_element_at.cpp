@@ -321,7 +321,10 @@ Native bind_native_array_search(d::Connection &connection, NativeArraySearchKind
     if (!array || !value) throw std::invalid_argument("native array search requires both operands");
     const auto array_type = array->GetReturnType(), value_type = value->GetReturnType();
     const bool position = kind == NativeArraySearchKind::Position;
-    const auto output_type = position ? d::LogicalType::BIGINT : d::LogicalType::BOOLEAN;
+    const bool removing = kind == NativeArraySearchKind::Remove;
+    const auto output_type = position ? d::LogicalType::BIGINT : removing ?
+        (array_type.id() == d::LogicalTypeId::LIST ? array_type : d::LogicalType::LIST(d::ArrayType::GetChildType(array_type))) :
+        d::LogicalType::BOOLEAN;
     std::vector<d::idx_t> captures;
     input_references(*value, [&](d::BoundReferenceExpression &ref) {
         const auto index = ref.Index();
@@ -339,7 +342,24 @@ Native bind_native_array_search(d::Connection &connection, NativeArraySearchKind
         return bind_native_scalar(connection, "main", name, std::move(args));
     };
     Native body;
-    if (kind == NativeArraySearchKind::Overlap) {
+    if (removing) {
+        if (value_type.id() == d::LogicalTypeId::SQLNULL) {
+            // A NullType needle still evaluates once under the left guard,
+            // then returns NULL; no invalid NullType comparison is needed.
+            body = constant(d::Value(output_type));
+        } else {
+            // IS DISTINCT FROM keeps NULL elements for a non-NULL needle,
+            // while native recursive comparison owns nested/NaN/collation keys.
+            auto keep = bind_native_comparison(connection, reference(value_type, 0), reference(value_type, 1),
+                d::ExpressionType::COMPARE_DISTINCT_FROM);
+            d::vector<Native> lambda_captures;
+            lambda_captures.push_back(reference(value_type, 0));
+            const auto list_type = d::LogicalType::LIST(value_type);
+            auto filtered = bind_native_list_filter(connection,
+                bind_native_cast(connection, reference(array_type, 1), list_type), std::move(keep), 1, std::move(lambda_captures));
+            body = bind_native_cast(connection, std::move(filtered), output_type);
+        }
+    } else if (kind == NativeArraySearchKind::Overlap) {
         const auto element = array_type.id() == d::LogicalTypeId::LIST ?
             d::ListType::GetChildType(array_type) : d::ArrayType::GetChildType(array_type);
         Native hit, missed;

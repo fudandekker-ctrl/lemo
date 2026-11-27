@@ -45,6 +45,20 @@ TypeAnnotationsPtr map_part_annotations(const Expression::Ptr &child, const duck
     return TypeAnnotations::collection(result, true, annotations ? annotations->children().at(ordinal) : TypeAnnotationsPtr{});
 }
 }
+TypeCheckResult ArrayRemove::check_input_data_types() const {
+    return check_array_search(left()->data_type(), right()->data_type(), true);
+}
+duckdb::LogicalType ArrayRemove::data_type() const {
+    const auto type = left()->data_type();
+    if (type.id() == duckdb::LogicalTypeId::LIST) return type;
+    if (type.id() == duckdb::LogicalTypeId::ARRAY) return duckdb::LogicalType::LIST(duckdb::ArrayType::GetChildType(type));
+    throw std::invalid_argument("ArrayRemove requires a prepared array");
+}
+TypeAnnotationsPtr ArrayRemove::type_annotations() const {
+    const auto facts = left()->type_annotations();
+    return TypeAnnotations::collection(data_type(), !facts || facts->contains_null().value_or(true),
+        facts ? facts->children().at(0) : TypeAnnotationsPtr{});
+}
 duckdb::LogicalType Slice::data_type() const {
     const auto type = x()->data_type();
     if (type.id() == duckdb::LogicalTypeId::LIST) return type;

@@ -23,6 +23,36 @@
 #include "lemo/catalyst/expressions/predicates.hpp"
 
 namespace lemo::catalyst {
+// Fixed Spark ArrayRemove; comparison types have already been prepared.
+class ArrayRemove final : public InputTypesExpression<BinaryExpression> {
+    using Shape = InputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<ArrayRemove>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr array, Ptr value) {
+        return {capture_origin(), BinaryLike<Expression>::prepare_children(access, {array, value})};
+    }
+public:
+    ArrayRemove(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override { return {NativeInputType::array(), NativeInputType::any()}; }
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayRemove"; }
+    std::string pretty_name() const override { return "array_remove"; }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<ArrayRemove>::make(access, children.at(0), children.at(1));
+    }
+};
 // Fixed Spark ArrayRepeat.eval: count first; a NULL count skips the element.
 class ArrayRepeat final : public InputTypesExpression<BinaryExpression> {
     using Shape = InputTypesExpression<BinaryExpression>;

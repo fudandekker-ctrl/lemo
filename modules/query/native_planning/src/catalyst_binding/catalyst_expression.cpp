@@ -1756,14 +1756,15 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         result = access.cast<const c::Reverse>(expression) ? bind_native_reverse(connection_, std::move(input)) :
             bind_native_flatten(connection_, std::move(input));
     } else if (access.cast<const c::ArrayContains>(expression) || access.cast<const c::ArrayPosition>(expression) ||
-            access.cast<const c::ArraysOverlap>(expression)) {
+            access.cast<const c::ArraysOverlap>(expression) || access.cast<const c::ArrayRemove>(expression)) {
         if (!expression->resolved() || !expression->check_input_data_types().is_success())
             throw std::invalid_argument("array search requires prepared identical element/value types");
         const auto operands = expression->children();
         auto array = compile_child(operands[0]);
         auto value = compile_child(operands[1]);
         const auto kind = access.cast<const c::ArrayPosition>(expression) ? NativeArraySearchKind::Position :
-            access.cast<const c::ArraysOverlap>(expression) ? NativeArraySearchKind::Overlap : NativeArraySearchKind::Contains;
+            access.cast<const c::ArraysOverlap>(expression) ? NativeArraySearchKind::Overlap :
+            access.cast<const c::ArrayRemove>(expression) ? NativeArraySearchKind::Remove : NativeArraySearchKind::Contains;
         result = bind_native_array_search(connection_, kind,
             std::move(array), std::move(value), scope.slots);
     } else if (auto item = access.cast<const c::GetArrayItem>(expression)) {
