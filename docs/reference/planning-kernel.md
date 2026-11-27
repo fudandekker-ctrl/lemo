@@ -886,6 +886,35 @@ PG 17.4 / `REL_17_4` 的 `nodeUnique.c::ExecUnique`（有序组首行）、
 未编译、未运行测试或上游 suite；任意 PG 表达式/类型及易变目标身份全集仍待闭合，
 不以本单元认定全部选行组合已验证或 PP/执行可用。
 
+<a id="bound-scalar-subquery-types"></a>
+#### ScalarSubquery / OuterReference 的实际 native 输出类型（源码已写入，未运行）
+
+`Builder::scalar` 将已验证的 scalar subquery 与 outer-reference marker 作为真实绑定引用，
+与已有 Column/aggregate/quantified RHS slot 一样，不再要求实际类型等于 PG 临时声明。
+标准 ScalarSubquery 仍从 child 第一列取得类型/注释且 nullable=true；标准 OuterReference
+仍取得实际词法 owner 的属性、ExprId、类型和注释。尤其是 integer SUM 的内部 HUGEINT，
+可以穿过标量子查询、派生输入和多层外部引用进入其真实消费者，不提前 Cast 到 PG NUMERIC。
+
+DTO 的 marker 声明、子查询单列宽度、词法 parent/depth 和 owner input 签名检查均保留；
+adapter 仍只按真实 visible 字段身份捕获外部引用。Exists/IN 的 BOOLEAN 合同不改变，
+明确 Cast 留在用户指定的消费者。最终公开结果仍仅沿已有 HUGEINT→DECIMAL(38,0) 桥；
+一般 DECIMAL 精度/scale 差异不能借 marker 自动舍入，不兼容公开类型仍拒绝。
+本项不改变标量 0/1/>1 行的执行合同，不新增子查询降低、PP 或参数描述；残留相关表达式
+在 Optimizer After 仍按原门禁拒绝。
+
+实际核读 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的
+`expressions/subquery.scala::ScalarSubquery` 与 `namedExpressions.scala::OuterReference`，
+以及 `SubquerySuite` 的标量零行/算术及相关 SUM 案例；本地永久类已保留这些访问器合同，
+此次修正的是 adapter 的后置声明比较。DuckDB **v2.0.0** 固定归档
+`bind_subquery_expression.cpp` 同样以 bound child 类型作为 scalar return_type，
+按实际 correlated-column 信息保词法关联；`test_scalar_subquery.test` 和
+`test_correlated_subquery.test` 的 NULL、嵌套和聚合相关案例作为语义边界依据。
+
+新增源码断言含直接 scalar SUM、算术消费、显式转换、零行/空聚合形状、Exists 对照、
+DECIMAL scale 的拒绝与显式转换、两层 OuterReference 的实际类型/身份，以及伪造声明、
+错误作用域、单列宽度和后续合法绑定。**未编译、未运行测试，无运行报告**；断言仅验证
+LP/绑定结构，没有执行 scalar 子查询或证明相关 PP/Worker 结果。
+
 <a id="bound-in-subquery-types"></a>
 ### IN/NOT IN 的原生比较类型
 
@@ -1084,7 +1113,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | target SRF / ProjectSet | 标准 Generate；保 BeforeGroup/BeforeWindow/AfterWindow/AfterOrder 位置 | 单 series 已接；多 SRF 的 zip/NULL padding、嵌套层级无描述与接线，不能用串联 Generate 的笛卡尔积替代 |
 | 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 已接线 LP-BOUND-16；保 PG materialized/default 多引用/volatile 条件及词法 owner；完整表达式与相关组合仍待核对 |
 | recursive CTE | UnionLoop/UnionLoopRef；递归 DISTINCT 用标准 Distinct/Except 对累计历史去重 | Query25 有描述与接线；SEARCH/CYCLE 改写及深层定义域未闭合，不外推递归所有语法 |
-| EXPR/EXISTS SubLink | ScalarSubquery / Exists + OuterReference | 已接普通形式；ARRAY/ROWCOMPARE/MULTIEXPR 等不在现有 enum 中，属于遗漏分类/描述，不能冒称全部子查询 |
+| EXPR/EXISTS SubLink | ScalarSubquery / Exists + OuterReference | 普通形式已接；实际 native 类型穿透 scalar/outer 引用见 LP-BOUND-26，运行未验；ARRAY/ROWCOMPARE/MULTIEXPR 等仍缺描述/分类 |
 | ANY/ALL SubLink | 已绑定 testexpr、量词和 RHS 关系应整体保留 | DTO 已有 Any/All/test；Builder 只接受 =ANY 与 <>ALL 的 IN/NOT IN 形状；其原生类型对齐见 LP-BOUND-23，任意比较/行量化仍未接 |
 | Const/Param/OpExpr/FuncExpr/CASE/COALESCE/NullTest 等 | Literal、Cast、标准表达式或 provider 函数身份；不保存 SQL 文本重解析 | 部分：已登记标量 fallback 到 ApplyFunctionExpression；未登记函数、常量依赖绑定、数组/复合/域/排序规则和全部 PG 节点未完成全量映射 |
 | RowMark / RLS / securityQuals / security_barrier | 先界定是否排除锁定查询；安全条件及求值隔离不能消失 | 当前明确拒绝，非“已支持”；RLS/安全 View 仍是关系 SELECT 的覆盖边界，不能以无 PP 自动归为不适用 |
@@ -1169,6 +1198,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-26 | 已接线；ScalarSubquery/OuterReference 实际类型，运行未验 | 标准访问器沿实际 child/词法属性取得 native 类型，adapter 不以 PG 临时声明收窄；显式 Cast、DTO/作用域和公开桥保持 | 结构断言含 scalar SUM/消费/空域、DECIMAL、两层引用身份及坏签名/宽度/作用域；未执行子查询，通用量词及相关组合仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-25 | 已接线；冻结 FROM 序列的 ordinality，运行未验 | 复用 Range/Project、DuckDB HUGEINT 中间运算与原常量表/Union，保全局 1-based BIGINT ordinal；不新增 Generator/PP | 结构及标量对照断言含方向、NULL/空/零步长、INT64 边界、最大序号尾行与身份；ProjectSet、多生成器和动态相关域仍归 LP-BOUND-02/03/09 |
 | LP-BOUND-24 | 已接线；普通冻结 LIMIT/OFFSET，运行未验 | 标准 Global/LocalLimit/Offset 保独立非负 BIGINT 计数，原 int4 域不变；native 分析显式配置、宽统计与三条 int4 规则保守处理，不扩 PP | 结构断言含 int4/INT64 边界、零/无上界、混合及规则/统计/拒绝；动态计数、单遍 Resolver 和相关组合仍留 LP-BOUND-04/01 |
 | LP-BOUND-23 | 已接线；IN/NOT IN 比较类型，运行未验 | 标准 InSubquery/ListQuery/Project/Cast 按 DuckDB pair 类型对齐；RHS 槽继承真实 native 输出，保内部 HUGEINT 与明确 Cast | 已补 primitive/NULL/空集/NOT IN、tuple 类型与槽、两侧 SUM 及拒绝恢复断言源码；未执行完整子查询 LP，任意量词/类型全集仍归 LP-BOUND-01/07/10 |

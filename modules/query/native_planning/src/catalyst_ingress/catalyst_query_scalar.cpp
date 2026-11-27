@@ -72,12 +72,13 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
     return lemo::diagnose_compilation("lp.expression.result",__FILE__,__LINE__,[&] {
         return "expected_type="+decode_duckdb_type(value->type).ToString()+" actual_type="+result->data_type().ToString();
     },[&]() -> c::Expression::Ptr {
-    // A source, aggregate or quantified RHS slot resolves by its actual bound output identity.
-    // Its PG marker carries a provisional return type, not an instruction
+    // Sources, bound result slots and subquery references retain their actual native output type.
+    // Their PG markers carry provisional return types, not instructions
     // to change the DuckDB calculation or narrow the slot for consumers.
     const bool bound_slot=value->kind==ExpressionKind::Column ||
         (value->kind==ExpressionKind::Scalar && (value->name=="__cspark_native_aggregate" ||
-            value->name=="__cspark_native_subquery_column" ||
+            value->name=="__cspark_native_subquery_column" || value->name=="__cspark_native_subquery" ||
+            value->name=="__cspark_native_outer_ref" ||
             (value->name=="__cspark_native_window" && aggregate_window_slots_.count(size_t(value->integer)))));
     if (!bound_slot) {
         const auto declared = decode_duckdb_type(value->type);

@@ -2416,6 +2416,112 @@ void expression_subquery_ingress(d::Connection &connection) {
             "unlowered correlated");
     }
 }
+void native_subquery_output_types(d::Connection &connection) {
+    const DataType numeric{TypeKind::Decimal,38,0};
+    const auto slot=[](const char *name,DataType type,int64_t index=1,std::vector<Expression> children={}) -> Expression {
+        BoundExpression marker{ExpressionKind::Scalar,type,true};marker.name=name;marker.integer=index;marker.children=std::move(children);
+        return std::make_shared<const BoundExpression>(std::move(marker));
+    };
+    const auto output=[](NativeQueryBlock &block,const char *name,Expression expression) {
+        block.projections={{name,expression}};block.output_schema={{1,name,expression->type,expression->nullable}};
+    };
+    const auto scalar_marker=slot("__cspark_native_subquery",numeric);
+    const auto make_query=[&] {
+        NativeQuery query;query.native_query_version=20;query.native_root=2;query.relational=LogicalPlan{};
+        NativeQueryBlock child;child.parent=2;child.aggregation=true;
+        child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
+        output(child,"total",slot("__cspark_native_aggregate",numeric));
+        NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};output(root,"result",scalar_marker);
+        query.native_blocks={child,root};return query;
+    };
+    const auto find_scalar=[](const c::LogicalPlan::Ptr &plan) {
+        execution::PlanningBorrow<const c::ScalarSubquery> result;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &value) {
+                if(const auto scalar=planning_cast<const c::ScalarSubquery>(value))result=scalar;
+            });
+        });
+        check(bool(result),"native scalar subquery is retained in the actual plan");return result;
+    };
+    for(unsigned profile=0;profile<5;++profile) {
+        auto query=make_query();auto &root=query.native_blocks.back();
+        if(profile==1) {
+            BoundExpression add{ExpressionKind::Add,numeric,true};add.children={scalar_marker,integer_expression(1)};
+            output(root,"result",std::make_shared<const BoundExpression>(std::move(add)));
+        } else if(profile==2)output(root,"result",cast_expression(scalar_marker,{TypeKind::BigInt}));
+        else if(profile==3) {query.native_blocks[0].has_slice=true;query.native_blocks[0].limit=0;}
+        else if(profile==4)query.native_blocks[0].filter=std::make_shared<const BoundExpression>(
+            BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false});
+        const auto plan=admitted_scalar_query(connection,query);const auto scalar=find_scalar(plan);
+        check(scalar->data_type()==d::LogicalType::HUGEINT && scalar->nullable() &&
+            scalar->plan()->output()[0]->data_type()==d::LogicalType::HUGEINT &&
+            scalar->type_annotations()==scalar->plan()->schema().fields.front().type_annotations,
+            "ScalarSubquery inherits actual child type/annotations before any public conversion");
+        const auto public_project=planning_cast<const c::Project>(plan);
+        const auto public_value=planning_cast<const c::Alias>(public_project->project_list()[0])->child();
+        if(profile==2) {
+            const auto cast=planning_cast<const c::Cast>(public_value);
+            check(cast && cast->child()==scalar && cast->data_type()==d::LogicalType::BIGINT && cast->binding_matches_input(),
+                "an explicit scalar-subquery cast remains at its real consumer");
+        } else {
+            const auto bridge=planning_cast<const c::Cast>(public_value);
+            check(bridge && bridge->child()->data_type()==d::LogicalType::HUGEINT &&
+                plan->output()[0]->data_type()==d::LogicalType::DECIMAL(38,0),
+                "public scalar SUM result uses the existing final NUMERIC bridge");
+        }
+        if(profile==1) {
+            bool native_add=false;
+            plan->foreach([&](const c::LogicalPlan::Ptr &node) {for(const auto &expression:node->expressions())
+                expression->foreach([&](const c::Expression::Ptr &value) {if(const auto add=planning_cast<const c::Add>(value))
+                    native_add|=add->binding_matches_input() && add->data_type()==d::LogicalType::HUGEINT;});});
+            check(native_add,"scalar SUM arithmetic keeps its actual HUGEINT operand and result");
+        }
+        if(profile==3)check(scalar->plan()->max_rows()==0,"empty scalar subquery retains its nullable result and zero-row child");
+    }
+    auto exists=make_query();exists.native_blocks.back().subqueries[0].kind=NativeQuerySubqueryKind::Exists;
+    output(exists.native_blocks.back(),"result",slot("__cspark_native_subquery",{TypeKind::Boolean}));
+    const auto exists_plan=admitted_scalar_query(connection,exists);
+    check(exists_plan->output()[0]->data_type()==d::LogicalType::BOOLEAN && !exists_plan->output()[0]->nullable(),
+        "EXISTS retains BOOLEAN/non-NULL independently of its child's native numeric type");
+    auto forged=make_query();output(forged.native_blocks.back(),"result",slot("__cspark_native_subquery",{TypeKind::BigInt}));
+    rejects([&]{build_catalyst_query(connection,forged);},"native subquery result signature");
+    auto width=make_query();width.native_blocks[0].projections.push_back({"again",slot("__cspark_native_aggregate",numeric)});
+    width.native_blocks[0].output_schema.push_back({2,"again",numeric,true});
+    rejects([&]{build_catalyst_query(connection,width);},"native scalar subquery width");
+    auto decimal=make_query();BoundExpression literal{ExpressionKind::DecimalLiteral,{TypeKind::Decimal,7,2},false};literal.name="1.25";
+    decimal.native_blocks[0].aggregates[0].arguments={std::make_shared<const BoundExpression>(literal)};
+    rejects([&]{build_catalyst_query(connection,decimal);},"expression type disagrees with PG output");
+    output(decimal.native_blocks.back(),"result",cast_expression(scalar_marker,numeric));
+    const auto decimal_plan=admitted_scalar_query(connection,decimal);
+    check(find_scalar(decimal_plan)->data_type()==d::LogicalType::DECIMAL(38,2),
+        "explicit decimal conversion cannot narrow the scalar subquery's own result type");
+
+    // A derived SUM is an actual HUGEINT outer field despite its PG NUMERIC
+    // declaration. Capture that identity through two scalar-subquery levels.
+    auto nested=make_query();auto sum=nested.native_blocks[0];sum.parent=4;
+    const auto captured=bind_column(1,"derived",sum.output_schema,"total");
+    const auto outer_marker=slot("__cspark_native_outer_ref",numeric,2,{captured});
+    NativeQueryBlock leaf;leaf.parent=3;output(leaf,"captured",outer_marker);
+    NativeQueryBlock middle;middle.parent=4;middle.subqueries={{NativeQuerySubqueryKind::Scalar,2,{}}};output(middle,"middle",scalar_marker);
+    NativeQueryBlock root;NativeQueryInput input;input.query=1;input.alias="derived";input.schema=sum.output_schema;
+    root.inputs={input};root.joins={{1,0,0,NativeJoinKind::Inner,{}}};root.join_root=1;
+    root.subqueries={{NativeQuerySubqueryKind::Scalar,3,{}}};output(root,"result",scalar_marker);
+    nested.native_blocks={sum,leaf,middle,root};nested.native_root=4;
+    const auto nested_plan=admitted_scalar_query(connection,nested);const auto outer=find_scalar(nested_plan);
+    const auto inner=find_scalar(outer->plan());const auto leaf_project=planning_cast<const c::Project>(inner->plan());
+    const auto reference=planning_cast<const c::OuterReference>(planning_cast<const c::Alias>(leaf_project->project_list()[0])->child());
+    const auto public_project=planning_cast<const c::Project>(nested_plan);
+    const auto internal=planning_cast<const c::Project>(public_project->child());const auto actual=internal->child()->output()[0];
+    check(reference && reference->expr_id()==actual->expr_id() && reference->data_type()==d::LogicalType::HUGEINT &&
+        outer->data_type()==d::LogicalType::HUGEINT && inner->data_type()==d::LogicalType::HUGEINT,
+        "nested OuterReference and ScalarSubquery preserve the actual owner field identity/type");
+    rejects([&]{validate_native_optimizer_read_plan(connection,nested_plan,c::OptimizerReadPhase::After);},"unlowered correlated");
+    auto invalid=std::make_shared<BoundExpression>(*outer_marker);invalid->integer=1;nested.native_blocks[1].projections[0].expression=invalid;
+    rejects([&]{build_catalyst_query(connection,nested);},"native outer reference input");
+    invalid=std::make_shared<BoundExpression>(*outer_marker);invalid->type={TypeKind::BigInt};nested.native_blocks[1].projections[0].expression=invalid;
+    rejects([&]{build_catalyst_query(connection,nested);},"native outer reference signature");
+    check(admitted_scalar_query(connection,make_query())->resolved(),"rejected subquery metadata does not alter subsequent native binding");
+}
 void nested_outer_scope_ingress(d::Connection &connection) {
     const Schema schema{{1,"key",{TypeKind::BigInt},true}};
     auto query=test::scan_query_fixture("outer_source",TableDefinition({},schema));query.native_query_version=20;
@@ -2953,7 +3059,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
                 {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
-                {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
+                {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;
             try { ordinal_series_lp_ingress(NativePlanningConnection::create(std::make_unique<d::Connection>(database))); }
