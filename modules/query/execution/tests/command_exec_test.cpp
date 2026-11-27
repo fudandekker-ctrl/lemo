@@ -31,6 +31,9 @@
 #include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_index_exec.hpp"
 #include "lemo/execution/datasources/v2/create_index_exec.hpp"
+#include "lemo/execution/datasources/v2/delete_from_table_exec.hpp"
+#include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
+#include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
@@ -1097,6 +1100,90 @@ void create_index_definition(Borrow<Session> session) {
     rejects<std::invalid_argument>([&] { make<Create>(session, capability, "name", "", false,
         Columns{{Borrow<c::connector::NamedReference>{}, Props{}}}, Props{}); });
 }
+class DefinitionDeletableTable final : public c::Table, public c::SupportsDeleteV2 {
+    using GCArgs = std::tuple<std::string>;
+    friend struct c::NodeFactory<DefinitionDeletableTable>;
+    static GCArgs prepare(e::PlanningOwnerAccess &, std::string name) { return {std::move(name)}; }
+public:
+    DefinitionDeletableTable(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Table(access), fields_(std::move(args)) {}
+    std::string name() const override { ++metadata_reads; return fields_.get<0>(); }
+    c::PlanSchema schema() const override { ++metadata_reads; return {}; }
+    std::set<c::TableCapability> capabilities() const override { ++metadata_reads; return {}; }
+    bool can_delete_where(const Predicates &) const override { ++can_delete_calls; return true; }
+    void delete_where(const Predicates &) const override { ++delete_calls; }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); SupportsDeleteV2::Trace(visitor); fields_.Trace(visitor); }
+    mutable int metadata_reads = 0, can_delete_calls = 0, delete_calls = 0;
+private:
+    c::PlanningFields<std::string> fields_;
+};
+void delete_from_table_definition(Borrow<Session> session) {
+    using Delete = e::datasources::v2::DeleteFromTableExec;
+    using Array = c::connector::filter::PredicateArray;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Delete>);
+    static_assert(!std::is_base_of_v<e::SparkPlan, Array>);
+    auto access = e::CurrentAccess::get();
+    auto first = make<c::connector::filter::AlwaysTrue>();
+    auto second = make<c::connector::filter::AlwaysFalse>();
+    auto slots = make<Array>(int32_t{3});
+    check(slots->length() == 3 && !slots->apply(0) && !slots->apply(2), "PredicateArray length allocation supplies fixed null-initialized slots");
+    slots->update(0, first); slots->update(1, second); slots->update(2, first);
+    auto shallow = slots->clone();
+    check(!access.same_identity(slots, shallow) && shallow->length() == 3 && shallow->apply(0) == first &&
+        shallow->apply(1) == second && shallow->apply(2) == first, "PredicateArray clone creates a new array with shallow-copied predicate references");
+    auto nullable = make<Array>(Array::Values{first, c::connector::filter::Predicate::Ptr{}});
+    check(nullable->length() == 2 && nullable->apply(0) == first && !nullable->apply(1) && !nullable->clone()->apply(1),
+        "PredicateArray value construction and clone preserve null references");
+    rejects<std::length_error>([&] { make<Array>(int32_t{-1}); });
+    rejects<std::out_of_range>([&] { slots->apply(-1); });
+    rejects<std::out_of_range>([&] { slots->apply(3); });
+    rejects<std::out_of_range>([&] { slots->update(3, first); });
+    auto table = make<DefinitionDeletableTable>("table");
+    auto capability = access.cast<const c::SupportsDeleteV2>(table);
+    auto capture = make<DefinitionTableCatalog>("callback_capture");
+    auto callback = make<DefinitionUnitFunction>(capture);
+    auto plan = make<Delete>(session, capability, slots, callback);
+    check(access.same_identity(plan->table(), table) && plan->condition() == slots && plan->refresh_cache() == callback &&
+        plan->children().empty() && plan->output().empty() && plan->expressions().empty() &&
+        plan->produced_attributes().empty() && plan->references().empty(), "DeleteFromTable preserves all three source reference fields and empty command contracts");
+    auto copied = access.cast<const Delete>(plan->clone());
+    auto same = make<Delete>(session, capability, slots, callback);
+    auto other_array = make<Delete>(session, capability, shallow, callback);
+    const size_t original_hash = plan->hash_code();
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == original_hash && copied->condition() == slots &&
+        copied->refresh_cache() == callback && copied->session() == session && same->fast_equals(*plan) &&
+        same->hash_code() == original_hash && !other_array->fast_equals(*plan),
+        "DeleteFromTable PP clone shares source array identity; equal-content independent arrays remain distinct");
+    slots->update(1, first);
+    check(copied->condition()->apply(1) == first && shallow->apply(1) == second && copied->fast_equals(*plan) &&
+        same->fast_equals(*plan) && plan->hash_code() == original_hash && same->hash_code() == original_hash,
+        "Predicate slot mutation is visible to sharing plans without changing their identity-based structural keys");
+    slots->update(2, c::connector::filter::Predicate::Ptr{});
+    check(!copied->condition()->apply(2) && shallow->apply(2) == first, "Array updates preserve nulls and do not mutate an independent shallow clone");
+    auto other_table = make<DefinitionDeletableTable>("table");
+    auto other_identity = make<Delete>(session, access.cast<const c::SupportsDeleteV2>(other_table), slots, callback);
+    auto another_function = make<DefinitionUnitFunction>(capture);
+    auto other_callback = make<Delete>(session, capability, slots, another_function);
+    check(!other_identity->fast_equals(*plan) && !other_callback->fast_equals(*plan), "DeleteFromTable equality also distinguishes table and refresh callback identities");
+    auto empty_array = make<Array>(int32_t{0});
+    auto empty = make<Delete>(session, capability, empty_array, callback);
+    int expression_visits = 0;
+    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
+    check(expression_visits == 0 && mapped->fast_equals(*plan), "DeleteFromTable connector predicates are not Catalyst expression arguments");
+    for (auto candidate : {plan, empty}) {
+        bool unsupported = false;
+        try { candidate->execute_collect(); }
+        catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()).find("DeleteFromTableExec execution is not implemented") != std::string::npos;
+        }
+        check(unsupported, "DeleteFromTable mock never deletes or pretends an empty predicate array was executed");
+    }
+    check(table->metadata_reads == 0 && table->can_delete_calls == 0 && table->delete_calls == 0 && other_table->metadata_reads == 0 &&
+        other_table->delete_calls == 0 && callback->calls == 0 && another_function->calls == 0 && capture->calls == 0,
+        "DeleteFromTable mock does not inspect table metadata, recheck capability, delete rows or refresh caches");
+    rejects<std::invalid_argument>([&] { make<Delete>(session, Borrow<c::SupportsDeleteV2>{}, slots, callback); });
+    rejects<std::invalid_argument>([&] { make<Delete>(session, capability, Array::Ptr{}, callback); });
+    rejects<std::invalid_argument>([&] { make<Delete>(session, capability, slots, e::UnitFunction0::Ptr{}); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -1115,6 +1202,7 @@ void contracts(){
     set_catalog_and_namespace_definition(session);
     drop_index_definition(session);
     create_index_definition(session);
+    delete_from_table_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
