@@ -18,6 +18,8 @@ Spark 规划路径显式设置 `--query-exchange-reuse-enabled on` 后，普通�
 
 `pg_resident_shared_aqe_install_cancel` 在同一写入前位置暂停，等 Master 确认接受 PG CancelRequest 后释放暂停点。Coordinator 在写入前沿原取消路径退出。夹具核对 PG 的 SQLSTATE `57014`、查询未返回结果、无新图安装事件、暂停点后无任务派发或重试，以及同一 PG 连接仍可查询。
 
+`pg_resident_shared_aqe_post_install_cancel` 沿用这条 PG SQL，等安装后的两条新 Stage 引用同一已物化 Shuffle 后，暂存实际 Worker 上报的一条新分支任务成功通知。通过 PG 发起取消，观察到 Master 接受后才把这条通知交给 Master。用例检查 PG 返回 `57014` 且没有结果、两台 Worker 的占用和预留归零、迟到任务未被选中、取消后无新派发、共享 Shuffle 无补算。注入控制的是通知送达时机，Worker 在暂存通知前已完成该任务。
+
 换图后的 Join 沿实际 Shuffle 列位追踪直接引用和别名。引用校验沿用已有绑定规则，允许保守可空性和无关 qualifier 差异，继续核对 ExprId、类型及原输入位置。`UnionExec` 在 RDD 构造时对齐实际执行子节点，并验证子 RDD 身份和输出属性。
 
 ## PG 单 Hash source AQE 入口

@@ -31,7 +31,7 @@ inline execution::SparkPlan::Ptr rewrite_aqe_hash_cuts(
     });
 }
 
-enum class PgAqeScenario { ShuffleLoss, AdmissionRejection, InstallAbort, InstallCancel };
+enum class PgAqeScenario { ShuffleLoss, AdmissionRejection, InstallAbort, InstallCancel, PostInstallCancel };
 void run_pg_aqe_recovery_master(const std::filesystem::path &, std::vector<std::filesystem::path>, PgAqeScenario);
 
 } // namespace lemo::test
