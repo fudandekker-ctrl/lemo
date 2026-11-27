@@ -13,6 +13,8 @@
 #include <map>
 #include <set>
 #include <filesystem>
+#include <fstream>
+#include "lemo/common/cancelled.hpp"
 #include <iostream>
 #include <thread>
 
@@ -187,7 +189,7 @@ public:
     DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition definition,
             QueryResultDelivery delivery) override {
         const auto original = definition.plan;
-        if (recovery_->scenario == PgAqeScenario::InstallAbort) {
+        if (recovery_->scenario == PgAqeScenario::InstallAbort || recovery_->scenario == PgAqeScenario::InstallCancel) {
             coordinator.attach_graph_install_abort_check([recovery = recovery_, original](const ValidatedAdaptivePlan &proof) {
                 if (recovery->rejected) return false;
                 require(proof.graph_replacement() && proof.base() == original && !recovery->selected.empty(),
@@ -199,10 +201,38 @@ public:
                     if (!original_stages.count(stage.id)) ++fresh;
                 require(fresh >= 2, "fixture requires two new branch stages");
                 recovery->rejected = proof.snapshot();
-                return true;
+                if (recovery->scenario == PgAqeScenario::InstallAbort) return true;
+                const auto ready = recovery->root / "aqe-install-ready";
+                std::ofstream(ready).close();
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+                while (!fs::exists(recovery->root / "aqe-install-release")) {
+                    require(std::chrono::steady_clock::now() < deadline, "PG did not release the AQE cancellation gate");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                return false;
             });
         }
-        auto result = next_->execute(coordinator, std::move(definition), delivery);
+        DeliveredQueryResult result;
+        try {
+            result = next_->execute(coordinator, std::move(definition), delivery);
+        } catch (const Cancelled &) {
+            if (recovery_->scenario == PgAqeScenario::InstallCancel) {
+                require(recovery_->rejected && recovery_->rejection_receipts == 0,
+                    "PG must cancel at the graph commit gate without an installation receipt");
+                size_t attempts = 0;
+                for (const auto &attempt : coordinator.attempts()) {
+                    const auto &id = attempt.identity;
+                    if (id.query_id != coordinator.query_id()) continue;
+                    ++attempts;
+                    require(recovery_->selected.count(id.stage_id) && id.attempt_id == 0 &&
+                        attempt.state == "selected", "dispatch or retry advanced past the cancellation gate");
+                }
+                require(attempts > 0, "cancellation fixture must observe materialized Shuffle attempts");
+                std::cout << "PG_SHARED_GRAPH_INSTALL_CANCELLED dispatch_past_gate=0 retries=0" << std::endl;
+            }
+            throw;
+        }
+        require(recovery_->scenario != PgAqeScenario::InstallCancel, "cancelled PG graph published a result");
         if (recovery_->scenario != PgAqeScenario::ShuffleLoss) {
             require(recovery_->rejected && recovery_->rejection_receipts == 1,
                 "expected one rejected graph installation receipt");

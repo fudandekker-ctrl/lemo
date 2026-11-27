@@ -735,8 +735,9 @@ struct NetworkCoordinator::Impl {
                     auto next_plan = decision.snapshot;
                     const auto install_outputs = [&] {
                         if (installation.proof().graph_replacement()) {
-                            if (graph_install_abort_check && graph_install_abort_check(installation.proof()))
-                                throw AbortBeforeGraphWrite{};
+                            const bool abort = graph_install_abort_check && graph_install_abort_check(installation.proof());
+                            check_cancelled();
+                            if (abort) throw AbortBeforeGraphWrite{};
                             outputs->replace_unstarted_graph(installation.proof(), decision.revised_stages);
                         } else outputs->replace_unstarted_tasks(next_plan->plan(), decision.revised_stages, &installation.proof());
                         if (job_installation) native_job->install_plan(std::move(*job_installation));
