@@ -919,6 +919,8 @@ IEEE 是真实绑定依赖：numeric.cpp:23–41 在绑定时按 ieee_floating_p
 <a id="round-base"></a>
 ## RoundBase / Round / BRound
 
+PG bound ROUND 的已冻结 precision 接线、NUMERIC 占位/实际类型、共同类型探针与一般控制拒绝见 [LP-BOUND-48](planning-kernel.md#bound-round)；新增断言仅源码，未编译/运行，不用本节旧证据认证该入口。
+
 同一 [math_expressions.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/math_expressions.hpp) / [实现](../../modules/query/catalyst/src/expressions/math_expressions.cpp)按固定 Spark 4.0.1 `mathExpressions.scala:1479–1749` 保留 RoundBase 的 BinaryExpression、ImplicitCastInputTypes、SupportQueryContext；left=child、right=scale、nullable=true、foldable只看child。保留 Round/BRound 两个具体身份、默认scale0、构造时捕获ANSI标记、copy与查询上下文。先检查 Numeric/INTEGER 类型，再检查scale.foldable并报告NON_FOLDABLE_INPUT；未绑定时不伪造类型事实。原JVM数值内核、BigDecimal舍入和Decimal precision公式不移入框架。
 
 [原生 adapter](../../modules/query/native_planning/src/catalyst_binding/catalyst_math.cpp)用DuckDB编译及求值一次foldable INTEGER scale，冻结其原表达式、native快照和值，再用原始child AnnotatedType槽位与真实scale常量绑定 round/round_even。DECIMAL依赖该常量推导返回类型，不能将scale替换为普通类型槽。相同类型的scale值改变会使定义失效；完整原scale可保持绑定，ConstantFolding产生的同值INTEGER Literal也可保持，不重新执行原scale计算。其他结构变化必须重新绑定。

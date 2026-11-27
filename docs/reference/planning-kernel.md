@@ -1400,6 +1400,43 @@ VARIADIC array、完整函数/类型及默认 resolver 仍归 LP-BOUND-07/10。
 
 
 
+<a id="bound-round"></a>
+#### ROUND：标准 Round 与已冻结精度
+
+LP-BOUND-48 将既有 `round` 一/二参数描述接到标准 Round 与已有
+RoundBase provider，保数值 child、INTEGER scale、默认 scale=0、ANSI/context
+及 HALF_UP 身份；未新增函数内核、协议/版本、执行阶段或 PP。实际核读固定
+Spark 4.0.1 `mathExpressions.scala::RoundBase/Round` 和 MathExpressionsSuite
+的 round/bround/floor/ceil 与整数溢出主题。具体计算采用固定 DuckDB 2.0.0
+RoundFun/RoundOperatorPrecision/RoundIntegerOperator/ResolveDecimalRoundPrecision，
+及既有 native-20 的 0008/0009 Decimal bind-state/NULL-precision 补丁；
+`test_round.test`、`test_round_integers.test` 为正常、负精度与 checked overflow 依据。
+
+本轮仅接已冻结 INTEGER/NULL Literal；保留安全的单层 INTEGER Cast，孩子
+必须是可表示为 int4 的整数 Literal 或 integral typed NULL。不提前执行其它
+控制表达式，即使它 foldable。已核固定 DuckDB `function_binder.cpp` 的
+FoldConstantArgument/HasNullConstantArgument 和 `execute_function.cpp` 的常量
+NULL 短路：`round(NULL::DOUBLE, CAST('bad' AS INTEGER))` 可跳过出错精度；
+现有 RoundBase 会先计算/缓存 scale。因此其它 computed/dynamic precision
+明确拒绝，不能用源 foldable 全集准入掩盖该时机差异。反向 NULL precision
+仍跳过数值运行计算，保原 provider 的 typed NULL；孩子描述/类型仍须合法。
+一般控制初始化和动态精度继续归 LP-BOUND-07/10，未宣称 ROUND 全域完成。
+
+固定 PostgreSQL REL_17_4 `pg_proc.dat` 的 float8/numeric overload 和既有
+FuncExpr 无结果 NUMERIC typmod 的事实继续适用：仅 round 的通用 DECIMAL(38,0)
+描述可视为占位，实际 precision-dependent scale/carry width 保留，外部 Cast
+与最终输出仍强校验。整数 SUM 的真实 HUGEINT 结果保持到公开 bridge；
+不能在比较/条件消费者前收窄。RoundBase 类型探针先认证冻结 provider，只返回
+实际计算类型槽，不编译真实数值孩子/子查询，也不恢复整数 Literal 特权。
+
+整数、FLOAT/DOUBLE 与 DECIMAL 结果类型、half-away ties、负精度、进位、
+非有限/负零/NULL 与 overflow 均归 native kernel；不套用 Spark Decimal 公式
+或 ANSI=false 环绕值。新增 ABI/codec/analysis、标准节点/clone、默认及 int4
+极值精度、原生 SQL 对照、NULL/错误顺序与控制拒绝、动态数值列、混合
+CASE/COALESCE/LEAST/GREATEST/IN、SUM/HUGEINT 子查询及声明边界断言源码。
+依用户要求未编译、未运行测试/真实 PG/PP；旧 RoundBase 报告不外推新入口，
+完整类型、一般精度及执行资格仍未闭合，父目标未关闭。
+
 <a id="bound-exp"></a>
 #### EXP：标准 Exp 与原生溢出/下溢
 
@@ -1884,6 +1921,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-48 | 部分接线；ROUND 标准 Round，运行未验 | 已冻结 int4/NULL 精度与安全字面量 Cast；原生类型/进位/溢出和认证计算槽 | ABI/codec/analysis/原生对照/混合与宽 SUM/NULL和控制拒绝断言源码已补；computed/dynamic precision 与全域仍归 LP-BOUND-07/10 |
 | LP-BOUND-47 | 已接线；EXP 标准 Exp，运行未验 | 原生 DOUBLE、std::exp 溢出/下溢与冻结环境资格，不另造单调性 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；完整函数/类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-46 | 已接线；CBRT 标准 Cbrt，运行未验 | 原生 std::cbrt 负数域与 DOUBLE 类型，统一冻结环境资格 | ABI/codec/analysis/特殊值/动态列/宽 SUM 子查询与拒绝断言源码已补；完整函数/类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-45 | 已接线；SQRT 标准 Sqrt，运行未验 | 原生 DOUBLE、两种 IEEE 域行为及冻结环境资格；PG numeric overload 结果不冒充计算类型 | ABI/codec/analysis/原生对照/域错误/动态列/SUM 子查询与拒绝断言源码已补；完整类型/函数与运行仍归 LP-BOUND-07/10 |

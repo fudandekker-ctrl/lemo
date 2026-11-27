@@ -2801,6 +2801,97 @@ void ceil_lp_ingress(d::Connection &connection) {
         rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{TypeKind::Double})));},"numeric input family");
     }
 }
+void round_lp_ingress(d::Connection &connection) {
+    const auto text=[](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        return std::make_shared<const BoundExpression>(literal);
+    };
+    const auto precision=[](int64_t value) -> Expression {
+        BoundExpression literal{ExpressionKind::Integer,{TypeKind::Integer},false};literal.integer=value;
+        return std::make_shared<const BoundExpression>(literal);
+    };
+    const auto call=[](std::vector<Expression> args,DataType type) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,type,true};value.name="round";value.children=std::move(args);
+        return std::make_shared<const BoundExpression>(value);
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {Expression input;std::string sql;};
+    const std::vector<Case> cases{
+        {cast_expression(text("2.5"),{TypeKind::Double}),"2.5::DOUBLE"},
+        {cast_expression(text("-2.5"),{TypeKind::Float}),"-2.5::FLOAT"},
+        {cast_expression(text("9.95"),{TypeKind::Decimal,9,2}),"9.95::DECIMAL(9,2)"},
+        {cast_expression(text("9999"),{TypeKind::Decimal,4,0}),"9999::DECIMAL(4,0)"},
+        {cast_expression(integer_expression(125),{TypeKind::Integer}),"125::INTEGER"},
+        {integer_expression(-125),"-125::BIGINT"},
+        {cast_expression(text("-0.0"),{TypeKind::Double}),"'-0.0'::DOUBLE"},
+        {cast_expression(text("NaN"),{TypeKind::Double}),"'NaN'::DOUBLE"},
+        {cast_expression(text("Infinity"),{TypeKind::Double}),"'Infinity'::DOUBLE"},
+        {null_expression({TypeKind::Decimal,9,2}),"NULL::DECIMAL(9,2)"}};
+    for(const auto &item:cases)for(const auto scale:std::vector<std::optional<int>>{{},0,1,-1,-4,INT32_MIN,INT32_MAX}) {
+        const auto suffix=scale?","+std::to_string(*scale):"";
+        auto reference=connection.Query("SELECT round("+item.sql+suffix+")");check(!reference->HasError(),"ROUND native SQL type/value oracle binds");
+        std::vector<Expression> args{item.input};if(scale)args.push_back(precision(*scale));
+        const auto plan=admitted_scalar_query(connection,query_for(call(args,encode_duckdb_type(reference->GetTypes()[0]))));
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);const auto round=planning_cast<const c::Round>(value_of(plan));
+        check(round && round->binding_matches_input() && round->ansi_enabled() && round->mode_string()=="ROUND_HALF_UP" && planning_cast<const c::Round>(round->clone()),"ROUND retains concrete source identity and checked native definition");
+        check(round->child()->data_type()==decode_duckdb_type(item.input->type) && round->data_type()==reference->GetTypes()[0] &&
+            planning_cast<const c::Literal>(round->scale())->value().GetValue<int32_t>()==scale.value_or(0),"ROUND preserves its original input and frozen INTEGER scale including the default zero");
+        const auto chunk=reference->Fetch();const auto expected=chunk->GetValue(0,0),actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(round);
+        check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.ToString()==expected.ToString()),"ROUND types, half-away ties, negative scale, nonfinite and NULL follow native SQL");
+        if(!actual.IsNull() && actual.type()==d::LogicalType::DOUBLE && actual.GetValue<double>()==0)
+            check(std::signbit(actual.GetValue<double>())==std::signbit(expected.GetValue<double>()),"ROUND preserves native signed zero");
+    }
+    const auto carry=call({cast_expression(integer_expression(9999),{TypeKind::Decimal,4,0}),precision(-4)},{TypeKind::Decimal,38,0});
+    const auto declared=planning_cast<const c::Cast>(value_of(admitted_scalar_query(connection,query_for(cast_expression(carry,{TypeKind::Decimal,5,0})))));
+    check(declared && planning_cast<const c::Round>(declared->child()) && declared->child()->data_type()==d::LogicalType::DECIMAL(5,0),"ROUND provisional PG NUMERIC cannot overwrite native Decimal carry width before its public Cast");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(carry));},"expression type disagrees with PG output");
+    for(const auto type:std::vector<DataType>{{TypeKind::Integer},{TypeKind::Double},{TypeKind::Decimal,9,2}}) {
+        auto oracle=connection.Query("SELECT round(CAST('bad' AS "+type_sql(type)+"),NULL::INTEGER)");check(!oracle->HasError(),"native NULL precision prunes failing value computation");
+        const auto null_call=call({cast_expression(text("bad"),type),null_expression({TypeKind::Integer})},encode_duckdb_type(oracle->GetTypes()[0]));
+        const auto round=planning_cast<const c::Round>(value_of(admitted_scalar_query(connection,query_for(null_call))));
+        check(CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(round).IsNull(),"ROUND typed NULL precision skips the failing value child");
+    }
+    auto overflowing=call({cast_expression(integer_expression(INT32_MAX),{TypeKind::Integer}),precision(-1)},{TypeKind::Integer});
+    auto oracle=connection.Query("SELECT round(2147483647::INTEGER,-1)");check(oracle->HasError(),"native integer round overflow is checked");
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(value_of(admitted_scalar_query(connection,query_for(overflowing))));},"Overflow");
+    auto safe_cast=call({cast_expression(text("2.55"),{TypeKind::Double}),cast_expression(integer_expression(1),{TypeKind::Integer})},{TypeKind::Double});
+    check(bool(planning_cast<const c::Cast>(planning_cast<const c::Round>(value_of(admitted_scalar_query(connection,query_for(safe_cast))))->scale())),"ROUND preserves a safe integer-literal precision Cast");
+    auto query=test::scan_query_fixture("round_source",TableDefinition({},{{1,"n",{TypeKind::Integer},true},{2,"b",{TypeKind::BigInt},true}}));
+    const auto rounded=call({test::query_column(query,1,"n"),precision(-1)},{TypeKind::Integer}),wide=test::query_column(query,1,"b");
+    test::query_outputs(query,{{"v",rounded}});const auto plan=admitted_scalar_query(connection,query);const auto round=planning_cast<const c::Round>(value_of(plan));
+    check(round && !round->foldable() && round->references().size()==1 && CatalystExpressionCompiler(connection,c::AttributeSeq(planning_cast<const c::Project>(plan)->child()->output())).compile(round)->GetReturnType()==d::LogicalType::INTEGER,"ROUND dynamic value and frozen control reuse the existing compiler");
+    for(const auto *consumer:{"coalesce","case","least","greatest","in"}) {
+        auto mixed=query;BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};value.name=consumer;value.children={rounded,wide};
+        if(value.name=="coalesce"){value.kind=ExpressionKind::Coalesce;value.name.clear();}
+        if(value.name=="case") {value.kind=ExpressionKind::Case;value.name.clear();value.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},"",1}),rounded,wide};}
+        if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(mixed,{{"v",std::make_shared<const BoundExpression>(value)}});
+        check(value_of(admitted_scalar_query(connection,mixed))->data_type()==decode_duckdb_type(value.type),"ROUND computed integer type participates in native mixed consumers");
+    }
+    const DataType numeric{TypeKind::Decimal,38,0};
+    BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
+    BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
+    BoundExpression coalesce{ExpressionKind::Coalesce,numeric,true};coalesce.children={call({std::make_shared<const BoundExpression>(scalar),precision(-1)},numeric),integer_expression(7)};
+    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(125)},false,{}}};child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",numeric,true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
+    subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    check(value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){const auto round=planning_cast<const c::Round>(node);return round && round->child()->data_type()==d::LogicalType::HUGEINT && round->data_type()==d::LogicalType::HUGEINT;}),"ROUND and common-type probe preserve actual SUM/HUGEINT without compiling the subquery or narrowing to public NUMERIC");
+    auto native_skipped=connection.Query("SELECT round(NULL::DOUBLE,CAST('bad' AS INTEGER))");check(!native_skipped->HasError(),"native NULL value can prune a failing precision expression");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Double}),cast_expression(text("bad"),{TypeKind::Integer})},{TypeKind::Double})));},"frozen INTEGER precision");
+    BoundExpression computed{ExpressionKind::Add,{TypeKind::Integer},false};computed.children={precision(1),precision(1)};
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(7),std::make_shared<const BoundExpression>(computed)},{TypeKind::BigInt})));},"frozen INTEGER precision");
+    auto dynamic=query;test::query_outputs(dynamic,{{"v",call({test::query_column(query,1,"n"),test::query_column(query,1,"n")},{TypeKind::Integer})}});
+    rejects([&]{(void)admitted_scalar_query(connection,dynamic);},"frozen INTEGER precision");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({integer_expression(7),cast_expression(integer_expression(INT64_MAX),{TypeKind::Integer})},{TypeKind::BigInt})));},"frozen INTEGER precision");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{TypeKind::BigInt})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{TypeKind::Double})));},"UNEXPECTED_INPUT_TYPE");
+}
 void exp_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {
         BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
@@ -4604,7 +4695,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

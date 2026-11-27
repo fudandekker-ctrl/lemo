@@ -100,12 +100,12 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
             (value->kind == ExpressionKind::Add || value->kind == ExpressionKind::Subtract ||
              value->kind == ExpressionKind::Multiply || value->kind == ExpressionKind::Case ||
              value->kind == ExpressionKind::Coalesce ||
-             (value->kind == ExpressionKind::Scalar && (value->name=="null_if" || value->name=="least" || value->name=="greatest")));
+             (value->kind == ExpressionKind::Scalar && (value->name=="null_if" || value->name=="least" || value->name=="greatest" || value->name=="round")));
         // PG FuncExpr does not carry a NUMERIC result typmod. Its default
         // DECIMAL(38,0) description is provisional; the analyzed native rounding
         // result and the separate explicit/public Cast retain their own types.
         const bool provisional_rounding_decimal=value->kind==ExpressionKind::Scalar &&
-            (value->name=="floor" || value->name=="ceil" || value->name=="ceiling") &&
+            (value->name=="floor" || value->name=="ceil" || value->name=="ceiling" || value->name=="round") &&
             declared==d::LogicalType::DECIMAL(38,0) && result->data_type().id()==d::LogicalTypeId::DECIMAL;
         // PG has no TINYINT OID. Native preparation retains a separate
         // explicit SMALLINT Cast around SIGN; never change its inner kernel type.
@@ -585,6 +585,26 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         const auto node=c::NodeFactory<c::Ceil>::make(access,scalar(value->children[0],visible));
         node->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,value->name);
         return bind_native_unary_math(connection_,node);
+    }
+    if(value->kind==ExpressionKind::Scalar && value->name=="round") {
+        require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress ROUND arity");
+        c::Expression::Ptr scale=c::NodeFactory<c::Literal>::make(access,d::Value::INTEGER(0));
+        if(value->children.size()==2) {
+            const auto &descriptor=value->children[1];auto literal=descriptor;
+            if(literal->kind==ExpressionKind::Cast && literal->type==DataType{TypeKind::Integer} && literal->children.size()==1)
+                literal=literal->children[0];
+            // RoundBase caches precision before the value child. Admit only
+            // already-frozen values (and a safe integral-literal cast), so
+            // this cannot execute a control expression that native NULL
+            // short-circuiting would have skipped. General controls stay out.
+            require(descriptor->type==DataType{TypeKind::Integer} &&
+                (literal->kind==ExpressionKind::Integer || literal->kind==ExpressionKind::Null) &&
+                decode_duckdb_type(literal->type).IsIntegral() &&
+                (literal->kind==ExpressionKind::Null || (literal->integer>=INT32_MIN && literal->integer<=INT32_MAX)),
+                "Catalyst ingress ROUND requires frozen INTEGER precision");
+            scale=scalar(descriptor,visible);
+        }
+        return bind_native_round(connection_,c::NodeFactory<c::Round>::make(access,scalar(value->children[0],visible),scale,true));
     }
     if(value->kind==ExpressionKind::Scalar && value->name=="exp") {
         require(value->children.size()==1,"Catalyst ingress EXP arity");

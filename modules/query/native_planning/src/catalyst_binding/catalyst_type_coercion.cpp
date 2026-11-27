@@ -136,6 +136,10 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
     if (const auto *literal = dynamic_cast<const c::Literal *>(&*expression)) {
         return d::make_uniq<d::BoundConstantExpression>(literal->value());
     }
+    if(const auto *round=dynamic_cast<const c::RoundBase *>(&*expression)) {
+        (void)restore_native_round(connection,*round);
+        return d::make_uniq<d::BoundReferenceExpression>(type,0);
+    }
     if(const auto *sign=dynamic_cast<const c::Signum *>(&*expression)) {
         (void)restore_native_unary_math(connection,*sign);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
