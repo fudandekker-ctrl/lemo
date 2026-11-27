@@ -1,6 +1,4 @@
-#include "lemo/master/stage_statistics.hpp"
-#include "lemo/master/materialization.hpp"
-#include "lemo/master/plan_comparison.hpp"
+#include "lemo/adaptive/stage_statistics.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <limits>
@@ -75,9 +73,9 @@ StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::
     return result;
 }
 } // namespace
-StageStatistics MaterializationState::summarize_selected(uint32_t dataset,
-    const MaterializedBlocks &selected) const {
-    return summarize_validated_stage(plan(), query_, digest_, dataset, selected.producers, plan_.get(), &selected);
+StageStatistics MaterializationStatistics::summarize_selected(const ExecutionPlanSnapshot &definition,
+    const std::string &query, const std::string &digest, uint32_t dataset, const MaterializedBlocks &selected) {
+    return summarize_validated_stage(definition.plan(), query, digest, dataset, selected.producers, &definition, &selected);
 }
 StageStatistics summarize_materialized_stage(const ExecutionPlan &plan, const Materialization &materialization,
     const ValidatedAdaptivePlan *validated) {

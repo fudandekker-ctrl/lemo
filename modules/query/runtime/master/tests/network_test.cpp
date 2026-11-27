@@ -14,7 +14,7 @@
 #include "lemo/master/fifo_queue.hpp"
 #include "lemo/transport/server.hpp"
 #include "lemo/worker/client.hpp"
-#include "lemo/master/stage_statistics.hpp"
+#include "lemo/adaptive/stage_statistics.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/storage/immutable_file.hpp"

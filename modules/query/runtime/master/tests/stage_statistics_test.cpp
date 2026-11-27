@@ -1,6 +1,6 @@
 #include "../../../../../tests/schema_fixture.hpp"
 #include "../../../../../tests/native_task_plan_fixture.hpp"
-#include "lemo/master/stage_statistics.hpp"
+#include "lemo/adaptive/stage_statistics.hpp"
 #include <algorithm>
 #include "../../../../../tests/selected_output_fixture.hpp"
 #include <functional>

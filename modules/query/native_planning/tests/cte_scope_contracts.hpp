@@ -1,6 +1,6 @@
 #pragma once
 #include "lemo/native_planning/fragment.hpp"
-#include "../src/cte_scopes.hpp"
+#include "../src/query/cte_scopes.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parser/parser.hpp>
 #include <map>

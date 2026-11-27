@@ -66,7 +66,7 @@ Spark 3.5.2 历史中位数 2.519 秒，本次没有重跑，不将历史对照�
 
 基线已包含 DuckDB 升级线的两处修复，本轮没有复现需要再次修改生产逻辑的问题：
 
-- `master/planning/dataset.cpp::prepare_dataset_physical` 使用已证明 Single 属性满足 Gather，而非按文件数猜测。
+- `adaptive/native/src/shuffle_reads.cpp::prepare_dataset_physical` 使用已证明 Single 属性满足 Gather，而非按文件数猜测。
 - `master/planning/rdd.cpp` 按 Narrow 或 Gather 落实真实父分区映射。
 - `master/planning/compute_graph.cpp::collect_node` 对单分区 keyed 计算保留物化边界，阻止 UNION 将窗口计算复制进多 Task Stage；显式 Global/Gather 的原保护也保留。
 - `plan/typed_execution.cpp` 对匹配计算既接受 Gather/Broadcast 完整读，也接受单消费者拥有全部同 Stage/端口输出块的 Narrow；集合核对拒绝缺块、重复、错误来源。不能把单个读取引用等同全部输入。Gather 的完整块和单消费者合同在同一持久计划校验中继续检查。

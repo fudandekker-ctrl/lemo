@@ -1,5 +1,5 @@
 #pragma once
-#include "../src/query_internal.hpp"
+#include "../src/query/query_internal.hpp"
 #include "lemo/native_planning/optimizer.hpp"
 #include <duckdb/main/config.hpp>
 #include <duckdb/planner/planner.hpp>

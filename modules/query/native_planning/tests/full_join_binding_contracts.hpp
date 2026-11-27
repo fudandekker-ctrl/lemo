@@ -1,5 +1,5 @@
 #pragma once
-#include "../src/physical_builder.hpp"
+#include "../src/query/physical_builder.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/expression/bound_conjunction_expression.hpp>

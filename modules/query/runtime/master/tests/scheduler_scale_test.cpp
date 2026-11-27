@@ -7,7 +7,7 @@
 #include "lemo/master/fifo_queue.hpp"
 #include "lemo/cluster/registry.hpp"
 #include "lemo/master/dispatch_fence.hpp"
-#include "lemo/master/adaptive_planning.hpp"
+#include "lemo/adaptive/native_planning.hpp"
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/transport/server.hpp"
 #include "lemo/worker/client.hpp"

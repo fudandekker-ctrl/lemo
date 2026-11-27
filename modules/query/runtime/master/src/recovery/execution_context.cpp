@@ -1,5 +1,5 @@
 #include "lemo/master/adaptive_plan_state.hpp"
-#include "lemo/master/adaptive_planning.hpp"
+#include "lemo/adaptive/native_planning.hpp"
 #include <iomanip>
 #include <algorithm>
 #include <set>

@@ -1,6 +1,6 @@
 #pragma once
 #include "lemo/common/log_context.hpp"
-#include "lemo/master/plan_comparison.hpp"
+#include "lemo/adaptive/validated_plan.hpp"
 #include "lemo/master/shuffle_manager.hpp"
 #include "lemo/master/scheduling.hpp"
 #include "lemo/common/async_log.hpp"

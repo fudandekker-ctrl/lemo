@@ -495,7 +495,7 @@ lemo_label_tests(e2e
   pg_window_values
 )
 lemo_label_tests(engineering
-  physical_compilation_api compilation_contracts_api query_compilation_api native_read_api native_read_result_api task_contracts metadata_model
+  adaptive_statistics_api native_adaptive_api physical_compilation_api compilation_contracts_api query_compilation_api native_read_api native_read_result_api task_contracts metadata_model
   catalog_contracts internal_metadata_contracts catalog_client_api
   lemo_identity
   module_boundaries
@@ -617,7 +617,7 @@ lemo_label_tests(storage
 )
 lemo_label_tests(plan
   query_preparation query_write_preparation
-  physical_compilation_api compilation_contracts_api query_compilation_api native_read_api native_read_result_api
+  adaptive_statistics_api native_adaptive_api physical_compilation_api compilation_contracts_api query_compilation_api native_read_api native_read_result_api
   native_materialization_failure
   catalyst_planning_deferred catalyst_managed_rules catalyst_planning_sql_conf planning_failure_record
   planning_collector planning_heap

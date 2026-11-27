@@ -1,0 +1,6 @@
+# Read-only output facts and the original runtime-issued validation contract.
+add_library(lemo_adaptive_contract_headers INTERFACE)
+target_include_directories(lemo_adaptive_contract_headers INTERFACE modules/query/adaptive/contracts/include)
+target_link_libraries(lemo_adaptive_contract_headers INTERFACE lemo_plan)
+lemo_module(lemo_adaptive_contracts modules/query/adaptive/contracts/src/materialization.cpp)
+target_link_libraries(lemo_adaptive_contracts PUBLIC lemo_adaptive_contract_headers)

@@ -1,5 +1,5 @@
 #include "lemo/master/native_job.hpp"
-#include "lemo/master/plan_comparison.hpp"
+#include "lemo/adaptive/validated_plan.hpp"
 #include "lemo/master/stage_outputs.hpp"
 #include "lemo/scheduler/active_job.hpp"
 #include "lemo/scheduler/result_stage.hpp"

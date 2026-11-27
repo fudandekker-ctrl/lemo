@@ -1,7 +1,7 @@
 #pragma once
 #include "lemo/execution/planning_rdd.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
-#include "lemo/master/materialization.hpp"
+#include "lemo/adaptive/materialization.hpp"
 #include <atomic>
 
 namespace lemo::native_aqe_detail { class Submission; }

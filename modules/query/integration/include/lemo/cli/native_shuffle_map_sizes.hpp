@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/master/materialization.hpp"
+#include "lemo/adaptive/materialization.hpp"
 #include "lemo/execution/adaptive/shuffle_partitions_util.hpp"
 #include <map>
 #include <optional>

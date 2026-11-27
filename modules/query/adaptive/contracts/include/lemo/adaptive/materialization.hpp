@@ -1,0 +1,74 @@
+#pragma once
+#include "lemo/adaptive/stage_statistics_model.hpp"
+#include <set>
+#include <memory>
+
+namespace lemo {
+// Accepted, payload-free Shuffle outputs, indexed by port and bucket.
+class EmptyShuffleBuckets {
+public:
+    struct Port {
+        uint32_t buckets = 0, count = 0;
+        std::vector<uint64_t> words;
+    };
+    bool contains(uint32_t port, uint32_t bucket) const;
+    const auto &ports() const { return ports_; }
+    void validate_layout(const TaskSpec &spec, const ResultManifest &materialized) const;
+private:
+    friend class OutputTracker;
+    std::map<uint32_t, Port> ports_;
+};
+
+// Read-only flattened view of outputs with payload metadata. One shared manifest per producer; block metadata is
+// borrowed from OutputTracker's immutable selected record, never duplicated.
+struct MaterializedBlock {
+    const TaskIdentity &producer;
+    const OutputFile &output;
+};
+class MaterializedBlocks {
+public:
+    using Producers = std::vector<std::shared_ptr<const ResultManifest>>;
+    Producers producers;
+    const EmptyShuffleBuckets *empty_buckets(uint32_t task) const;
+    bool is_empty(uint32_t task, uint32_t port, uint32_t bucket) const;
+
+    class Iterator {
+    public:
+        Iterator(const Producers *values, size_t producer, size_t output = 0)
+            : values_(values), producer_(producer), output_(output) { skip_empty(); }
+        MaterializedBlock operator*() const {
+            const auto &manifest = *values_->at(producer_);
+            return {manifest.identity, manifest.outputs.at(output_)};
+        }
+        Iterator &operator++() { ++output_; skip_empty(); return *this; }
+        bool operator!=(const Iterator &other) const {
+            return values_ != other.values_ || producer_ != other.producer_ || output_ != other.output_;
+        }
+    private:
+        void skip_empty() {
+            while (producer_ < values_->size() && output_ == values_->at(producer_)->outputs.size()) {
+                ++producer_; output_ = 0;
+            }
+        }
+        const Producers *values_;
+        size_t producer_, output_;
+    };
+    Iterator begin() const { return {&producers, 0}; }
+    Iterator end() const { return {&producers, producers.size()}; }
+    size_t size() const {
+        size_t count = 0;
+        for (const auto &producer : producers) count += producer->outputs.size();
+        return count;
+    }
+private:
+    friend class MaterializationState;
+    friend class OutputTracker;
+    std::map<uint32_t, std::shared_ptr<const EmptyShuffleBuckets>> empty_;
+};
+struct Materialization {
+    uint64_t generation = 0;
+    StageStatistics statistics;
+    MaterializedBlocks blocks;
+    size_t retained_bytes = 0; // Shared diagnostic snapshot budget.
+};
+} // namespace lemo

@@ -1,5 +1,5 @@
 #pragma once
-#include "../src/physical_closed.hpp"
+#include "../src/query/physical_closed.hpp"
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>

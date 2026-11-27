@@ -1,5 +1,5 @@
 #pragma once
-#include "../src/evaluation_demand.hpp"
+#include "../src/query/evaluation_demand.hpp"
 #include "lemo/native_planning/fragment.hpp"
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/planner/planner.hpp>

@@ -1,6 +1,6 @@
 #pragma once
 #include "../../../../tests/native_query_fixture.hpp"
-#include "../src/query_internal.hpp"
+#include "../src/query/query_internal.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
