@@ -23,9 +23,12 @@
 #include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
+#include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
+#include <type_traits>
+#include <utility>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -564,6 +567,66 @@ void alter_namespace_set_properties_definition(Borrow<Session> session) {
         "AlterNamespaceSetProperties definition operations and mock neither read nor mutate the catalog");
     rejects<std::invalid_argument>([&] { make<Alter>(session, Borrow<c::SupportsNamespaces>{}, parts, Properties{}); });
 }
+template<class T, class = void> struct HasPublicProperties : std::false_type {};
+template<class T> struct HasPublicProperties<T, std::void_t<decltype(std::declval<const T &>().properties())>> : std::true_type {};
+void create_namespace_definition(Borrow<Session> session) {
+    using Create = e::datasources::v2::CreateNamespaceExec;
+    using Properties = std::map<std::string, std::string>;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Create>);
+    static_assert(!HasPublicProperties<Create>::value, "source private var properties must not acquire a public getter");
+    auto access = e::CurrentAccess::get();
+    auto catalog = make<DefinitionNamespaceCatalog>("catalog");
+    auto capability = access.cast<const c::SupportsNamespaces>(catalog);
+    const std::vector<std::string> parts{"a.b", "MixedCase", "a.b"};
+    Properties properties{{"Key", ""}, {"key", "value"}, {"owner", "supplied_owner"}};
+    auto plan = make<Create>(session, capability, parts, false, properties);
+    properties["key"] = "changed outside the node";
+    auto same_input = make<Create>(session, capability, parts, false,
+        Properties{{"owner", "supplied_owner"}, {"key", "value"}, {"Key", ""}});
+    check(access.same_identity(plan->catalog(), catalog) && plan->namespace_parts() == parts && !plan->if_not_exists() &&
+        plan->children().empty() && plan->output().empty() && plan->expressions().empty() &&
+        plan->produced_attributes().empty() && plan->references().empty(),
+        "CreateNamespace preserves capability identity, namespace sequence, flag and empty command contracts");
+    check(same_input->fast_equals(*plan) && same_input->hash_code() == plan->hash_code(),
+        "CreateNamespace private properties are a value-copied case-sensitive structural map independent of insertion order");
+    auto copied = access.cast<const Create>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() &&
+        access.same_identity(copied->catalog(), catalog) && copied->namespace_parts() == parts && copied->session() == session,
+        "CreateNamespace clone retains private properties, public parameters, catalog identity and inherited Session");
+    auto other_catalog = make<DefinitionNamespaceCatalog>("catalog");
+    auto other_identity = make<Create>(session, access.cast<const c::SupportsNamespaces>(other_catalog), parts, false,
+        Properties{{"Key", ""}, {"key", "value"}, {"owner", "supplied_owner"}});
+    auto other_namespace = make<Create>(session, capability, std::vector<std::string>{"MixedCase", "a.b", "a.b"}, false,
+        Properties{{"Key", ""}, {"key", "value"}, {"owner", "supplied_owner"}});
+    auto changed_value = make<Create>(session, capability, parts, false, properties);
+    auto changed_case = make<Create>(session, capability, parts, false,
+        Properties{{"KEY", ""}, {"key", "value"}, {"owner", "supplied_owner"}});
+    auto changed_owner = make<Create>(session, capability, parts, false,
+        Properties{{"Key", ""}, {"key", "value"}, {"owner", "different_owner"}});
+    auto if_not_exists = make<Create>(session, capability, parts, true,
+        Properties{{"Key", ""}, {"key", "value"}, {"owner", "supplied_owner"}});
+    check(!other_identity->fast_equals(*plan) && !other_namespace->fast_equals(*plan) &&
+        !changed_value->fast_equals(*plan) && !changed_case->fast_equals(*plan) && !changed_owner->fast_equals(*plan) &&
+        if_not_exists->if_not_exists() && !if_not_exists->fast_equals(*plan),
+        "CreateNamespace equality includes every source parameter and does not inject ownership at construction");
+    auto empty = make<Create>(session, capability, std::vector<std::string>{}, true, Properties{});
+    check(empty->namespace_parts().empty() && empty->if_not_exists(),
+        "CreateNamespace preserves empty supplied collections without extra analyzer constraints");
+    int expression_visits = 0;
+    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
+    check(expression_visits == 0 && mapped->fast_equals(*plan), "CreateNamespace exposes no expressions to rewrite");
+    for (auto candidate : {plan, if_not_exists, empty}) {
+        bool unsupported = false;
+        try { candidate->execute_collect(); }
+        catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()).find("CreateNamespaceExec execution is not implemented") != std::string::npos;
+        }
+        check(unsupported, "CreateNamespace mock never creates a namespace or treats IF NOT EXISTS as successful execution");
+    }
+    check(catalog->calls == 0 && other_catalog->calls == 0,
+        "CreateNamespace definition operations and mock neither inspect nor mutate the catalog");
+    rejects<std::invalid_argument>([&] { make<Create>(session, Borrow<c::SupportsNamespaces>{}, parts, false, Properties{}); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -574,6 +637,7 @@ void contracts(){
     show_table_properties_definition(session);
     drop_namespace_definition(session);
     alter_namespace_set_properties_definition(session);
+    create_namespace_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
