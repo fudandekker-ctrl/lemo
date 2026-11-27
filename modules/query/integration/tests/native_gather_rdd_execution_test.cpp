@@ -1249,9 +1249,16 @@ Built compile_expand(const TableDefinition &fixed,bool empty=false,bool owner_ca
     c::LogicalPlan::Ptr logical=build_catalyst_query(*connection,query,provider);
     const auto fields=logical->output();
     auto nil=make<c::Literal>(d::Value(d::LogicalType::BIGINT));
-    logical=make<c::Expand>(c::Expand::Projections{{fields[0],nil},{nil,fields[1]}},
-        c::LogicalPlan::Attributes{fields[0]->with_nullability(true),fields[1]->with_nullability(true)},logical);
+    c::LogicalPlan::Attributes expand_outputs;
+    for(const auto &field:fields) {
+        auto fresh=access.cast<const c::Attribute>(field->new_instance());
+        check(bool(fresh),"Expand changed output must be an attribute");
+        expand_outputs.push_back(fresh->with_nullability(true));
+    }
+    logical=make<c::Expand>(c::Expand::Projections{{fields[0],nil},{nil,fields[1]}},expand_outputs,logical);
     const auto expanded=logical->output();
+    for(const auto &output:expanded)for(const auto &input:fields)
+        check(output->expr_id()!=input->expr_id(),"Expand NULL replacement reused a child output identity");
     if(consumer==2 || consumer==3)logical=make<c::Filter>(make<c::IsNotNull>(expanded[1]),logical);
     if(consumer==1 || consumer==3) {
         logical=make<c::Project>(c::Project::ProjectList{

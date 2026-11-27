@@ -82,8 +82,10 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 `runs/decoupling-final-verification/report.json` 的八项选择为 **6 过、2 失败**：模块边界、PG adapter、结果批次、结果游标、metadata runtime 和 documentation 通过；documentation 内部 12 项、194 篇 Markdown，0 errors / 0 review hints。两个真实运行失败保持原断言、规模和超时：
 
-- `native_full_outer_broadcast_nested_loop_join_rdd_execution`：180 秒超时。Stage0 已完成两项选中输出，共 8 行、896 字节；Stage1 进入 running 后没有候选输出发布。尚不能区分派发、读取、执行或收尾阻塞，也没有最终结果袋通过证据。
-- `native_expand_rdd_execution`：在 `compile_expand` 的消费者 Region 结构断言失败，发生在 Worker 启动和网络结果比较之前。需分别记录节点数、Format82 body 数及末节点 partition scope 后归因；不能凭当前日志删除任一条件。测试编译修复使用公开的接收端计划恢复重证 Expand，恢复未抛异常且不会修改已解码的 const Region，原结构和结果断言均保留。
+- `native_full_outer_broadcast_nested_loop_join_rdd_execution`：180 秒超时。Stage0 已完成两项选中输出，共 8 行、896 字节；Stage1 进入 running 后没有候选输出发布；两个 attempt 分别到达 60 秒 deadline。日志没有线程栈，也没有最终结果袋通过证据。
+- `native_expand_rdd_execution`：在 `compile_expand` 的消费者 Region 结构断言失败，发生在 Worker 启动和网络结果比较之前。原报告未记录三个子条件的实际值，不能据此删减节点数、Format82 body 数或末节点 partition scope 的任一条件。测试编译修复使用公开的接收端计划恢复重证 Expand，恢复未抛异常且不会修改已解码的 const Region，原结构和结果断言均保留。
+
+后续源码修正（未编译、未运行）：`compile_expand` 的 NULL 替换输出改用 fresh ExprId，避免谓词沿错误的子输出身份穿过 Expand；保留三项 Region 条件、袋断言、规模和超时，并加入身份不交叠断言。Full BNLJ NumberBuild 恢复原在外层 `RunFunctionInTransaction` 内调用同样获取连接锁的 ROW_NUMBER binder；固定 DuckDB 2.0.0 的 `ClientContext::LockContext` 使用非递归 mutex。现将 canonical ROW_NUMBER 在外层事务前绑定，事务内仍按完整表达式相等性及原输入/能力条件重证；matched-set 不新增绑定。补同连接及独立连接重复恢复断言源码。此静态缺陷可解释当前阻塞路径，历史超时的实际 PC 未取得；旧失败报告不改为通过，仍需未来获授权后的运行验收。
 
 现有证据不足以将两项失败归因于本轮解耦，也不足以认定是历史问题：原对应测试源码存在编译错误，缺少同代码基线运行对照。失败现场及实际路径记于本次报告和诊断记录，留待原消费者 owner 继续调查；编译通过不等于运行验收通过。本轮未执行 nightly、全仓或真实多机验收，不把静态审查无 finding 外推为全仓正确。
 

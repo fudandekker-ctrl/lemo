@@ -1297,6 +1297,8 @@ MetadataReadPlanningJobs 继续按已固定 snapshot/table/revision/schema 为�
 
 实际 `ExpandExec::do_execute` 通过 typed backend 建立 `NativeNarrowRDD/OneToOneDependency`。它消费 actual child 的完整逐分区计算输出，不再按整棵固定 Source/P/F 或 COUNT SQL 形状准入；已支持来源包括固定 BatchScan、LocalTable、Range、OneRow、typed Empty 及各自合格的已有计算输出。Analyzer/Optimizer/QE 递归检查 child 自身能力，backend 与编译检查同 context/services、真实 physical child、完整 business/storage layout、原 Partition 对象和 OneToOne 映射。逻辑 EmptyRelation 的一般入口并未由本次扩展，空 Range/LocalRelation 与已准备 typed Empty 分别沿原入口。零父分区保零 Task；正分区零行保原 Task，不因统计或行数未知合并两种空域。
 
+逻辑夹具若将某输出替换为 NULL，必须给该输出新的 ExprId，避免通用谓词下推将它误认成 child 的未变输出。`compile_expand` 已按该约束修正，并保留原消费者 Region 的节点数、唯一 Format82 body 和 RowLocal 三项断言；新增身份不交叠断言均未运行。历史失败与后续静态修正分述于[实际验证证据](../testing/README.md#module-decoupling-20261127)，不能把本次源码修正当成运行通过。
+
 Expand 的输出每个 ordinal 都是新值，即使复用同一 ExprId，也不从 seed 继承 Hash、ordering 或物理值身份；PP 仍是 `UnknownPartitioning(0)`、无顺序。投影宽度、类型/注解和 NULL 声明保持校验。普通投影须 deterministic，且实际编译的 DuckDB 字段必须 `!CanThrow && !IsVolatile && IsConsistent`；Analyzer/Optimizer 查看实际 native 表达式字段，局部 Expand compiler 与 Format82 恢复 proof 再重验。此要求只限制 Expand 自身的分组投影，不把普通 seed P/F 一概限定为 NoThrow。该保守域避免原生 list 一次构造所有组时提前引发后续投影错误；未认证投影明确拒绝，不以 Catalyst 标志代替 native 证明。
 
 CLI 在每个 Expand 的 actual child 切断真实 computation：先编 seed 的固定来源或原生集合/Range 配方，再由一个 `PerPartition` typed proxy 接 `GeneratorNode(spark_expand)`。Format82 保持单 proxy Source、STRUCT/list/UNNEST/extract 的原 proof；不向它混入 source-free、range_input 或 collection flags。seed 与 body 通过已有 Region V4 融合，保留各原 source partition/computation identity，不新增 Stage、中间落盘、行级 serde 或状态权威。body 明确要求 inline 输入；未满足融合不能自动物化普通窄依赖。

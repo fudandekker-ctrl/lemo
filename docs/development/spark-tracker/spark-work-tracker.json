@@ -42180,7 +42180,7 @@
         ],
         "proposed": "已确认边界：先Right/Full SMJ，再集合ALL专用ReplicateRows消费者；不扩通用generator或类型族",
         "approval": "用户明确同意两项公共描述/必要片段资格扩展，先Join后ALL；不编译、不测试；后续Full BNLJ全局匹配归并最小方案经用户“做吧”授权实施，不编译、不测试",
-        "runtime_validation": "前轮构建主动中断，零测试；当前不运行编译、测试或任何runner",
+        "runtime_validation": "八模块历史制品该Full用例180秒超时、Expand消费者结构断言失败；后续静态修正NumberBuild恢复事务重复入锁与Expand夹具输出ExprId，补断言源码，未编译/未运行/未执行runner；历史报告不改为通过，见docs/testing/README.md#module-decoupling-20261127",
         "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure",
         "implementation": "Right/Full SMJ的执行/QE/RDD/原生类型、双Sort及右序/Full无序；ALL复用源规则并增加限定ReplicateRowsExec/OneToOne/native streaming range及原生树证明；正式RDD→EP的Right/Full准入、ReplicateRows body/cutoff/鲜明值身份/GeneratorNode专用角色及master精确格式94编码一并接齐；非等值Full BNLJ补实际BuildLeft/Right、编号producer共享、完整matched-ID集合、ANTI尾部Union及正式RDD→EP/Worker消费者",
         "default_enablement": "保持固定JoinSelection/Replace Operators顺序分支；Before接受已认证ALL键，After仅绑定属性的ReplicateRows Generate；普通Generate仍拒绝；原Full BNLJ do_execute使用同backend组合PP，不调用旧planner或重新解析业务SQL",

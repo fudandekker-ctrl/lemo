@@ -10,6 +10,8 @@
 #include <duckdb/planner/operator/logical_sample.hpp>
 #include "lemo/native_planning/offset.hpp"
 #include "lemo/native_planning/rank.hpp"
+#include "lemo/native_planning/full_outer_join.hpp"
+#include <duckdb/planner/expression/bound_window_expression.hpp>
 #include "lemo/native_planning/state.hpp"
 #include "lemo/native_planning/range.hpp"
 #include <duckdb/common/serializer/binary_deserializer.hpp>
@@ -130,6 +132,9 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         std::vector<NativeFragmentSource> sources;for(const auto &input:inputs)sources.push_back(input.source);
         sampled_canonical=native_sampled_range_plan(connection,*fragment.range,sources);
     }
+    // Binding acquires the connection mutex; finish before the restore transaction owns it.
+    d::unique_ptr<d::BoundWindowExpression> full_outer_numbering;
+    if(fragment.full_outer_stage==1)full_outer_numbering=native_full_join_row_number(connection);
     d::unique_ptr<d::LogicalOperator> root;
     connection.context->RunFunctionInTransaction([&] {
         // Payload is internal compiler output, not an arbitrary remote/untrusted plan.
@@ -275,7 +280,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
                 !fragment.range && !fragment.offset && !fragment.rank && !fragment.local_pipeline &&
                 !fragment.seeded_generator && !fragment.range_input && !fragment.collection_partitions &&
                 fragment.output_lineage.empty() && fragment.window==(fragment.full_outer_stage==1),"Full BNLJ phase mixed capabilities");
-            actual_partition=full_outer_stage_contract(connection,*root,fragment.full_outer_stage);
+            actual_partition=full_outer_stage_contract(*root,fragment.full_outer_stage,full_outer_numbering.get());
         }
         if (fragment.replicate_rows) {
             require(fragment.generators && !fragment.expand && !fragment.state_codec && !fragment.state_window &&

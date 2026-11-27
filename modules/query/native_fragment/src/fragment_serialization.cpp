@@ -1,5 +1,7 @@
 #include "lemo/native_planning/metrics.hpp"
 #include "fragment_internal.hpp"
+#include "lemo/native_planning/full_outer_join.hpp"
+#include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
@@ -614,7 +616,9 @@ NativeFragment serialize_native_full_outer_stage_fragment(d::Connection &connect
     require(!result.state_codec && !result.composition && !result.values && !result.generators && !result.subqueries &&
         !result.any_join && !result.set_operations && !result.join_keys && !result.topn && !result.range &&
         result.window==(phase==1),"Full BNLJ phase has mixed native capabilities");
-    result.partitioning=full_outer_stage_contract(connection,*plan.root,phase);result.full_outer_stage=phase;return result;
+    d::unique_ptr<d::BoundWindowExpression> numbering;
+    if(phase==1)numbering=native_full_join_row_number(connection);
+    result.partitioning=full_outer_stage_contract(*plan.root,phase,numbering.get());result.full_outer_stage=phase;return result;
 }
 
 NativeFragment serialize_native_replicate_rows_fragment(d::Connection &connection, NativeLogicalPlan &plan) {

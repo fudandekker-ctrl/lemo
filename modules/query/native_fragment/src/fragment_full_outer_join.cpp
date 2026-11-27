@@ -32,7 +32,7 @@ duckdb::unique_ptr<duckdb::BoundWindowExpression> native_full_join_row_number(du
     });return result;
 }
 namespace native_fragment_detail {
-NativePartitionContract full_outer_stage_contract(d::Connection &connection,d::LogicalOperator &root,uint32_t phase) {
+NativePartitionContract full_outer_stage_contract(d::LogicalOperator &root,uint32_t phase,const d::Expression *expected_numbering) {
     using O=d::LogicalOperatorType;
     require(phase==1 || phase==2,"unknown Full BNLJ phase");
     auto *node=&root;auto wanted=root.GetColumnBindings();
@@ -41,8 +41,7 @@ NativePartitionContract full_outer_stage_contract(d::Connection &connection,d::L
     if(phase==1) {
         require(node->type==O::LOGICAL_WINDOW && node->children.size()==1 && node->expressions.size()==1 &&
             node->expressions[0]->GetExpressionClass()==d::ExpressionClass::BOUND_WINDOW,"Full BNLJ numbering requires one actual native window");
-        const auto expected=native_full_join_row_number(connection);
-        require(node->expressions[0]->Equals(*expected),"Full BNLJ numbering changed builtin, frame, arguments or partition/order");
+        require(expected_numbering && node->expressions[0]->Equals(*expected_numbering),"Full BNLJ numbering changed builtin, frame, arguments or partition/order");
         seed=node->children[0].get();
         require(node->types.size()==seed->types.size()+1 && node->types.back()==d::LogicalType::BIGINT,
             "Full BNLJ numbering changed its input/identity width");

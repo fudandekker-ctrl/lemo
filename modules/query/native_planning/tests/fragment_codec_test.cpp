@@ -941,6 +941,16 @@ void full_outer_stage_contracts() {
     const auto task=native_task_fragment(numbered,{source},schema);
     require(task.format_version==95 && native_task_protocol(task)==106,"Full numbering lost exact qualification");
     (void)restore_native_task_plan(receiver,task);
+    // Each restore must bind its canonical builtin before acquiring the restore transaction.
+    // Repeat on the same connection as well as an independent receiver; no nested context lock.
+    for(unsigned replay=0;replay<2;++replay) {
+        d::Connection fresh(remote);
+        for(auto *target:{&receiver,&fresh}) {
+            auto restored=restore_native_task_plan(*target,task);
+            require(restored.root && restored.root->types==plan.root->types,
+                "Full numbering replay changed its complete typed output");
+        }
+    }
     for(const auto &input:{std::string("SELECT * FROM (VALUES (7::BIGINT),(7),(NULL)) t(k)"),std::string("SELECT NULL::BIGINT WHERE false")}) {
         auto rows=run(receiver,numbered,{{native_source_definition(source),query(receiver,input)}});
         require(rows.size()==(input.find("false")==std::string::npos?3u:0u),"numbering lost empty/duplicate row instances");

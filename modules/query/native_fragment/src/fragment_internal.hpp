@@ -121,7 +121,7 @@ const d::BoundFunctionExpression &expand_builtin(d::ClientContext &context,
         const d::Expression &expression, const char *name);
 void validate_expand_binding(d::ClientContext &context, const d::BoundFunctionExpression &call,
         bool named_fields = false);
-NativePartitionContract full_outer_stage_contract(d::Connection &,d::LogicalOperator &,uint32_t);
+NativePartitionContract full_outer_stage_contract(d::LogicalOperator &,uint32_t,const d::Expression *);
 NativePartitionContract replicate_rows_contract(d::LogicalOperator &root);
 NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOperator &root);
 bool window_candidate_graph(d::LogicalOperator &root, bool ordered_candidate = false, bool general_candidate = false);
