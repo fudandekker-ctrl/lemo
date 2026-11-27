@@ -26,6 +26,7 @@
 #include "lemo/catalyst/analysis/resolved_inline_table.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/lateral_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
@@ -2416,6 +2417,87 @@ void expression_subquery_ingress(d::Connection &connection) {
             "unlowered correlated");
     }
 }
+void lateral_lp_ingress(d::Connection &connection) {
+    auto access=execution::CurrentAccess::get();
+    for(bool left:{false,true}) {
+        const auto query=test::lateral_query_fixture(left);const auto plan=admitted_scalar_query(connection,query);
+        const auto project=planning_cast<const c::Project>(plan);
+        const auto join=project?planning_cast<const c::LateralJoin>(project->child()):execution::PlanningBorrow<const c::LateralJoin>{};
+        check(join && join->resolved() && join->right()->outer_attrs().size()==1 &&
+            join->output()[1]->nullable()==left,"standard LateralJoin retains capture and LEFT null extension");
+        const auto right_alias=planning_cast<const c::SubqueryAlias>(join->right()->plan());
+        const auto rhs=right_alias?planning_cast<const c::Project>(right_alias->child()):execution::PlanningBorrow<const c::Project>{};
+        const auto outer=rhs?planning_cast<const c::OuterReference>(planning_cast<const c::Alias>(rhs->project_list()[0])->child()):execution::PlanningBorrow<const c::OuterReference>{};
+        check(outer && outer->expr_id()==join->left()->output()[0]->expr_id() &&
+            join->right()->outer_attrs()[0]->references().contains(*join->left()->output()[0]),
+            "LATERAL captures the actual left occurrence instead of rebinding by name");
+        check(join->with_new_children({join->left()})->fast_equals(*join),"standard LateralJoin copies retain its right plan and captures");
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered LateralJoin");
+        const auto forged=c::NodeFactory<c::LateralJoin>::make(access,join->left(),
+            c::NodeFactory<c::LateralSubquery>::make(access,join->right()->plan()),join->join_type(),join->condition());
+        rejects([&]{validate_native_analyzer_read_plan(connection,forged);},"capture metadata differs");
+    }
+    auto ordinary=test::lateral_query_fixture();ordinary.native_blocks[1].inputs[1].lateral=false;ordinary.native_query_version=20;
+    rejects([&]{build_readable_query(connection,ordinary);},"outer reference escapes");
+    auto uncorrelated=test::lateral_query_fixture();uncorrelated.native_blocks[0].projections[0].expression=integer_expression(7);
+    const auto independent=admitted_scalar_query(connection,uncorrelated);
+    const auto independent_join=planning_cast<const c::LateralJoin>(planning_cast<const c::Project>(independent)->child());
+    check(independent_join && independent_join->right()->outer_attrs().empty(),"explicit uncorrelated LATERAL has no invented capture");
+    for(auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}) {
+        auto query=uncorrelated;query.native_blocks[1].joins.back().kind=kind;
+        for(size_t i=0;i<query.native_blocks[1].projections.size();++i) {
+            auto column=std::make_shared<BoundExpression>(*query.native_blocks[1].projections[i].expression);
+            column->nullable=true;query.native_blocks[1].projections[i].expression=column;
+            query.native_blocks[1].output_schema[i].nullable=true;
+        }
+        const auto plan=admitted_scalar_query(connection,query);
+        check(bool(planning_cast<const c::Join>(planning_cast<const c::Project>(plan)->child())),
+            "uncorrelated RIGHT/FULL lateral input retains an ordinary legal Join");
+    }
+    auto zero=test::lateral_query_fixture();const auto captured=zero.native_blocks[0].projections[0].expression;
+    zero.native_blocks[0].projections.clear();zero.native_blocks[0].output_schema.clear();
+    zero.native_blocks[0].filter=comparison_expression(">",captured,integer_expression(0));
+    zero.native_blocks[1].inputs[1].schema.clear();zero.native_blocks[1].projections.resize(1);zero.native_blocks[1].output_schema.resize(1);
+    const auto zero_plan=admitted_scalar_query(connection,zero);
+    const auto zero_join=planning_cast<const c::LateralJoin>(planning_cast<const c::Project>(zero_plan)->child());
+    check(zero_join && zero_join->right()->plan()->output().empty() && zero_join->right()->outer_attrs().size()==1,
+        "zero-column lateral RHS retains its row-selection dependency without synthetic public fields");
+    auto filtered=test::lateral_query_fixture();auto &body=filtered.native_blocks[0];
+    const auto outer=body.projections[0].expression;
+    body.inputs={filtered.native_blocks[1].inputs[0]};body.joins={{1,0,0,NativeJoinKind::Inner,{}}};body.join_root=1;
+    const auto local=bind_column(1,body.inputs[0].alias,body.inputs[0].schema,"k");
+    body.projections[0].expression=local;
+    body.filter=comparison_expression("=",local,outer);
+    check(admitted_scalar_query(connection,filtered)->resolved(),"lateral RHS retains its own complete filtered relation scope");
+
+    auto composite=test::lateral_query_fixture();auto &root=composite.native_blocks[1];
+    auto third=root.inputs[0];third.alias="third";root.inputs.push_back(third);
+    const auto truth=root.joins.back().condition;
+    root.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{3,0,0,NativeJoinKind::Inner,{}},
+        {0,2,3,NativeJoinKind::Inner,truth},{0,1,4,NativeJoinKind::Inner,truth}};root.join_root=5;
+    const auto composite_plan=admitted_scalar_query(connection,composite);
+    const auto combined=planning_cast<const c::LateralJoin>(planning_cast<const c::Project>(composite_plan)->child());
+    check(combined && planning_cast<const c::Join>(combined->right()->plan()) && combined->right()->outer_attrs().size()==1,
+        "a lateral RHS may be a composite Join subtree without losing its external capture");
+    auto future=composite;auto forward=std::make_shared<BoundExpression>(*future.native_blocks[0].projections[0].expression);
+    forward->children={bind_column(3,"third",third.schema,"k")};future.native_blocks[0].projections[0].expression=forward;
+    // Change the tree so occurrence three is after the lateral input.
+    future.native_blocks[1].joins[3]={0,1,2,NativeJoinKind::Inner,truth};future.native_blocks[1].joins[4]={0,4,3,NativeJoinKind::Inner,truth};
+    rejects([&]{build_readable_query(connection,future);},"legal left prefix");
+    auto nested=composite;auto &owner=nested.native_blocks[1];
+    owner.inputs[1]=third;owner.inputs[1].alias="second";owner.inputs[2]=root.inputs[1];
+    auto capture=std::make_shared<BoundExpression>(*outer);
+    capture->children={bind_column(2,"second",third.schema,"k")};
+    BoundExpression add{ExpressionKind::Add,{TypeKind::BigInt},false};add.children={outer,capture};
+    nested.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(add);
+    owner.projections[1].expression=bind_column(3,"r",owner.inputs[2].schema,"copy");
+    const auto nested_plan=admitted_scalar_query(connection,nested);
+    const auto parent=planning_cast<const c::LateralJoin>(planning_cast<const c::Project>(nested_plan)->child());
+    const auto child=parent?planning_cast<const c::LateralJoin>(parent->right()->plan()):execution::PlanningBorrow<const c::LateralJoin>{};
+    check(parent && child && parent->right()->outer_attrs().size()==1 && child->right()->outer_attrs().size()==2 &&
+        child->missing_input().empty(),
+        "nested lateral boundaries distinguish external fields from values produced inside the RHS");
+}
 void native_subquery_output_types(d::Connection &connection) {
     const DataType numeric{TypeKind::Decimal,38,0};
     const auto slot=[](const char *name,DataType type,int64_t index=1,std::vector<Expression> children={}) -> Expression {
@@ -3059,7 +3141,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
                 {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
-                {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
+                {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"lateral_lp_ingress",lateral_lp_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;
             try { ordinal_series_lp_ingress(NativePlanningConnection::create(std::make_unique<d::Connection>(database))); }

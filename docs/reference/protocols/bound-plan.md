@@ -14,7 +14,7 @@
 
 ## 查询编码
 
-NativeQuery 使用 `CSPARK_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v23。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
+NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v24。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
 
 结果 Schema 唯一由 `native_blocks[native_root - 1].output_schema` 拥有；全局来源描述不另存副本。现有校验继续要求根身份、块内投影、Schema 和类型相符。编译与 Statement 读取同一根签名，不提供旧顶层结果 Schema 回退；现有文本/Protobuf 载荷和版本不变，因为编码原本只保存块内 Schema。
 
@@ -23,6 +23,25 @@ NativeQuery 使用 `CSPARK_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查�
 文本读写上限 4 MiB；RPC 与 PG C ABI 使用更窄的 512 KiB 预算。native 版本、内层版本、结果 Schema 和作用域必须相互一致；分析模板不能作为执行查询。旧 `LEMO_BOUND_PLAN`、native v1 的历史包装以及分析 magic 均不能通过生产查询解码入口。
 
 网络 `NativeQuery` 消息仅包含独立 native payload，不保留旧图/线性字段，也不能混入 SourceBinding。内部协议要求匹配构建的 frontend/master，不提供旧查询消息与新消息混用的滚动兼容保证。
+
+<a id="v24-lateral-inputs"></a>
+### v24：LATERAL 派生输入
+
+v24（内层 composition 16）在每个 input 的现有 generator 描述后增加
+`input_lateral 0|1`。至少一个 input 标记 lateral 才使用 v24；v9–v23 不写该字段，
+解码保持默认 false。v24 可同时携带 v23 WITH TIES 等既有字段，不改变其意义。
+标记只允许 Existing/nonmaterialized derived query，子块 parent 必须是当前 owner；
+不把普通输入隐式变成 lateral，也不允许借此开放相关 VALUES/整数序列。
+
+当前 owner 的外部引用只可捕获 Join 树给出的合法左侧前缀。自身、未来输入、
+非 lateral 派生输入对当前 owner 的捕获，以及 RIGHT/FULL 的非法左侧依赖均拒绝。
+前缀校验遍历完整 RHS 查询图，包括嵌套子查询、表达式和窗口元数据。
+字段继续由 occurrence/field ID 与词法 parent/depth 标识，不新增名称解析或执行状态。
+
+PG C ABI 的 input 同步增加 0/1 lateral 字段；查询缓存签名比较该字段。
+PG 权限检查、RLS/security barrier 拒绝保持原合同。双方仍要求匹配构建，
+本项没有执行协议滚动兼容、编译或运行验收。LP 接线及验证边界见
+[标准 LateralJoin 适配](../planning-kernel.md#bound-lateral-inputs)。
 
 ## 来源元数据编码
 

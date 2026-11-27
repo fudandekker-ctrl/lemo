@@ -22,6 +22,25 @@ int main(){
              "__cspark_slice_bounds", "__cspark_deferred_error"}) {
             rejects([&] { scalar_contract(name); });
         }
+        for(bool left:{false,true}) {
+            auto lateral=test::lateral_query_fixture(left);
+            const auto wire=encode_native_query(lateral);const auto decoded=decode_native_query(wire);
+            check(decoded.native_query_version==24 && decoded.native_blocks[1].inputs[1].lateral &&
+                !decoded.native_blocks[1].inputs[0].lateral && encode_native_query(decoded)==wire);
+            auto old=lateral;old.native_query_version=20;rejects([&]{encode_native_query(old);});
+            auto missing=lateral;missing.native_blocks[1].inputs[1].lateral=false;rejects([&]{encode_native_query(missing);});
+            auto self=lateral;auto marker=std::make_shared<BoundExpression>(*self.native_blocks[0].projections[0].expression);
+            marker->children={bind_column(2,"r",self.native_blocks[1].inputs[1].schema,"copy")};
+            self.native_blocks[0].projections[0].expression=marker;rejects([&]{encode_native_query(self);});
+            for(auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}) {
+                auto invalid=lateral;invalid.native_blocks[1].joins.back().kind=kind;rejects([&]{encode_native_query(invalid);});
+            }
+            auto analysis=lateral;analysis.native_analysis_only=true;
+            const auto roundtrip=decode_native_analysis(encode_native_analysis({analysis}));
+            check(roundtrip.query.native_blocks[1].inputs[1].lateral);
+            auto truncated=wire;const auto offset=truncated.find("input_lateral 1");check(offset!=std::string::npos);
+            truncated.replace(offset,std::string("input_lateral 1").size(),"input_lateral 2");rejects([&]{decode_native_query(truncated);});
+        }
         {
             const auto cardinality = [](int64_t start, int64_t end, int64_t step) {
                 return integer_series_cardinality(std::vector<Expression>{

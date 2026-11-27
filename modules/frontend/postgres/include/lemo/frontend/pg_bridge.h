@@ -55,6 +55,7 @@ typedef struct LemoPgNativeInput {
     uint32_t infer_numeric_columns;
     const uint32_t *infer_numeric_column; /* Zero-based columns, analysis only. */
     const LemoPgNativeGenerator *generator;
+    uint32_t lateral; /* Derived subquery only; owned lexical references. */
 } LemoPgNativeInput;
 typedef struct LemoPgCalendarOffset LemoPgCalendarOffset;
 typedef struct LemoPgNativeWindow {

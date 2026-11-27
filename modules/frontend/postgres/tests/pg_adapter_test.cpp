@@ -30,6 +30,24 @@ int main(){
             const auto adapted=decode_native_query(lemo_pg_plan_wire(handle.get()));
             check(adapted.native_blocks[0].output_schema.empty() && adapted.native_blocks[0].projections.empty(),"zero-column ABI must not synthesize a public target");
         }
+        {
+            const LemoPgExpr *args[]={&id};LemoPgExpr captured{LEMO_PG_SCALAR,5,0,1,1,"__cspark_native_outer_ref",args};
+            LemoPgField output_field{1,5,0,0,1,"copy"};LemoPgOutput child_output{"copy",&captured};
+            LemoPgNativeBlock blocks[2]{};blocks[0].parent=2;blocks[0].outputs=1;blocks[0].schema=&output_field;blocks[0].target=&child_output;
+            LemoPgNativeInput inputs[]={{1,0,2,"s1",source_fields.data()},{0,1,1,"s2",&output_field}};inputs[1].lateral=1;
+            LemoPgExpr truth{LEMO_PG_BOOLEAN,2,0,0,0,"t",nullptr};
+            LemoPgNativeJoin joins[]={{1,0,0,0,nullptr},{2,0,0,0,nullptr},{0,1,2,0,&truth}};
+            LemoPgExpr value{LEMO_PG_COLUMN,5,2,1,0,nullptr,nullptr};LemoPgOutput root_output{"copy",&value};
+            blocks[1].inputs=2;blocks[1].input=inputs;blocks[1].joins=blocks[1].join_root=3;blocks[1].join=joins;
+            blocks[1].outputs=1;blocks[1].schema=&output_field;blocks[1].target=&root_output;
+            LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_blocks=query.native_root=2;query.native_block=blocks;
+            Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
+            const std::string wire=lemo_pg_plan_wire(adapted.get());const auto decoded=decode_native_query(wire);
+            check(decoded.native_query_version==24 && decoded.native_blocks[1].inputs[1].lateral &&
+                lemo_pg_native_signature(wire.c_str(),adapted.get(),&error),"LATERAL ABI flag/version/signature lost");
+            inputs[1].lateral=2;Handle forged(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!forged,"invalid lateral ABI flag accepted");
+            inputs[1].lateral=1;blocks[0].parent=0;Handle owner(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!owner,"lateral input with a different lexical owner accepted");
+        }
         LemoPgField joined_schema[]={{1,5,0,0,1,"left_id"},{2,5,0,0,1,"right_id"}};
         LemoPgNativeInput joined_inputs[]={{1,0,2,"s1",source_fields.data()},{2,0,2,"s2",source_fields.data()}};
         LemoPgNativeJoin joined_nodes[]={{1,0,0,0,nullptr},{2,0,0,0,nullptr},{0,1,2,0,&join}};

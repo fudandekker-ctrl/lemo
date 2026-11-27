@@ -29,6 +29,25 @@ inline void query_outputs(NativeQuery &query, const std::vector<BoundProjection>
     for(const auto &output:outputs)block.output_schema.push_back({static_cast<uint32_t>(block.output_schema.size()+1),output.name,output.expression->type,output.expression->nullable});
 
 }
+// Owned v24 descriptors, shared by codec and LP boundary assertions.
+inline NativeQuery lateral_query_fixture(bool left_outer = false) {
+    auto query=scan_query_fixture("lateral_source",TableDefinition({},{{1,"k",{TypeKind::BigInt},false}}));
+    const auto key=query_column(query,1,"k");
+    BoundExpression outer{ExpressionKind::Scalar,key->type,key->nullable};
+    outer.name="__cspark_native_outer_ref";outer.integer=1;outer.children={key};
+    NativeQueryBlock child;child.parent=2;child.projections={{"copy",std::make_shared<const BoundExpression>(outer)}};
+    child.output_schema={{1,"copy",key->type,key->nullable}};
+    auto root=query.native_blocks[0];NativeQueryInput derived;derived.query=1;derived.alias="r";
+    derived.schema=child.output_schema;derived.lateral=true;root.inputs.push_back(derived);
+    BoundExpression truth{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};truth.integer=1;
+    root.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},
+        {0,1,2,left_outer?NativeJoinKind::Left:NativeJoinKind::Inner,std::make_shared<const BoundExpression>(truth)}};
+    root.join_root=3;
+    auto selected=*bind_column(2,"r",derived.schema,"copy");selected.nullable=left_outer;
+    root.projections.push_back({"copy",std::make_shared<const BoundExpression>(selected)});
+    root.output_schema.push_back({2,"copy",key->type,left_outer});
+    query.native_query_version=24;query.native_root=2;query.native_blocks={child,root};return query;
+}
 // Profile 0: whole partition; 1: ROWS prefix; 2: RANGE peer prefix.
 inline NativeQuery basic_aggregate_window_query(const TableDefinition &source,bool partitioned,unsigned profile) {
     auto query=scan_query_fixture("window_source",source);query.native_query_version=20;

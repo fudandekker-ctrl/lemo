@@ -1,3 +1,4 @@
+#include "catalyst_lateral_read.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/native_planning/catalyst_normalize_floating.hpp"
 #include "lemo/native_planning/catalyst_set_operations.hpp"
@@ -684,6 +685,29 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
     return lemo::diagnose_compilation("lp.optimizer.validate",__FILE__,__LINE__,[&] { return lemo::compilation_node_summary(node) +" phase="+(phase==c::OptimizerReadPhase::Before?"before":"after"); },[&]() -> void {
         require(bool(node), "null native read optimizer node");
         check_composition_consumer(node);
+        if(const auto lateral=c::CurrentAccess::get().cast<const c::LateralJoin>(node)) {
+            require(phase==c::OptimizerReadPhase::Before,"native read optimizer left an unlowered LateralJoin");
+            require(lateral->resolved() && lateral->duplicate_resolved() && lateral->right()->join_cond().empty(),
+                "native LateralJoin requires resolved independent outputs and no pending right join conditions");
+            visit(lateral->left());
+            const auto saved=subqueries.outer;
+            const auto left=lateral->left()->output();
+            subqueries.outer.insert(subqueries.outer.end(),left.begin(),left.end());
+            const auto expected=native_read_detail::lateral_captures(lateral->right()->plan(),subqueries.outer,left);
+            require(c::ExpressionSet(expected)==c::ExpressionSet(lateral->right()->outer_attrs()),
+                "native LateralJoin capture metadata differs from its actual external references");
+            try { visit(lateral->right()->plan()); }
+            catch(...) {subqueries.outer=saved;throw;}
+            subqueries.outer=saved;
+            if(lateral->condition()) {
+                auto visible=left;const auto right=lateral->right()->plan()->output();visible.insert(visible.end(),right.begin(),right.end());
+                CatalystExpressionCompiler compiler(connection,c::AttributeSeq(visible));
+                require((*lateral->condition())->data_type()==duckdb::LogicalType::BOOLEAN,"native LateralJoin requires a BOOLEAN condition");
+                check_expression(*lateral->condition(),visible,compiler,connection,false,false,false,&subqueries);
+                if(!contains_planning_subquery(*lateral->condition()))(void)compiler.compile(*lateral->condition());
+            }
+            return;
+        }
         require(!node->is_streaming(), "native read optimizer does not accept streaming plans");
         if (const auto boundary=c::CurrentAccess::get().cast<const c::Subquery>(node)) {
             // OptimizeSubqueries recursively executes the same optimizer on

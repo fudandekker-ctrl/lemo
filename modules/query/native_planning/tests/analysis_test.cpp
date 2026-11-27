@@ -1,5 +1,6 @@
 #include "lemo/duckdb/builtin_identity.hpp"
 #include "../../../../tests/expression_builders.hpp"
+#include "../../../../tests/native_query_fixture.hpp"
 #include "lemo/plan/native_query.hpp"
 #include "lemo/native_planning/analysis.hpp"
 #include "lemo/native_planning/runtime.hpp"
@@ -44,6 +45,15 @@ NativeAnalysisRequest scalar(Expression value) {
     NativeAnalysisRequest request;auto &query=request.query;query.native_query_version=18;query.native_analysis_only=true;query.native_root=1;
     query.relational=LogicalPlan{};NativeQueryBlock block;block.output_schema={{1,"value",value->type,value->nullable}};block.projections={{"value",value}};
     query.native_blocks={block};return request;
+}
+void lateral_analysis() {
+    for(bool left:{false,true}) {
+        auto query=test::lateral_query_fixture(left);query.native_analysis_only=true;
+        const auto table=query.relational->relations[0];
+        const auto result=analyze_native_query({query},{{table.table,table.definition}});
+        require(result.fields.size()==2 && result.fields[0].type.kernel_type=="BIGINT" &&
+            result.fields[1].type.kernel_type=="BIGINT","v24 lateral Binder analysis lost actual output types");
+    }
 }
 void zero_column_analysis() {
     auto request=scalar(integer_expression(1));
@@ -550,4 +560,4 @@ void contracts() {
     fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
 }
 }
-int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();lateral_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

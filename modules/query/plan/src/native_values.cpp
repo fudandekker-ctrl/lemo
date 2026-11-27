@@ -66,10 +66,89 @@ struct Reader {
     NativeQueryGenerator generator(){NativeQueryGenerator g;tag("generator");g.type=type();g.ordinality=number(1);g.start=expression();g.end=expression();g.step=expression();return g;}
     int64_t signed_bound(){return wire_text::integer(token(),INT64_MAX);}
 };
+// v24 carries the permission to capture a current-owner FROM prefix. Lexical
+// parent IDs alone do not grant access to siblings, self, or future inputs.
+void validate_lateral_scopes(const NativeQuery &query) {
+    for(size_t owner_index=0;owner_index<query.native_blocks.size();++owner_index) {
+        const auto &owner=query.native_blocks[owner_index];
+        std::vector<std::set<uint32_t>> sources(owner.joins.size()+1);
+        for(size_t i=0;i<owner.joins.size();++i) {
+            const auto &join=owner.joins[i];
+            if(join.source)sources[i+1].insert(join.source);
+            else {sources[i+1]=sources[join.left];sources[i+1].insert(sources[join.right].begin(),sources[join.right].end());}
+        }
+        std::map<uint32_t,std::set<uint32_t>> prefixes;
+        std::function<void(uint32_t,std::set<uint32_t>)> assign;
+        assign=[&](uint32_t index,std::set<uint32_t> prefix) {
+            const auto &join=owner.joins.at(index-1);
+            if(join.source) {prefixes[join.source]=std::move(prefix);return;}
+            assign(join.left,prefix);
+            if(join.kind==NativeJoinKind::Inner || join.kind==NativeJoinKind::Left)
+                prefix.insert(sources[join.left].begin(),sources[join.left].end());
+            assign(join.right,std::move(prefix));
+        };
+        if(owner.join_root)assign(owner.join_root,{});
+        // Shared child graphs are scanned once per lexical owner, rather
+        // than expanded again for every occurrence of a derived input.
+        std::map<uint32_t,std::set<uint32_t>> captures;
+        std::set<uint32_t> visited;
+        std::function<void(uint32_t)> visit;
+        visit=[&](uint32_t id) {
+            if(!visited.insert(id).second)return;
+            const auto &block=query.native_blocks.at(id-1);
+            auto &dependencies=captures[id];
+            const auto descend=[&](uint32_t child) {
+                visit(child);const auto &captured=captures.at(child);
+                dependencies.insert(captured.begin(),captured.end());
+            };
+            std::function<void(const Expression &)> inspect;
+            inspect=[&](const Expression &expression) {
+                if(!expression)return;
+                if(expression->kind==ExpressionKind::Scalar && expression->name=="__cspark_native_outer_ref") {
+                    auto ancestor=id;
+                    for(int64_t depth=0;depth<expression->integer;++depth)ancestor=query.native_blocks.at(ancestor-1).parent;
+                    if(ancestor==owner_index+1)dependencies.insert(expression->children[0]->relation_id);
+                }
+                for(const auto &child:expression->children)inspect(child);
+            };
+            const auto generator=[&](const NativeQueryGenerator &g){inspect(g.start);inspect(g.end);inspect(g.step);};
+            std::function<void(const CalendarOffset &)> calendar=[&](const CalendarOffset &offset) {
+                inspect(offset.factor);for(const auto &child:offset.arguments)calendar(child);
+            };
+            for(const auto &source:block.inputs) {
+                if(source.query)descend(source.query);
+                for(const auto &row:source.rows)for(const auto &cell:row)inspect(cell);
+                if(source.generator)generator(*source.generator);
+            }
+            if(block.left)descend(block.left);if(block.right)descend(block.right);
+            for(const auto &subquery:block.subqueries){inspect(subquery.test);descend(subquery.query);}
+            for(const auto &join:block.joins)inspect(join.condition);
+            inspect(block.filter);inspect(block.having);
+            for(const auto &group:block.groups)inspect(group);
+            for(const auto &key:block.distinct_on)inspect(key);
+            for(const auto &projection:block.projections)inspect(projection.expression);
+            for(const auto &order:block.order)inspect(order.expression);
+            for(const auto &aggregate:block.aggregates){for(const auto &arg:aggregate.arguments)inspect(arg);inspect(aggregate.filter);}
+            for(const auto &window:block.windows) {
+                for(const auto &arg:window.arguments)inspect(arg);for(const auto &key:window.partitions)inspect(key);
+                for(const auto &order:window.order)inspect(order.expression);inspect(window.filter);
+                inspect(window.start_expression);inspect(window.end_expression);
+                if(window.start_calendar)calendar(*window.start_calendar);if(window.end_calendar)calendar(*window.end_calendar);
+            }
+            if(block.project_set)generator(block.project_set->generator);
+        };
+        for(size_t position=0;position<owner.inputs.size();++position) {
+            const auto &input=owner.inputs[position];if(!input.query)continue;
+            visit(input.query);
+            for(auto source:captures.at(input.query))require(input.lateral && prefixes[uint32_t(position+1)].count(source),
+                "native LATERAL reference escapes its legal left prefix");
+        }
+    }
+}
 }
 void validate_native_composition(const NativeQuery &p) {
-    require((p.native_query_version>=9 && p.native_query_version<=23) && p.relational,"native composition envelope");
-    require(!p.native_analysis_only || p.native_query_version>=18,"native analysis requires v18 through v23");
+    require((p.native_query_version>=9 && p.native_query_version<=24) && p.relational,"native composition envelope");
+    require(!p.native_analysis_only || p.native_query_version>=18,"native analysis requires v18 through v24");
     require(!p.native_blocks.empty() && p.native_blocks.size()<=128 && p.native_root==p.native_blocks.size(),"native block dimensions");
     require((p.native_query_version>=18 || !p.relational->relations.empty()) && p.relational->relations.size()<=128,"native global source dimensions");
     require(!p.native_blocks.back().parent,"native root lexical parent");
@@ -133,6 +212,10 @@ void validate_native_composition(const NativeQuery &p) {
             require(b.aggregation || (b.groups.empty() && !b.having),"native block aggregate context");
             for(const auto &input:b.inputs) {
                 require(unsigned(input.kind)<=2,"native input kind");
+                require(!input.lateral || (p.native_query_version>=24 && input.query && input.query<id && !input.source &&
+                    input.kind==NativeQueryInputKind::Existing && p.native_blocks.at(input.query-1).parent==id &&
+                    !p.native_blocks.at(input.query-1).materialized),
+                    "native lateral input requires a nonmaterialized derived query and v24");
                 const bool series=input.kind==NativeQueryInputKind::IntegerSeries;has_generators=has_generators || series;
                 require(series==bool(input.generator) && (!series || (p.native_query_version>=22 && !input.source && !input.query)),"native generator input context/version");
                 const bool values=input.kind==NativeQueryInputKind::Values;
@@ -356,7 +439,12 @@ void validate_native_composition(const NativeQuery &p) {
     if(p.native_query_version<13)require((p.native_query_version==12)==extended_sets,"native composition set version mismatch");
     if(p.native_query_version<12)require((p.native_query_version>=10)==has_windows && (p.native_query_version==11)==extended_windows,"native composition window version mismatch");
     require(p.native_query_version>=23 || (p.native_query_version==22)==has_generators,"native generator version mismatch");
-    require((p.native_query_version==23)==std::any_of(p.native_blocks.begin(),p.native_blocks.end(),[](const auto &block){return block.with_ties;}),"native WITH TIES version mismatch");
+    require(p.native_query_version>=24 || (p.native_query_version==23)==std::any_of(p.native_blocks.begin(),p.native_blocks.end(),[](const auto &block){return block.with_ties;}),"native WITH TIES version mismatch");
+    const bool has_lateral=std::any_of(p.native_blocks.begin(),p.native_blocks.end(),[](const auto &block) {
+        return std::any_of(block.inputs.begin(),block.inputs.end(),[](const auto &input){return input.lateral;});
+    });
+    require((p.native_query_version==24)==has_lateral,"native lateral version mismatch");
+    if(p.native_query_version>=24)validate_lateral_scopes(p);
 }
 std::string encode_native_composition(const NativeQuery &p) {
     validate_native_composition(p);std::ostringstream out;out<<"LEMO_NATIVE_COMPOSITION "<<(p.native_query_version - 8)<<"\nrelations "<<p.relational->relations.size()<<'\n';
@@ -365,7 +453,7 @@ std::string encode_native_composition(const NativeQuery &p) {
     for(const auto &b:p.native_blocks){
         out<<"block "<<unsigned(b.kind)<<' '<<b.left<<' '<<b.right<<' '<<b.materialized<<' '<<b.aggregation<<' '<<b.distinct<<'\n';schema(out,b.output_schema);
         out<<"inputs "<<b.inputs.size()<<'\n';for(const auto &i:b.inputs){out<<"input "<<i.source<<' '<<i.query<<' '<<std::quoted(i.alias)<<'\n';schema(out,i.schema);
-            if(p.native_query_version>=18){out<<"input_kind "<<unsigned(i.kind)<<"\nrows "<<i.rows.size()<<'\n';for(const auto &row:i.rows){out<<"row "<<row.size()<<'\n';for(const auto &e:row)expression(out,e);}out<<"infer_numeric_columns "<<i.infer_numeric_columns.size();for(auto c:i.infer_numeric_columns)out<<' '<<c;out<<'\n';}if(p.native_query_version>=22){out<<"input_generator "<<bool(i.generator)<<'\n';if(i.generator)generator_tree(out,*i.generator);}}
+            if(p.native_query_version>=18){out<<"input_kind "<<unsigned(i.kind)<<"\nrows "<<i.rows.size()<<'\n';for(const auto &row:i.rows){out<<"row "<<row.size()<<'\n';for(const auto &e:row)expression(out,e);}out<<"infer_numeric_columns "<<i.infer_numeric_columns.size();for(auto c:i.infer_numeric_columns)out<<' '<<c;out<<'\n';}if(p.native_query_version>=22){out<<"input_generator "<<bool(i.generator)<<'\n';if(i.generator)generator_tree(out,*i.generator);}if(p.native_query_version>=24)out<<"input_lateral "<<i.lateral<<'\n';}
         out<<"joins "<<b.joins.size()<<' '<<b.join_root<<'\n';for(const auto &n:b.joins){out<<"join "<<n.source<<' '<<n.left<<' '<<n.right<<' '<<unsigned(n.kind)<<' '<<bool(n.condition)<<'\n';if(n.condition)expression(out,n.condition);}
         out<<"filter "<<bool(b.filter)<<'\n';if(b.filter)expression(out,b.filter);
         out<<"groups "<<b.groups.size()<<'\n';for(const auto &e:b.groups)expression(out,e);
@@ -396,11 +484,11 @@ std::string encode_native_composition(const NativeQuery &p) {
 }
 NativeQuery decode_native_composition(const std::string &wire,bool analysis_only) {
     require(wire.size()<=4*1024*1024 && wire.find('\0')==std::string::npos,"native composition wire limit");Reader r(wire);NativeQuery p;p.native_query_version=9;p.relational=LogicalPlan{};p.native_analysis_only=analysis_only;
-    r.tag("LEMO_NATIVE_COMPOSITION");const auto version=r.number(15);require(version>=1 && version<=15,"native composition version");p.native_query_version=version + 8;r.tag("relations");auto count=r.number(128);
+    r.tag("LEMO_NATIVE_COMPOSITION");const auto version=r.number(16);require(version>=1 && version<=16,"native composition version");p.native_query_version=version + 8;r.tag("relations");auto count=r.number(128);
     for(uint32_t i=0;i<count;++i){r.tag("relation");BoundRelation s;s.id=r.number(128);s.table=r.text();s.alias=r.text();r.tag("snapshot");if(r.number(1)){SourceSnapshot a;a.table_id=r.text();a.catalog_revision=r.signed_bound();a.metadata_uri=r.text();a.snapshot_id=r.signed_bound();s.definition.snapshot=a;}s.definition.schema=r.schema();p.relational->relations.push_back(std::move(s));}
     r.tag("blocks");count=r.number(128);p.native_root=r.number(128);
     for(uint32_t i=0;i<count;++i){NativeQueryBlock b;r.tag("block");b.kind=static_cast<NativeQueryKind>(r.number(version>=4?6:2));b.left=r.number(128);b.right=r.number(128);b.materialized=r.number(1);b.aggregation=r.number(1);b.distinct=r.number(1);b.output_schema=r.schema();r.tag("inputs");auto n=r.number(32);
-        for(uint32_t j=0;j<n;++j){NativeQueryInput a;r.tag("input");a.source=r.number(128);a.query=r.number(128);a.alias=r.text();a.schema=r.schema();if(version>=10){r.tag("input_kind");a.kind=static_cast<NativeQueryInputKind>(r.number(version>=14?2:1));r.tag("rows");auto rows=r.number(10000);uint64_t cells=0;for(uint32_t row=0;row<rows;++row){r.tag("row");auto width=r.number(10000);cells+=width;require(cells<=10000,"VALUES cell limit");std::vector<Expression> values;for(uint32_t col=0;col<width;++col)values.push_back(r.expression());a.rows.push_back(std::move(values));}r.tag("infer_numeric_columns");auto cols=r.number(10000);for(uint32_t col=0;col<cols;++col)a.infer_numeric_columns.push_back(r.number(10000));}if(version>=14){r.tag("input_generator");if(r.number(1))a.generator=r.generator();}b.inputs.push_back(std::move(a));}
+        for(uint32_t j=0;j<n;++j){NativeQueryInput a;r.tag("input");a.source=r.number(128);a.query=r.number(128);a.alias=r.text();a.schema=r.schema();if(version>=10){r.tag("input_kind");a.kind=static_cast<NativeQueryInputKind>(r.number(version>=14?2:1));r.tag("rows");auto rows=r.number(10000);uint64_t cells=0;for(uint32_t row=0;row<rows;++row){r.tag("row");auto width=r.number(10000);cells+=width;require(cells<=10000,"VALUES cell limit");std::vector<Expression> values;for(uint32_t col=0;col<width;++col)values.push_back(r.expression());a.rows.push_back(std::move(values));}r.tag("infer_numeric_columns");auto cols=r.number(10000);for(uint32_t col=0;col<cols;++col)a.infer_numeric_columns.push_back(r.number(10000));}if(version>=14){r.tag("input_generator");if(r.number(1))a.generator=r.generator();}if(version>=16){r.tag("input_lateral");a.lateral=r.number(1);}b.inputs.push_back(std::move(a));}
         r.tag("joins");n=r.number(63);b.join_root=r.number(63);for(uint32_t j=0;j<n;++j){NativeJoinNode a;r.tag("join");a.source=r.number(32);a.left=r.number(63);a.right=r.number(63);a.kind=static_cast<NativeJoinKind>(r.number(3));if(r.number(1))a.condition=r.expression();b.joins.push_back(std::move(a));}
         r.tag("filter");if(r.number(1))b.filter=r.expression();r.tag("groups");n=r.number(10000);for(uint32_t j=0;j<n;++j)b.groups.push_back(r.expression());r.tag("having");if(r.number(1))b.having=r.expression();r.tag("orders");n=r.number(10000);for(uint32_t j=0;j<n;++j){r.tag("order");bool descending=r.number(1),nulls=r.number(1);b.order.push_back({r.expression(),descending,nulls});}r.tag("slice");b.has_slice=r.number(1);bool has_limit=r.number(1);auto limit=r.signed_bound();b.offset=r.signed_bound();if(has_limit)b.limit=limit;else require(!limit,"native unused limit");if(version>=2){r.tag("windows");n=r.number(10000);for(uint32_t j=0;j<n;++j){NativeQueryWindow w;r.tag("window");w.function=r.text();w.type=r.type();w.start=static_cast<NativeWindowBoundary>(r.number(4));w.end=static_cast<NativeWindowBoundary>(r.number(4));w.start_offset=r.signed_bound();w.end_offset=r.signed_bound();if(version>=3){w.frame_unit=static_cast<NativeWindowFrameUnit>(r.number(2));w.exclusion=static_cast<NativeWindowExclusion>(r.number(3));}r.tag("arguments");auto m=r.number(version>=8?100:version>=7?3:1);for(uint32_t k=0;k<m;++k)w.arguments.push_back(r.expression());r.tag("partitions");m=r.number(10000);for(uint32_t k=0;k<m;++k)w.partitions.push_back(r.expression());r.tag("orders");m=r.number(10000);for(uint32_t k=0;k<m;++k){r.tag("order");bool descending=r.number(1),nulls=r.number(1);w.order.push_back({r.expression(),descending,nulls});}if(version>=7){r.tag("filter");if(r.number(1))w.filter=r.expression();}if(version>=9){r.tag("range_expression");if(r.number(1))w.start_expression=r.expression();r.tag("range_expression");if(r.number(1))w.end_expression=r.expression();r.tag("range_calendar");if(r.number(1))w.start_calendar=r.calendar();r.tag("range_calendar");if(r.number(1))w.end_calendar=r.calendar();}b.windows.push_back(std::move(w));}}
         if(version>=5){r.tag("aggregates");n=r.number(10000);for(uint32_t j=0;j<n;++j){NativeQueryAggregate a;

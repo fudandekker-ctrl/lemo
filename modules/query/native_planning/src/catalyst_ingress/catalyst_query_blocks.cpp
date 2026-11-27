@@ -1,5 +1,6 @@
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "catalyst_query_builder.hpp"
+#include "catalyst_lateral_read.hpp"
 #include <duckdb/main/connection.hpp>
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
@@ -12,6 +13,7 @@
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/expressions/lateral_subquery.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
@@ -75,9 +77,9 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
     std::map<uint32_t,const BoundRelation *> definitions;
     for (const auto &relation:*relations) require(definitions.emplace(relation.id,&relation).second,"Catalyst ingress duplicate relation ID");
     std::map<uint32_t,c::LogicalPlan::Ptr> inputs;
-    uint32_t occurrence=0;
-    for (const auto &input:block.inputs) {
-        ++occurrence;
+    const auto make_input=[&](uint32_t occurrence,const c::LogicalPlan::Attributes &prefix) -> c::LogicalPlan::Ptr {
+        require(occurrence && occurrence<=block.inputs.size(),"Catalyst ingress join leaf input is missing");
+        const auto &input=block.inputs[occurrence-1];
         c::LogicalPlan::Ptr child;
         if (input.kind==NativeQueryInputKind::Values) {
             child=values(input);
@@ -91,7 +93,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
             nested.outer_=outer_;
             // Non-LATERAL FROM cannot capture this block's input fields,
             // but ancestors remain reachable through their real parent IDs.
-            nested.outer_.push_back({this,block_id_,{}});
+            nested.outer_.push_back({this,block_id_,input.lateral?prefix:c::LogicalPlan::Attributes{}});
             child=query.native_blocks[input.query-1].materialized?materialized_input(query,input.query):
                 nested.build_block(query,input.query);
         } else {
@@ -111,29 +113,54 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
             require(attributes_.emplace(std::make_pair(occurrence,input.schema[i].id),output[i]).second,
                 "Catalyst ingress duplicate source occurrence");
         }
-        require(inputs.emplace(occurrence,std::move(plan)).second,"Catalyst ingress duplicate input occurrence");
-    }
+        require(inputs.emplace(occurrence,plan).second,"Catalyst ingress duplicate input occurrence");
+        return plan;
+    };
     c::LogicalPlan::Ptr root;
     if (block.joins.empty()) {
-        require(inputs.size()<=1,"Catalyst ingress multiple inputs require an explicit join tree");
-        root=inputs.empty()?c::NodeFactory<c::OneRowRelation>::make(access):inputs.begin()->second;
+        require(block.inputs.size()<=1,"Catalyst ingress multiple inputs require an explicit join tree");
+        root=block.inputs.empty()?c::NodeFactory<c::OneRowRelation>::make(access):make_input(1,{});
     } else {
-        std::map<uint32_t,c::LogicalPlan::Ptr> nodes;
-        std::map<uint32_t,std::set<uint32_t>> used;
-        for (size_t i=0;i<block.joins.size();++i) {
-            const auto &join=block.joins[i];const auto id=uint32_t(i+1);
-            if (join.source) {
-                const auto found=inputs.find(join.source);require(found!=inputs.end(),"Catalyst ingress join leaf input is missing");nodes[id]=found->second;used[id]={join.source};
-            } else {
-                require(join.left && join.right && join.left<id && join.right<id,"Catalyst ingress join tree is not postorder");
-                auto left=nodes.at(join.left),right=nodes.at(join.right);auto visible=left->output();const auto more=right->output();visible.insert(visible.end(),more.begin(),more.end());
-                auto sources=used.at(join.left);for (auto source:used.at(join.right)) require(sources.insert(source).second,"Catalyst ingress repeated join input");used[id]=std::move(sources);
-                std::optional<c::Expression::Ptr> condition;if (join.condition) { condition=scalar(join.condition,visible);require((*condition)->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress join condition is not BOOLEAN"); }
-                const char *kind=nullptr;switch(join.kind) { case NativeJoinKind::Inner:kind="inner";break;case NativeJoinKind::Left:kind="left";break;case NativeJoinKind::Right:kind="right";break;case NativeJoinKind::Full:kind="full";break; }
-                require(kind,"Catalyst ingress unknown join kind");nodes[id]=c::NodeFactory<c::Join>::make(access, left,right,c::JoinType::parse(kind),std::move(condition));
-            }
+        std::vector<bool> lateral(block.joins.size()+1);
+        for(size_t i=0;i<block.joins.size();++i) {
+            const auto &join=block.joins[i];
+            lateral[i+1]=join.source?block.inputs.at(join.source-1).lateral:lateral.at(join.left)||lateral.at(join.right);
         }
-        require(nodes.count(block.join_root) && used.at(block.join_root).size()==inputs.size(),"Catalyst ingress join root does not cover all inputs");root=nodes.at(block.join_root);
+        std::function<c::LogicalPlan::Ptr(uint32_t,const c::LogicalPlan::Attributes &)> build_join;
+        build_join=[&](uint32_t index,const c::LogicalPlan::Attributes &prefix) -> c::LogicalPlan::Ptr {
+            const auto &join=block.joins.at(index-1);
+            if(join.source)return make_input(join.source,prefix);
+            auto left=build_join(join.left,prefix);
+            auto right_scope=prefix;const auto left_output=left->output();
+            right_scope.insert(right_scope.end(),left_output.begin(),left_output.end());
+            auto right=build_join(join.right,right_scope);
+            auto visible=left_output;const auto right_output=right->output();
+            visible.insert(visible.end(),right_output.begin(),right_output.end());
+            std::optional<c::Expression::Ptr> condition;
+            if(join.condition) {condition=scalar(join.condition,visible);require((*condition)->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress join condition is not BOOLEAN");}
+            const char *kind=nullptr;switch(join.kind) {case NativeJoinKind::Inner:kind="inner";break;case NativeJoinKind::Left:kind="left";break;case NativeJoinKind::Right:kind="right";break;case NativeJoinKind::Full:kind="full";break;}
+            require(kind,"Catalyst ingress unknown join kind");
+            if(lateral.at(join.right)) {
+                // Nested subqueries may hide an external capture in their
+                // own plan. Collect real OuterReferences recursively, keeping
+                // only the external fields visible at this lateral boundary.
+                auto eligible=right_scope;
+                for(const auto &scope:outer_)eligible.insert(eligible.end(),scope.visible.begin(),scope.visible.end());
+                const auto captures=native_read_detail::lateral_captures(right,eligible,left_output);
+                if(join.kind==NativeJoinKind::Inner || join.kind==NativeJoinKind::Left) {
+                    consume_entries(1);
+                    return c::NodeFactory<c::LateralJoin>::make(access,left,
+                        c::NodeFactory<c::LateralSubquery>::make(access,right,captures),c::JoinType::parse(kind),condition);
+                }
+                require(std::none_of(captures.begin(),captures.end(),[&](const auto &capture) {
+                    return capture->references().intersect(c::AttributeSet::from_expressions(
+                        c::Expression::Children(left_output.begin(),left_output.end()))).size()!=0;
+                }),"Catalyst ingress correlated LATERAL requires INNER or LEFT JOIN");
+            }
+            return c::NodeFactory<c::Join>::make(access,left,right,c::JoinType::parse(kind),condition);
+        };
+        root=build_join(block.join_root,{});
+        require(inputs.size()==block.inputs.size(),"Catalyst ingress join root does not cover all inputs");
     }
     if (block.filter) { auto filter=scalar(block.filter,root->output());require(filter->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress filter is not BOOLEAN");root=c::NodeFactory<c::Filter>::make(access, filter,root); }
     if (block.aggregation) root=aggregate(block,root);

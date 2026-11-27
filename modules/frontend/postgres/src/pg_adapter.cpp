@@ -188,6 +188,7 @@ struct Adapter {
             out.output_schema=composition_schema(b.schema,b.outputs,true);native_schemas.clear();
             for(uint32_t i=0;i<b.inputs;++i){const auto &input=b.input[i];auto schema=composition_schema(input.schema,input.fields,input.query!=0);native_schemas.push_back(schema);NativeQueryInput value{input.source,input.query,text(input.alias),std::move(schema)};
                 require(input.kind<=2 && input.rows<=10000 && (!input.rows || input.values) && input.infer_numeric_columns<=10000 && (!input.infer_numeric_columns || input.infer_numeric_column),"native input ABI dimensions");value.kind=static_cast<NativeQueryInputKind>(input.kind);
+                require(input.lateral<=1,"native input lateral ABI");value.lateral=input.lateral;
                 if(input.generator){value.generator=native_generator(*input.generator);result.native_query_version=22;}
                 require(uint64_t(input.rows)*input.fields<=10000,"native VALUES ABI cell budget");
                 if(input.kind || input.rows || input.infer_numeric_columns)result.native_query_version=std::max(result.native_query_version,18u);
@@ -247,7 +248,7 @@ struct Adapter {
             if(b.parent || b.subqueries)result.native_query_version=std::max(result.native_query_version,20u);
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
         }
-        if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return block.with_ties;}))result.native_query_version=23;if(analysis_only)validate_native_analysis({result});else validate_native_query(result);return result;
+        if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return block.with_ties;}))result.native_query_version=23;if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return std::any_of(block.inputs.begin(),block.inputs.end(),[](const auto &input){return input.lateral;});}))result.native_query_version=24;if(analysis_only)validate_native_analysis({result});else validate_native_query(result);return result;
     }
 
 
@@ -382,7 +383,7 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
         lemo::require(a.windows.size()==b.windows.size(),"parameter binding changed native window count");
         for(size_t j=0;j<a.windows.size();++j){const auto &x=a.windows[j],&y=b.windows[j];lemo::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() && x.partitions.size()==y.partitions.size() && x.order.size()==y.order.size() && x.start==y.start && x.end==y.end && x.frame_unit==y.frame_unit && x.exclusion==y.exclusion && bool(x.filter)==bool(y.filter),"parameter binding changed native window signature");lemo::require(range_signature(x.start_expression,y.start_expression) && range_signature(x.end_expression,y.end_expression) && bool(x.start_calendar)==bool(y.start_calendar) && bool(x.end_calendar)==bool(y.end_calendar) && (!x.start_calendar || calendar_signature(*x.start_calendar,*y.start_calendar)) && (!x.end_calendar || calendar_signature(*x.end_calendar,*y.end_calendar)),"parameter binding changed native RANGE declaration");for(size_t k=0;k<x.order.size();++k)lemo::require(x.order[k].descending==y.order[k].descending && x.order[k].nulls_first==y.order[k].nulls_first,"parameter binding changed native window order");}
         for(size_t j=0;j<a.inputs.size();++j){const auto &x=a.inputs[j],&y=b.inputs[j];
-            lemo::require(x.source==y.source && x.query==y.query && x.alias==y.alias && x.schema==y.schema &&
+            lemo::require(x.source==y.source && x.query==y.query && x.alias==y.alias && x.schema==y.schema && x.lateral==y.lateral &&
                 x.kind==y.kind && bool(x.generator)==bool(y.generator) && (!x.generator || generator_signature(*x.generator,*y.generator)) && x.rows.size()==y.rows.size() && x.infer_numeric_columns==y.infer_numeric_columns,
                 "parameter binding changed native input signature");
             for(size_t row=0;row<x.rows.size();++row){

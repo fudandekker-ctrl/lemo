@@ -1439,7 +1439,7 @@ static void native_scope_permissions(QueryScope *scope,List **seen) {
     {uint32 phase;(void)native_target_series(q,&phase);}
     if(q->hasRowSecurity)native_unsupported("unsupported_security","native row security is not supported");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);
-    foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->securityQuals || r->lateral || r->security_barrier)native_unsupported("unsupported_security","native composition security/lateral qualifiers unsupported");}
+    foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->securityQuals || r->security_barrier)native_unsupported("unsupported_security","native composition security qualifiers unsupported");if(r->lateral && r->rtekind!=RTE_SUBQUERY)native_unsupported("unsupported_lateral_source","native LATERAL requires a derived subquery");}
     foreach(cell,scope->ctes)native_scope_permissions(lfirst(cell),seen);
     foreach(cell,scope->native_sublinks)native_scope_permissions(((NativeSubLinkScope *)lfirst(cell))->scope,seen);
     for(int i=1;i<=list_length(q->rtable);++i)if(scope->children[i])native_scope_permissions(scope->children[i],seen);
@@ -1547,7 +1547,7 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
         uint32 inputs=0;int index=0;foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);++index;if(r->rtekind==RTE_RELATION || r->rtekind==RTE_SUBQUERY || r->rtekind==RTE_CTE || r->rtekind==RTE_VALUES || r->rtekind==RTE_FUNCTION)context->relation_ids[index]=++inputs;else if(r->rtekind!=RTE_JOIN)native_unsupported("unsupported_source","native composition input kind");}
         if(inputs>32)native_unsupported("unsupported_source_count","native scoped source limit");
         LemoPgNativeInput *in=palloc0(sizeof(*in)*inputs);index=0;uint32 slot=0;
-        foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);++index;if(!context->relation_ids[index])continue;LemoPgNativeInput *a=&in[slot];a->alias=psprintf("s%u",slot+1);
+        foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);++index;if(!context->relation_ids[index])continue;LemoPgNativeInput *a=&in[slot];a->alias=psprintf("s%u",slot+1);a->lateral=r->lateral;
             if(r->rtekind==RTE_RELATION){a->source=scope->relation_ids[index];LemoPgError error;void *binding=lemo_pg_binding(context->bindings[a->source-1],&error);if(!binding)lemo_pg_abi_error(&error);a->fields=lemo_pg_field_count(binding);LemoPgField *fields=palloc0(sizeof(*fields)*a->fields);for(uint32 j=0;j<a->fields;++j){if(!lemo_pg_field(binding,j,&fields[j]))lemo_pg_unsupported("native source field");fields[j].name=pstrdup(fields[j].name);}lemo_pg_plan_free(binding);a->schema=fields;}
             else if(r->rtekind==RTE_VALUES)native_values_input(r,context,a);
             else if(r->rtekind==RTE_FUNCTION){if(list_length(r->functions)!=1)native_unsupported("unsupported_source","ROWS FROM zip unsupported");FuncExpr *function=integer_series_call(linitial_node(RangeTblFunction,r->functions));a->kind=2;a->generator=native_generator_value(function,context,r->funcordinality);a->fields=r->funcordinality?2:1;LemoPgField *fields=palloc0(sizeof(*fields)*a->fields);fields[0]=native_field(function->funcresulttype,-1,1,false);fields[0].nullable=0;if(r->funcordinality){fields[1]=native_field(INT8OID,-1,2,false);fields[1].nullable=0;}a->schema=fields;}
@@ -1584,6 +1584,7 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
 }
 static bool native_needs_lexical_graph(QueryScope *scope,List **seen){
     if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);if(scope->native_sublinks || scope->native_materialized)return true;ListCell *cell;
+    foreach(cell,scope->query->rtable)if(((RangeTblEntry *)lfirst(cell))->lateral)return true;
     foreach(cell,scope->ctes)if(native_needs_lexical_graph(lfirst(cell),seen))return true;
     for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i] && native_needs_lexical_graph(scope->children[i],seen))return true;return false;
 }

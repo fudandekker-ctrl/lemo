@@ -56,6 +56,7 @@ struct NativeQueryInput {
     std::vector<std::vector<Expression>> rows;
     std::vector<uint32_t> infer_numeric_columns;
     std::optional<NativeQueryGenerator> generator;
+    bool lateral = false; // v24: derived input may capture its legal left prefix.
 };
 enum class NativeQuerySubqueryKind { Scalar, Exists, Any, All };
 struct NativeQuerySubquery {
