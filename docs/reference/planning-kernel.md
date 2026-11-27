@@ -1059,7 +1059,7 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | Filter | condition/child；BOOLEAN 条件，输出为 child；谓词约束归 Filter | 已承接；WHERE/HAVING 分别放置 |
 | SubqueryAlias | identifier/child；更新 qualifier，保输出 ExprId 与顺序 | 已承接；各 FROM occurrence 独立 |
 | Join | left/right/type/condition/hint；普通 Join 拼接输出，outer 侧置 nullable；semi/anti 输出左侧；duplicateResolved 校验身份不交叉 | 已承接；PG DTO 只导出 Inner/Left/Right/Full，Cross 用 Inner+TRUE |
-| LateralJoin | left、LateralSubquery、type、condition；Inner/Left/Cross；Left 右侧 nullable，独立输出身份 | 已承接；单一派生 RHS 部分接线，复合 RHS 缺失 |
+| LateralJoin | left、LateralSubquery、type、condition；Inner/Left/Cross；Left 右侧 nullable，独立输出身份 | v24 派生/复合/嵌套 RHS 已接 LP-BOUND-27，内部相关 VALUES 见 LP-BOUND-31；直接 VALUES/函数输入仍拒绝，运行未验 |
 | Union | children/byName/allowMissingCol；对应列对齐并合并 NULL 性，位置语义与按名语义分开 | 已承接；PG 只接按位置 Union，ALL 不去重 |
 | Intersect | left/right/isAll；等宽同类型且身份独立；左字段身份，NULL 性为左右 AND | 已承接；ALL/DISTINCT 均有接线 |
 | Except | left/right/isAll；等宽同类型且身份独立；输出与约束归左侧 | 已承接；ALL/DISTINCT 均有接线 |
@@ -1067,12 +1067,12 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | Aggregate | groupingExpressions/aggregateExpressions/hint；输出为具名结果；组内表达式作用域与 BOOLEAN FILTER 分离；空 group 的 maxRows 为 1 | 已承接结构；函数/类型承接仍是有限集合 |
 | Expand | projections/output/child；输出显式给定，生成字段和 references 独立，不继承不成立的 child 约束 | 已承接；grouping analytics 降低产生，不由 PG 伪造展开行 |
 | Window | windowExpressions/partitionSpec/orderSpec/hint；输出 child + 具名窗口结果，producedAttributes 只含新窗口字段 | 输入/键 LP-BOUND-17、函数 LP-BOUND-18、静态 ROWS LP-BOUND-21、冻结数值 RANGE LP-BOUND-22 已接线；完整函数/特殊帧仍待接 |
-| Generate | generator/unrequiredChildIndex/outer/qualifier/generatorOutput/child；required child + generated，outer 时生成列 nullable，校验元素宽度 | 已承接关系节点；仅整数 series 单生成器接线 |
+| Generate | generator/unrequiredChildIndex/outer/qualifier/generatorOutput/child；required child + generated，outer 时生成列 nullable，校验元素宽度 | 标准关系节点已承接；冻结 FROM 整数 series 使用 Range 组合（LP-BOUND-25），Builder 仍拒绝 ProjectSet；多生成器归 LP-BOUND-02 |
 | Sort | order/global/hint/child；输出不变；保方向、NULL 顺序、outputOrdering | 已承接；PG 终端 global Sort 接线 |
 | GlobalLimit | limitExpr/child；输出不变、全局上界 | 部分：节点已承接；本轮 native profile 接 PG int8，默认 Spark profile 仍 int4 |
 | LocalLimit | limitExpr/child；输出不变、分区内上界 | 部分：同上；与 GlobalLimit 组合，非 PG 新算子 |
 | Offset | offsetExpr/child；输出不变；计数表达式独立 | 部分：节点存在且接 int8 值；PG DTO 未保存一般 limit/offset 表达式 |
-| Range | start/end/step/numSlices/output；BIGINT 身份列、终点排除、step 非零 | 已承接；不能直接等同 PG inclusive generate_series，仅既有合格字面量子集用该路径 |
+| Range | start/end/step/numSlices/output；BIGINT 身份列、终点排除、step 非零 | 已承接；合格冻结 INTEGER/BIGINT FROM 序列用 Range/Project/Union 适配 inclusive 终点及 ordinality，见 LP-BOUND-25；不是任意动态 generator |
 | Sample | lower/upper/withReplacement/seed/child；输出不变，fraction 容差校验；replacement 时不继承 child 行上界 | 标准结构已承接；实际 PG foreign-table 入口明确拒绝 TABLESAMPLE，见 LP-BOUND-05；无 adapter 接线，SYSTEM 页采样不等于行 Sample |
 | OneRowRelation | 无字段输入、逻辑一行，支持无 FROM 的 Project/Aggregate | 已承接；无 FROM 接线存在 |
 | LocalRelation | 显式 output、不可变 native data；newInstance 分配新身份，数据宽度/类型校验 | 已承接；常量 VALUES 可物化，非可物化值不应被拒绝 |
@@ -1082,8 +1082,8 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | CTERelationDef | child/id/originalPlanWithPredicates/underSubquery；输出归 child；PG materialized fence 是必要最小扩展 | 已接线 LP-BOUND-16；复制/规范化及 InlineCTE/引用下推保 fence，运行未验 |
 | CTERelationRef | cteId/resolved/output/isStreaming/stats/recursive；引用输出可独立实例化 | materialized 引用已接线 LP-BOUND-16；共享定义 ID、各 occurrence 分配新字段 ID |
 | WithCTE | plan/cteDefs；公开输出只取 plan，不拼接定义输出 | 已按词法 owner 实例接线 LP-BOUND-16，重复 owner 不按全局 block ID 合并；复杂组合仍待核对 |
-| UnionLoop | id/anchor/recursion/limit；两分支、继承 UnionBase 输出 | 已承接；本轮递归 UNION 接线，limit 优化选项不由 PG 注入 |
-| UnionLoopRef | loopId/output/accumulated；叶引用不递归遍历；newInstance 新字段身份 | 已承接；前轮结果与累计历史分别使用 |
+| UnionLoop | id/anchor/recursion/limit；两分支、继承 UnionBase 输出 | 节点合同已承接；PG composition 尚无递归描述，hasRecursive 明确拒绝，未接到该节点；继续归 LP-BOUND-06 |
+| UnionLoopRef | loopId/output/accumulated；叶引用不递归遍历；newInstance 新字段身份 | 节点保前轮结果/累计历史字段与独立引用身份；PG 自引用和递归 composition 仍拒绝，未取得入口接线证据（LP-BOUND-06） |
 | DomainJoin | domainAttrs/child/joinType/condition；相关域字段与 child 输出合同 | 节点存在，属相关改写的中间 LP；不要求 PG adapter 直接生成 |
 | WindowGroupLimit | partition/order/rankLike/positive limit；输出保 child | 节点存在，属可选优化产生；不是 LP 入口必备输出 |
 | Deduplicate | keys/child；输出保 child；PG 整行 DISTINCT 已有 Distinct，不用此节点冒充 DISTINCT ON | 节点存在；本次直接 PG 映射不适用 |
@@ -1139,7 +1139,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | quals / HAVING | 分别在 Aggregate 前后 Filter | 已接；组后只能引用组/聚合实际输出 |
 | JoinExpr / USING / NATURAL / comma FROM | 标准 Join；PG 已绑定等值条件/合并列应落到条件和 Project；comma 用 Inner+TRUE | 四类 Join 有接线；所有 USING/NATURAL、外连接合并列组合尚未逐项证明，不将有分支写成全覆盖 |
 | RTE_SUBQUERY | 子 Builder 独立身份，再按父输入位置映射 | 已接；深层 scope/类型注释是剩余核对项 |
-| LATERAL subquery | LateralSubquery/OuterReference + LateralJoin | v24 派生输入及复合/嵌套 RHS 已接 LP（LP-BOUND-27），运行未验；相关 VALUES/表函数仍拒绝，完整降低与执行另行资格核验 |
+| LATERAL subquery | LateralSubquery/OuterReference + LateralJoin | v24 派生输入及复合/嵌套 RHS 已接 LP（LP-BOUND-27），内部相关 VALUES 见 LP-BOUND-31；直接 VALUES/函数 lateral 标记仍拒绝，运行未验，完整降低与执行另行资格核验 |
 | UNION/INTERSECT/EXCEPT、ALL | 按位置 Project 对齐后用标准集合节点；UNION DISTINCT 为 Distinct(Union) | 六种集合 kind 均使用标准节点；全部列的 DuckDB 共同类型绑定覆盖六种 kind（LP-BOUND-14），公开不兼容明确拒绝；运行未验 |
 | GROUP BY / Aggref | Aggregate + AggregateExpression；保 DISTINCT、FILTER、全参数元组 | 已登记函数接线；有有限函数/类型门禁，不是所有 PG aggregate |
 | ROLLUP/CUBE/GROUPING SETS / GROUPING | 有序 grouping-set 描述 → GroupingSets 表达式 → 标准 Expand/Aggregate 降低；Grouping 位组合 | 本轮多键、重复/空集合、HAVING、多参数接入；共享求值和所有表达式组合尚未证明 |
@@ -1148,11 +1148,11 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | DISTINCT ON | 标准 Window(RowNumber) → Filter(row=1) → Sort/公开 Project | 已接线（LP-BOUND-15），运行未验；无 ORDER 不承诺选哪行，键先物化、无关输出留选行之后；完整易变描述仍归 LP-BOUND-07/10 |
 | WITH TIES | 标准 Window(Rank/RowNumber) → Filter(rank≤offset+limit、row>offset) → Sort/公开 Project | 已接线（LP-BOUND-15），运行未验；LIMIT 0 单独处理，不以普通 Limit 截断 peer，int8 截止比较饱和防溢出 |
 | limitCount / limitOffset | 标准 GlobalLimit/LocalLimit/Offset，计数表达式应保其语义 | 当前 DTO 仅 int8 值，PG native_slice_value 只接整数常量/外参及少量转换/一元负号；一般表达式和子查询缺失 |
-| RTE_VALUES | 常量 ResolvedInlineTable/可选 LocalRelation；非恒定行 Project/OneRowRelation + Union ALL | 已接无 evaluator 和非恒定单元的标准 LP 路径；相关 VALUES、未定型 numeric 及未登记表达式仍是独立缺口 |
+| RTE_VALUES | 常量 ResolvedInlineTable/可选 LocalRelation；非恒定行 Project/OneRowRelation + Union ALL | 已接无 evaluator 和非恒定单元的标准 LP 路径；v24 派生内部相关行见 LP-BOUND-31，直接 lateral VALUES 仍拒绝；未定型 numeric 及未登记表达式仍缺失 |
 | RTE_FUNCTION / ordinality | 标准 Generate；冻结无依赖整数序列复用 Range/Project | 冻结 inclusive integer generate_series 及 WITH ORDINALITY 已接标准组合（LP-BOUND-25），运行未验；一般表函数、动态/相关展开和 ROWS FROM 多生成器仍缺失 |
-| target SRF / ProjectSet | 标准 Generate；保 BeforeGroup/BeforeWindow/AfterWindow/AfterOrder 位置 | 单 series 已接；多 SRF 的 zip/NULL padding、嵌套层级无描述与接线，不能用串联 Generate 的笛卡尔积替代 |
+| target SRF / ProjectSet | 标准 Generate；保 BeforeGroup/BeforeWindow/AfterWindow/AfterOrder 位置 | 描述已有单 series/phase，PG 可导出，但 Builder::build_block 明确拒绝 ProjectSet，未接标准 Generate；多 SRF 的 zip/NULL padding/嵌套描述仍缺（LP-BOUND-02），不能用笛卡尔积替代 |
 | 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 已接线 LP-BOUND-16；保 PG materialized/default 多引用/volatile 条件及词法 owner；完整表达式与相关组合仍待核对 |
-| recursive CTE | UnionLoop/UnionLoopRef；递归 DISTINCT 用标准 Distinct/Except 对累计历史去重 | Query25 有描述与接线；SEARCH/CYCLE 改写及深层定义域未闭合，不外推递归所有语法 |
+| recursive CTE | UnionLoop/UnionLoopRef；递归 DISTINCT 用标准 Distinct/Except 对累计历史去重 | 当前 NativeQueryKind 没有递归分支，PG native_scope_permissions 拒绝 hasRecursive，CTE 路径拒绝 self_reference/cterecursive；标准节点存在不代表 PG 接通，继续归 LP-BOUND-06 |
 | EXPR/EXISTS SubLink | ScalarSubquery / Exists + OuterReference | 普通形式已接；实际 native 类型穿透 scalar/outer 引用见 LP-BOUND-26，运行未验；ARRAY/ROWCOMPARE/MULTIEXPR 等仍缺描述/分类 |
 | ANY/ALL SubLink | 已绑定 testexpr、量词和 RHS 关系应整体保留 | DTO 已有 Any/All/test；按序 =ANY / <>ALL 用 IN/NOT IN（LP-BOUND-23）；非直接 Boolean test 接标准组合（LP-BOUND-44）；直接其它比较仍拒绝 |
 | Const/Param/OpExpr/FuncExpr/CASE/COALESCE/NullTest 等 | Literal、Cast、标准表达式或 provider 函数身份；不保存 SQL 文本重解析 | 部分：已登记标量 fallback 到 ApplyFunctionExpression；未登记函数、常量依赖绑定、数组/复合/域/排序规则和全部 PG 节点未完成全量映射 |
@@ -1880,7 +1880,7 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 | LP-BOUND-03 | 部分接线；adapter/作用域 | v24 派生子查询/复合右树和嵌套捕获见 LP-BOUND-27，内部相关 VALUES 见 LP-BOUND-31；直接 VALUES/函数 lateral 标记仍拒绝 | 继续补同一标准 LateralJoin 的相关 VALUES/函数域、完整表达式及降低证据，不把当前接线写成全域执行完成 |
 | LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
 | LP-BOUND-05 | 未实现目标；来源描述，入口拒绝已静态核对 | 标准 Sample 字段/输出/校验已承接；实际业务 foreign-table 在固定 PG parse analysis 即拒绝 TABLESAMPLE，非当前静默忽略缺陷；adapter/DTO 仍无 method/args/repeatable | [逐项证据与拒绝边界](#bound-sample-admission)；新增具体诊断/嵌套/空消费者断言源码未运行；实际接线需保方法/表达式/种子，SYSTEM 不冒充行采样 |
-| LP-BOUND-06 | 证据缺口；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；递归与 SEARCH/CYCLE、完整外层引用/易变表达式组合尚未闭合 | 以固定 PG CTE 条件和 Spark Def/Ref/Loop 合同核完整定义/引用域；补必要结构断言 |
+| LP-BOUND-06 | 部分接线+未实现目标；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；递归缺描述且入口明确拒绝，SEARCH/CYCLE 与完整相关/易变组合未闭合 | 先按固定 PG CTE 和 Spark Def/Ref/Loop 合同明确递归描述/作用域扩展及必要确认，再补 adapter/LP 接线与结构断言；不把节点定义当入口完成 |
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
