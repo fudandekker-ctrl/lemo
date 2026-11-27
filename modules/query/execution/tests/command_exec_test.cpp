@@ -44,6 +44,7 @@
 #include "lemo/execution/datasources/v2/alter_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_table_exec.hpp"
 #include "lemo/execution/datasources/v2/replace_table_exec.hpp"
+#include "lemo/execution/datasources/v2/atomic_replace_table_exec.hpp"
 #include "lemo/catalyst/current_user_context.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
@@ -91,6 +92,11 @@ public:
         ++execute_plan_calls;last_mode=mode;observed_plan_=e::CurrentAccess::get().member(logical);
         return QueryExecutionSession::execute_plan(logical,mode);
     }
+    std::shared_ptr<lemo::SparkContext> spark_context() const override {
+        ++spark_context_calls; if (fail_context) throw std::runtime_error("fixture SparkContext failure");
+        return QueryExecutionSession::spark_context();
+    }
+    mutable int spark_context_calls = 0; mutable bool fail_context = false;
     mutable int execute_plan_calls=0;mutable e::CommandExecutionMode last_mode=e::CommandExecutionMode::All;
     LogicalPtr observed_plan()const{return e::CurrentAccess::get().local(observed_plan_);}
     Borrow<e::SparkPlanRDDBackend> native_rdd_backend()const override{return e::CurrentAccess::get().local(fields_.get<1>());}
@@ -1897,6 +1903,156 @@ void overwrite_by_expression_v1_definition(Borrow<Session> session) {
         "copy reads the actual changed writer and explicitly rejects nonempty custom metric factory");
 }
 
+
+class DefinitionStagedTable final : public c::StagedTable {
+    struct GCArgs {};
+    friend struct c::NodeFactory<DefinitionStagedTable>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    DefinitionStagedTable(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : StagedTable(access) {}
+    std::string name() const override { return "staged"; }
+    c::PlanSchema schema() const override { return {}; }
+    std::set<c::TableCapability> capabilities() const override { return {}; }
+    void commit_staged_changes() const override { ++commits; }
+    void abort_staged_changes() const override { ++aborts; }
+    mutable int commits = 0, aborts = 0;
+};
+class DefinitionStagingCatalog final : public c::CatalogPlugin, public c::StagingTableCatalog {
+    using Fields = c::PlanningFields<cppgc::Member<const c::StagedTable>, cppgc::Member<const c::TransformArray>, cppgc::Member<const c::connector::CustomMetric>>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<DefinitionStagingCatalog>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<c::StagedTable> table, c::TransformArray::Ptr partitions) {
+        return {Fields(std::make_tuple(access.member(table), access.member(partitions), cppgc::Member<const c::connector::CustomMetric>{}))};
+    }
+public:
+    DefinitionStagingCatalog(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : CatalogPlugin(access), fields_(std::move(args.fields)) {}
+    void initialize(std::string, c::CaseInsensitiveStringMap) const override { ++catalog_calls; }
+    std::string name() const override { return "staging"; }
+    std::vector<std::shared_ptr<const c::Identifier>> list_tables(const std::vector<std::string> &) const override { ++catalog_calls; return {}; }
+    TablePtr load_table(const c::Identifier &) const override { ++catalog_calls; return {}; }
+    TablePtr alter_table(const c::Identifier &, const std::vector<c::TableChange::Ptr> &) const override { ++catalog_calls; return {}; }
+    bool drop_table(const c::Identifier &) const override { ++catalog_calls; return false; }
+    void rename_table(const c::Identifier &, const c::Identifier &) const override { ++catalog_calls; }
+    using StagingTableCatalog::stage_create;
+    using StagingTableCatalog::stage_replace;
+    using StagingTableCatalog::stage_create_or_replace;
+    StagedPtr stage_create(const c::Identifier &id, const c::PlanSchema &schema, c::TransformArray::Ptr partitions, const Properties &properties) const override {
+        ++creates; return receive(id, schema, partitions, properties);
+    }
+    StagedPtr stage_replace(const c::Identifier &id, const c::PlanSchema &schema, c::TransformArray::Ptr partitions, const Properties &properties) const override {
+        ++replaces; return receive(id, schema, partitions, properties);
+    }
+    StagedPtr stage_create_or_replace(const c::Identifier &id, const c::PlanSchema &schema, c::TransformArray::Ptr partitions, const Properties &properties) const override {
+        ++upserts; return receive(id, schema, partitions, properties);
+    }
+    std::vector<Borrow<c::connector::CustomMetric>> supported_custom_metrics() const override {
+        ++metric_reads; auto metric = c::CurrentAccess::get().local(fields_.get<2>());
+        return metric ? std::vector<Borrow<c::connector::CustomMetric>>{metric} : StagingTableCatalog::supported_custom_metrics();
+    }
+    void set_metric(Borrow<c::connector::CustomMetric> metric) const { fields_.get<2>() = c::CurrentAccess::get().member(metric); }
+    void Trace(cppgc::Visitor *visitor) const override { CatalogPlugin::Trace(visitor); StagingTableCatalog::Trace(visitor); fields_.Trace(visitor); }
+    mutable int catalog_calls = 0, creates = 0, replaces = 0, upserts = 0, metric_reads = 0;
+private:
+    StagedPtr receive(const c::Identifier &id, const c::PlanSchema &schema, c::TransformArray::Ptr partitions, const Properties &properties) const {
+        auto access = c::CurrentAccess::get();
+        check(id.name() == "T" && schema.fields.size() == 1 && schema.fields[0].name == "a" && !schema.fields[0].nullable &&
+            schema.fields[0].data_type == d::LogicalType::INTEGER && partitions == access.local(fields_.get<1>()) && properties.at("tag") == "yes",
+            "Column[] staging default converts schema and forwards original Transform[] identity/properties/identifier");
+        return access.local(fields_.get<0>());
+    }
+    mutable Fields fields_;
+};
+void atomic_replace_table_definition(Borrow<Session> session) {
+    using Atomic = e::datasources::v2::AtomicReplaceTableExec;
+    using Replace = e::datasources::v2::ReplaceTableExec;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Atomic> && !std::is_base_of_v<Replace, Atomic>);
+    static_assert(std::is_base_of_v<c::TableCatalog, c::StagingTableCatalog> && std::is_base_of_v<c::Table, c::StagedTable>);
+    auto access = c::CurrentAccess::get();
+    auto column = c::Column::create(access, "a", c::AnnotatedType(d::LogicalType::INTEGER), false);
+    auto columns = make<c::ColumnArray>(c::ColumnArray::Values{column});
+    auto ref = make<c::connector::FieldReference>(std::vector<std::string>{"a"});
+    auto transform = make<c::connector::ApplyTransform>("identity", c::connector::Expression::Children{ref});
+    auto transforms = make<c::TransformArray>(c::TransformArray::Values{transform, {}, transform});
+    auto transform_copy = transforms->clone();
+    check(transforms->length() == 3 && transforms->apply(0) == transform && !transforms->apply(1) && transform_copy != transforms && transform_copy->apply(2) == transform,
+        "Transform[] is an actual managed mutable metadata array with identity, duplicates and null slots");
+    transforms->update(1, transform);
+    check(!transform_copy->apply(1) && transforms->apply(1) == transform, "cloned array retains independent slots");
+    auto staged = make<DefinitionStagedTable>();
+    check(staged->report_driver_metrics().empty() && staged->commits == 0 && staged->aborts == 0, "StagedTable source default report is empty without invented commit-state validation");
+    auto catalog = make<DefinitionStagingCatalog>(staged, transforms);
+    auto capability = access.cast<const c::StagingTableCatalog>(catalog);
+    auto table_catalog = access.cast<const c::TableCatalog>(catalog);
+    auto id = c::Identifier::of({"nested", ""}, "T");
+    const c::TableCatalog::Properties properties{{"tag", "yes"}};
+    check(capability->stage_create(*id, columns, transforms, properties) == staged &&
+        capability->stage_replace(*id, columns, transforms, properties) == staged &&
+        capability->stage_create_or_replace(*id, columns, transforms, properties) == staged &&
+        catalog->creates == 1 && catalog->replaces == 1 && catalog->upserts == 1, "all three Column[] defaults delegate virtually to their StructType overload");
+    rejects<std::logic_error>([&] { capability->c::StagingTableCatalog::stage_create(*id, c::PlanSchema{}, transforms, properties); });
+    rejects<std::logic_error>([&] { capability->c::StagingTableCatalog::stage_replace(*id, c::PlanSchema{}, transforms, properties); });
+    rejects<std::logic_error>([&] { capability->c::StagingTableCatalog::stage_create_or_replace(*id, c::PlanSchema{}, transforms, properties); });
+    auto old_table = make<DefinitionTable>("old");
+    auto invalidate = make<DefinitionInvalidateTableCache>(table_catalog, old_table, id);
+    auto spec = make<c::TableSpec>(c::TableSpec::Properties{{"kept", "yes"}}, std::optional<std::string>("parquet"), c::TableSpec::Properties{},
+        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    c::CurrentUserContext::Scope alice(std::string("pg_alice"));
+    Atomic::Partitioning partitioning{transform, transform};
+    auto context_before = session->spark_context_calls; auto metrics_before = catalog->metric_reads;
+    auto plan = make<Atomic>(session, capability, id, columns, partitioning, spec, false, invalidate);
+    check(plan->catalog() == capability && plan->identifier()->equals(*id) && plan->columns() == columns && plan->partitioning() == partitioning &&
+        plan->table_spec() == spec && !plan->or_create() && plan->invalidate_cache() == invalidate && plan->session() == session &&
+        plan->table_properties().at("owner") == "pg_alice" && plan->table_properties().at("provider") == "parquet" &&
+        plan->metrics().empty() && session->spark_context_calls == context_before + 1 && catalog->metric_reads == metrics_before + 1,
+        "AtomicReplace retains seven typed source fields and eagerly derives properties then commitMetrics, including actual SparkContext even for empty metrics");
+    check(plan->children().empty() && plan->output().empty() && plan->produced_attributes().empty() && plan->references().empty() && plan->expressions().empty() &&
+        plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())), "atomic leaf has no fabricated query child or output attributes");
+    auto or_create = make<Atomic>(session, capability, id, columns, partitioning, spec, true, invalidate);
+    check(!or_create->fast_equals(*plan) && !make<Atomic>(session, capability, id, columns->clone(), partitioning, spec, false, invalidate)->fast_equals(*plan) &&
+        !make<Atomic>(session, capability, c::Identifier::of({}, "Other"), columns, partitioning, spec, false, invalidate)->fast_equals(*plan), "flag, Column[] identity and identifier value are independent keys");
+    {
+        c::CurrentUserContext::Scope bob(std::string("pg_bob"));
+        auto copied = cast<Atomic>(plan->clone());
+        check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->columns() == columns && copied->session() == session &&
+            copied->table_properties().at("owner") == "pg_bob" && plan->table_properties().at("owner") == "pg_alice", "copy retains seven fields and Session, recomputes eager owner/metrics outside case key");
+    }
+    auto other_catalog = make<DefinitionStagingCatalog>(staged, transforms);
+    auto other_callback = make<DefinitionInvalidateTableCache>(table_catalog, old_table, id);
+    auto other_spec = make<c::TableSpec>(c::TableSpec::Properties{{"kept", "other"}}, std::optional<std::string>("parquet"), c::TableSpec::Properties{},
+        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    check(!make<Atomic>(session, access.cast<const c::StagingTableCatalog>(other_catalog), id, columns, partitioning, spec, false, invalidate)->fast_equals(*plan) &&
+        !make<Atomic>(session, capability, id, columns, Atomic::Partitioning{transform}, spec, false, invalidate)->fast_equals(*plan) &&
+        !make<Atomic>(session, capability, id, columns, partitioning, other_spec, false, invalidate)->fast_equals(*plan) &&
+        !make<Atomic>(session, capability, id, columns, partitioning, spec, false, other_callback)->fast_equals(*plan),
+        "catalog/callback reference identities and partition/TableSpec values complete the seven independent keys");
+    auto nonatomic = make<Replace>(session, table_catalog, id, columns, partitioning, spec, false, invalidate);
+    check(!nonatomic->fast_equals(*plan) && !plan->fast_equals(*nonatomic), "AtomicReplace is a distinct source node, never a wrapper alias of non-atomic drop/create");
+    auto nullable_stage = make<DefinitionStagingCatalog>(Borrow<c::StagedTable>{}, transforms);
+    check(!nullable_stage->stage_create(*id, columns, transforms, properties), "source staging overloads permit a null returned staged table without fabricated metadata");
+    size_t visits = 0;
+    auto unchanged = plan->map_expressions([&](const c::Expression::Ptr &value) { ++visits; return value; });
+    check(visits == 0 && unchanged->fast_equals(*plan), "catalog/columns/partition transforms remain metadata rather than expression rewrite inputs");
+    auto before_creates = catalog->creates, before_replaces = catalog->replaces, before_upserts = catalog->upserts;
+    for (auto candidate : std::vector<e::SparkPlan::Ptr>{plan, or_create}) {
+        bool mock = false;
+        try { candidate->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "AtomicReplaceTableExec execution is not implemented (definition-only translation)"; }
+        check(mock && catalog->catalog_calls == 0 && catalog->creates == before_creates && catalog->replaces == before_replaces && catalog->upserts == before_upserts &&
+            invalidate->calls == 0 && staged->commits == 0 && staged->aborts == 0, "both branches reject before table lookup/invalidation/stage/commit/abort instead of fabricating atomic publication");
+    }
+    auto custom = make<DefinitionCustomMetric>(); catalog->set_metric(custom);
+    context_before = session->spark_context_calls; metrics_before = catalog->metric_reads;
+    check(plan->metrics().empty() && catalog->metric_reads == metrics_before, "metrics val does not reread changed catalog declarations");
+    bool metric_mock = false;
+    try { plan->clone(); } catch (const std::logic_error &error) { metric_mock = std::string(error.what()).find("SQLMetrics.createV2CustomMetric is not implemented") != std::string::npos; }
+    check(metric_mock && session->spark_context_calls == context_before + 1 && catalog->metric_reads == metrics_before + 1 && custom->name_calls == 1,
+        "copy recaptures real metrics and explicitly rejects unsupported custom factory");
+    catalog->set_metric({}); metrics_before = catalog->metric_reads; session->fail_context = true;
+    rejects<std::runtime_error>([&] { make<Atomic>(session, capability, id, columns, partitioning, spec, false, invalidate); });
+    session->fail_context = false;
+    check(catalog->metric_reads == metrics_before, "source argument order acquires SparkContext before catalog metrics, including on context failure");
+    check(make<Atomic>(session, capability, id, columns, partitioning, spec, false, invalidate)->metrics().empty(), "failed constructor does not poison later complete construction");
+}
+
 class DiagnosticDefinitionProbe final : public lemo::sql::errors::DataTypeErrorsBase {
 public:
     DiagnosticDefinitionProbe() = default;
@@ -1976,6 +2132,7 @@ void contracts(){
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
+    atomic_replace_table_definition(session);
     overwrite_by_expression_v1_definition(session);
     append_data_v1_definition(session);
     drop_variable_definition(session);

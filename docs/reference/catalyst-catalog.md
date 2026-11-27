@@ -574,3 +574,14 @@ SerdeInfo 在构造时保留 STORED AS 与 INPUTFORMAT/OUTPUTFORMAT 不可同时
 同 commit 的 connector/metric [CustomMetric](../../modules/query/catalyst/include/lemo/catalyst/connector/metric/custom_metric.hpp)保留 name、description、aggregateTaskMetrics(long[]) 三个抽象方法及 initialValue=0；[CustomTaskMetric](../../modules/query/catalyst/include/lemo/catalyst/connector/metric/custom_task_metric.hpp)保留 name/value 两方法。对象由既有规划堆管理，返回字符串、signed int64 指标及长整型序列对应原接口，不存 SQL 行或通用 SQL 值。没有移植 CustomSumMetric/CustomAvgMetric、反射零参构造、任务指标采集或 UI 聚合。
 
 首个 consumer 为 [AppendDataExecV1](spark-plan.md#append-data-v1-definition)；SQLMetrics.createV2CustomMetric 仅签名及明确 mock，尚无与 JVM 插件类型名相容的 native 适配。接口存在不证明写入或自定义指标注册/回报可执行。[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)含完整签名/类型、值域和 consumer 拒绝断言，未编译/运行。
+
+<a id="staging-table-definition"></a>
+## StagingTableCatalog / StagedTable（接口及默认重载）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 两个 Java 接口全文对应 [staging_table_catalog.hpp](../../modules/query/catalyst/include/lemo/catalyst/catalog/staging_table_catalog.hpp)/[实现](../../modules/query/catalyst/src/catalog/staging_table_catalog.cpp) 和 [staged_table.hpp](../../modules/query/catalyst/include/lemo/catalyst/catalog/staged_table.hpp)。StagingTableCatalog 真实继承 TableCatalog 的受管 mixin，保留 stageCreate/stageReplace/stageCreateOrReplace 各 **StructType 与 Column[] 两重载**及 supportedCustomMetrics 默认空序列；没有用仅三项纯虚方法缩减原接口。deprecated schema 默认方法明确抛 mustOverrideOneMethod 对应 INTERNAL_ERROR 消息（native std::logic_error 适配，沿既有目录默认方法风格）；Column[] 默认方法读取 ColumnArray，调用既有 CatalogV2Util.v2_columns_to_struct_type，再虚调用 schema 重载，原 TransformArray 身份/Identifier/属性继续传递。此 converter 的 JSON/default 元数据分支仍明确 unsupported，不静默丢失；接口存在不证明全部 Column 默认值转换已支持。
+
+新接口使用真正 connector.Transform 的 [TransformArray](../../modules/query/catalyst/include/lemo/catalyst/catalog/transform_array.hpp)，与 ColumnArray 同属既有 MetadataArray，保留可变槽、重复/null 及 clone 新身份，不降为零占位或另一种表目录分区描述。其原型参数为 managed array，未顺带更改 TableCatalog 旧 create_table 的 partition 参数域；该既有差异见 [CreateTable 元数据边界](#create-table-metadata-definition)，不据新 staging 定义宣称整个 TableCatalog 接口完成 1:1。
+
+StagedTable 真实继承 Table，保留 commitStagedChanges/abortStagedChanges 两抽象方法和 reportDriverMetrics 默认空序列；没有强行加上 SupportsWrite、内部事务状态机或默认 commit/abort 假成功。方法允许 provider 返回空 staged table，源调用方后续 load 路径属于执行范围，此处不伪造对象。source provider 的并发创建/替换/掉表和原子发布责任未安装到 metadata 服务；只定义接口，不创建第二个提交权威。
+
+首个 consumer [AtomicReplaceTableExec](spark-plan.md#atomic-replace-table-definition)的 run 仍 mock；DataSourceV2Utils 只补 commitMetrics 单方法，其非空自定义指标工厂也 mock。上游 StagingInMemoryTableCatalog 与 DataSourceV2SQLSuite 仅核读，未运行；[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)的原型/默认分派/数组与 consumer 断言未编译/运行。
