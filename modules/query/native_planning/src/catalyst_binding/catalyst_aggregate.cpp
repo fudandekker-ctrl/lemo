@@ -42,6 +42,17 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
     d::vector<d::unique_ptr<d::Expression>> arguments;
     for (size_t index = 0; index < types.size(); ++index)
         arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(types[index].native_type, index));
+    if (name == "first" || name == "any_value") {
+        if (types.size() != 1) throw std::invalid_argument("native First requires one prepared value");
+        d::unique_ptr<d::BoundAggregateExpression> result;
+        connection.context->RunFunctionInTransaction([&] {
+            auto functions = name == "first" ? d::FirstFun::GetFunctions() : d::AnyValueFun::GetFunctions();
+            auto builtin = *functions.GetFunctionByArguments(*connection.context, {types[0].native_type});
+            builtin.SetName(name);
+            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
+        });
+        return result;
+    }
     if (native_bitwise_aggregate(name)) {
         if(types.size()!=1 || !types[0].native_type.IsIntegral())
             throw std::invalid_argument("native bit aggregate requires one prepared integral operand");
@@ -471,10 +482,14 @@ bool native_source_combinable_aggregate(d::Connection &connection,const c::Aggre
     const auto *native=dynamic_cast<const c::NativeAggregateFunction *>(&function);
     if(!native || !native->binding_matches_input() || native->children().size()!=1)return false;
     const auto definition=c::CurrentAccess::get().cast<const Definition>(native->definition());
-    if(!definition || !native_bitwise_aggregate(definition->name()))return false;
-    // The private provider restores the same fixed integral factory and exact
-    // snapshot on every merge. Do not reinterpret ORDER_DEPENDENT as a veto on
-    // source-defined native states or as a reason to admit an arbitrary UDAF.
+    if(!definition)return false;
+    const bool first = native_first_ignore_nulls(connection,function).has_value();
+    if(!first && !native_bitwise_aggregate(definition->name()))return false;
+    // Spark First.merge keeps an already-set left value, including NULL when
+    // respected. Native First/AnyValue preserve that same two-level state;
+    // AnyValue leaves it unset for ignored NULL rows. Authenticate the fixed
+    // factory and exported state without claiming order invariance or admitting
+    // a same-name UDAF. Integral bit states share this provider-owned merge gate.
     const auto actual=definition->restore(connection,false);
     (void)definition->restore(connection,true);
     return !actual->GetFilter() && !actual->IsDistinct() && !actual->GetOrderBys() &&
@@ -607,6 +622,17 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_ca
             if(!child || !child->resolved() || !child->data_type().IsNumeric())
                 throw std::invalid_argument("native RegrCount requires prepared numeric operands");
         return bind_function(connection,std::move(children),"count",ResultPolicy::Count);
+    }
+    if (name == "first") {
+        if(children.empty() || children.size()>2)throw std::invalid_argument("native First requires a value and optional Boolean literal NULL policy");
+        bool ignore=false;
+        if(children.size()==2) {
+            const auto literal=c::CurrentAccess::get().cast<const c::Literal>(children[1]);
+            if(!literal || literal->data_type()!=d::LogicalType::BOOLEAN || literal->value().IsNull())
+                throw std::invalid_argument("native First NULL policy requires a non-NULL Boolean literal");
+            ignore=literal->value().GetValue<bool>();
+        }
+        return bind_native_first(connection,children[0],ignore);
     }
     if (name == "last") {
         if(children.empty() || children.size()>2)throw std::invalid_argument("native Last requires a value and optional Boolean literal NULL policy");
