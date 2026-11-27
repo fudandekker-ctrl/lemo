@@ -1417,3 +1417,5 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `execution/datasources/v2/v2_create_table_as_select_base_exec`、`create_table_as_select_exec` 归既有 `lemo_spark_execution`，仅沿原 LeafV2Command/Session/Catalyst 目录与受管 LogicalPlan 依赖；父 helper 仍 mock，无新模块或提交职责。源字段、签名和未实现执行边界见 [CTAS owner](spark-plan.md#create-table-as-select-definition)。
 
 `execution/datasources/v2/atomic_create_table_as_select_exec` 归 `lemo_spark_execution`，复用既有 CTAS 基类和 commitMetrics helper；`catalyst/catalog/table.hpp` 的 Ptr 仅命名原受管 Table 引用域，供既有 callback/夹具使用，无布局/依赖变化。定义、eager 顺序和执行缺口见 [原子 CTAS owner](spark-plan.md#atomic-create-table-as-select-definition)。
+
+`execution/datasources/v2/replace_table_as_select_exec` 归既有 `lemo_spark_execution`，复用 CTAS 父类及 InvalidateTableCacheFunction3，只有原 Catalyst/Session/目录依赖；无新提交阶段或回滚权威。字段、普通替换失败边界与 mock 范围见 [RTAS owner](spark-plan.md#replace-table-as-select-definition)。

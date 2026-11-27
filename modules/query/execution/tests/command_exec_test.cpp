@@ -47,6 +47,7 @@
 #include "lemo/execution/datasources/v2/atomic_replace_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_table_as_select_exec.hpp"
 #include "lemo/execution/datasources/v2/atomic_create_table_as_select_exec.hpp"
+#include "lemo/execution/datasources/v2/replace_table_as_select_exec.hpp"
 #include "lemo/catalyst/current_user_context.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
@@ -2201,6 +2202,63 @@ void atomic_create_table_as_select_definition(Borrow<Session> session) {
         "context failure precedes catalog read and cannot poison later construction");
 }
 
+
+void replace_table_as_select_definition(Borrow<Session> session) {
+    using Replace = e::datasources::v2::ReplaceTableAsSelectExec;
+    using Create = e::datasources::v2::CreateTableAsSelectExec;
+    static_assert(std::is_base_of_v<e::datasources::v2::V2CreateTableAsSelectBaseExec, Replace> && !std::is_base_of_v<Create, Replace>);
+    auto access = c::CurrentAccess::get();
+    auto catalog = make<DefinitionTableCatalog>("rtas"); auto capability = access.cast<const c::TableCatalog>(catalog);
+    auto id = c::Identifier::of({"Mixed", ""}, "T");
+    auto old_table = make<DefinitionTable>("old");
+    auto invalidate = make<DefinitionInvalidateTableCache>(capability, old_table, id);
+    auto query = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("q", d::LogicalType::INTEGER)});
+    auto reference = make<c::connector::FieldReference>(std::vector<std::string>{"q"});
+    auto transform = make<c::connector::ApplyTransform>("identity", c::connector::Expression::Children{reference});
+    Replace::Partitioning parts{transform, transform};
+    auto spec = make<c::TableSpec>(c::TableSpec::Properties{{"kept", "yes"}}, std::optional<std::string>("parquet"), c::TableSpec::Properties{{"k", "table"}},
+        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    c::TableSpec::Properties options{{"k", "write"}, {"", ""}};
+    c::CurrentUserContext::Scope alice(std::string("pg_alice")); auto contexts = session->spark_context_calls;
+    auto plan = make<Replace>(session, capability, id, parts, query, spec, options, false, invalidate);
+    check(plan->catalog() == capability && plan->ident()->equals(*id) && plan->partitioning() == parts && plan->query() == query && plan->table_spec() == spec &&
+        plan->write_options() == options && !plan->or_create() && plan->invalidate_cache() == invalidate && plan->session() == session &&
+        plan->properties().at("owner") == "pg_alice" && plan->properties().at("option.k") == "table" && plan->write_options().at("k") == "write" &&
+        session->spark_context_calls == contexts, "RTAS keeps eight source fields and typed invalidation callback, derives properties without eager context/metrics");
+    check(plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() && plan->output().empty() && plan->references().empty() &&
+        plan->produced_attributes().empty() && plan->metrics().empty() && plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())),
+        "RTAS remains a physical leaf with a raw logical query field and conservative defaults");
+    auto create = make<Create>(session, capability, id, parts, query, spec, options, false);
+    check(!create->fast_equals(*plan) && !plan->fast_equals(*create), "RTAS retains independent source type despite common seven field domains");
+    auto other_callback = make<DefinitionInvalidateTableCache>(capability, old_table, id);
+    auto other_spec = make<c::TableSpec>(c::TableSpec::Properties{}, std::optional<std::string>("parquet"), c::TableSpec::Properties{},
+        std::optional<std::string>{}, std::optional<std::string>{}, std::optional<std::string>{}, c::SerdeInfo::Ptr{}, false);
+    check(!make<Replace>(session, access.cast<const c::TableCatalog>(make<DefinitionTableCatalog>("rtas")), id, parts, query, spec, options, false, invalidate)->fast_equals(*plan) &&
+        !make<Replace>(session, capability, c::Identifier::of({}, "Other"), parts, query, spec, options, false, invalidate)->fast_equals(*plan) &&
+        !make<Replace>(session, capability, id, Replace::Partitioning{transform}, query, spec, options, false, invalidate)->fast_equals(*plan) &&
+        !make<Replace>(session, capability, id, parts, make<c::LocalRelation>(e::SparkPlan::Attributes{}), spec, options, false, invalidate)->fast_equals(*plan) &&
+        !make<Replace>(session, capability, id, parts, query, other_spec, options, false, invalidate)->fast_equals(*plan) &&
+        !make<Replace>(session, capability, id, parts, query, spec, c::TableSpec::Properties{}, false, invalidate)->fast_equals(*plan) &&
+        !make<Replace>(session, capability, id, parts, query, spec, options, false, other_callback)->fast_equals(*plan), "seven independent keys include callback identity distinct from its captures");
+    auto or_create = make<Replace>(session, capability, id, parts, query, spec, options, true, invalidate);
+    check(!or_create->fast_equals(*plan), "orCreate is the eighth source key, not CTAS ifNotExists");
+    {
+        c::CurrentUserContext::Scope bob(std::string("pg_bob")); auto copy = cast<Replace>(plan->clone());
+        check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->query() == query && copy->invalidate_cache() == invalidate &&
+            copy->write_options() == options && copy->session() == session && copy->properties().at("owner") == "pg_bob" && plan->properties().at("owner") == "pg_alice",
+            "copy preserves eight raw fields and Session while recomputing only eager properties outside source key");
+    }
+    size_t visits = 0; auto rewritten = cast<Replace>(plan->map_expressions([&](const c::Expression::Ptr &value) { ++visits; return value; }));
+    check(rewritten && visits == 0 && rewritten->query() == query && rewritten->invalidate_cache() == invalidate, "metadata rewrite leaves LP and callback opaque");
+    for (auto candidate : std::vector<e::SparkPlan::Ptr>{plan, or_create}) {
+        bool mock = false;
+        try { candidate->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "ReplaceTableAsSelectExec execution is not implemented (definition-only translation)"; }
+        check(mock && catalog->calls == 0 && invalidate->calls == 0 && old_table->schema_reads == 0 && old_table->property_reads == 0 &&
+            session->execute_plan_calls == 0 && session->spark_context_calls == contexts,
+            "both flags reject before lookup/invalidate/drop/create/write or failure cleanup; no atomicity or recovery is fabricated");
+    }
+}
+
 class DiagnosticDefinitionProbe final : public lemo::sql::errors::DataTypeErrorsBase {
 public:
     DiagnosticDefinitionProbe() = default;
@@ -2280,6 +2338,7 @@ void contracts(){
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
+    replace_table_as_select_definition(session);
     atomic_create_table_as_select_definition(session);
     create_table_as_select_definition(session);
     atomic_replace_table_definition(session);
