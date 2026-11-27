@@ -1421,3 +1421,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `execution/datasources/v2/replace_table_as_select_exec` 归既有 `lemo_spark_execution`，复用 CTAS 父类及 InvalidateTableCacheFunction3，只有原 Catalyst/Session/目录依赖；无新提交阶段或回滚权威。字段、普通替换失败边界与 mock 范围见 [RTAS owner](spark-plan.md#replace-table-as-select-definition)。
 
 `execution/datasources/v2/atomic_replace_table_as_select_exec` 归既有 `lemo_spark_execution`，只复用 CTAS 父类、staging 目录、commitMetrics 与 InvalidateTableCacheFunction3；无新库、协议或提交权威。八字段、eager 指标及运行 mock 范围见 [原子 RTAS owner](spark-plan.md#atomic-replace-table-as-select-definition)。
+
+
+`catalyst/connector/write/physical_write_info.hpp` 与 `physical_write_info_impl.hpp` 沿 LogicalWriteInfo 同归 Catalyst 描述层，复用 PlanningHeapObject/PlanningFields，无新增依赖；它们是写入 PP 的必要元数据抽象，见[接口 owner](catalyst-catalog.md#physical-write-info-definition)。未引入 Task 数据类型、codec 或提交权威。

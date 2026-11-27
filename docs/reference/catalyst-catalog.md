@@ -585,3 +585,13 @@ SerdeInfo 在构造时保留 STORED AS 与 INPUTFORMAT/OUTPUTFORMAT 不可同时
 StagedTable 真实继承 Table，保留 commitStagedChanges/abortStagedChanges 两抽象方法和 reportDriverMetrics 默认空序列；没有强行加上 SupportsWrite、内部事务状态机或默认 commit/abort 假成功。方法允许 provider 返回空 staged table，源调用方后续 load 路径属于执行范围，此处不伪造对象。source provider 的并发创建/替换/掉表和原子发布责任未安装到 metadata 服务；只定义接口，不创建第二个提交权威。
 
 首个 consumer [AtomicReplaceTableExec](spark-plan.md#atomic-replace-table-definition)的 run 仍 mock；DataSourceV2Utils 只补 commitMetrics 单方法，其非空自定义指标工厂也 mock。上游 StagingInMemoryTableCatalog 与 DataSourceV2SQLSuite 仅核读，未运行；[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)的原型/默认分派/数组与 consumer 断言未编译/运行。
+
+
+<a id="physical-write-info-definition"></a>
+## PhysicalWriteInfo / PhysicalWriteInfoImpl（定义完成）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 PhysicalWriteInfo.java 与 PhysicalWriteInfoImpl.scala 全文：接口仅有 `numPartitions(): Int`，实现为一个字段的 case class，没有构造校验或计数规范化。[接口](../../modules/query/catalyst/include/lemo/catalyst/connector/write/physical_write_info.hpp)与[实现](../../modules/query/catalyst/include/lemo/catalyst/connector/write/physical_write_info_impl.hpp)沿既有 LogicalWriteInfo 的受管描述对象合同，使用唯一 PlanningHeapObject 根、int32_t 字段和 Trace；不属于 SparkPlan，也不计作新增 PP。字段 equality/hash 与 copy 默认值保留；native hash 数值不承诺与 Scala MurmurHash3 数值相同，Scala Product/reflection ABI 没有作为 C++ API 引入。
+
+负数、零及 Int 两端值均按原字段保存，不把它改为 size_t 或提前修正为一个分区。实际源调用 WriteToDataSourceV2Exec.writeWithV2 先把零分区输入换成一个空分区，再以实际 rdd.getNumPartitions 构造此描述；该规范化属于调用方，不属于本类型。核读固定 InMemoryRowLevelOperationTable.TestDeltaBatchWrite 的工厂接收签名；它不验证计数，不能作为值域测试证据。DataSourceV2Suite/DataFrameSuite 的核查没有找到此接口的直接计数断言；本次边界断言依据来自接口和 case class 全文，不声称已运行上游测试。
+
+[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增完整 Int 值域、接口分派、字段值/身份区别、copy 默认与显式零替换的定义断言，未编译/未运行。仅补必要描述抽象；BatchWrite、DataWriterFactory 和提交消息数组接口仍未翻译，没有提交协调、Task writer、commit/abort 或运行支持，也未改动待决的 V2 公共继承。

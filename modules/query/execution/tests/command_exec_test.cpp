@@ -16,6 +16,7 @@
 #include "lemo/execution/datasources/v2/overwrite_by_expression_exec_v1.hpp"
 #include "lemo/catalyst/connector/metric/custom_metric.hpp"
 #include "lemo/catalyst/connector/metric/custom_task_metric.hpp"
+#include "lemo/catalyst/connector/write/physical_write_info_impl.hpp"
 #include <limits>
 #include "lemo/cli/native_subquery_result.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -2406,7 +2407,33 @@ void drop_variable_definition(Borrow<Session> session) {
     check(errors.get_query_context(context).size() == 1, "query context result is a fresh container");
 }
 
+// PhysicalWriteInfo.java has only numPartitions(): Int. The source case class
+// has no non-negative check; the write caller normalizes zero-partition RDDs.
+void physical_write_info_definition() {
+    using Info = c::connector::PhysicalWriteInfo;
+    using Impl = c::connector::PhysicalWriteInfoImpl;
+    static_assert(std::is_abstract_v<Info> && std::is_final_v<Impl>);
+    static_assert(std::is_base_of_v<Info, Impl> && std::is_convertible_v<const Impl *, const e::PlanningHeapObject *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Info &>().num_partitions()), int32_t>);
+    static_assert(!std::is_base_of_v<e::SparkPlan, Impl>);
+    for (int32_t count : {std::numeric_limits<int32_t>::min(), int32_t(-1), int32_t(0), int32_t(1), std::numeric_limits<int32_t>::max()}) {
+        auto info = make<Impl>(count);
+        auto access = e::CurrentAccess::get();
+        auto role = access.cast<const Info>(info);
+        check(role->num_partitions() == count, "physical write info preserves the full source Int domain without normalization");
+        auto copy = info->copy();
+        auto same = make<Impl>(count);
+        check(copy != info && *copy == *info && *same == *info && copy->hash_code() == info->hash_code(),
+            "case field equality is independent of managed identity and copy defaults to original field");
+        const int32_t replacement = count == 0 ? 1 : 0;
+        auto changed = info->copy(replacement);
+        check(changed->num_partitions() == replacement && *changed != *info && info->num_partitions() == count,
+            "copy can explicitly replace the single field, including zero, without mutating original");
+    }
+}
+
 void contracts(){
+    physical_write_info_definition();
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
