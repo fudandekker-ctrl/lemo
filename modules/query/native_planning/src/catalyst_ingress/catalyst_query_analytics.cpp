@@ -49,6 +49,23 @@ bool is_native_aggregate(const std::string &name) {
         "regr_sxx", "regr_syy", "regr_sxy"};
     return functions.count(name)!=0;
 }
+// Only integer literals and range-safe integer Cast chains are frozen here.
+// This is a shape/range proof, not evaluation of arbitrary frame expressions.
+std::optional<int64_t> frozen_row_literal(const Expression &expression) {
+    if (!expression) return {};
+    std::optional<int64_t> value;
+    if (expression->kind==ExpressionKind::Integer && expression->children.empty()) value=expression->integer;
+    else if (expression->kind==ExpressionKind::Cast && expression->children.size()==1)
+        value=frozen_row_literal(expression->children[0]);
+    if (!value) return {};
+    switch (expression->type.kind) {
+    case TypeKind::SmallInt: if (*value<INT16_MIN || *value>INT16_MAX) return {}; break;
+    case TypeKind::Integer: if (*value<INT32_MIN || *value>INT32_MAX) return {}; break;
+    case TypeKind::BigInt: break;
+    default: return {};
+    }
+    return value;
+}
 c::Expression::Ptr row_window_boundary(NativeWindowBoundary boundary, uint64_t offset) {
     auto access = execution::CurrentAccess::get();
     switch (boundary) {
@@ -134,8 +151,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             (ranking && call.arguments.empty() && !call.filter),
             "Catalyst ingress Window requires a canonical ranking, first/last value or native aggregate instruction");
         const bool static_rows=call.frame_unit==NativeWindowFrameUnit::Rows &&
-            call.exclusion==NativeWindowExclusion::NoOthers && !call.start_expression && !call.end_expression &&
-            !call.start_calendar && !call.end_calendar;
+            call.exclusion==NativeWindowExclusion::NoOthers && !call.start_calendar && !call.end_calendar;
         const bool basic_range=call.frame_unit==NativeWindowFrameUnit::Range &&
             call.start==NativeWindowBoundary::UnboundedPreceding &&
             (call.end==NativeWindowBoundary::CurrentRow || call.end==NativeWindowBoundary::UnboundedFollowing) &&
@@ -252,8 +268,26 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         if (!ignores_frame && static_rows) {
             // Preserve the complete signed frame in LP. Backend eligibility
             // (including its current int4 offset domain) is checked later.
+            const auto frozen_count=[&](NativeWindowBoundary boundary,uint64_t legacy,const Expression &offset) {
+                if (!offset) return legacy;
+                require(!legacy && (boundary==NativeWindowBoundary::Preceding || boundary==NativeWindowBoundary::Following),
+                    "Catalyst ingress ROWS expression requires a value boundary without a legacy count");
+                const auto expected=frozen_row_literal(offset);
+                require(expected.has_value(),"Catalyst ingress ROWS requires a frozen integral literal or range-safe Cast");
+                require(*expected>=0,"Catalyst ingress ROWS offset must be nonnegative");
+                const auto native=scalar(offset,{});
+                require(native->foldable() && native->deterministic(),"Catalyst ingress ROWS Cast requires a frozen deterministic input");
+                // Use the real bound Cast, not a host-language conversion.
+                // A provider that changes the proven literal value is refused.
+                const auto value=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(native);
+                require(!value.IsNull() && value.type().IsIntegral() && value.GetValue<int64_t>()==*expected,
+                    "Catalyst ingress ROWS Cast changed its frozen integer value");
+                return static_cast<uint64_t>(*expected);
+            };
+            const auto lower=frozen_count(call.start,call.start_offset,call.start_expression);
+            const auto upper=frozen_count(call.end,call.end_offset,call.end_expression);
             frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RowFrame,
-                row_window_boundary(call.start,call.start_offset),row_window_boundary(call.end,call.end_offset));
+                row_window_boundary(call.start,lower),row_window_boundary(call.end,upper));
             frame=frame->with_native_row_semantics();
             frame=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).bind_window_frame(frame);
             require(frame->check_input_data_types().is_success(),

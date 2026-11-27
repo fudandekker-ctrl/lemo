@@ -380,6 +380,20 @@ int main(){
             rank.function="dense_rank";Handle changed_window(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(changed_window),error.message);check(!lemo_pg_native_signature(window_wire.c_str(),changed_window.get(),&error),"cached window kind changed silently");
             rank.function="count_star";rank.start=1;rank.start_offset=2;Handle frame_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(frame_value),error.message);const std::string frame_wire=lemo_pg_plan_wire(frame_value.get());rank.start_offset=4;
             Handle changed_offset(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(changed_offset) && lemo_pg_native_signature(frame_wire.c_str(),changed_offset.get(),&error),"frame parameter value changed structural signature");
+            {
+                const auto saved_binder_types=compose.native_binder_types;compose.native_binder_types=1;
+                LemoPgExpr literal{LEMO_PG_INTEGER,5,0,0,0,"2",nullptr};const LemoPgExpr *args[]={&literal};
+                LemoPgExpr offset{LEMO_PG_CAST,0,0,0,1,nullptr,args};rank.start_expression=&offset;rank.start_offset=0;
+                Handle typed(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(typed),error.message);
+                const std::string typed_wire=lemo_pg_plan_wire(typed.get());const auto decoded=decode_native_query(typed_wire);
+                const auto &bound=decoded.native_blocks[1].windows[0];
+                check(decoded.native_query_version>=19 && !bound.start_offset && bound.start_expression &&
+                    bound.start_expression->kind==ExpressionKind::Cast && bound.start_expression->type==DataType{TypeKind::BigInt} &&
+                    bound.start_expression->children[0]->integer==2,"PG ROWS ABI retains the typed literal Cast expression carrier");
+                literal.value="3";Handle changed(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);
+                check(bool(changed) && lemo_pg_native_signature(typed_wire.c_str(),changed.get(),&error),"typed ROWS values retain the existing parameter signature contract");
+                rank.start_expression=nullptr;rank.start_offset=4;compose.native_binder_types=saved_binder_types;
+            }
             LemoPgOrder window_order{&id,0,0};rank.orders=1;rank.order=&window_order;rank.frame_unit=2;rank.exclusion=3;
             Handle groups_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(groups_value),error.message);
             const std::string groups_wire=lemo_pg_plan_wire(groups_value.get());check(decode_native_query(groups_wire).native_query_version==11,"extended window ABI version");

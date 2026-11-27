@@ -2041,6 +2041,59 @@ void static_rows_window_lp_ingress(d::Connection &connection) {
         rejects([&]{build_catalyst_query(connection,invalid);},"without exclusion");
     }
 }
+void typed_rows_window_lp_ingress(d::Connection &connection) {
+    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
+    const auto make_query=[&](const Expression &lower,const Expression &upper,const std::string &name="count_star") {
+        auto query=test::scan_query_fixture("typed_rows",source);query.native_query_version=20;
+        NativeQueryWindow call;call.function=name;call.type={name=="avg"?TypeKind::Double:TypeKind::BigInt};
+        if(name!="count_star")call.arguments={test::query_column(query,1,"k")};
+        if(name=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{TypeKind::Integer}));
+        call.order={{test::query_column(query,1,"k"),true,true}};
+        call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
+        call.start_expression=lower;call.end_expression=upper;query.native_blocks[0].windows={call};
+        auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type=call.type;
+        test::query_outputs(query,{{"v",marker}});return query;
+    };
+    const auto frame_of=[](const c::LogicalPlan::Ptr &plan) {
+        execution::PlanningBorrow<const c::SpecifiedWindowFrame> frame;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto window=planning_cast<const c::Window>(node)) {
+                const auto alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
+                const auto expression=planning_cast<const c::WindowExpression>(alias->child());
+                frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+            }
+        });return frame;
+    };
+    const std::vector<std::pair<Expression,int64_t>> offsets{
+        {integer_expression(0),0},{integer_expression(2),2},
+        {integer_expression(int64_t(INT32_MAX)+7),int64_t(INT32_MAX)+7},{integer_expression(INT64_MAX),INT64_MAX},
+        {cast_expression(integer_expression(2),{TypeKind::Integer}),2},
+        {cast_expression(cast_expression(cast_expression(integer_expression(2),{TypeKind::SmallInt}),{TypeKind::Integer}),{TypeKind::BigInt}),2}};
+    for(const auto &offset:offsets) {
+        auto query=make_query(offset.first,integer_expression(3));
+        query=decode_native_query(encode_native_query(query));
+        check(query.native_blocks[0].windows[0].start_expression && !query.native_blocks[0].windows[0].start_offset,"typed ROWS codec retains the original expression carrier");
+        const auto plan=build_catalyst_query(connection,query);const auto frame=frame_of(plan);
+        const auto lower=frame?planning_cast<const c::Literal>(frame->lower()):execution::PlanningBorrow<const c::Literal>{};
+        const auto upper=frame?planning_cast<const c::Literal>(frame->upper()):execution::PlanningBorrow<const c::Literal>{};
+        check(frame && frame->native_rows_allow_empty() && frame->resolved() && lower && upper && lower->data_type()==d::LogicalType::BIGINT &&
+            lower->value().GetValue<int64_t>()==-offset.second && upper->value().GetValue<int64_t>()==3,"typed ROWS becomes exact signed BIGINT standard boundaries without int4 narrowing");
+    }
+    for(const auto *name:{"avg","first_value","last_value","nth_value"}) {
+        const auto plan=build_catalyst_query(connection,make_query(cast_expression(integer_expression(2),{TypeKind::Integer}),integer_expression(3),name));
+        check(plan->resolved() && frame_of(plan)->native_rows_allow_empty(),"typed offsets share the existing aggregate and value Window frame path");
+    }
+    for(const auto &bad:std::vector<Expression>{null_expression({TypeKind::BigInt}),arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1)),
+            cast_expression(integer_expression(int64_t(INT32_MAX)+1),{TypeKind::Integer})}) {
+        rejects([&]{(void)build_catalyst_query(connection,make_query(bad,integer_expression(1)));},"frozen integral literal");
+    }
+    rejects([&]{(void)build_catalyst_query(connection,make_query(integer_expression(-1),integer_expression(1)));},"offset must be nonnegative");
+    auto reversed=make_query(integer_expression(3),integer_expression(1));reversed.native_blocks[0].windows[0].start=NativeWindowBoundary::Following;
+    const auto empty=frame_of(build_catalyst_query(connection,reversed));
+    check(empty && empty->comparison_matches_input() && empty->native_comparison()->greater,"typed ROWS retains a reversed empty frame");
+    auto dynamic=make_query(integer_expression(1),integer_expression(1));dynamic.native_blocks[0].windows[0].start_expression=test::query_column(dynamic,1,"k");
+    rejects([&]{(void)build_catalyst_query(connection,dynamic);},"frozen integral literal");
+}
 void frozen_range_window_lp_ingress(d::Connection &connection) {
     using B=NativeWindowBoundary;
     const auto decimal=[](const std::string &text) -> Expression {
@@ -5201,7 +5254,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"merged_join_columns",merged_join_columns},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"lateral_lp_ingress",lateral_lp_ingress},{"lateral_values_lp_ingress",lateral_values_lp_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;
