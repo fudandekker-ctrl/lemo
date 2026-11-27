@@ -1736,6 +1736,13 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto collection = compile_child(element->left());
         auto extraction = compile_child(element->right());
         result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slots);
+    } else if (auto join = access.cast<const c::ArrayJoin>(expression)) {
+        if (!join->resolved() || !join->check_input_data_types().is_success())
+            throw std::invalid_argument("ArrayJoin requires prepared string array and controls");
+        auto array = compile_child(join->array());
+        auto delimiter = compile_child(join->delimiter());
+        auto replacement = join->null_replacement() ? compile_child(join->null_replacement()) : d::unique_ptr<d::Expression>{};
+        result = bind_native_array_join(connection_, std::move(array), std::move(delimiter), std::move(replacement), scope.slots);
     } else if (auto repeat = access.cast<const c::ArrayRepeat>(expression)) {
         if (!repeat->resolved() || !repeat->check_input_data_types().is_success())
             throw std::invalid_argument("ArrayRepeat requires an element and prepared INTEGER count");

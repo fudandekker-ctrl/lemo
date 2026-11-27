@@ -23,6 +23,41 @@
 #include "lemo/catalyst/expressions/predicates.hpp"
 
 namespace lemo::catalyst {
+// Fixed Spark ArrayJoin.eval; optional replacement is a real third child.
+class ArrayJoin final : public InputTypesExpression<Expression> {
+    using Shape = InputTypesExpression<Expression>;
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<ArrayJoin>;
+    static Prepared prepare(PlanningOwnerAccess &, Ptr array, Ptr delimiter, Ptr replacement = {});
+public:
+    ArrayJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    Ptr array() const { return children()[0]; }
+    Ptr delimiter() const { return children()[1]; }
+    Ptr null_replacement() const { return children().size() == 3 ? children()[2] : Ptr{}; }
+    InputTypes input_types() const override;
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override;
+    TypeAnnotationsPtr type_annotations() const override;
+    bool nullable() const override;
+    bool foldable() const override;
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "ArrayJoin"; }
+    std::string pretty_name() const override { return "array_join"; }
+    std::string arg_string(size_t fields) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children) const override;
+private:
+    const Fields fields_;
+};
 // Fixed Spark ArrayRemove; comparison types have already been prepared.
 class ArrayRemove final : public InputTypesExpression<BinaryExpression> {
     using Shape = InputTypesExpression<BinaryExpression>;

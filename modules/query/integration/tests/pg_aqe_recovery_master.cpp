@@ -60,6 +60,7 @@ struct Recovery {
 
     std::shared_ptr<const ExecutionPlanSnapshot> installed_result;
     std::optional<uint32_t> shared_producer;
+    size_t result_preparations = 0;
 
     void report_installed_branches(const ExecutionPlanSnapshot &base, const ExecutionPlanSnapshot &installed) {
         const auto ready = root / "aqe-post-install-ready";
@@ -77,12 +78,13 @@ struct Recovery {
         }
         for (const auto &[producer, branches] : readers) {
             if (branches.size() != 2) continue;
-            if (scenario == PgAqeScenario::ResultRetentionLoss || scenario == PgAqeScenario::ResultReadLoss) {
+            if (scenario == PgAqeScenario::ResultRetentionLoss || scenario == PgAqeScenario::ResultReadLoss ||
+                    scenario == PgAqeScenario::SiblingOrder) {
                 shared_producer = producer;
                 for (const auto &stage : installed.plan().stages)
                     if (branches.count(stage.id))
                         for (const auto &task : stage.tasks) this->branches[stage.id].insert(task.id);
-                return;
+                if (scenario != PgAqeScenario::SiblingOrder) return;
             }
             const auto temporary = root / "aqe-post-install-ready.tmp";
             std::ofstream out(temporary);
@@ -209,6 +211,17 @@ public:
     std::unique_ptr<SourceAdaptiveRevision> prepare(e::PlanningOwnerAccess &access,
             NativeAdaptiveSparkPlanExec::NativePtr controller, std::shared_ptr<const ExecutionPlanSnapshot> base,
             uint32_t stage, uint32_t parallelism) override {
+        if (recovery_->scenario == PgAqeScenario::SiblingOrder && recovery_->installed_result &&
+                stage == recovery_->installed_result->plan().result_stage) {
+            for (const auto &[branch, tasks] : recovery_->branches) {
+                const auto selected = recovery_->selected.find(branch);
+                require(selected != recovery_->selected.end(), "AQE prepared Result before both branches materialized");
+                std::set<uint32_t> materialized;
+                for (const auto &id : selected->second->statistics.selected) materialized.insert(id.task_id);
+                require(materialized == tasks, "AQE prepared Result with incomplete branch materialization");
+            }
+            ++recovery_->result_preparations;
+        }
         return next_->prepare(access, controller, std::move(base), stage, parallelism);
     }
     bool validate_prepared(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
@@ -231,7 +244,8 @@ public:
         next_->finish(access, controller, base, proposed, installed);
         if (recovery_->scenario == PgAqeScenario::PostInstallCancel) {
             if (installed) recovery_->report_installed_branches(*base, *proposed);
-        } else if (recovery_->scenario == PgAqeScenario::ResultRetentionLoss || recovery_->scenario == PgAqeScenario::ResultReadLoss) {
+        } else if (recovery_->scenario == PgAqeScenario::ResultRetentionLoss ||
+                recovery_->scenario == PgAqeScenario::ResultReadLoss || recovery_->scenario == PgAqeScenario::SiblingOrder) {
             if (installed && !recovery_->installed_result) {
                 recovery_->report_installed_branches(*base, *proposed);
                 require(recovery_->shared_producer.has_value(), "installed Result fixture needs two fresh shared Shuffle readers");
@@ -336,7 +350,7 @@ public:
         }
         require(recovery_->scenario != PgAqeScenario::InstallCancel && recovery_->scenario != PgAqeScenario::PostInstallCancel,
             "cancelled PG graph published a result");
-        if (recovery_->scenario == PgAqeScenario::ResultReadLoss) {
+        if (recovery_->scenario == PgAqeScenario::ResultReadLoss || recovery_->scenario == PgAqeScenario::SiblingOrder) {
             require(recovery_->installed_result && result.remote_files.size() > 1,
                 "read failure fixture needs installed graph and multiple held Result partitions");
             const auto &plan = recovery_->installed_result->plan();
@@ -355,6 +369,19 @@ public:
                 }
             }
             require(selected == expected, "read failure fixture requires both branches and shared Shuffle to finish");
+            if (recovery_->scenario == PgAqeScenario::SiblingOrder) {
+                require(recovery_->result_preparations > 0, "fixture did not observe the installed Result AQE preparation");
+                size_t expected_tasks = 0;
+                for (const auto &[stage, tasks] : expected) {
+                    (void)stage;
+                    expected_tasks += tasks.size();
+                }
+                require(selected_tasks == expected_tasks, "fixture contains an unexpected selected Stage or duplicate task");
+                std::cout << "PG_SHARED_GRAPH_SIBLING_ORDER query=" << coordinator.query_id()
+                    << " result_stage=" << plan.result_stage << " preparations=" << recovery_->result_preparations
+                    << " selected_tasks=" << selected_tasks << std::endl;
+                return result;
+            }
             std::cout << "PG_SHARED_GRAPH_RESULT_READ query=" << coordinator.query_id()
                 << " result_stage=" << recovery_->installed_result->plan().result_stage
                 << " shuffle_stage=" << *recovery_->shared_producer << " selected_tasks=" << selected_tasks << std::endl;
