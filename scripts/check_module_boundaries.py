@@ -21,6 +21,8 @@ ALLOWED = {
     "protocol": {"protocol", "common", "transport", "storage"},
     "protocol_wire": {"protocol_wire", "protocol", "common", "transport"},
     "metadata_model": {"metadata_model", "common"},
+    "compilation": {"compilation", "plan", "common"},
+    "physical_compilation": {"physical_compilation", "compilation", "plan", "common"},
     "plan": {"plan", "common", "protocol", "storage", "duckdb"},
     "result": {"result", "common", "protocol", "executor", "transport"},
     "executor": {"executor", "common", "duckdb"},
@@ -35,7 +37,7 @@ ALLOWED = {
     "storage_formats": {"storage_formats", "storage", "common", "executor"},
     "storage": {"storage", "common", "executor"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
-    "master": {"cluster", "result", "master", "plan", "common", "protocol", "storage", "transport", "executor", "scheduler"},
+    "master": {"compilation", "cluster", "result", "master", "plan", "common", "protocol", "storage", "transport", "executor", "scheduler"},
     "worker": {"result", "worker", "client", "common", "protocol", "storage", "transport", "executor", "native_planning", "duckdb", "rdd"},
     "catalog": {"catalog", "common", "storage", "transport"},
     "table": {"table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
@@ -57,6 +59,8 @@ for module in ("client", "master", "worker", "storage"):
     ALLOWED[module].add("protocol_wire")
 INCLUDE = re.compile(r'^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>)', re.MULTILINE)
 MODULES = {
+    "compilation": Path("modules/query/compilation"),
+    "physical_compilation": Path("modules/query/lowering/physical"),
     "planning_owner": Path("modules/foundation/planning_memory/owner"),
     "planning_heap": Path("modules/foundation/planning_memory/heap"),
     "query_protocol": Path("modules/query/api/protocol"),
@@ -308,6 +312,31 @@ def main():
                 errors.append(f"pure value contract reaches client/wire adapter: {source.relative_to(ROOT)}: {name}")
             if target.is_relative_to(ROOT) and target.is_file():
                 pending.append(target)
+    # Compilation APIs/implementations cannot acquire runtime role headers,
+    # including through a private relative include or a compatibility aggregate.
+    pending = [path for module in ("compilation", "physical_compilation")
+               for subtree in ("src", "include")
+               for path in (ROOT / MODULES[module] / subtree).rglob("*")
+               if path.is_file() and path.suffix in SOURCE_SUFFIXES]
+    seen = set()
+    runtime_root = ROOT / MODULES["master"]
+    forbidden_compiler_headers = {"lemo/transport/client.hpp", "lemo/transport/server.hpp",
+        "lemo/transport/grpc.hpp", "lemo/transport/value_wire.hpp", "lemo/executor/executor.hpp"}
+    while pending:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        text = source.read_text()
+        if re.search(r'#\s*include\s*[<"](?:grpc|google/protobuf|[^">]*\.pb\.h)', text):
+            errors.append(f"static physical compiler reaches RPC header: {source.relative_to(ROOT)}")
+        for name in includes(text):
+            target = include_target(source, name)
+            if (target.is_relative_to(runtime_root) or name in forbidden_compiler_headers or
+                    name.startswith(("lemo/worker/", "lemo/catalog/", "lemo/execution/", "lemo/native_planning/"))):
+                errors.append(f"static physical compiler reaches runtime/adapter header: {source.relative_to(ROOT)}: {name}")
+            if target.is_relative_to(ROOT) and target.is_file():
+                pending.append(target)
     # The legacy model/codecs are independent of Catalog roles and engine IO.
     # Resolve targets rather than comparing spelling so relative edges count.
     entries = [ROOT / "modules/catalog/model/include/lemo/catalog/catalog_model.hpp",
@@ -374,7 +403,7 @@ def main():
                 pending.append(target)
     # The normal Stage compiler and fragment executor must stay independent of
     # operation-specific compatibility payloads. Dispatch/codec adapters own them.
-    for name in ("modules/query/runtime/master/src/planning/physical_stages.cpp", "modules/query/runtime/master/src/planning/output.cpp", str(WORKER / "src/fragment_execution.cpp")):
+    for name in ("modules/query/lowering/physical/src/physical_stages.cpp", "modules/query/lowering/physical/src/output.cpp", str(WORKER / "src/fragment_execution.cpp")):
         source = ROOT / name
         text = source.read_text()
         if re.search(r"(?:\.|->)legacy\b|\blocal_sql\b", text):

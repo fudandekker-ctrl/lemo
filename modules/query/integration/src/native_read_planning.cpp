@@ -23,7 +23,7 @@
 #include "lemo/cli/native_result_stage.hpp"
 #include "lemo/cli/planning_request_context.hpp"
 #include "lemo/master/query_service.hpp"
-#include "lemo/master/planning.hpp"
+#include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/fixed_input.hpp"
 #include "lemo/native_planning/query.hpp"

@@ -6,7 +6,7 @@
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/master/query_service.hpp"
-#include "lemo/master/planning.hpp"
+#include "lemo/compilation/table_output.hpp"
 #include "lemo/table/internal.hpp"
 #include "lemo/transaction/internal.hpp"
 #include "lemo/storage/immutable_file.hpp"

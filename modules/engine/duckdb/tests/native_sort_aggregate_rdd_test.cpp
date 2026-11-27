@@ -4,7 +4,7 @@
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/duckdb/types.hpp"
-#include "../../../query/runtime/master/src/planning/physical_compilation.hpp"
+#include "../../../query/lowering/physical/src/physical_compilation.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>

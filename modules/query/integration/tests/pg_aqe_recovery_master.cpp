@@ -4,7 +4,7 @@
 #include "lemo/cli/sql_execution.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "lemo/master/materialization.hpp"
-#include "lemo/master/planning.hpp"
+#include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/master/plan_comparison.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/native_planning/analysis.hpp"
@@ -58,6 +58,9 @@ struct Recovery {
     bool replayed = false;
     std::map<uint32_t, std::set<uint32_t>> branches;
 
+    std::shared_ptr<const ExecutionPlanSnapshot> installed_result;
+    std::optional<uint32_t> shared_producer;
+
     void report_installed_branches(const ExecutionPlanSnapshot &base, const ExecutionPlanSnapshot &installed) {
         const auto ready = root / "aqe-post-install-ready";
         if (fs::exists(ready)) return;
@@ -74,6 +77,13 @@ struct Recovery {
         }
         for (const auto &[producer, branches] : readers) {
             if (branches.size() != 2) continue;
+            if (scenario == PgAqeScenario::ResultRetentionLoss || scenario == PgAqeScenario::ResultReadLoss) {
+                shared_producer = producer;
+                for (const auto &stage : installed.plan().stages)
+                    if (branches.count(stage.id))
+                        for (const auto &task : stage.tasks) this->branches[stage.id].insert(task.id);
+                return;
+            }
             const auto temporary = root / "aqe-post-install-ready.tmp";
             std::ofstream out(temporary);
             out << installed.query() << ' ' << producer;
@@ -84,6 +94,33 @@ struct Recovery {
             fs::rename(temporary, ready);
             return;
         }
+    }
+
+    bool remove_worker_output(const ResultManifest &manifest, const OutputFile &file) const {
+        for (const auto *worker : {"worker", "native-worker"}) {
+            for (const auto &session : fs::directory_iterator(root / worker)) {
+                const auto path = session.path() / "tasks" / remote_task_key(manifest.identity) /
+                    "output" / output_file_name(file.port, file.partition);
+                if (!fs::is_regular_file(path)) continue;
+                require(fs::remove(path), "could not remove selected Worker output");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void lose_result(const Materialization &current) {
+        if (!installed_result || removed || current.statistics.stage_id != installed_result->plan().result_stage) return;
+        require(current.statistics.selected.size() > 1, "retention fixture requires multiple selected Result partitions");
+        for (const auto &manifest : current.blocks.producers) {
+            for (const auto &file : manifest->outputs) {
+                if (file.port != installed_result->plan().result_port || !file.rows || !file.bytes) continue;
+                if (!remove_worker_output(*manifest, file)) continue;
+                removed = manifest->identity;
+                return;
+            }
+        }
+        throw std::runtime_error("installed Result has no removable nonempty Worker output");
     }
 
     void lose_output(const ExecutionPlan &base, const ExecutionPlan &installed) {
@@ -130,18 +167,11 @@ struct Recovery {
                         return false;
                     };
                     if (!std::all_of(consumers.begin(), consumers.end(), reads_file)) continue;
-                    for (const auto *worker : {"worker", "native-worker"}) {
-                        for (const auto &session : fs::directory_iterator(root / worker)) {
-                            const auto path = session.path() / "tasks" / remote_task_key(manifest->identity) /
-                                "output" / output_file_name(file.port, file.partition);
-                            if (!fs::is_regular_file(path)) continue;
-                            require(fs::remove(path), "could not remove selected shared Shuffle output");
-                            removed = manifest->identity;
-                            for (const auto *stage : consumers)
-                                for (const auto &task : stage->tasks) branches[stage->id].insert(task.id);
-                            return;
-                        }
-                    }
+                    if (!remove_worker_output(*manifest, file)) continue;
+                    removed = manifest->identity;
+                    for (const auto *stage : consumers)
+                        for (const auto &task : stage->tasks) branches[stage->id].insert(task.id);
+                    return;
                 }
             }
             throw std::runtime_error("retained shared Shuffle has no selected file-backed output");
@@ -201,6 +231,12 @@ public:
         next_->finish(access, controller, base, proposed, installed);
         if (recovery_->scenario == PgAqeScenario::PostInstallCancel) {
             if (installed) recovery_->report_installed_branches(*base, *proposed);
+        } else if (recovery_->scenario == PgAqeScenario::ResultRetentionLoss || recovery_->scenario == PgAqeScenario::ResultReadLoss) {
+            if (installed && !recovery_->installed_result) {
+                recovery_->report_installed_branches(*base, *proposed);
+                require(recovery_->shared_producer.has_value(), "installed Result fixture needs two fresh shared Shuffle readers");
+                recovery_->installed_result = proposed;
+            }
         } else if (recovery_->scenario != PgAqeScenario::ShuffleLoss) {
             require(!installed, "PG rejection fixture unexpectedly installed a candidate");
             if (proposed == recovery_->rejected) ++recovery_->rejection_receipts;
@@ -226,6 +262,13 @@ public:
     DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition definition,
             QueryResultDelivery delivery) override {
         const auto original = definition.plan;
+        if (recovery_->scenario == PgAqeScenario::ResultRetentionLoss) {
+            require(delivery == QueryResultDelivery::RemotePartitions, "fixture needs actual Worker retention");
+            coordinator.attach_observed_materialization([recovery = recovery_](AdaptiveMaterializationObserver &,
+                    const std::shared_ptr<const Materialization> &current) {
+                recovery->lose_result(*current);
+            });
+        }
         if (recovery_->scenario == PgAqeScenario::ShuffleLoss) {
             coordinator.attach_observed_materialization([recovery = recovery_](AdaptiveMaterializationObserver &observer,
                     const std::shared_ptr<const Materialization> &current) {
@@ -293,6 +336,65 @@ public:
         }
         require(recovery_->scenario != PgAqeScenario::InstallCancel && recovery_->scenario != PgAqeScenario::PostInstallCancel,
             "cancelled PG graph published a result");
+        if (recovery_->scenario == PgAqeScenario::ResultReadLoss) {
+            require(recovery_->installed_result && result.remote_files.size() > 1,
+                "read failure fixture needs installed graph and multiple held Result partitions");
+            const auto &plan = recovery_->installed_result->plan();
+            std::map<uint32_t, std::set<uint32_t>> expected = recovery_->branches, selected;
+            for (const auto &stage : plan.stages)
+                if (stage.id == *recovery_->shared_producer || stage.id == plan.result_stage)
+                    for (const auto &task : stage.tasks) expected[stage.id].insert(task.id);
+            size_t selected_tasks = 0;
+            for (const auto &attempt : coordinator.attempts()) {
+                const auto &id = attempt.identity;
+                if (id.query_id != coordinator.query_id()) continue;
+                require(id.attempt_id == 0, "read failure fixture requires an unretried published graph");
+                if (attempt.state == "selected") {
+                    ++selected_tasks;
+                    if (expected.count(id.stage_id)) selected[id.stage_id].insert(id.task_id);
+                }
+            }
+            require(selected == expected, "read failure fixture requires both branches and shared Shuffle to finish");
+            std::cout << "PG_SHARED_GRAPH_RESULT_READ query=" << coordinator.query_id()
+                << " result_stage=" << recovery_->installed_result->plan().result_stage
+                << " shuffle_stage=" << *recovery_->shared_producer << " selected_tasks=" << selected_tasks << std::endl;
+            return result;
+        }
+        if (recovery_->scenario == PgAqeScenario::ResultRetentionLoss) {
+            require(recovery_->removed && recovery_->installed_result, "no installed Result output was removed");
+            const auto &lost = *recovery_->removed;
+            const auto &plan = recovery_->installed_result->plan();
+            std::map<uint32_t, std::set<uint32_t>> expected = recovery_->branches, selected;
+            for (const auto &stage : plan.stages)
+                if (stage.id == *recovery_->shared_producer || stage.id == plan.result_stage)
+                    for (const auto &task : stage.tasks) expected[stage.id].insert(task.id);
+            auto replacement = lost;
+            ++replacement.attempt_id;
+            size_t retries = 0;
+            bool invalidated = false;
+            for (const auto &attempt : coordinator.attempts()) {
+                const auto &id = attempt.identity;
+                if (id.query_id != lost.query_id) continue;
+                if (id.attempt_id > 0) {
+                    require(id == replacement && attempt.state == "selected", "unexpected retry during Result retention");
+                    ++retries;
+                }
+                if (id == lost && attempt.state == "invalidated")
+                    invalidated = attempt.detail == "final result retention unavailable; DAGScheduler resubmission";
+                if (attempt.state == "selected" && expected.count(id.stage_id))
+                    selected[id.stage_id].insert(id.task_id);
+            }
+            require(invalidated && retries == 1 && selected == expected,
+                "Result retention must replace only the unavailable partition and preserve both branches and shared Shuffle");
+            require(std::none_of(result.remote_files.begin(), result.remote_files.end(),
+                        [&](const auto &file) { return file.identity == lost; }) &&
+                    std::any_of(result.remote_files.begin(), result.remote_files.end(),
+                        [&](const auto &file) { return file.identity == replacement; }),
+                "delivered Result lacks its replacement or still references the removed Attempt");
+            std::cout << "PG_SHARED_GRAPH_RESULT_RETENTION result_retries=1 branches=2 shuffle_retries=0"
+                << " stage=" << lost.stage_id << " task=" << lost.task_id << " query=" << lost.query_id << std::endl;
+            return result;
+        }
         if (recovery_->scenario != PgAqeScenario::ShuffleLoss) {
             require(recovery_->rejected && recovery_->rejection_receipts == 1,
                 "expected one rejected graph installation receipt");

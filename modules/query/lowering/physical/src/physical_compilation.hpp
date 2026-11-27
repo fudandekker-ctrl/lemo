@@ -1,6 +1,6 @@
 #pragma once
 
-#include "lemo/master/execution_regions.hpp"
+#include "lemo/compilation/execution_regions.hpp"
 
 namespace lemo::physical::compilation {
 class CompiledExecutionPlan;

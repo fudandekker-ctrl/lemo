@@ -2,6 +2,7 @@
 from collections import Counter
 import json
 import re
+import shlex
 import struct
 import threading
 import time
@@ -165,7 +166,112 @@ def _cancel_after_install(client, endpoint, root, gate):
     print('PASS PG post-install cancellation: 57014, no result, Workers drained, late success ignored, zero dispatches or Shuffle recomputations after cancellation', flush=True)
 
 
-def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False, completion_gate=None):
+def _check_result_read_loss(client, db, root, endpoint, previous, execute, reference):
+    from grpc_transport import call, channel
+
+    def worker_executions():
+        with channel(endpoint) as connection:
+            members = call(connection, 'Cluster', 'Members').members
+        assert len(members) == 2 and all(member.state == 'alive' for member in members), members
+        totals = {}
+        for member in members:
+            with channel(f'{member.endpoint.host}:{member.endpoint.port}') as connection:
+                assert call(connection, 'Transport', 'Health').incarnation == member.incarnation
+                totals[member.incarnation] = call(connection, 'Transport', 'Stats').executions
+        return totals
+
+    rows, errors, _, kind = client.read_until(b's')
+    assert not errors and kind == b's' and len(rows) == 1, (rows, errors, kind)
+    manifests = list((root / 'result-diagnostics').glob('*/result-remote.txt'))
+    assert len(manifests) == 1, manifests
+    header, identity, *entries = manifests[0].read_text().splitlines()
+    query_id, count = shlex.split(identity)
+    assert header == 'LEMO_REMOTE_RESULT 1' and len(entries) == int(count) >= 2
+    result_stage = None
+    paths = []
+    for entry in entries:
+        stage, _, attempt, _, _, incarnation, key, size, _ = shlex.split(entry)
+        if result_stage is None:
+            result_stage = stage
+        assert stage == result_stage and attempt == '0', entry
+        assert re.fullmatch(r'[a-zA-Z0-9-]+', key) and re.fullmatch(r'[a-zA-Z0-9-]+', incarnation), entry
+        candidates = [root / worker / ('session-' + incarnation) / 'results' / (key + '.parquet')
+                      for worker in ('worker', 'native-worker')]
+        matching = [path for path in candidates if path.is_file() and path.stat().st_size == int(size)]
+        assert len(matching) == 1, candidates
+        paths.append(matching[0])
+
+    first_partition = [[None if value is None else str(value) for value in row]
+                       for row in db.execute('SELECT * FROM read_parquet(?)', [str(paths[0])]).fetchall()]
+    assert first_partition and Counter(map(tuple, first_partition)) <= Counter(map(tuple, reference))
+    if len(first_partition) > 1:
+        client.socket.sendall(execute(len(first_partition) - 1) + packet(b'H'))
+        remaining, errors, _, kind = client.read_until(b's')
+        assert not errors and kind == b's', (remaining, errors, kind)
+        rows.extend(remaining)
+    assert Counter(map(tuple, rows)) == Counter(map(tuple, first_partition)), rows
+
+    def query_events(path):
+        complete, _, _ = path.read_text().rpartition('\n')
+        records = (json.loads(line) for line in complete.splitlines() if line.startswith('{'))
+        return [event for event in records if event.get('query_id') == query_id]
+
+    def dispatches():
+        return [event for event in query_events(root / 'master' / 'logs' / 'scheduling.log')
+                if event['event'] == 'dispatch']
+
+    log = root / 'coordinator.log'
+    proof = re.search(rf'^PG_SHARED_GRAPH_RESULT_READ query={query_id} result_stage={result_stage} '
+                      r'shuffle_stage=\d+ selected_tasks=(\d+)$', log.read_text(), re.MULTILINE)
+    assert proof, log.read_text()
+    selected_count = int(proof[1])
+    deadline = time.monotonic() + 5
+    while True:
+        initial_dispatches = dispatches()
+        identities = {(event['stage_id'], event['task_id'], event['attempt_id']) for event in initial_dispatches}
+        if len(identities) == selected_count:
+            break
+        assert time.monotonic() < deadline, (selected_count, identities)
+        time.sleep(.02)
+    initial_executions = worker_executions()
+
+    # Corrupt the next retained partition in place. It remains present so
+    # cleanup must remove even the failed partition's lease artifact.
+    paths[1].write_bytes(b'')
+    client.socket.sendall(execute(0) + packet(b'H'))
+    repeated, errors, _, kind = client.read_until(b's')
+    assert not repeated and kind == b'E' and len(errors) == 1 and errors[0]['C'] == '08006', (repeated, errors, kind)
+    assert 'retained result fingerprint differs' in errors[0]['M'], errors
+    client.socket.sendall(packet(b'S'))
+    trailing, sync_errors, _, kind = client.read_until(b'Z')
+    assert not trailing and not sync_errors and kind == b'Z', (trailing, sync_errors, kind)
+
+    deadline = time.monotonic() + 20
+    while True:
+        events = query_events(log)
+        released = [event for event in events if event['event'] == 'query_released']
+        if released and not any(path.exists() for path in paths):
+            break
+        assert time.monotonic() < deadline, (events, [str(path) for path in paths if path.exists()])
+        time.sleep(.02)
+
+    for name in ('result_cursor_opened', 'result_fetch_failed', 'result_cursor_closed', 'query_released'):
+        assert sum(event['event'] == name for event in events) == 1, (name, events)
+    assert not any(event['event'] == 'remote_result_release_unconfirmed' for event in events), events
+    published = [event for event in events if event['event'] == 'query_state' and event['state'] == 'succeeded']
+    assert len(published) == 1, events
+    assert next(event for event in events if event['event'] == 'result_fetch_failed')['sqlstate'] == '08006'
+    final_dispatches = dispatches()
+    assert final_dispatches == initial_dispatches, (initial_dispatches, final_dispatches)
+    assert worker_executions() == initial_executions, initial_executions
+    observed = set(observe_queries(endpoint)) - previous
+    assert observed == {manifests[0].parent.name}, observed
+    assert client.query('SELECT 1')[:2] == ([['1']], [])
+    print(f'PASS PG Result read loss: {len(rows)} rows before failure, SQLSTATE 08006, '
+          f'no replay or task retries, cursor closed and {len(paths)} Result holds removed', flush=True)
+
+
+def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False, completion_gate=None, result_retention=False, result_read_loss=False):
     aggregates = 'count(*),count(r.amount)' if shared else 'count(*)'
     sql = (f'SELECT l.amount,{aggregates} FROM business.orders l JOIN business.orders r '
            'ON l.user_id=r.user_id ' + ('' if shared else 'WHERE r.amount IS NOT NULL ') +
@@ -186,8 +292,13 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     portal = b'shared_graph'
     parse = b'shared_graph\0' + sql.encode() + b'\0' + struct.pack('!H', 0)
     bind = portal + b'\0shared_graph\0' + struct.pack('!HHH', 0, 0, 0)
+    def execute(rows):
+        return packet(b'E', portal + b'\0' + struct.pack('!I', rows))
+
     client.socket.sendall(packet(b'P', parse) + packet(b'B', bind) +
-                          packet(b'E', portal + b'\0' + struct.pack('!I', 0)) + packet(b'H'))
+                          execute(1 if result_read_loss else 0) + packet(b'H'))
+    if result_read_loss:
+        return _check_result_read_loss(client, db, root, endpoint, previous, execute, reference)
     if completion_gate is not None:
         return _cancel_after_install(client, endpoint, root, completion_gate)
     if cancel:
@@ -227,6 +338,38 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     assert any(stage.startswith('format 26 ') and
                '\nrequired_task_protocol 86\n' in stage
                for stage in plan.split(' native_fragment\n')[1:]), plan
+    if result_retention:
+        # The Execute reader stopped at the first CommandComplete. Drain the
+        # Portal through ReadyForQuery and reject any second delivery.
+        client.socket.sendall(packet(b'S'))
+        while True:
+            kind = client.receive(1)
+            size = struct.unpack('!I', client.receive(4))[0] - 4
+            payload = client.receive(size)
+            assert kind not in (b'C', b'D', b'E', b's'), (kind, payload)
+            if kind == b'Z':
+                break
+        log = (root / 'coordinator.log').read_text()
+        recovery_line = re.search(r'^PG_SHARED_GRAPH_RESULT_RETENTION result_retries=1 branches=2 shuffle_retries=0 '
+                                  r'stage=(\d+) task=(\d+) query=(\w+)$', log, re.MULTILINE)
+        assert recovery_line, log
+        stage, task, query_id = recovery_line.groups()
+        deadline = time.monotonic() + 5
+        while True:
+            complete, _, _ = (root / 'coordinator.log').read_text().rpartition('\n')
+            records = [json.loads(line) for line in complete.splitlines() if line.startswith('{')]
+            events = [event for event in records if event.get('query_id') == query_id]
+            publications = [event for event in events
+                            if event['event'] == 'query_state' and event['state'] == 'succeeded']
+            cursors = [event for event in events if event['event'] == 'result_cursor_opened']
+            assert len(publications) <= 1 and len(cursors) <= 1, events
+            if publications and cursors:
+                break
+            assert time.monotonic() < deadline, events
+            time.sleep(.02)
+        print(f'PASS PG Result retention: stage={stage} task={task} retried once, one publication, '
+              f'{len(rows)} rows match DuckDB, both branches and shared Shuffle retained', flush=True)
+        return
     if recovery:
         assert 'PG_SHARED_GRAPH_RECOVERY map_retries=1 selected_branches=2 stale_invalidations_replayed=1' in (root / 'coordinator.log').read_text()
         print('PASS PG shared Shuffle graph recovery: one map retry, stale invalidation ignored, both branches selected, DuckDB row bags match', flush=True)
@@ -282,6 +425,11 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
         assert 'PG_SHARED_GRAPH_REJECTION rejected=1 original_tasks_selected=1 retries=0' in (root / 'coordinator.log').read_text()
         print('PASS PG rejected graph: both original branches selected, zero retries, DuckDB row bags match', flush=True)
         return
+    if case == 'spark-shared-branches-result-read-loss':
+        query('SET lemo.query_result_batch_rows=1')
+        return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, result_read_loss=True)
+    if case == 'spark-shared-branches-result-retention':
+        return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, result_retention=True)
     if case == 'spark-shared-branches-recovery':
         return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, recovery=True)
     if case in ('spark-ordered-region', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches'):

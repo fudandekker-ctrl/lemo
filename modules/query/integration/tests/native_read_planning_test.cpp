@@ -21,7 +21,7 @@
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/master/query_service.hpp"
-#include "lemo/master/planning.hpp"
+#include "lemo/compilation/adaptive_plan.hpp"
 #include "lemo/master/coordinator.hpp"
 #include "lemo/execution/spark_optimizer.hpp"
 #include "lemo/spark_task/native_rdd.hpp"

@@ -1,5 +1,5 @@
 #include "lemo/cli/native_source_replan.hpp"
-#include "lemo/master/planning.hpp"
+#include "lemo/master/adaptive_planning.hpp"
 #include "lemo/plan/comparison.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/rdd/map_output_statistics.hpp"

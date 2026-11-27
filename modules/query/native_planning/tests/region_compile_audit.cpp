@@ -1,10 +1,9 @@
 #include "lemo/cli/query_planning.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
 #include "lemo/native_planning/physical.hpp"
-#include "lemo/master/planning.hpp"
-#include "lemo/master/execution_regions.hpp"
+#include "lemo/compilation/physical.hpp"
 #include "lemo/plan/comparison.hpp"
-#include "../../runtime/master/src/planning/physical_compilation.hpp"
+#include "../../lowering/physical/src/physical_compilation.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include <algorithm>
 #include <atomic>

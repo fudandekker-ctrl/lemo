@@ -498,7 +498,7 @@
       ],
       "contract_to_preserve": "EnsureRequirements、Exchange、Shuffle/Broadcast/Reuse、排序和两侧兼容",
       "cspark_candidates": [
-        "modules/query/runtime/master/src/planning/physical.cpp",
+        "modules/query/lowering/physical/src/physical.cpp",
         "modules/query/plan/src/physical_rdd.cpp",
         "modules/query/optimizer/src/hash_partitioning.cpp"
       ],

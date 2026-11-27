@@ -1,7 +1,7 @@
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/optimizer/physical.hpp"
-#include "lemo/master/adaptive_compilation.hpp"
+#include "lemo/compilation/adaptive_compilation.hpp"
 #include "lemo/runtime_filter/program.hpp"
 #include "lemo/native_planning/filter_proof.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"

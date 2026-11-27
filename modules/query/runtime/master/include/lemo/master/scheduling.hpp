@@ -1,7 +1,7 @@
 #pragma once
 
 #include "lemo/cluster/resources.hpp"
-#include "lemo/master/adaptive_options.hpp"
+#include "lemo/compilation/adaptive_options.hpp"
 #include <optional>
 #include <set>
 #include <vector>

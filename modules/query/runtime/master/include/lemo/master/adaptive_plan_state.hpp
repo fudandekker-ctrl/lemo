@@ -1,7 +1,7 @@
 #pragma once
 #include "lemo/master/plan_comparison.hpp"
 #include "lemo/storage/immutable_file.hpp"
-#include "lemo/master/planning.hpp"
+#include "lemo/master/adaptive_planning.hpp"
 #include <set>
 
 namespace lemo {

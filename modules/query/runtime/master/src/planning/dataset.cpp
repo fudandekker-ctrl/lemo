@@ -1,4 +1,4 @@
-#include "lemo/master/planning.hpp"
+#include "lemo/master/adaptive_planning.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/plan/comparison.hpp"
 

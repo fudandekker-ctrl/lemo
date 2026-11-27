@@ -25,9 +25,9 @@
 #include "../../../../tests/registered_cluster_fixture.hpp"
 #include "../../../../tests/rpc_fixture.hpp"
 #include "lemo/worker/registration.hpp"
-#include "../src/row_domains.hpp"
-#include "../src/physical_builder.hpp"
-#include "../src/region_copy.hpp"
+#include "lemo/native_planning/detail/row_domains.hpp"
+#include "../src/query/physical_builder.hpp"
+#include "../src/query/region_copy.hpp"
 #include <duckdb/main/database.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
@@ -61,8 +61,9 @@
 #include <iomanip>
 #include <cstdlib>
 #include <iostream>
-#include "lemo/master/planning.hpp"
-#include "../../runtime/master/src/planning/physical_compilation.hpp"
+#include "lemo/master/adaptive_planning.hpp"
+#include "lemo/compilation/table_output.hpp"
+#include "../../lowering/physical/src/physical_compilation.hpp"
 #include "lemo/master/plan_comparison.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/storage/immutable_file.hpp"

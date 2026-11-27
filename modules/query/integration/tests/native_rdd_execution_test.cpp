@@ -16,7 +16,7 @@
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/rdd/dependency.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
-#include "lemo/master/execution_regions.hpp"
+#include "lemo/compilation/execution_regions.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/plan/source_inputs.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"

@@ -2,7 +2,7 @@
 #include "lemo/plan/physical_lowering.hpp"
 #include "lemo/plan/capacity.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
-#include "lemo/master/execution_regions.hpp"
+#include "lemo/compilation/execution_regions.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 namespace lemo { class NativeCartesianPlanningRDD; class NativeJoinPlanningRDD; class NativeWindowPlanningRDD; }
 namespace lemo::native_rdd_execution_detail {

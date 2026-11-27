@@ -5,7 +5,7 @@
 #include "lemo/protocol/log_context.hpp"
 #include "lemo/master/dag_scheduler.hpp"
 #include "lemo/master/native_job.hpp"
-#include "lemo/master/planning.hpp"
+#include "lemo/master/adaptive_planning.hpp"
 #include "lemo/master/coordinator.hpp"
 #include "lemo/master/shuffle_metadata.hpp"
 #include "lemo/master/task_scheduler.hpp"

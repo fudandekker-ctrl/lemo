@@ -1,4 +1,4 @@
-#include "lemo/master/adaptive_compilation.hpp"
+#include "lemo/compilation/adaptive_compilation.hpp"
 #include <stdexcept>
 
 namespace {
