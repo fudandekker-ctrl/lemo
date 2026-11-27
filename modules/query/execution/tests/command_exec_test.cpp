@@ -20,6 +20,7 @@
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/datasources/v2/describe_table_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_column_exec.hpp"
+#include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
@@ -298,9 +299,11 @@ public:
         : Table(access), fields_(std::move(args)) {}
     std::string name() const override { return fields_.get<0>(); }
     c::PlanSchema schema() const override { ++schema_reads; return {}; }
+    std::map<std::string, std::string> properties() const override { ++property_reads; return {}; }
     std::set<c::TableCapability> capabilities() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); fields_.Trace(visitor); }
     mutable int schema_reads = 0;
+    mutable int property_reads = 0;
 private:
     c::PlanningFields<std::string> fields_;
 };
@@ -386,6 +389,45 @@ void describe_column_definition(Borrow<Session> session) {
     rejects<std::invalid_argument>([&] { make<Describe>(session, plan->output(), c::AttributePtr{}, true, table); });
     rejects<std::invalid_argument>([&] { make<Describe>(session, plan->output(), column, true, Borrow<c::Table>{}); });
 }
+void show_table_properties_definition(Borrow<Session> session) {
+    using Show = e::datasources::v2::ShowTablePropertiesExec;
+    auto attribute = make<c::AttributeReference>("property_value", d::LogicalType::VARCHAR, true);
+    auto table = make<DefinitionTable>("actual_catalog_table");
+    auto plan = make<Show>(session, e::SparkPlan::Attributes{attribute, attribute}, table, "visible_table", std::nullopt);
+    check(plan->children().empty() && plan->output().size() == 2 &&
+        plan->output()[0]->expr_id() == attribute->expr_id() && plan->output()[1]->expr_id() == attribute->expr_id() &&
+        plan->catalog_table() == table && plan->table_name() == "visible_table" && !plan->property_key() &&
+        plan->produced_attributes() == plan->output_set() && plan->references().empty(),
+        "ShowTableProperties retains output, actual table, independent display name and absent key");
+    auto empty_key = make<Show>(session, plan->output(), table, plan->table_name(), std::optional<std::string>{""});
+    auto named_key = make<Show>(session, e::SparkPlan::Attributes{attribute}, table, plan->table_name(), std::optional<std::string>{"owner_key"});
+    check(empty_key->property_key() && empty_key->property_key()->empty() && !empty_key->fast_equals(*plan) &&
+        named_key->output().size() == 1 && *named_key->property_key() == "owner_key",
+        "ShowTableProperties distinguishes None, Some(empty) and named keys without changing the requested output shape");
+    auto access = e::CurrentAccess::get();
+    auto copied = access.cast<const Show>(empty_key->clone());
+    check(copied && copied->fast_equals(*empty_key) && copied->hash_code() == empty_key->hash_code() &&
+        copied->catalog_table() == table && copied->session() == session && copied->property_key()->empty(),
+        "ShowTableProperties clone preserves the optional-key state and table/context identities");
+    auto other_name = make<Show>(session, plan->output(), table, "another_visible_name", std::nullopt);
+    auto same_name_table = make<Show>(session, plan->output(), make<DefinitionTable>(table->name()), plan->table_name(), std::nullopt);
+    check(!other_name->fast_equals(*plan) && !same_name_table->fast_equals(*plan),
+        "ShowTableProperties equality includes both the supplied name and actual table identity");
+    auto rewritten = access.cast<const Show>(named_key->map_expressions([&](const c::Expression::Ptr &) {
+        return c::Expression::Ptr(attribute->with_name("renamed_value"));
+    }));
+    check(rewritten && rewritten->output()[0]->name() == "renamed_value" && rewritten->catalog_table() == table &&
+        rewritten->table_name() == named_key->table_name() && rewritten->property_key() == named_key->property_key(),
+        "ShowTableProperties output rewriting leaves the table/name/key fields unchanged");
+    bool unsupported = false;
+    try { named_key->execute_collect(); }
+    catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()).find("ShowTablePropertiesExec execution is not implemented") != std::string::npos;
+    }
+    check(unsupported && table->schema_reads == 0 && table->property_reads == 0,
+        "ShowTableProperties mock neither reads metadata nor fabricates property rows");
+    rejects<std::invalid_argument>([&] { make<Show>(session, plan->output(), Borrow<c::Table>{}, "name", std::nullopt); });
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -393,6 +435,7 @@ void contracts(){
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
     describe_table_definition(session);
     describe_column_definition(session);
+    show_table_properties_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
