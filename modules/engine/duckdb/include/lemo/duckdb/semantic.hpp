@@ -21,6 +21,10 @@ std::optional<duckdb::LogicalType> find_native_unpivot_type(duckdb::Connection &
 // Binder.CanContainNulls for its query scope; errors are not "no common type".
 duckdb::LogicalType find_native_set_operation_type(duckdb::Connection &, const std::vector<duckdb::LogicalType> &,
     bool can_contain_nulls = false);
+// Mirrors Binder's IN/ANY subquery pair merge (TryGetMaxLogicalType).
+// This deliberately differs from scalar comparison and positional set binding.
+std::optional<duckdb::LogicalType> find_native_subquery_comparison_type(duckdb::Connection &,
+    const duckdb::LogicalType &, const duckdb::LogicalType &);
 // Engine facts, not lemo implementations of expression semantics. NULL
 // proofs remain separate: DuckDB's return type alone does not prove NOT NULL.
 struct NativeExpressionProperties {

@@ -142,6 +142,13 @@ void subquery_rewrite_and_consumers() {
     check(compiler.bind_in_subquery(multi)->resolved(), "multi-column native row and ordering binding");
     auto narrowed_query = planning_node<ListQuery>(multi_right, Expression::Children{}, ExprId::new_expr_id(), 1);
     auto wrong_width = planning_node<InSubquery>(Expression::Children{a}, narrowed_query); check(helper->apply(wrong_width) == wrong_width, "guard uses full plan output width even when childOutputs matches LHS");
+    const auto common = compiler.find_subquery_comparison_type({d::LogicalType::INTEGER},{d::LogicalType::BIGINT});
+    check(common && common->native_type==d::LogicalType::BIGINT,
+        "ingress and InTypeCoercion share the native ANY pair merge");
+    check(!compiler.find_subquery_comparison_type({d::LogicalType::VARCHAR},{d::LogicalType::BIGINT}),
+        "typed VARCHAR and BIGINT must not use scalar comparison's string promotion in IN subqueries");
+    rejects([&] { compiler.find_subquery_comparison_type({d::LogicalType(d::LogicalTypeId::ANY)},{d::LogicalType::BIGINT}); },
+        "input type is incomplete");
     auto unsupported = planning_node<InSubquery>(Expression::Children{attr("d", d::LogicalType::DATE)}, planning_node<ListQuery>(right, Expression::Children{}, ExprId::new_expr_id(), 1));
     check(helper->apply(unsupported) == unsupported, "native no-common pair preserves entire input");
     lemo::CatalystExpressionCompiler task_compiler(connection, AttributeSeq({lhs}));

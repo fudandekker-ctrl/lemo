@@ -244,14 +244,10 @@ c::InTypeCoercionBindings native_in_type_coercion_bindings(c::PlanningOwnerAcces
         [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::Expression::Ptr &left, const c::Expression::Ptr &right) -> std::optional<c::AnnotatedType> {
         auto &connection = *std::get<0>(stored).get().get();
         const auto left_type = native_in_binding_probe(connection, left), right_type = native_in_binding_probe(connection, right);
-        std::optional<c::AnnotatedType> result;
-        connection.context->RunFunctionInTransaction([&] {
-            d::LogicalType target;
-            if (!d::LogicalType::TryGetMaxLogicalType(*connection.context, left_type, right_type, target)) return;
-            target = d::LogicalType::NormalizeType(target);
-            require_qualified(c::AnnotatedType(target));
-            result.emplace(std::move(target));
-        });
+        const auto target = find_native_subquery_comparison_type(connection, left_type, right_type);
+        if (!target) return {};
+        const c::AnnotatedType result(d::LogicalType::NormalizeType(*target));
+        require_qualified(result);
         return result;
     });
     c::CastSupport::CastFactory cast = c::CastSupport::CastFactory::make(access, captures,

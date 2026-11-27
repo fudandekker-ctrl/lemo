@@ -815,6 +815,37 @@ PG 17.4 / `REL_17_4` 的 `nodeUnique.c::ExecUnique`（有序组首行）、
 未编译、未运行测试或上游 suite；任意 PG 表达式/类型及易变目标身份全集仍待闭合，
 不以本单元认定全部选行组合已验证或 PP/执行可用。
 
+<a id="bound-in-subquery-types"></a>
+### IN/NOT IN 的原生比较类型
+
+PG 的 =ANY 与 <>ALL 保留标准 InSubquery/ListQuery 和 Not 包装，RHS 用标准 Project/Alias
+对齐列，LHS Cast 留在外层字段域；不把外层字段放进 RHS Project。对每个已对应位置，
+由 DuckDB `TryGetMaxLogicalType` 推导实际公共类型并合并注释，再用原生 Cast binder 转换。
+不能用普通比较的 BindComparison、列表 IN 的 COMPARE_IN，或集合操作的 ForceMaxLogicalType
+替代；不兼容类型明确拒绝，不猜一个 VARCHAR/数值目标。
+
+quantified RHS 描述槽与普通已绑定字段一样，继承真实子计划输出的类型；PG 描述仍由
+DTO 校验宽度、类型声明及槽位置。SUM 的内部 HUGEINT 可在任一侧参与比较，不先改成公开
+DECIMAL(38,0)；明确写入描述的 Cast 仍保留，不因 native 对齐删除用户转换。
+公共输出桥仍留最终结果边界。本项不扩任意 ANY/ALL 运算符、行量化模型或 PP。
+
+类型算法由 engine 的 `find_native_subquery_comparison_type` 统一提供，现有
+InTypeCoercion.wider_two 仍保留 literal-aware probe、Normalize 和资格范围，复用同一原生 pair 服务。
+原生 API 返回 false 仅表示无共同类型；不完整输入和事务/引擎错误传播，不当作优化不适用。
+
+实际核读固定 Spark 4.0.1 `TypeCoercionHelper.scala::InTypeCoercion` 的逐列 Cast/Project，
+本地对应 helper/真实 InSubquery/ListQuery 字段与复制校验；固定 DuckDB 2.0.0
+`bind_subquery_expression.cpp` 的标准 ANY 逐列 TryGetMaxLogicalType，及
+`subquery_row_in_any.test`、`test_multi_column_mark_join_nulls.test` 的混合类型、NULL、空集/row 语义。
+沿标准节点适配类型，不新增关系节点、协议、求值器或另一条执行链。
+
+`duckdb_subquery_comparison_coercion` 已补整数/decimal/日期/浮点、typed NULL、空集与 NOT IN，
+逐列 tuple 类型/槽拒绝、左右 SUM 原生 HUGEINT、类型拒绝后恢复的断言源码。
+标量对照把实际构造的 Cast 放回已知常量夹具，以原生 In 求值对独立 DuckDB SQL；
+这不经过 PP、不执行原始 InSubquery LP，不能当作子查询执行验收。
+另补共享服务的 primitive/no-common/incomplete 输入合同断言。按用户要求未编译、未运行测试；
+完整 PG 组合、相关/volatile 计算、literal-sensitive 全域仍归 LP-BOUND-01/07/10。
+
 ### 集合操作的 LP 类型对齐
 
 标准合同为固定 Spark 4.0.1 的 SetOperation、Union、Intersect、Except：按位置/等宽同类型，
@@ -983,7 +1014,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 已接线 LP-BOUND-16；保 PG materialized/default 多引用/volatile 条件及词法 owner；完整表达式与相关组合仍待核对 |
 | recursive CTE | UnionLoop/UnionLoopRef；递归 DISTINCT 用标准 Distinct/Except 对累计历史去重 | Query25 有描述与接线；SEARCH/CYCLE 改写及深层定义域未闭合，不外推递归所有语法 |
 | EXPR/EXISTS SubLink | ScalarSubquery / Exists + OuterReference | 已接普通形式；ARRAY/ROWCOMPARE/MULTIEXPR 等不在现有 enum 中，属于遗漏分类/描述，不能冒称全部子查询 |
-| ANY/ALL SubLink | 已绑定 testexpr、量词和 RHS 关系应整体保留 | DTO 已有 Any/All/test；Builder 只接受 =ANY 与 <>ALL 的 IN/NOT IN 形状；任意比较/行量化未接，本轮尚未新增实现 |
+| ANY/ALL SubLink | 已绑定 testexpr、量词和 RHS 关系应整体保留 | DTO 已有 Any/All/test；Builder 只接受 =ANY 与 <>ALL 的 IN/NOT IN 形状；其原生类型对齐见 LP-BOUND-23，任意比较/行量化仍未接 |
 | Const/Param/OpExpr/FuncExpr/CASE/COALESCE/NullTest 等 | Literal、Cast、标准表达式或 provider 函数身份；不保存 SQL 文本重解析 | 部分：已登记标量 fallback 到 ApplyFunctionExpression；未登记函数、常量依赖绑定、数组/复合/域/排序规则和全部 PG 节点未完成全量映射 |
 | RowMark / RLS / securityQuals / security_barrier | 先界定是否排除锁定查询；安全条件及求值隔离不能消失 | 当前明确拒绝，非“已支持”；RLS/安全 View 仍是关系 SELECT 的覆盖边界，不能以无 PP 自动归为不适用 |
 | DDL / 事务 / 管理 / 修改型 CTE / INSERT 等 | 不适用本次只读批处理关系查询目标 | 仅此类明确排除；INSERT 既有实现不在此次补齐范围 |
@@ -1067,6 +1098,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-23 | 已接线；IN/NOT IN 比较类型，运行未验 | 标准 InSubquery/ListQuery/Project/Cast 按 DuckDB pair 类型对齐；RHS 槽继承真实 native 输出，保内部 HUGEINT 与明确 Cast | 已补 primitive/NULL/空集/NOT IN、tuple 类型与槽、两侧 SUM 及拒绝恢复断言源码；未执行完整子查询 LP，任意量词/类型全集仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-22 | 已接线；冻结数值 RANGE，运行未验 | 标准 RANGE 保符号、两端实际数值类型及逆序空帧；逐端原生 ORDER 算术资格替代 Spark ORDER Cast，默认 Spark/ROWS 不变 | 已补小数/异类型、方向/NULL、资格失效重绑与明确拒绝断言源码；非字面量/初始化、日历、GROUPS/EXCLUDE 仍归 LP-BOUND-09，不新增 PP |
 | LP-BOUND-21 | 已接线；静态 ROWS，运行未验 | 标准 SpecifiedWindowFrame 保 signed BIGINT 边界；显式原生 ROWS 语义承接逆序空帧，默认 Spark/RANGE 校验不变 | 结构断言含 12 类边界、五类函数、排序/无排序、复制重绑与 int4 外偏移；动态控制、GROUPS/EXCLUDE/RANGE 仍归 LP-BOUND-09，不新增 PP |
 | LP-BOUND-20 | 已接线；NthValue/Lead/Lag/NTile 控制，运行未验 | 冻结的合法 int4 控制复用标准节点；NTILE 用 Project/Cast 暴露 INTEGER；动态/NULL/非正/未冻结控制及 Lag 最小值用限定四函数的 PG 描述，参数不在 adapter 求值 | 结构断言含标准/PG 路由、可空控制、运行错误事实、导航默认值位置、忽略帧及多 spec 输出转换；特殊帧与 native/公开类型对齐仍归 LP-BOUND-07/09/10 |

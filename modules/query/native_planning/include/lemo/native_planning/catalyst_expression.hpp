@@ -75,6 +75,8 @@ public:
     execution::PlanningBorrow<const catalyst::UpdateFields> bind_update_fields(const execution::PlanningBorrow<const catalyst::UpdateFields> &) const;
     execution::PlanningBorrow<const catalyst::Stack> bind_stack(const execution::PlanningBorrow<const catalyst::Stack> &) const;
     execution::PlanningBorrow<const catalyst::CreateNamedStruct> bind_named_struct(const execution::PlanningBorrow<const catalyst::CreateNamedStruct> &) const;
+    std::optional<catalyst::AnnotatedType> find_subquery_comparison_type(
+        const catalyst::AnnotatedType &, const catalyst::AnnotatedType &) const;
     std::optional<catalyst::AnnotatedType> find_unpivot_type(const std::vector<catalyst::AnnotatedType> &) const;
     std::optional<catalyst::AnnotatedType> find_set_operation_type(const std::vector<catalyst::AnnotatedType> &, bool can_contain_nulls = false) const;
     catalyst::TypeCheckResult check_grouping_type(const duckdb::LogicalType &) const;

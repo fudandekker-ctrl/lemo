@@ -311,6 +311,12 @@ execution::PlanningBorrow<const c::WindowSpecDefinition> CatalystExpressionCompi
     if (boundaries.size() == 2) binding.second_offset_type = boundaries[1]->data_type();
     return result->with_native_binding(std::move(binding));
 }
+std::optional<c::AnnotatedType> CatalystExpressionCompiler::find_subquery_comparison_type(
+    const c::AnnotatedType &left, const c::AnnotatedType &right) const {
+    const auto target = find_native_subquery_comparison_type(connection_, left.native_type, right.native_type);
+    if (!target) return {};
+    return c::AnnotatedType(*target, c::merge_common_type_annotations(*target, {left, right}));
+}
 std::optional<c::AnnotatedType> CatalystExpressionCompiler::find_unpivot_type(const std::vector<c::AnnotatedType> &inputs) const {
     std::vector<d::LogicalType> types; for (const auto &input : inputs) types.push_back(input.native_type);
     const auto target = find_native_unpivot_type(connection_, types);

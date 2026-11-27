@@ -4069,7 +4069,9 @@ IfTypeCoercion严格先处理异型两值：查wider type，成功只改值、�
 
 IN-subquery 仅匹配未 resolved 且 LHS 宽度等于完整 plan.output 宽度的 ListQuery；不把 guard 改成 childOutputs/numCols。逐对求完所有公共类型，任一 None 则整式保持且不造任何 Cast；先前 None 不能隐藏后续 pair 的真实异常。全部成功后，先构造 RHS，再构造 LHS；仅精确异型列转换，RHS 用原 name 的新 Alias，未变列复用原 Attribute。任一侧变化即包 Project，包括只有 LHS 转换；ListQuery.with_new_plan 保留 exprId、outerAttrs、joinCond、hint、numCols 及已有配置。该 Project 是原逻辑投影，不增加执行阶段、Gather 或强制物化。
 
-[原生服务](../../modules/query/native_planning/src/catalyst_binding/catalyst_type_coercion.cpp)只返回 InTypeCoercionBindings，分析层不取得 DuckDB 连接/计算职责。列表按 DuckDB2.0.0 ExpressionBinder::ResolveCoalesceType 的 IN 路径，从 value 起按列表顺序调用 BoundComparisonExpression::TryBindComparison(COMPARE_IN)，保留原生 Decimal/VARCHAR 调整；子查询按 BindExpression(SubqueryExpression) 的逐列路径调用 TryGetMaxLogicalType。两者不能误用 CASE 的 ELSE-first merge 或一套 Spark 数值提升表。输入表达式上下文复用已有 literal-aware metadata probe，Normalize 后仅输出计算类型；Cast 用同查询已有原生 binder，不求值输入、不编译全子查询。
+[原生服务](../../modules/query/native_planning/src/catalyst_binding/catalyst_type_coercion.cpp)只返回 InTypeCoercionBindings，分析层不取得 DuckDB 连接/计算职责。列表按 DuckDB2.0.0 ExpressionBinder::ResolveCoalesceType 的 IN 路径，从 value 起按列表顺序调用 BoundComparisonExpression::TryBindComparison(COMPARE_IN)，保留原生 Decimal/VARCHAR 调整；子查询按 BindExpression(SubqueryExpression) 的逐列路径调用 TryGetMaxLogicalType，现与 PG ingress 共享 `find_native_subquery_comparison_type`；该服务只在原生返回 false 时给 None，不完整类型与事务/引擎错误继续传播。两者不能误用 CASE 的 ELSE-first merge 或一套 Spark 数值提升表。输入表达式上下文复用已有 literal-aware metadata probe，Normalize 后仅输出计算类型；Cast 用同查询已有原生 binder，不求值输入、不编译全子查询。
+
+PG 已绑定 IN/NOT IN 的[adapter 接入](planning-kernel.md#bound-in-subquery-types)复用相同 pair 类型服务，并按实际两侧类型生成 Cast 和 RHS Project；不拿 PG 共同类型声明或普通列表 IN 的 COMPARE_IN 规则代替。adapter 的 quantified RHS 槽按真实子计划输出定型，原描述仍由 DTO 校验宽度、类型声明及槽位置，未新增量词或 PP。新增断言仅写入源码，未编译、未运行；本节已有历史结果不覆盖这次改动。
 
 类型改写和原生父级准备分开：现有 compiler.bind_in / bind_in_subquery 真实消费同型描述，提供 native IN 或 row/order proof；源 helper 不为“同型但未绑定”偷偷补无变化分支。绑定后的 IN 由完整原生表达式执行；绑定后的 IN-subquery 被现有 RewritePredicateSubquery 消费为逐列等值半连接。后者仍不能直接 Task compiler 执行，生产 Analyzer 的统一 native 准备及完整默认批次尚缺，不能将测试中的显式准备称生产 SQL 接通。
 

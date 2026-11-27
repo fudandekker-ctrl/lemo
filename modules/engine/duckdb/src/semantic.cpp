@@ -73,6 +73,17 @@ d::LogicalType find_native_set_operation_type(d::Connection &connection, const s
     });
     return result;
 }
+std::optional<d::LogicalType> find_native_subquery_comparison_type(d::Connection &connection,
+    const d::LogicalType &left, const d::LogicalType &right) {
+    require(left.IsComplete() && right.IsComplete(), "native subquery comparison input type is incomplete");
+    std::optional<d::LogicalType> result;
+    connection.context->RunFunctionInTransaction([&] {
+        d::LogicalType target;
+        if (d::LogicalType::TryGetMaxLogicalType(*connection.context, left, right, target))
+            result = std::move(target);
+    });
+    return result;
+}
 NativeExpressionProperties native_expression_properties(const d::Expression &expression) {
     NativeExpressionProperties properties{expression.GetReturnType(), expression.IsFoldable(), expression.IsConsistent(),
         expression.IsVolatile(), expression.CanThrow()};

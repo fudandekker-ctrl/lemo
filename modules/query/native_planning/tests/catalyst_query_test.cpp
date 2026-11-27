@@ -2057,6 +2057,140 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
     check(build_catalyst_query(connection,sliced,provider)->resolved(),"standard Window retains a separate terminal Limit");
     check(splits->value()==0,"partitioned Window negative contracts called the fixed-input split provider");
 }
+void duckdb_subquery_comparison_coercion(d::Connection &connection) {
+    const auto text=[](const std::string &value) -> Expression {
+        BoundExpression node{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};node.name=value;
+        return std::make_shared<const BoundExpression>(std::move(node));
+    };
+    const auto slot=[](const std::string &name,const DataType &type,uint32_t index) -> Expression {
+        BoundExpression node{ExpressionKind::Scalar,type,true};node.name=name;node.integer=index;
+        return std::make_shared<const BoundExpression>(std::move(node));
+    };
+    const auto make_query=[&](const std::vector<Expression> &left,const std::vector<Expression> &right,
+            bool negate,bool empty=false) {
+        auto query=test::scan_query_fixture("unused_in_source",TableDefinition({},{{1,"dummy",{TypeKind::BigInt},true}}));
+        query.relational->relations.clear();query.native_query_version=20;
+        NativeQueryBlock rhs;rhs.parent=2;
+        for(size_t i=0;i<right.size();++i) {
+            const auto name="r"+std::to_string(i+1);
+            rhs.projections.push_back({name,right[i]});rhs.output_schema.push_back({uint32_t(i+1),name,right[i]->type,right[i]->nullable});
+        }
+        if(empty)rhs.filter=comparison_expression("=",integer_expression(0),integer_expression(1));
+        NativeQueryBlock root;
+        std::vector<Expression> comparisons;
+        for(size_t i=0;i<left.size();++i)comparisons.push_back(comparison_expression(negate?"<>":"=",left[i],
+            slot("__cspark_native_subquery_column",right[i]->type,uint32_t(i+1))));
+        Expression test=comparisons.at(0);
+        if(comparisons.size()>1) {
+            BoundExpression row{negate?ExpressionKind::Or:ExpressionKind::And,{TypeKind::Boolean},true};row.children=comparisons;
+            test=std::make_shared<const BoundExpression>(std::move(row));
+        }
+        root.subqueries={{negate?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any,1,test}};
+        root.projections={{"result",slot("__cspark_native_subquery",{TypeKind::Boolean},1)}};
+        root.output_schema={{1,"result",{TypeKind::Boolean},true}};
+        query.native_blocks={rhs,root};query.native_root=2;return query;
+    };
+    const auto in_expression=[](const c::LogicalPlan::Ptr &plan,bool negate) {
+        const auto project=planning_cast<const c::Project>(plan);
+        auto value=planning_cast<const c::Alias>(project->project_list()[0])->child();
+        if(negate) {
+            const auto inverted=planning_cast<const c::Not>(value);check(bool(inverted),"NOT IN retains its standard Not wrapper");
+            value=inverted->child();
+        }
+        const auto in=planning_cast<const c::InSubquery>(value);
+        check(in && in->resolved() && in->binding_matches_input(),"typed IN retains a qualified standard InSubquery");
+        return in;
+    };
+    struct Operand { Expression expression; std::string sql; };
+    struct Pair { Operand left,right; d::LogicalType target; };
+    const std::vector<Pair> pairs{
+        {{cast_expression(integer_expression(7),{TypeKind::Integer}),"7::INTEGER"},{integer_expression(7),"7::BIGINT"},d::LogicalType::BIGINT},
+        {{cast_expression(integer_expression(7),{TypeKind::SmallInt}),"7::SMALLINT"},{integer_expression(8),"8::BIGINT"},d::LogicalType::BIGINT},
+        {{cast_expression(text("7.25"),{TypeKind::Decimal,12,2}),"7.25::DECIMAL(12,2)"},
+            {cast_expression(text("7.2501"),{TypeKind::Decimal,14,4}),"7.2501::DECIMAL(14,4)"},d::LogicalType::DECIMAL(14,4)},
+        {{cast_expression(text("2020-01-01"),{TypeKind::Date}),"'2020-01-01'::DATE"},
+            {cast_expression(text("2020-01-01 12:00:00"),{TypeKind::Timestamp}),"'2020-01-01 12:00:00'::TIMESTAMP"},d::LogicalType::TIMESTAMP},
+        {{cast_expression(integer_expression(7),{TypeKind::Float}),"7::FLOAT"},
+            {cast_expression(integer_expression(7),{TypeKind::Double}),"7::DOUBLE"},d::LogicalType::DOUBLE},
+        {{null_expression({TypeKind::Integer}),"NULL::INTEGER"},{integer_expression(7),"7::BIGINT"},d::LogicalType::BIGINT},
+        {{integer_expression(7),"7::BIGINT"},{null_expression({TypeKind::Integer}),"NULL::INTEGER"},d::LogicalType::BIGINT}
+    };
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+    for(const auto &pair:pairs)for(bool negate:{false,true})for(bool empty:{false,true}) {
+        const auto query=make_query({pair.left.expression},{pair.right.expression},negate,empty);
+        const auto plan=build_catalyst_query(connection,query);const auto in=in_expression(plan,negate);
+        check(in->values()[0]->data_type().EqualsIncludingCollation(pair.target) &&
+            in->query()->child_outputs()[0]->data_type().EqualsIncludingCollation(pair.target),
+            "both IN operands use the native ANY common type");
+        const auto projected=planning_cast<const c::Project>(in->query()->plan());
+        const auto original=planning_cast<const c::Project>(projected->child());
+        const auto output=original->output()[0];
+        auto rhs=planning_cast<const c::Alias>(projected->project_list()[0])->child();
+        const auto original_value=planning_cast<const c::Alias>(original->project_list()[0])->child();
+        rhs=rhs->transform([&](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr> {
+            const auto attribute=planning_cast<const c::AttributeReference>(node);
+            if(attribute && attribute->expr_id()==output->expr_id())return original_value;
+            return {};
+        });
+        // Check the exact constructed casts and scalar 3VL independently of
+        // any PP subquery implementation. The real query plan is left intact.
+        c::Expression::Children candidates;if(!empty)candidates.push_back(rhs);
+        c::Expression::Ptr local=compiler.bind_in(planning_node<c::In>(in->values()[0],candidates));
+        if(negate)local=planning_node<c::Not>(local);
+        const auto actual=compiler.evaluate_constant(local);
+        const auto sql="SELECT "+pair.left.sql+(negate?" NOT IN (SELECT ":" IN (SELECT ")+pair.right.sql+
+            (empty?" WHERE FALSE)":")");
+        auto reference=connection.Query(sql);check(!reference->HasError(),"independent typed DuckDB IN reference must bind");
+        const auto chunk=reference->Fetch();check(chunk && chunk->size()==1,"typed IN reference returns one scalar row");
+        const auto expected=chunk->GetValue(0,0);
+        check(actual.type()==d::LogicalType::BOOLEAN && actual.IsNull()==expected.IsNull() &&
+            (actual.IsNull() || actual.GetValue<bool>()==expected.GetValue<bool>()),
+            "constructed IN casts preserve typed TRUE/FALSE/NULL and empty-set NOT IN semantics");
+        check(projected->output()[0]->expr_id()!=original->output()[0]->expr_id(),
+            "aligned RHS has its own output occurrence instead of replacing the inner field identity");
+    }
+    for(bool negate:{false,true}) {
+        auto tuple=make_query({cast_expression(integer_expression(7),{TypeKind::Integer}),
+                cast_expression(text("7.25"),{TypeKind::Decimal,12,2})},
+            {integer_expression(7),cast_expression(text("7.2501"),{TypeKind::Decimal,14,4})},negate);
+        const auto in=in_expression(build_catalyst_query(connection,tuple),negate);
+        check(in->values().size()==2 && in->query()->num_cols()==2 && in->values()[0]->data_type()==d::LogicalType::BIGINT &&
+            in->values()[1]->data_type()==d::LogicalType::DECIMAL(14,4),"tuple IN coerces each ordered column independently");
+        auto bad=std::make_shared<BoundExpression>(*tuple.native_blocks[1].subqueries[0].test);
+        auto comparison=std::make_shared<BoundExpression>(*bad->children[0]);
+        comparison->children[1]=slot("__cspark_native_subquery_column",{TypeKind::BigInt},2);bad->children[0]=comparison;
+        tuple.native_blocks[1].subqueries[0].test=bad;
+        rejects([&]{build_catalyst_query(connection,tuple);},"native quantified column signature");
+        for(unsigned profile=0;profile<3;++profile) {
+            auto wide=make_query({integer_expression(7)},{integer_expression(7)},negate);
+            const auto sum=slot("__cspark_native_aggregate",{TypeKind::Decimal,38,0},1);
+            if(profile!=1) {
+                auto &rhs=wide.native_blocks[0];rhs.aggregation=true;
+                rhs.aggregates={{"sum",{TypeKind::Decimal,38,0},{integer_expression(7)},false,{}}};
+                rhs.projections[0].expression=sum;rhs.output_schema[0].type=sum->type;
+            }
+            if(profile!=0) {
+                auto &root=wide.native_blocks[1];root.aggregation=true;
+                root.aggregates={{"sum",{TypeKind::Decimal,38,0},{integer_expression(7)},false,{}}};
+            }
+            auto comparison=std::make_shared<BoundExpression>(*wide.native_blocks[1].subqueries[0].test);
+            if(profile!=0)comparison->children[0]=sum;
+            if(profile!=1)comparison->children[1]=slot("__cspark_native_subquery_column",sum->type,1);
+            wide.native_blocks[1].subqueries[0].test=comparison;
+            const auto bound=in_expression(build_catalyst_query(connection,wide),negate);
+            check(bound->values()[0]->data_type()==d::LogicalType::HUGEINT &&
+                bound->query()->child_outputs()[0]->data_type()==d::LogicalType::HUGEINT,
+                "IN consumes actual native aggregate slots before the public NUMERIC bridge on either side");
+        }
+    }
+    auto rejected=make_query({text("7")},{integer_expression(7)},false);
+    auto reference=connection.Query("SELECT v IN (SELECT 7::BIGINT) FROM (VALUES ('7'::VARCHAR)) AS t(v)");
+    check(reference->HasError(),"native IN subquery must reject typed VARCHAR/BIGINT even though scalar string comparison can bind");
+    rejects([&]{build_catalyst_query(connection,rejected);},"no native common comparison type");
+    check(in_expression(build_catalyst_query(connection,make_query({integer_expression(7)},
+        {cast_expression(integer_expression(7),{TypeKind::Integer})},false)),false)->resolved(),
+        "native type rejection leaves subsequent IN construction usable");
+}
 void expression_subquery_ingress(d::Connection &connection) {
     const Schema schema{{1,"key",{TypeKind::BigInt},true}};
     for(auto kind:{NativeQuerySubqueryKind::Scalar,NativeQuerySubqueryKind::Exists,
@@ -2638,7 +2772,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

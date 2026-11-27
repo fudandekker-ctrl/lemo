@@ -72,11 +72,12 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
     return lemo::diagnose_compilation("lp.expression.result",__FILE__,__LINE__,[&] {
         return "expected_type="+decode_duckdb_type(value->type).ToString()+" actual_type="+result->data_type().ToString();
     },[&]() -> c::Expression::Ptr {
-    // An aggregate slot resolves by its actual bound output identity.
+    // A source, aggregate or quantified RHS slot resolves by its actual bound output identity.
     // Its PG marker carries a provisional return type, not an instruction
     // to change the DuckDB calculation or narrow the slot for consumers.
     const bool bound_slot=value->kind==ExpressionKind::Column ||
         (value->kind==ExpressionKind::Scalar && (value->name=="__cspark_native_aggregate" ||
+            value->name=="__cspark_native_subquery_column" ||
             (value->name=="__cspark_native_window" && aggregate_window_slots_.count(size_t(value->integer)))));
     if (!bound_slot) {
         const auto declared = decode_duckdb_type(value->type);
@@ -161,11 +162,22 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             while(slot && slot->kind==ExpressionKind::Cast && slot->children.size()==1)slot=slot->children[0];
             require(slot && slot->kind==ExpressionKind::Scalar && slot->name=="__cspark_native_subquery_column" &&
                 slot->integer==int64_t(i+1),"Catalyst ingress IN requires ordered quantified output slots");
-            values.push_back(scalar(test->children[0],visible));
+            auto left=scalar(test->children[0],visible);
             auto right=rhs_builder.scalar(test->children[1],plan->output());
-            require(right->data_type().EqualsIncludingCollation(values.back()->data_type()),
-                "Catalyst ingress IN requires the actual PG comparison coercions");
-            outputs.push_back(c::NodeFactory<c::Alias>::make(access,right,plan->output()[i]->name()));
+            const auto target=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).find_subquery_comparison_type(
+                c::AnnotatedType(left->data_type(),left->type_annotations()),
+                c::AnnotatedType(right->data_type(),right->type_annotations()));
+            require(target.has_value(),"Catalyst ingress IN operands have no native common comparison type");
+            const auto coerce=[&](c::Expression::Ptr expression,const c::LogicalPlan::Attributes &scope) {
+                if (c::AnnotatedType(expression->data_type(),expression->type_annotations())==*target) return expression;
+                consume_entries(1);
+                auto cast=c::NodeFactory<c::Cast>::make(access,expression,target->native_type)->with_target_annotations(target->annotations);
+                return c::Expression::Ptr(CatalystExpressionCompiler(connection_,c::AttributeSeq(scope)).bind_cast(cast));
+            };
+            // Keep casts in their own lexical sides. The native ANY binder,
+            // rather than PG's provisional declaration, fixes the IN domain.
+            values.push_back(coerce(left,visible));
+            outputs.push_back(c::NodeFactory<c::Alias>::make(access,coerce(right,plan->output()),plan->output()[i]->name()));
         }
         plan=c::NodeFactory<c::Project>::make(access,outputs,plan);
         auto list=c::NodeFactory<c::ListQuery>::make(access,plan,outer,c::ExprId::new_expr_id(),int32_t(values.size()));
