@@ -1198,7 +1198,9 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                     spec.routing_keys=p::PhysicalKey{};
                     for(size_t i=0;i<hash.input_ordinals().size();++i) {
                         const auto ordinal=hash.input_ordinals()[i];
-                        require(ordinal<attributes.size() && hash.matches_key(i,*attributes[ordinal]),
+                        require(ordinal < attributes.size(), "native Hash Window route is outside its input");
+                        const auto key = e::CurrentAccess::get().cast<const c::AttributeReference>(attributes[ordinal]);
+                        require(key && hash.matches_key(i, *key),
                             "native Hash Window route differs from its original input occurrence");
                         spec.routing_keys->push_back(group_ref(attributes[ordinal]));
                     }

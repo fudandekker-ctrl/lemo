@@ -228,8 +228,8 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
                '\nrequired_task_protocol 86\n' in stage
                for stage in plan.split(' native_fragment\n')[1:]), plan
     if recovery:
-        assert 'PG_SHARED_GRAPH_RECOVERY map_retries=1 selected_branches=2' in (root / 'coordinator.log').read_text()
-        print('PASS PG shared Shuffle graph recovery: one map retry, both branches selected, DuckDB row bags match', flush=True)
+        assert 'PG_SHARED_GRAPH_RECOVERY map_retries=1 selected_branches=2 stale_invalidations_replayed=1' in (root / 'coordinator.log').read_text()
+        print('PASS PG shared Shuffle graph recovery: one map retry, stale invalidation ignored, both branches selected, DuckDB row bags match', flush=True)
     elif shared:
         joins = [stage for stage in plan.split(' native_fragment\n')[1:]
                  if '\nrequired_task_protocol 86\n' in stage]

@@ -9,6 +9,7 @@
 #include <memory>
 
 namespace lemo {
+class AdaptiveMaterializationObserver;
 class TaskSchedulerImpl;
 class ValidatedAdaptivePlan;
 struct RemoteResultFile {
@@ -43,6 +44,10 @@ public:
     void attach_table_attempt_observer(TableAttemptObserver);
     // Query-local test seam. A true result aborts only an admitted graph before its first write.
     void attach_graph_install_abort_check(std::function<bool(const ValidatedAdaptivePlan &)>);
+    // Query-local fixture seam after the current Stage materialization reaches its observer.
+    using ObservedMaterialization = std::function<void(AdaptiveMaterializationObserver &,
+        const std::shared_ptr<const Materialization> &)>;
+    void attach_observed_materialization(ObservedMaterialization);
     void attach_lifecycle(std::shared_ptr<ExecutionLifecycle>);
     DeliveredQueryResult execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(const CompiledQuery &plan, QueryResultDelivery delivery);
