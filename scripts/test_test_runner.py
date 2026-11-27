@@ -829,6 +829,19 @@ class Contracts(unittest.TestCase):
             self.assertIn('query compilation/adaptive code reaches runtime/adapter header', errors.getvalue())
             handoff.write_text(original_handoff)
             indirect.unlink()
+            # The ordinary/shared observer closure cannot absorb the source
+            # registry even through a private relative include.
+            observer = root / 'modules/query/integration/src/aqe_observer/internal.hpp'
+            original_observer = observer.read_text()
+            observer.write_text(original_observer + '\n#include "source_leak.inc"\n')
+            indirect = observer.with_name('source_leak.inc')
+            indirect.write_text('#include "lemo/cli/native_source_aqe_observer.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('ordinary/shared AQE observer reaches source controller', errors.getvalue())
+            observer.write_text(original_observer)
+            indirect.unlink()
             # Pure legacy codecs and write contracts must not regain a client,
             # even through a private relative include. Product must only compose.
             codec = root / 'modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp'

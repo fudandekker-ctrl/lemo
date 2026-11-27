@@ -1,3 +1,4 @@
+#include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"

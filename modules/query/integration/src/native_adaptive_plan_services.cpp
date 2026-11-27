@@ -1,3 +1,4 @@
+#include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/cli/native_adaptive_result_action.hpp"

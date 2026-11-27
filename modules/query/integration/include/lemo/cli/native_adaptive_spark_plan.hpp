@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/cli/native_source_aqe_observer.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
@@ -25,10 +26,8 @@ protected:
     explicit NativeAdaptivePlanServices(execution::PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };
 
-// Native equivalent of JVM-local post-stage transitions/codegen: validate the
-// actual row-mode Task domain and its physical requirements; execution remains
-// in the existing DuckDB Task compiler. Only source wrappers are normalized.
-execution::SparkPlan::Ptr native_adaptive_task_plan(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr);
+// Validate the actual row-mode Task domain and physical requirements after
+// normalizing source wrappers; computation remains in the DuckDB Task compiler.
 NativeAdaptivePlanServices::Ptr make_native_row_adaptive_plan_services(
     execution::PlanningOwnerAccess &, execution::QueryExecution::Ptr);
 

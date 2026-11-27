@@ -1,9 +1,26 @@
-# Observe actual materializations and maintain admitted Shuffle bindings.
-lemo_module(lemo_native_aqe_observer modules/query/integration/src/native_aqe_observer.cpp)
+# Generic source Stage/read normalization, independent of observer state.
+lemo_module(lemo_native_aqe_task_plan modules/query/integration/src/aqe_observer/task_plan.cpp)
+target_link_libraries(lemo_native_aqe_task_plan PUBLIC lemo_query_integration_headers lemo_spark_execution)
+
+# Private shared authentication and native Submission/Factory contracts.
+lemo_module(lemo_native_aqe_observer_common modules/query/integration/src/aqe_observer/common.cpp)
+target_link_libraries(lemo_native_aqe_observer_common
+  PUBLIC lemo_query_integration_headers lemo_query_execution_contracts lemo_compilation_contracts lemo_spark_execution
+  PRIVATE lemo_adaptive_contracts lemo_aqe_shuffle_read lemo_spark_task)
+
+# Ordinary observer owns its original per-observer state and external roots.
+lemo_module(lemo_native_aqe_observer modules/query/integration/src/aqe_observer/observer.cpp)
 target_link_libraries(lemo_native_aqe_observer
   PUBLIC lemo_query_integration_headers lemo_query_execution_contracts lemo_compilation_contracts lemo_spark_execution
-  PRIVATE lemo_adaptive_contracts lemo_native_rdd_graph lemo_aqe_controller_context lemo_aqe_shuffle_read
-    lemo_materialization_failure lemo_spark_task lemo_scheduler_core)
+  PRIVATE lemo_native_aqe_observer_common lemo_adaptive_contracts lemo_aqe_controller_context lemo_aqe_shuffle_read
+    lemo_materialization_failure lemo_spark_task)
+
+# Source registry and source observer retain their existing shared private state.
+lemo_module(lemo_native_source_aqe_observer modules/query/integration/src/aqe_observer/source_observer.cpp)
+target_link_libraries(lemo_native_source_aqe_observer
+  PUBLIC lemo_query_integration_headers lemo_query_execution_contracts lemo_compilation_contracts lemo_spark_execution
+  PRIVATE lemo_native_aqe_observer_common lemo_native_aqe_task_plan lemo_adaptive_contracts lemo_aqe_shuffle_read
+    lemo_materialization_failure lemo_spark_task)
 
 # Compose graph lowering with the existing AQE observer factory. Neither
 # collaborator links back to this host entry.
@@ -20,19 +37,19 @@ lemo_module(lemo_native_aqe_replanning modules/query/integration/src/native_sour
 target_link_libraries(lemo_native_aqe_replanning
   PUBLIC lemo_query_integration_headers lemo_native_adaptive_plan
     lemo_spark_read_session
-  PRIVATE lemo_native_adaptive_planning lemo_native_rdd_lowering lemo_native_rdd_graph lemo_aqe_shuffle_read lemo_spark_task lemo_scheduler_core
+  PRIVATE lemo_native_source_aqe_observer lemo_native_aqe_task_plan lemo_native_adaptive_planning lemo_native_rdd_lowering lemo_native_rdd_graph lemo_aqe_shuffle_read lemo_spark_task lemo_scheduler_core
     lemo_planning_request_context)
 
 # Own the adaptive plan state and the Result action integration separately.
 lemo_module(lemo_native_adaptive_plan modules/query/integration/src/native_adaptive_spark_plan.cpp)
 target_link_libraries(lemo_native_adaptive_plan
-  PUBLIC lemo_native_aqe_observer
-  PRIVATE lemo_native_rdd_graph lemo_spark_task)
+  PUBLIC lemo_native_source_aqe_observer
+  PRIVATE lemo_native_aqe_task_plan lemo_native_rdd_graph lemo_spark_task)
 
 lemo_module(lemo_native_adaptive_result modules/query/integration/src/native_adaptive_result_action.cpp
   modules/query/integration/src/native_adaptive_plan_services.cpp)
 target_link_libraries(lemo_native_adaptive_result
   PUBLIC lemo_native_adaptive_plan lemo_native_aqe_replanning lemo_spark_read_session
     lemo_native_result_stage
-  PRIVATE lemo_native_rdd_graph lemo_native_result_action lemo_aqe_controller_context
+  PRIVATE lemo_native_aqe_task_plan lemo_native_source_aqe_observer lemo_native_rdd_graph lemo_native_result_action lemo_aqe_controller_context
     lemo_materialization_failure lemo_spark_task lemo_master)

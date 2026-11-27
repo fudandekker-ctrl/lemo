@@ -363,6 +363,33 @@ def main():
                     errors.append(f"adaptive facts/statistics reach candidate/compiler API: {source.relative_to(ROOT)}: {name}")
                 if target.is_relative_to(ROOT) and target.is_file():
                     pending.append(target)
+    # Shared/ordinary observers must not import source-registry or controller
+    # internals indirectly. Their only shared state description stays private.
+    observer_root = ROOT / "modules/query/integration/src/aqe_observer"
+    shared = observer_root / "internal.hpp"
+    for base in (ROOT / "modules/query/integration/src", ROOT / "modules/query/integration/include"):
+        for source in base.rglob("*"):
+            if not source.is_file() or source.suffix not in SOURCE_SUFFIXES:
+                continue
+            for name in includes(source.read_text()):
+                if include_target(source, name) == shared and not source.is_relative_to(observer_root):
+                    errors.append(f"AQE observer private header escapes its owner: {source.relative_to(ROOT)}")
+    pending = [observer_root / name for name in ("internal.hpp", "common.cpp", "observer.cpp", "task_plan.cpp")]
+    seen = set()
+    source_only = {"lemo/cli/native_source_aqe_observer.hpp", "lemo/cli/native_adaptive_spark_plan.hpp",
+                   "lemo/cli/native_source_replan.hpp", "lemo/cli/native_adaptive_result_action.hpp",
+                   "lemo/cli/detail/native_rdd_lowering.hpp"}
+    while pending:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        for name in includes(source.read_text()):
+            target = include_target(source, name)
+            if target in {PUBLIC_HEADERS.get(value) for value in source_only} or target == observer_root / "source_observer.cpp":
+                errors.append(f"ordinary/shared AQE observer reaches source controller: {source.relative_to(ROOT)}: {name}")
+            if target.is_relative_to(ROOT) and target.is_file():
+                pending.append(target)
     # The legacy model/codecs are independent of Catalog roles and engine IO.
     # Resolve targets rather than comparing spelling so relative edges count.
     entries = [ROOT / "modules/catalog/model/include/lemo/catalog/catalog_model.hpp",

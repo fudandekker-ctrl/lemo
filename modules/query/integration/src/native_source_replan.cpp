@@ -1,3 +1,4 @@
+#include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/cli/native_source_replan.hpp"
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
