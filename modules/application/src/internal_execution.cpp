@@ -1,6 +1,6 @@
 #include "admin_commands.hpp"
 #include "lemo/transaction/internal.hpp"
-#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_model.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>

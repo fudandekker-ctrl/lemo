@@ -158,6 +158,7 @@ include(modules/query/lowering/distributed.cmake)
 include(modules/cluster/membership.cmake)
 include(modules/query/runtime/master/server.cmake)
 
+include(modules/catalog/model/model.cmake)
 include(modules/catalog/metastore/client.cmake)
 
 # Metadata, table-format adapters and existing transaction implementation.
@@ -255,6 +256,10 @@ lemo_forbid_dependencies(lemo_transaction lemo_frontend_runtime lemo_master lemo
 # Owned query values do not depend on their protobuf/RPC adapter targets.
 lemo_forbid_dependencies(lemo_query_protocol lemo_transport lemo_grpc_wire lemo_query_result_wire)
 lemo_forbid_dependencies(lemo_query_plan lemo_transport lemo_grpc_wire lemo_query_plan_wire)
+lemo_forbid_dependencies(lemo_endpoint lemo_transport lemo_grpc_wire lemo_task_wire)
+lemo_forbid_dependencies(lemo_protocol lemo_transport lemo_grpc_wire lemo_task_wire)
+lemo_forbid_dependencies(lemo_cluster_contracts lemo_transport lemo_grpc_wire lemo_task_wire)
+lemo_forbid_dependencies(lemo_metadata_model lemo_metadata_client lemo_transport lemo_grpc_wire lemo_task_wire)
 # Maintenance composition must never become a lower-level runtime dependency.
 lemo_forbid_dependencies(lemo_master lemo_metadata_maintenance)
 lemo_forbid_dependencies(lemo_query_data_adapter lemo_metadata_maintenance)

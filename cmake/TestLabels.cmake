@@ -494,7 +494,7 @@ lemo_label_tests(e2e
   pg_window_values
 )
 lemo_label_tests(engineering
-  query_compilation_api native_read_api
+  query_compilation_api native_read_api task_contracts metadata_model
   lemo_identity
   module_boundaries
 )
@@ -1048,6 +1048,7 @@ lemo_label_tests(plan
   typed_execution shared_shuffle
 )
 lemo_label_tests(protocol
+  task_contracts metadata_model
   log_record
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution

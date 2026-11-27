@@ -1,3 +1,4 @@
+#include "lemo/catalog/metadata_client.hpp"
 #include "admin_commands.hpp"
 #include "lemo/cli/metadata_execution.hpp"
 #include <charconv>

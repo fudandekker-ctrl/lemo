@@ -1,4 +1,4 @@
-#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_model.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <sstream>

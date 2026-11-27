@@ -30,6 +30,7 @@ target_compile_options(lemo_catalog_management PRIVATE -Wall -Wextra -Wpedantic)
 add_library(lemo_iceberg_store ../metastore/src/iceberg/sqlite_store.cpp)
 target_include_directories(lemo_iceberg_store PUBLIC ../metastore/src/iceberg PRIVATE ../metastore/include)
 target_link_libraries(lemo_iceberg_store PUBLIC iceberg_sql_catalog_static SQLite::SQLite3)
+target_link_libraries(lemo_iceberg_store PRIVATE lemo_metadata_model_headers)
 target_compile_options(lemo_iceberg_store PRIVATE -Wall -Wextra -Wpedantic)
 enable_testing()
 add_executable(iceberg_store_test ../metastore/tests/iceberg_store_test.cpp)
@@ -42,14 +43,14 @@ add_library(metadata_foundations
   ../../foundation/common/src/query_trace.cpp
   ../../foundation/common/src/async_log.cpp
   ../../foundation/common/src/schema.cpp
-  ../metastore/src/metadata_client.cpp ../metastore/src/metadata_rpc_client.cpp ../metastore/src/metadata_wire.cpp
+  ../model/src/metadata_model.cpp ../metastore/src/metadata_rpc_client.cpp ../metastore/src/metadata_wire.cpp
   ../../foundation/common/src/fingerprint.cpp ../../storage/files/src/immutable_file.cpp
   ../../storage/files/src/hdfs.cpp ../../storage/files/src/hdfs_native_backend.cpp ../../storage/files/src/hdfs_writer.cpp
   ../../foundation/transport/src/endpoint.cpp ../../foundation/transport/src/client.cpp ../../foundation/transport/src/server.cpp ../../foundation/transport/src/rpc_pool.cpp ../../foundation/transport/src/rpc_trace.cpp ../../foundation/transport/src/value_wire.cpp)
 target_include_directories(metadata_foundations PUBLIC
   ../../foundation/transport/include ../metastore/include ../../storage/files/include)
 find_package(Threads REQUIRED)
-target_link_libraries(metadata_foundations PUBLIC lemo_grpc_wire Threads::Threads CURL::libcurl lemo_common_headers)
+target_link_libraries(metadata_foundations PUBLIC lemo_grpc_wire Threads::Threads CURL::libcurl lemo_common_headers lemo_metadata_model_headers)
 set(LEMO_HDFSPP_ROOT "" CACHE PATH "Verified libhdfspp built for the metadata toolchain")
 set(LEMO_HDFS_WRITER_ROOT "" CACHE PATH "Pinned HDFS extension writer bridge")
 if(DEFINED ENV{LEMO_METADATA_HDFSPP_ROOT})

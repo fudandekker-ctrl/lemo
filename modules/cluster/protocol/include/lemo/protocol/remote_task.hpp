@@ -121,23 +121,7 @@ std::string encode_scan_key_domains(const std::vector<ScanKeyDomain> &);
 std::vector<ScanKeyDomain> decode_scan_key_domains(const std::string &);
 void validate_scan_key_domains(const std::vector<ScanKeyDomain> &, const TaskSpec &);
 
-namespace protobuf { struct SharedBroadcastWireAccess; }
-struct RemoteTask;
-// Master-local, checked immutable selected-input description. Never wire authority.
-class SharedBroadcastDescription {
-public:
-    bool covers(uint32_t index) const;
-    size_t bytes() const;
-private:
-    struct Impl;
-    explicit SharedBroadcastDescription(std::shared_ptr<const Impl> impl) : impl_(std::move(impl)) {}
-    std::shared_ptr<const Impl> impl_;
-    friend struct protobuf::SharedBroadcastWireAccess;
-    friend std::shared_ptr<const SharedBroadcastDescription> make_shared_broadcast_description(const RemoteTask &, std::shared_ptr<void>);
-    friend void apply_shared_broadcast_description(RemoteTask &, const std::shared_ptr<const SharedBroadcastDescription> &);
-};
-std::shared_ptr<const SharedBroadcastDescription> make_shared_broadcast_description(const RemoteTask &, std::shared_ptr<void> lease = {});
-void apply_shared_broadcast_description(RemoteTask &, const std::shared_ptr<const SharedBroadcastDescription> &);
+class SharedBroadcastDescription;
 
 struct RemoteTask {
     TaskSpec spec;

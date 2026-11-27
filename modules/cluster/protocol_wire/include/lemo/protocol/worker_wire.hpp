@@ -3,6 +3,26 @@
 #include "lemo/transport/value_wire.hpp"
 #include "lemo/protocol/remote_task.hpp"
 #include <functional>
+namespace lemo {
+namespace protobuf { struct SharedBroadcastWireAccess; }
+struct RemoteTask;
+// Master-local, checked immutable selected-input description. Never wire authority.
+class SharedBroadcastDescription {
+public:
+    bool covers(uint32_t index) const;
+    size_t bytes() const;
+private:
+    struct Impl;
+    explicit SharedBroadcastDescription(std::shared_ptr<const Impl> impl) : impl_(std::move(impl)) {}
+    std::shared_ptr<const Impl> impl_;
+    friend struct protobuf::SharedBroadcastWireAccess;
+    friend std::shared_ptr<const SharedBroadcastDescription> make_shared_broadcast_description(const RemoteTask &, std::shared_ptr<void>);
+    friend void apply_shared_broadcast_description(RemoteTask &, const std::shared_ptr<const SharedBroadcastDescription> &);
+};
+std::shared_ptr<const SharedBroadcastDescription> make_shared_broadcast_description(const RemoteTask &, std::shared_ptr<void> lease = {});
+void apply_shared_broadcast_description(RemoteTask &, const std::shared_ptr<const SharedBroadcastDescription> &);
+
+} // namespace lemo
 namespace lemo::protobuf {
 wire::TaskIdentity to_wire(const TaskIdentity &value);
 TaskIdentity from_wire(const wire::TaskIdentity &value);

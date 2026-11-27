@@ -1,3 +1,4 @@
+#include "lemo/catalog/metadata_client.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "../../../../../tests/log_gate_fixture.hpp"
 #include "../../../../../tests/remote_result_fixture.hpp"

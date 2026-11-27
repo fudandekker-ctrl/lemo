@@ -32,6 +32,7 @@ macro(lemo_register_cluster_tests_part_077)
     modules/cluster/worker/tests/execution_native_contracts.cpp modules/cluster/worker/tests/execution_input_contracts.cpp
     modules/cluster/worker/tests/execution_output_contracts.cpp modules/cluster/worker/tests/execution_shuffle_contracts.cpp
     modules/cluster/worker/tests/result_store_contracts.cpp)
+  target_link_libraries(worker_execution_test PRIVATE lemo_task_wire)
   target_link_libraries(worker_execution_test PRIVATE lemo_worker lemo_spark_read_application lemo_result lemo_storage_base)
   add_test(NAME worker_execution COMMAND worker_execution_test)
   set_tests_properties(worker_execution PROPERTIES TIMEOUT 30)
@@ -45,6 +46,7 @@ macro(lemo_register_cluster_tests_part_077)
   add_executable(worker_publication_cleanup_test modules/cluster/worker/tests/publication_cleanup_test.cpp
     modules/cluster/worker/tests/publication_cleanup_server.cpp modules/cluster/worker/tests/publication_cleanup_artifacts.cpp
     modules/cluster/worker/tests/publication_cleanup_fragment.cpp)
+  target_link_libraries(worker_publication_cleanup_test PRIVATE lemo_task_wire)
   target_link_libraries(worker_publication_cleanup_test PRIVATE lemo_worker lemo_spark_read_application lemo_result lemo_storage)
   add_test(NAME worker_publication_cleanup COMMAND worker_publication_cleanup_test)
   set_tests_properties(worker_publication_cleanup PROPERTIES TIMEOUT 60)
@@ -83,6 +85,7 @@ macro(lemo_register_cluster_tests_part_079)
 # Included in the root source scope; original ordering/conditions are preserved.
 
   add_executable(shuffle_materialization_test modules/cluster/worker/tests/shuffle_materialization_test.cpp)
+  target_link_libraries(shuffle_materialization_test PRIVATE lemo_task_wire)
   target_link_libraries(shuffle_materialization_test PRIVATE lemo_worker lemo_master lemo_storage_base lemo_duckdb_planning)
   add_test(NAME shuffle_materialization COMMAND shuffle_materialization_test)
   set_tests_properties(shuffle_materialization PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
@@ -102,13 +105,23 @@ macro(lemo_register_cluster_tests_part_103)
 # Included in the root source scope; original ordering/conditions are preserved.
 
   add_executable(native_fragment_network_test modules/cluster/worker/tests/native_fragment_network_test.cpp)
+  target_link_libraries(native_fragment_network_test PRIVATE lemo_task_wire)
   target_link_libraries(native_fragment_network_test PRIVATE lemo_worker lemo_cluster_client lemo_storage lemo_master_headers lemo_native_fragment lemo_duckdb_planning)
   add_test(NAME native_fragment_network COMMAND native_fragment_network_test)
   set_tests_properties(native_fragment_network PROPERTIES TIMEOUT 60)
   add_executable(task_test modules/cluster/protocol/tests/task_test.cpp)
+  target_link_libraries(task_test PRIVATE lemo_task_wire)
   target_link_libraries(task_test PRIVATE lemo_worker lemo_storage_base lemo_duckdb_planning)
   target_link_libraries(task_test PRIVATE lemo_master)
   target_compile_options(task_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME task_protocol COMMAND task_test)
   set_tests_properties(task_protocol PROPERTIES TIMEOUT 30)
+endmacro()
+
+macro(lemo_register_task_contract_tests)
+  add_executable(task_contract_fixture modules/cluster/protocol/tests/contract_fixture.cpp)
+  target_link_libraries(task_contract_fixture PRIVATE lemo_protocol)
+  lemo_forbid_dependencies(task_contract_fixture lemo_task_wire lemo_transport lemo_grpc_wire)
+  add_test(NAME task_contracts COMMAND task_contract_fixture)
+  set_tests_properties(task_contracts PROPERTIES TIMEOUT 30)
 endmacro()

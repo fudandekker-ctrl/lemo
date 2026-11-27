@@ -19,6 +19,8 @@ ALLOWED = {
     "transport": {"transport", "common"},
     "query_protocol": {"query_protocol", "common", "transport"},
     "protocol": {"protocol", "common", "transport", "storage"},
+    "protocol_wire": {"protocol_wire", "protocol", "common", "transport"},
+    "metadata_model": {"metadata_model", "common"},
     "plan": {"plan", "common", "protocol", "storage", "duckdb"},
     "result": {"result", "common", "protocol", "executor", "transport"},
     "executor": {"executor", "common", "duckdb"},
@@ -49,11 +51,17 @@ for dependencies in ALLOWED.values():
         dependencies.add("query_protocol")
     if "native_planning" in dependencies:
         dependencies.add("native_fragment")
+    if "catalog" in dependencies:
+        dependencies.add("metadata_model")
+for module in ("client", "master", "worker", "storage"):
+    ALLOWED[module].add("protocol_wire")
 INCLUDE = re.compile(r'^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>)', re.MULTILINE)
 MODULES = {
     "planning_owner": Path("modules/foundation/planning_memory/owner"),
     "planning_heap": Path("modules/foundation/planning_memory/heap"),
     "query_protocol": Path("modules/query/api/protocol"),
+    "protocol_wire": Path("modules/cluster/protocol_wire"),
+    "metadata_model": Path("modules/catalog/model"),
     "cluster": Path("modules/cluster/membership"),
     "catalog": Path("modules/catalog/metastore"),
     "metadata_service": Path("modules/catalog/service"),
@@ -131,7 +139,7 @@ def owner(path):
             relative = Path("src") / name / relative.relative_to(module / "src")
             break
         if relative.is_relative_to(module / "include"):
-            if name in {"query_protocol", "native_fragment"}:
+            if name in {"query_protocol", "native_fragment", "protocol_wire", "metadata_model"}:
                 return name
             relative = relative.relative_to(module)
             break
@@ -248,6 +256,31 @@ def main():
     for source in (ROOT / "modules/frontend/postgres/src/pg").glob("*.c"):
         if "LEMO_CLUSTER" in source.read_text():
             errors.append(f"{source.relative_to(ROOT)}: PG integration must use the typed gateway")
+    # Value contracts and their text codecs cannot regain an RPC/client dependency
+    # through an indirect include. Namespace-only protobuf friends are not imports.
+    pure_contracts = [ROOT / MODULES["protocol"] / "src", ROOT / MODULES["protocol"] / "include",
+                      ROOT / MODULES["metadata_model"] / "src", ROOT / MODULES["metadata_model"] / "include"]
+    pending = [path for base in pure_contracts for path in base.rglob("*")
+               if path.suffix in SOURCE_SUFFIXES]
+    pending += [ROOT / "modules/foundation/transport/src/endpoint.cpp",
+                ROOT / "modules/foundation/transport/include/lemo/transport/endpoint.hpp"]
+    seen = set()
+    rpc_headers = {"lemo/catalog/metadata_client.hpp", "lemo/transport/client.hpp",
+                   "lemo/transport/server.hpp", "lemo/transport/grpc.hpp", "lemo/transport/value_wire.hpp"}
+    while pending:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        text = source.read_text()
+        if re.search(r'#\s*include\s*[<"](?:grpc|google/protobuf|[^">]*\.pb\.h)', text):
+            errors.append(f"pure value contract reaches generated/RPC header: {source.relative_to(ROOT)}")
+        for name in includes(text):
+            target = include_target(source, name)
+            if name in rpc_headers or target.is_relative_to(ROOT / MODULES["protocol_wire"]):
+                errors.append(f"pure value contract reaches client/wire adapter: {source.relative_to(ROOT)}: {name}")
+            if target.is_relative_to(ROOT) and target.is_file():
+                pending.append(target)
     # The materialized Shuffle core and row routing must not acquire an engine
     # dependency through either a direct or a transitive public include.
     pending = [ROOT / WORKER / "include/lemo/worker/shuffle_io.hpp", ROOT / WORKER / "src/shuffle_io.cpp",
@@ -325,7 +358,7 @@ def main():
     for source in sorted(sources | set(references)):
         occurrences = references.count(source)
         isolated_foundations = {
-            "modules/foundation/common/src/query_trace.cpp", "modules/foundation/common/src/schema.cpp", "modules/foundation/common/src/async_log.cpp", "modules/catalog/metastore/src/metadata_client.cpp",
+            "modules/foundation/common/src/query_trace.cpp", "modules/foundation/common/src/schema.cpp", "modules/foundation/common/src/async_log.cpp", "modules/catalog/model/src/metadata_model.cpp",
             "modules/catalog/metastore/src/metadata_rpc_client.cpp", "modules/catalog/metastore/src/metadata_wire.cpp", "modules/foundation/transport/src/value_wire.cpp",
             "modules/foundation/common/src/fingerprint.cpp", "modules/storage/files/src/immutable_file.cpp", "modules/storage/files/src/hdfs.cpp",
             "modules/storage/files/src/hdfs_native_backend.cpp", "modules/storage/files/src/hdfs_writer.cpp",

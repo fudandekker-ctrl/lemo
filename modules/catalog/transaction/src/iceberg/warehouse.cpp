@@ -1,6 +1,6 @@
 #include "lemo/common/environment.hpp"
 #include "warehouse.hpp"
-#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_model.hpp"
 #include "lemo/storage/hdfs_writer.hpp"
 #include "lemo/common/durable_metadata.hpp"
 #include <google/protobuf/struct.pb.h>

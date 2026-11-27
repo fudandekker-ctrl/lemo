@@ -31,7 +31,7 @@ Worker 整体归 cluster/worker，仅链接共享 lemo_native_fragment 而不链
 
 基础设施的实现与公共头保持同一物理归属：指纹实现及 SHA-256 helper 位于 foundation/common；规划线程 owner 与规划堆分别位于 foundation/planning_memory/owner、heap，仅导出各自所需公共头，不再通过整个 query/execution include 目录提供基础接口。保留 `lemo/execution/planning_*` 拼写是源码兼容，不引入 query 依赖。
 
-查询读取上下文、结果批次、QueryStatus 和 WriteResult 的公共头与 wire 适配位于 query/api/protocol；`lemo_query_protocol` 仅导出该目录。集群 Task、资源和 Worker 协议继续位于 cluster/protocol，沿既有 lemo_protocol→lemo_query_protocol 单向依赖复用查询结果值。frontend 的头文件闭包不因兼容 `lemo/protocol/...` 命名空间而获得 Task/Worker 协议目录。
+查询读取上下文、结果批次、QueryStatus 和 WriteResult 的公共头与 wire 适配位于 query/api/protocol；`lemo_query_protocol` 仅导出该目录。集群 Task、资源和 Worker 值契约及原文本编码/校验位于 cluster/protocol，由 `lemo_protocol` 编译，单向依赖 lemo_query_protocol 和轻量 lemo_endpoint；protobuf 适配的头与实现位于 cluster/protocol_wire，由 `lemo_task_wire` 显式链接 lemo_protocol 和 lemo_transport。成员/容量契约只依赖值库，RPC 实现和使用 wire 夹具的测试显式消费适配库。原 `lemo/protocol/worker_wire.hpp` 拼写保留，字段、版本、序列化和校验正文不变。frontend 的头文件闭包不因兼容 `lemo/protocol/...` 命名空间而获得 Task/Worker 协议目录。
 
 独立 metadata 服务仍由 `modules/catalog/service/CMakeLists.txt` 拥有，不与主工程跨工具链共享库对象。源码唯一归属检查扫描模块声明；runner 的源码指纹和 nightly 已准备制品校验均将 `modules/` 纳入构建输入。runner 通过 scripts/cmake_test_sources.py 递归读取项目内显式 include 的注册源，选择和构建目标发现共用该来源。cmake/ModuleTests.cmake 按原顺序调用各模块宏，宏保留原调用作用域、条件、资源预算、RUN_SERIAL 与超时。特殊 frontend/foundation 模式由其各自注册文件拥有。
 
@@ -78,6 +78,10 @@ ScalarSubqueryReference 纯临时表达式归 expressions，MergeScalarSubquerie
 CollectMetricsExec、AggregatingAccumulator 的源生命周期归 `lemo_spark_execution`，Task 指标完成适配归应用侧 `lemo_metrics_completion`；Task103/metric receipt 的结构归 `lemo_protocol`，编译资格归 `lemo_spark_task`，DuckDB 状态和 runtime tap 归 `lemo_duckdb_planning`。后者依赖 `lemo_rdd` 的实际 TaskContext；关闭的 immutable batch owner 实现在 `lemo_duckdb_types`，RDD 仅持有 common 声明，不反向依赖 DuckDB。master 只调用 entry 注入的完成准备函数，不链接 execution 聚合实现，见[指标 owner](spark-aqe.md#collect-metrics-translation-design)。
 
 ## 跨模块接口与实现隔离
+
+Catalog 元信息值、错误、限制和原文本编解码归 `modules/catalog/model` 的 `metadata_model.hpp/.cpp` 与 `lemo_metadata_model`；原 `metadata_client.hpp` 兼容包含模型，仅再声明客户端，具体 RPC/错误映射归 `lemo_metadata_client`。模型不含 Endpoint、客户端或 transport；需要客户端的实现显式包含客户端头，按引用声明的头可前置声明客户端。独立 C++23 metadata 服务重新编译同一份模型源码，不与主工程跨工具链共享对象。
+
+`task_contracts` 与 `metadata_model` 各自只链接对应值库，覆盖公开契约和原有符号消费；CMake 拒绝其传递引入 RPC/wire，源码检查覆盖模型及 Endpoint 的 include 闭包。这些夹具和门禁已登记，本轮仅静态审查，未配置、编译或运行测试。
 
 普通编译入口 `lemo_query_compilation` 和读应用 `lemo_spark_read_application` 的公开依赖只传播契约头和公开值类型所需基础库；完整 `lemo_master_planning`、`lemo_duckdb_planning` 与读会话实现通过 PRIVATE 链接，静态库最终链接仍保留这些实现。`native_read_contracts.hpp` 拥有原诊断及配置值定义，`fixed_split_provider.hpp` 拥有原纯分区策略别名及其值资格；原会话/扫描头继续兼容包含。字段顺序、Stored 元组、所有权、工厂及回调签名均不变。只需要读应用配置的调用方不再包含 `NativeReadSession` 或固定扫描实现，实际构造这些对象的源码显式包含对应头。
 
@@ -423,13 +427,15 @@ PG 首片范围和证据见[接入记录](frontend.md)。
 | `catalyst/optimizer/` | `lemo_catalyst_optimizer` | [固定逻辑规则](catalyst-rules.md#首个逻辑规则eliminateresolvedhint)，当前为 EliminateResolvedHint/ReplaceDistinctWithAggregate/PushProjectionThroughUnion/CombineFilters/SimplifyConditionals/ConstantFolding/SimplifyExtractValueOps/CollapseProject/CollapseRepartition/CheckCartesianProducts、[PropagateEmptyRelation 的当前节点分支与基类](catalyst-rules.md#propagate-empty) 与 RemoveNoopUnion 的批处理分支；只依赖永久规划库与通用规则，规划库禁止反向依赖此库，沿既有 foundation 限制禁止角色/旧 planner/executor 依赖；尚无完整 Optimizer 或生产消费者 |
 | `common/` | `lemo_common` | 接入/协议/持久类型、Schema、表达式；公共取消异常位于 `common/cancellation.hpp`，有界文本字段读取见 `common/wire_text.hpp` |
 | `protocol/` | `lemo_query_protocol` | 类型化局部计划、结果 descriptor/批次、QueryStatus/ReadContext 值编码；无角色运行状态或存储依赖 |
-| `protocol/` | `lemo_protocol` | Task/Result 与远程任务编码；复用查询协议库 |
+| `cluster/protocol/` | `lemo_protocol` | Task/资源/远程任务值与原文本编码、校验；不链接 protobuf/RPC |
+| `cluster/protocol_wire/` | `lemo_task_wire` | 原 protobuf 转换、共享 broadcast/definition wire 适配；显式消费值库与 transport |
 | `plan/` | `lemo_query_plan` | NativeQuery、SourceBinding、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
 | `duckdb/` | `lemo_duckdb_types` | 固定 DuckDB 类型值与稳定类型编码的唯一无损转换；仅依赖 common 和现有 DuckDB。旧表达式推导实现已从生产库移除，fixture 构造归测试专用库；不持有角色运行状态 |
 | `duckdb/semantic.hpp`、`modules/engine/duckdb/src/semantic.cpp`、`array_item.cpp`、`order.cpp`、`grouping.cpp` 、`local_relation_data.cpp` 与 `expression_definition.hpp/.cpp` | `lemo_duckdb_semantics` | [局部语义绑定服务](planning-kernel.md#自有-lp-的局部语义绑定基础)：原生函数/CAST/聚合绑定、数组索引原生表达式组装、原生排序类型/键准备、原生分组类型能力探测、位置集合运算的原生共同类型查询、引擎属性与常量求值、本地只读列集合及引擎表达式定义快照/恢复；只依赖 DuckDB 类型库，不依赖 Catalyst 树、旧 planner、executor 或角色；永久表达式适配已消费该服务，完整 Task 与生产 LP 入口仍待接通 |
 | `optimizer/` | `lemo_physical_optimizer` | 分布式 PP 广播、Hash 分区利用、WindowGroupLimit 及已有 Exchange 代表选择；只依赖 plan，不链接 master、Worker、native_planning 或执行器；必要准备和复用合同校验不依赖优化库 |
 | `plan/` | `lemo_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；`physical_*` 为生产链使用的 owned 物理节点/图合同，见[设计](../design/physical-plan.md)；保存 DuckDB LogicalType 值，不持有连接/算子对象、物理工作生成策略或物化状态 |
-| `transport/` | `lemo_transport` | Endpoint、gRPC unary/文件流、共享 channel 缓存、独立有界控制/文件工作池及文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
+| `transport/endpoint.hpp/.cpp` | `lemo_endpoint` | Endpoint 值及原解析/格式化，不依赖 RPC 实现 |
+| `transport/` | `lemo_transport` | 消费 Endpoint；gRPC unary/文件流、共享 channel 缓存、独立有界控制/文件工作池及文件对象登记/传输；不执行任务。连接生命周期见[传输契约](protocols/transport.md) |
 | `common/fingerprint.hpp`、`storage/fingerprint.cpp` | `lemo_fingerprint` | 稳定文件/区间和有序字节流 SHA256；transport 与 storage 共用，前端构建可用，不依赖存储访问或执行引擎 |
 | `storage/` | `lemo_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
 | `storage/` | `lemo_storage` | DuckDB 扫描会话（本地/S3/HDFS 配置、地址、取消及生命周期）、HDFS bridge、原生 FileSystem、固定 HDFS 扩展字节写适配、私有 `HdfsReadBackend`（WebHDFS/可选 libhdfspp）与状态校验；依赖存储基础与执行器，SDK 只作 PRIVATE 依赖 |
@@ -519,7 +525,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 
 ## iceberg-cpp 独立构建
 
-`modules/catalog/service/CMakeLists.txt` 分别拥有 `modules/catalog/metastore/src/iceberg/sqlite_store.cpp`、`modules/catalog/metastore/src/catalog_manager.cpp`、内部/外部目录提供者和 `modules/catalog/transaction/src/iceberg/service.cpp`，构建 C++23 的 `lemo_iceberg_store`、`lemo_iceberg_service` 与常驻 `lemo-metadata`。Catalog 管理名称/身份、Namespace 属性和原子管理回执；TM 服务拥有读写生命周期并直接调用 iceberg-cpp。C03 的表列举/存在性与无扫描描述复用同一服务，描述不创建读 pin；管理和读取/提交接口分别保持边界。`catalog/metadata_client.hpp` 是 C++17 RPC 接口，`cli/metadata_execution.cpp` 组合 frontend、master 和客户端；master/Worker 不链接 Catalog/TM 实现。
+`modules/catalog/service/CMakeLists.txt` 分别拥有 `modules/catalog/metastore/src/iceberg/sqlite_store.cpp`、`modules/catalog/metastore/src/catalog_manager.cpp`、内部/外部目录提供者和 `modules/catalog/transaction/src/iceberg/service.cpp`，构建 C++23 的 `lemo_iceberg_store`、`lemo_iceberg_service` 与常驻 `lemo-metadata`。Catalog 管理名称/身份、Namespace 属性和原子管理回执；TM 服务拥有读写生命周期并直接调用 iceberg-cpp。C03 的表列举/存在性与无扫描描述复用同一服务，描述不创建读 pin；管理和读取/提交接口分别保持边界。`catalog/metadata_model.hpp` 提供独立值模型，`catalog/metadata_client.hpp` 是 RPC 客户端接口，`cli/metadata_execution.cpp` 组合 frontend、master 和客户端；master/Worker 不链接 Catalog/TM 实现。
 
 `transaction/iceberg/service.cpp` 还拥有内表维护任务的后台执行和原生 GC 规划适配；SQLite store 拥有任务、候选代次、版本失效与删除围栏。固定依赖的无删除规划接缝由 `modules/catalog/service/iceberg_gc_patch.py` 纳入来源及包身份校验，不增加执行引擎依赖。
 

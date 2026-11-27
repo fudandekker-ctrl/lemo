@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_model.hpp"
 #include "lemo/master/compiled_query.hpp"
 #include "lemo/plan/logical.hpp"
 namespace lemo {

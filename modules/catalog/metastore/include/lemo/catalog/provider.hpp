@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_model.hpp"
 #include <optional>
 namespace lemo::metadata {
 // Source-independent directory/object access. No transaction or execution API.

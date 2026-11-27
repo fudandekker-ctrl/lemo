@@ -6,3 +6,5 @@ lemo_module(lemo_master modules/query/runtime/master/src/query/native_job.cpp mo
 target_link_libraries(lemo_master PUBLIC lemo_master_planning lemo_cluster_contracts
   PRIVATE lemo_cluster_membership lemo_result lemo_worker_client lemo_query_plan_wire lemo_executor lemo_storage_base lemo_scheduler_core)
 target_include_directories(lemo_master PUBLIC modules/query/runtime/master/include)
+
+target_link_libraries(lemo_master PRIVATE lemo_task_wire)

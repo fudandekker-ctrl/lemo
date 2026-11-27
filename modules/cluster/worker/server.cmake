@@ -5,3 +5,5 @@ lemo_module(lemo_worker modules/cluster/worker/src/worker.cpp modules/cluster/wo
 target_link_libraries(lemo_worker PUBLIC lemo_worker_client lemo_executor
   PRIVATE lemo_result lemo_storage lemo_native_fragment lemo_cluster_client lemo_rdd)
 target_include_directories(lemo_worker PUBLIC modules/cluster/worker/include)
+
+target_link_libraries(lemo_worker PRIVATE lemo_task_wire)

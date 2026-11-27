@@ -1,8 +1,10 @@
 #pragma once
-#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_model.hpp"
 #include <functional>
 #include <optional>
 namespace lemo {
+class MetadataClient;
+struct Endpoint;
 struct CompiledQuery;
 struct PreparedClusterWrite;
 struct StatementPlan;
