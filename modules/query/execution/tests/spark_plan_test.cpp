@@ -1,6 +1,7 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/objects.hpp"
 #include "lemo/execution/object_consumer_exec.hpp"
+#include "lemo/execution/datasources/v2/supports_v1_write.hpp"
 #include "lemo/execution/multi_result_exec.hpp"
 #include "lemo/execution/datasources/v2/explain_only_spark_plan.hpp"
 #include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
@@ -490,6 +491,79 @@ void object_consumer_definition() {
     catch (const std::logic_error &error) { unsupported = std::string(error.what()).find("ObjectConsumerProbe execution is not implemented") != std::string::npos; }
     check(unsupported && consumer_state->rows() == 1 && input_state->rows() == 0, "abstract consumer supplies no execution or conversion body");
 }
+// Definition-only trait probe: the leaf shape and logical-plan storage belong
+// to this fixture, not to SupportsV1Write. No Dataset or provider is fabricated.
+class V1WriteProbe final : public e::datasources::v2::SupportsV1WriteNode<e::LeafExecNode> {
+    using Shape = e::datasources::v2::SupportsV1WriteNode<e::LeafExecNode>;
+    struct GCArgs { GCBase base; std::tuple<cppgc::Member<const c::LogicalPlan>> fields; };
+    friend struct c::NodeFactory<V1WriteProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, c::LogicalPlan::Ptr plan) {
+        if (!plan) throw std::invalid_argument("V1WriteProbe requires its logical plan");
+        return {e::LeafExecNode::prepare_base(access), {access.member(plan)}};
+    }
+public:
+    V1WriteProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    c::LogicalPlan::Ptr plan() const override { return c::CurrentAccess::get().local(fields_.get<0>()); }
+    void attempt_write() const { write_with_v1({}); }
+    Attributes output() const override { return {}; }
+    std::string node_name() const override { return "V1WriteProbe"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override {
+        if (!children.empty()) throw std::invalid_argument("V1WriteProbe is a leaf");
+        return make<V1WriteProbe>(plan());
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        if (!expressions.empty()) throw std::invalid_argument("V1WriteProbe has no expression fields");
+        return copy_with_children({});
+    }
+    bool same_parameters(const SparkPlan &other) const override {
+        return plan()->fast_equals(*static_cast<const V1WriteProbe &>(other).plan());
+    }
+    size_t parameter_hash() const override { return plan()->hash_code(); }
+    e::PlanningRDD::Ptr do_execute() const override {
+        throw std::logic_error("V1WriteProbe execution is not implemented (definition-only fixture)");
+    }
+private:
+    c::PlanningFields<cppgc::Member<const c::LogicalPlan>> fields_;
+};
+// Compile-time override probe stays abstract; it neither constructs nor defines
+// the opaque relation. The source protected method is non-final.
+class V1WriteOverrideProbe : public e::datasources::v2::SupportsV1WriteNode<e::LeafExecNode> {
+protected:
+    void write_with_v1(e::PlanningBorrow<const lemo::sql::sources::InsertableRelation>) const override {}
+};
+void supports_v1_write_definition() {
+    using Role = e::datasources::v2::SupportsV1Write;
+    static_assert(std::is_abstract_v<Role> && !std::is_default_constructible_v<Role>);
+    static_assert(std::is_base_of_v<Role, V1WriteProbe> && std::is_base_of_v<e::LeafExecNode, V1WriteProbe>);
+    static_assert(std::is_convertible_v<const V1WriteProbe *, const e::SparkPlan *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Role &>().plan()), c::LogicalPlan::Ptr>);
+    auto attribute = make<c::AttributeReference>("input", duckdb::LogicalType::INTEGER);
+    auto logical = make<c::LocalRelation>(e::SparkPlan::Attributes{attribute});
+    auto probe = make<V1WriteProbe>(logical);
+    const auto *role = dynamic_cast<const Role *>(&*probe);
+    check(role && role->plan() == logical && probe->children().empty() && probe->expressions().empty(),
+        "SupportsV1Write exposes the original logical plan without treating it as a physical child or expression");
+    check(probe->metrics().empty() && probe->output_ordering().empty() &&
+        bool(cast<c::UnknownPartitioning>(probe->output_partitioning())),
+        "SupportsV1Write adds no output, metrics, partitioning, ordering or execution defaults to its actual node family");
+    auto copied = cast<V1WriteProbe>(probe->clone());
+    check(copied && copied->plan() == logical && copied->fast_equals(*probe) && copied->hash_code() == probe->hash_code(),
+        "the concrete fixture retains the managed logical-plan reference through clone");
+    bool unsupported = false;
+    try { probe->attempt_write(); }
+    catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()) ==
+            "SupportsV1Write.writeWithV1 execution is not implemented (definition-only translation)";
+    }
+    check(unsupported && role->plan() == logical, "default V1 write explicitly rejects before constructing a Dataset or invoking a provider");
+}
 void run() {
     multi_result_definition();
     explain_only_definition();
@@ -497,6 +571,7 @@ void run() {
     row_to_columnar_definition();
     object_producer_definition();
     object_consumer_definition();
+    supports_v1_write_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");

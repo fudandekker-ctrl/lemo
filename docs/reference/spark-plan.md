@@ -267,7 +267,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | BaseCacheTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala:38 | LeafV2CommandExec |
 | DataSourceV2ScanExecBase | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DataSourceV2ScanExecBase.scala:35 | LeafExecNode |
 | V1FallbackWriters | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V1FallbackWriters.scala:59 | LeafV2CommandExec, SupportsV1Write |
-| SupportsV1Write | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V1FallbackWriters.scala:91 | SparkPlan |
+| SupportsV1Write | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V1FallbackWriters.scala:91 | SparkPlan；[抽象定义已翻译，写入 mock](#supports-v1-write-definition) |
 | V2CommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V2CommandExec.scala:32 | SparkPlan |
 | LeafV2CommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V2CommandExec.scala:72 | V2CommandExec, LeafLike |
 | V2ExistingTableWriteExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:349 | V2TableWriteExec |
@@ -2275,3 +2275,12 @@ output 与 outputPartitioning 直接透传孩子，保留重复输出槽；outpu
 执行体明确抛 definition-only 错误，没有执行 child、读取 session buffer 阈值、复制或更新行值、建立 session 缓冲、spill 或改变输入行数。真实 UpdatingSessionsIterator、空输入和排序错误后的 corrupted 状态均未移植。AggUtils 的 spark.sessionWindow metadata 拒绝仍保留；本项没有开放普通 SQL session-window 支持，也未替换四个自定义 PP。
 
 已核读共享 UpdatingSessionsIteratorSuite 的无行/单行、session start 乱序、group key 乱序及后续 corrupted 访问案例，并沿用已核读的 DataFrameSessionWindowingSuite 批处理/alias 案例；位于 streaming 目录的共享 iterator 测试不是本项目流处理能力证明，未运行上游测试。[定义断言](../../modules/query/execution/tests/aggregate_exec_test.cpp)覆盖五字段、结构/语义相等的区别、全 occurrence 过滤及普通重复键、两项派生描述重建、输出/分布/排序/引用默认值、batch count 不变成约束、AllTuples 优先级、配置与源 key 分离、独立 session/count 身份、孩子/表达式复制及 Attribute 类型拒绝、streaming 范围边界和 mock。新增 C++ 断言按用户要求**未编译、未运行**；文档/模块边界脚本与独立静态 review 分开记录。
+
+<a id="supports-v1-write-definition"></a>
+### SupportsV1Write 定义边界
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `V1FallbackWriters.scala:91–97`，以及 `sources/interfaces.scala:315–317` 的参数类型。[SupportsV1Write](../../modules/query/execution/include/lemo/execution/datasources/v2/supports_v1_write.hpp)保留公开抽象 `plan: LogicalPlan` 和受保护、可覆写的 `writeWithV1(InsertableRelation): Unit`。源 trait 没有 case 字段，也不选择叶子/一元形状，不定义输出、分布、排序或指标。C++ 沿既有 ObjectProducerExec 组合方式，以私有构造和受限 `SupportsV1WriteNode<Base>` 保证实现对象属于 SparkPlan，同时只保留一份树和规划堆基类；该模板是组合适配，不是额外 PP。logical plan 引用由具体 consumer 持有并 Trace。
+
+源默认方法调用 `relation.insert(Dataset.ofRows(session, plan), overwrite = false)`，异常直接上抛；这里尚未翻译 Dataset/provider 写入交接，默认方法明确抛出 definition-only 未实现错误。`sql::sources::InsertableRelation` **仅前向声明**以保留参数类型域，其 DataFrame 接口和 ordinal/schema/nullability 合同尚未翻译。没有用文件 writer、Table 或 LogicalPlan 替代该参数，也没有新增数据编解码或改变 Worker 写表、metadata 提交的职责。后续 V1FallbackWriters 的缓存刷新、finally 指标回报及具体 Append/Overwrite 节点仍未翻译；既有 PG 写入底座独立，不能由本抽象推断 V1 fallback 已可执行。
+
+已核读 `V1WriteFallbackSuite` 的 append/overwrite、SPARK-41437 只分析/优化一次、SPARK-33492 刷新缓存和 SPARK-50315 失败后指标案例，以及 provider 断言 `overwrite=false` 与主动写入失败分支。这些是后续执行体的边界依据，本次未运行 JVM 测试。[PP 定义断言](../../modules/query/execution/tests/spark_plan_test.cpp)覆盖抽象接口、单一 SparkPlan 组合、受管 LP 引用/clone、LP 不成为物理 child 或 expression、默认属性不被 trait 改写、保护方法允许覆写及明确 mock 拒绝。断言按用户要求**未编译、未运行**；本次只执行文档/模块边界脚本和独立静态审查。四个自定义 PP 尚未替换。
