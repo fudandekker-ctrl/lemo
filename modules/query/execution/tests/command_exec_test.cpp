@@ -29,6 +29,7 @@
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/execution/datasources/v2/truncate_table_exec.hpp"
 #include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
+#include "lemo/execution/datasources/v2/drop_index_exec.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include <filesystem>
@@ -955,6 +956,78 @@ void set_catalog_and_namespace_definition(Borrow<Session> session) {
     check(manager->calls == 0 && other_manager->calls == 0, "SetCatalogAndNamespace definition operations and mock never read or mutate manager state");
     rejects<std::invalid_argument>([&] { make<Set>(session, Borrow<c::CatalogManager>{}, std::nullopt, std::nullopt); });
 }
+class DefinitionIndexTable final : public c::Table, public c::index::SupportsIndex {
+    using GCArgs = std::tuple<std::string>;
+    friend struct c::NodeFactory<DefinitionIndexTable>;
+    static GCArgs prepare(e::PlanningOwnerAccess &, std::string name) { return {std::move(name)}; }
+public:
+    DefinitionIndexTable(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Table(access), fields_(std::move(args)) {}
+    std::string name() const override { ++calls; return fields_.get<0>(); }
+    c::PlanSchema schema() const override { ++calls; return {}; }
+    std::set<c::TableCapability> capabilities() const override { ++calls; return {}; }
+    void create_index(const std::string &, const Columns &, const ColumnsProperties &, const Properties &) const override { ++calls; }
+    void drop_index(const std::string &) const override { ++calls; }
+    bool index_exists(const std::string &) const override { ++calls; return false; }
+    Indexes list_indexes() const override { ++calls; return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); SupportsIndex::Trace(visitor); fields_.Trace(visitor); }
+    mutable int calls = 0;
+private:
+    c::PlanningFields<std::string> fields_;
+};
+void drop_index_definition(Borrow<Session> session) {
+    using Drop = e::datasources::v2::DropIndexExec;
+    using IndexSupport = c::index::SupportsIndex;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Drop>);
+    static_assert(std::is_abstract_v<IndexSupport> && !std::is_base_of_v<e::SparkPlan, IndexSupport>);
+    check(std::string(IndexSupport::PROP_TYPE) == "type", "SupportsIndex retains its source reserved type property");
+    auto access = e::CurrentAccess::get();
+    auto table = make<DefinitionIndexTable>("table");
+    auto capability = access.cast<const IndexSupport>(table);
+    auto plan = make<Drop>(session, capability, "MixedCaseIndex", false);
+    check(access.same_identity(plan->table(), table) && plan->index_name() == "MixedCaseIndex" && !plan->ignore_if_not_exists() &&
+        plan->children().empty() && plan->output().empty() && plan->expressions().empty() &&
+        plan->produced_attributes().empty() && plan->references().empty(),
+        "DropIndex preserves index-capable table, exact name, flag and empty command contracts");
+    auto copied = access.cast<const Drop>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() &&
+        access.same_identity(copied->table(), table) && copied->index_name() == plan->index_name() &&
+        copied->ignore_if_not_exists() == plan->ignore_if_not_exists() && copied->session() == session,
+        "DropIndex clone preserves all source parameters, capability identity and inherited Session");
+    auto same = make<Drop>(session, capability, "MixedCaseIndex", false);
+    auto other_table = make<DefinitionIndexTable>("table");
+    auto other_identity = make<Drop>(session, access.cast<const IndexSupport>(other_table), plan->index_name(), false);
+    auto other_name = make<Drop>(session, capability, "mixedcaseindex", false);
+    auto ignored = make<Drop>(session, capability, plan->index_name(), true);
+    auto empty_name = make<Drop>(session, capability, "", true);
+    check(same->fast_equals(*plan) && same->hash_code() == plan->hash_code() &&
+        !other_identity->fast_equals(*plan) && !other_name->fast_equals(*plan) && !ignored->fast_equals(*plan) &&
+        ignored->ignore_if_not_exists() && empty_name->index_name().empty(),
+        "DropIndex equality includes table identity, case-sensitive name and ignore flag without adding parser constraints");
+    int expression_visits = 0;
+    auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
+    check(expression_visits == 0 && mapped->fast_equals(*plan), "DropIndex has no expression fields");
+    for (auto candidate : {plan, ignored, empty_name}) {
+        bool unsupported = false;
+        try { candidate->execute_collect(); }
+        catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()).find("DropIndexExec execution is not implemented") != std::string::npos;
+        }
+        check(unsupported, "DropIndex mock rejects independently of the ignore flag and does not pretend to remove an index");
+    }
+    check(table->calls == 0 && other_table->calls == 0, "DropIndex definition operations and mock never call index providers");
+    rejects<std::invalid_argument>([&] { make<Drop>(session, Borrow<IndexSupport>{}, "index", false); });
+    // Source FieldReference is a case class. A Map keyed by equivalent field
+    // references must not become an address-keyed map in the connector API.
+    auto field = make<c::connector::FieldReference>(std::vector<std::string>{"nested", "column"});
+    auto equivalent = make<c::connector::FieldReference>(std::vector<std::string>{"nested", "column"});
+    auto other_field = make<c::connector::FieldReference>(std::vector<std::string>{"nested.column"});
+    IndexSupport::ColumnsProperties column_props;
+    column_props.emplace(access.cast<const c::connector::NamedReference>(field), IndexSupport::Properties{{"encoding", "value"}});
+    auto found = column_props.find(access.cast<const c::connector::NamedReference>(equivalent));
+    check(found != column_props.end() && found->second.at("encoding") == "value" &&
+        column_props.find(access.cast<const c::connector::NamedReference>(other_field)) == column_props.end(),
+        "SupportsIndex column-property map respects NamedReference value equality and segment boundaries");
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -971,6 +1044,7 @@ void contracts(){
     drop_table_definition(session);
     truncate_table_definition(session);
     set_catalog_and_namespace_definition(session);
+    drop_index_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
