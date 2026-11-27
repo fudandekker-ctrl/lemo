@@ -256,7 +256,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | StreamSourceAwareSparkPlan | sql/core/src/main/scala/org/apache/spark/sql/execution/StreamSourceAwareSparkPlan.scala:29 | SparkPlan |
 | CodegenSupport | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:48 | SparkPlan；[接口与默认合同已翻译](#codegen-support-definition)，生成代码 helper mock；已由随后 SampleExec 定义组合，其他节点待逐个补齐 |
 | BlockingOperatorWithCodegen | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:429 | CodegenSupport |
-| InputRDDCodegen | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:453 | CodegenSupport |
+| InputRDDCodegen | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:453 | CodegenSupport；[抽象/单输入默认合同已翻译](#input-rdd-codegen-definition)，doProduce mock；具体 PP 待逐个组合 |
 | QueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:47 | LeafExecNode |
 | ExchangeQueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:166 | QueryStageExec |
 | AggregateCodegenSupport | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggregateCodegenSupport.scala:37 | BaseAggregateExec, BlockingOperatorWithCodegen, GeneratePredicateHelper |
@@ -2646,3 +2646,22 @@ numOutputRows 为 lazy map，首次成功读取通过实际 SQLMetrics.createMet
 源 doExecute 的放回分支建立 PartitionwiseSampledRDD/PoissonSampler（禁 gap sampling、preservesPartitioning=true），无放回调用 randomSampleWithRange；codegen 分支按源每 partition 选择 Poisson/BernoulliCellSampler 的 seed。当前 doExecute 在 child.execute、指标、RNG/sampler/分区与 RDD 创建前明确拒绝，两种分支均不返回伪成功。没有新增抽样内核、BasicOperators/SparkPlanner 生产分派、Worker 接线、取消/重试或样本等价支持，Range 边界采样仍是独立职责。
 
 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增五字段独立键、真实双角色/唯一根、属性/复制、Double 边界及空表达式域、实际 child 委托/失败次序、两种执行 mock 的断言；[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)使用现有实际 NativeSparkContext/Session 夹具补 lazy 指标、冷 copy/原 owner、null copy 的 active 捕获与 Context 失败重试断言。所有 C++ 断言均未编译/未运行；四个自定义 PP 偏差未替换，待决 V2 公共继承未实施。
+
+
+<a id="input-rdd-codegen-definition"></a>
+### InputRDDCodegen（抽象定义完成，doProduce mock）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` WholeStageCodegenExec.scala:453–498 的 InputRDDCodegen 全文及相邻 InputAdapter 全文。核读 WholeStageCodegenSuite 的 primitive cache/InputAdapter 结构及 SPARK-28520 LocalTableScan 在 root/whole-stage 两种位置的断言；仅核读，未运行，也不认证本项目 cache/WholeStage 调度或 codegen。
+
+[InputRDDCodegen](../../modules/query/execution/include/lemo/execution/input_rdd_codegen.hpp)真实继承 CodegenSupport，不是把两个独立 marker 并排后冒充继承。保留 public inputRDD 抽象、protected createUnsafeProjection 抽象 val、override inputRDDs 及按源提升为 public 的 doProduce。标志没有默认 false，也没有给抽象 trait 发明 case 字段；具体实现须提供不可变值。inputRDD 使用 SparkPlan 已有 InternalRow→native batch 的 PlanningRDD 交接域，不能扩张为 ExternalRDDScan 的泛型 RDD[T]。
+
+`InputRDDCodegenNode<Base>` 仅为封闭 native 组合工具，Base 保留实际 leaf/unary 等源家族，要求唯一可转 SparkPlan、且不含重复 CodegenSupport 链。CodegenSupport 增加的唯一 private friend 只允许固定源子 trait 调用封闭构造，不扩大 public 构造或改变原字段/方法/布局。InputRDDCodegen 自身构造仍封闭，组合树根通过原 CodegenSupport.Trace 追踪唯一 parent Member；没有第二计划根/parent/GC 权威。
+
+[默认 inputRDDs](../../modules/query/execution/src/input_rdd_codegen.cpp)严格执行 `inputRDD :: Nil`：每次读取实际 getter 一次、返回长度1的序列，不缓存、不返回 Nil、不过滤 null 槽，也不读投影标志或指标；getter 异常原样传播。这是源方法的引用集合合同，不声明 null 是可执行 RDD。protected val 的不可变语义由具体字段/常量实现保留，native 用纯虚只读 getter 表达抽象要求。
+
+doProduce 明确 mock，在 CodegenContext 状态、输入 iterator 变量、BoundReference/genCode、UnsafeProjection、metrics/metricTerm、limit/stop 检查、consume 和生成 while 代码前拒绝，不构造不透明 context/ExprCode 或返回假空源码。CodegenSupport 的生成入口也仍 mock。源有无 createUnsafeProjection 两分支、可选 numOutputRows 更新、limit/stop 及真实 iterator/代码编译生命周期未迁移，没有增加单机计算/SQL row-value codec。
+
+[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增真实继承/同一根身份、公共 doProduce/受保护标志签名、每次单 getter 读取/异常传播、不提前读取标志、true/false 不可变值与 parent/copy 冷态断言。fixture 仅用 null 引用槽验证集合形状，未伪造 RDD 对象、执行 context 或数据结果；C++ 断言未编译/未运行。本次只完成必要抽象，未给既有扫描等 PP 安装角色，未新增具体 PP，四个自定义 PP 偏差未替换。
+
+<a id="input-adapter-rendering-gap"></a>
+InputAdapter 后续定义仍有确认的祖先接口缺口：源覆盖 public generateTreeString（含 prefix/addSuffix/indent），并转发 child、重置 prefix/addSuffix。当前 AnyTreeNode 的 native generate_tree_string 为 private、非虚且无 prefix/indent 参数，tree_string 与递归直接调用它，不能承接这个 override；改 simpleString 或忽略 adapter 一行不能当作等价迁移。本次不修改 TreeNode 公共渲染合同、不把 InputAdapter 标为完成，需先按祖先合同范围讨论；V2 继承待决也未实施。

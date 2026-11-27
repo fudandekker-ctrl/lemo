@@ -1433,3 +1433,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 `execution/sample_exec.hpp/.cpp` 归 `lemo_spark_execution`，复用既有 CodegenSupport/unary 单根、QueryExecutionSession 和 SQLMetricsMapLease；child 与指标 Session 均由原规划堆 Trace，原生 accumulator 沿现有 qualification 持有。无新库、Task 计算、RNG、codec 或提交权威；见[PP owner](spark-plan.md#sample-definition)。
+
+
+`execution/input_rdd_codegen.hpp/.cpp` 归 `lemo_spark_execution`，复用原 CodegenSupport/SparkPlan/规划堆及原生批次 PlanningRDD。CodegenSupport 的 private friend 只为固定源子 trait 的封闭构造，原 parent 字段/Trace/公开方法/布局不变；无新库、数据执行、codec 或状态权威。见[抽象 owner](spark-plan.md#input-rdd-codegen-definition)。

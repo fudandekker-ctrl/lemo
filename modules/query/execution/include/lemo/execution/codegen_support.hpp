@@ -28,6 +28,7 @@ class ExprCode;
 }
 namespace lemo::execution {
 template<class Base> class CodegenSupportNode;
+class InputRDDCodegen;
 // Source trait's SparkPlan supertype constraint is enforced by closed native
 // composition, following ObjectProducerExec. The mixin is not a second GC root.
 class CodegenSupport : public cppgc::GarbageCollectedMixin {
@@ -69,6 +70,7 @@ private:
     CodegenSupport(const CodegenSupport &) = delete;
     CodegenSupport &operator=(const CodegenSupport &) = delete;
     template<class Base> friend class CodegenSupportNode;
+    friend class InputRDDCodegen;
     virtual SparkPlan::Ptr codegen_plan() const = 0;
     Ptr require_parent() const;
     mutable catalyst::PlanningFields<cppgc::Member<const CodegenSupport>> fields_;

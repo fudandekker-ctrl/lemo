@@ -1,5 +1,6 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/codegen_support.hpp"
+#include "lemo/execution/input_rdd_codegen.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include <cmath>
 #include <limits>
@@ -1295,6 +1296,91 @@ void codegen_support_definition() {
     leaf->attach({}); check(!leaf->attached(), "protected mutable parent can reset to null without changing the plan");
 }
 
+// Nominal default-interface fixture only. A null return below tests the
+// source List construction shape; it is not a fake or executable RDD.
+class InputRDDDefinitionProbe final : public e::InputRDDCodegenNode<e::LeafExecNode> {
+    using Shape = e::InputRDDCodegenNode<e::LeafExecNode>;
+    using Fields = c::PlanningFields<bool, bool, int, int>;
+    struct GCArgs { GCBase base; Fields fields; };
+    friend struct c::NodeFactory<InputRDDDefinitionProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, bool projection, bool fail_input = false) {
+        return {e::LeafExecNode::prepare_base(access), Fields(std::make_tuple(projection, fail_input, 0, 0))};
+    }
+public:
+    InputRDDDefinitionProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    Attributes output() const override { return {}; }
+    std::string node_name() const override { return "InputRDDDefinitionProbe"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    e::PlanningRDD::Ptr input_rdd() const override {
+        ++fields_.get<2>();
+        if (fields_.get<1>()) throw std::logic_error("fixture inputRDD failure");
+        return {};
+    }
+    int input_reads() const { return fields_.get<2>(); }
+    int projection_reads() const { return fields_.get<3>(); }
+    bool projection_value() const { return create_unsafe_projection(); }
+    e::CodegenSupport::Ptr parent_role() const { return parent(); }
+    void attach_parent(e::CodegenSupport::Ptr value) const { set_parent(value); }
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    bool create_unsafe_projection() const override { ++fields_.get<3>(); return fields_.get<0>(); }
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override {
+        if (!children.empty()) throw std::invalid_argument("inputRDD fixture is a leaf");
+        return make<InputRDDDefinitionProbe>(fields_.get<0>(), fields_.get<1>());
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        if (!expressions.empty()) throw std::invalid_argument("inputRDD fixture has no expressions");
+        return copy_with_children({});
+    }
+    bool same_parameters(const e::SparkPlan &other) const override {
+        const auto &probe = static_cast<const InputRDDDefinitionProbe &>(other);
+        return fields_.get<0>() == probe.fields_.get<0>() && fields_.get<1>() == probe.fields_.get<1>();
+    }
+    size_t parameter_hash() const override { return (fields_.get<0>() ? 1U : 0U) + (fields_.get<1>() ? 2U : 0U); }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("inputRDD definition fixture does not execute"); }
+private:
+    mutable Fields fields_;
+};
+class InputRDDSignatureAccess : public e::InputRDDCodegen {
+public:
+    using InputRDDCodegen::create_unsafe_projection;
+};
+void input_rdd_codegen_definition() {
+    using Role = e::InputRDDCodegen;
+    using Fixture = InputRDDDefinitionProbe;
+    static_assert(std::is_base_of_v<e::CodegenSupport, Role> && std::is_abstract_v<Role> && !std::is_default_constructible_v<Role>);
+    static_assert(std::is_convertible_v<const Role *, const e::CodegenSupport *> && !std::is_base_of_v<e::PlanningHeapObject, Role>);
+    static_assert(std::is_convertible_v<const Fixture *, const e::SparkPlan *> && std::is_convertible_v<const Fixture *, const e::PlanningHeapObject *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Role &>().input_rdd()), e::PlanningRDD::Ptr>);
+    static_assert(std::is_same_v<decltype(std::declval<const Role &>().do_produce(std::declval<Role::Context &>())), std::string>);
+    static_assert(std::is_same_v<decltype(std::declval<const InputRDDSignatureAccess &>().create_unsafe_projection()), bool>);
+    auto access = e::CurrentAccess::get();
+    for (bool projection : {false, true}) {
+        auto probe = make<Fixture>(projection);
+        auto role = access.cast<const Role>(probe); auto codegen = access.cast<const e::CodegenSupport>(probe);
+        check(role && codegen && access.same_identity(role, codegen) && access.same_identity(role, probe) && !probe->parent_role() && probe->support_codegen(),
+            "actual InputRDDCodegen extends CodegenSupport with one role chain/root and inherited null parent/default codegen support");
+        const auto first = role->input_rdds(), second = role->input_rdds();
+        check(first.size() == 1 && second.size() == 1 && !first[0] && !second[0] && probe->input_reads() == 2 && probe->projection_reads() == 0,
+            "source inputRDD :: Nil reads the getter once per call and retains a nullable reference slot without evaluating projection or caching");
+        check(probe->projection_value() == projection && probe->projection_value() == projection,
+            "protected abstract val has no trait default; each concrete fixture retains its immutable true/false value");
+        probe->attach_parent(codegen);
+        auto copy = cast<Fixture>(probe->clone());
+        check(copy && !copy->parent_role() && copy->input_reads() == 0 && copy->projection_value() == projection && copy->fast_equals(*probe),
+            "copy keeps source implementation's immutable val while inherited mutable parent starts null and remains outside key");
+        auto failing = make<Fixture>(projection, true);
+        bool propagated = false;
+        try { failing->input_rdds(); } catch (const std::logic_error &error) { propagated = std::string(error.what()) == "fixture inputRDD failure"; }
+        check(propagated && failing->input_reads() == 1 && failing->projection_reads() == 0,
+            "default inputRDDs propagates getter failure without dropping input, producing Nil or evaluating projection");
+    }
+}
+
 void sample_definition() {
     using Sample = e::SampleExec;
     using Attributes = e::SparkPlan::Attributes;
@@ -1496,6 +1582,7 @@ void script_io_schema_definition() {
         schema.input_row_format_map().apply("TOK_TABLEROWFORMATFIELD") == "|", "physical schema owns its input snapshot and is not an alias of the mutable native logical descriptor");
 }
 void run() {
+    input_rdd_codegen_definition();
     sample_definition();
     script_transformation_definition();
     script_io_schema_definition();
