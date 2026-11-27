@@ -6,7 +6,14 @@
 #include <string>
 #include <optional>
 
+namespace duckdb { class BoundWindowExpression; }
+
 namespace lemo {
+void validate_native_value_window_kernel(const duckdb::BoundWindowExpression &, const duckdb::LogicalType &,
+    bool ignore_nulls, duckdb::ExpressionType);
+void validate_native_lead_lag_window(const duckdb::BoundWindowExpression &);
+void validate_native_last_value_window(const duckdb::BoundWindowExpression &);
+void validate_native_nth_value_window(const duckdb::BoundWindowExpression &);
 // Mirrors native UnpivotResolveTypes: ordered type merge and NormalizeType.
 // Incompatible types return no result; engine/configuration failures propagate.
 std::optional<duckdb::LogicalType> find_native_unpivot_type(duckdb::Connection &, const std::vector<duckdb::LogicalType> &);
