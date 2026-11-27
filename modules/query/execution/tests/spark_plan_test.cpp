@@ -1450,6 +1450,51 @@ void input_rdd_codegen_definition() {
     }
 }
 
+void sort_codegen_definition() {
+    using Sort = e::SortExec;
+    using Attributes = e::SparkPlan::Attributes;
+    using Ordering = c::SortOrder::Ordering;
+    static_assert(std::is_base_of_v<e::BlockingOperatorWithCodegen, Sort> && std::is_base_of_v<e::CodegenSupport, Sort> &&
+        std::is_convertible_v<const Sort *, const e::UnaryExecNode *> && std::is_convertible_v<const Sort *, const e::PlanningHeapObject *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Sort &>().do_consume(std::declval<e::CodegenSupport::Context &>(), {}, {})), std::string>);
+    auto input = make<c::AttributeReference>("sort codegen input", duckdb::LogicalType::BIGINT, false);
+    auto order = make<c::SortOrder>(input, c::SortDirection::ascending());
+    auto child = make<CodegenDefinitionProbe>(e::SparkPlan::Children{}, Attributes{input});
+    auto plan = make<Sort>(Ordering{order, order}, false, child, int32_t(-3));
+    auto access = e::CurrentAccess::get(); auto role = access.cast<const e::BlockingOperatorWithCodegen>(plan);
+    check(role && access.same_identity(role, plan) && plan->sort_order() == Ordering{order, order} && !plan->global() &&
+        plan->child() == child && plan->test_spill_frequency() == -3 && plan->output() == Attributes{input},
+        "Sort keeps its original four case fields/default domains and unary family with actual single-root blocking/codegen role");
+    check(plan->used_inputs().empty() && plan->support_codegen() && !plan->need_copy_result() && !plan->need_stop_check() &&
+        plan->limit_not_reached_checks().empty() && plan->should_stop_check_code() == "// shouldStop check is eliminated",
+        "Sort now implements source blocking defaults and its own empty usedInputs, without a parent or new buffer");
+    const auto reads = child->input_rdd_reads();
+    check(plan->input_rdds().empty() && child->input_rdd_reads() == reads + 1, "Sort inputRDDs forwards the actual child codegen getter");
+    auto copied = cast<Sort>(plan->clone());
+    check(copied && cast<e::BlockingOperatorWithCodegen>(copied) && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code(),
+        "clone retains four-field identity and new source roles");
+    check(!make<Sort>(Ordering{order}, false, child, -3)->fast_equals(*plan) &&
+        !make<Sort>(plan->sort_order(), true, child, -3)->fast_equals(*plan) &&
+        !make<Sort>(plan->sort_order(), false, child, 0)->fast_equals(*plan), "existing order/global/spill-frequency structural keys remain independent");
+    auto plain = make<ObjectProducerProbe>(input, make<State>());
+    auto replaced = cast<Sort>(plan->with_new_children({plain}));
+    check(replaced && cast<e::BlockingOperatorWithCodegen>(replaced) && !replaced->need_copy_result() &&
+        replaced->output_ordering() == plan->sort_order(), "replacement preserves source role/defaults and copy override does not cast non-codegen children");
+    bool cast_failed = false;
+    try { replaced->input_rdds(); } catch (const std::bad_cast &) { cast_failed = true; }
+    check(cast_failed, "inputRDDs still performs the source child cast and cannot invent a successful input sequence");
+    auto other = make<c::AttributeReference>("other sort field", duckdb::LogicalType::BIGINT, true);
+    auto new_order = make<c::SortOrder>(other, c::SortDirection::ascending());
+    auto mapped = cast<Sort>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == order ? c::Expression::Ptr(new_order) : expression;
+    }));
+    check(mapped && cast<e::BlockingOperatorWithCodegen>(mapped) && mapped->sort_order() == Ordering{new_order, new_order} &&
+        mapped->used_inputs().empty() && mapped->test_spill_frequency() == -3, "typed order rewrite retains source roles and primitive fields");
+    auto copying = make<e::SampleExec>(0.0, 1.0, true, int64_t(4), child);
+    check(copying->need_copy_result() && !make<Sort>(Ordering{}, false, copying)->need_copy_result(),
+        "Sort suppresses child copy requirements even with empty ordering; constructor does not create a sorter");
+}
+
 void deserialize_codegen_definition() {
     using Deserialize = e::DeserializeToObjectExec;
     using Attributes = e::SparkPlan::Attributes;
@@ -1491,8 +1536,9 @@ void deserialize_codegen_definition() {
         bool(cast<c::SinglePartition>(replaced->output_partitioning())) && replaced->output_ordering().empty(),
         "child replacement preserves new role and source partition-only delegation with no invented ordering");
     bool cast_failed = false;
-    try { replaced->input_rdds(); } catch (const std::bad_cast &) { cast_failed = true; }
-    check(cast_failed, "native children not yet composed with CodegenSupport fail source cast instead of returning fake inputs");
+    auto no_codegen = make<Deserialize>(input, object, make<ObjectProducerProbe>(input, make<State>()));
+    try { no_codegen->input_rdds(); } catch (const std::bad_cast &) { cast_failed = true; }
+    check(cast_failed, "explicit non-codegen child fails source cast instead of returning fake inputs");
     auto mapped = cast<Deserialize>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
         return expression == input ? c::Expression::Ptr(unused) : expression;
     }));
@@ -1559,7 +1605,7 @@ void serialize_from_object_definition() {
         "inputRDDs delegates to the actual child role and copy requirement uses inherited unary CodegenSupport behavior");
     auto needs_copy = make<e::SampleExec>(0.0, 1.0, true, int64_t(7), codegen_child);
     check(make<Serialize>(fields, needs_copy)->need_copy_result(), "serialization does not invent a false copy override when child requires true");
-    rejects([&] { plan->input_rdds(); });
+    rejects([&] { empty->input_rdds(); });
     for (int attempt = 0; attempt < 2; ++attempt) {
         bool unsupported = false;
         try { empty->execute(); } catch (const std::logic_error &error) {
@@ -1770,6 +1816,7 @@ void script_io_schema_definition() {
         schema.input_row_format_map().apply("TOK_TABLEROWFORMATFIELD") == "|", "physical schema owns its input snapshot and is not an alias of the mutable native logical descriptor");
 }
 void run() {
+    sort_codegen_definition();
     deserialize_codegen_definition();
     serialize_from_object_definition();
     blocking_codegen_definition();

@@ -1445,3 +1445,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 现有 `execution/objects.hpp/.cpp` 的 DeserializeToObjectExec 组合原 CodegenSupport，仍归 `lemo_spark_execution`；旧 unary/producer 根与 native backend 函数体保留，parent Member 只由组合 Trace 纳入原规划堆。没有新依赖、数据路径或执行阶段；见[定义补齐 owner](spark-plan.md#deserialize-codegen-definition)。
+
+
+现有 `execution/sort_exec.hpp/.cpp` 组合原 BlockingOperatorWithCodegen，仍归 `lemo_spark_execution`，原四字段与 backend 函数体保留；parent Member 只由原规划堆根 Trace，无新增库/内核/数据路径。其余 Sort 配置/指标/sorter 接口缺口见[节点 owner](spark-plan.md#sort-codegen-definition)。

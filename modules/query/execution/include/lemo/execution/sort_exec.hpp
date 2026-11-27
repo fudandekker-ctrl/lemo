@@ -16,9 +16,10 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/execution/spark_plan.hpp"
+#include "lemo/execution/blocking_operator_with_codegen.hpp"
 namespace lemo::execution {
-class SortExec final : public UnaryExecNode {
+class SortExec final : public BlockingOperatorWithCodegenNode<UnaryExecNode> {
+    using Shape = BlockingOperatorWithCodegenNode<UnaryExecNode>;
     using StoredOrder = std::vector<cppgc::Member<const catalyst::SortOrder>>;
     struct GCArgs { GCBase base; std::tuple<StoredOrder, bool, int32_t> fields; };
     struct Prepared { GCArgs args; };
@@ -32,12 +33,14 @@ public:
     }
     bool global() const { return fields_.get<1>(); }
     int32_t test_spill_frequency() const { return fields_.get<2>(); }
-    void Trace(cppgc::Visitor *visitor) const override { UnaryExecNode::Trace(visitor); fields_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return sort_order(); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
-    catalyst::AttributeSet used_inputs() const { return {}; }
+    catalyst::AttributeSet used_inputs() const override { return {}; }
+    InputRDDs input_rdds() const override;
+    std::string do_consume(Context &, const ExprCodes &, ExprCode) const override;
     std::string node_name() const override { return "Sort"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
@@ -52,6 +55,7 @@ protected:
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
     PlanningRDD::Ptr do_execute() const override;
+    std::string do_produce(Context &) const override;
 private:
     catalyst::PlanningFields<StoredOrder, bool, int32_t> fields_;
 };

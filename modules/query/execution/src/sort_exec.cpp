@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
+#include <typeinfo>
 namespace lemo::execution {
 SortExec::Prepared SortExec::prepare(PlanningOwnerAccess &access,
         catalyst::SortOrder::Ordering order, bool global, Ptr child, int32_t frequency) {
@@ -29,7 +30,7 @@ SortExec::Prepared SortExec::prepare(PlanningOwnerAccess &access,
     return {{prepare_base(access, std::move(child)), {std::move(stored), global, frequency}}};
 }
 SortExec::SortExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-    : UnaryExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    : Shape(access, std::move(args.base)), fields_(std::move(args.fields)) {}
 std::vector<PlanningBorrow<const catalyst::Distribution>> SortExec::required_child_distribution() const {
     auto access = catalyst::CurrentAccess::get();
     if (global()) return {catalyst::NodeFactory<catalyst::OrderedDistribution>::make(access, sort_order())};
@@ -74,6 +75,18 @@ size_t SortExec::parameter_hash() const {
     hash = hash * 31 + global();
     for (auto key : sort_order()) hash = hash * 31 + key->hash_code();
     return hash;
+}
+CodegenSupport::InputRDDs SortExec::input_rdds() const {
+    auto access = catalyst::CurrentAccess::get();
+    auto role = access.cast<const CodegenSupport>(child());
+    if (!role) throw std::bad_cast();
+    return role->input_rdds();
+}
+std::string SortExec::do_produce(Context &) const {
+    throw std::logic_error("SortExec doProduce is not implemented (definition-only translation)");
+}
+std::string SortExec::do_consume(Context &, const ExprCodes &, ExprCode) const {
+    throw std::logic_error("SortExec doConsume is not implemented (definition-only translation)");
 }
 PlanningRDD::Ptr SortExec::do_execute() const {
     auto access = catalyst::CurrentAccess::get();
