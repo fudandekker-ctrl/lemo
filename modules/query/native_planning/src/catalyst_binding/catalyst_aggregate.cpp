@@ -24,6 +24,7 @@
 #include <limits>
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/constraint_expressions.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 namespace lemo {
@@ -707,11 +708,28 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_la
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
     return bind_function(connection, {std::move(child)}, "count", ResultPolicy::Count);
 }
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_if(duckdb::Connection &connection, catalyst::Expression::Ptr predicate) {
+    if (!predicate || !predicate->resolved() ||
+        !predicate->data_type().EqualsIncludingCollation(d::LogicalType::BOOLEAN) || predicate->type_annotations())
+        throw std::invalid_argument("native CountIf requires one prepared Boolean predicate");
+    auto access = execution::CurrentAccess::get();
+    // Fixed Spark CountIf replaces itself with Count(NullIf(predicate,false)).
+    // For prepared BOOLEAN, TRUE-or-NULL has exactly the same counted values.
+    // Keep one predicate occurrence even when it is volatile or fallible.
+    auto counted = c::NodeFactory<c::If>::make(access, std::move(predicate),
+        c::NodeFactory<c::Literal>::make(access, d::Value::BOOLEAN(true)),
+        c::NodeFactory<c::Literal>::make(access, d::Value(d::LogicalType::BOOLEAN)));
+    return bind_native_count(connection, std::move(counted));
+}
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &connection) {
     return bind_function(connection, {}, "count_star", ResultPolicy::Count);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_catalyst_aggregate(
         duckdb::Connection &connection, const std::string &name, catalyst::Expression::Children children) {
+    if (name == "count_if") {
+        if (children.size() != 1) throw std::invalid_argument("native CountIf requires exactly one predicate");
+        return bind_native_count_if(connection, std::move(children[0]));
+    }
     if (name == "regr_count") {
         // Fixed Spark linearRegression.scala: RegrCount.replacement is
         // Count(Seq(y,x)), not the native 32-bit REGR_COUNT result kernel.

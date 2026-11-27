@@ -19,6 +19,8 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_ma
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_max(duckdb::Connection &, catalyst::Expression::Ptr);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_first(duckdb::Connection &, catalyst::Expression::Ptr, bool ignore_nulls);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count(duckdb::Connection &, catalyst::Expression::Ptr);
+// CountIf lowers to the existing nullable-input Count, retaining its zero default.
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_if(duckdb::Connection &, catalyst::Expression::Ptr);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &, catalyst::Expression::Ptr);
 // Source Product; native Double multiplication, nullable state and merge semantics.
