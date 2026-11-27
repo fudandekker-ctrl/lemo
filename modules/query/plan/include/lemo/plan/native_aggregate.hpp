@@ -26,7 +26,7 @@ inline void native_aggregate_contract(const std::string &name, size_t arguments,
     const bool pair=name=="covar_samp" || name=="covar_pop" || name=="corr" ||
         native_regression_aggregate(name) || native_extremum_by_aggregate(name);
     const bool single=name=="count" || name=="sum" || name=="avg" || name=="min" || name=="max" ||
-        name=="stddev_samp" || name=="stddev_pop" || name=="var_samp" || name=="var_pop" || name=="kurtosis_pop" || name=="skewness_pop" || name=="skewness_pop_nan" || name=="product" ||
+        name=="stddev_samp" || name=="stddev_pop" || name=="var_samp" || name=="var_pop" || name=="kurtosis_pop" || name=="kurtosis_pop_nan" || name=="skewness_pop" || name=="skewness_pop_nan" || name=="product" ||
         name=="bool_and" || name=="bool_or" || name=="collect_list" || name=="collect_set" || native_bitwise_aggregate(name);
     if((pair && arguments==2) || (single && arguments==1))return;
     throw std::invalid_argument("unsupported native aggregate name/arity");
