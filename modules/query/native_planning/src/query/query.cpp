@@ -265,7 +265,12 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
             args.push_back(d::ConstantExpression::FromValue(d::Value::INTEGER(0)));
         // Native case conversion uses DuckDB Unicode semantics; the legacy
         // contract's translate name belongs to its ASCII compatibility adapter.
-        const auto name=contract.family==ScalarFamily::TextCase?value->name:contract.native_name;
+        auto name=contract.family==ScalarFamily::TextCase?value->name:contract.native_name;
+        // PG length(bytea) and octet_length(bytea) count bytes. DuckDB's
+        // length has no BLOB overload; use the same native kernel as Length.
+        if(contract.family==ScalarFamily::TextMeasure && value->children.size()==1 &&
+                value->children[0]->type.kind==TypeKind::Blob &&
+                (value->name=="length" || value->name=="octet_length"))name="octet_length";
         auto result=d::make_uniq<d::FunctionExpression>(d::Identifier(name),std::move(args));
         if(binder_types) {
             // These public aliases retain their established INTEGER result ABI;

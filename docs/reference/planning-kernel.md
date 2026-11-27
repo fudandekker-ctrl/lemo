@@ -1269,6 +1269,38 @@ PG locale 兼容未纳入。跨 Unicode 的嵌套转换由既有 optimizer 按 n
 subquery 元信息及类型/arity 拒绝断言源码。依用户要求未编译或运行，
 不据下游已有 compiler 宣称 PP 已端到端支持；实际 PP 准入仍独立判断。
 
+<a id="bound-text-length"></a>
+#### LENGTH/CHAR_LENGTH/OCTET_LENGTH：标准节点与 PG 结果边界
+
+LP-BOUND-30 将 bound scalar 的 `length` / `char_length` 接到已有标准 `Length`，
+`octet_length` 接到 `OctetLength`；复用私有 native string-unary provider 和两处
+LP read validator，不新增关系节点、函数内核、协议或 PP。实际 VARCHAR 按
+Unicode 码点计字符（不按 grapheme），字节长度使用 DuckDB `strlen`。
+`length(bytea)` / `octet_length(bytea)` 对实际 BLOB 使用 `octet_length`；
+analysis Binder 同步映射这两个 BLOB 名称，避免绑定不存在的 DuckDB
+`length(BLOB)` / `strlen(BLOB)`。`char_length` 入口仍要求 VARCHAR，不准入
+原生 LIST/BIT 的其它 `length` 重载，也不把 BLOB 当 UTF-8 文本解释。
+
+节点内部类型仍为 DuckDB BIGINT。PG 别名在既有 `query.cpp` analysis 路径
+保留 INTEGER ABI，本次在标准节点外放同样的 checked `Cast(INTEGER)`，
+NULL 和溢出沿 DuckDB Cast；不是把 native 节点的结果伪报成 INTEGER。
+外层显式用户 Cast 保留，伪造的其它别名返回声明仍拒绝。这是已有 PG
+公开签名的适配，未更改[原始长度节点](catalyst-expressions.md#string-unary)
+的 native 类型策略。
+
+实际核读固定 Spark 4.0.1 `stringExpressions.scala` 的 Length/OctetLength
+及 `StringExpressionsSuite` 的 length for string/binary 主题；采用标准
+Unary/NULL-intolerant 结构。数值计算和返回类型依据 DuckDB 2.0.0
+`length.cpp` 的 `StringLengthOperator` / `StrLenOperator` 及
+`LengthFun` / `OctetLengthFun` / `StrlenFun`，字符/NULL 主题见
+`test_length.test`。现有 codec、Binder observation 和 PG 名称/权限准入不变。
+
+`analysis_test.cpp` 补 VARCHAR/BLOB 实际 metadata INTEGER 断言；
+`catalyst_query_test.cpp` 补 codec→节点/双读边界、Unicode/组合字符/空/NULL/
+非法 UTF-8 二进制的独立 SQL 对照、Filter/Sort/重复输出/分组键、参数类型/
+arity 及伪返回类型拒绝断言源码。依用户要求未编译或运行，未证明完整 PG
+和 PP/Worker 执行；其它字符串函数及通用类型域仍归 LP-BOUND-07/10。
+
 <a id="bound-pg-lp-gaps"></a>
 #### 真实缺口与下一交付单元
 
@@ -1286,6 +1318,7 @@ subquery 元信息及类型/arity 拒绝断言源码。依用户要求未编译�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-30 | 已接线；LENGTH/CHAR_LENGTH/OCTET_LENGTH，运行未验 | 标准 Length/OctetLength + 原生 BIGINT provider，外层 checked INTEGER Cast 保既有 PG ABI；BLOB 分析与 LP 同步使用字节内核 | metadata/codec/两读边界/Unicode与字节对照、关系消费及拒绝断言源码已补；完整 scalar 域与执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-29 | 已接线；UPPER/LOWER bound 入口，运行未验 | 原标准 Upper/Lower 和 native provider 直接承接注册 scalar，保 Unicode/NULL/实际字段，不新增协议/PP | codec/两读边界/Unicode 对照、重复身份、嵌套/子查询和拒绝断言源码已补；locale/完整 scalar 域仍归 LP-BOUND-07/10 |
 | LP-BOUND-28 | 已接线；CASE/COALESCE 共同结果类型，运行未验 | 标准节点的异型结果复用 native coercion 查询并在分支内 Cast；实际子查询类型参与、HUGEINT 留内部 | 混合类型/NULL/短路/拒绝及 scalar SUM 断言源码已补；simple CASE 一次求值与完整类型/表达式域仍归 LP-BOUND-07/10 |
 | LP-BOUND-27 | 已接线；LATERAL 派生输入，运行未验 | v24/ABI 保显式标记和真实左前缀；标准 LateralJoin/Subquery 承接复合与嵌套 RHS，捕获/NULL/身份由实际字段构造 | codec/ABI/分析及 LP 断言含左右域、版本/owner/前向拒绝、嵌套/复合/零列；不新增 PP，相关 VALUES/函数及完整执行仍归 LP-BOUND-03/07/10 |

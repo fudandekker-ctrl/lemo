@@ -46,6 +46,27 @@ NativeAnalysisRequest scalar(Expression value) {
     query.relational=LogicalPlan{};NativeQueryBlock block;block.output_schema={{1,"value",value->type,value->nullable}};block.projections={{"value",value}};
     query.native_blocks={block};return request;
 }
+void text_length_analysis() {
+    const auto text=[](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    for(const auto *name:{"length","char_length","octet_length"}) {
+        std::vector<Expression> values{text("a花花c"),null_expression({TypeKind::Varchar})};
+        if(std::string(name)!="char_length") {
+            values.push_back(cast_expression(text("a\\x00\\xFF"),{TypeKind::Blob}));
+            values.push_back(null_expression({TypeKind::Blob}));
+        }
+        for(const auto &value:values) {
+            BoundExpression call{ExpressionKind::Scalar,{TypeKind::Integer},value->nullable};call.name=name;call.children={value};
+            const auto request=scalar(observe(41,std::make_shared<const BoundExpression>(std::move(call))));
+            const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis(request)),{});
+            require(result.fields.size()==1 && result.fields[0].type.kernel_type=="INTEGER" &&
+                result.expressions.size()==1 && result.expressions[0].id==41 && result.expressions[0].kernel_type=="INTEGER",
+                "text length aliases must retain their INTEGER public/observed analysis signature for VARCHAR and admitted BLOB");
+        }
+    }
+}
 void lateral_analysis() {
     for(bool left:{false,true}) {
         auto query=test::lateral_query_fixture(left);query.native_analysis_only=true;
@@ -560,4 +581,4 @@ void contracts() {
     fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
 }
 }
-int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();lateral_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();lateral_analysis();text_length_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

@@ -2501,6 +2501,91 @@ void lateral_lp_ingress(d::Connection &connection) {
         child->missing_input().empty(),
         "nested lateral boundaries distinguish external fields from values produced inside the RHS");
 }
+void text_length_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar},blob{TypeKind::Blob},integer{TypeKind::Integer};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression expression{ExpressionKind::TextLiteral,varchar,false};expression.name=value;
+        return std::make_shared<const BoundExpression>(std::move(expression));
+    };
+    const auto call=[&](const char *name,Expression child) -> Expression {
+        BoundExpression expression{ExpressionKind::Scalar,integer,child->nullable};expression.name=name;expression.children={child};
+        return std::make_shared<const BoundExpression>(std::move(expression));
+    };
+    const auto selected=[](const c::LogicalPlan::Ptr &plan) {
+        const auto project=planning_cast<const c::Project>(plan);
+        check(bool(project),"text length remains a standard Project");
+        return planning_cast<const c::Alias>(project->project_list()[0])->child();
+    };
+    for(const auto *name:{"length","char_length","octet_length"}) {
+        std::vector<std::pair<Expression,std::string>> inputs;
+        for(const auto &value:std::vector<std::string>{"","a花花c","🦆","S̈","trailing  "})
+            inputs.emplace_back(text(value),d::Value(value).ToSQLString());
+        inputs.emplace_back(null_expression(varchar),"NULL::VARCHAR");
+        if(std::string(name)!="char_length") {
+            const auto bytes=std::string("a\\x00\\xFF");
+            inputs.emplace_back(cast_expression(text(bytes),blob),"CAST("+d::Value(bytes).ToSQLString()+" AS BLOB)");
+            inputs.emplace_back(null_expression(blob),"NULL::BLOB");
+        }
+        for(const auto &input:inputs) {
+            NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+            test::query_outputs(query,{{"n",call(name,input.first)}});query=decode_native_query(encode_native_query(query));
+            const auto plan=admitted_scalar_query(connection,query);
+            validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+            const auto bridge=planning_cast<const c::Cast>(selected(plan));
+            check(bridge && bridge->data_type()==d::LogicalType::INTEGER && bridge->child()->data_type()==d::LogicalType::BIGINT &&
+                bridge->binding_matches_input() && !bridge->is_try_cast() && bridge->nullable(),
+                "text-length PG aliases retain a checked INTEGER Cast around the actual native BIGINT result");
+            if(std::string(name)=="octet_length") {
+                const auto native=planning_cast<const c::OctetLength>(bridge->child());
+                check(native && native->binding_matches_input() && native->nullable()==native->child()->nullable(),
+                    "octet_length maps to standard OctetLength and preserves its actual input NULL facts");
+            } else {
+                const auto native=planning_cast<const c::Length>(bridge->child());
+                check(native && native->binding_matches_input() && native->nullable()==native->child()->nullable(),
+                    "length and char_length map to standard Length and preserve actual input NULL facts");
+            }
+            const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(bridge);
+            const auto function=input.first->type==blob?"octet_length":std::string(name)=="octet_length"?"strlen":"length";
+            auto reference=connection.Query(std::string("SELECT CAST(")+function+"("+input.second+") AS INTEGER)");
+            check(!reference->HasError(),"independent native codepoint/byte length reference binds");
+            const auto chunk=reference->Fetch();check(chunk && chunk->size()==1,"length reference returns one row");
+            const auto expected=chunk->GetValue(0,0);
+            check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() &&
+                (actual.IsNull() || actual.GetValue<int32_t>()==expected.GetValue<int32_t>()),
+                "length alias preserves native Unicode codepoints, bytes, NULL and empty input");
+        }
+        auto query=test::scan_query_fixture("length_source",TableDefinition({},{{1,"s",varchar,true}}));
+        const auto column=test::query_column(query,1,"s"),value=call(name,column);
+        query.native_blocks[0].filter=comparison_expression(">",value,integer_expression(0));
+        query.native_blocks[0].order={{value,true,false}};
+        test::query_outputs(query,{{"n",value},{"again",value}});
+        const auto plan=admitted_scalar_query(connection,query);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+        check(plan->output().size()==2 && plan->output()[0]->expr_id()!=plan->output()[1]->expr_id(),
+            "text length in Filter/Sort and repeated Project retains independent public output occurrences");
+        query.native_blocks[0].filter={};query.native_blocks[0].order.clear();
+        query.native_blocks[0].aggregation=true;query.native_blocks[0].groups={value};
+        test::query_outputs(query,{{"n",value}});
+        check(admitted_scalar_query(connection,query)->resolved(),"text length is built inside its actual grouping-key input scope");
+        query.native_blocks[0].aggregation=false;query.native_blocks[0].groups.clear();
+        test::query_outputs(query,{{"bad",call(name,integer_expression(7))}});
+        rejects([&]{build_readable_query(connection,query);},"text length requires VARCHAR or an admitted BLOB overload");
+        auto bad=*call(name,column);bad.children.push_back(column);
+        test::query_outputs(query,{{"bad",std::make_shared<const BoundExpression>(std::move(bad))}});
+        rejects([&]{build_readable_query(connection,query);},"native scalar function arity");
+    }
+    // The aliases keep the pre-existing INTEGER ABI even if a descriptor
+    // advertises a wider result. An explicit outer user Cast remains valid.
+    NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+    auto wrong=*call("length",text("abc"));wrong.type={TypeKind::BigInt};
+    test::query_outputs(query,{{"bad",std::make_shared<const BoundExpression>(wrong)}});
+    rejects([&]{build_catalyst_query(connection,query);},"scalar type disagrees with PG descriptor");
+    test::query_outputs(query,{{"bad",call("char_length",cast_expression(text("abc"),blob))}});
+    rejects([&]{build_catalyst_query(connection,query);},"text length requires VARCHAR or an admitted BLOB overload");
+    test::query_outputs(query,{{"wide",cast_expression(call("length",text("abc")),{TypeKind::BigInt})}});
+    check(admitted_scalar_query(connection,query)->output()[0]->data_type()==d::LogicalType::BIGINT,
+        "an explicit outer BIGINT Cast retains the actual length alias INTEGER result as its child");
+}
 void case_conversion_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
@@ -3287,7 +3372,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
