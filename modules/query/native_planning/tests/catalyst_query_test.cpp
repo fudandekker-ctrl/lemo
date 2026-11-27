@@ -4400,6 +4400,99 @@ void left_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("a")})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),integer_expression(2)})));},"plain VARCHAR");
 }
+void concat_ws_lp_ingress(d::Connection &connection) {
+    const DataType varchar{TypeKind::Varchar};
+    const auto text=[&](const std::string &value) -> Expression {
+        BoundExpression literal{ExpressionKind::TextLiteral,varchar,false};literal.name=value;
+        return std::make_shared<const BoundExpression>(std::move(literal));
+    };
+    const auto call=[&](std::vector<Expression> children) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name="concat_ws";value.children=std::move(children);
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    const auto query_for=[](Expression expression) {
+        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
+    };
+    const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
+        return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+    };
+    struct Case {std::vector<Expression> inputs;std::string sql;std::optional<std::string> expected;};
+    const std::vector<Case> cases{
+        {{text(","),text("a")},"concat_ws(',','a')","a"},
+        {{text("|"),integer_expression(42),null_expression({TypeKind::Blob}),text("x")},"concat_ws('|',42::BIGINT,NULL::BLOB,'x')","42|x"},
+        {{text("||"),text("a"),null_expression(varchar),text("b")},"concat_ws('||','a',NULL::VARCHAR,'b')","a||b"},
+        {{text(","),null_expression(varchar),null_expression(varchar)},"concat_ws(',',NULL::VARCHAR,NULL::VARCHAR)",""},
+        {{text(","),text(""),text("")},"concat_ws(',','','')",","},
+        {{text(""),text("é"),text("界")},"concat_ws('','é','界')","é界"},
+        {{null_expression(varchar),text("a"),text("b")},"concat_ws(NULL::VARCHAR,'a','b')",{}}};
+    for(const auto &item:cases) {
+        const auto plan=admitted_scalar_query(connection,query_for(call(item.inputs)));const auto expression=value_of(plan);
+        const auto concat=planning_cast<const c::ConcatWs>(expression);
+        check(concat && concat->binding_matches_input() && concat->children().size()==item.inputs.size() &&
+            !concat->null_intolerant() && concat->nullable()==concat->children()[0]->nullable() &&
+            dynamic_cast<const c::ImplicitCastInputTypes *>(&*concat),"CONCAT_WS keeps ordered n-ary/source input and separator NULL contracts");
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+        auto reference=connection.Query("SELECT "+item.sql);check(!reference->HasError(),"native CONCAT_WS oracle binds");const auto chunk=reference->Fetch();
+        check(chunk && chunk->size()==1,"native CONCAT_WS oracle returns one row");const auto expected=chunk->GetValue(0,0);
+        check(actual.IsNull()==!item.expected && actual.IsNull()==expected.IsNull() &&
+            (actual.IsNull() || (actual.GetValue<std::string>()==*item.expected && actual.GetValue<std::string>()==expected.GetValue<std::string>())),
+            "CONCAT_WS preserves independent skipped NULL/empty field/Unicode expectations");
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
+    }
+    auto query=test::scan_query_fixture("concat_ws_source",TableDefinition({},{{1,"sep",varchar,false},{2,"s",varchar,true}}));
+    const auto source_call=call({test::query_column(query,1,"sep"),test::query_column(query,1,"s"),null_expression(varchar)});
+    test::query_outputs(query,{{"v",source_call}});const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+    const auto concat=planning_cast<const c::ConcatWs>(value_of(plan));const auto fields=planning_cast<const c::Project>(plan)->child()->output();
+    const auto compiled=CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(concat);
+    const auto *function=dynamic_cast<const d::BoundFunctionExpression *>(compiled.get());
+    check(function && function->BindInfo() && function->GetChildren().size()==3 && !concat->nullable() && concat->references().size()==2,
+        "CONCAT_WS retains native per-argument bind data and separator-only nullable rule");
+    for(size_t i=0;i<2;++i) {
+        const auto *slot=dynamic_cast<const d::BoundReferenceExpression *>(function->GetChildren()[i].get());
+        check(slot && slot->Index()==i,"CONCAT_WS binds original arguments into their unique native positions");
+    }
+    const auto changed=planning_cast<const c::ConcatWs>(concat->with_new_children({planning_node<c::Literal>(d::Value("|")),planning_node<c::Literal>(d::Value(std::string(1,'\0')+"a")),planning_node<c::Literal>(d::Value("b"))}));
+    check(changed->binding_matches_input() && changed->function()->equals(*concat->function()) &&
+        CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(changed).GetValue<std::string>()==std::string(1,'\0')+"a|b",
+        "CONCAT_WS copies preserve native definition and embedded NUL lengths");
+    const auto stale=concat->with_new_children({changed->children()[0],changed->children()[1]});
+    check(!stale->resolved(),"CONCAT_WS changed arity requires rebinding native bind data");
+    const auto unbound=planning_node<c::ConcatWs>(c::Expression::Children{changed->children()[0]});
+    check(!unbound->resolved() && unbound->children().size()==1,"source separator-only shape stays unbound under native minimum arity");
+    rejects([&]{(void)planning_node<c::ConcatWs>(c::Expression::Children{});},"separator");
+    const std::vector<c::AnnotatedType> types(3,c::AnnotatedType{d::LogicalType::VARCHAR});
+    const auto ordinary=bind_native_scalar_function(connection,"main","concat_ws",types);
+    const auto forged=planning_node<c::ConcatWs>(c::Expression::Children(concat->children().begin(),concat->children().end()),ordinary);
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(forged);},"qualified native definition");
+    const auto forged_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(forged,"v")},planning_cast<const c::Project>(plan)->child());
+    rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
+    rejects([&]{validate_native_optimizer_read_plan(connection,forged_plan,c::OptimizerReadPhase::After);},"qualified native definition");
+    for(const auto *consumer:{"in","least"}) {
+        auto combined_query=query;BoundExpression value{ExpressionKind::Scalar,varchar,true};value.name=consumer;value.children={source_call,text("a")};
+        if(value.name=="in")value.type={TypeKind::Boolean};test::query_outputs(combined_query,{{"v",std::make_shared<const BoundExpression>(value)}});
+        validate_native_optimizer_read_plan(connection,admitted_scalar_query(connection,decode_native_query(encode_native_query(combined_query))),c::OptimizerReadPhase::After);
+    }
+    BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
+    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};
+    BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({text(","),std::make_shared<const BoundExpression>(marker),null_expression(varchar)}),text("z")};
+    root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
+    NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("a")}};subquery.native_blocks={child,root};
+    const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
+    c::PlanningBorrow<const c::ConcatWs> nested;
+    value_of(combined)->foreach([&](const c::Expression::Ptr &node){if(auto concat=planning_cast<const c::ConcatWs>(node))nested=concat;});
+    check(nested && nested->exists([](const c::Expression::Ptr &node){return bool(planning_cast<const c::ScalarSubquery>(node));}),"CONCAT_WS keeps genuine relational operands for later lowering");
+    const auto invalid_subquery=planning_node<c::ConcatWs>(c::Expression::Children(nested->children().begin(),nested->children().end()),ordinary);
+    const auto invalid_plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(invalid_subquery,"v")},planning_cast<const c::Project>(combined)->child());
+    rejects([&]{validate_native_analyzer_read_plan(connection,invalid_plan);},"qualified native definition");
+    rejects([&]{validate_native_optimizer_read_plan(connection,invalid_plan,c::OptimizerReadPhase::After);},"qualified native definition");
+    const auto invalid=value_of(admitted_scalar_query(connection,query_for(call({null_expression(varchar),cast_expression(cast_expression(text("bad"),{TypeKind::Date}),varchar)}))));
+    rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(invalid);},"date field format");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text(",")})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({})));},"arity");
+    rejects([&]{(void)admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Blob}),text("x")})));},"plain VARCHAR");
+}
 void reverse_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
@@ -6895,7 +6988,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

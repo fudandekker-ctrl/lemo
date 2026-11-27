@@ -573,6 +573,27 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         consume_entries(1);
         return c::NodeFactory<c::Left>::make(access,str,len,std::move(definition));
     }
+    if(value->kind==ExpressionKind::Scalar && value->name=="concat_ws") {
+        require(value->children.size()>=2,"Catalyst ingress CONCAT_WS arity requires separator and at least one value");
+        c::Expression::Children children;std::vector<c::AnnotatedType> types;
+        for(const auto &input:value->children) {
+            auto child=scalar(input,visible);
+            const auto type=child->data_type();
+            require(!child->type_annotations() && type.IsComplete() && !type.HasAlias() && !type.HasExtensionInfo() && !type.IsNested(),
+                "Catalyst ingress CONCAT_WS requires plain scalar inputs; array values require their own adapter");
+            if(children.empty() || type.id()==d::LogicalTypeId::VARCHAR) {
+                require(type.EqualsIncludingCollation(d::LogicalType::VARCHAR),
+                    "Catalyst ingress CONCAT_WS requires plain VARCHAR separator/text inputs");
+            } else {
+                // DuckDB BindConcatWSFunction explicitly casts non-list values to VARCHAR.
+                consume_entries(1);child=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
+                    c::NodeFactory<c::Cast>::make(access,child,d::LogicalType::VARCHAR));
+            }
+            types.emplace_back(child->data_type(),child->type_annotations());children.push_back(child);
+        }
+        auto definition=bind_native_concat_ws_function(connection_,std::move(types));
+        return c::NodeFactory<c::ConcatWs>::make(access,std::move(children),std::move(definition));
+    }
     if(value->kind==ExpressionKind::Scalar && value->name=="reverse") {
         require(value->children.size()==1,"Catalyst ingress REVERSE arity");
         auto str=scalar(value->children[0],visible);

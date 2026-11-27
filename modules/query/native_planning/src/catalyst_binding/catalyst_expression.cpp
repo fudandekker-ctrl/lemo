@@ -704,6 +704,17 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         if(!left->binding_matches_input() || !is_native_left_function(*left->function()))
             throw std::invalid_argument("Left requires its qualified native definition");
         result=compile_child(left->replacement());
+    } else if (auto concat = access.cast<const c::ConcatWs>(expression)) {
+        if(!concat->binding_matches_input() || !is_native_concat_ws_function(*concat->function()))
+            throw std::invalid_argument("ConcatWs requires its qualified native definition");
+        result=restore_native_scalar_function(connection_,*concat->function());
+        std::vector<d::unique_ptr<d::Expression>> arguments;
+        for(const auto &child:concat->children())arguments.push_back(compile_child(child));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
+            if(reference.Index()>=arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
+                throw std::logic_error("Native ConcatWs argument layout differs");
+            node=arguments[reference.Index()]->Copy();
+        });
     } else if (auto right = access.cast<const c::Right>(expression)) {
         if(!right->binding_matches_input() || !is_native_right_function(*right->function()))
             throw std::invalid_argument("Right requires its qualified native definition");

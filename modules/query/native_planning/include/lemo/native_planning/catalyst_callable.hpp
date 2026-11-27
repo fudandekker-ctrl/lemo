@@ -80,6 +80,8 @@ bool is_native_left_function(const catalyst::NativeScalarFunction &);
 duckdb::unique_ptr<duckdb::Expression> compile_native_left_function(duckdb::Connection &,
     const catalyst::NativeScalarFunction &, std::vector<duckdb::unique_ptr<duckdb::Expression>>);
 // Fixed native text RIGHT: VARCHAR/BIGINT -> VARCHAR, including negative counts.
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_concat_ws_function(duckdb::Connection &, std::vector<catalyst::AnnotatedType>);
+bool is_native_concat_ws_function(const catalyst::NativeScalarFunction &);
 // Native text reverse uses grapheme clusters; source Reverse's unbound adapter is codepoint-based.
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_reverse_function(duckdb::Connection &, std::vector<catalyst::AnnotatedType>);
 bool is_native_reverse_function(const catalyst::NativeScalarFunction &);

@@ -886,6 +886,44 @@ DuckDB Binder/边界实现、test_boundary_expr.test 的 peer 帧/NULL ROWS 边�
 依用户要求未编译、运行任何测试或实际 PG/PP；原生窗口 NULL 执行资格、一般初始化、
 EXCLUDE/日历及完整组合仍归 LP-BOUND-09/10，父目标未关闭。
 
+<a id="bound-concat-ws"></a>
+### CONCAT_WS / ConcatWs（LP-BOUND-74，源码已接，运行未验）
+
+本项补已有 concat_ws 白名单，新增标准 ConcatWs/Expression/ImplicitCastInputTypes，
+保 separator 在首、可变参数次序、child 类型/annotations 输出、仅 separator nullable，
+不标 all-input nullIntolerant。孩子与私有定义由 GC Member 跟踪，定义参与复制/身份；
+换子后类型或 arity 失配需要重绑。原生绑定前保源字符串/数组输入族的描述形状，
+不据此声明数组 adapter 已完成；PG 当前入口拒绝嵌套/特殊 annotations/alias/extension。
+分隔符与文本参数要求 plain VARCHAR，普通标量 value 按固定 DuckDB
+BindConcatWSFunction 显式转 VARCHAR，复用现有 Cast 绑定/编译，不在 LP 格式化值。
+
+固定 DuckDB 要求至少 separator+一个 value，Spark 则允许 separator-only 返回空串；
+PG 入口按 DuckDB 拒绝零/一参，标准单 separator 描述仍可构造但不声明已绑定。
+跳过 NULL values，空字符串仍占一个值，非空 separator 配全 NULL values 返回空串；
+NULL separator 令函数结果 NULL，但函数执行器仍先求参数，不能用全参数 NULL 传播
+消掉其它参数错误。字符串拼接、容量、求值和错误全交原生内核，不扩 PP/协议。
+
+专用 provider 核 system.main.concat_ws internal 单 overload、固定 ConcatWsFun
+callbacks/properties/variadic signature、所有 VARCHAR 槽和返回类型。其非空
+ConcatWSBindData 记录各 value 是否为 list；当前入口全为标量，保原生 bind data，
+不把它误判为无 bind info 的简单函数。恢复前重绑模板比较 build/dialect/payload，
+恢复后复核内核/各槽并对照原生 FunctionData::Equals；固定 FunctionSerializer 在无
+专属 serialization callback 时重绑恢复，不增加自有 bind-data codec。
+compiler、两 read 与共同类型探针统一认证，探针只用计算 VARCHAR slot，含真实
+子查询/聚合时 read 也先核私有定义；generic concat_ws 不因同名同型获得资格。
+
+实际上游证据：Spark 4.0.1 固定提交 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的
+stringExpressions.scala::ConcatWs、UTF8String.java::concatWs 和 StringFunctionsSuite
+的 string concat_ws；DuckDB 2.0.0 固定包 concat_ws.cpp::BindConcatWSFunction/
+ConcatWSFunction/ConcatWSBindData/ConcatWsFun、test_concat_ws.test、string_functions.hpp、
+function.hpp/function_binder.cpp、bound_function_expression.cpp、function_serialization.hpp、
+execute_function.cpp。采用 Spark 节点结构，原生参数下限/转换/执行按 DuckDB 适配。
+
+concat_ws_lp_ingress 断言源码覆盖 codec、独立值/原生对照、NULL/空值/Unicode、标量
+Cast、native bind data/行槽/nullable、换子/NUL/arity 失效、IN/LEAST、含真实标量
+子查询的探针与 generic 门禁、NULL separator 不吞转换错误及输入拒绝。未编译、
+未执行测试；数组 adapter、全类型/环境/组合及执行仍归 LP-BOUND-07/10。
+
 <a id="bound-reverse"></a>
 ### REVERSE / Reverse（LP-BOUND-73，源码已接，运行未验）
 
@@ -2852,9 +2890,10 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
 | LP-BOUND-05 | 未实现目标；来源描述，入口拒绝已静态核对 | 标准 Sample 字段/输出/校验已承接；实际业务 foreign-table 在固定 PG parse analysis 即拒绝 TABLESAMPLE，非当前静默忽略缺陷；adapter/DTO 仍无 method/args/repeatable | [逐项证据与拒绝边界](#bound-sample-admission)；新增具体诊断/嵌套/空消费者断言源码未运行；实际接线需保方法/表达式/种子，SYSTEM 不冒充行采样 |
 | LP-BOUND-06 | 部分接线+未实现目标；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；真实递归缺描述且入口明确拒绝，无自引用 WITH RECURSIVE 复用普通 CTE（LP-BOUND-58）；SEARCH/CYCLE 与完整相关/易变组合未闭合 | 先按固定 PG CTE 和 Spark Def/Ref/Loop 合同明确递归描述/作用域扩展及必要确认，再补 adapter/LP 接线与结构断言；不把节点定义当入口完成 |
-| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73；仍缺 concat_ws/date_extract/trunc/mod 共 4 名；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
+| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；仍缺 date_extract/trunc/mod 共 3 名；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-74 | 已接线；CONCAT_WS 标准 ConcatWs，运行未验 | 可变参数/仅 separator NULL 性、标量 value 原生 Cast、私有变参内核及原生 bind data 恢复资格；不扩协议/PP | codec/独立值/NULL/空值/行槽/换子/组合/子查询与拒绝断言源码已补；数组 adapter/全类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-73 | 已接线；REVERSE 标准 Reverse，运行未验 | 单参数/同型/NULL 与专用原生字素簇定义，保留现有码点/数组路径身份；两 read 与探针先认证，不扩协议/PP | codec/独立值/组合字符/连续反转/空串/NULL/错误/行槽/换子/组合/子查询与伪造拒绝断言源码已补；全类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-72 | 已接线；RIGHT 标准 Right/RuntimeReplaceable，运行未验 | 双参数/默认 If 与 Substring 图，私有原生 BIGINT replacement 保负数及极值，LEFT/RIGHT 提取前校验方向；不扩协议/PP | codec/独立值/码点/NULL/错误/行槽/真正规则/canonical/组合/子查询/未解析构造与伪造拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |
 | LP-BOUND-71 | 已接线；LEFT 标准 Left/RuntimeReplaceable，运行未验 | 双参数/默认 Substring 结构，绑定为专用原生 replacement 保 BIGINT/负长度，旧 replacement 规则后仍认证；不扩协议/PP | codec/独立值/负数/码点/NULL/错误/行槽/真正规则/canonical/组合/子查询及伪造拒绝断言源码已补；完整类型/环境/执行仍归 LP-BOUND-07/10 |

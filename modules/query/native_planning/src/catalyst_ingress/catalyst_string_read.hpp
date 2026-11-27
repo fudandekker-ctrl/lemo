@@ -83,6 +83,11 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         if(!left->binding_matches_input() || !is_native_left_function(*left->function()))
             throw std::invalid_argument("Left requires its qualified native definition");
         (void)restore_native_scalar_function(connection,*left->function());
+    } else if (kind == typeid(c::ConcatWs)) {
+        const auto concat=access.cast<const c::ConcatWs>(expression);
+        if(!concat->binding_matches_input() || !is_native_concat_ws_function(*concat->function()))
+            throw std::invalid_argument("ConcatWs requires its qualified native definition");
+        (void)restore_native_scalar_function(connection,*concat->function());
     } else if (kind == typeid(c::Right)) {
         const auto right=access.cast<const c::Right>(expression);
         if(!right->binding_matches_input() || !is_native_right_function(*right->function()))

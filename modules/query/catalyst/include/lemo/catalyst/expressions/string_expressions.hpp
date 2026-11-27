@@ -563,6 +563,43 @@ protected:
 private:
     const Fields fields_;
 };
+// Spark ConcatWs keeps separator first and all value expressions in call order.
+class ConcatWs final : public ImplicitCastInputTypesExpression<Expression> {
+    using Base = ImplicitCastInputTypesExpression<Expression>;
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>,cppgc::Member<const NativeScalarFunction>>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    friend struct NodeFactory<ConcatWs>;
+    static GCArgs prepare(PlanningOwnerAccess &, Children, PlanningBorrow<const NativeScalarFunction> = {});
+public:
+    ConcatWs(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access,std::move(args.origin)),fields_(std::move(args.fields)) {}
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    PlanningBorrow<const NativeScalarFunction> function() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<1>()); }
+    bool binding_matches_input() const;
+    InputTypes input_types() const override;
+    TypeCheckResult check_input_data_types() const override;
+    duckdb::LogicalType data_type() const override { return children()[0]->data_type(); }
+    TypeAnnotationsPtr type_annotations() const override { return children()[0]->type_annotations(); }
+    bool nullable() const override { return children()[0]->nullable(); }
+    bool deterministic() const override { return binding_matches_input() && function()->deterministic() && Expression::deterministic(); }
+    bool foldable() const override { return deterministic() && std::all_of(children().begin(),children().end(),[](const auto &child){return child->foldable();}); }
+    bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
+    std::string node_name() const override { return "ConcatWs"; }
+    std::string pretty_name() const override { return "concat_ws"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
+protected:
+    Ptr copy_with_children(Children children) const override { auto access=execution::CurrentAccess::get();return NodeFactory<ConcatWs>::make(access,std::move(children),function()); }
+    bool same_parameters(const Expression &other) const override {
+        const auto &node=static_cast<const ConcatWs &>(other);
+        return bool(function())==bool(node.function()) && (!function() || function()->equals(*node.function()));
+    }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
+private:
+    const Fields fields_;
+};
 enum class NativeStringSliceKind { Left, Right };
 // Typed provenance is checked before a RuntimeReplaceable wrapper is removed.
 // Execution also authenticates the private backend definition, not this tag alone.

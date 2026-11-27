@@ -224,6 +224,12 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         (void)restore_native_scalar_function(connection,*reverse->function());
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
+    if(const auto *concat=dynamic_cast<const c::ConcatWs *>(&*expression)) {
+        if(!concat->binding_matches_input() || !is_native_concat_ws_function(*concat->function()))
+            throw c::UnsupportedAnalysisPath("native conditional ConcatWs requires qualified provider");
+        (void)restore_native_scalar_function(connection,*concat->function());
+        return d::make_uniq<d::BoundReferenceExpression>(type,0);
+    }
     if(const auto *chr=dynamic_cast<const c::Chr *>(&*expression)) {
         (void)restore_native_string_unary(connection,*chr);
         return d::make_uniq<d::BoundReferenceExpression>(type,0);
