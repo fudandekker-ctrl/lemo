@@ -580,6 +580,7 @@ lemo_label_tests(frontend
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
 lemo_label_tests(table
+  catalog_contracts internal_metadata_contracts catalog_client_api
   pg_iceberg_master_scan
   pg_hdfs_iceberg_master_scan_real
   pg_iceberg_tpcds_nightly_partition
