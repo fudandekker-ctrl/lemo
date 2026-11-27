@@ -1932,7 +1932,7 @@ EvalPythonExec 拥有 udfs/resultAttrs/child，output=child.output++resultAttrs�
 
 EvalPythonEvaluatorFactory.collectFunctions 的纯表达式机制已翻译为 frame-local input_layout：单 PythonUDF child 可形成内层→外层函数链，保最外层完整 resultId；非线性输入若仍含 PythonUDF 则明确失败。NamedArgumentExpression 去壳后分别保 name 与 value，以源 semanticEquals 在本次全部输入中顺序复用偏移，保首出现顺序和源 Int 范围；不按显示名/类型或 hash 直接去重。UDTF 使用同一参数布局规则但仅有一条函数链，源分析附件/分区索引仍由其 PythonUDTF 表达式拥有。布局只在当前 planning frame 消费，不存入无 Trace 的规划字段或 Task/RDD 原生核心。
 
-源 scalar Eval 的原输入行与结果一对一关联、UDTF 的每输入输出组/requiredChildOutput、None 结果补 NULL、terminate 额外输出关联最后输入及 Task 完成清理，是原生 provider 必须保留的合同。实际值计算、批次与类型/Schema 验证、资源/取消/失败、内存管理与 spill 继续由 DuckDB 和既有 Task 运行时承担。未引入源 JVM InternalRow.copy、Mutable/UnsafeProjection、HybridRowQueue、Python socket/pickle/Arrow worker runner、JobArtifactSet 或 Python 进程。源 PythonSQLMetrics/profiler 与 Python worker 配置没有伪装成本项目实际原生指标。
+源 scalar Eval 的原输入行与结果一对一关联、UDTF 的每输入输出组/requiredChildOutput、None 结果补 NULL、terminate 额外输出关联最后输入及 Task 完成清理，是原生 provider 必须保留的合同。实际值计算、批次与类型/Schema 验证、资源/取消/失败、内存管理与 spill 继续由 DuckDB 和既有 Task 运行时承担。未引入源 JVM InternalRow.copy、Mutable/UnsafeProjection、HybridRowQueue、Python socket/pickle/Arrow worker runner、JobArtifactSet 或 Python 进程。[PythonSQLMetrics 抽象定义](#python-sql-metrics-definition)已单独翻译，但现有 scalar Eval/UDTF 尚未组合该 trait；profiler、worker 配置及实际 Python 执行计数未安装，不把定义中的六个零指标说成实际运行指标。
 
 物理描述、纯参数机制、策略和 typed 执行边界已接入；scalar Eval 的 NativeSparkPlanRDDBackend/closed Task 编译已按[原生 scalar owner](#native-scalar-eval)接续，但未运行验收。UDTF provider 仍沿默认明确拒绝，变行数/结束输出不能等价为普通 Project。Analyzer/原生函数资格、TABLE/多态分析及 provider 仍归[提取与类型 owner](optimizer-framework.md#python-udtf-extraction)和后续原生接线，不升级为 PG/多 Worker 已支持。
 
@@ -2393,3 +2393,25 @@ companion apply 按源在构造时遍历 child.output，快照 metadata 是否**
 执行体明确抛出 definition-only 未实现错误，不执行孩子、分组、反序列化或调用函数。批适配闭包在每次调用的**状态创建位置**明确抛出另一条未实现错误，不传入 null/假状态、缓存状态或伪造 processing time/watermark；GroupStateImpl 的实时初值、状态读写、超时、异常及资源生命周期仍待独立实现。普通 companion 构造本身可以完成，不因未实现状态运行而丢掉源入口和捕获字段。原 LP 的 NativeScalarCallable 与 LogicalGroupState 函数适配、BasicOperators 生产分派和 Worker 执行未接；不据此声称 mapGroupsWithState 的批执行可用，更不纳入纯流处理实现或替换四个自定义 PP。
 
 已补 C++ 定义断言覆盖八字段、引用/自产属性、默认属性、重复键/序列边界、分布配置、空分组拒绝位置、复制/类型改写、两个 mock 的调用边界、timeout 子类型身份及 watermark 捕获后换孩子不重算。遵守用户要求未编译、未运行这些断言；脚本级文档/模块边界检查与独立静态审查的实际报告单独交付，不外推对象、状态或执行能力。
+
+<a id="python-sql-metrics-definition"></a>
+
+### PythonSQLMetrics：self-type 与六个构造期指标（抽象定义完成）
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `PythonSQLMetrics.scala` 全文、`SparkPlan.scala:65–68,100–107` 构造 Session/复制合同、`SQLMetrics.scala:142–176` 工厂和注册，以及 `SQLMetricsSuite.scala:938–967` 初值/更新用例。原始算子清单的 53 项按继承声明提取；本 trait 使用 `self: SparkPlan =>`，在此补充对应导航，不把它当作新增具体 PP 或扩增 157 节点分母。
+
+[PythonSQLMetrics](../../modules/query/execution/include/lemo/execution/python/python_sql_metrics.hpp)保留源 self-type 约束，使用封闭角色与 `PythonSQLMetricsNode<Base>` 组合：Base 必须是 SparkPlan 子类，具体节点保持原 unary/binary/leaf 家族和唯一树/GC 根。组合 helper 是 C++ 适配工具，不是新的 Spark PP。当前没有将它强行装入旧 EvalPythonExec/UDTF，也未宣称 MapInBatch/FlatMapGroupsInBatch/WindowInPandas 已翻译或可执行。
+
+| companion 描述分组 | key → 描述 | 工厂 / 原始初值 |
+|---|---|---|
+| pythonSizeMetricsDesc | pythonDataSent → data sent to Python workers；pythonDataReceived → data returned from Python workers | createSizeMetric / -1 |
+| pythonTimingMetricsDesc | pythonBootTime → time to start Python workers；pythonInitTime → time to initialize Python workers；pythonTotalTime → time to run Python workers | createTimingMetric / -1 |
+| pythonOtherMetricsDesc | pythonNumRowsReceived → number of output rows | createMetric / 0 |
+
+protected pythonMetrics 是**构造期 eager val**，不是在 metrics 第一次访问时才注册。具体节点的 prepare 调用 prepare_python_metrics，沿当次真实构造 Session 的 SparkContext 创建并注册这六个指标，使用原工厂默认值；缺失 Session、缺失 Context 或 provider 异常在构造阶段明确失败，不创建默认 Context 或空指标替代。原 sum/size/timing 单位、负初值表示尚无更新、countFailedValues=false 沿既有 SQLMetrics 实现。源码没有给 map 的遍历/注册 ID 顺序保证，原生 std::map 不宣称与 JVM 迭代顺序一致。
+
+public lazy metrics 的源初始化只返回已经建立的 pythonMetrics，无额外副作用；原生 getter 返回 map 视图的值副本，所有访问共享同一组 canonical SQLMetric 对象，不再注册或更换指标。protected val 以稳定 getter 表达；修改返回 map 不改变保留集合，修改其 metric cell 对两个访问入口都可见。字段经现有 SQLMetricMapLease 去除外部 shared_ptr 控制块并 qualification，只有已密封的原生 accumulator 被持久保存；没有新 graph-free 豁免、数据值层、Task payload 或查询回调。
+
+组合 helper 保留并 Trace 实际构造 Session Member；它不是 case-class 字段，不进入结构 key。具体节点复制须用 prepare_python_metrics_for_copy 在原构造 Session 中建立独立 eager metric cells，对应 SparkPlan.makeCopy 的 session.withActive，不因外部 active Session 改变而换注册权威；不跨 clone 共享同一 metric map。真实已组合节点必须调用并维护这个准备/复制合同，本增量仅用封闭测试叶夹具说明它，不另建生产 PP 或执行路径。
+
+已补 C++ 定义断言覆盖 self-type/单根约束、六个 key/描述/工厂/初值/注册、构造期失败、稳定 cell 身份、map 副本与 cell 更新、结构 key、原 Session 复制与 reset。断言依据为上述固定源码，遵守用户要求未编译、未运行；脚本级文档/模块边界检查和独立静态审查另报。实际 Python 运行、指标填充、Task 合并、UI 与取消/失败生命周期均未由本抽象验证；这不授权迁移纯 streaming 状态算子或相邻执行机制。

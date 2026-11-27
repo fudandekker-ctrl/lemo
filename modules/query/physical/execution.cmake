@@ -1,6 +1,7 @@
 # Included from the project root; source paths remain root-relative.
 lemo_module(lemo_spark_execution
   modules/query/execution/src/python/extract_python_udfs.cpp
+  modules/query/execution/src/python/python_sql_metrics.cpp
   modules/query/execution/src/python/eval_python_exec.cpp
   modules/query/execution/src/python/python_evals.cpp
   modules/query/execution/src/cache_manager.cpp

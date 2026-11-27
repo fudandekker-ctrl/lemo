@@ -1,4 +1,5 @@
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/python/python_sql_metrics.hpp"
 #include "lemo/execution/aggregate/object_hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/merging_sessions_exec.hpp"
 #include "lemo/execution/aggregate/updating_sessions_exec.hpp"
@@ -174,6 +175,80 @@ public:
 private:
     c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>, c::QualifiedNative<lemo::object_aggregate_definition_test::ContextLease>> fields_;
 };
+// Trait-only leaf fixture: no Python or additional physical operator.
+class PythonMetricsProbe final : public e::python::PythonSQLMetricsNode<e::LeafExecNode> {
+    using Shape = e::python::PythonSQLMetricsNode<e::LeafExecNode>;
+    struct GCArgs { GCBase base; PreparedPythonMetrics metrics; };
+    friend struct c::NodeFactory<PythonMetricsProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access) { return {prepare_base(access), prepare_python_metrics(access)}; }
+    static GCArgs prepare(e::PlanningOwnerAccess &access, PreparedPythonMetrics metrics) { return {prepare_base(access), std::move(metrics)}; }
+public:
+    PythonMetricsProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args.metrics), std::move(args.base)) {}
+    Attrs output() const override { return {}; }
+    e::metric::SQLMetricMap exposed_python_metrics() const { return python_metrics(); }
+    std::string node_name() const override { return "PythonMetricsDefinitionFixture"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override {
+        if (!children.empty()) throw std::invalid_argument("metric fixture is a leaf");
+        auto access = c::CurrentAccess::get();
+        return c::NodeFactory<PythonMetricsProbe>::make(access, prepare_python_metrics_for_copy(access));
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        if (!expressions.empty()) throw std::invalid_argument("metric fixture has no expressions");
+        return copy_with_children({});
+    }
+    bool same_parameters(const e::SparkPlan &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("metric definition fixture has no execution"); }
+};
+void python_metrics_definition() {
+    using Metrics = e::python::PythonSQLMetrics;
+    static_assert(std::is_abstract_v<Metrics> && !std::is_default_constructible_v<Metrics>);
+    static_assert(!std::is_base_of_v<e::SparkPlan, Metrics> && std::is_base_of_v<e::SparkPlan, PythonMetricsProbe>);
+    static_assert(std::is_convertible_v<const PythonMetricsProbe *, const e::SparkPlan *>);
+    check(Metrics::python_size_metrics_desc().size() == 2 && Metrics::python_timing_metrics_desc().size() == 3 &&
+        Metrics::python_other_metrics_desc().size() == 1, "source companion describes two size, three timing and one sum metric");
+    rejects([&] { make<PythonMetricsProbe>(); }, "construction requires its actual Session");
+    auto first = make<ObjectAggregateSession>(), other = make<ObjectAggregateSession>();
+    first->fail_context = true;
+    { auto active = first->activate_query(); rejects([&] { make<PythonMetricsProbe>(); }, "fixture context failure"); }
+    first->fail_context = false;
+    e::PlanningBorrow<const PythonMetricsProbe> plan;
+    { auto active = first->activate_query(); plan = make<PythonMetricsProbe>(); }
+    check(first->context_calls == 2, "metrics require actual context during construction, not first accessor");
+    const auto hash = plan->hash_code();
+    auto values = plan->exposed_python_metrics();
+    check(values.size() == 6 && plan->metrics() == values && first->context_calls == 2, "protected pythonMetrics and public lazy facade use the same eager cells without re-registration");
+    const auto verify = [&](const auto &descriptions, const std::string &type, int64_t initial) {
+        for (const auto &description : descriptions) {
+            const auto &metric = values.at(description.first);
+            check(metric->name() == std::optional<std::string>(description.second) && metric->metric_type() == type &&
+                metric->is_registered() && metric->value() == 0 && metric->is_zero() &&
+                std::any_cast<int64_t>(*metric->to_info_update().update) == initial && !metric->count_failed_values() &&
+                metric->to_info_update().count_failed_values,
+                "metric key/description/factory/initial raw value/registration follow pinned source");
+        }
+    };
+    verify(Metrics::python_size_metrics_desc(), "size", -1);
+    verify(Metrics::python_timing_metrics_desc(), "timing", -1);
+    verify(Metrics::python_other_metrics_desc(), "sum", 0);
+    values.at("pythonDataSent")->add(7);
+    check(plan->metrics().at("pythonDataSent")->value() == 7 && plan->hash_code() == hash, "metric mutations are visible through both facades and excluded from structural identity");
+    values.erase("pythonDataSent");
+    check(plan->metrics().size() == 6, "native returned map copy cannot remove a retained source entry");
+    e::PlanningBorrow<const PythonMetricsProbe> copied;
+    { auto active = other->activate_query(); copied = cast<PythonMetricsProbe>(plan->clone()); }
+    check(first->context_calls == 3 && other->context_calls == 0 && copied->fast_equals(*plan) && copied->hash_code() == hash &&
+        copied->metrics().at("pythonDataSent") != plan->metrics().at("pythonDataSent") && copied->metrics().at("pythonDataSent")->value() == 0,
+        "makeCopy uses original construction Session and eagerly creates independent metric cells");
+    plan->reset_metrics();
+    check(plan->metrics().at("pythonDataSent")->is_zero() && plan->metrics().at("pythonDataSent")->value() == 0 &&
+        std::any_cast<int64_t>(*plan->metrics().at("pythonDataSent")->to_info_update().update) == -1, "SparkPlan reset delegates to the actual retained metric cells");
+}
 void object_hash_definition() {
     using Object = agg::ObjectHashAggregateExec;
     static_assert(std::is_base_of_v<agg::BaseAggregateExec<>, Object>);
@@ -381,6 +456,7 @@ void updating_sessions_definition() {
     rejects([&] { empty->execute(); }, "UpdatingSessionsExec execution is not implemented");
 }
 void run() {
+    python_metrics_definition();
     object_hash_definition();
     merging_sessions_definition();
     updating_sessions_definition();
