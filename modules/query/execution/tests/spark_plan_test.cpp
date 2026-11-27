@@ -1,5 +1,8 @@
 #include "lemo/execution/spark_plan.hpp"
+#include "lemo/execution/multi_result_exec.hpp"
+#include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/subquery.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include <atomic>
@@ -163,7 +166,38 @@ protected:
     size_t parameter_hash() const override { return 0; }
     e::PlanningRDD::Ptr do_execute() const override { return {}; }
 };
+void multi_result_definition() {
+    // Spark 4.0.1 MultiResultExec.scala: output is lastOption.output or Nil;
+    // withNewChildrenInternal copies the same ordered children field.
+    auto empty = make<e::MultiResultExec>(e::SparkPlan::Children{});
+    check(empty->children().empty() && empty->output().empty(), "MultiResult empty children retain empty output");
+    auto first_attribute = make<c::AttributeReference>("first", duckdb::LogicalType::INTEGER);
+    auto last_attribute = make<c::AttributeReference>("last", duckdb::LogicalType::BIGINT, false);
+    auto first = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{first_attribute}));
+    auto last = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{last_attribute, last_attribute}));
+    auto plan = make<e::MultiResultExec>(e::SparkPlan::Children{first, last});
+    const auto output = plan->output();
+    check(output.size() == 2 && output[0]->expr_id() == last_attribute->expr_id() &&
+        output[1]->expr_id() == last_attribute->expr_id() && output[0]->data_type() == duckdb::LogicalType::BIGINT &&
+        !output[0]->nullable(), "MultiResult takes the last output without merging or deduplicating slots");
+    check(plan->expressions().empty() && plan->children().size() == 2,
+        "MultiResult has only its ordered children field");
+    auto replaced = plan->with_new_children({last, first});
+    check(bool(cast<e::MultiResultExec>(replaced)) && replaced->output().size() == 1 &&
+        replaced->output()[0]->expr_id() == first_attribute->expr_id(), "MultiResult child replacement changes the selected output");
+    check(plan->clone()->fast_equals(*plan), "MultiResult clone preserves its structural definition");
+    rejects([&] { make<e::MultiResultExec>(e::SparkPlan::Children{e::SparkPlan::Ptr{}}); });
+    for (const e::SparkPlan::Ptr candidate : e::SparkPlan::Children{empty, plan}) {
+        bool unsupported = false;
+        try { candidate->execute(); }
+        catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()).find("MultiResultExec execution is not implemented") != std::string::npos;
+        }
+        check(unsupported, "definition-only MultiResult execution must fail explicitly");
+    }
+}
 void run() {
+    multi_result_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");
