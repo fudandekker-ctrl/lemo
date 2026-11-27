@@ -85,6 +85,8 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/datasources/v2/drop_index_exec.cpp
   modules/query/execution/src/datasources/v2/merge_rows_exec.cpp
   modules/query/execution/src/datasources/v2/create_table_exec.cpp
+  modules/query/execution/src/datasources/v2/v1_fallback_writers.cpp
+  modules/query/execution/src/datasources/v2/append_data_exec_v1.cpp
   modules/query/execution/src/datasources/v2/replace_table_exec.cpp
   modules/query/execution/src/append_columns_exec.cpp
   modules/query/execution/src/append_columns_with_object_exec.cpp

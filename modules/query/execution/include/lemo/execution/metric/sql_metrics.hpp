@@ -5,6 +5,7 @@
 #include "lemo/rdd/spark_listener.hpp"
 #include "lemo/catalyst/trees/planning_native.hpp"
 #include <map>
+namespace lemo::catalyst::connector { class CustomMetric; }
 namespace lemo::execution::ui {
 // SQLListener.scala:94-96. Observation snapshot on the existing listener bus.
 class SparkListenerDriverAccumUpdates final : public scheduler::SparkListenerEvent {
@@ -57,6 +58,8 @@ private:
 };
 class SQLMetrics final {
 public:
+    // Definition-only until the CustomMetrics JVM type-name/plugin adapter exists.
+    static SQLMetric::Ptr create_v2_custom_metric(SparkContext &, const catalyst::connector::CustomMetric &);
     static SQLMetric::Ptr create_metric(SparkContext &, const std::string &);
     static SQLMetric::Ptr create_size_metric(SparkContext &, const std::string &, int64_t init = -1);
     static SQLMetric::Ptr create_timing_metric(SparkContext &, const std::string &, int64_t init = -1);

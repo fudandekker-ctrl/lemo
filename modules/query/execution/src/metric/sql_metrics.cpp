@@ -6,6 +6,10 @@
 #include <cmath>
 #include <limits>
 namespace lemo::execution::metric {
+SQLMetric::Ptr SQLMetrics::create_v2_custom_metric(SparkContext &, const catalyst::connector::CustomMetric &) {
+    throw std::logic_error("SQLMetrics.createV2CustomMetric is not implemented (definition-only translation; JVM class-name/plugin adapter unavailable)");
+}
+
 namespace {
 int64_t source_long(uint64_t value) {
     return value <= uint64_t(std::numeric_limits<int64_t>::max()) ? int64_t(value) : -int64_t(~value)-1;

@@ -12,6 +12,9 @@
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
+#include "lemo/execution/datasources/v2/append_data_exec_v1.hpp"
+#include "lemo/catalyst/connector/metric/custom_metric.hpp"
+#include "lemo/catalyst/connector/metric/custom_task_metric.hpp"
 #include <limits>
 #include "lemo/cli/native_subquery_result.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -1734,6 +1737,118 @@ void set_variable_definition(Borrow<Session> session) {
     }
 }
 
+
+class DefinitionCustomMetric final : public c::connector::CustomMetric {
+    struct GCArgs {};
+    friend struct c::NodeFactory<DefinitionCustomMetric>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    DefinitionCustomMetric(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : CustomMetric(access) {}
+    std::string name() const override { ++name_calls; return "custom"; }
+    std::string description() const override { ++description_calls; return "fixture metric"; }
+    std::string aggregate_task_metrics(const std::vector<int64_t> &values) const override { ++aggregate_calls; return std::to_string(values.size()); }
+    mutable int name_calls = 0, description_calls = 0, aggregate_calls = 0;
+};
+class DefinitionCustomTaskMetric final : public c::connector::CustomTaskMetric {
+    using GCArgs = std::tuple<int64_t>;
+    friend struct c::NodeFactory<DefinitionCustomTaskMetric>;
+    static GCArgs prepare(e::PlanningOwnerAccess &, int64_t value) { return {value}; }
+public:
+    DefinitionCustomTaskMetric(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : CustomTaskMetric(access), fields_(std::move(args)) {}
+    std::string name() const override { return "custom"; }
+    int64_t value() const override { return fields_.get<0>(); }
+    void Trace(cppgc::Visitor *visitor) const override { CustomTaskMetric::Trace(visitor); fields_.Trace(visitor); }
+private:
+    c::PlanningFields<int64_t> fields_;
+};
+class DefinitionV1Write final : public c::connector::V1Write {
+    struct GCArgs {};
+    friend struct c::NodeFactory<DefinitionV1Write>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    DefinitionV1Write(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : V1Write(access) {}
+    e::PlanningBorrow<const lemo::sql::sources::InsertableRelation> to_insertable_relation() const override {
+        ++relation_calls; throw std::logic_error("V1 relation fixture must not execute");
+    }
+    std::vector<Borrow<c::connector::CustomMetric>> supported_custom_metrics() const override {
+        ++supported_calls; auto value = c::CurrentAccess::get().local(metric_);
+        return value ? std::vector<Borrow<c::connector::CustomMetric>>{value} : std::vector<Borrow<c::connector::CustomMetric>>{};
+    }
+    std::vector<Borrow<c::connector::CustomTaskMetric>> report_driver_metrics() const override { ++report_calls; return {}; }
+    void set_supported(Borrow<c::connector::CustomMetric> metric) const { metric_ = c::CurrentAccess::get().member(metric); }
+    void Trace(cppgc::Visitor *visitor) const override { V1Write::Trace(visitor); visitor->Trace(metric_); }
+    mutable int supported_calls = 0, relation_calls = 0, report_calls = 0;
+private:
+    mutable cppgc::Member<const c::connector::CustomMetric> metric_;
+};
+class DefinitionWritableTable final : public c::Table, public c::SupportsWrite {
+    struct GCArgs {};
+    friend struct c::NodeFactory<DefinitionWritableTable>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    DefinitionWritableTable(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Table(access) {}
+    std::string name() const override { return "writable"; }
+    c::PlanSchema schema() const override { ++metadata_reads; return {}; }
+    std::set<c::TableCapability> capabilities() const override { ++metadata_reads; return {}; }
+    c::connector::WriteBuilder::Ptr new_write_builder(c::connector::LogicalWriteInfo::Ptr) const override {
+        ++builder_calls; throw std::logic_error("table builder fixture must not run");
+    }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); SupportsWrite::Trace(visitor); }
+    mutable int builder_calls = 0, metadata_reads = 0;
+};
+void append_data_v1_definition(Borrow<Session> session) {
+    using Append = e::datasources::v2::AppendDataExecV1;
+    using Fallback = e::datasources::v2::V1FallbackWriters;
+    static_assert(std::is_base_of_v<Fallback, Append> && std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Fallback>);
+    static_assert(std::is_base_of_v<e::datasources::v2::SupportsV1Write, Fallback> && std::is_convertible_v<const Append *, const e::SparkPlan *>);
+    static_assert(std::is_base_of_v<c::connector::Write, c::connector::V1Write> && c::connector::CustomMetric::initial_value == 0);
+    static_assert(std::is_same_v<decltype(std::declval<const c::connector::V1Write &>().to_insertable_relation()), Borrow<lemo::sql::sources::InsertableRelation>>);
+    auto table = make<DefinitionWritableTable>();
+    auto logical = make<c::LocalRelation>(e::SparkPlan::Attributes{make<c::AttributeReference>("input", d::LogicalType::INTEGER)});
+    auto catalog = make<DefinitionTableCatalog>("captured");
+    auto refresh = make<DefinitionUnitFunction>(catalog);
+    auto write = make<DefinitionV1Write>();
+    auto plan = make<Append>(session, table, logical, refresh, write);
+    check(plan->table() == table && plan->plan() == logical && plan->refresh_cache() == refresh && plan->write() == write &&
+        plan->session() == session && plan->children().empty() && plan->inner_children().empty() && plan->expressions().empty() &&
+        plan->output().empty() && plan->produced_attributes().empty() && plan->references().empty() && plan->metrics().empty() &&
+        write->supported_calls == 1 && table->metadata_reads == 0 && table->builder_calls == 0,
+        "AppendDataExecV1 retains four distinct source fields, logical plan is not a physical child; metrics val eagerly reads the supplied write once");
+    check(plan->output_ordering().empty() && bool(cast<c::UnknownPartitioning>(plan->output_partitioning())), "leaf V2 source partition/order defaults remain conservative");
+    auto copy = cast<Append>(plan->clone());
+    check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->session() == session &&
+        copy->write() == write && copy->refresh_cache() == refresh && write->supported_calls == 2,
+        "copy retains actual Session and four keys, reconstructing eager metrics rather than sharing a lazy accessor");
+    auto other_write = make<DefinitionV1Write>();
+    auto other_logical = make<c::LocalRelation>(e::SparkPlan::Attributes{});
+    auto other_refresh = make<DefinitionUnitFunction>(catalog);
+    check(!make<Append>(session, make<DefinitionWritableTable>(), logical, refresh, write)->fast_equals(*plan) &&
+        !make<Append>(session, table, other_logical, refresh, write)->fast_equals(*plan) &&
+        !make<Append>(session, table, logical, other_refresh, write)->fast_equals(*plan) &&
+        !make<Append>(session, table, logical, refresh, other_write)->fast_equals(*plan), "table/plan/refresh/write independently participate in structural identity");
+    auto rewritten = cast<Append>(plan->map_expressions([](const c::Expression::Ptr &value) { return value; }));
+    check(rewritten && rewritten->plan() == logical && rewritten->refresh_cache() == refresh, "empty expression rewrite does not descend into logical plan");
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        bool mock = false;
+        try { plan->execute_collect(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "V1FallbackWriters execution is not implemented (definition-only translation)"; }
+        check(mock && write->relation_calls == 0 && write->report_calls == 0 && refresh->calls == 0 && session->execute_plan_calls == 0 && table->builder_calls == 0,
+            "run mock rejects before relation/Dataset, write, refresh, finally driver-report or listener updates; repeated error is not success");
+    }
+    rejects<std::logic_error>([&] { plan->run(); }); // Source run override is public.
+    auto custom = make<DefinitionCustomMetric>();
+    auto task = make<DefinitionCustomTaskMetric>(-9);
+    check(custom->description() == "fixture metric" && custom->aggregate_task_metrics({-1, 0, 7}) == "3" &&
+        task->name() == "custom" && task->value() == -9, "complete metric/task interface signatures retain names, descriptions, signed values and aggregation callback domain");
+    write->set_supported(custom);
+    auto before = write->supported_calls;
+    check(plan->metrics().empty() && plan->metrics().empty() && write->supported_calls == before,
+        "eager metrics snapshot is not recomputed when the supplied writer later changes");
+    bool metric_mock = false;
+    try { plan->clone(); } catch (const std::logic_error &error) { metric_mock = std::string(error.what()).find("SQLMetrics.createV2CustomMetric is not implemented") != std::string::npos; }
+    check(metric_mock && write->supported_calls == before + 1 && custom->name_calls == 1 && write->relation_calls == 0 && write->report_calls == 0,
+        "new copy eagerly encounters its real declared custom metric and fails explicitly at factory instead of substituting an empty map");
+}
+
 class DiagnosticDefinitionProbe final : public lemo::sql::errors::DataTypeErrorsBase {
 public:
     DiagnosticDefinitionProbe() = default;
@@ -1813,6 +1928,7 @@ void contracts(){
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
+    append_data_v1_definition(session);
     drop_variable_definition(session);
     set_variable_definition(session);
     create_variable_definition(session);
