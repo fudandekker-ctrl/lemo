@@ -1,6 +1,7 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/objects.hpp"
 #include "lemo/execution/append_columns_exec.hpp"
+#include "lemo/execution/append_columns_with_object_exec.hpp"
 #include "lemo/execution/object_consumer_exec.hpp"
 #include "lemo/execution/datasources/v2/supports_v1_write.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
@@ -799,6 +800,84 @@ void append_columns_definition() {
     rejects([&] { failing->apply(std::any{}); });
     rejects([&] { make<Append>(e::AnyFunction1::Ptr{}, input, Serializer{}, empty_leaf); });
 }
+void append_columns_with_object_definition() {
+    using Append = e::AppendColumnsWithObjectExec;
+    using Serializer = Append::Serializer;
+    using Attributes = e::SparkPlan::Attributes;
+    static_assert(std::is_base_of_v<e::ObjectConsumerExec, Append> && std::is_base_of_v<e::UnaryExecNode, Append>);
+    static_assert(!std::is_base_of_v<e::ObjectProducerExec, Append>);
+    auto function_state = make<State>();
+    auto function = make<AnyIdentityFunction>(function_state);
+    auto another_function = make<AnyIdentityFunction>(function_state);
+    auto input = make<c::AttributeReference>("object", duckdb::LogicalType::INTEGER, true);
+    auto foreign = make<c::AttributeReference>("other_expression_input", duckdb::LogicalType::VARCHAR, false);
+    auto original = make<c::Alias>(input, "decoded");
+    auto added = make<c::Alias>(foreign, "added");
+    auto child_state = make<State>();
+    auto leaf = make<ObjectProducerProbe>(input, child_state);
+    auto grouped = make<e::CoalesceExec>(1, leaf);
+    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(input, c::SortDirection::ascending())}, false, grouped);
+    auto plan = make<Append>(function, Serializer{original, original}, Serializer{added}, ordered);
+    check(plan->func() == function && plan->input_serializer() == Serializer{original, original} &&
+        plan->new_columns_serializer() == Serializer{added} && plan->child() == ordered,
+        "AppendColumnsWithObject retains four fields, both serializer sequences and generic function identity");
+    const auto output = plan->output();
+    check(output.size() == 3 && output[0]->expr_id() == original->expr_id() && output[1]->expr_id() == original->expr_id() &&
+        output[2]->expr_id() == added->expr_id() && output[0]->expr_id() != input->expr_id() && output[0]->nullable() &&
+        output[2]->data_type() == duckdb::LogicalType::VARCHAR, "output concatenates serializer attributes only with original order, duplicates, ids and types");
+    check(plan->input_object_type() == c::AnnotatedType(duckdb::LogicalType::INTEGER) && plan->references() == c::AttributeSet(input) &&
+        plan->produced_attributes().empty(), "ObjectConsumer derives input type and references solely from the child's one output, independently of serializer references");
+    const auto expressions = plan->expressions();
+    check(expressions.size() == 3 && expressions[0] == original && expressions[1] == original && expressions[2] == added,
+        "expression fields traverse input serializers followed by new-column serializers, excluding function and child");
+    check(bool(cast<c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering().empty() && plan->metrics().empty() &&
+        bool(cast<c::UnspecifiedDistribution>(plan->required_child_distribution()[0])) && plan->required_child_ordering()[0].empty(),
+        "source partitioning passthrough does not invent ordering, metrics or input requirements");
+    auto copied = cast<Append>(plan->clone());
+    check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && copied->func() == function &&
+        copied->output()[0]->expr_id() == original->expr_id(), "clone preserves function, groups and alias attribute identities");
+    auto regrouped = make<Append>(function, Serializer{original}, Serializer{original, added}, ordered);
+    auto other_function = make<Append>(another_function, plan->input_serializer(), plan->new_columns_serializer(), ordered);
+    check(!regrouped->fast_equals(*plan) && !other_function->fast_equals(*plan),
+        "equal flattened expressions cannot erase serializer group boundaries or function identity");
+    auto remapped = cast<Append>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == original ? c::Expression::Ptr(added) : expression;
+    }));
+    check(remapped && remapped->input_serializer() == Serializer{added, added} && remapped->new_columns_serializer() == Serializer{added} &&
+        remapped->output()[0]->expr_id() == added->expr_id() && remapped->references() == c::AttributeSet(input),
+        "serializer rewrite preserves source groups and named types while ReferenceAllColumns keeps actual child references");
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == original ? c::Expression::Ptr(c::Literal::true_literal()) : expression;
+    }); });
+    auto new_input = make<c::AttributeReference>("new_object", duckdb::LogicalType::VARCHAR, false);
+    auto replacement = make<ObjectProducerProbe>(new_input, child_state);
+    auto changed = cast<Append>(plan->with_new_children({replacement}));
+    check(changed && changed->input_object_type() == c::AnnotatedType(duckdb::LogicalType::VARCHAR) && changed->references() == c::AttributeSet(new_input) &&
+        changed->output()[0]->expr_id() == original->expr_id() && bool(cast<c::UnknownPartitioning>(changed->output_partitioning())),
+        "child replacement rechecks one-object shape and rebuilds input type, reference cache and partitioning without replacing serializers");
+    auto empty_serializers = make<Append>(function, Serializer{}, Serializer{}, leaf);
+    auto only_input = make<Append>(function, Serializer{original}, Serializer{}, leaf);
+    auto only_new = make<Append>(function, Serializer{}, Serializer{added}, leaf);
+    check(empty_serializers->output().empty() && empty_serializers->expressions().empty() && empty_serializers->references() == c::AttributeSet(input) &&
+        only_input->output().size() == 1 && only_new->output()[0]->expr_id() == added->expr_id(),
+        "either or both serializer groups may be empty; all-child references survive even with empty expression/output fields");
+    auto zero = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{}));
+    auto duplicate = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{input, input}));
+    auto multiple = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{input, foreign}));
+    rejects([&] { make<Append>(function, Serializer{}, Serializer{}, zero); });
+    rejects([&] { make<Append>(function, Serializer{}, Serializer{}, duplicate); });
+    rejects([&] { make<Append>(function, Serializer{}, Serializer{}, multiple); });
+    rejects([&] { plan->with_new_children({zero}); });
+    rejects([&] { make<Append>(function, Serializer{e::PlanningBorrow<const c::NamedExpression>{}}, Serializer{}, leaf); });
+    rejects([&] { make<Append>(e::AnyFunction1::Ptr{}, Serializer{}, Serializer{}, leaf); });
+    auto mock = make<Append>(function, Serializer{original}, Serializer{added}, leaf);
+    bool unsupported = false;
+    try { mock->execute(); } catch (const std::logic_error &error) {
+        unsupported = std::string(error.what()) == "AppendColumnsWithObjectExec execution is not implemented (definition-only translation)";
+    }
+    check(unsupported && child_state->rows() == 0 && function_state->updates() == 0,
+        "mock does not execute the child, unwrap its object, invoke func, serialize either group or combine rows");
+}
 void run() {
     multi_result_definition();
     explain_only_definition();
@@ -809,6 +888,7 @@ void run() {
     supports_v1_write_definition();
     merge_rows_definition();
     append_columns_definition();
+    append_columns_with_object_definition();
     auto child = make<Probe>("child"); auto root = make<Probe>("root", e::SparkPlan::Children{child});
     check(root->supports_row_based() && !root->supports_columnar() && !root->vector_types(), "fixed source mode defaults");
     check(bool(cast<c::UnknownPartitioning>(root->output_partitioning())) && root->output_partitioning()->num_partitions() == 0, "unknown partition count stays source zero, never SinglePartition");
