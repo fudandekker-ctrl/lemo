@@ -30,6 +30,7 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_su
 // Source Product; native Double multiplication, nullable state and merge semantics.
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_product(duckdb::Connection &, catalyst::Expression::Ptr);
 // Source population excess Kurtosis; fixed native NULL/error and rounding semantics.
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_skewness(duckdb::Connection &, catalyst::Expression::Ptr, bool null_on_divide_by_zero = true);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_kurtosis(duckdb::Connection &, catalyst::Expression::Ptr);
 // Bind an already admitted aggregate instruction through the native semantic
 // owner. Multi-argument COUNT retains its argument tuple and uses a native NULL
