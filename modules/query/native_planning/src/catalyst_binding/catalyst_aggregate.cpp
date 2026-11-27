@@ -53,6 +53,18 @@ d::unique_ptr<d::BoundAggregateExpression> bind_template(d::Connection &connecti
         });
         return result;
     }
+    if (native_extremum_by_aggregate(name)) {
+        if (types.size() != 2) throw std::invalid_argument("native MinBy/MaxBy requires a value and ordering");
+        d::unique_ptr<d::BoundAggregateExpression> result;
+        connection.context->RunFunctionInTransaction([&] {
+            auto functions = name == "arg_min_null" ? d::ArgMinNullFun::GetFunctions() : d::ArgMaxNullFun::GetFunctions();
+            auto builtin = *functions.GetFunctionByArguments(*connection.context,
+                {types[0].native_type, types[1].native_type});
+            builtin.SetName(name);
+            result = d::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(arguments));
+        });
+        return result;
+    }
     if (native_bitwise_aggregate(name)) {
         if(types.size()!=1 || !types[0].native_type.IsIntegral())
             throw std::invalid_argument("native bit aggregate requires one prepared integral operand");
@@ -480,16 +492,20 @@ bool native_statistical_combinable(d::Connection &connection,const c::AggregateF
 bool native_source_combinable_aggregate(d::Connection &connection,const c::AggregateFunction &function) {
     if(native_statistical_combinable(connection,function))return true;
     const auto *native=dynamic_cast<const c::NativeAggregateFunction *>(&function);
-    if(!native || !native->binding_matches_input() || native->children().size()!=1)return false;
+    if(!native || !native->binding_matches_input())return false;
     const auto definition=c::CurrentAccess::get().cast<const Definition>(native->definition());
     if(!definition)return false;
+    const bool extremum = native_extremum_by_aggregate(definition->name());
+    if(native->children().size() != (extremum ? size_t(2) : size_t(1)))return false;
     const bool first = native_first_ignore_nulls(connection,function).has_value();
-    if(!first && !native_bitwise_aggregate(definition->name()))return false;
+    if(!first && !extremum && !native_bitwise_aggregate(definition->name()))return false;
     // Spark First.merge keeps an already-set left value, including NULL when
     // respected. Native First/AnyValue preserve that same two-level state;
     // AnyValue leaves it unset for ignored NULL rows. Authenticate the fixed
     // factory and exported state without claiming order invariance or admitting
-    // a same-name UDAF. Integral bit states share this provider-owned merge gate.
+    // a same-name UDAF. MinBy/MaxBy retain the winning value and ordering in
+    // the native state, including a NULL value. Ties follow native selection,
+    // as in the existing MinBy adapter. Integral bit states share this gate.
     const auto actual=definition->restore(connection,false);
     (void)definition->restore(connection,true);
     return !actual->GetFilter() && !actual->IsDistinct() && !actual->GetOrderBys() &&
@@ -594,6 +610,10 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_mi
     catalyst::Expression::Ptr value, catalyst::Expression::Ptr ordering) {
     return bind_function(connection,{std::move(value),std::move(ordering)},"arg_min_null",ResultPolicy::PreserveFirstOfTwo);
 }
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_max_by(duckdb::Connection &connection,
+    catalyst::Expression::Ptr value, catalyst::Expression::Ptr ordering) {
+    return bind_function(connection,{std::move(value),std::move(ordering)},"arg_max_null",ResultPolicy::PreserveFirstOfTwo);
+}
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_max(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
     return bind_function(connection, {std::move(child)}, "max", ResultPolicy::PreserveArgument);
 }
@@ -622,6 +642,11 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_ca
             if(!child || !child->resolved() || !child->data_type().IsNumeric())
                 throw std::invalid_argument("native RegrCount requires prepared numeric operands");
         return bind_function(connection,std::move(children),"count",ResultPolicy::Count);
+    }
+    if (name == "min_by" || name == "max_by") {
+        if(children.size()!=2)throw std::invalid_argument("native MinBy/MaxBy requires a value and ordering");
+        return name=="min_by" ? bind_native_min_by(connection,children[0],children[1]) :
+            bind_native_max_by(connection,children[0],children[1]);
     }
     if (name == "first") {
         if(children.empty() || children.size()>2)throw std::invalid_argument("native First requires a value and optional Boolean literal NULL policy");
@@ -659,7 +684,8 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_ca
     // snapshots and revalidates the actual definition, including state export.
     // Do not infer support merely from the instruction name.
     return bind_function(connection,std::move(children),name,
-        name == "min" || name == "max" || native_bitwise_aggregate(name) ?
+        native_extremum_by_aggregate(name) ? ResultPolicy::PreserveFirstOfTwo :
+            name == "min" || name == "max" || native_bitwise_aggregate(name) ?
             ResultPolicy::PreserveArgument : ResultPolicy::BoundType,true);
 }
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &connection, catalyst::Expression::Ptr child) {
