@@ -33,6 +33,7 @@
 #include "lemo/execution/datasources/v2/create_index_exec.hpp"
 #include "lemo/execution/datasources/v2/delete_from_table_exec.hpp"
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
+#include "lemo/execution/datasources/v2/alter_table_exec.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
 #include "lemo/catalyst/plans/plan_schema.hpp"
@@ -706,7 +707,7 @@ public:
     std::vector<std::shared_ptr<const c::Identifier>> list_tables(const std::vector<std::string> &) const override { ++calls; return {}; }
     TablePtr load_table(const c::Identifier &) const override { ++calls; return {}; }
     void invalidate_table(const c::Identifier &) const override { ++calls; }
-    TablePtr alter_table(const c::Identifier &, const std::vector<std::shared_ptr<const c::TableChange>> &) override { ++calls; return {}; }
+    TablePtr alter_table(const c::Identifier &, const std::vector<c::TableChange::Ptr> &) const override { ++calls; return {}; }
     bool drop_table(const c::Identifier &) const override { ++calls; return false; }
     void rename_table(const c::Identifier &, const c::Identifier &) const override { ++calls; }
     void Trace(cppgc::Visitor *visitor) const override {
@@ -1273,6 +1274,129 @@ void rename_table_definition(Borrow<Session> session) {
     rejects<std::invalid_argument>([&] { make<Rename>(session, capability, old_ident, new_ident, Invalidate::Ptr{}, cache); });
     rejects<std::invalid_argument>([&] { make<Rename>(session, capability, old_ident, new_ident, invalidate, Cache::Ptr{}); });
 }
+class DefinitionColumnPosition final : public c::TableChange::ColumnPosition {
+    struct GCArgs {};
+    friend struct c::NodeFactory<DefinitionColumnPosition>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    DefinitionColumnPosition(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : ColumnPosition(access) {}
+    // No source-required instance methods, including toString.
+};
+void alter_table_definition(Borrow<Session> session) {
+    using Alter = e::datasources::v2::AlterTableExec;
+    using Change = c::TableChange;
+    using Names = Change::StringArray;
+    static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Alter>);
+    static_assert(std::is_base_of_v<Change::ColumnChange, Change::AddColumn>);
+    static_assert(std::is_base_of_v<Change, Change::ClusterBy>);
+    static_assert(!std::is_base_of_v<e::SparkPlan, Change>);
+    auto access = e::CurrentAccess::get();
+    auto names = make<Names>(Names::Values{std::string("outer"), std::string("MixedCase")});
+    auto names_copy = names->clone();
+    static_assert(!std::is_abstract_v<DefinitionColumnPosition>);
+    auto custom_position = make<DefinitionColumnPosition>();
+    auto another_position = make<DefinitionColumnPosition>();
+    check(custom_position->equals(*custom_position) && !custom_position->equals(*another_position) &&
+        custom_position->to_string() == "<ColumnPosition>", "custom ColumnPosition inherits source Object methods without mandatory overrides");
+    auto first = Change::ColumnPosition::first(access);
+    auto after = Change::ColumnPosition::after(access, "sibling");
+    check(first == Change::ColumnPosition::first(access) && first->to_string() == "FIRST" &&
+        after->to_string() == "AFTER sibling" && after->equals(*Change::ColumnPosition::after(access, "sibling")) &&
+        !after->equals(*first), "source position singleton and After value equality");
+    auto add = access.cast<const Change::AddColumn>(Change::add_column(access, names, c::AnnotatedType(duckdb::LogicalType::INTEGER)));
+    auto required = access.cast<const Change::AddColumn>(Change::add_column(access, names, c::AnnotatedType(duckdb::LogicalType::INTEGER), false));
+    auto commented = access.cast<const Change::AddColumn>(Change::add_column(access, names, c::AnnotatedType(duckdb::LogicalType::INTEGER), false, std::string("")));
+    check(add->is_nullable() && !add->comment() && !add->position() && !add->default_value() &&
+        !required->is_nullable() && !required->comment() && commented->comment() == std::optional<std::string>(""),
+        "all abbreviated addColumn factories retain source defaults and absent versus empty comments");
+    auto literal = make<c::connector::LiteralValue>(duckdb::Value::INTEGER(42), c::AnnotatedType(duckdb::LogicalType::INTEGER));
+    auto defaults = make<c::ColumnDefaultValue>("40 + 2", literal);
+    auto same_defaults = make<c::ColumnDefaultValue>("40 + 2", literal);
+    auto different_defaults = make<c::ColumnDefaultValue>("42", literal);
+    check(defaults->get_sql() == "40 + 2" && defaults->get_value() == literal && defaults->equals(*same_defaults) &&
+        defaults->hash_code() == same_defaults->hash_code() && !defaults->equals(*different_defaults),
+        "ColumnDefaultValue retains SQL and Literal metadata without parsing or evaluation");
+    auto column = c::Column::create(access, "c", c::AnnotatedType(duckdb::LogicalType::INTEGER), true,
+        std::nullopt, defaults, std::nullopt);
+    check(column->default_value() == defaults && !column->generation_expression(), "Column keeps the managed default descriptor in its own slot");
+    auto complete = Change::add_column(access, names, c::AnnotatedType(duckdb::LogicalType::INTEGER), true, std::nullopt, first, defaults);
+    auto complete_same = Change::add_column(access, names_copy, c::AnnotatedType(duckdb::LogicalType::INTEGER), true, std::nullopt, first, same_defaults);
+    auto complete_different = Change::add_column(access, names, c::AnnotatedType(duckdb::LogicalType::INTEGER), true, std::nullopt, first, different_defaults);
+    check(complete->equals(*complete_same) && complete->hash_code() == complete_same->hash_code() &&
+        !complete->equals(*complete_different) && complete->hash_code() == complete_different->hash_code(),
+        "source AddColumn compares its default but deliberately excludes it from hashCode");
+    auto set = Change::set_property(access, "p", "v");
+    auto remove = Change::remove_property(access, "p");
+    check(set->equals(*Change::set_property(access, "p", "v")) && set->hash_code() == Change::set_property(access, "p", "v")->hash_code() &&
+        !set->equals(*Change::set_property(access, "p", "other")) && !set->equals(*remove) && remove->equals(*Change::remove_property(access, "p")),
+        "property changes compare concrete classes and values rather than object identity");
+    auto rename = Change::rename_column(access, names, "new");
+    auto type = Change::update_column_type(access, names, c::AnnotatedType(duckdb::LogicalType::BIGINT));
+    auto nullable = Change::update_column_nullability(access, names, false);
+    auto comment = Change::update_column_comment(access, names, "comment");
+    auto position = Change::update_column_position(access, names, after);
+    auto drop_default = Change::update_column_default_value(access, names, "");
+    check(rename->equals(*Change::rename_column(access, names_copy, "new")) &&
+        type->equals(*Change::update_column_type(access, names_copy, c::AnnotatedType(duckdb::LogicalType::BIGINT))) &&
+        nullable->equals(*Change::update_column_nullability(access, names_copy, false)) &&
+        comment->equals(*Change::update_column_comment(access, names_copy, "comment")) &&
+        position->equals(*Change::update_column_position(access, names_copy, Change::ColumnPosition::after(access, "sibling"))) &&
+        access.cast<const Change::UpdateColumnDefaultValue>(drop_default)->new_default_value().empty(),
+        "column change factories retain value equality and the empty SQL drop-default marker");
+    auto boxed = c::TableChangeBoolean::value_of(access, true);
+    auto independent_box = make<c::TableChangeBoolean>(true);
+    auto drop = Change::delete_column(access, names, boxed);
+    auto drop_other_box = Change::delete_column(access, names_copy, independent_box);
+    check(boxed == c::TableChangeBoolean::value_of(access, true) && boxed->boolean_value() && independent_box->boolean_value() &&
+        drop->equals(*Change::delete_column(access, names_copy, boxed)) && !drop->equals(*drop_other_box) &&
+        drop->hash_code() == drop_other_box->hash_code() &&
+        Change::delete_column(access, names, {})->equals(*Change::delete_column(access, names_copy, {})),
+        "source DeleteColumn compares nullable Boolean references, while hashing field names only");
+    auto reference = make<c::connector::FieldReference>(std::vector<std::string>{"outer", "c"});
+    auto refs = make<Change::NamedReferenceArray>(Change::NamedReferenceArray::Values{reference, {}});
+    auto cluster = Change::cluster_by(access, refs);
+    auto cluster_copy = refs->clone();
+    check(cluster->equals(*Change::cluster_by(access, cluster_copy)) && cluster_copy->apply(0) == reference && !cluster_copy->apply(1),
+        "clustering array shallow clone retains references, null slots and element-value comparison");
+    refs->update(0, {});
+    check(!cluster->equals(*Change::cluster_by(access, cluster_copy)), "ClusterBy exposes its original mutable array alias");
+    names->update(1, std::string("changed"));
+    check(add->field_names() == names && !rename->equals(*Change::rename_column(access, names_copy, "new")),
+        "field names retain source array aliases; cloned array slots are independent");
+    auto empty_slots = make<Names>(int32_t(2));
+    check(!empty_slots->apply(0) && !empty_slots->apply(1), "Java String array length constructor keeps null defaults");
+    rejects<std::out_of_range>([&] { empty_slots->apply(-1); });
+    rejects<std::length_error>([&] { make<Names>(int32_t(-1)); });
+    auto catalog = make<DefinitionTableCatalog>("catalog");
+    auto capability = access.cast<const c::TableCatalog>(catalog);
+    auto ident = c::Identifier::of({"MixedCase"}, "t");
+    Alter::Changes batch{set, remove, set, {}, complete};
+    auto plan = make<Alter>(session, capability, ident, batch);
+    auto copied = access.cast<const Alter>(plan->clone());
+    auto same = make<Alter>(session, capability, c::Identifier::of({"MixedCase"}, "t"),
+        Alter::Changes{Change::set_property(access, "p", "v"), Change::remove_property(access, "p"), set, {}, complete});
+    auto reordered = make<Alter>(session, capability, ident, Alter::Changes{remove, set, set, {}, complete});
+    auto other_catalog = make<DefinitionTableCatalog>("catalog");
+    auto different_catalog = make<Alter>(session, access.cast<const c::TableCatalog>(other_catalog), ident, batch);
+    auto different_ident = make<Alter>(session, capability, c::Identifier::of({}, "t"), batch);
+    check(plan->changes() == batch && copied->changes() == batch && copied->session() == session && copied->fast_equals(*plan) &&
+        copied->hash_code() == plan->hash_code() && same->fast_equals(*plan) && same->hash_code() == plan->hash_code() &&
+        !reordered->fast_equals(*plan) && !different_catalog->fast_equals(*plan) && !different_ident->fast_equals(*plan),
+        "AlterTable keeps three source keys: catalog identity, identifier value, ordered changes with duplicates and null slots");
+    batch.clear();
+    auto empty = make<Alter>(session, capability, ident, Alter::Changes{});
+    check(plan->changes().size() == 5 && empty->changes().empty() && empty->children().empty() && empty->output().empty() &&
+        empty->expressions().empty() && empty->produced_attributes().empty() && empty->references().empty(), "native Seq container is owned and empty changes remain legal metadata");
+    for (auto candidate : {plan, empty}) {
+        bool unsupported = false;
+        try { candidate->execute_collect(); }
+        catch (const std::logic_error &error) {
+            unsupported = std::string(error.what()).find("AlterTableExec execution is not implemented") != std::string::npos;
+        }
+        check(unsupported, "AlterTable mock must not return empty success");
+    }
+    check(catalog->calls == 0 && other_catalog->calls == 0, "AlterTable definitions and mock perform no provider operation");
+}
 void contracts(){
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
@@ -1293,6 +1417,7 @@ void contracts(){
     create_index_definition(session);
     delete_from_table_definition(session);
     rename_table_definition(session);
+    alter_table_definition(session);
     auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto rows=collect(connection,"SELECT i::INTEGER FROM range(3) t(i)");
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);

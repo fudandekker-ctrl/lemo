@@ -176,14 +176,14 @@ NoSuchFunctionException对应`sql/api/.../analysis/noSuchItemsExceptions.scala:1
 
 [Table / TableCapability](../../modules/query/catalyst/include/lemo/catalyst/catalog/table.hpp)、[Column / ColumnImpl](../../modules/query/catalyst/include/lemo/catalyst/catalog/column.hpp)及[实现](../../modules/query/catalyst/src/catalog/table.cpp)按固定 Spark 4.0.1 的 `connector/catalog/Table.java`、`TableCapability.java`、`Column.java` 和 `internal/connector/ColumnImpl.scala` 移植接口。保留 name/schema/columns/partitioning/properties/capabilities 的职责和全部十个能力枚举；能力声明不代表已经绑定读写实现。Column 的普通/default/generation/identity 工厂分别保存八个源字段；native AnnotatedType 保留 DuckDB 类型和嵌套规划注解，optional string 区分 null 与空字符串。metadata JSON、注释和生成表达式仅原样保存，不解析、绑定或计算，也不在工厂增加源实现没有的冲突检查。ColumnImpl 的 Scala case-class 结构相等/hash/copy 尚未移植，不宣称值对象合同完整。
 
-Table 默认 partitioning/properties 为空；schema 空时默认 columns 为空。**非空 schema 的默认 columns 明确抛 UnsupportedAnalysisPath**：源 `CatalogV2Util.scala:567–648` 涉及 default 分析与 DuckDB 原生常量、metadata JSON、generation/identity 分离，尚未移植，不能通过直接拷贝 StructField 静默丢失元信息。实现者可按源覆盖 columns 返回完整 Column 描述；不是绕过列绑定的生产能力。Transform、ColumnDefaultValue、IdentityColumnSpec 目前只保留 typed 前置声明和只读所有权，尚不可据此构造具体高级对象。
+Table 默认 partitioning/properties 为空；schema 空时默认 columns 为空。**非空 schema 的默认 columns 明确抛 UnsupportedAnalysisPath**：源 `CatalogV2Util.scala:567–648` 涉及 default 分析与 DuckDB 原生常量、metadata JSON、generation/identity 分离，尚未移植，不能通过直接拷贝 StructField 静默丢失元信息。实现者可按源覆盖 columns 返回完整 Column 描述；不是绕过列绑定的生产能力。ColumnDefaultValue 已补 [AlterTableExec 所需的永久描述定义](spark-plan.md#alter-table-definition)，通过 GC 引用保存 SQL 与 connector Literal；尚无默认值绑定/转换或表写入能力。IdentityColumnSpec 仍只保留 typed 前置声明和受限只读所有权。
 
 已实际核读上述接口及 CatalogV2Util 转换源码；上游测试依据为 CatalogV2UtilSuite:26–40 的普通 Column 使用（并非列转换专用测试），以及 DataSourceV2SQLSuite 的 default/generated/identity 案例。后者不在本地执行覆盖内；没有运行 JVM/PG/表读取 SQL。[本地合同测试](../../modules/query/catalyst/tests/table_metadata_test.cpp)覆盖简单和复杂 native 类型注解、nullable、空与缺失文本、工厂槽位、元信息所有权、Table 空默认/非空转换拒绝以及直接 columns 覆盖；非空高级对象尚未验证。
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | CatalogV2Util 列转换 / catalog、原生语义适配 | 默认非空 schema 明确拒绝；按源转换优先级、元数据清理/保留、错误与 DuckDB 常量绑定实现，补齐正常及失败测试后解除拒绝 |
-| ColumnDefaultValue、IdentityColumnSpec、Transform / connector 描述 | 当前仅 typed 引用；按固定源补值对象、原生 literal 桥接和源对应测试，不引入 C++ 求值或新类型系统 |
+| IdentityColumnSpec、其余 connector 描述与默认值转换 / connector 描述 | ColumnDefaultValue 描述已补，转换仍明确拒绝；其余按固定源逐项补定义、原生 literal 交接和源对应测试，不引入 C++ 求值或新类型系统 |
 | ColumnImpl 值对象语义 / catalog | accessor/工厂已移植，结构 equals/hash/copy 尚缺；按源八字段和 native 类型/literal 同等性完成后声明完整 |
 | TableCatalog、DataSourceV2Relation 与 RelationResolution / catalog、analysis | TableCatalog与加载分派组件见[加载合同](#table-catalog)；DataSourceV2Relation 已有[批处理关系节点](#data-source-v2-relation)，生产表 load 与 RelationResolution 组合仍未接通，不能以接口存在宣称表解析完成；保留源 table/capability/identifier/options 分层并接真实 DuckDB 计划 |
 
@@ -218,7 +218,7 @@ Table 默认 partitioning/properties 为空；schema 空时默认 columns 为空
 
 隔离全图切换中，create 显式接收 Access，关系通过真实 NodeFactory/private GCArgs 构造；base prepare 保留 Origin、Leaf children、options 准备及 table/output 校验的原次序，nothrow 父链仅消费已准备值。Table、catalog 与输出属性是 Member；Identifier 只接受固定 IdentifierImpl 元数据值并由 prepare 重建内部控制块；options 为内部独占的 native 字符串 map，公开 options() 仍返回 const&。table/catalog 的实际对象身份、输出 ExprId、大小写及逐值 options 相等/hash 不变。ScanRelation 同样保留真实 relation/Scan Member 及可空的描述序列，不把 relation 改成普通 child；原无资格的非空 key-grouped/order 报告仍拒绝。
 
-Table、Column、Scan、Batch、InputPartition 与 ScanBuilder 的实际主 GC 链为唯一非虚主基。SupportsRead/SupportsMetadataColumns 与 TableCatalog/FunctionCatalog/SupportsNamespaces 是官方 cppgc Mixin 能力角色；具体实现显式以 Table 或 CatalogPlugin 为首个主 GC 基并合并 Trace，不能用 virtual GC 主基承接分配。Column::create 也显式接收 Access；未定义实现的 ColumnDefaultValue/IdentityColumnSpec 非空附件不进入图，空附件归一化为真正的 absence，未新增默认值编码或生成列写入能力。本段是隔离源码状态，生产 provider/所有消费者及原夹具仍在同一迁移队列；本批未构建或测试，不引用旧 shared 制品作为 GC 证明。
+Table、Column、Scan、Batch、InputPartition 与 ScanBuilder 的实际主 GC 链为唯一非虚主基。SupportsRead/SupportsMetadataColumns 与 TableCatalog/FunctionCatalog/SupportsNamespaces 是官方 cppgc Mixin 能力角色；具体实现显式以 Table 或 CatalogPlugin 为首个主 GC 基并合并 Trace，不能用 virtual GC 主基承接分配。Column::create 也显式接收 Access；ColumnDefaultValue 通过 Member 进入图并追踪 Literal；未定义实现的 IdentityColumnSpec 非空附件仍被拒绝，空附件保留 absence，未新增默认值编码、求值或生成列写入能力。本段是隔离源码状态，生产 provider/所有消费者及原夹具仍在同一迁移队列；本批未构建或测试，不引用旧 shared 制品作为 GC 证明。
 
 create 从 Table.columns 经源 CatalogV2Util.v2ColumnsToStructType 机制产生字段，再构造 fresh AttributeReference。已移植普通字段、nullable、comment metadata 及完整 DuckDB native type/嵌套注解；原生类型适配保留 DuckDB 计算语义，不复制 Spark CharVarchar 的另一套计算类型。JSON metadata 和 default literal 编码尚未支持，转换时明确拒绝，不丢弃或降级。源 `CatalogV2Util.scala:529–559` 的逆转换不读取独立 generation/identity accessor，本实现同样不额外编码它们；不能由该转换推导生成列写入验证已完成。
 

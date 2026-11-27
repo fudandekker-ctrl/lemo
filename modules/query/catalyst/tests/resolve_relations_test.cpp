@@ -76,7 +76,7 @@ public:
         ++fields_.get<2>();if(fields_.get<3>())throw std::domain_error("catalog error");if(fields_.get<4>())throw NoSuchTableException(id);
         auto access=CurrentAccess::get();return access.local(fields_.get<1>());
     }
-    TablePtr alter_table(const Identifier &,const std::vector<std::shared_ptr<const TableChange>> &)override{throw std::logic_error("unused");}
+    TablePtr alter_table(const Identifier &,const std::vector<TableChange::Ptr> &) const override{throw std::logic_error("unused");}
     bool drop_table(const Identifier &)const override{throw std::logic_error("unused");}
     void rename_table(const Identifier &,const Identifier &)const override{throw std::logic_error("unused");}
     int loads()const{return fields_.get<2>();}void fail(bool value)const{fields_.get<3>()=value;}void missing(bool value)const{fields_.get<4>()=value;}

@@ -72,7 +72,7 @@ int main() {
         check(generated->generation_expression() == std::optional<std::string>("x + 1") &&
               !generated->default_value() && !generated->identity_column_spec(), "generation slot");
         auto defaults = Column::create(access,"d", AnnotatedType(duckdb::LogicalType::INTEGER), false,
-            std::nullopt, std::shared_ptr<const ColumnDefaultValue>{}, std::nullopt);
+            std::nullopt, ColumnDefaultValue::Ptr{}, std::nullopt);
         auto identity = Column::create(access,"i", AnnotatedType(duckdb::LogicalType::BIGINT), false,
             std::nullopt, std::shared_ptr<const IdentityColumnSpec>{}, std::nullopt);
         check(!defaults->generation_expression() && !identity->default_value(), "overload separation");

@@ -17,8 +17,9 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/catalyst/expressions/unevaluable.hpp"
+#include "lemo/catalyst/catalog/column_default_value.hpp"
 namespace lemo::catalyst {
-class ColumnDefaultValue;
+
 class DefaultValueExpression final : public UnevaluableExpression<UnaryExpression> {
     using Shape = UnevaluableExpression<UnaryExpression>;
     struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; PlanningFields<std::string> fields; };
@@ -36,7 +37,7 @@ public:
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
     bool nullable() const override { return child()->nullable(); }
-    std::shared_ptr<const ColumnDefaultValue> to_v2(const std::string &, const std::string &) const {
+    ColumnDefaultValue::Ptr to_v2(const std::string &, const std::string &) const {
         throw std::logic_error("Unsupported DefaultValueExpression V2 column default metadata conversion");
     }
     std::string node_name() const override { return "DefaultValueExpression"; }

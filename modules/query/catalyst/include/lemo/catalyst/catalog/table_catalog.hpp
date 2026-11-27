@@ -20,8 +20,8 @@
 #include "lemo/catalyst/catalog/catalog_plugin.hpp"
 #include "lemo/catalyst/catalog/identifier.hpp"
 #include "lemo/catalyst/catalog/table.hpp"
+#include "lemo/catalyst/catalog/table_change.hpp"
 namespace lemo::catalyst {
-class TableChange;
 enum class TableCatalogCapability {
     SUPPORTS_CREATE_TABLE_WITH_GENERATED_COLUMNS, SUPPORT_COLUMN_DEFAULT_VALUE,
     SUPPORTS_CREATE_TABLE_WITH_IDENTITY_COLUMNS
@@ -52,7 +52,7 @@ public:
     virtual TablePtr create_table(const Identifier &, const std::vector<Column::Ptr> &, const Partitions &, const Properties &) const;
     virtual bool use_nullable_query_schema() const { return true; }
     // Implementations must apply changes in order and reject the whole batch atomically.
-    virtual TablePtr alter_table(const Identifier &, const std::vector<std::shared_ptr<const TableChange>> &) = 0;
+    virtual TablePtr alter_table(const Identifier &, const std::vector<TableChange::Ptr> &) const = 0;
     virtual bool drop_table(const Identifier &) const = 0;
     virtual bool purge_table(const Identifier &) const;
     virtual void rename_table(const Identifier &, const Identifier &) const = 0;

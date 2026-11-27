@@ -25,10 +25,10 @@ Column::Ptr Column::create(PlanningOwnerAccess &access, std::string name, Annota
 Column::Ptr Column::create(PlanningOwnerAccess &access, std::string name, AnnotatedType type, bool nullable,
         std::optional<std::string> comment, std::optional<std::string> metadata_json) {
     return NodeFactory<ColumnImpl>::make(access, std::move(name), std::move(type), nullable,
-        std::move(comment), std::shared_ptr<const ColumnDefaultValue>{}, std::nullopt, std::shared_ptr<const IdentityColumnSpec>{}, std::move(metadata_json));
+        std::move(comment), ColumnDefaultValue::Ptr{}, std::nullopt, std::shared_ptr<const IdentityColumnSpec>{}, std::move(metadata_json));
 }
 Column::Ptr Column::create(PlanningOwnerAccess &access, std::string name, AnnotatedType type, bool nullable,
-        std::optional<std::string> comment, std::shared_ptr<const ColumnDefaultValue> value,
+        std::optional<std::string> comment, ColumnDefaultValue::Ptr value,
         std::optional<std::string> metadata_json) {
     return NodeFactory<ColumnImpl>::make(access, std::move(name), std::move(type), nullable,
         std::move(comment), std::move(value), std::nullopt, std::shared_ptr<const IdentityColumnSpec>{}, std::move(metadata_json));
@@ -37,13 +37,13 @@ Column::Ptr Column::create(PlanningOwnerAccess &access, std::string name, Annota
         std::optional<std::string> comment, std::string generation,
         std::optional<std::string> metadata_json) {
     return NodeFactory<ColumnImpl>::make(access, std::move(name), std::move(type), nullable,
-        std::move(comment), std::shared_ptr<const ColumnDefaultValue>{}, std::move(generation), std::shared_ptr<const IdentityColumnSpec>{}, std::move(metadata_json));
+        std::move(comment), ColumnDefaultValue::Ptr{}, std::move(generation), std::shared_ptr<const IdentityColumnSpec>{}, std::move(metadata_json));
 }
 Column::Ptr Column::create(PlanningOwnerAccess &access, std::string name, AnnotatedType type, bool nullable,
         std::optional<std::string> comment, std::shared_ptr<const IdentityColumnSpec> identity,
         std::optional<std::string> metadata_json) {
     return NodeFactory<ColumnImpl>::make(access, std::move(name), std::move(type), nullable,
-        std::move(comment), std::shared_ptr<const ColumnDefaultValue>{}, std::nullopt, std::move(identity), std::move(metadata_json));
+        std::move(comment), ColumnDefaultValue::Ptr{}, std::nullopt, std::move(identity), std::move(metadata_json));
 }
 std::vector<Column::Ptr> Table::columns() const {
     // Do not silently drop default/generated/identity/custom field metadata.

@@ -70,7 +70,7 @@ public:
         case Mode::Unsupported:throw UnsupportedAnalysisPath("table binding");case Mode::Failure:throw std::runtime_error("backend failure");
         }throw std::logic_error("invalid mode");
     }
-    TablePtr alter_table(const Identifier &,const std::vector<std::shared_ptr<const TableChange>> &)override{throw UnsupportedAnalysisPath("fixture alter");}
+    TablePtr alter_table(const Identifier &,const std::vector<TableChange::Ptr> &) const override{throw UnsupportedAnalysisPath("fixture alter");}
     bool drop_table(const Identifier &)const override{throw UnsupportedAnalysisPath("fixture drop");}
     void rename_table(const Identifier &,const Identifier &)const override{throw UnsupportedAnalysisPath("fixture rename");}
 private:mutable PlanningFields<int,Mode,std::vector<std::string>,cppgc::Member<const Table>> fields_;

@@ -18,10 +18,10 @@
 #pragma once
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include <optional>
+#include "lemo/catalyst/catalog/column_default_value.hpp"
 #include "lemo/catalyst/expressions/planning_native_values.hpp"
 #include "lemo/catalyst/util/case_insensitive_string_map.hpp"
 namespace lemo::catalyst {
-class ColumnDefaultValue;
 class IdentityColumnSpec;
 class Column : public execution::PlanningHeapObject {
 protected:
@@ -33,7 +33,7 @@ public:
     static Ptr create(PlanningOwnerAccess &, std::string name, AnnotatedType type, bool nullable,
                       std::optional<std::string> comment, std::optional<std::string> metadata_json);
     static Ptr create(PlanningOwnerAccess &, std::string name, AnnotatedType type, bool nullable,
-                      std::optional<std::string> comment, std::shared_ptr<const ColumnDefaultValue> value,
+                      std::optional<std::string> comment, ColumnDefaultValue::Ptr value,
                       std::optional<std::string> metadata_json);
     static Ptr create(PlanningOwnerAccess &, std::string name, AnnotatedType type, bool nullable,
                       std::optional<std::string> comment, std::string generation_expression,
@@ -45,22 +45,12 @@ public:
     virtual AnnotatedType data_type() const = 0;
     virtual bool nullable() const = 0;
     virtual std::optional<std::string> comment() const = 0;
-    virtual std::shared_ptr<const ColumnDefaultValue> default_value() const = 0;
+    virtual ColumnDefaultValue::Ptr default_value() const = 0;
     virtual std::optional<std::string> generation_expression() const = 0;
     virtual std::shared_ptr<const IdentityColumnSpec> identity_column_spec() const = 0;
     virtual std::optional<std::string> metadata_in_json() const = 0;
 };
-// These declarations have no implemented metadata protocol in this port. Empty
-// values retain absence; nonempty unknown attachments cannot enter the graph.
-template<> struct NativeQualification<std::shared_ptr<const ColumnDefaultValue>> {
-    static std::shared_ptr<const ColumnDefaultValue> prepare(std::shared_ptr<const ColumnDefaultValue> value) {
-        if (value) throw UnsupportedMetadataOperation("planning ColumnDefaultValue implementation");
-        return {};
-    }
-    static void validate(const std::shared_ptr<const ColumnDefaultValue> &value) {
-        if (value) throw UnsupportedMetadataOperation("planning ColumnDefaultValue implementation");
-    }
-};
+// IdentityColumnSpec remains an unsupported native attachment; absence is retained.
 template<> struct NativeQualification<std::shared_ptr<const IdentityColumnSpec>> {
     static std::shared_ptr<const IdentityColumnSpec> prepare(std::shared_ptr<const IdentityColumnSpec> value) {
         if (value) throw UnsupportedMetadataOperation("planning IdentityColumnSpec implementation");
@@ -72,18 +62,18 @@ template<> struct NativeQualification<std::shared_ptr<const IdentityColumnSpec>>
 };
 // Spark internal.connector.ColumnImpl: metadata storage, not a binder.
 class ColumnImpl final : public Column {
-    using Default = QualifiedNative<std::shared_ptr<const ColumnDefaultValue>>;
+    using Default = cppgc::Member<const ColumnDefaultValue>;
     using Identity = QualifiedNative<std::shared_ptr<const IdentityColumnSpec>>;
     using Values = std::tuple<std::string, QualifiedNative<AnnotatedType>, bool, std::optional<std::string>,
         Default, std::optional<std::string>, Identity, std::optional<std::string>>;
     struct GCArgs { Values fields; };
     friend struct NodeFactory<ColumnImpl>;
-    static GCArgs prepare(PlanningOwnerAccess &, std::string name, AnnotatedType type, bool nullable,
-            std::optional<std::string> comment, std::shared_ptr<const ColumnDefaultValue> value,
+    static GCArgs prepare(PlanningOwnerAccess &access, std::string name, AnnotatedType type, bool nullable,
+            std::optional<std::string> comment, ColumnDefaultValue::Ptr value,
             std::optional<std::string> generation, std::shared_ptr<const IdentityColumnSpec> identity,
             std::optional<std::string> metadata_json) {
         auto native_type = qualify_native(std::move(type));
-        auto native_default = qualify_native(std::move(value));
+        auto native_default = access.member(value);
         auto native_identity = qualify_native(std::move(identity));
         return {{std::move(name), std::move(native_type), nullable, std::move(comment), std::move(native_default),
             std::move(generation), std::move(native_identity), std::move(metadata_json)}};
@@ -94,7 +84,7 @@ public:
     AnnotatedType data_type() const override { return fields_.get<1>().get(); }
     bool nullable() const override { return fields_.get<2>(); }
     std::optional<std::string> comment() const override { return fields_.get<3>(); }
-    std::shared_ptr<const ColumnDefaultValue> default_value() const override { return fields_.get<4>().get(); }
+    ColumnDefaultValue::Ptr default_value() const override { return CurrentAccess::get().local(fields_.get<4>()); }
     std::optional<std::string> generation_expression() const override { return fields_.get<5>(); }
     std::shared_ptr<const IdentityColumnSpec> identity_column_spec() const override { return fields_.get<6>().get(); }
     std::optional<std::string> metadata_in_json() const override { return fields_.get<7>(); }

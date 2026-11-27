@@ -76,7 +76,7 @@ public:
     TablePtr load_table(const Identifier &id,const std::set<TableWritePrivilege> &p)const override{++fields_.get<3>();fields_.get<7>().assign(p.begin(),p.end());return load_table(id);}
     TablePtr load_table(const Identifier &id,const std::string &v)const override{fields_.get<5>().push_back(v);return load_table(id);}
     TablePtr load_table(const Identifier &id,int64_t t)const override{fields_.get<6>().push_back(t);return load_table(id);}
-    TablePtr alter_table(const Identifier &,const std::vector<std::shared_ptr<const TableChange>> &)override{throw std::logic_error("unused");}
+    TablePtr alter_table(const Identifier &,const std::vector<TableChange::Ptr> &) const override{throw std::logic_error("unused");}
     bool drop_table(const Identifier &)const override{throw std::logic_error("unused");}void rename_table(const Identifier &,const Identifier &)const override{throw std::logic_error("unused");}
     PlanningBorrow<const Data> data()const{auto access=CurrentAccess::get();return access.local(fields_.get<1>());}
     int loads()const{return fields_.get<2>();}int writes()const{return fields_.get<3>();}
