@@ -4059,6 +4059,8 @@ INVALID_SQL_ARG保留42K08、name与arg表达式Origin；CheckAnalysis在原seed
 <a id="conditional-type-coercion"></a>
 ## CaseWhenCoercion / IfCoercion
 
+PG bound ingress 的 CASE/COALESCE 异型结果也复用同一 type-only 查询，分支内 Cast、实际子查询类型和公开输出边界见 [LP-BOUND-28](planning-kernel.md#bound-conditional-results)。该入口接线未编译或运行，不复用下文旧规则测试结果作为本次验证。
+
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，已核 TypeCoercionBase.scala:295–310、TypeCoercionHelper.scala:225–240,495–535 及普通/ANSI对应suite。[两个原规则及helper](../../modules/query/catalyst/include/lemo/catalyst/analysis/conditional_type_coercion.hpp)/[实现](../../modules/query/catalyst/src/analysis/conditional_type_coercion.cpp)沿真实 TypeCoercionRule；If对所有未就绪孩子等待，CaseWhen仅在命中其自身且孩子未就绪时等待；各自canonical ID仍属源测试登记域，生产Combined只消费transform。普通与ANSI原列表均为CaseWhenCoercion→IfCoercion，未以这两项代替完整列表。
 
 IfTypeCoercion严格先处理异型两值：查wider type，成功只改值、保留predicate；None则整个If保留，不能落入后续NULL条件分支。只有两值已同型才把字面量NullType条件改为BOOLEAN typed NULL，或给其它NullType条件增加真实Cast(BOOLEAN)；不修复普通非Boolean条件。异型值+NULL条件需要后续FixedPoint轮次，不能一次调用偷偷多做另一分支。CaseWhenTypeCoercion只归并THEN及已有ELSE的值类型，conditions/次序原样保留，缺省ELSE仍缺省；没有共同类型保留原表达式，异常不捕获为None。sameType复用现有递归结构比较，忽略NULL性/metadata，保留类型/collation与字段名要求；FieldNameEquality由查询配置提供，默认严格比较。

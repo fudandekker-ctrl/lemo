@@ -9,6 +9,7 @@
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/complex_type_creator.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
 #include "lemo/catalyst/expressions/least.hpp"
@@ -125,6 +126,10 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
         return native;
     }
     const auto type = expression->data_type();
+    if (dynamic_cast<const c::OuterReference *>(&*expression) || dynamic_cast<const c::ScalarSubquery *>(&*expression)) {
+        if (!expression->resolved()) throw c::UnsupportedAnalysisPath("native conditional reference probe requires a resolved bound reference");
+        return d::make_uniq<d::BoundReferenceExpression>(type, 0);
+    }
     if (const auto *literal = dynamic_cast<const c::Literal *>(&*expression)) {
         return d::make_uniq<d::BoundConstantExpression>(literal->value());
     }
@@ -172,32 +177,36 @@ d::LogicalType conditional_binding_type(d::Connection &connection, const c::Expr
     return d::ExpressionBinder::GetExpressionReturnType(*probe);
 }
 }
+std::optional<c::AnnotatedType> find_native_conditional_common_type(d::Connection &connection,
+        const c::Expression::Children &values, bool has_else) {
+    if (values.empty()) throw std::invalid_argument("native conditional merge requires inputs");
+    std::vector<d::LogicalType> binding_types;
+    for (const auto &value : values) {
+        const auto type = value->data_type();
+        require_qualified(c::AnnotatedType(type, value->type_annotations()));
+        if (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty())
+            throw c::UnsupportedAnalysisPath("native conditional collation requires qualified provider");
+        binding_types.push_back(conditional_binding_type(connection, value));
+    }
+    std::optional<c::AnnotatedType> result;
+    connection.context->RunFunctionInTransaction([&] {
+        auto target = has_else ? binding_types.back() : d::LogicalType::SQLNULL;
+        const auto count = binding_types.size() - (has_else ? 1 : 0);
+        for (size_t i = 0; i < count; ++i) {
+            if (!d::LogicalType::TryGetMaxLogicalType(*connection.context, target, binding_types[i], target)) return;
+        }
+        target = d::LogicalType::NormalizeType(target);
+        require_qualified(c::AnnotatedType(target));
+        result.emplace(std::move(target));
+    });
+    return result;
+}
 c::ConditionalTypeCoercionBindings native_conditional_type_coercion_bindings(c::PlanningOwnerAccess &access, NativePlanningConnection owner, c::PlanningFieldNameEquality names_equal) {
     const std::tuple<c::QualifiedNative<NativePlanningConnection>> captures{c::qualify_native(std::move(owner))};
     c::ConditionalTypeCoercionBindings::FindWiderCommonType common = c::ConditionalTypeCoercionBindings::FindWiderCommonType::make(access, captures,
         [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::Expression::Children &values, bool has_else) -> std::optional<c::AnnotatedType> {
         auto &connection = *std::get<0>(stored).get().get();
-        if (values.empty()) throw std::invalid_argument("native conditional merge requires inputs");
-        std::vector<d::LogicalType> binding_types;
-        for (const auto &value : values) {
-            const auto type = value->data_type();
-            require_qualified(c::AnnotatedType(type, value->type_annotations()));
-            if (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty())
-                throw c::UnsupportedAnalysisPath("native conditional collation requires qualified provider");
-            binding_types.push_back(conditional_binding_type(connection, value));
-        }
-        std::optional<c::AnnotatedType> result;
-        connection.context->RunFunctionInTransaction([&] {
-            auto target = has_else ? binding_types.back() : d::LogicalType::SQLNULL;
-            const auto count = binding_types.size() - (has_else ? 1 : 0);
-            for (size_t i = 0; i < count; ++i) {
-                if (!d::LogicalType::TryGetMaxLogicalType(*connection.context, target, binding_types[i], target)) return;
-            }
-            target = d::LogicalType::NormalizeType(target);
-            require_qualified(c::AnnotatedType(target));
-            result.emplace(std::move(target));
-        });
-        return result;
+        return find_native_conditional_common_type(connection, values, has_else);
     });
     c::ConditionalTypeCoercionBindings::FindWiderTypeForTwo two = c::ConditionalTypeCoercionBindings::FindWiderTypeForTwo::make(access, std::make_tuple(common),
         [](c::PlanningOwnerAccess &access, const std::tuple<c::ConditionalTypeCoercionBindings::FindWiderCommonType> &stored, const c::Expression::Ptr &left, const c::Expression::Ptr &right) {
@@ -286,36 +295,40 @@ c::WindowFrameTypeCoercionBindings native_window_frame_type_coercion_bindings(c:
     });
     return {std::move(can_cast), std::move(cast)};
 }
+std::optional<c::AnnotatedType> find_native_function_argument_common_type(d::Connection &connection,
+        const c::Expression &owner, const c::Expression::Children &values) {
+    if (!dynamic_cast<const c::CreateArray *>(&owner) && !dynamic_cast<const c::CreateMap *>(&owner) &&
+        !dynamic_cast<const c::Coalesce *>(&owner) && !dynamic_cast<const c::Least *>(&owner))
+        throw c::UnsupportedAnalysisPath("native function argument operator context requires qualified provider");
+    if (values.empty()) throw std::invalid_argument("native function argument common type requires values");
+    std::vector<d::LogicalType> types;
+    for (const auto &value:values) {
+        require_qualified(c::AnnotatedType(value->data_type(),value->type_annotations()));
+        if (value->data_type().id()==d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(value->data_type()).empty())
+            throw c::UnsupportedAnalysisPath("native function argument collation requires qualified provider");
+        types.push_back(conditional_binding_type(connection,value));
+    }
+    std::optional<c::AnnotatedType> result;
+    connection.context->RunFunctionInTransaction([&]{
+        auto target=types.front();
+        const bool templated = dynamic_cast<const c::CreateArray *>(&owner) || dynamic_cast<const c::CreateMap *>(&owner);
+        for (size_t i=1;i<types.size();++i) {
+            // FunctionBinder::InferTemplateType skips equal candidates;
+            // COALESCE and Least instead consult the native merge each time.
+            if (templated && target == types[i]) continue;
+            if (!d::LogicalType::TryGetMaxLogicalType(*connection.context,target,types[i],target)) return;
+        }
+        target=d::LogicalType::NormalizeType(target);
+        require_qualified(c::AnnotatedType(target));result.emplace(std::move(target));
+    });
+    return result;
+}
 c::FunctionArgumentTypeCoercionBindings native_function_argument_type_coercion_bindings(c::PlanningOwnerAccess &access, NativePlanningConnection owner, c::PlanningFieldNameEquality names_equal) {
     const std::tuple<c::QualifiedNative<NativePlanningConnection>> captures{c::qualify_native(std::move(owner))};
     c::FunctionArgumentTypeCoercionBindings::FindWiderType common = c::FunctionArgumentTypeCoercionBindings::FindWiderType::make(access, captures,
         [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::Expression &owner, const c::Expression::Children &values) -> std::optional<c::AnnotatedType> {
         auto &connection = *std::get<0>(stored).get().get();
-        if (!dynamic_cast<const c::CreateArray *>(&owner) && !dynamic_cast<const c::CreateMap *>(&owner) &&
-            !dynamic_cast<const c::Coalesce *>(&owner) && !dynamic_cast<const c::Least *>(&owner))
-            throw c::UnsupportedAnalysisPath("native function argument operator context requires qualified provider");
-        if (values.empty()) throw std::invalid_argument("native function argument common type requires values");
-        std::vector<d::LogicalType> types;
-        for (const auto &value:values) {
-            require_qualified(c::AnnotatedType(value->data_type(),value->type_annotations()));
-            if (value->data_type().id()==d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(value->data_type()).empty())
-                throw c::UnsupportedAnalysisPath("native function argument collation requires qualified provider");
-            types.push_back(conditional_binding_type(connection,value));
-        }
-        std::optional<c::AnnotatedType> result;
-        connection.context->RunFunctionInTransaction([&]{
-            auto target=types.front();
-            const bool templated = dynamic_cast<const c::CreateArray *>(&owner) || dynamic_cast<const c::CreateMap *>(&owner);
-            for (size_t i=1;i<types.size();++i) {
-                // FunctionBinder::InferTemplateType skips equal candidates;
-                // COALESCE and Least instead consult the native merge each time.
-                if (templated && target == types[i]) continue;
-                if (!d::LogicalType::TryGetMaxLogicalType(*connection.context,target,types[i],target)) return;
-            }
-            target=d::LogicalType::NormalizeType(target);
-            require_qualified(c::AnnotatedType(target));result.emplace(std::move(target));
-        });
-        return result;
+        return find_native_function_argument_common_type(connection, owner, values);
     });
     c::FunctionArgumentTypeCoercionBindings::FindWiderType without_string = c::FunctionArgumentTypeCoercionBindings::FindWiderType::make(access, std::make_tuple(common),
         [](c::PlanningOwnerAccess &access, const std::tuple<c::FunctionArgumentTypeCoercionBindings::FindWiderType> &stored, const c::Expression &owner, const c::Expression::Children &values) {

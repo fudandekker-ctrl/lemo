@@ -25,6 +25,8 @@
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/resolved_inline_table.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/lateral_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
@@ -2498,6 +2500,85 @@ void lateral_lp_ingress(d::Connection &connection) {
         child->missing_input().empty(),
         "nested lateral boundaries distinguish external fields from values produced inside the RHS");
 }
+void conditional_result_types(d::Connection &connection) {
+    const auto conditional=[](bool is_case,Expression first,Expression fallback,DataType type,bool take_first=true) -> Expression {
+        BoundExpression value{is_case?ExpressionKind::Case:ExpressionKind::Coalesce,type,true};
+        if(is_case) {
+            BoundExpression test{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};test.integer=take_first;
+            value.children.push_back(std::make_shared<const BoundExpression>(test));
+        }
+        value.children.push_back(first);value.children.push_back(fallback);
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    const auto text=[](const char *value) -> Expression {
+        BoundExpression result{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};result.name=value;
+        return std::make_shared<const BoundExpression>(std::move(result));
+    };
+    const auto build=[&](Expression value) {
+        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};
+        query.native_blocks.emplace_back();test::query_outputs(query,{{"result",value}});
+        const auto project=planning_cast<const c::Project>(admitted_scalar_query(connection,query));
+        return planning_cast<const c::Alias>(project->project_list()[0])->child();
+    };
+    const auto verify=[&](Expression value,const std::string &sql) {
+        const auto expression=build(value);
+        const auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+        const auto reference=connection.Query(sql);check(!reference->HasError(),"independent conditional SQL oracle binds");
+        const auto chunk=reference->Fetch();check(chunk && chunk->size()==1,"conditional oracle returns one row");
+        const auto expected=chunk->GetValue(0,0);
+        check(actual.type()==expected.type() && actual.IsNull()==expected.IsNull() &&
+            (actual.IsNull() || actual.ToString()==expected.ToString()),"conditional native types, values and NULL match independent SQL");
+        return expression;
+    };
+    for(bool is_case:{false,true}) {
+        const std::string head=is_case?"SELECT CASE WHEN TRUE THEN ":"SELECT COALESCE(";
+        const std::string middle=is_case?" ELSE ":",";
+        const std::string tail=is_case?" END":")";
+        const auto expression=verify(conditional(is_case,cast_expression(integer_expression(7),{TypeKind::Integer}),
+            integer_expression(9),{TypeKind::BigInt}),head+"7::INTEGER"+middle+"9::BIGINT"+tail);
+        c::Expression::Ptr first;
+        if(is_case)first=planning_cast<const c::CaseWhen>(expression)->branches()[0].second;
+        else first=planning_cast<const c::Coalesce>(expression)->children()[0];
+        const auto widened=planning_cast<const c::Cast>(first);
+        check(widened && widened->data_type()==d::LogicalType::BIGINT && widened->binding_matches_input() &&
+            planning_cast<const c::Cast>(widened->child()),"native widening retains the explicit user cast inside its conditional branch");
+        verify(conditional(is_case,cast_expression(text("7.25"),{TypeKind::Decimal,12,2}),
+            cast_expression(integer_expression(9),{TypeKind::Integer}),{TypeKind::Decimal,12,2}),
+            head+"7.25::DECIMAL(12,2)"+middle+"9::INTEGER"+tail);
+        BoundExpression null{ExpressionKind::Null,{TypeKind::Integer},true};
+        verify(conditional(is_case,std::make_shared<const BoundExpression>(null),integer_expression(9),{TypeKind::BigInt}),
+            head+"NULL::INTEGER"+middle+"9::BIGINT"+tail);
+        // Binding is type-only: an unchosen conversion must stay unevaluated.
+        verify(conditional(is_case,integer_expression(7),cast_expression(text("bad"),{TypeKind::Integer}),{TypeKind::BigInt}),
+            head+"7::BIGINT"+middle+"CAST('bad' AS INTEGER)"+tail);
+        const auto incompatible=conditional(is_case,cast_expression(text("7"),{TypeKind::Varchar}),integer_expression(9),{TypeKind::BigInt});
+        rejects([&]{build(incompatible);},"no native common result type");
+        rejects([&]{build(conditional(is_case,cast_expression(integer_expression(7),{TypeKind::Integer}),
+            integer_expression(9),{TypeKind::Integer}));},"scalar type disagrees with PG descriptor");
+    }
+    // A scalar SUM is computed HUGEINT, never an INTEGER_LITERAL or a value
+    // to execute during binding. Preserve its actual type until final export.
+    const DataType numeric{TypeKind::Decimal,38,0};
+    for(bool is_case:{false,true}) {
+        NativeQuery query;query.native_query_version=20;query.native_root=2;query.relational=LogicalPlan{};
+        BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
+        NativeQueryBlock child;child.parent=2;child.aggregation=true;
+        child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
+        child.projections={{"total",std::make_shared<const BoundExpression>(aggregate)}};child.output_schema={{1,"total",numeric,true}};
+        NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+        BoundExpression slot{ExpressionKind::Scalar,numeric,true};slot.name="__cspark_native_subquery";slot.integer=1;
+        const auto value=conditional(is_case,std::make_shared<const BoundExpression>(slot),integer_expression(0),numeric);
+        root.projections={{"result",value}};root.output_schema={{1,"result",numeric,true}};query.native_blocks={child,root};
+        const auto project=planning_cast<const c::Project>(admitted_scalar_query(connection,query));
+        const auto bridge=planning_cast<const c::Cast>(planning_cast<const c::Alias>(project->project_list()[0])->child());
+        check(bridge && bridge->data_type()==d::LogicalType::DECIMAL(38,0) && bridge->child()->data_type()==d::LogicalType::HUGEINT,
+            "conditional scalar SUM retains native HUGEINT and uses only the final public bridge");
+        const auto result=bridge->child();
+        const auto first=is_case?planning_cast<const c::CaseWhen>(result)->branches()[0].second:
+            planning_cast<const c::Coalesce>(result)->children()[0];
+        check(bool(planning_cast<const c::ScalarSubquery>(first)),"conditional merge does not cast or evaluate the scalar SUM itself");
+    }
+}
 void native_subquery_output_types(d::Connection &connection) {
     const DataType numeric{TypeKind::Decimal,38,0};
     const auto slot=[](const char *name,DataType type,int64_t index=1,std::vector<Expression> children={}) -> Expression {
@@ -3132,7 +3213,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);conditional_result_types(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

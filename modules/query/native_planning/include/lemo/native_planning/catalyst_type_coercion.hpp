@@ -11,6 +11,11 @@
 #include "lemo/catalyst/analysis/conditional_type_coercion.hpp"
 #include <duckdb/main/connection.hpp>
 namespace lemo {
+// Shared type-only queries used by bound ingress and the existing coercion callbacks.
+std::optional<catalyst::AnnotatedType> find_native_conditional_common_type(duckdb::Connection &,
+    const catalyst::Expression::Children &, bool has_else);
+std::optional<catalyst::AnnotatedType> find_native_function_argument_common_type(duckdb::Connection &,
+    const catalyst::Expression &owner, const catalyst::Expression::Children &);
 // Durable callbacks retain the exact owned idle query connection through closed
 // typed capture fields. Type-only Cast descriptors retain their native contract.
 catalyst::ImplicitTypeCoercion::NativeBindings native_implicit_type_coercion_bindings(catalyst::PlanningOwnerAccess &, NativePlanningConnection);

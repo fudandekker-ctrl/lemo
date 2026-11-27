@@ -1180,7 +1180,7 @@ AggregateExpression、WindowExpression 与 SubqueryExpression 家族为先。
 | NullTest / BooleanTest | 标准 NULL 谓词及 NULL-safe 比较组合 | 非 row 形式有映射；row NULL test 明确拒绝 |
 | FuncExpr | 已登记 pg_catalog 函数/转换；SQL 函数必要展开另有前置逻辑 | 部分；未登记 UDF、易变/权限/重载语义不可按通用名字放行 |
 | RelabelType / CoerceViaIO | 前者保必要显式 cast；后者仅若干 text/integer/date 等签名 | 部分；不是所有 PG cast、collation 或 domain 的等价转换 |
-| CaseExpr / CaseWhen / CaseTestExpr | CaseWhen + 已绑定条件/结果；simple CASE 参数经上下文展开 | 有分支；simple CASE 参数一次求值及嵌套作用域尚未完整证明 |
+| CaseExpr / CaseWhen / CaseTestExpr | CaseWhen + 已绑定条件/结果；simple CASE 参数经上下文展开 | native 共同结果类型及分支内 Cast 见 [LP-BOUND-28](#bound-conditional-results)；simple CASE 参数一次求值及嵌套作用域尚未完整证明 |
 | CoalesceExpr / MinMaxExpr | Coalesce / greatest/least，保已绑定参数次序与类型 | 有分支；text 要求 C collation，类型/NULL 规则仍须按函数核对 |
 | SubLink | 四类 descriptor → ScalarSubquery、Exists、InSubquery/Not | 部分；量词一般谓词与 ARRAY/ROWCOMPARE 等类型未接 |
 | SubscriptingRef / FieldSelect / FieldStore / ArrayExpr（独立值）/ RowExpr / RowCompareExpr | owned_expr 无通用直接分支，DTO 类型也未覆盖完整数组/复合域 | 未实现；不能以 Spark 已有数组/结构表达式代替 PG 接线证明 |
@@ -1220,6 +1220,31 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 `regress/sql/window.sql`、`with.sql`。此前确已读取相关段落；本次没有重跑上游测试，
 未把 Spark 的拒绝策略当作 PG 语义不能表达的证明。
 
+<a id="bound-conditional-results"></a>
+#### CASE/COALESCE：按 native 共同结果类型补 Cast
+
+LP-BOUND-28 复用标准 `CaseWhen` / `Coalesce`；bound ingress 与既有
+Conditional/FunctionArgument coercion 回调共用同一 type-only 查询，避免两套
+类型策略。CASE 从 ELSE 开始按 THEN 顺序合并，COALESCE 从首参数开始；
+均沿 DuckDB `TryGetMaxLogicalType` 和 literal binding type 选择，不套用集合操作
+或比较的类型算法。结果 Cast 留在原分支内部，不提前求值；BOOLEAN WHEN 门禁
+和显式用户 Cast 保留。同型路径沿既有合同；需要异型合并时仍拒绝未资格化的
+嵌套/注释/别名类型和非默认 collation，以及没有 native 共同类型的输入。
+
+实际 scalar-subquery/outer-reference 以 computed typed reference 参与类型查询，
+不执行其内容，也不把它们当整数字面量。条件结果允许内部 HUGEINT 对应 PG
+NUMERIC(38,0)，仅末端沿已有公开 Cast 导出；其它公开类型不一致仍明确拒绝。
+未改变 simple CASE 参数展开、一次求值、函数全集、协议或 PP 支持范围。
+
+依据为 Spark 4.0.1 `TypeCoercionHelper.scala` 的 `CaseWhenTypeCoercion` /
+`FunctionArgumentConversion` 及 `TypeCoercionSuite` 的 CASE/COALESCE 案例；
+DuckDB 2.0.0 `bind_case_expression.cpp`、`bind_operator_expression.cpp`
+（`ResolveCoalesceType`）及 `case_short_circuit.test`、`case_varchar.test`。
+采用 Spark 标准节点及分支内 Cast 结构，类型顺序和准入按 DuckDB；PG 已绑定
+BOOLEAN 条件继续要求显式成立，不复制 DuckDB parser 的隐式 BOOLEAN 转换。
+`catalyst_query_test.cpp` 补混合整数/DECIMAL、NULL、未选坏 Cast、公开类型拒绝
+及 scalar SUM 保宽断言源码。依用户要求未编译、未运行，不能据此宣称执行等价。
+
 <a id="bound-pg-lp-gaps"></a>
 #### 真实缺口与下一交付单元
 
@@ -1237,6 +1262,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | owned_expr/native_scalar_contract/Builder.scalar 是有限白名单；PG 节点/类型全集未逐项登记 | 建 PG bound expression/type → 标准表达式/provider 明细，标准可表达者补接线，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接 | 保留初始化求值/错误、GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-28 | 已接线；CASE/COALESCE 共同结果类型，运行未验 | 标准节点的异型结果复用 native coercion 查询并在分支内 Cast；实际子查询类型参与、HUGEINT 留内部 | 混合类型/NULL/短路/拒绝及 scalar SUM 断言源码已补；simple CASE 一次求值与完整类型/表达式域仍归 LP-BOUND-07/10 |
 | LP-BOUND-27 | 已接线；LATERAL 派生输入，运行未验 | v24/ABI 保显式标记和真实左前缀；标准 LateralJoin/Subquery 承接复合与嵌套 RHS，捕获/NULL/身份由实际字段构造 | codec/ABI/分析及 LP 断言含左右域、版本/owner/前向拒绝、嵌套/复合/零列；不新增 PP，相关 VALUES/函数及完整执行仍归 LP-BOUND-03/07/10 |
 | LP-BOUND-26 | 已接线；ScalarSubquery/OuterReference 实际类型，运行未验 | 标准访问器沿实际 child/词法属性取得 native 类型，adapter 不以 PG 临时声明收窄；显式 Cast、DTO/作用域和公开桥保持 | 结构断言含 scalar SUM/消费/空域、DECIMAL、两层引用身份及坏签名/宽度/作用域；未执行子查询，通用量词及相关组合仍归 LP-BOUND-01/07/10 |
 | LP-BOUND-25 | 已接线；冻结 FROM 序列的 ordinality，运行未验 | 复用 Range/Project、DuckDB HUGEINT 中间运算与原常量表/Union，保全局 1-based BIGINT ordinal；不新增 Generator/PP | 结构及标量对照断言含方向、NULL/空/零步长、INT64 边界、最大序号尾行与身份；ProjectSet、多生成器和动态相关域仍归 LP-BOUND-02/03/09 |

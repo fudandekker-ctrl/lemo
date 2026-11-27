@@ -9,6 +9,7 @@
 #include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_type_coercion.hpp"
 #include "lemo/plan/native_subquery.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
@@ -83,13 +84,14 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
     if (!bound_slot) {
         const auto declared = decode_duckdb_type(value->type);
         // PG describes an integer SUM consumer as NUMERIC. Preserve the
-        // native wide integer through arithmetic; the public result boundary
+        // native wide integer through arithmetic and conditional results; the public boundary
         // already converts HUGEINT to the declared DECIMAL(38,0).
-        const bool wide_integer_arithmetic = result->data_type() == d::LogicalType::HUGEINT &&
+        const bool wide_integer_result = result->data_type() == d::LogicalType::HUGEINT &&
             declared == d::LogicalType::DECIMAL(38,0) &&
             (value->kind == ExpressionKind::Add || value->kind == ExpressionKind::Subtract ||
-             value->kind == ExpressionKind::Multiply);
-        require(wide_integer_arithmetic || result->data_type().EqualsIncludingCollation(declared),
+             value->kind == ExpressionKind::Multiply || value->kind == ExpressionKind::Case ||
+             value->kind == ExpressionKind::Coalesce);
+        require(wide_integer_result || result->data_type().EqualsIncludingCollation(declared),
             "Catalyst ingress scalar type disagrees with PG descriptor");
     }
     return result;
@@ -334,12 +336,27 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
                 return c::NodeFactory<c::Or>::make(access,left,right);
             });
     }
+    const auto align_results=[&](c::Expression::Children children,const c::AnnotatedType &target) {
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
+        for(auto &child:children) {
+            if(c::AnnotatedType(child->data_type(),child->type_annotations())==target)continue;
+            consume_entries(1);
+            auto cast=c::NodeFactory<c::Cast>::make(access,child,target.native_type)->with_target_annotations(target.annotations);
+            child=compiler.bind_cast(cast);
+        }
+        return children;
+    };
     if(value->kind==ExpressionKind::Coalesce) {
         require(!value->children.empty(),"Catalyst ingress COALESCE requires at least one operand");
         c::Expression::Children children;
         for(const auto &child:value->children)children.push_back(scalar(child,visible));
         auto result=c::NodeFactory<c::Coalesce>::make(access,children);
-        require(!result->check_input_data_types().is_failure(),"Catalyst ingress COALESCE requires PG-aligned branch types");
+        if(result->check_input_data_types().is_failure()) {
+            const auto target=find_native_function_argument_common_type(connection_,*result,children);
+            require(target.has_value(),"Catalyst ingress COALESCE operands have no native common result type");
+            result=c::NodeFactory<c::Coalesce>::make(access,align_results(std::move(children),*target));
+        }
+        require(!result->check_input_data_types().is_failure(),"Catalyst ingress COALESCE result types are not aligned");
         return result;
     }
     if(value->kind==ExpressionKind::Case) {
@@ -347,8 +364,21 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         c::CaseWhen::Branches branches;
         for(size_t i=0;i+1<value->children.size();i+=2)
             branches.emplace_back(scalar(value->children[i],visible),scalar(value->children[i+1],visible));
-        auto result=c::NodeFactory<c::CaseWhen>::make(access,branches,scalar(value->children.back(),visible));
-        require(!result->check_input_data_types().is_failure(),"Catalyst ingress CASE requires BOOLEAN tests and PG-aligned branch types");
+        for(const auto &branch:branches)require(branch.first->data_type()==d::LogicalType::BOOLEAN,
+            "Catalyst ingress CASE requires BOOLEAN tests");
+        auto fallback=scalar(value->children.back(),visible);
+        auto result=c::NodeFactory<c::CaseWhen>::make(access,branches,fallback);
+        if(result->check_input_data_types().is_failure()) {
+            c::Expression::Children results;
+            for(const auto &branch:branches)results.push_back(branch.second);
+            results.push_back(fallback);
+            const auto target=find_native_conditional_common_type(connection_,results,true);
+            require(target.has_value(),"Catalyst ingress CASE branches have no native common result type");
+            results=align_results(std::move(results),*target);
+            for(size_t i=0;i<branches.size();++i)branches[i].second=results[i];
+            result=c::NodeFactory<c::CaseWhen>::make(access,branches,results.back());
+        }
+        require(!result->check_input_data_types().is_failure(),"Catalyst ingress CASE result types are not aligned");
         return result;
     }
     if (value->kind==ExpressionKind::Scalar && value->name=="abs") {
