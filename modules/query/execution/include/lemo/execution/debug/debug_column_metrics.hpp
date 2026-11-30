@@ -24,8 +24,8 @@
 
 namespace lemo::execution::debug {
 namespace detail {
-// Native implicit-outer adapter, not another PP or runtime context. A future
-// DebugExec must create a fresh scope per instance, never key it by Session.
+// Native implicit-outer adapter, not another PP or runtime context. Each
+// DebugExec creates a fresh scope per instance, never key it by Session.
 // ColumnMetrics observes only outer identity and the captured Session context;
 // no parent back-pointer or partially constructed managed object is needed.
 class ColumnMetricsScope final : public PlanningHeapObject {
@@ -39,6 +39,7 @@ public:
     using Ptr = PlanningBorrow<const ColumnMetricsScope>;
     ColumnMetricsScope(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    QueryExecutionSession::Ptr captured_session() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     std::shared_ptr<SparkContext> context() const {
         auto session = catalyst::CurrentAccess::get().local(fields_.get<0>());
         if (!session) throw std::logic_error("ColumnMetrics requires the actual outer Session");
@@ -52,8 +53,8 @@ private:
 };
 }
 // Native definition of DebugExec.ColumnMetrics(). The explicit scope models
-// the implicit outer; it is not a case field. Future DebugExec exposes this
-// exact type via its ColumnMetrics alias and original-scope constructor.
+// the implicit outer; it is not a case field. DebugExec exposes this exact
+// type via its ColumnMetrics alias and original-scope constructor.
 class DebugColumnMetrics final : public PlanningHeapObject {
     using Fields = catalyst::PlanningFields<cppgc::Member<const detail::ColumnMetricsScope>,
         catalyst::QualifiedNative<ElementTypesLease>>;

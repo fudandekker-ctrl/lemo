@@ -14,6 +14,7 @@
 #include "lemo/execution/columnar.hpp"
 #include "lemo/execution/debug/debug_metric_lease.hpp"
 #include "lemo/execution/debug/debug_column_metrics.hpp"
+#include "lemo/execution/debug/debug_exec.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
@@ -2629,6 +2630,166 @@ void debug_column_metrics_definition(Borrow<Session> session) {
     check(first->element_types()->value()->contains(std::string("java.lang.Long")), "failed eager copy does not mutate original metric state");
 }
 
+// Metadata/delegation fixture only. It throws for every data execution mode;
+// no fake RDD, batch, row or broadcast payload is produced.
+class DebugInputProbe final : public e::CodegenSupportNode<e::LeafExecNode> {
+    using Shape = e::CodegenSupportNode<e::LeafExecNode>;
+    using Stored = c::FieldCodec<Attributes>::Stored;
+    using Fields = c::PlanningFields<Stored, Stored, cppgc::Member<const Session>, int32_t,
+        int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int64_t>;
+    struct GCArgs { GCBase base; Fields fields; };
+    friend struct c::NodeFactory<DebugInputProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<Session> session, int32_t key, Attributes first, Attributes later) {
+        return {prepare_base(access), Fields(std::make_tuple(c::FieldCodec<Attributes>::store(access, first),
+            c::FieldCodec<Attributes>::store(access, later), access.member(session), key, 0, 0, 0, 0, 0, -1, int64_t(-1)))};
+    }
+    Attributes attributes(bool later) const {
+        auto access = e::CurrentAccess::get();
+        return c::FieldRead<Stored>::read(access, later ? fields_.get<1>() : fields_.get<0>());
+    }
+public:
+    DebugInputProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    void expect_first_two_reads(int32_t context_calls, int64_t registrations) const { fields_.get<9>() = context_calls; fields_.get<10>() = registrations; }
+    Attributes output() const override {
+        ++fields_.get<4>();
+        if (fields_.get<4>() <= 2 && fields_.get<9>() >= 0) {
+            auto session = e::CurrentAccess::get().local(fields_.get<2>());
+            check(session->spark_context_calls == fields_.get<9>() &&
+                lemo::util::AccumulatorContext::num_accums() == static_cast<size_t>(fields_.get<10>()),
+                "tupleCount has registered before both output reads, and no column cell registered between them");
+        }
+        return attributes(fields_.get<4>() != 1);
+    }
+    int32_t output_reads() const { return fields_.get<4>(); }
+    int32_t input_calls() const { return fields_.get<5>(); }
+    int32_t row_calls() const { return fields_.get<6>(); }
+    int32_t columnar_calls() const { return fields_.get<7>(); }
+    int32_t broadcast_calls() const { return fields_.get<8>(); }
+    bool supports_columnar() const override { return true; }
+    c::PartitioningPtr output_partitioning() const override { return make<c::SinglePartition>(); }
+    c::SortOrder::Ordering output_ordering() const override {
+        auto values = attributes(true);
+        return values.empty() ? c::SortOrder::Ordering{} : c::SortOrder::Ordering{make<c::SortOrder>(values[0], c::SortDirection::descending())};
+    }
+    bool need_copy_result() const override { return true; }
+    InputRDDs input_rdds() const override { ++fields_.get<5>(); return {}; }
+    std::string node_name() const override { return "DebugInputDefinitionFixture"; }
+    std::string arg_string(size_t) const override { return std::to_string(fields_.get<3>()); }
+    std::string code_arguments() const override { return arg_string(25); }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override {
+        check(children.empty(), "debug input fixture is leaf");
+        return make<DebugInputProbe>(e::CurrentAccess::get().local(fields_.get<2>()), fields_.get<3>(), attributes(false), attributes(true));
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override { check(expressions.empty(), "debug fixture expressions empty"); return copy_with_children({}); }
+    bool same_parameters(const e::SparkPlan &plan) const override {
+        const auto &other = static_cast<const DebugInputProbe &>(plan);
+        return fields_.get<3>() == other.fields_.get<3>() && attributes(false) == other.attributes(false) && attributes(true) == other.attributes(true);
+    }
+    size_t parameter_hash() const override {
+        size_t hash = fields_.get<3>();
+        for (bool later : {false, true}) for (auto value : attributes(later)) hash = hash * 31U + value->hash_code();
+        return hash;
+    }
+    e::PlanningRDD::Ptr do_execute() const override { ++fields_.get<6>(); throw std::runtime_error("debug fixture row execution"); }
+    e::PlanningRDD::Ptr do_execute_columnar() const override { ++fields_.get<7>(); throw std::runtime_error("debug fixture columnar execution"); }
+    std::any do_execute_broadcast() const override { ++fields_.get<8>(); throw std::runtime_error("debug fixture broadcast execution"); }
+    std::string do_produce(Context &) const override { throw std::logic_error("debug fixture codegen mock"); }
+private:
+    mutable Fields fields_;
+};
+void debug_exec_definition(Borrow<Session> session) {
+    using Debug = e::debug::DebugExec;
+    using Role = e::CodegenSupport;
+    using Attrs = e::SparkPlan::Attributes;
+    auto access = e::CurrentAccess::get();
+    static_assert(std::is_base_of_v<e::UnaryExecNode, Debug> && std::is_base_of_v<Role, Debug> && std::is_final_v<Debug>);
+    static_assert(std::is_convertible_v<const Debug *, const e::SparkPlan *>);
+    static_assert(std::is_same_v<Debug::ColumnMetrics, e::debug::DebugColumnMetrics>);
+    static_assert(std::is_same_v<decltype(std::declval<const Debug &>().do_produce(std::declval<Role::Context &>())), std::string>);
+    static_assert(std::is_same_v<decltype(std::declval<const Debug &>().do_consume(std::declval<Role::Context &>(), Role::ExprCodes{}, Role::ExprCode{})), std::string>);
+    static_assert(std::is_same_v<decltype(std::declval<const Debug &>().do_execute_columnar()), e::PlanningRDD::Ptr>);
+    static_assert(std::is_same_v<decltype(std::declval<const Debug &>().do_execute_broadcast()), std::any>);
+    auto attr = make<c::AttributeReference>("debug_value", duckdb::LogicalType::BIGINT, false);
+    auto input = make<DebugInputProbe>(session, 1, Attrs{attr, attr}, Attrs{attr});
+    rejects<std::logic_error>([&] { make<Debug>(input); });
+    check(input->output_reads() == 0, "missing construction Session rejects before child output reads or fake Context");
+    const auto baseline = session->spark_context_calls;
+    const auto registrations = lemo::util::AccumulatorContext::num_accums();
+    input->expect_first_two_reads(baseline + 1, static_cast<int64_t>(registrations + 1));
+    Borrow<Debug> plan;
+    { auto active = session->activate_query(); plan = make<Debug>(input); }
+    check(input->output_reads() == 2 && plan->num_columns() == 2 && plan->column_stats()->size() == 1 &&
+        session->spark_context_calls == baseline + 2, "source eager order preserves both output reads and uses the second size for Array.fill");
+    check(plan->tuple_count()->is_registered() && plan->tuple_count()->count() == 0 &&
+        !plan->tuple_count()->name() && !plan->tuple_count()->count_failed_values() && plan->column_stats()->get(0)->element_types()->is_registered(),
+        "Debug eagerly owns ordinary registered counter and per-column Set, with original source registration defaults");
+    auto role = access.cast<const Role>(plan);
+    auto root = access.cast<const e::SparkPlan>(plan);
+    check(access.same_identity(root, access.cast<const e::SparkPlan>(access.cast<const e::UnaryExecNode>(plan))) &&
+        bool(role) && plan->output() == Attrs{attr} && plan->supports_columnar() && !plan->supports_row_based() &&
+        bool(access.cast<const c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering().empty(),
+        "one real root/roles delegate output, capability and partitioning but retain source empty ordering");
+    check(plan->expressions().empty() && plan->produced_attributes().empty() && plan->used_inputs().empty() && plan->metrics().empty() &&
+        plan->need_copy_result() && plan->input_rdds().empty() && input->input_calls() == 1,
+        "child-only case has source default expression/metric contracts and delegates codegen input/copy requirement");
+    auto first_cell = plan->column_stats()->get(0);
+    auto nested = plan->make_column_metrics();
+    check(*first_cell == *nested && first_cell != nested, "native spelling of inner constructor retains actual outer identity and fresh cell");
+    plan->tuple_count()->add(7); first_cell->element_types()->add(std::string("java.lang.Long"));
+    plan->reset_metrics();
+    check(plan->tuple_count()->value() == 7 && !first_cell->element_types()->is_zero(),
+        "source resetMetrics only resets metrics map; Debug ordinary counters are not silently inserted into SQL metrics");
+    rejects<std::logic_error>([&] { plan->clone(); });
+    check(plan->with_new_children({input}) == plan,
+        "clone without active Session follows source failure, while identical-child rewrite returns self without construction");
+    auto other = make<Session>(session->native_rdd_backend());
+    Borrow<Debug> public_copy, cloned, replaced;
+    auto different_input = make<DebugInputProbe>(session, 2, Attrs{attr}, Attrs{attr});
+    {
+        auto active = other->activate_query();
+        public_copy = access.cast<const Debug>(plan->make_copy({input}));
+        cloned = access.cast<const Debug>(plan->clone());
+        replaced = access.cast<const Debug>(plan->with_new_children({different_input}));
+        check(e::QueryExecutionSession::active_session() == other, "public Debug copy restores caller Session");
+    }
+    check(public_copy->fast_equals(*plan) && cloned->fast_equals(*plan) && public_copy->hash_code() == plan->hash_code() &&
+        public_copy->tuple_count() != plan->tuple_count() && public_copy->tuple_count()->value() == 0 &&
+        public_copy->column_stats() != plan->column_stats() && public_copy->column_stats()->get(0)->element_types()->is_zero() &&
+        *public_copy->column_stats()->get(0) != *first_cell, "tree copy rebuilds scope/array/eager cells; all derived state stays outside child-only key");
+    auto a = session->spark_context_calls, b = other->spark_context_calls;
+    public_copy->make_column_metrics();
+    check(session->spark_context_calls == a + 1 && other->spark_context_calls == b, "public makeCopy captures original A for nested construction");
+    cloned->make_column_metrics(); replaced->make_column_metrics();
+    check(other->spark_context_calls == b + 2, "clone and changed child capture B for nested construction");
+    auto array_alias = plan->column_stats(); array_alias->set(0, {});
+    check(!plan->column_stats()->get(0) && plan->tuple_count()->value() == 7 && plan->hash_code() == public_copy->hash_code(),
+        "columnStats returns the same mutable array, without changing source key or tuple count");
+    const auto reads_before_mock = input->output_reads();
+    bool row_mock = false, dump_mock = false;
+    try { plan->execute(); } catch (const std::logic_error &error) {
+        row_mock = std::string(error.what()) == "DebugExec execution is not implemented (definition-only translation)";
+    }
+    try { plan->dump_stats(); } catch (const std::logic_error &error) {
+        dump_mock = std::string(error.what()) == "DebugExec dumpStats is not implemented (definition-only translation)";
+    }
+    check(row_mock && dump_mock && input->row_calls() == 0 && input->output_reads() == reads_before_mock,
+        "exact row/dump mocks stop before child execution or display output lookup");
+    rejects<std::runtime_error>([&] { plan->do_execute_columnar(); });
+    rejects<std::runtime_error>([&] { plan->do_execute_broadcast(); });
+    check(input->columnar_calls() == 1 && input->broadcast_calls() == 1, "public columnar/broadcast methods delegate to actual child entries and propagate failures");
+    auto no_codegen = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attrs{}));
+    Borrow<Debug> invalid;
+    { auto active = session->activate_query(); invalid = make<Debug>(no_codegen); }
+    rejects<std::bad_cast>([&] { invalid->input_rdds(); });
+    rejects<std::bad_cast>([&] { invalid->need_copy_result(); });
+    check(invalid->num_columns() == 0 && invalid->column_stats()->size() == 0,
+        "non-codegen empty child is legal at construction and rejected only at actual role cast");
+}
+
 void sample_metrics_definition(Borrow<Session> session) {
     using Sample = e::SampleExec;
     auto access = e::CurrentAccess::get();
@@ -2819,6 +2980,7 @@ void contracts(){
     copy_context_guard_definition(session);
     debug_metric_lease_definition(session);
     debug_column_metrics_definition(session);
+    debug_exec_definition(session);
     atomic_replace_table_as_select_definition(session);
     replace_table_as_select_definition(session);
     atomic_create_table_as_select_definition(session);
