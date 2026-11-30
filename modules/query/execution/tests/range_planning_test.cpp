@@ -87,9 +87,65 @@ void logical_contracts() {
     c::StatisticsOptions histograms;
     check(!histograms.histogram_enabled && histograms.histogram_num_bins == 254, "SQLConf histogram defaults remain explicit query options");
     histograms.histogram_enabled = true;
-    rejects([&] { range->compute_stats(histograms); }, "histogram");
+    check(range->compute_stats(histograms).attribute_stats.get(*id)->histogram->bins.size()==254,
+        "Range accepts the existing default histogram bin count without sampling rows");
     auto zero = make_node<c::Range>(1,1)->compute_stats(histograms);
     check(zero.size_in_bytes == 0 && zero.row_count == c::BigInt(0) && zero.attribute_stats.size() == 0, "zero count retains early empty statistics even when histogram is enabled");
+}
+void histogram_contracts() {
+    // BasicStatsEstimationSuite.scala:45-179 provides these independent bins.
+    struct Case {int64_t start,end,step;double rows;std::vector<c::HistogramBin> bins;};
+    const std::vector<Case> cases{
+        {1,5,1,4,{{1,2,2},{2,3,1},{3,4,1}}},
+        {-4,5,2,5,{{-4,-2,2},{-2,2,2},{2,4,1}}},
+        {-10,-20,-2,5,{{-18,-16,2},{-16,-12,2},{-12,-10,1}}},
+        {-10,-20,-3,4,{{-19,-16,2},{-16,-13,1},{-13,-10,1}}},
+        {7,8,1,1,{{7,7,1},{7,7,1},{7,7,1}}},
+        {1,-2,1,-3,{{1,1,1},{1,1,1},{1,1,1}}},
+        {low,high,high,3,{{double(low),double(low),1},{double(low),-1,1},{-1,double(high-1),1}}},
+        {high,low,low,2,{{-1,-1,1},{-1,double(high),1},{double(high),double(high),1}}}};
+    for(const auto &item:cases)for(bool cbo:{false,true}) {
+        c::StatisticsOptions options;options.cbo_enabled=cbo;options.histogram_enabled=true;options.histogram_num_bins=3;
+        const auto range=make_node<c::Range>(item.start,item.end,item.step);
+        const auto stat=range->stats(options);const auto column=stat.attribute_stats.get(*range->output()[0]);
+        check(column && column->histogram && column->histogram->height==item.rows/3 && column->histogram->bins==item.bins &&
+            stat.row_count==range->num_elements() && stat.size_in_bytes==range->num_elements()*8,
+            "both real statistics visitors retain source Range bins, count and bytes");
+        const auto fresh=c::CurrentAccess::get().cast<const c::Range>(range->new_instance());
+        const auto copied=fresh->stats(options).attribute_stats.get(*fresh->output()[0]);
+        check(copied && copied->histogram==column->histogram,"newInstance recomputes equal histogram facts for its independent output identity");
+        options.histogram_enabled=false;options.histogram_num_bins=0;
+        check(!range->compute_stats(options).attribute_stats.get(*range->output()[0])->histogram,
+            "disabled histogram ignores unused bin configuration and retains a conservative plan");
+    }
+    c::StatisticsOptions options;options.histogram_enabled=true;options.histogram_num_bins=2;
+    const auto saturated=make_node<c::Range>(0,int64_t(INT32_MAX)+1)->compute_stats(options);
+    const auto narrow=saturated.attribute_stats.iterator()[0].second.histogram;
+    check(narrow && narrow->height==1073741824.0 && narrow->bins==std::vector<c::HistogramBin>{{0,1073741823,1073741824},{1073741823,2147483646.0,1073741823}},
+        "source percentile conversion saturates at INTEGER max before subtracting one");
+    for(int64_t step:{int64_t(1),int64_t(-1)}) {
+        options.histogram_num_bins=3;
+        const auto range=make_node<c::Range>(step>0?low:high,step>0?high:low,step);
+        const auto stat=range->compute_stats(options);const auto column=stat.attribute_stats.get(*range->output()[0]);
+        const auto edge=double(step>0?int64_t(-9223372034707292162LL):int64_t(-9223372034707292161LL));
+        check(column && column->histogram && !column->min && !column->max &&
+            column->histogram->height==double(18446744073709551616.0)/3 && column->histogram->bins==
+                std::vector<c::HistogramBin>{{double(low),edge,INT32_MAX},{edge,edge,1},{edge,edge,1}},
+            "wide count keeps absent extrema and source long wrapping/INTEGER-saturated histogram positions");
+    }
+    const auto negative=make_node<c::Range>(high,low,1)->compute_stats(options);
+    const auto negative_column=negative.attribute_stats.iterator()[0].second;
+    const auto negative_edge=double(int64_t(-9223372034707292162LL));
+    check(negative.row_count==c::BigInt("-18446744073709551615") && negative_column.histogram &&
+        negative_column.histogram->height==-18446744073709551616.0/3 && negative_column.histogram->bins==
+            std::vector<c::HistogramBin>{{double(high),negative_edge,1},{negative_edge,negative_edge,1},{negative_edge,negative_edge,1}},
+        "negative source counts retain saturated-to-MIN and wrapping INTEGER subtraction instead of C++ overflow");
+    for(int32_t bins:{int32_t(-1),int32_t(0),int32_t(1),INT32_MAX}) {
+        options.histogram_num_bins=bins;
+        rejects([&]{make_node<c::Range>(0,10)->compute_stats(options);},"Range histogram");
+        const auto empty=make_node<c::Range>(0,0)->compute_stats(options);
+        check(empty.row_count==c::BigInt(0) && empty.attribute_stats.size()==0,"zero count returns before unused histogram option validation");
+    }
 }
 void physical_contracts() {
     auto logical = make_node<c::Range>(3,15,3,2);
@@ -165,6 +221,6 @@ void planning() {
 }
 } // namespace
 int main() {
-    try { e::PlanningHeapHost host; host.invoke([](e::PlanningOwnerAccess &) { logical_contracts(); physical_contracts(); planning(); }); host.collect(); host.close(); std::cout << "Range permanent planning/BigInt bounds contracts passed\n";return 0; }
+    try { e::PlanningHeapHost host; host.invoke([](e::PlanningOwnerAccess &) { logical_contracts(); histogram_contracts(); physical_contracts(); planning(); }); host.collect(); host.close(); std::cout << "Range permanent planning/BigInt bounds contracts passed\n";return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n';return 1; }
 }

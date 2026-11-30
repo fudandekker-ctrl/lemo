@@ -17,6 +17,8 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include <limits>
+#include <algorithm>
+#include <cmath>
 namespace lemo::catalyst {
 namespace {
 BigInt num_elements(int64_t start, int64_t end, int64_t step) {
@@ -36,6 +38,43 @@ int64_t wrap_long(const BigInt &value) {
     if (result >= (BigInt(1) << 63)) result -= modulus;
     return result.convert_to<int64_t>();
 }
+int32_t wrap_int(int64_t value) {
+    const auto bits=static_cast<uint32_t>(value);
+    return bits<=uint32_t(INT32_MAX)?int32_t(bits):INT32_MIN+int32_t(bits-(uint32_t(INT32_MAX)+1));
+}
+int32_t histogram_index(double percentile) {
+    // Source ceil(...).toInt saturates before the INTEGER subtraction wraps.
+    const auto rounded=std::ceil(percentile);
+    const int32_t narrowed=std::isnan(rounded)?0:rounded>=double(INT32_MAX)?INT32_MAX:
+        rounded<=double(INT32_MIN)?INT32_MIN:static_cast<int32_t>(rounded);
+    return wrap_int(int64_t(narrowed)-1);
+}
+Histogram range_histogram(const Range &range,int32_t num_bins) {
+    if(num_bins<=1)throw std::invalid_argument("Range histogram numBins must be greater than 1");
+    // Spark constructs (0 to numBins).toArray, whose inclusive length must
+    // fit INTEGER even though the final histogram contains one fewer entry.
+    if(num_bins==INT32_MAX)throw std::invalid_argument("Range histogram percentile array exceeds INTEGER length");
+    Histogram result{range.num_elements().convert_to<double>()/double(num_bins),{}};
+    result.bins.reserve(size_t(num_bins));
+    const auto range_value=[&](int32_t index) {
+        BigInt ordinal=index;
+        if(range.step()<0)ordinal=BigInt(wrap_long(range.num_elements()))-index-1;
+        return wrap_long(BigInt(range.start())+ordinal*range.step());
+    };
+    double lower_index=0;int64_t lower_value=range_value(0);
+    for(int64_t bin=1;bin<=num_bins;++bin) {
+        // Multiply each index by height, as in the source percentile array;
+        // repeated addition would introduce different floating-point bounds.
+        const double upper_index=double(bin)*result.height;
+        const int32_t upper_position=histogram_index(upper_index),lower_position=histogram_index(lower_index);
+        const int64_t upper_value=range_value(std::max(upper_position,int32_t(0)));
+        const int32_t ndv=std::max(wrap_int(int64_t(upper_position)-lower_position),int32_t(1));
+        result.bins.push_back({double(lower_value),double(upper_value),ndv});
+        lower_index=upper_index;lower_value=upper_value;
+    }
+    return result;
+}
+
 }
 LogicalPlan::Attributes Range::get_output_attrs() {
     auto access = CurrentAccess::get();
@@ -83,11 +122,10 @@ std::optional<int64_t> Range::max_rows_per_partition() const {
 }
 Statistics Range::compute_stats(const StatisticsOptions &options) const {
     if (num_elements() == 0) return Statistics(0, BigInt(0));
-    if (options.histogram_enabled)
-        throw std::logic_error("Range histogram statistics are not yet supported");
     ColumnStat column;
     column.distinct_count = num_elements(); column.null_count = BigInt(0);
     column.avg_len = 8; column.max_len = 8;
+    if(options.histogram_enabled)column.histogram=range_histogram(*this,options.histogram_num_bins);
     if (valid_long(num_elements())) {
         const int64_t last = wrap_long(BigInt(start()) + (num_elements() - 1) * step());
         column.min = duckdb::Value::BIGINT(step() > 0 ? start() : last);
