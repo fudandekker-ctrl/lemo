@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/trees/tree_node.hpp"
 #include <sstream>
+#include "lemo/sql/internal/sql_conf.hpp"
 
 namespace lemo::catalyst {
 namespace {
@@ -64,13 +65,26 @@ int PlanStringBuffer::overflow(int c) {
 
 std::string AnyTreeNode::as_code() const { return node_name() + "(" + code_arguments() + ")"; }
 
-std::string AnyTreeNode::tree_string(bool verbose, bool suffix, size_t max_fields,
-                                    bool print_node_id, size_t maximum_length) const {
-    PlanStringBuffer buffer(maximum_length);
-    std::ostream output(&buffer);
-    std::vector<bool> last;
-    generate_tree_string(0, last, output, verbose, suffix, max_fields, print_node_id);
+std::string AnyTreeNode::tree_string(bool verbose, bool suffix) const {
+    return tree_string(verbose, suffix, sql::internal::SQLConf::get()->max_to_string_fields());
+}
+
+std::string AnyTreeNode::tree_string(bool verbose, bool suffix, int32_t max_fields,
+                                    bool print_node_id, std::optional<size_t> maximum_length) const {
+    const auto maximum = maximum_length ? *maximum_length :
+        static_cast<size_t>(sql::internal::SQLConf::get()->max_plan_string_length());
+    PlanStringBuffer buffer(maximum);
+    // Call the streambuf directly: ostream otherwise suppresses sink errors.
+    tree_string([&buffer](const std::string &part) {
+        buffer.sputn(part.data(), static_cast<std::streamsize>(part.size()));
+    }, verbose, suffix, max_fields, print_node_id);
     return buffer.result();
+}
+
+void AnyTreeNode::tree_string(TreeStringAppend append, bool verbose, bool add_suffix,
+                              int32_t max_fields, bool print_operator_id) const {
+    const auto last = std::make_shared<TreeStringLastChildren>();
+    generate_tree_string(0, last, append, verbose, "", add_suffix, max_fields, print_operator_id, 0);
 }
 
 std::string AnyTreeNode::numbered_tree_string() const {
@@ -148,25 +162,65 @@ std::string AnyTreeNode::quote_json(const std::string &text) {
     return output + '"';
 }
 
-void AnyTreeNode::generate_tree_string(size_t depth, std::vector<bool> &last, std::ostream &output,
-                                       bool verbose, bool suffix, size_t fields, bool print_id) const {
-    if (depth) {
-        for (size_t index = 0; index + 1 < last.size(); ++index) output << (last[index] ? "   " : ":  ");
-        output << (last.back() ? "+- " : ":- ");
+void AnyTreeNode::generate_tree_string(int32_t depth, LastChildren last,
+        TreeStringAppend append, bool verbose, std::string prefix,
+        bool suffix, int32_t fields, bool print_id, int32_t indent) const {
+    const auto require_last = [&]() -> TreeStringLastChildren & {
+        if (!last) throw std::invalid_argument("null tree rendering list");
+        return *last;
+    };
+    const auto add_depth = [](int32_t value, uint32_t offset) {
+        const auto bits = static_cast<uint32_t>(value) + offset;
+        return bits <= uint32_t(INT32_MAX) ? static_cast<int32_t>(bits) :
+            INT32_MIN + static_cast<int32_t>(bits - (uint32_t(INT32_MAX) + 1U));
+    };
+    for (int32_t i = 0; i < indent; ++i) append("   ");
+    if (depth > 0) {
+        auto &list = require_last();
+        const auto expected_modifications = list.modifications();
+        const auto ancestors = list.size() - 1;
+        for (int32_t i = 0; i < ancestors; ++i) {
+            if (list.modifications() != expected_modifications)
+                throw std::logic_error("concurrent tree rendering list modification");
+            append(list.get(i).value() ? "   " : ":  ");
+        }
+        append(list.get(list.size() - 1).value() ? "+- " : ":- ");
     }
-    output << (verbose ? (suffix ? verbose_string_with_suffix(fields) : verbose_string(fields)) :
-        print_id ? simple_string_with_node_id() : simple_string(fields)) << '\n';
-    const auto children = display_children();
+    const auto text = verbose ? (suffix ? verbose_string_with_suffix(fields) : verbose_string(fields)) :
+        print_id ? simple_string_with_node_id() : simple_string(fields);
+    append(prefix);
+    append(text);
+    append("\n");
+
     const auto inner = inner_children();
-    for (size_t index = 0; index < inner.size(); ++index) {
-        last.push_back(children.empty()); last.push_back(index + 1 == inner.size());
-        inner[index]->generate_tree_string(depth + 2, last, output, verbose, suffix, fields, print_id);
-        last.pop_back(); last.pop_back();
+    if (!inner.empty()) {
+        auto &list = require_last();
+        list.add(display_children().empty());
+        list.add(false);
+        for (size_t i = 0; i + 1 < inner.size(); ++i)
+            inner[i]->generate_tree_string(add_depth(depth, 2), last, append, verbose,
+                "", suffix, fields, print_id, indent);
+        list.remove(list.size() - 1);
+        list.remove(list.size() - 1);
+        list.add(display_children().empty());
+        list.add(true);
+        inner.back()->generate_tree_string(add_depth(depth, 2), last, append, verbose,
+            "", suffix, fields, print_id, indent);
+        list.remove(list.size() - 1);
+        list.remove(list.size() - 1);
     }
-    for (size_t index = 0; index < children.size(); ++index) {
-        last.push_back(index + 1 == children.size());
-        children[index]->generate_tree_string(depth + 1, last, output, verbose, suffix, fields, print_id);
-        last.pop_back();
+    if (!display_children().empty()) {
+        auto &list = require_last();
+        list.add(false);
+        const auto children = display_children();
+        for (size_t i = 0; i + 1 < children.size(); ++i)
+            children[i]->generate_tree_string(add_depth(depth, 1), last, append, verbose,
+                prefix, suffix, fields, print_id, indent);
+        list.remove(list.size() - 1);
+        list.add(true);
+        display_children().back()->generate_tree_string(add_depth(depth, 1), last, append, verbose,
+            prefix, suffix, fields, print_id, indent);
+        list.remove(list.size() - 1);
     }
 }
 

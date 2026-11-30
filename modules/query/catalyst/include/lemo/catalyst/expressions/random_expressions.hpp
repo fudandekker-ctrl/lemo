@@ -69,7 +69,7 @@ public:
     std::string node_name() const override { return "Rand"; }
     std::string pretty_name() const override { return "rand"; }
     std::string sql() const override { return "rand(" + (fields_.get<0>() ? std::string() : child()->sql()) + ')'; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code() + ',' + (fields_.get<0>() ? "true" : "false"); }
     JsonFields json_fields() const override { return {{"hideSeed", fields_.get<0>() ? "true" : "false"}}; }
 protected:
@@ -96,7 +96,7 @@ public:
     std::string node_name() const override { return "Randn"; }
     std::string pretty_name() const override { return "randn"; }
     std::string sql() const override { return "randn(" + (fields_.get<0>() ? std::string() : child()->sql()) + ')'; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code() + ',' + (fields_.get<0>() ? "true" : "false"); }
     JsonFields json_fields() const override { return {{"hideSeed", fields_.get<0>() ? "true" : "false"}}; }
 protected:

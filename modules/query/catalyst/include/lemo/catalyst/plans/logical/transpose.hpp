@@ -37,8 +37,8 @@ public:
     Data data() const { auto access = CurrentAccess::get(); return access.local(fields_.get<1>()); }
     void Trace(cppgc::Visitor *visitor) const override { LeafNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "Transpose"; }
-    std::string arg_string(size_t) const override;
-    std::string code_arguments() const override { return arg_string(fields_.get<0>().size()); }
+    std::string arg_string(int32_t) const override;
+    std::string code_arguments() const override { return arg_string(INT32_MAX); }
     JsonFields json_fields() const override { return {{"nativeRows",std::to_string(data() ? data()->row_count() : 0)}}; }
 protected:
     Expressions expression_arguments() const override { const auto attrs = output(); return {attrs.begin(),attrs.end()}; }

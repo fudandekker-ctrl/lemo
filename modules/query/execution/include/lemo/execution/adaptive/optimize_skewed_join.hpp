@@ -35,7 +35,7 @@ public:
     catalyst::PartitioningPtr output_partitioning() const override { return plan()->output_partitioning(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return plan()->output_ordering(); }
     std::string node_name() const override { return "SkewJoinChildWrapper"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return plan()->as_code(); }
     JsonFields json_fields() const override { return {{"plan", plan()->to_json()}}; }
     void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); v->Trace(plan_); }

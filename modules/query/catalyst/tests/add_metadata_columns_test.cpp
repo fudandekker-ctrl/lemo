@@ -55,7 +55,7 @@ public:
     Ptr with_metadata_columns()const override{if(exposed())return self();const auto data=values();return make<MetadataSource>(std::get<0>(data),std::get<1>(data),true);}
     bool exposed()const{return std::get<2>(fields_.get<0>());}
     std::string node_name()const override{return "MetadataSource";}
-    std::string arg_string(size_t)const override{return exposed()?"exposed":"hidden";}
+    std::string arg_string(int32_t)const override{return exposed()?"exposed":"hidden";}
     std::string code_arguments()const override{return arg_string(0);}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}

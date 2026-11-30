@@ -79,7 +79,7 @@ public:
     Ptr with_write_and_query(connector::Write::Ptr, Ptr) const override;
     PlanningBorrow<const Command> store_analyzed_query() const override;
     std::string node_name() const override { return "AppendData"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return table()->as_code() + ", " + query()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -107,7 +107,7 @@ public:
     Ptr with_write_and_query(connector::Write::Ptr, Ptr) const override;
     PlanningBorrow<const Command> store_analyzed_query() const override;
     std::string node_name() const override { return "OverwriteByExpression"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return table()->as_code() + ", " + delete_expr()->as_code() + ", " + query()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { BatchV2WriteCommand::Trace(visitor); visitor->Trace(delete_expression_); }
@@ -137,7 +137,7 @@ public:
     Ptr with_write_and_query(connector::Write::Ptr, Ptr) const override;
     PlanningBorrow<const Command> store_analyzed_query() const override;
     std::string node_name() const override { return "OverwritePartitionsDynamic"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return table()->as_code() + ", " + query()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -199,7 +199,7 @@ public:
     Ptr with_write_and_query(connector::Write::Ptr, Ptr) const;
     PlanningBorrow<const Command> store_analyzed_query() const override;
     std::string node_name() const override { return "ReplaceData"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return table()->as_code() + ", " + query()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { RowLevelWrite::Trace(visitor); fields_.Trace(visitor); }
@@ -235,7 +235,7 @@ public:
     Ptr with_write_and_query(connector::DeltaWrite::Ptr, Ptr) const;
     PlanningBorrow<const Command> store_analyzed_query() const override;
     std::string node_name() const override { return "WriteDelta"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return table()->as_code() + ", " + query()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { RowLevelWrite::Trace(visitor); fields_.Trace(visitor); }
@@ -258,7 +258,7 @@ public:
     Ptr table() const { return child(); }
     Expression::Ptr condition() const { return CurrentAccess::get().local(condition_); }
     std::string node_name() const override { return "DeleteFromTable"; }
-    std::string arg_string(size_t maximum) const override { return condition()->simple_string(maximum); }
+    std::string arg_string(int32_t maximum) const override { return condition()->simple_string(maximum); }
     std::string code_arguments() const override { return table()->as_code() + ", " + condition()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); visitor->Trace(condition_); }
@@ -286,7 +286,7 @@ public:
     Ptr table() const { return CurrentAccess::get().local(fields_.get<0>()); }
     Predicates condition() const { auto a = CurrentAccess::get(); return FieldRead<StoredPredicates>::read(a, fields_.get<1>()); }
     std::string node_name() const override { return "DeleteFromTableWithFilters"; }
-    std::string arg_string(size_t maximum) const override { return table()->simple_string(maximum); }
+    std::string arg_string(int32_t maximum) const override { return table()->simple_string(maximum); }
     std::string code_arguments() const override { return table()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafCommand::Trace(visitor); fields_.Trace(visitor); }

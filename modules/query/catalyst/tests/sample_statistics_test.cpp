@@ -21,7 +21,7 @@ public:
     Attributes output()const override{auto access=CurrentAccess::get();return {access.local(fields_.get<2>())};}
     Statistics stats(const StatisticsOptions &options)const override{++fields_.get<3>();fields_.get<4>().push_back(options.cbo_enabled);if(fields_.get<5>())throw std::runtime_error("child statistics failed");auto access=CurrentAccess::get();return FieldRead<StatisticsStored>::read(access,options.cbo_enabled?fields_.get<1>():fields_.get<0>());}
     std::string node_name()const override{return "SampleStatisticalSource";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     int reads()const{return fields_.get<3>();}const std::vector<bool> &flags()const{return fields_.get<4>();}void fail()const{fields_.get<5>()=true;}
 protected:
     Expressions expression_arguments()const override{return {};}

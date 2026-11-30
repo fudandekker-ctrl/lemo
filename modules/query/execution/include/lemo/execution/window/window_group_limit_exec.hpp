@@ -48,7 +48,7 @@ public:
     std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
     std::vector<catalyst::SortOrder::Ordering> required_child_ordering() const override;
     std::string node_name() const override { return "WindowGroupLimit"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25) + "," + child()->as_code(); }
     JsonFields json_fields() const override;
 protected:

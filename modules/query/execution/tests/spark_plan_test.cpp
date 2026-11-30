@@ -87,7 +87,7 @@ public:
     c::PlanningChildrenView<const e::SparkPlan> children() const override { return member_view(fields_.get<2>()); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return fields_.get<1>(); }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void cleanup_resources() const override { ++state()->cleanups(); SparkPlan::cleanup_resources(); }
@@ -130,7 +130,7 @@ public:
     Ptr child() const override { return c::CurrentAccess::get().local(fields_.get<0>().at(0)); }
     c::PlanningChildrenView<const e::SparkPlan> children() const override { return member_view(fields_.get<0>()); }
     std::string node_name() const override { return "SubqueryProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -163,7 +163,7 @@ public:
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     bool nullable() const override { return true; }
     std::string node_name() const override { return "SubqueryExpression"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -188,7 +188,7 @@ public:
     EmptyExec(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : LeafExecNode(access, std::move(args.base)) {}
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "EmptyExec"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -282,6 +282,10 @@ void attach_distributed_sequence_definition() {
     check(plan->simple_string(0) == "AttachDistributedSequence[... 3 more fields] Index: " + sequence->simple_string() &&
         plan->simple_string(1).find("... 2 more fields") != std::string::npos,
         "distributed sequence preserves source zero/one-field diagnostic truncation");
+    check(plan->simple_string(INT32_MIN) == plan->simple_string(0) &&
+        plan->simple_string(-1) == plan->simple_string(0) &&
+        plan->simple_string(INT32_MAX).find("more fields") == std::string::npos,
+        "source truncatedString takes zero for negative Int budgets without unsigned wrap");
     auto cleanup_child = make<Probe>("sequence-cleanup");
     auto cleanup_plan = make<Sequence>(sequence, cleanup_child);
     cleanup_plan->cleanup_resources();
@@ -390,7 +394,7 @@ public:
     // default producedAttributes or outputObjectType implementations.
     Attributes output() const override { return fields_.get<2>() ? Attributes{} : Shape::output(); }
     std::string node_name() const override { return "ObjectProducerProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
@@ -479,7 +483,7 @@ class ObjectConsumerProbe final : public e::ObjectProducingExecNode<e::ObjectCon
 public:
     ObjectConsumerProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args.base)), fields_(std::move(args.fields)) {}
     std::string node_name() const override { return "ObjectConsumerProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
@@ -580,7 +584,7 @@ public:
     void attempt_write() const { write_with_v1({}); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "V1WriteProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
@@ -1259,7 +1263,7 @@ public:
     c::PlanningChildrenView<const e::SparkPlan> children() const override { return member_view(fields_.get<0>()); }
     Attributes output() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredOutput>::read(access, fields_.get<1>()); }
     std::string node_name() const override { return "CodegenDefinitionProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     e::CodegenSupport::InputRDDs input_rdds() const override { ++fields_.get<5>(); return {}; }
@@ -1366,7 +1370,7 @@ public:
     BlockingDefinitionProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args)) {}
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "BlockingDefinitionProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     InputRDDs input_rdds() const override { return {}; }
@@ -1439,7 +1443,7 @@ public:
         : Shape(access, std::move(args.base)), fields_(std::move(args.fields)) {}
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "InputRDDDefinitionProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     e::PlanningRDD::Ptr input_rdd() const override {

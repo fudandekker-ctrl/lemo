@@ -15,9 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/trees/tree_node.hpp"
 #include "lemo/catalyst/trees/query_context.hpp"
 #include <iostream>
+#include "lemo/sql/internal/sql_conf.hpp"
 #include <thread>
 #include <optional>
 
@@ -74,7 +76,7 @@ public:
     int value() const { return fields_.get<0>(); }
     void Trace(cppgc::Visitor *visitor) const override { LeafLike::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "Number"; }
-    std::string arg_string(size_t) const override { return std::to_string(value()); }
+    std::string arg_string(int32_t) const override { return std::to_string(value()); }
     std::string code_arguments() const override { return std::to_string(value()); }
     JsonFields json_fields() const override { return {{"value", std::to_string(value())}}; }
 protected:
@@ -101,7 +103,7 @@ public:
         : BinaryLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { BinaryLike::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return fields_.get<0>(); }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
     JsonFields json_fields() const override { return {{"left", "0"}, {"right", "1"}}; }
 protected:
@@ -134,7 +136,7 @@ public:
     std::vector<AnyPtr> inner_children() const override { auto inner = non_child(); return inner ? std::vector<AnyPtr>{inner} : std::vector<AnyPtr>{}; }
     Ptr non_child() const { return CurrentAccess::get().local(fields_.get<1>()); }
     std::string node_name() const override { return "Optional"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { auto values = children(); return values.empty() ? "None" : values[0]->as_code(); }
     JsonFields json_fields() const override { return {{"child", children().empty() ? "null" : "0"}}; }
 protected:
@@ -164,7 +166,7 @@ public:
     FixedNode(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Base(access, std::move(args.origin), std::move(args.children)) {}
     std::string node_name() const override { return "Fixed"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     AnyTreeNode::JsonFields json_fields() const override { return {}; }
 protected:
@@ -188,7 +190,7 @@ public:
         : UnaryLike(access, std::move(args.origin), std::move(args.children)) { ++constructed; }
     static constexpr bool consuming_is_nothrow() { return noexcept(PreparedUnary(std::declval<PlanningOwnerAccess &>(), std::declval<GCArgs &&>())); }
     std::string node_name() const override { return "PreparedUnary"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -206,6 +208,173 @@ std::optional<Ptr> replace_one(const Ptr &node) {
     if (auto n = as_number(node); n && n->value() == 1) return number(9);
     return {};
 }
+// No callback is retained in a planning object. Modes exercise actual virtual
+// dispatch through the public tree API, not a standalone duplicate renderer.
+class RenderProbe final : public Node {
+    using Members = std::vector<cppgc::Member<const Node>>;
+    struct GCArgs { PreparedOrigin origin; std::tuple<Members, int32_t> fields; };
+    friend struct lemo::catalyst::NodeFactory<RenderProbe>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Children children, int32_t mode = 0) {
+        auto origin = capture_origin();
+        Members members;
+        for (const auto &child : children) {
+            if (!child) throw std::invalid_argument("null render probe child");
+            members.push_back(access.member(child));
+        }
+        if (mode == 1 && children.size() != 1) throw std::invalid_argument("render adapter needs one child");
+        return {std::move(origin), std::make_tuple(std::move(members), mode)};
+    }
+public:
+    RenderProbe(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Node(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    using Node::tree_string;
+    using Node::generate_tree_string;
+    PlanningChildrenView<const Node> children() const override { return member_view(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { Node::Trace(visitor); fields_.Trace(visitor); }
+    std::string node_name() const override { return "Probe"; }
+    std::string arg_string(int32_t fields) const override { return std::to_string(fields); }
+    std::string verbose_string(int32_t fields) const override { return "Verbose " + std::to_string(fields); }
+    std::string verbose_string_with_suffix(int32_t fields) const override { return "Suffix " + std::to_string(fields); }
+    std::string simple_string_with_node_id() const override { return "Probe (id)"; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void tree_string(TreeStringAppend append, bool verbose, bool suffix, int32_t fields, bool print_id) const override {
+        if (fields_.get<1>() == 2) { append("callback override\n"); return; }
+        Node::tree_string(append, verbose, suffix, fields, print_id);
+    }
+    void generate_tree_string(int32_t depth, LastChildren last, TreeStringAppend append,
+            bool verbose, std::string prefix, bool suffix, int32_t fields,
+            bool print_id, int32_t indent = 0) const override {
+        if (fields_.get<1>() == 1) {
+            children()[0]->generate_tree_string(depth, last, append, verbose, "", false, fields, print_id, indent);
+            return;
+        }
+        Node::generate_tree_string(depth, last, append, verbose, prefix, suffix, fields, print_id, indent);
+    }
+protected:
+    bool same_parameters(const Node &other) const override { return fields_.get<1>() == static_cast<const RenderProbe &>(other).fields_.get<1>(); }
+    size_t parameter_hash() const override { return std::hash<int32_t>{}(fields_.get<1>()); }
+    Ptr copy_with_children(Children children) const override { return make_node<RenderProbe>(std::move(children), fields_.get<1>()); }
+private:
+    PlanningFields<Members, int32_t> fields_;
+};
+
+void rendering_contracts() {
+    using Append = AnyTreeNode::TreeStringAppend;
+    using Last = AnyTreeNode::LastChildren;
+    using Generate = void (AnyTreeNode::*)(int32_t, Last, Append, bool,
+        std::string, bool, int32_t, bool, int32_t) const;
+    static_assert(std::is_same_v<decltype(static_cast<Generate>(&AnyTreeNode::generate_tree_string)), Generate>);
+    auto list = std::make_shared<TreeStringLastChildren>();
+    auto plain = pair(number(1), number(2));
+    std::vector<std::string> parts;
+    Append append = [&](const std::string &part) { parts.push_back(part); };
+    auto joined = [&] { std::string text; for (const auto &part : parts) text += part; return text; };
+    plain->generate_tree_string(0, list, append, false, "* ", false, -1, false, 1);
+    check(joined() == "   * Add\n   :- * Number 1\n   +- * Number 2\n" && list->size() == 0,
+        "source indent precedes tree branches and regular children inherit prefix");
+    check(parts[0] == "   " && parts[1] == "* " && parts[2] == "Add" && parts[3] == "\n",
+        "prefix, text and newline are distinct append calls");
+    std::string supplied_prefix = "old ";
+    std::string prefix_output;
+    Append replace_prefix = [&](const std::string &part) { prefix_output += part; supplied_prefix = "new "; };
+    number(1)->generate_tree_string(0, list, replace_prefix, false, supplied_prefix, false, 1, false, 1);
+    check(prefix_output == "   old Number 1\n", "immutable source prefix is snapshotted before callbacks run");
+    std::string stable_output;
+    Append rebound;
+    rebound = [&](const std::string &part) {
+        stable_output += part;
+        rebound = [](const std::string &) { throw std::runtime_error("rebound callable ran"); };
+    };
+    number(1)->generate_tree_string(0, list, rebound, false, "* ", false, 1, false);
+    check(stable_output == "* Number 1\n", "source callback handle survives caller variable rebinding between fragments");
+    auto nested = make_node<OptionalNode>(Children{number(1)}, number(2));
+    parts.clear();
+    nested->generate_tree_string(0, list, append, false, "* ", false, 0, false, -1);
+    check(joined() == "* Optional\n:  +- Number 2\n+- * Number 1\n" && list->size() == 0,
+        "inner children use empty prefix and depth+2, negative indent emits nothing");
+    auto probe = make_node<RenderProbe>(Children{});
+    AnyTreeNode::AnyPtr base = probe;
+    check(base->tree_string(false, false, INT32_MIN) == "Probe -2147483648\n",
+        "signed maxFields reaches concrete formatter unchanged");
+    check(base->tree_string(true, true, 0) == "Suffix 0\n" &&
+        base->tree_string(false, true, 7, true) == "Probe (id)\n" &&
+        base->tree_string(true, false, INT32_MAX) == "Verbose 2147483647\n",
+        "source verbose, suffix, printId precedence and full signed domain");
+    auto conf = lemo::sql::internal::SQLConf::create_native_safe();
+    conf->set_conf_string("spark.sql.debug.maxToStringFields", "3");
+    lemo::sql::internal::SQLConf::with_existing_conf(conf, [&] {
+        check(base->tree_string(false) == "Probe 3\n", "default maxFields reads active SQLConf");
+        conf->set_conf_string("spark.sql.debug.maxToStringFields", "9");
+        check(base->tree_string(false) == "Probe 9\n", "default maxFields is read at each call");
+        conf->set_conf_string("spark.sql.maxPlanStringLength", "0");
+        check(base->tree_string(false) == "Truncated plan of 8 characters",
+            "source SQLConf maximum plan length feeds the default bounded sink");
+        conf->set_conf_string("spark.sql.maxPlanStringLength", "1k");
+        check(conf->max_plan_string_length() == 1024 && base->tree_string(false) == "Probe 9\n",
+            "source byte-unit configuration is accepted by the plan string bound");
+        rejects([&] { conf->set_conf_string("spark.sql.maxPlanStringLength", "-1"); }, "Invalid value");
+        rejects([&] { conf->set_conf_string("spark.sql.maxPlanStringLength", "2147483633"); }, "Invalid value");
+    });
+    auto callback = make_node<RenderProbe>(Children{}, 2);
+    AnyTreeNode::AnyPtr callback_base = callback;
+    check(callback_base->tree_string() == "callback override\n", "string facade calls virtual callback overload");
+    auto discard = [](const std::string &) {};
+    base->tree_string(discard, false, false, -1, false);
+    base->tree_string([](const std::string &) {}, false, false, -1, false);
+    struct MutableAppender {
+        int calls = 0;
+        void operator()(const std::string &) { ++calls; }
+    } mutable_append;
+    base->tree_string(mutable_append, false, false, 1, false);
+    check(mutable_append.calls == 3, "callable overload borrows original mutable functor without copying it");
+    auto adapter = make_node<RenderProbe>(Children{probe}, 1);
+    AnyTreeNode::AnyPtr adapter_base = adapter;
+    parts.clear();
+    adapter_base->generate_tree_string(0, list, append, true, "discard", true, -7, false, 0);
+    check(joined() == "Verbose -7\n", "generate override delegates at same depth and resets prefix/suffix");
+    check(base->tree_string(false, false, 5, false, 0) == "Truncated plan of 8 characters",
+        "zero-length sink counts actual virtual rendering without keeping the output");
+    parts.clear();
+    probe->generate_tree_string(0, {}, append, false, "", false, 2, false);
+    check(joined() == "Probe 2\n", "null list is untouched for a depth-zero leaf");
+    rejects([&] { probe->generate_tree_string(1, {}, append, false, "", false, 2, false); }, "null tree rendering list");
+    rejects([&] { probe->generate_tree_string(1, list, append, false, "", false, 2, false); }, "tree rendering list index");
+    list->add(std::nullopt);
+    bool null_boolean = false;
+    try { probe->generate_tree_string(1, list, append, false, "", false, 2, false); }
+    catch (const std::bad_optional_access &) { null_boolean = true; }
+    check(null_boolean && list->size() == 1, "null boxed Boolean fails only on unboxing");
+    list->remove(0);
+    Append fail_child = [&](const std::string &part) { if (part == "Number 1") throw std::runtime_error("append failure"); };
+    rejects([&] { plain->generate_tree_string(0, list, fail_child, false, "", false, 2, false); }, "append failure");
+    check(list->size() == 1 && list->get(0) == false, "source callback failure leaves current child marker in caller list");
+    list->remove(0);
+    auto siblings = make_node<RenderProbe>(Children{number(1), number(2), number(3)});
+    std::string observed;
+    Append mutate = [&](const std::string &part) {
+        observed += part;
+        if (part == "Number 1") list->set(0, true);
+    };
+    siblings->generate_tree_string(0, list, mutate, false, "", false, 1, false);
+    check(observed == "Probe 1\n:- Number 1\n+- Number 2\n+- Number 3\n" && list->size() == 0,
+        "source init siblings share the same mutable ancestor marker");
+    list->add(false); list->add(false); list->add(true);
+    Append modify_structure = [&](const std::string &) { list->add(false); };
+    rejects([&] { probe->generate_tree_string(1, list, modify_structure, false, "", false, 1, false); },
+        "concurrent tree rendering list modification");
+    while (list->size()) list->remove(list->size() - 1);
+    list->add(true);
+    parts.clear();
+    auto overflow_parent = make_node<RenderProbe>(Children{number(1)});
+    overflow_parent->generate_tree_string(INT32_MAX, list, append, false, "", false, 1, false);
+    check(joined() == "+- Probe 1\nNumber 1\n" && list->size() == 1 && list->get(0) == true,
+        "source depth+1 wraps to Int.MinValue and preserves the initial list");
+    check(diagnostic_field_count(INT32_MIN) == 0 && diagnostic_field_count(INT32_MAX) == size_t(INT32_MAX) &&
+        diagnostic_fields_truncated(0, -1) && !diagnostic_fields_truncated(0, 0),
+        "signed source truncation predicate remains distinct from nonnegative Seq.take count");
+}
+
 void prepared_base_contracts() {
     const auto child = number(7);
     const auto before = PreparedUnary::constructed;
@@ -681,6 +850,7 @@ void origin_owns_native_control_blocks() {
 
 } // namespace
 int main() {
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); structural_contracts(); metadata_and_pruning(); lazy_contracts(); }); host.close(); deferred_capture_lifetimes(); view_lifetime_contracts(); metadata_owner_boundaries(); typed_graph_tags_and_atomic_copy(); origin_owns_native_control_blocks(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
+    lemo::test::initialize_planner_conf();
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); rendering_contracts(); structural_contracts(); metadata_and_pruning(); lazy_contracts(); }); host.close(); deferred_capture_lifetimes(); view_lifetime_contracts(); metadata_owner_boundaries(); typed_graph_tags_and_atomic_copy(); origin_owns_native_control_blocks(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

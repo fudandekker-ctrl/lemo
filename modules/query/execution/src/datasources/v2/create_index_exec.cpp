@@ -62,17 +62,17 @@ std::string CreateIndexExec::table_display_name() const {
     auto value = catalyst::CurrentAccess::get().cast<const catalyst::Table>(table());
     return value ? value->name() : "SupportsIndex";
 }
-std::string CreateIndexExec::arg_string(size_t max_fields) const {
+std::string CreateIndexExec::arg_string(int32_t max_fields) const {
     std::string result = table_display_name() + ", " + index_name() + ", " + index_type() + ", " +
         (ignore_if_exists() ? "true" : "false") + ", [";
     const auto values = columns();
-    for (size_t i = 0; i < values.size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < values.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
         result += '(' + values[i].first->describe() + ',' + properties_json(values[i].second) + ')';
     }
-    if (values.size() > max_fields) {
-        if (max_fields) result += ", ";
-        result += "... " + std::to_string(values.size() - max_fields) + " more fields";
+    if (values.size() > lemo::catalyst::diagnostic_field_count(max_fields)) {
+        if (max_fields > 0) result += ", ";
+        result += "... " + std::to_string(values.size() - lemo::catalyst::diagnostic_field_count(max_fields)) + " more fields";
     }
     return result + "], " + properties_json(properties());
 }

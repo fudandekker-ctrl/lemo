@@ -56,7 +56,7 @@ public:
     static int64_t get_delay_ms(const duckdb::interval_t &);
     static Attributes update_event_time_column(const Attributes &,int64_t,const AttributePtr &);
     std::string node_name() const override { return "EventTimeWatermark"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -86,7 +86,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override;
     std::string node_name() const override { return "UpdateEventTimeWatermarkColumn"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:

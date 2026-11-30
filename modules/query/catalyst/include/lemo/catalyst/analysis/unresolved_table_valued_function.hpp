@@ -26,7 +26,7 @@ public:
     PlanningChildrenView<const Expression> function_args() const { return member_view(fields_.get<1>()); }
     bool is_streaming() const override { return fields_.get<2>(); }
     std::string node_name() const override { return "UnresolvedTableValuedFunction"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { UnresolvedLeafNode::Trace(visitor); fields_.Trace(visitor); }
@@ -64,7 +64,7 @@ public:
     const std::vector<std::string> &name() const { return fields_.get<0>(); }
     const std::vector<std::string> &output_names() const { return fields_.get<1>(); }
     std::string node_name() const override { return "UnresolvedTVFAliases"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { UnresolvedUnaryNode::Trace(visitor); fields_.Trace(visitor); }

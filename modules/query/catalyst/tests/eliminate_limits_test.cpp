@@ -43,7 +43,7 @@ public:
     std::optional<int64_t>max_rows()const override{return fields_.get<1>();}
     std::optional<int64_t>max_rows_per_partition()const override{return fields_.get<2>();}
     std::string node_name()const override{return "LimitBoundFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:

@@ -46,7 +46,7 @@ public:
     e::PlanningBorrow<const c::Literal> default_result()const override{return c::CurrentAccess::get().local(fields_.get<2>());}
     const std::string &kind()const{return fields_.get<1>();}bool ignore_nulls()const{return fields_.get<3>();}
     std::string node_name()const override{return "DistinctRewriteFunctionFixture";}
-    std::string arg_string(size_t)const override{return kind();}
+    std::string arg_string(int32_t)const override{return kind();}
     std::string code_arguments()const override{return kind();}JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *visitor)const override{AggregateFunction::Trace(visitor);fields_.Trace(visitor);}
 protected:

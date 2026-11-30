@@ -70,7 +70,7 @@ UnresolvedStarBase::Expanded UnresolvedStarBase::expand_star(const Attributes &o
     throw AnalysisException("CANNOT_RESOLVE_STAR_EXPAND", "", {{"targetString", sql_id(name)}, {"columns", from}},
         origin(), "cannot resolve star expansion");
 }
-std::string UnresolvedStar::arg_string(size_t) const {
+std::string UnresolvedStar::arg_string(int32_t) const {
     std::string result;
     if (target()) for (const auto &part : *target()) result += part + '.';
     return result + '*';

@@ -26,9 +26,9 @@ Expression::Children combine(Expression::Ptr condition, Expression::Children fir
     for (const auto &e : second) if (!e) throw std::invalid_argument("null MERGE other output");
     children.insert(children.end(), first.begin(), first.end()); children.insert(children.end(), second.begin(), second.end()); return children;
 }
-std::string expressions_string(const Expression::Children &expressions, size_t max_fields) {
-    std::string result = "["; for (size_t i = 0; i < expressions.size() && i < max_fields; ++i) { if (i) result += ", "; result += expressions[i]->simple_string(max_fields); }
-    if (expressions.size() > max_fields) { if (max_fields) result += ", "; result += "... " + std::to_string(expressions.size() - max_fields) + " more fields"; } return result + ']';
+std::string expressions_string(const Expression::Children &expressions, int32_t max_fields) {
+    std::string result = "["; for (size_t i = 0; i < expressions.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) { if (i) result += ", "; result += expressions[i]->simple_string(max_fields); }
+    if (expressions.size() > lemo::catalyst::diagnostic_field_count(max_fields)) { if (max_fields > 0) result += ", "; result += "... " + std::to_string(expressions.size() - lemo::catalyst::diagnostic_field_count(max_fields)) + " more fields"; } return result + ']';
 }
 bool equal_expressions(const Expression::Children &a, const Expression::Children &b) { if (a.size() != b.size()) return false; for (size_t i = 0; i < a.size(); ++i) if (!a[i]->fast_equals(*b[i])) return false; return true; }
 }
@@ -53,7 +53,7 @@ Expression::Ptr MergeRows::Keep::copy_with_children(Children children) const {
     auto access = CurrentAccess::get();
     return NodeFactory<Keep>::make(access, std::move(condition), Children(children.begin()+1, children.end()));
 }
-std::string MergeRows::Keep::arg_string(size_t max_fields) const {
+std::string MergeRows::Keep::arg_string(int32_t max_fields) const {
     const auto actual_children = children();
     return expressions_string(Children(actual_children.begin(), actual_children.end()), max_fields);
 }
@@ -87,7 +87,7 @@ Expression::Ptr MergeRows::Split::copy_with_children(Children children) const {
     return NodeFactory<Split>::make(access, std::move(condition), Children(children.begin()+1, middle), Children(middle, children.end()));
 }
 bool MergeRows::Split::same_parameters(const Expression &e) const { return fields_.get<0>() == static_cast<const Split &>(e).fields_.get<0>(); }
-std::string MergeRows::Split::arg_string(size_t max_fields) const {
+std::string MergeRows::Split::arg_string(int32_t max_fields) const {
     const auto actual_children = children();
     return expressions_string(Children(actual_children.begin(), actual_children.end()), max_fields);
 }
@@ -212,7 +212,7 @@ size_t MergeRows::parameter_hash() const {
     for (const auto &e : expression_arguments()) hash ^= e->hash_code() + (hash << 6) + (hash >> 2);
     hash ^= fields_.get<2>().size() + (fields_.get<3>().size() << 4); return hash;
 }
-std::string MergeRows::arg_string(size_t max_fields) const { const auto attributes = output(); return expressions_string(Expressions(attributes.begin(), attributes.end()), max_fields); }
-std::string MergeRows::simple_string(size_t max_fields) const { return "MergeRows" + arg_string(max_fields); }
+std::string MergeRows::arg_string(int32_t max_fields) const { const auto attributes = output(); return expressions_string(Expressions(attributes.begin(), attributes.end()), max_fields); }
+std::string MergeRows::simple_string(int32_t max_fields) const { return "MergeRows" + arg_string(max_fields); }
 MergeRows::JsonFields MergeRows::json_fields() const { return {{"checkCardinality", check_cardinality() ? "true" : "false"}, {"matchedCount", std::to_string(fields_.get<2>().size())}, {"notMatchedCount", std::to_string(fields_.get<3>().size())}, {"notMatchedBySourceCount", std::to_string(fields_.get<4>().size())}}; }
 } // namespace lemo::catalyst

@@ -52,7 +52,7 @@ SparkPlan::Ptr BroadcastExchangeExec::do_canonicalize() const {
     auto access = catalyst::CurrentAccess::get();
     return catalyst::NodeFactory<BroadcastExchangeExec>::make(access, mode()->canonicalized(), child()->canonicalized());
 }
-std::string BroadcastExchangeExec::arg_string(size_t fields) const {
+std::string BroadcastExchangeExec::arg_string(int32_t fields) const {
     const auto name = catalyst::CurrentAccess::get().cast<const catalyst::IdentityBroadcastMode>(mode())
         ? "IdentityBroadcastMode" : "BroadcastMode";
     return std::string(name) + ", " + Exchange::arg_string(fields);

@@ -36,7 +36,7 @@ public:
     std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
     catalyst::AttributeSet references() const override { return child()->output_set(); }
     std::string node_name() const override { return phase()==FullOuterStage::NumberBuild?"FullOuterBuildRows":"FullOuterMatchedIds"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return std::to_string(unsigned(phase())); }
     JsonFields json_fields() const override { return {{"phase",std::to_string(unsigned(phase()))}}; }
 protected:

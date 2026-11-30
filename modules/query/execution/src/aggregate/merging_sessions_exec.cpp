@@ -129,7 +129,7 @@ size_t MergingSessionsExec::parameter_hash() const {
     append(std::hash<int32_t>{}(initial_input_buffer_offset())); append(sequence_hash(result_expressions()));
     return hash;
 }
-std::string MergingSessionsExec::arg_string(size_t max_fields) const {
+std::string MergingSessionsExec::arg_string(int32_t max_fields) const {
     return "groups=" + Base::field("", as_expressions(grouping_expressions()), max_fields) + ", session=" +
         (session_expression() ? session_expression()->simple_string(max_fields) : "null");
 }

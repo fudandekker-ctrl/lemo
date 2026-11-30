@@ -49,7 +49,7 @@ class SpecialFrameBoundary : public UnevaluableExpression<LeafExpression> {
 public:
     duckdb::LogicalType data_type() const final { return duckdb::LogicalType::SQLNULL; }
     bool nullable() const final { return false; }
-    std::string arg_string(size_t) const final { return {}; }
+    std::string arg_string(int32_t) const final { return {}; }
     std::string code_arguments() const final { return {}; }
     JsonFields json_fields() const final { return {}; }
 protected:
@@ -124,7 +124,7 @@ private:
 public:
     UnspecifiedFrame(PlanningOwnerAccess &access, GCArgs &&args) noexcept : LeafLike(access, std::move(args.origin), std::move(args.children)) {}
     std::string node_name() const override { return "UnspecifiedFrame"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -180,7 +180,7 @@ public:
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "SpecifiedWindowFrame"; }
     std::string sql() const override;
-    std::string arg_string(size_t) const override { return sql(); }
+    std::string arg_string(int32_t) const override { return sql(); }
     std::string code_arguments() const override { return sql(); }
     JsonFields json_fields() const override { return {{"frameType", quote_json(frame_type().sql())}, {"nativeRowsAllowEmpty", native_rows_allow_empty() ? "true" : "false"}, {"nativeRangeSemantics", native_range_semantics() ? "true" : "false"}}; }
 protected:
@@ -245,7 +245,7 @@ public:
     PlanningBorrow<const WindowSpecDefinition> with_native_binding(NativeRangeFrameBinding) const;
     std::string node_name() const override { return "WindowSpecDefinition"; }
     std::string sql() const override;
-    std::string arg_string(size_t) const override { return sql(); }
+    std::string arg_string(int32_t) const override { return sql(); }
     std::string code_arguments() const override { return sql(); }
     JsonFields json_fields() const override { return {{"partitionCount", std::to_string(partition_spec().size())}, {"orderCount", std::to_string(order_spec().size())}}; }
 protected:
@@ -272,7 +272,7 @@ public:
     duckdb::LogicalType data_type() const override { throw std::logic_error("unresolved window: dataType"); }
     bool nullable() const override { throw std::logic_error("unresolved window: nullable"); }
     std::string node_name() const override { return "UnresolvedWindowExpression"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields) + ',' + window_spec().name; }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields) + ',' + window_spec().name; }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"windowSpec", quote_json(window_spec().name)}}; }
 protected:
@@ -301,7 +301,7 @@ public:
     static bool expression_to_ignore_nulls(const Expression &, const std::string &source);
     std::string node_name() const override { return "WindowExpression"; }
     std::string sql() const override { return window_function()->sql() + " OVER " + window_spec()->sql(); }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ' ' + right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields) + ' ' + right()->simple_string(fields); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
 protected:

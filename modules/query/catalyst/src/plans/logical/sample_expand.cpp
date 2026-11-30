@@ -33,7 +33,7 @@ Sample::GCArgs Sample::prepare(PlanningOwnerAccess &access,double lower,double u
     return {std::move(origin),std::move(children),{lower,upper,replacement,seed}};
 }
 Sample::Sample(PlanningOwnerAccess &access,GCArgs &&args) noexcept:UnaryNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
-std::string Sample::arg_string(size_t) const {
+std::string Sample::arg_string(int32_t) const {
     std::ostringstream out; out << std::setprecision(17) << lower_bound() << ',' << upper_bound() << ',' << with_replacement() << ',' << seed();
     return out.str();
 }
@@ -128,13 +128,13 @@ size_t Expand::parameter_hash() const {
     for (const auto &row : projections()) { combine(hash, row.size()); for (const auto &e : row) combine(hash, e->hash_code()); }
     for (const auto &a : output()) combine(hash, a->hash_code()); return hash;
 }
-std::string Expand::arg_string(size_t fields) const {
+std::string Expand::arg_string(int32_t fields) const {
     std::string text = "["; size_t seen = 0;
     for (const auto &row : projections()) {
-        if (seen == fields) { if (seen) text += ','; text += "..."; break; }
+        if (seen == lemo::catalyst::diagnostic_field_count(fields)) { if (seen) text += ','; text += "..."; break; }
         if (seen++) text += ','; text += '[';
-        for (size_t i = 0; i < row.size() && i < fields; ++i) { if (i) text += ','; text += row[i]->simple_string(fields); }
-        if (row.size() > fields) text += "..."; text += ']';
+        for (size_t i = 0; i < row.size() && i < lemo::catalyst::diagnostic_field_count(fields); ++i) { if (i) text += ','; text += row[i]->simple_string(fields); }
+        if (row.size() > lemo::catalyst::diagnostic_field_count(fields)) text += "..."; text += ']';
     }
     return text + ']';
 }

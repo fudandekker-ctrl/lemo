@@ -405,7 +405,7 @@ public:
     Attributes output()const override{return state()->output();}
     e::CollectedPlanResult::Ptr run(e::QueryExecutionSession::Ptr session)const override{return state()->run(session);}
     std::string node_name()const override{return "FixtureCommand";}
-    std::string arg_string(size_t)const override{return "fixture-args";}
+    std::string arg_string(int32_t)const override{return "fixture-args";}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *v)const override{LeafRunnableCommand::Trace(v);v->Trace(state_);}

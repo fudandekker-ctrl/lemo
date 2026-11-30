@@ -46,7 +46,7 @@ public:
     PlanningBorrow<const UnresolvedRelation> require_write_privileges(const std::vector<TableWritePrivilege> &) const;
     PlanningBorrow<const UnresolvedRelation> clear_write_privileges() const;
     std::string node_name() const override { return "UnresolvedRelation"; }
-    std::string arg_string(size_t) const override { return table_name() + (is_streaming()?", streaming=true":""); }
+    std::string arg_string(int32_t) const override { return table_name() + (is_streaming()?", streaming=true":""); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:

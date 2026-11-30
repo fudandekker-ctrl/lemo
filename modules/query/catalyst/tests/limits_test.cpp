@@ -59,7 +59,7 @@ public:
     c::Statistics compute_stats(const c::StatisticsOptions&)const override{++stats_calls();return statistics();}
     c::DistinctKeys distinct_keys(const c::DistinctKeyOptions&o)const override{++key_calls();return o.propagate_distinct_keys_enabled?keys():c::DistinctKeys{};}
     std::string node_name()const override{return "LimitSourceFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
     int &bound_calls()const{return fields_.get<1>();}

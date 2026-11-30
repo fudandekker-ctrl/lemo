@@ -263,7 +263,7 @@ std::string SparkPlan::format_field(const std::string &name, const Attributes &a
     for (size_t i = 0; i < attributes.size(); ++i) { if (i) result += ", "; result += attributes[i]->simple_string(); }
     return result + ']';
 }
-std::string LeafExecNode::verbose_string_with_operator_id(size_t max_fields) const {
+std::string LeafExecNode::verbose_string_with_operator_id(int32_t max_fields) const {
     const auto arguments = arg_string(max_fields);
     return "\n" + formatted_node_name() + "\n" + format_field("Output", output()) + "\n" +
         (arguments.empty() ? "" : "Arguments: " + arguments + "\n");
@@ -273,12 +273,12 @@ std::optional<std::pair<SparkPlan::Ptr, SparkPlan::Ptr>> UnaryExecNode::unapply(
     if (!plan || plan->children().size() != 1) return {};
     return std::make_pair(plan, plan->children()[0]);
 }
-std::string UnaryExecNode::verbose_string_with_operator_id(size_t max_fields) const {
+std::string UnaryExecNode::verbose_string_with_operator_id(int32_t max_fields) const {
     const auto arguments = arg_string(max_fields);
     return "\n" + formatted_node_name() + "\n" + format_field("Input", child()->output()) + "\n" +
         (arguments.empty() ? "" : "Arguments: " + arguments + "\n");
 }
-std::string BinaryExecNode::verbose_string_with_operator_id(size_t max_fields) const {
+std::string BinaryExecNode::verbose_string_with_operator_id(int32_t max_fields) const {
     const auto arguments = arg_string(max_fields);
     return "\n" + formatted_node_name() + "\n" + format_field("Left output", left()->output()) + "\n" + format_field("Right output", right()->output()) + "\n" +
         (arguments.empty() ? "" : "Arguments: " + arguments + "\n");

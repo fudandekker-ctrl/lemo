@@ -36,7 +36,7 @@ public:Supervisor(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Supervising
     P supervised()const{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
     Ptr with_transformed_supervised_plan(const std::function<Ptr(const Ptr&)> &f)const override{return make_node<Supervisor>(f(supervised()));}
     std::string node_name()const override{return "SupervisorFixture";}
-    std::string arg_string(size_t)const override{return supervised()->simple_string();}
+    std::string arg_string(int32_t)const override{return supervised()->simple_string();}
     std::string code_arguments()const override{return supervised()->as_code();}
     JsonFields json_fields()const override{return {};}
     std::vector<AnyPtr> inner_children()const override{return {supervised()};}

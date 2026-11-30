@@ -126,7 +126,7 @@ size_t ElementAt::parameter_hash() const {
     const auto fallback = default_value();
     return size_t(fail_on_error()) * 31 + (fallback ? fallback->hash_code() : 0);
 }
-std::string ElementAt::arg_string(size_t maximum) const {
+std::string ElementAt::arg_string(int32_t maximum) const {
     return left()->simple_string(maximum) + ", " + right()->simple_string(maximum) + ", " +
         (default_value() ? default_value()->simple_string(maximum) : "None") + ", " + (fail_on_error() ? "true" : "false");
 }

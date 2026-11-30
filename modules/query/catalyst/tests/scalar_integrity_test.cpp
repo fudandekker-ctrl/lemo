@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -28,7 +29,7 @@ public:
     OutputFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:OutputFixture(access,std::move(args.base)){}
     void Trace(cppgc::Visitor *v)const override{UnaryNode::Trace(v);fields_.Trace(v);}
     Attributes output()const override{return std::get<0>(values());}bool resolved()const override{return std::get<1>(fields_.get<0>());}
-    std::string node_name()const override{return "IntegrityOutputFixture";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "IntegrityOutputFixture";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return std::get<2>(values());}
@@ -59,7 +60,7 @@ private:
 public:
     CommandFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:CommandFixture(access,std::move(args.base)){}
     void Trace(cppgc::Visitor *v)const override{UnaryCommand::Trace(v);fields_.Trace(v);}
-    std::string node_name()const override{return "IntegrityCommandFixture";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "IntegrityCommandFixture";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{auto access=CurrentAccess::get();return FieldRead<Stored>::read(access,fields_.get<0>());}
@@ -282,6 +283,7 @@ void schema_and_reference_contracts() {
 
 } // namespace
 int main() {
+    lemo::test::initialize_planner_conf();
     try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){auto scalar=scalar_contracts();integrity_contracts();schema_and_reference_contracts();return scalar;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto scalar=access.borrow(root);check(scalar->data_type()==d::LogicalType::BOOLEAN && scalar->may_have_count_bug()==true && scalar->need_single_join()==false && scalar->hint() && *scalar->hint()==HintInfo{BROADCAST} && scalar->clone()->fast_equals(*scalar),"Root retains scalar plan, flags, hint and exact clone identity across frames");}); std::cout << "Scalar subquery and ExprId integrity contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

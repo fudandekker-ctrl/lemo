@@ -43,13 +43,13 @@ public:
     AttributeSet produced_attributes() const override { return AttributeSet(sequence_attr()); }
     Attributes output() const override { auto result = child()->output(); result.insert(result.begin(), sequence_attr()); return result; }
     std::string node_name() const override { return "AttachDistributedSequence"; }
-    std::string arg_string(size_t max_fields) const override {
+    std::string arg_string(int32_t max_fields) const override {
         const auto attrs = output(); std::string result = "[";
-        for (size_t i = 0; i < attrs.size() && i < max_fields; ++i) { if (i) result += ", "; result += attrs[i]->simple_string(max_fields); }
-        if (attrs.size() > max_fields) { if (max_fields) result += ", "; result += "... " + std::to_string(attrs.size() - max_fields) + " more fields"; }
+        for (size_t i = 0; i < attrs.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) { if (i) result += ", "; result += attrs[i]->simple_string(max_fields); }
+        if (attrs.size() > lemo::catalyst::diagnostic_field_count(max_fields)) { if (max_fields > 0) result += ", "; result += "... " + std::to_string(attrs.size() - lemo::catalyst::diagnostic_field_count(max_fields)) + " more fields"; }
         return result + "] Index: " + sequence_attr()->simple_string(max_fields);
     }
-    std::string simple_string(size_t max_fields = 25) const override { return node_name() + arg_string(max_fields); }
+    std::string simple_string(int32_t max_fields = 25) const override { return node_name() + arg_string(max_fields); }
     std::string code_arguments() const override { return sequence_attr()->as_code() + ',' + child()->as_code(); }
     JsonFields json_fields() const override { return {{"sequenceAttr", sequence_attr()->to_json()}}; }
 protected:

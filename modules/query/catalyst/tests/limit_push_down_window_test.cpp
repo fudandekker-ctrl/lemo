@@ -40,7 +40,7 @@ public:
     void Trace(cppgc::Visitor *v)const override{LeafNode::Trace(v);fields_.Trace(v);}
     Attributes output()const override{auto access=c::CurrentAccess::get();Attributes output;for(const auto &a:fields_.get<0>())output.push_back(access.local(a));return output;}
     std::string node_name()const override{return "UnknownRowsStatisticsFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:

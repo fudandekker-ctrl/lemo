@@ -30,9 +30,9 @@ LocalTableScanExec::GCArgs LocalTableScanExec::prepare(PlanningOwnerAccess &acce
 }
 LocalTableScanExec::LocalTableScanExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : LeafExecNode(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.fields))) {}
-std::string LocalTableScanExec::arg_string(size_t fields) const {
+std::string LocalTableScanExec::arg_string(int32_t fields) const {
     std::string result = row_count() == 0 ? "<empty>, [" : "[";
-    for (size_t i = 0; i < output().size() && i < fields; ++i) {
+    for (size_t i = 0; i < output().size() && i < lemo::catalyst::diagnostic_field_count(fields); ++i) {
         if (i) result += ',';
         result += output()[i]->simple_string(fields);
     }

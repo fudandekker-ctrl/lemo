@@ -35,7 +35,7 @@ public:
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::VARCHAR; }
     std::string node_name() const override { return "CurrentDatabase"; }
     std::string pretty_name() const override { return "current_schema"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -62,7 +62,7 @@ public:
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::VARCHAR; }
     std::string node_name() const override { return "CurrentCatalog"; }
     std::string pretty_name() const override { return "current_catalog"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -89,7 +89,7 @@ public:
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::VARCHAR; }
     std::string node_name() const override { return "CurrentUser"; }
     std::string pretty_name() const override { return get_tag_value(function_alias_tag).value_or("current_user"); }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

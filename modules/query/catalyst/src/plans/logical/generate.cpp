@@ -98,10 +98,10 @@ size_t Generate::parameter_hash() const {
     add(outer()); add(qualifier().has_value()); if (qualifier()) add(std::hash<std::string>{}(*qualifier()));
     for (const auto &a : generator_output()) add(a->hash_code()); return hash;
 }
-std::string Generate::arg_string(size_t fields) const {
+std::string Generate::arg_string(int32_t fields) const {
     std::string result = generator()->simple_string(fields) + ",[";
-    for (size_t i = 0; i < unrequired_child_index().size() && i < fields; ++i) { if (i) result += ','; result += std::to_string(unrequired_child_index()[i]); }
-    if (unrequired_child_index().size() > fields) result += "...";
+    for (size_t i = 0; i < unrequired_child_index().size() && i < lemo::catalyst::diagnostic_field_count(fields); ++i) { if (i) result += ','; result += std::to_string(unrequired_child_index()[i]); }
+    if (unrequired_child_index().size() > lemo::catalyst::diagnostic_field_count(fields)) result += "...";
     result += "],outer=" + std::string(outer() ? "true" : "false");
     if (qualifier()) result += ",qualifier=" + *qualifier();
     return result;

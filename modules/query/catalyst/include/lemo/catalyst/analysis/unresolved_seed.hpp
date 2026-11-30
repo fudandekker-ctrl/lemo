@@ -33,7 +33,7 @@ public:
     bool nullable() const override { throw std::logic_error("UnresolvedSeed nullable unavailable"); }
     duckdb::LogicalType data_type() const override { throw std::logic_error("UnresolvedSeed dataType unavailable"); }
     std::string node_name() const override { return "UnresolvedSeed"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

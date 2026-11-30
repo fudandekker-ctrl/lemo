@@ -27,9 +27,9 @@ const char *mode_name(WindowGroupLimitMode mode) {
     }
     throw std::invalid_argument("invalid WindowGroupLimit mode");
 }
-template<class Sequence> std::string show(const Sequence &expressions, size_t fields, bool json = false) {
+template<class Sequence> std::string show(const Sequence &expressions, int32_t fields, bool json = false) {
     std::string result = "[";
-    for (size_t i = 0; i < std::min(fields, expressions.size()); ++i) {
+    for (size_t i = 0; i < std::min(lemo::catalyst::diagnostic_field_count(fields), expressions.size()); ++i) {
         if (i) result += ',';
         result += json ? expressions[i]->to_json() : expressions[i]->simple_string(fields);
     }
@@ -103,7 +103,7 @@ size_t WindowGroupLimitExec::parameter_hash() const {
     for (const auto &expression : expression_arguments()) result = result * 31 + expression->hash_code();
     return result;
 }
-std::string WindowGroupLimitExec::arg_string(size_t fields) const {
+std::string WindowGroupLimitExec::arg_string(int32_t fields) const {
     return show(partition_spec(), fields) + ", " + show(order_spec(), fields) + ", " + rank_like_function()->simple_string(fields) +
         ", " + std::to_string(limit()) + ", " + mode_name(mode());
 }

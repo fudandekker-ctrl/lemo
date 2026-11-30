@@ -62,8 +62,8 @@ public:
     AttributeSet references() const override;
     void Trace(cppgc::Visitor *) const override;
     std::string node_name() const override { return "MergeRows"; }
-    std::string simple_string(size_t max_fields = 25) const override;
-    std::string arg_string(size_t) const override;
+    std::string simple_string(int32_t max_fields = 25) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -100,7 +100,7 @@ public:
     std::vector<Children> outputs() const final { return {output()}; }
     void Trace(cppgc::Visitor *visitor) const override { Instruction::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "Keep"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -125,7 +125,7 @@ public:
     Ptr condition() const final { return child(); }
     std::vector<Children> outputs() const final { return {}; }
     std::string node_name() const override { return "Discard"; }
-    std::string arg_string(size_t max_fields) const override { return child()->simple_string(max_fields); }
+    std::string arg_string(int32_t max_fields) const override { return child()->simple_string(max_fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -151,7 +151,7 @@ public:
     std::vector<Children> outputs() const final { return {output(), other_output()}; }
     void Trace(cppgc::Visitor *visitor) const override { Instruction::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "Split"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:

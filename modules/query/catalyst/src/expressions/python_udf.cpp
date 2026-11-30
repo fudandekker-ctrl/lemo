@@ -35,7 +35,7 @@ AttributePtr PythonUDF::result_attribute() const {
     return NodeFactory<AttributeReference>::make(access, sql(), data_type(), true,
         Metadata{}, result_id(), std::vector<std::string>{}, type_annotations());
 }
-std::string PythonUDF::simple_string(size_t fields) const {
+std::string PythonUDF::simple_string(int32_t fields) const {
     std::string result = name() + "(";
     bool first = true;
     for (auto child : children()) {

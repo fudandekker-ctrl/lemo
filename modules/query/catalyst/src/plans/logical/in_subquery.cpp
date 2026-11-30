@@ -165,7 +165,7 @@ size_t InSubquery::parameter_hash() const {
     return hash;
 }
 std::string InSubquery::sql() const { return "(" + value()->sql() + " IN (" + query()->sql() + "))"; }
-std::string InSubquery::arg_string(size_t fields) const { return value()->simple_string(fields) + " IN (" + query()->simple_string(fields) + ")"; }
+std::string InSubquery::arg_string(int32_t fields) const { return value()->simple_string(fields) + " IN (" + query()->simple_string(fields) + ")"; }
 std::string InSubquery::code_arguments() const { return columns(this->values(), false) + ", " + query()->as_code(); }
 AnyTreeNode::JsonFields InSubquery::json_fields() const { return {{"valueCount", std::to_string(this->values().size())}, {"nativeBound", binding_matches_input() ? "true" : "false"}}; }
 } // namespace lemo::catalyst

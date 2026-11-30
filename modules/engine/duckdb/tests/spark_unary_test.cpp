@@ -38,7 +38,7 @@ public:
     c::PartitioningPtr output_partitioning()const override{auto access=c::CurrentAccess::get();return access.local(fields_.get<1>());}
     c::SortOrder::Ordering output_ordering()const override{auto access=c::CurrentAccess::get();return c::FieldRead<Order>::read(access,fields_.get<2>());}
     std::string node_name()const override{return "NativeInputFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:

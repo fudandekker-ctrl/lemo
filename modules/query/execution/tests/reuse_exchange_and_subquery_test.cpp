@@ -56,7 +56,7 @@ public:
     c::PlanningChildrenView<const e::SparkPlan> children() const override { return member_view(fields_.get<1>()); }
     Attributes output() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredAttrs>::read(access, fields_.get<3>()); }
     std::string node_name() const override { return fields_.get<0>(); }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { SparkPlan::Trace(visitor); fields_.Trace(visitor); }
@@ -110,7 +110,7 @@ public:
     Ptr child() const override { return c::CurrentAccess::get().local(fields_.get<0>().at(0)); }
     c::PlanningChildrenView<const e::SparkPlan> children() const override { return member_view(fields_.get<0>()); }
     std::string node_name() const override { return "Subquery"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -154,7 +154,7 @@ public:
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     bool nullable() const override { return true; }
     std::string node_name() const override { return "SubqueryExpression"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

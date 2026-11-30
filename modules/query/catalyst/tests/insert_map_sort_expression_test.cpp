@@ -57,7 +57,7 @@ public:
     d::LogicalType data_type() const override { return child()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
     std::string node_name() const override { return "SourceMapSortMarker"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -79,7 +79,7 @@ public:
     }
     TypeAnnotationsPtr type_annotations() const override { return TypeAnnotations::native_empty(data_type()); }
     std::string node_name() const override { return "SourceMapFromArraysMarker"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

@@ -86,7 +86,7 @@ std::string LogicalPlan::state_prefix() const {
     const auto prefix = QueryPlan<LogicalPlan>::state_prefix();
     return prefix.empty() && is_streaming() ? "~" : prefix;
 }
-std::string LogicalPlan::verbose_string_with_suffix(size_t fields) const {
+std::string LogicalPlan::verbose_string_with_suffix(int32_t fields) const {
     const auto &cached = cached_statistics();
     return QueryPlan<LogicalPlan>::verbose_string(fields) + (cached ? ", " + cached->to_string() : "");
 }

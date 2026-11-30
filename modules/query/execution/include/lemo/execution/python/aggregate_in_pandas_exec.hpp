@@ -59,7 +59,7 @@ public:
     Distributions required_child_distribution() const override;
     Orderings required_child_ordering() const override;
     std::string node_name() const override { return "AggregateInPandas"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }

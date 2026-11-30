@@ -37,11 +37,11 @@ public:
         return catalyst::CurrentAccess::get().local(fields_.get<0>());
     }
     Attributes output() const override { return {}; }
-    std::string simple_string(size_t max_fields = 25) const override {
+    std::string simple_string(int32_t max_fields = 25) const override {
         return to_explain()->simple_string(max_fields);
     }
     std::string node_name() const override { return "ExplainOnlySparkPlan"; }
-    std::string arg_string(size_t max_fields) const override { return to_explain()->simple_string(max_fields); }
+    std::string arg_string(int32_t max_fields) const override { return to_explain()->simple_string(max_fields); }
     std::string code_arguments() const override { return to_explain()->as_code(); }
     JsonFields json_fields() const override { return {{"toExplain", to_explain()->to_json()}}; }
     void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); }

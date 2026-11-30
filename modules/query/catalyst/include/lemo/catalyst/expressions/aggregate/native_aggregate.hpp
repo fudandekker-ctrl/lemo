@@ -75,7 +75,7 @@ public:
     BufferAttributes input_agg_buffer_attributes() const override;
     std::string node_name() const override { return "NativeAggregateFunction"; }
     std::string pretty_name() const override { return definition()->name(); }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:

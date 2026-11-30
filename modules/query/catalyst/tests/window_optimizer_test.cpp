@@ -38,7 +38,7 @@ public:
     native::LogicalType data_type() const override { return child()->data_type(); }
     bool nullable() const override { return true; }
     std::string node_name() const override { return "WindowFunctionFixture"; }
-    std::string arg_string(size_t fields) const override { return label() + ',' + child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return label() + ',' + child()->simple_string(fields); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
 protected:

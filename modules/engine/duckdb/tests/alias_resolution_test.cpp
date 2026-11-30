@@ -35,7 +35,7 @@ public:
     bool resolved() const override { return ready_; }
     d::LogicalType element_schema() const override { return d::LogicalType::STRUCT({{"g", d::LogicalType::INTEGER}}); }
     std::string node_name() const override { return "GeneratorFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

@@ -31,12 +31,12 @@ MultiAlias::Prepared MultiAlias::prepare(PlanningOwnerAccess &access, Ptr child,
     std::vector<cppgc::Member<const Expression>> children{access.member(child)};
     return {{std::move(origin), Fields(std::make_tuple(std::move(children), std::move(names)))}};
 }
-std::string MultiAlias::simple_string(size_t fields) const {
+std::string MultiAlias::simple_string(int32_t fields) const {
     auto result = child()->simple_string(fields) + " AS (";
     for (size_t i = 0; i < names().size(); ++i) { if (i) result += ", "; result += names()[i]; }
     return result + ')';
 }
-std::string MultiAlias::arg_string(size_t) const { return names_json(names()); }
+std::string MultiAlias::arg_string(int32_t) const { return names_json(names()); }
 std::string MultiAlias::code_arguments() const { return child()->as_code() + ", " + names_json(names()); }
 AnyTreeNode::JsonFields MultiAlias::json_fields() const { return {{"child", child()->to_json()}, {"names", names_json(names())}}; }
 bool MultiAlias::same_parameters(const Expression &other) const { return names() == static_cast<const MultiAlias &>(other).names(); }

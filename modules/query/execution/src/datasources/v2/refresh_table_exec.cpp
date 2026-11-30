@@ -30,7 +30,7 @@ std::string RefreshTableExec::catalog_display_name() const {
     auto plugin = catalyst::CurrentAccess::get().cast<const catalyst::CatalogPlugin>(catalog());
     return plugin ? plugin->name() : "TableCatalog";
 }
-std::string RefreshTableExec::arg_string(size_t) const {
+std::string RefreshTableExec::arg_string(int32_t) const {
     return catalog_display_name() + ", " + ident()->to_string() + ", " + refresh_cache()->to_string();
 }
 SparkPlan::JsonFields RefreshTableExec::json_fields() const {

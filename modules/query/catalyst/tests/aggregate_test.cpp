@@ -44,8 +44,8 @@ public:
     BufferAttributes agg_buffer_attributes()const override{return std::get<1>(values());}
     BufferAttributes input_agg_buffer_attributes()const override{return std::get<2>(values());}
     std::string node_name()const override{return "AggregateFunctionFixture";}
-    std::string arg_string(size_t fields)const override{const auto args=children();std::string s;for(size_t i=0;i<std::min(fields,args.size());++i){if(i)s+=", ";s+=args[i]->simple_string(fields);}return s;}
-    std::string code_arguments()const override{return arg_string(children().size());}
+    std::string arg_string(int32_t fields)const override{const auto args=children();std::string s;for(size_t i=0;i<std::min(lemo::catalyst::diagnostic_field_count(fields),args.size());++i){if(i)s+=", ";s+=args[i]->simple_string(fields);}return s;}
+    std::string code_arguments()const override{return arg_string(INT32_MAX);}
     JsonFields json_fields()const override{return {};}
 protected:
     bool same_parameters(const c::Expression&e)const override{return ready()==static_cast<const Function&>(e).ready();}
@@ -68,7 +68,7 @@ public:
     std::optional<int64_t>max_rows_per_partition()const override{return 3;}
     c::DistinctKeys distinct_keys(const c::DistinctKeyOptions&o)const override{return o.propagate_distinct_keys_enabled?keys():c::DistinctKeys{};}
     std::string node_name()const override{return "AggregateSourceFixture";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}
     Ptr copy_with_expressions(Expressions)const override{return copy_with_children({});}
@@ -91,7 +91,7 @@ public:
     c::PlanningChildrenView<const c::Expression>children()const override{return member_view(fields_.get<1>());}
     bool nullable()const override{return true;}d::LogicalType data_type()const override{return d::LogicalType::BIGINT;}
     std::string node_name()const override{return "EmbeddedAggregateFixture";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     bool same_parameters(const c::Expression&e)const override{return plan()->fast_equals(*static_cast<const Embedded&>(e).plan());}
     size_t parameter_hash()const override{return plan()->hash_code();}
@@ -148,6 +148,14 @@ auto aggregate_node(){
     auto a=make<c::AttributeReference>("a",d::LogicalType::BOOLEAN),b=make<c::AttributeReference>("b",d::LogicalType::INTEGER);
     auto source=make<Source>(Attrs{a,b});auto aggregate_expression=function({b})->to_aggregate_expression();auto result=make<c::Alias>(aggregate_expression,"s");
     auto hint=make<Hint>();auto grouped=make<c::Aggregate>(c::LogicalPlan::Expressions{a},c::Aggregate::AggregateList{a,result},source,hint);
+    const auto rendered_key = a->simple_string(INT32_MAX);
+    check(grouped->code_arguments().find("[" + rendered_key + "], [" + rendered_key + ", ") == 0,
+        "Aggregate code arguments retain grouping and output fields after signed budget migration");
+    auto deduplicate = make<c::Deduplicate>(Attrs{a}, source);
+    auto within_watermark = make<c::DeduplicateWithinWatermark>(Attrs{a}, source);
+    check(deduplicate->code_arguments().find("[" + rendered_key + "],") == 0 &&
+        within_watermark->code_arguments().find("[" + rendered_key + "],") == 0,
+        "both Deduplicate code argument paths retain keys rather than narrowing an unlimited budget to -1");
     check(grouped->resolved()&&grouped->output()[1]->expr_id()==result->expr_id()&&grouped->metadata_output().empty(),"Aggregate resolves descriptions, preserves output identity and hides metadata");
     check(grouped->max_rows()==20&&grouped->max_rows_per_partition()==20&&!grouped->group_only()&&grouped->has_own_pattern(c::TreePattern::AGGREGATE),"grouped bounds and aggregate classification");
     auto global=make<c::Aggregate>(c::LogicalPlan::Expressions{},c::Aggregate::AggregateList{result},source);

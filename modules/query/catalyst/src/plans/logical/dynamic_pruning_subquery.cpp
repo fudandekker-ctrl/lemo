@@ -85,7 +85,7 @@ size_t DynamicPruningSubquery::parameter_hash() const {
     if (hint()) add(std::hash<std::string>{}(hint()->to_string()));
     return hash;
 }
-std::string DynamicPruningSubquery::arg_string(size_t fields) const {
+std::string DynamicPruningSubquery::arg_string(int32_t fields) const {
     return "dynamicpruning#" + std::to_string(expr_id().id) + " " + child()->simple_string(fields);
 }
 } // namespace lemo::catalyst

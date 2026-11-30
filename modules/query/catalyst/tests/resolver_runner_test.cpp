@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/resolver/resolver_runner.hpp"
 #include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
 #include "lemo/catalyst/analysis/unresolved_relation.hpp"
@@ -151,6 +152,7 @@ void failure_boundaries() {
 }
 }
 int main() {
+    lemo::test::initialize_planner_conf();
     try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &) {
         AnalysisContext::with_new_analysis_context([] {context_cleanup_and_checks();validation_precedes_postprocessing();failure_boundaries();});
     });std::cout<<"ResolverRunner contracts passed\n";return 0;}

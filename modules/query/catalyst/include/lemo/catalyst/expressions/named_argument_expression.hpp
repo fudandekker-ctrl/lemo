@@ -31,7 +31,7 @@ public:
     duckdb::LogicalType data_type() const override { return value()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return value()->type_annotations(); }
     std::string node_name() const override { return "NamedArgumentExpression"; }
-    std::string arg_string(size_t max_fields) const override { return key() + " => " + value()->simple_string(max_fields); }
+    std::string arg_string(int32_t max_fields) const override { return key() + " => " + value()->simple_string(max_fields); }
     std::string code_arguments() const override { return quote_json(key()) + ',' + value()->as_code(); }
     JsonFields json_fields() const override { return {{"key", quote_json(key())}, {"value", value()->to_json()}}; }
 protected:

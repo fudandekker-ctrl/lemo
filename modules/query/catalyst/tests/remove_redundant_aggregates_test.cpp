@@ -43,7 +43,7 @@ class Volatile final:public UnaryExpression{
 public:Volatile(PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryExpression(access,std::move(args.origin),std::move(args.children)){}
     d::LogicalType data_type()const override{return child()->data_type();}bool nullable()const override{return true;}
     bool deterministic()const override{return false;}bool foldable()const override{return false;}
-    std::string node_name()const override{return "VolatileFixture";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "VolatileFixture";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:Ptr copy_with_children(Children c)const override{return make<Volatile>(c.at(0));}
     bool same_parameters(const Expression&)const override{return true;}size_t parameter_hash()const override{return 0;}

@@ -140,11 +140,11 @@ std::string Range::to_sql() const {
         std::to_string(start())+", "+std::to_string(end())+", "+std::to_string(step())+
         (num_slices()?", "+std::to_string(*num_slices()):"")+")";
 }
-std::string Range::simple_string(size_t) const {
+std::string Range::simple_string(int32_t) const {
     return "Range ("+std::to_string(start())+", "+std::to_string(end())+", step="+std::to_string(step())+
         (num_slices()?", splits=Some("+std::to_string(*num_slices())+")":"")+")";
 }
-std::string Range::arg_string(size_t) const {
+std::string Range::arg_string(int32_t) const {
     return std::to_string(start()) + ", " + std::to_string(end()) + ", step=" + std::to_string(step()) +
         (num_slices() ? ", splits=" + std::to_string(*num_slices()) : "");
 }

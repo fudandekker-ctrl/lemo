@@ -79,9 +79,9 @@ public:
     }
     bool throwable() const override { return true; } // Zero step/row-domain errors remain demand-driven.
     std::string node_name() const override { return "NativeIntegerSeries"; }
-    std::string arg_string(size_t max_fields) const override {
+    std::string arg_string(int32_t max_fields) const override {
         std::string result=ordinality()?"ordinality=true;":"";
-        for(size_t i=0;i<children().size() && i<max_fields;++i){if(i)result+=",";result+=children()[i]->simple_string(max_fields);}
+        for(size_t i=0;i<children().size() && i< lemo::catalyst::diagnostic_field_count(max_fields);++i){if(i)result+=",";result+=children()[i]->simple_string(max_fields);}
         return result;
     }
     std::string code_arguments() const override { return arg_string(3); }

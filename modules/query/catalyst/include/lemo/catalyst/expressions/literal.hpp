@@ -32,8 +32,8 @@ public:
     bool foldable() const override { return true; }
     bool nullable() const override { return stored_value().IsNull(); }
     std::string node_name() const override { return "Literal"; }
-    std::string simple_string(size_t = 25) const override { return stored_value().ToString(); }
-    std::string arg_string(size_t) const override { return stored_value().ToString(); }
+    std::string simple_string(int32_t = 25) const override { return stored_value().ToString(); }
+    std::string arg_string(int32_t) const override { return stored_value().ToString(); }
     std::string sql() const override { return stored_value().ToSQLString(); }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;

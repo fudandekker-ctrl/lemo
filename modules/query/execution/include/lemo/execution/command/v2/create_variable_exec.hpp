@@ -38,7 +38,7 @@ public:
     bool replace() const { return fields_.get<2>(); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "CreateVariable"; }
-    std::string arg_string(size_t fields) const override { return resolved_identifier()->simple_string(fields) + ", " + default_expr()->simple_string(fields) + (replace() ? ", true" : ", false"); }
+    std::string arg_string(int32_t fields) const override { return resolved_identifier()->simple_string(fields) + ", " + default_expr()->simple_string(fields) + (replace() ? ", true" : ", false"); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"resolvedIdentifier", resolved_identifier()->to_json()}, {"defaultExpr", default_expr()->to_json()}, {"replace", replace() ? "true" : "false"}}; }
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }

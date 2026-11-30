@@ -20,9 +20,9 @@
 #include "lemo/sql/internal/sql_conf.hpp"
 namespace lemo::execution::python {
 namespace {
-template<class Sequence> std::string show(const Sequence &values, size_t fields, bool json = false) {
+template<class Sequence> std::string show(const Sequence &values, int32_t fields, bool json = false) {
     std::string result = "[";
-    for (size_t i = 0; i < std::min(fields, values.size()); ++i) {
+    for (size_t i = 0; i < std::min(lemo::catalyst::diagnostic_field_count(fields), values.size()); ++i) {
         if (i) result += ',';
         result += json ? values[i]->to_json() : values[i]->simple_string(fields);
     }
@@ -89,7 +89,7 @@ size_t WindowInPandasExec::parameter_hash() const {
     for (auto expression : expression_arguments()) hash = hash * 31U + expression->hash_code();
     return hash;
 }
-std::string WindowInPandasExec::arg_string(size_t fields) const {
+std::string WindowInPandasExec::arg_string(int32_t fields) const {
     return show(window_expressions(), fields) + ", " + show(partition_spec(), fields) + ", " + show(order_spec(), fields);
 }
 SparkPlan::JsonFields WindowInPandasExec::json_fields() const {

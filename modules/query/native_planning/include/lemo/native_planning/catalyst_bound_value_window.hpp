@@ -68,7 +68,7 @@ public:
     }
     std::string node_name() const override { return "BoundValueWindow"; }
     std::string pretty_name() const override { return function_name(); }
-    std::string arg_string(size_t) const override { return function_name(); }
+    std::string arg_string(int32_t) const override { return function_name(); }
     std::string code_arguments() const override { return quote_json(function_name()); }
     JsonFields json_fields() const override {
         return {{"function",quote_json(function_name())},{"semanticSource",quote_json("postgresql-17.4")},

@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/optimizer/rewrite_predicate_subquery.hpp"
 #include "lemo/catalyst/optimizer/pullup_correlated_predicates.hpp"
@@ -116,4 +117,5 @@ void joins_and_aggregates(Fixture&f){
  rejects([&]{f.rewrite(nullptr);},"null plan rejected");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){duckdb::DuckDB db(nullptr);Fixture f(lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db)));filters(f);value_contexts(f);joins_and_aggregates(f);});std::cout<<"Predicate subquery source mechanisms and native qualification passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){
+    lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){duckdb::DuckDB db(nullptr);Fixture f(lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db)));filters(f);value_contexts(f);joins_and_aggregates(f);});std::cout<<"Predicate subquery source mechanisms and native qualification passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

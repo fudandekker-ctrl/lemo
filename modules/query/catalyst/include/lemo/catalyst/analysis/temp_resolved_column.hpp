@@ -39,7 +39,7 @@ public:
     bool nullable() const override { return child()->nullable(); }
     AttributeSet references() const override { return {}; }
     std::string node_name() const override { return "TempResolvedColumn"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields)+", hasTried="+(has_tried()?"true":"false"); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields)+", hasTried="+(has_tried()?"true":"false"); }
     std::string code_arguments() const override { return child()->as_code()+","+(has_tried()?"true":"false"); }
     JsonFields json_fields() const override {
         std::string parts="[";for(size_t i=0;i<name_parts().size();++i){if(i)parts+=',';parts+=quote_json(name_parts()[i]);}

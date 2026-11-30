@@ -49,7 +49,7 @@ public:
     c::PartitioningPtr output_partitioning()const override{auto access=c::CurrentAccess::get();return access.local(fields_.get<1>());}
     void Trace(cppgc::Visitor *visitor)const override{LeafExecNode::Trace(visitor);fields_.Trace(visitor);}
     std::string node_name() const override { return "NativeBoundaryFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -76,7 +76,7 @@ public:
     UnknownUnary(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryExecNode(access,std::move(args.base)){}
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "UnknownUnaryFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

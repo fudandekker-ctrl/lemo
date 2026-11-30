@@ -27,18 +27,18 @@ SetCatalogAndNamespaceExec::GCArgs SetCatalogAndNamespaceExec::prepare(PlanningO
     return {capture_origin(), prepare_children(access, {}), prepare_session(access, session),
         {access.member(catalog_manager), std::move(catalog_name), std::move(namespace_parts)}};
 }
-std::string SetCatalogAndNamespaceExec::arg_string(size_t max_fields) const {
+std::string SetCatalogAndNamespaceExec::arg_string(int32_t max_fields) const {
     std::string result = "CatalogManager, " + (catalog_name() ? "Some(" + *catalog_name() + ')' : "None") + ", ";
     if (!namespace_parts()) return result + "None";
     result += "Some([";
     const auto &parts = *namespace_parts();
-    for (size_t i = 0; i < parts.size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < parts.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
         result += parts[i];
     }
-    if (parts.size() > max_fields) {
-        if (max_fields) result += ", ";
-        result += "... " + std::to_string(parts.size() - max_fields) + " more fields";
+    if (parts.size() > lemo::catalyst::diagnostic_field_count(max_fields)) {
+        if (max_fields > 0) result += ", ";
+        result += "... " + std::to_string(parts.size() - lemo::catalyst::diagnostic_field_count(max_fields)) + " more fields";
     }
     return result + "])";
 }

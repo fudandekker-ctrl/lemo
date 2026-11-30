@@ -71,7 +71,7 @@ public:
     const WriteFilesOptions &options() const { return fields_.get<3>(); }
     const TablePartitionSpec &static_partitions() const { return fields_.get<4>(); }
     std::string node_name() const override { return "WriteFiles"; }
-    std::string arg_string(size_t maximum) const override { return child()->simple_string(maximum); }
+    std::string arg_string(int32_t maximum) const override { return child()->simple_string(maximum); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
@@ -112,7 +112,7 @@ public:
     const WriteFilesOptions &options() const { return fields_.get<3>(); }
     const TablePartitionSpec &static_partitions() const { return fields_.get<4>(); }
     std::string node_name() const override { return "WriteFiles"; }
-    std::string arg_string(size_t maximum) const override { return child()->simple_string(maximum); }
+    std::string arg_string(int32_t maximum) const override { return child()->simple_string(maximum); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { WriteFilesExecBase::Trace(visitor); fields_.Trace(visitor); }

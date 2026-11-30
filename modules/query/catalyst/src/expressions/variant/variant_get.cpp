@@ -51,7 +51,7 @@ size_t VariantGet::parameter_hash() const {
     return data_type().Hash() ^ type_annotations_hash(type_annotations()) ^ size_t(fail_on_error()) ^
         (time_zone_id() ? std::hash<std::string>{}(*time_zone_id()) : 0);
 }
-std::string VariantGet::arg_string(size_t fields) const {
+std::string VariantGet::arg_string(int32_t fields) const {
     return child()->simple_string(fields) + ", " + path()->simple_string(fields) + ", " + data_type().ToString() +
         ", " + (fail_on_error() ? "true" : "false") + ", " + time_zone_id().value_or("None");
 }

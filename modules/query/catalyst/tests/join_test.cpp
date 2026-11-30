@@ -42,7 +42,7 @@ public:
     Attrs metadata_output()const override{return std::get<2>(values());}
     std::optional<int64_t>max_rows()const override{return std::get<1>(values());}
     std::string node_name()const override{return "JoinSourceFixture";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}
     Ptr copy_with_expressions(Expressions)const override{return copy_with_children({});}

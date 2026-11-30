@@ -99,7 +99,7 @@ public:
     explicit NativeExec(std::shared_ptr<Context> context) : context_(std::move(context)) {}
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "NativeRDDMetadataExec"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     mutable int calls = 0;

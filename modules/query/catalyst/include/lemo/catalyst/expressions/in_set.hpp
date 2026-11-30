@@ -103,8 +103,8 @@ public:
     std::optional<NativeInBinding> native_binding() const { const auto &b = fields_.get<2>(); return b ? std::optional<NativeInBinding>(b->get()) : std::nullopt; }
     execution::PlanningBorrow<const InSet> with_native_binding(NativeInBinding) const;
     std::string node_name() const override { return "InSet"; }
-    std::string arg_string(size_t fields) const override;
-    std::string simple_string(size_t fields = 25) const override { return arg_string(fields); }
+    std::string arg_string(int32_t fields) const override;
+    std::string simple_string(int32_t fields = 25) const override { return arg_string(fields); }
     std::string sql() const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;

@@ -40,7 +40,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const { UnresolvedLeafNode::Trace(visitor); fields_.Trace(visitor); }
     bool expressions_resolved() const;
     std::string node_name() const override { return "UnresolvedInlineTable"; }
-    std::string arg_string(size_t) const override { return "rows=" + std::to_string(fields_.get<1>().size()); }
+    std::string arg_string(int32_t) const override { return "rows=" + std::to_string(fields_.get<1>().size()); }
     std::string code_arguments() const override { return arg_string(0); }
     JsonFields json_fields() const override { return {{"rowCount", std::to_string(fields_.get<1>().size())}}; }
 protected:

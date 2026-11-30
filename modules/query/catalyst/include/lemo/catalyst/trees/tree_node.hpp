@@ -24,6 +24,8 @@
 #include "lemo/catalyst/trees/planning_children_view.hpp"
 #include "lemo/catalyst/trees/planning_tags.hpp"
 #include <bitset>
+#include <cstdint>
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
@@ -41,6 +43,68 @@
 namespace lemo::catalyst {
 using execution::PlanningOwnerAccess;
 using execution::CurrentAccess;
+
+// Synchronous java.util.ArrayList[Boolean] rendering argument. This is not a
+// planning field: it owns only nullable Boolean cells and retains list identity.
+class TreeStringLastChildren final {
+public:
+    using Ptr = std::shared_ptr<TreeStringLastChildren>;
+    int32_t size() const noexcept { return static_cast<int32_t>(values_.size()); }
+    std::optional<bool> get(int32_t index) const { return values_.at(checked_index(index)); }
+    void set(int32_t index, std::optional<bool> value) { values_.at(checked_index(index)) = value; }
+    void add(std::optional<bool> value) {
+        if (values_.size() == static_cast<size_t>(INT32_MAX)) throw std::length_error("tree rendering list capacity");
+        values_.push_back(value);
+        ++modifications_;
+    }
+    void remove(int32_t index) {
+        const auto offset = checked_index(index);
+        values_.erase(values_.begin() + offset);
+        ++modifications_;
+    }
+    uint32_t modifications() const noexcept { return modifications_; }
+private:
+    size_t checked_index(int32_t index) const {
+        if (index < 0 || index >= size()) throw std::out_of_range("tree rendering list index");
+        return static_cast<size_t>(index);
+    }
+    std::vector<std::optional<bool>> values_;
+    uint32_t modifications_ = 0;
+};
+
+// A copied handle retains the same callable target when the caller rebinds its
+// variable during append. No planning graph, callback registry or GC field is
+// introduced; lvalue functors are borrowed only for the synchronous call.
+class TreeStringAppendFunction final {
+    using Function = std::function<void(const std::string &)>;
+public:
+    TreeStringAppendFunction() = default;
+    TreeStringAppendFunction(std::nullptr_t) noexcept {}
+    template<class F, std::enable_if_t<
+        std::is_invocable_r_v<void, F &, const std::string &> &&
+        !std::is_same_v<std::decay_t<F>, TreeStringAppendFunction>, int> = 0>
+    TreeStringAppendFunction(F &&function) {
+        if constexpr (std::is_lvalue_reference_v<F> && std::is_class_v<std::decay_t<F>> &&
+                      !std::is_same_v<std::decay_t<F>, Function>)
+            function_ = std::make_shared<const Function>(std::ref(function));
+        else function_ = std::make_shared<const Function>(std::forward<F>(function));
+    }
+    void operator()(const std::string &part) const {
+        if (!function_) throw std::bad_function_call();
+        (*function_)(part);
+    }
+private:
+    std::shared_ptr<const Function> function_;
+};
+
+// A source Int remains signed until the actual sequence-take operation. Never
+// use this for forwarding a child's maxFields argument or the truncation test.
+inline size_t diagnostic_field_count(int32_t max_fields) noexcept {
+    return max_fields > 0 ? static_cast<size_t>(max_fields) : 0;
+}
+inline bool diagnostic_fields_truncated(size_t size, int32_t max_fields) noexcept {
+    return max_fields < 0 || size > static_cast<size_t>(max_fields);
+}
 
 // Type-erased diagnostics allow a LogicalPlan's inner child to be a physical
 // plan. Ordinary traversal and rewriting remain in TreeNode<BaseType>.
@@ -73,23 +137,49 @@ public:
     Origin origin() const { return origin_; }
     virtual std::string node_name() const = 0;
     virtual std::string class_name() const { return node_name(); }
-    virtual std::string arg_string(size_t max_fields) const = 0;
+    virtual std::string arg_string(int32_t max_fields) const = 0;
     virtual std::string code_arguments() const = 0;
     virtual JsonFields json_fields() const = 0; // Field values are compiler-owned JSON, never row data.
     virtual std::vector<AnyPtr> display_children() const = 0;
     virtual std::vector<AnyPtr> inner_children() const { return {}; }
     virtual size_t hash_code() const = 0;
-    virtual std::string simple_string(size_t max_fields = 25) const {
+    virtual std::string simple_string(int32_t max_fields = 25) const {
         const auto args = arg_string(max_fields);
         return node_name() + (args.empty() ? "" : " " + args);
     }
     virtual std::string simple_string_with_node_id() const { return simple_string(); }
-    virtual std::string verbose_string(size_t max_fields) const { return simple_string(max_fields); }
-    virtual std::string verbose_string_with_suffix(size_t max_fields) const { return verbose_string(max_fields); }
+    virtual std::string verbose_string(int32_t max_fields) const { return simple_string(max_fields); }
+    virtual std::string verbose_string_with_suffix(int32_t max_fields) const { return verbose_string(max_fields); }
     std::string as_code() const;
-    std::string tree_string(bool verbose = true, bool suffix = false, size_t max_fields = 25,
+    using TreeStringAppend = TreeStringAppendFunction;
+    using LastChildren = TreeStringLastChildren::Ptr;
+    // The default reads SQLConf at this call, independently of node lifetime.
+    std::string tree_string(bool verbose = true, bool suffix = false) const;
+    std::string tree_string(bool verbose, bool suffix, int32_t max_fields,
                             bool print_node_id = false,
-                            size_t maximum_length = static_cast<size_t>(std::numeric_limits<int32_t>::max()) - 15) const;
+                            std::optional<size_t> maximum_length = std::nullopt) const;
+    virtual void tree_string(TreeStringAppend append, bool verbose, bool add_suffix,
+                             int32_t max_fields, bool print_operator_id) const;
+    // Prefer callback dispatch for callable arguments, including noncapturing
+    // lambdas that would otherwise also be convertible to the bool facade.
+    template<class Append, std::enable_if_t<
+        std::is_invocable_r_v<void, Append &, const std::string &> &&
+        !std::is_same_v<std::decay_t<Append>, TreeStringAppend>, int> = 0>
+    void tree_string(Append &&append, bool verbose, bool add_suffix,
+                     int32_t max_fields, bool print_operator_id) const {
+        const TreeStringAppend stable(std::forward<Append>(append));
+        tree_string(stable, verbose, add_suffix, max_fields, print_operator_id);
+    }
+    virtual void generate_tree_string(int32_t depth, LastChildren last_children,
+                                      TreeStringAppend append, bool verbose,
+                                      std::string prefix, bool add_suffix,
+                                      int32_t max_fields, bool print_node_id, int32_t indent = 0) const;
+    // C++ cannot place default arguments before mandatory maxFields/printNodeId.
+    void generate_tree_string(int32_t depth, LastChildren last_children,
+                               TreeStringAppend append, bool verbose,
+                               int32_t max_fields, bool print_node_id, int32_t indent = 0) const {
+        generate_tree_string(depth, last_children, append, verbose, "", false, max_fields, print_node_id, indent);
+    }
     std::string numbered_tree_string() const;
     AnyPtr node_numbered(int64_t number) const;
     std::string to_json() const;
@@ -155,8 +245,6 @@ protected:
         return ineffective_ && ineffective_->test(static_cast<size_t>(rule.value()));
     }
 private:
-    void generate_tree_string(size_t depth, std::vector<bool> &last, std::ostream &output,
-                              bool verbose, bool suffix, size_t fields, bool print_id) const;
     const Origin origin_;
     mutable std::mutex metadata_mutex_;
     mutable std::unique_ptr<PlanningTagMap> tags_;

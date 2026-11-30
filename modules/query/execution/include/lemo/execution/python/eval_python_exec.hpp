@@ -25,7 +25,7 @@ public:
     Attributes output() const override;
     catalyst::AttributeSet produced_attributes() const override;
     EvalInputLayout input_layout() const;
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { UnaryExecNode::Trace(visitor); fields_.Trace(visitor); }
@@ -90,7 +90,7 @@ public:
     Attributes output() const override;
     catalyst::AttributeSet produced_attributes() const override;
     EvalInputLayout input_layout() const;
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { UnaryExecNode::Trace(visitor); fields_.Trace(visitor); }

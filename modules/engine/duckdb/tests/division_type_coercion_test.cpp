@@ -59,7 +59,7 @@ class TypeProbe final:public LeafExpression {
 public:
     TypeProbe(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafExpression(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     d::LogicalType data_type()const override{++reads()->value;if(fields_.get<2>())throw std::runtime_error("right type failure");return fields_.get<0>().get();}
-    bool nullable()const override{return false;}std::string node_name()const override{return "TypeProbe";}std::string arg_string(size_t)const override{return {};}
+    bool nullable()const override{return false;}std::string node_name()const override{return "TypeProbe";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *visitor)const override{LeafExpression::Trace(visitor);fields_.Trace(visitor);}
 protected:

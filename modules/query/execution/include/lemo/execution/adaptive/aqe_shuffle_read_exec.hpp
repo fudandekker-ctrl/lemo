@@ -47,7 +47,7 @@ public:
     metric::SQLMetricMap metrics(SparkContext &) const;
     void send_driver_metrics(SparkContext &) const;
     std::string node_name() const override { return "AQEShuffleRead"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override {

@@ -67,7 +67,7 @@ Expression::Ptr TransformValues::copy_with_children(Children children) const {
     if (children.size() != 2) throw std::invalid_argument("TransformValues child arity");
     return NodeFactory<TransformValues>::make(access, children[0], children[1]);
 }
-std::string TransformValues::arg_string(size_t fields) const {
+std::string TransformValues::arg_string(int32_t fields) const {
     return argument()->simple_string(fields) + ", " + function()->simple_string(fields);
 }
 std::string TransformValues::code_arguments() const {

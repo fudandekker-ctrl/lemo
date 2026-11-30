@@ -18,7 +18,7 @@ public:
     Attributes output()const override{auto access=lemo::execution::CurrentAccess::get();return FieldRead<std::vector<cppgc::Member<const Attribute>>>::read(access,fields_.get<0>());}
     Statistics stats(const StatisticsOptions &options)const override{++fields_.get<2>();fields_.get<3>().push_back(options.cbo_enabled);if(fields_.get<4>())throw std::runtime_error("child facts failed");auto access=lemo::execution::CurrentAccess::get();return FieldRead<StatisticsStored>::read(access,fields_.get<1>());}
     std::string node_name()const override{return "CboSourceFixture";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     int reads()const{return fields_.get<2>();}const std::vector<bool> &flags()const{return fields_.get<3>();}void fail(bool value)const{fields_.get<4>()=value;}
 protected:
     Expressions expression_arguments()const override{return {};}
@@ -87,7 +87,7 @@ public:
     bool nullable()const override{return child()->nullable();}
     duckdb::LogicalType data_type()const override{return child()->data_type();}
     std::string node_name()const override{return "ConstantMetadataProbe";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:

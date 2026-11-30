@@ -71,7 +71,7 @@ public:
     AttributePtr output_obj_attr() const override { auto access = CurrentAccess::get(); return access.local(fields_.get<1>()); }
     void Trace(cppgc::Visitor *visitor) const override { ObjectProducingNode<UnaryNode>::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "DeserializeToObject"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -98,7 +98,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { ObjectConsumer::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override;
     std::string node_name() const override { return "SerializeFromObject"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -136,7 +136,7 @@ public:
     Attributes output() const override;
     bool deterministic() const override { return func()->deterministic() && UnaryNode::deterministic(); }
     std::string node_name() const override { return "AppendColumns"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -168,7 +168,7 @@ public:
     Expression::Ptr typed_condition(Expression::Ptr) const;
     bool deterministic() const override { return func()->deterministic() && UnaryNode::deterministic(); }
     std::string node_name() const override { return "TypedFilter"; }
-    std::string arg_string(size_t fields) const override { return func()->debug_name() + ", " + deserializer()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return func()->debug_name() + ", " + deserializer()->simple_string(fields); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"function", quote_json(func()->debug_name())}, {"deserializer", deserializer()->to_json()}}; }
     void Trace(cppgc::Visitor *v) const override { UnaryNode::Trace(v); fields_.Trace(v); }
@@ -201,7 +201,7 @@ public:
     Attributes output() const override;
     bool deterministic() const override { return func()->deterministic() && ObjectConsumer::deterministic(); }
     std::string node_name() const override { return "AppendColumnsWithObject"; }
-    std::string arg_string(size_t) const override { return func()->debug_name(); }
+    std::string arg_string(int32_t) const override { return func()->debug_name(); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"function", quote_json(func()->debug_name())}}; }
     void Trace(cppgc::Visitor *v) const override { ObjectConsumer::Trace(v); fields_.Trace(v); }

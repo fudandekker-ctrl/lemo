@@ -52,7 +52,7 @@ public:
     Value(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Base(access, std::move(std::get<0>(args)), std::move(std::get<1>(args))), value_(std::get<2>(args)) {}
     std::string node_name() const override { return "Value"; }
-    std::string arg_string(size_t) const override { return std::to_string(value_); }
+    std::string arg_string(int32_t) const override { return std::to_string(value_); }
     std::string code_arguments() const override { return std::to_string(value_); }
     JsonFields json_fields() const override { return {{"value", std::to_string(value_)}}; }
 protected:

@@ -75,7 +75,7 @@ public:
     catalyst::SortOrder::Ordering output_ordering() const override;
     bool supports_columnar() const override { return relation()->supports_columnar(local_self<FileSourceScanExec>()); }
     std::string node_name() const override { return "FileSourceScan"; }
-    std::string arg_string(size_t) const override { return table_identifier() ? table_identifier()->quoted_string() : ""; }
+    std::string arg_string(int32_t) const override { return table_identifier() ? table_identifier()->quoted_string() : ""; }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"disableBucketedScan", disable_bucketed_scan() ? "true" : "false"}}; }
     void Trace(cppgc::Visitor *) const override;

@@ -44,12 +44,12 @@ UnresolvedFunction::Prepared UnresolvedFunction::prepare(PlanningOwnerAccess &ac
         std::move(stored_filter), ignore_nulls, std::move(stored_orders), internal, std::move(stored_children)))}};
 }
 std::string UnresolvedFunction::pretty_name() const { return quote_resolution_name(name_parts()); }
-std::string UnresolvedFunction::arg_string(size_t fields) const {
+std::string UnresolvedFunction::arg_string(int32_t fields) const {
     std::string result = "'" + pretty_name() + '(' + (is_distinct() ? "distinct " : "");
-    for (size_t i = 0; i < std::min(fields, this->children().size()); ++i) { if (i) result += ", "; result += this->children()[i]->simple_string(fields); }
+    for (size_t i = 0; i < std::min(lemo::catalyst::diagnostic_field_count(fields), this->children().size()); ++i) { if (i) result += ", "; result += this->children()[i]->simple_string(fields); }
     return result + ')';
 }
-std::string UnresolvedFunction::code_arguments() const { return arg_string(this->children().size()); }
+std::string UnresolvedFunction::code_arguments() const { return arg_string(INT32_MAX); }
 UnresolvedFunction::JsonFields UnresolvedFunction::json_fields() const {
     std::string name = "[", args = "[", orders = "[";
     for (const auto &part : name_parts()) { if (name.size() > 1) name += ','; name += quote_json(part); }

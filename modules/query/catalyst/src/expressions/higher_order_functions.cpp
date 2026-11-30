@@ -234,7 +234,7 @@ PlanningBorrow<const HigherOrderFunction> ArrayAggregate::bind_internal(const Bi
     if (!merged || !finished) throw std::logic_error("native array aggregate lambda binder returned null");
     return NodeFactory<ArrayAggregate>::make(access, argument(), zero(), merged, finished);
 }
-std::string ArrayAggregate::arg_string(size_t limit) const {
+std::string ArrayAggregate::arg_string(int32_t limit) const {
     return argument()->simple_string(limit) + ", " + zero()->simple_string(limit) + ", " +
         merge()->simple_string(limit) + ", " + finish()->simple_string(limit);
 }

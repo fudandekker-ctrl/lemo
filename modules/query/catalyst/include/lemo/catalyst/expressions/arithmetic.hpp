@@ -42,7 +42,7 @@ public:
     bool nullable() const override { return true; }
     bool null_intolerant() const override { return true; }
     std::string node_name() const override { return "TryEval"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()}}; }
 protected:
@@ -81,7 +81,7 @@ public:
     bool foldable() const override;
     bool throwable() const override;
     bool null_intolerant() const override;
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -156,7 +156,7 @@ public:
     std::string node_name() const override { return "UnaryPositive"; }
     std::string pretty_name() const override { return "positive"; }
     std::string sql() const override { return "(+ " + child()->sql() + ')'; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
 protected:
@@ -200,7 +200,7 @@ public:
     bool throwable() const override;
     bool null_intolerant() const override;
     std::shared_ptr<const QueryContext> init_query_context() const override { return fail_on_error() ? origin().context() : nullptr; }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ' ' + symbol() + ' ' + right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields) + ' ' + symbol() + ' ' + right()->simple_string(fields); }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

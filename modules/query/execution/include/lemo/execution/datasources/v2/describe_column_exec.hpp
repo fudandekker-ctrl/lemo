@@ -45,7 +45,7 @@ public:
     bool is_extended() const { return fields_.get<2>(); }
     PlanningBorrow<const catalyst::Table> table() const { return catalyst::CurrentAccess::get().local(fields_.get<3>()); }
     std::string node_name() const override { return "DescribeColumn"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override {
         return {{"column", column()->to_json()}, {"isExtended", is_extended() ? "true" : "false"},

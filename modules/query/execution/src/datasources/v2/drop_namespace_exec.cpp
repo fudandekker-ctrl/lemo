@@ -27,16 +27,16 @@ DropNamespaceExec::GCArgs DropNamespaceExec::prepare(PlanningOwnerAccess &access
     return {capture_origin(), prepare_children(access, {}), prepare_session(access, session),
         {access.member(catalog), std::move(namespace_parts), if_exists, cascade}};
 }
-std::string DropNamespaceExec::arg_string(size_t max_fields) const {
+std::string DropNamespaceExec::arg_string(int32_t max_fields) const {
     std::string result = catalog()->name() + ", [";
     const auto &parts = namespace_parts();
-    for (size_t i = 0; i < parts.size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < parts.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
         result += parts[i];
     }
-    if (parts.size() > max_fields) {
-        if (max_fields) result += ", ";
-        result += "... " + std::to_string(parts.size() - max_fields) + " more fields";
+    if (parts.size() > lemo::catalyst::diagnostic_field_count(max_fields)) {
+        if (max_fields > 0) result += ", ";
+        result += "... " + std::to_string(parts.size() - lemo::catalyst::diagnostic_field_count(max_fields)) + " more fields";
     }
     return result + "], " + (if_exists() ? "true" : "false") + ", " + (cascade() ? "true" : "false");
 }

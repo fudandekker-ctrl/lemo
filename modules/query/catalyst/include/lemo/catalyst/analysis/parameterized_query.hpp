@@ -46,7 +46,7 @@ public:
     Expressions arg_values() const;
     void Trace(cppgc::Visitor *visitor) const { ParameterizedQuery::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "NameParameterizedQuery"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -73,7 +73,7 @@ public:
     Expressions args() const;
     void Trace(cppgc::Visitor *visitor) const { ParameterizedQuery::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "PosParameterizedQuery"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

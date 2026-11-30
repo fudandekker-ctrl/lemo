@@ -44,7 +44,7 @@ public:
     InputTypes input_types() const override;
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "ApplyFunctionExpression"; }
-    std::string arg_string(size_t) const override { return name(); }
+    std::string arg_string(int32_t) const override { return name(); }
     std::string code_arguments() const override { return name(); }
     JsonFields json_fields() const override { return {{"function",quote_json(name())}}; }
 protected:

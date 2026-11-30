@@ -56,7 +56,7 @@ public:
     bool null_intolerant() const override { return true; }
     std::string node_name() const override { return "MapSort"; }
     std::string pretty_name() const override { return "map_sort"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -96,7 +96,7 @@ public:
     bool null_intolerant() const override { return true; }
     std::string node_name() const override { return "MapFromArrays"; }
     std::string pretty_name() const override { return "map_from_arrays"; }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:

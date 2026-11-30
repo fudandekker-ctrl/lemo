@@ -37,7 +37,7 @@ public:
     Attrs output() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredAttrs>::read(access, fields_.get<0>()); }
     c::PartitioningPtr output_partitioning() const override { return c::CurrentAccess::get().local(fields_.get<1>()); }
     std::string node_name() const override { return "Input"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); }
@@ -78,7 +78,7 @@ public:
     Expressions left_keys() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredExprs>::read(access, std::get<0>(fields_.get<0>())); }
     Expressions right_keys() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredExprs>::read(access, std::get<1>(fields_.get<0>())); }
     bool is_skew_join() const override { return std::get<3>(fields_.get<0>()); }
-    std::string arg_string(size_t) const override { return join_type()->to_string(); }
+    std::string arg_string(int32_t) const override { return join_type()->to_string(); }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { ShuffledJoin::Trace(v); fields_.Trace(v); }

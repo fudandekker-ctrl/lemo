@@ -37,7 +37,7 @@ public:
     bool foldable()const override{return false;}
     duckdb::LogicalType data_type()const override{return child()->data_type();}
     std::string node_name()const override{return "SortFunctionFixture";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Ptr copy_with_children(Children children)const override{return make<Function>(children.at(0),stable());}
     bool same_parameters(const Expression&other)const override{return stable()==static_cast<const Function&>(other).stable();}

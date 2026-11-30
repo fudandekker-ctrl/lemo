@@ -38,7 +38,7 @@ public:
     const std::vector<std::string> &name_space() const { return fields_.get<2>(); }
     const std::optional<std::string> &pattern() const { return fields_.get<3>(); }
     std::string node_name() const override { return "ShowNamespaces"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }

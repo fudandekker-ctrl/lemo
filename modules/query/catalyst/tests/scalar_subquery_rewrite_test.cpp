@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
 #include "lemo/catalyst/optimizer/pullup_correlated_predicates.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -50,7 +51,7 @@ public:
  void Trace(cppgc::Visitor *v)const override{LeafNode::Trace(v);fields_.Trace(v);}
  Attributes output()const override{auto access=CurrentAccess::get();Attributes output;for(const auto &a:fields_.get<0>())output.push_back(access.local(a));return output;}
  std::string node_name()const override{return "UnknownRowsMetadataFixture";}
- std::string arg_string(size_t)const override{return {};}
+ std::string arg_string(int32_t)const override{return {};}
  std::string code_arguments()const override{return {};}
  JsonFields json_fields()const override{return {};}
 protected:
@@ -152,7 +153,8 @@ void aggregate_host_and_failures(Fixture&f){
  rejects([&]{f.rewrite(host(preannotated,input));},"actual native error during empty-input evaluation propagates");
 }
 }
-int main(){try{static_assert(!std::is_abstract_v<RewriteCorrelatedScalarSubquery>);duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
+int main(){
+    lemo::test::initialize_planner_conf();try{static_assert(!std::is_abstract_v<RewriteCorrelatedScalarSubquery>);duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
  lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){Fixture fixture(lease);single_and_duplicates(fixture);count_project_filter(fixture);having_and_wrappers(fixture);aggregate_host_and_failures(fixture);});
  std::cout<<"Correlated scalar rewrite and native empty-input contracts passed\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

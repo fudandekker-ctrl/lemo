@@ -136,7 +136,7 @@ size_t OrderedJoin::parameter_hash() const {
     const auto value = condition();
     return join_type()->hash_code() ^ (value ? (*value)->hash_code() + 1 : 0);
 }
-std::string OrderedJoin::arg_string(size_t fields) const {
+std::string OrderedJoin::arg_string(int32_t fields) const {
     const auto value = condition();
     return join_type()->to_string() + (value ? ", " + (*value)->simple_string(fields) : "");
 }

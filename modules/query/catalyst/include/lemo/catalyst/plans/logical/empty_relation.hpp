@@ -38,7 +38,7 @@ public:
     std::optional<int64_t> max_rows() const override { return 0; }
     std::optional<int64_t> max_rows_per_partition() const override { return 0; }
     std::string node_name() const override { return "EmptyRelation"; }
-    std::string arg_string(size_t fields) const override { return logical()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return logical()->simple_string(fields); }
     std::string code_arguments() const override { return logical()->as_code(); }
     JsonFields json_fields() const override { return {{"logical", logical()->to_json()}}; }
 protected:

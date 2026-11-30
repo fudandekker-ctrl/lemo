@@ -48,7 +48,7 @@ public:
         for (const auto &parameter : parameters()) parameters_sql.push_back(parameter->sql());
         return make_sql_string(parameters_sql);
     }
-    std::string arg_string(size_t fields) const override {
+    std::string arg_string(int32_t fields) const override {
         std::string result;
         const auto arguments = parameters();
         for (size_t i = 0; i < arguments.size(); ++i) {

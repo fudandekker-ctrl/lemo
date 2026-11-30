@@ -197,9 +197,9 @@ size_t InMemoryRelation::parameter_hash() const {
     hash=hash*31+builder->logical_plan()->hash_code();
     for(auto e:expression_arguments())hash=hash*31+e->hash_code();return hash;
 }
-std::string InMemoryRelation::arg_string(size_t max) const {
+std::string InMemoryRelation::arg_string(int32_t max) const {
     std::string result="[";const auto attributes=output();
-    for(size_t i=0;i<attributes.size()&&i<max;++i){if(i)result+=", ";result+=attributes[i]->simple_string(max);}
-    if(attributes.size()>max)result+=", ...";return result+"], "+cache_builder()->storage_level()->to_string();
+    for(size_t i=0;i<attributes.size()&&i< lemo::catalyst::diagnostic_field_count(max);++i){if(i)result+=", ";result+=attributes[i]->simple_string(max);}
+    if(attributes.size()> lemo::catalyst::diagnostic_field_count(max))result+=", ...";return result+"], "+cache_builder()->storage_level()->to_string();
 }
 }

@@ -41,7 +41,7 @@ public:
     int64_t read_batches() const {return scan_counters().read_batches();}
     std::vector<AnyPtr> inner_children() const override {return {relation()};}
     std::string node_name() const override;
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override {return arg_string(25);}
     JsonFields json_fields() const override {return {};}
     void Trace(cppgc::Visitor *v) const override {InMemoryTableScanLike::Trace(v);fields_.Trace(v);}

@@ -67,7 +67,7 @@ std::string RankingWindowFunction::sql() const {
     std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c) { return static_cast<char>(std::toupper(c)); });
     return name + (kind()==RankingWindowKind::NTile?"("+children()[0]->sql()+")":"()");
 }
-std::string RankingWindowFunction::arg_string(size_t fields) const {
+std::string RankingWindowFunction::arg_string(int32_t fields) const {
     std::string result;
     for (const auto &child : children()) { if (!result.empty()) result += ", "; result += child->simple_string(fields); }
     return result;

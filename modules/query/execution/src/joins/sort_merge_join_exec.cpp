@@ -76,11 +76,11 @@ size_t SortMergeJoinExec::parameter_hash() const {
     for (const auto &expression : expression_arguments()) hash = hash * 31 + expression->hash_code();
     return hash;
 }
-std::string SortMergeJoinExec::arg_string(size_t fields) const {
+std::string SortMergeJoinExec::arg_string(int32_t fields) const {
     std::string result = "[";
-    for (size_t i = 0; i < std::min(fields, left_keys().size()); ++i) { if (i) result += ", "; result += left_keys()[i]->simple_string(fields); }
+    for (size_t i = 0; i < std::min(lemo::catalyst::diagnostic_field_count(fields), left_keys().size()); ++i) { if (i) result += ", "; result += left_keys()[i]->simple_string(fields); }
     result += "], [";
-    for (size_t i = 0; i < std::min(fields, right_keys().size()); ++i) { if (i) result += ", "; result += right_keys()[i]->simple_string(fields); }
+    for (size_t i = 0; i < std::min(lemo::catalyst::diagnostic_field_count(fields), right_keys().size()); ++i) { if (i) result += ", "; result += right_keys()[i]->simple_string(fields); }
     result += "], " + join_type()->to_string();
 
     if (condition()) result += ", " + (*condition())->simple_string(fields);

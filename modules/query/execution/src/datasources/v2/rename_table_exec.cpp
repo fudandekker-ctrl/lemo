@@ -33,7 +33,7 @@ std::string RenameTableExec::catalog_display_name() const {
     auto plugin = catalyst::CurrentAccess::get().cast<const catalyst::CatalogPlugin>(catalog());
     return plugin ? plugin->name() : "TableCatalog";
 }
-std::string RenameTableExec::arg_string(size_t) const {
+std::string RenameTableExec::arg_string(int32_t) const {
     return catalog_display_name() + ", " + old_ident()->to_string() + ", " + new_ident()->to_string() + ", " +
         invalidate_cache()->to_string() + ", " + cache_table()->to_string();
 }

@@ -67,7 +67,7 @@ public:
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::DOUBLE; }
     std::string node_name() const override { return "MetadataRandomFixture"; }
-    std::string arg_string(size_t) const override { return std::to_string(fields_.get<0>()); }
+    std::string arg_string(int32_t) const override { return std::to_string(fields_.get<0>()); }
     std::string code_arguments() const override { return arg_string(0); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -93,7 +93,7 @@ public:MetaAggregate(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Aggregat
     bool is_ordering_mandatory() const override { return fields_.get<1>(); }
     bool is_distinct_supported() const override { return fields_.get<2>(); }
     std::string node_name() const override { return "MetadataAggregate"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -117,7 +117,7 @@ public:MetaWindowAggregate(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Ag
     BufferAttributes agg_buffer_attributes() const override { throw std::logic_error("window fixture has no state"); }
     BufferAttributes input_agg_buffer_attributes() const override { throw std::logic_error("window fixture has no state"); }
     std::string node_name() const override { return "WindowAggregateDescriptionFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

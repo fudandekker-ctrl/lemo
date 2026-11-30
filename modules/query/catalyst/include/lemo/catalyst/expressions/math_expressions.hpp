@@ -45,7 +45,7 @@ public:
         if (alias && *alias == symbol()) return "(" + left()->sql() + " " + symbol() + " " + right()->sql() + ")";
         return Expression::sql();
     }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
     JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
 protected:
@@ -107,7 +107,7 @@ public:
     bool throwable() const override;
     std::string pretty_name() const override;
     virtual std::string func_name() const;
-    std::string arg_string(size_t fields) const override { return pretty_name() + '(' + child()->simple_string(fields) + ')'; }
+    std::string arg_string(int32_t fields) const override { return pretty_name() + '(' + child()->simple_string(fields) + ')'; }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
@@ -640,7 +640,7 @@ public:
     bool throwable() const override;
     std::string node_name() const override { return "Bin"; }
     std::string pretty_name() const override { return "bin"; }
-    std::string arg_string(size_t fields) const override { return pretty_name() + '(' + child()->simple_string(fields) + ')'; }
+    std::string arg_string(int32_t fields) const override { return pretty_name() + '(' + child()->simple_string(fields) + ')'; }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
@@ -683,7 +683,7 @@ public:
     bool throwable() const override;
     std::string node_name() const override { return "Hex"; }
     std::string pretty_name() const override { return "hex"; }
-    std::string arg_string(size_t fields) const override { return pretty_name() + '(' + child()->simple_string(fields) + ')'; }
+    std::string arg_string(int32_t fields) const override { return pretty_name() + '(' + child()->simple_string(fields) + ')'; }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
@@ -727,7 +727,7 @@ public:
     bool throwable() const override;
     std::string node_name() const override { return "Factorial"; }
     std::string pretty_name() const override { return "factorial"; }
-    std::string arg_string(size_t fields) const override { return "factorial(" + child()->simple_string(fields) + ')'; }
+    std::string arg_string(int32_t fields) const override { return "factorial(" + child()->simple_string(fields) + ')'; }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
@@ -765,7 +765,7 @@ public:
     bool foldable() const override { return deterministic(); }
     bool throwable() const override;
     std::string pretty_name() const override { return kind() == LeafMathKind::EulerNumber ? "E" : "PI"; }
-    std::string arg_string(size_t) const override { return pretty_name() + "()"; }
+    std::string arg_string(int32_t) const override { return pretty_name() + "()"; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {{"nativeBound", binding_matches_input() ? "true" : "false"}}; }
 protected:
@@ -848,7 +848,7 @@ public:
     bool foldable() const override;
     bool throwable() const override;
     std::string pretty_name() const override { return get_tag_value(FUNC_ALIAS).value_or(binary_math_source_name(kind())); }
-    std::string arg_string(size_t fields) const override { return pretty_name() + '(' + left()->simple_string(fields) + ", " + right()->simple_string(fields) + ')'; }
+    std::string arg_string(int32_t fields) const override { return pretty_name() + '(' + left()->simple_string(fields) + ", " + right()->simple_string(fields) + ')'; }
     std::string code_arguments() const override { return left()->as_code() + ", " + right()->as_code(); }
     JsonFields json_fields() const override { return {{"left",left()->to_json()},{"right",right()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
@@ -969,7 +969,7 @@ public:
     std::shared_ptr<const QueryContext> init_query_context() const override { return ansi_enabled()?origin().context():nullptr; }
     std::string mode_string() const { return kind()==RoundKind::Round?"ROUND_HALF_UP":"ROUND_HALF_EVEN"; }
     std::string pretty_name() const override { return kind()==RoundKind::Round?"round":"bround"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields)+", "+scale()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields)+", "+scale()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code()+", "+scale()->as_code()+", "+(ansi_enabled()?"true":"false"); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"scale",scale()->to_json()},{"ansiEnabled",ansi_enabled()?"true":"false"},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:

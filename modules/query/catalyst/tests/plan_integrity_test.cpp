@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan_integrity.hpp"
 #include "lemo/catalyst/plans/logical/plan_helper.hpp"
 #include "lemo/catalyst/plans/logical/udtf.hpp"
@@ -45,7 +46,7 @@ public:
     BufferAttributes agg_buffer_attributes() const override { return {}; }
     BufferAttributes input_agg_buffer_attributes() const override { return {}; }
     std::string node_name() const override { return "MetadataAggregateFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -67,7 +68,7 @@ public:
     bool nullable() const override { return false; }
     d::LogicalType data_type() const override { return d::LogicalType::BOOLEAN; }
     std::string node_name() const override { return "MetadataNondeterministicFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -89,7 +90,7 @@ public:
     Attributes output()const override{return declared_output().value_or(child()->output());}
     bool resolved() const override { return ready(); }
     std::string node_name() const override { return "IntegrityNodeFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -116,7 +117,7 @@ public:
     void Trace(cppgc::Visitor *v)const override{Generator::Trace(v);fields_.Trace(v);}
     d::LogicalType element_schema() const override { return d::LogicalType::STRUCT({{"flag", d::LogicalType::BOOLEAN}}); }
     std::string node_name() const override { return "MetadataGeneratorFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -137,7 +138,7 @@ public:
     Attributes required_child_output() const override { return child()->output(); }
     Attributes result_attrs() const override { return result(); }
     std::string node_name() const override { return "MetadataUdtfFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -301,6 +302,7 @@ void location_and_chain(const ExprUtils::GroupingTypeCheck &types) {
 }
 } // namespace
 int main() {
+    lemo::test::initialize_planner_conf();
     try {
         d::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));
         lemo::execution::PlanningHeapHost host;host.invoke([lease](PlanningOwnerAccess &access){

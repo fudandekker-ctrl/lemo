@@ -32,8 +32,8 @@ public:
     virtual std::optional<catalyst::TableIdentifier> table_identifier() const = 0;
     virtual std::vector<PlanningRDD::Ptr> input_rdds() const = 0;
     std::string node_name() const override { return fields_.get<1>(); }
-    std::string simple_string(size_t max_fields = 25) const override;
-    std::string verbose_string_with_operator_id(size_t max_fields = 25) const override;
+    std::string simple_string(int32_t max_fields = 25) const override;
+    std::string verbose_string_with_operator_id(int32_t max_fields = 25) const override;
     void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
 protected:
     struct PreparedScan {

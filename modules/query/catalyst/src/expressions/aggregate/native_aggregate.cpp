@@ -61,9 +61,9 @@ duckdb::LogicalType NativeAggregateFunction::agg_buffer_schema() const {
 }
 AggregateFunction::BufferAttributes NativeAggregateFunction::agg_buffer_attributes() const { require_binding(); auto access = execution::CurrentAccess::get(); return FieldRead<StoredBuffers>::read(access, fields_.get<2>()); }
 AggregateFunction::BufferAttributes NativeAggregateFunction::input_agg_buffer_attributes() const { require_binding(); auto access = execution::CurrentAccess::get(); return FieldRead<StoredBuffers>::read(access, fields_.get<3>()); }
-std::string NativeAggregateFunction::arg_string(size_t max_fields) const {
+std::string NativeAggregateFunction::arg_string(int32_t max_fields) const {
     std::string result;
-    for (size_t index = 0; index < std::min(max_fields, children().size()); ++index) {
+    for (size_t index = 0; index < std::min(lemo::catalyst::diagnostic_field_count(max_fields), children().size()); ++index) {
         if (index) result += ", ";
         result += children()[index]->simple_string(max_fields);
     }

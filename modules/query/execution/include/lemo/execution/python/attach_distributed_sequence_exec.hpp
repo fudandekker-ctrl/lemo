@@ -41,8 +41,8 @@ public:
     catalyst::AttributeSet produced_attributes() const override { return catalyst::AttributeSet(sequence_attr()); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     std::string node_name() const override { return "AttachDistributedSequence"; }
-    std::string arg_string(size_t) const override;
-    std::string simple_string(size_t max_fields = 25) const override { return node_name() + arg_string(max_fields); }
+    std::string arg_string(int32_t) const override;
+    std::string simple_string(int32_t max_fields = 25) const override { return node_name() + arg_string(max_fields); }
     std::string code_arguments() const override { return sequence_attr()->as_code() + ',' + child()->as_code(); }
     JsonFields json_fields() const override { return {{"sequenceAttr", sequence_attr()->to_json()}}; }
     void cleanup_resources() const override;

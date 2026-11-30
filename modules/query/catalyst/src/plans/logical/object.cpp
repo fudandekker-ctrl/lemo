@@ -46,7 +46,7 @@ bool DeserializeToObject::same_parameters(const LogicalPlan &plan) const {
     return deserializer()->fast_equals(*other.deserializer()) && output_obj_attr()->fast_equals(*other.output_obj_attr());
 }
 size_t DeserializeToObject::parameter_hash() const { return deserializer()->hash_code() ^ (output_obj_attr()->hash_code() << 1); }
-std::string DeserializeToObject::arg_string(size_t fields) const { return deserializer()->simple_string(fields) + ", " + output_obj_attr()->simple_string(fields); }
+std::string DeserializeToObject::arg_string(int32_t fields) const { return deserializer()->simple_string(fields) + ", " + output_obj_attr()->simple_string(fields); }
 DeserializeToObject::JsonFields DeserializeToObject::json_fields() const {
     return {{"deserializer", deserializer()->to_json()}, {"outputObjAttr", output_obj_attr()->to_json()}, {"child", child()->to_json()}};
 }
@@ -97,9 +97,9 @@ SerializeFromObject::JsonFields SerializeFromObject::json_fields() const {
     for (size_t i = 0; i < values.size(); ++i) { if (i) text += ','; text += values[i]->to_json(); }
     return {{"serializer", text + ']'}, {"child", child()->to_json()}};
 }
-std::string SerializeFromObject::arg_string(size_t fields) const {
+std::string SerializeFromObject::arg_string(int32_t fields) const {
     std::string text; size_t index = 0;
-    for (const auto &expression : serializer()) { if (index++ == fields) { text += ", ..."; break; } if (index > 1) text += ", "; text += expression->simple_string(fields); }
+    for (const auto &expression : serializer()) { if (index++ == lemo::catalyst::diagnostic_field_count(fields)) { text += ", ..."; break; } if (index > 1) text += ", "; text += expression->simple_string(fields); }
     return text;
 }
 AppendColumns::GCArgs AppendColumns::prepare(PlanningOwnerAccess &access, NativeCallablePtr func,
@@ -169,7 +169,7 @@ size_t AppendColumns::parameter_hash() const {
     for (const auto &expression : serializer()) combine(expression->hash_code());
     return hash;
 }
-std::string AppendColumns::arg_string(size_t fields) const {
+std::string AppendColumns::arg_string(int32_t fields) const {
     return func()->debug_name() + ", " + argument_class().ToString() + ", " + deserializer()->simple_string(fields);
 }
 AppendColumns::JsonFields AppendColumns::json_fields() const {

@@ -17,6 +17,7 @@
 // Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // CheckAnalysis.scala checkAnalysis/checkAnalysis0/checkCollectedMetrics;
 // AnalysisErrorSuite.scala limit/offset and SPARK-48871 regression cases.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
@@ -71,7 +72,7 @@ public:MetadataAggregate(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Aggr
     BufferAttributes agg_buffer_attributes() const override { throw std::logic_error("metadata only"); }
     BufferAttributes input_agg_buffer_attributes() const override { throw std::logic_error("metadata only"); }
     std::string node_name() const override { return "MetadataAggregate"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -91,7 +92,7 @@ public:MetadataRandom(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Nondete
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     bool nullable() const override { return false; }
     std::string node_name() const override { return "MetadataRandom"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -105,7 +106,7 @@ class MetadataPair final : public BinaryExpression {
 public:MetadataPair(PlanningOwnerAccess &access,GCArgs &&args)noexcept:BinaryExpression(access,std::move(args.origin),std::move(args.children)){}
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     std::string node_name() const override { return "MetadataPair"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -122,7 +123,7 @@ public:MetadataOperator(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafN
     bool resolved() const override { return fields_.get<2>(); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "MetadataOperator"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -337,6 +338,7 @@ void metrics_and_nondeterminism(Fixture &f) {
 }
 } // namespace
 int main() {
+    lemo::test::initialize_planner_conf();
     try {
         lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){Fixture fixture;
         lifecycle_and_operator_checks(fixture);

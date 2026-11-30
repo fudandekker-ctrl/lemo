@@ -277,7 +277,7 @@ TypeCheckResult ConcatWs::check_input_data_types() const {
     if(!binding_matches_input())return {TypeCheckResult::Kind::Failure,"NATIVE_CONCAT_WS_NOT_BOUND",{}};
     return {};
 }
-std::string ConcatWs::arg_string(size_t fields) const {std::string text;for(const auto &child:children()){if(!text.empty())text+=", ";text+=child->simple_string(fields);}return text;}
+std::string ConcatWs::arg_string(int32_t fields) const {std::string text;for(const auto &child:children()){if(!text.empty())text+=", ";text+=child->simple_string(fields);}return text;}
 std::string ConcatWs::code_arguments() const {std::string text;for(const auto &child:children()){if(!text.empty())text+=',';text+=child->as_code();}return text;}
 AnyTreeNode::JsonFields ConcatWs::json_fields() const {std::string json="[";for(size_t i=0;i<children().size();++i){if(i)json+=',';json+=children()[i]->to_json();}return {{"children",json+']'}};}
 Right::GCArgs Right::prepare(PlanningOwnerAccess &access, Ptr str, Ptr len,

@@ -229,7 +229,7 @@ public:
     ShuffleSpecPtr create_shuffle_spec(const ClusteredDistribution &, ShuffleSpecOptions = {}) const override;
     Expression::Ptr partition_id_expression() const;
     std::string node_name() const override { return "HashPartitioning"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { HashPartitioningLike::Trace(visitor); fields_.Trace(visitor); }
@@ -262,7 +262,7 @@ public:
     int32_t num_partitions() const override { return static_cast<int32_t>(fields_.get<1>().size()); }
     ShuffleSpecPtr create_shuffle_spec(const ClusteredDistribution &, ShuffleSpecOptions = {}) const override;
     std::string node_name() const override { return "CoalescedHashPartitioning"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { HashPartitioningLike::Trace(visitor); fields_.Trace(visitor); }
@@ -292,7 +292,7 @@ public:
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     std::string node_name() const override { return "RangePartitioning"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { Unevaluable::Trace(visitor); Partitioning::Trace(visitor); fields_.Trace(visitor); }
@@ -324,7 +324,7 @@ public:
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     std::string node_name() const override { return "PartitioningCollection"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { Unevaluable::Trace(visitor); Partitioning::Trace(visitor); fields_.Trace(visitor); }

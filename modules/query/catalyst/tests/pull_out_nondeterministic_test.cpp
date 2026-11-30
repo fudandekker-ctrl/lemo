@@ -28,7 +28,7 @@ public:
     void Trace(cppgc::Visitor *v)const override{NondeterministicExpression<LeafExpression>::Trace(v);fields_.Trace(v);}
     bool nullable()const override{return false;}d::LogicalType data_type()const override{return d::LogicalType::DOUBLE;}
     std::string node_name()const override{return "MetadataRandomFixture";}
-    std::string arg_string(size_t)const override{return std::to_string(seed());}
+    std::string arg_string(int32_t)const override{return std::to_string(seed());}
     std::string code_arguments()const override{return arg_string(0);}JsonFields json_fields()const override{return {};}
 protected:
     bool same_parameters(const Expression &e)const override{return seed()==static_cast<const RandomFixture &>(e).seed();}
@@ -45,7 +45,7 @@ public:
     const std::string &name()const override{return fields_.get<0>();}bool deterministic()const override{return fields_.get<1>();}
     bool nullable()const override{return false;}d::LogicalType data_type()const override{return d::LogicalType::DOUBLE;}
     std::string node_name()const override{return "MetadataUserFunctionFixture";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     bool same_parameters(const Expression &e)const override{return deterministic()==static_cast<const UserFunctionFixture &>(e).deterministic();}
     size_t parameter_hash()const override{return deterministic();}
@@ -63,7 +63,7 @@ public:
     PlanningBorrow<const NamedExpression> new_instance()const override{return make_node<NamedRandom>(a()->with_expr_id(ExprId::new_expr_id()));}
     bool nullable()const override{return a()->nullable();}d::LogicalType data_type()const override{return a()->data_type();}
     std::string node_name()const override{return "MetadataNamedRandomFixture";}
-    std::string arg_string(size_t)const override{return name();}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return name();}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     bool same_parameters(const Expression &e)const override{return a()->fast_equals(*static_cast<const NamedRandom &>(e).a());}
     size_t parameter_hash()const override{return a()->hash_code();}
@@ -80,7 +80,7 @@ public:
     bool resolved()const override{return ready();}
     Attributes output()const override{auto attrs=child()->output();if(changed()&&!attrs.empty())attrs[0]=attrs[0]->with_name("different");if(copies())for(auto &a:attrs)a=a->with_name(a->name());return attrs;}
     std::string node_name()const override{return "NondeterministicUnaryFixture";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{auto access=CurrentAccess::get();return FieldRead<StoredExpressions>::read(access,fields_.get<0>());}
     P copy_with_expressions(Expressions e)const override{return make_node<UnaryFixture>(child(),std::move(e),ready(),changed(),copies());}
@@ -102,7 +102,7 @@ public:
     PlanningChildrenView<const Expression> children()const override{return member_view(fields_.get<0>());}
     bool deterministic()const override{return false;}d::LogicalType element_schema()const override{return d::LogicalType::STRUCT({});}
     std::string node_name()const override{return "MetadataDedicatedUdtfFixture";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     bool same_parameters(const Expression &)const override{return true;}size_t parameter_hash()const override{return 0;}
     Ptr copy_with_children(Children)const override{return make_node<UdtfFixture>();}

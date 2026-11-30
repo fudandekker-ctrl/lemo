@@ -57,7 +57,7 @@ RangePartitionBounds RangeExec::partition_bounds(int32_t partition) const {
     const catalyst::BigInt end = ((catalyst::BigInt(partition) + 1) * num_elements()) / num_slices() * step() + start();
     return {safe_margin(begin), safe_margin(end), step()};
 }
-std::string RangeExec::arg_string(size_t) const {
+std::string RangeExec::arg_string(int32_t) const {
     return std::to_string(start()) + ", " + std::to_string(end()) + ", step=" + std::to_string(step()) + ", splits=" + std::to_string(num_slices());
 }
 SparkPlan::Ptr RangeExec::copy_with_children(Children children) const {

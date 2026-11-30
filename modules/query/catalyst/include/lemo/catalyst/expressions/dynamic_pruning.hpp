@@ -36,7 +36,7 @@ public:
     DynamicPruningExpression(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Predicate<UnaryExpression>(access, std::move(args.origin), std::move(args.children)) {}
     std::string node_name() const override { return "DynamicPruningExpression"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()}}; }
 protected:

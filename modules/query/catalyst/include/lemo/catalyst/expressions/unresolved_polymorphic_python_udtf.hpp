@@ -41,7 +41,7 @@ public:
     duckdb::LogicalType element_schema() const override { throw std::logic_error("unresolved polymorphic UDTF: elementSchema"); }
     TypeAnnotationsPtr element_schema_annotations() const override { throw std::logic_error("unresolved polymorphic UDTF: elementSchema"); }
     std::string node_name() const override { return "UnresolvedPolymorphicPythonUDTF"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"name", quote_json(name())}}; }
     void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); }

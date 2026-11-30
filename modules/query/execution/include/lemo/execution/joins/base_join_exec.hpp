@@ -36,7 +36,7 @@ public:
     virtual Expressions left_keys() const = 0;
     virtual Expressions right_keys() const = 0;
     std::string simple_string_with_node_id() const override;
-    std::string verbose_string_with_operator_id(size_t max_fields = 25) const override;
+    std::string verbose_string_with_operator_id(int32_t max_fields = 25) const override;
 protected:
     BaseJoinExec(PlanningOwnerAccess &access, GCBase &&base) noexcept : BinaryExecNode(access, std::move(base)) {}
 };

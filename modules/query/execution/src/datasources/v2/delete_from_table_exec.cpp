@@ -31,18 +31,18 @@ std::string DeleteFromTableExec::table_display_name() const {
     auto value = catalyst::CurrentAccess::get().cast<const catalyst::Table>(table());
     return value ? value->name() : "SupportsDeleteV2";
 }
-std::string DeleteFromTableExec::arg_string(size_t max_fields) const {
+std::string DeleteFromTableExec::arg_string(int32_t max_fields) const {
     std::string result = table_display_name() + ", [";
     auto array = condition();
     const auto count = static_cast<size_t>(array->length());
-    for (size_t i = 0; i < count && i < max_fields; ++i) {
+    for (size_t i = 0; i < count && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
         auto predicate = array->apply(static_cast<int32_t>(i));
         result += predicate ? predicate->describe() : "null";
     }
-    if (count > max_fields) {
-        if (max_fields) result += ", ";
-        result += "... " + std::to_string(count - max_fields) + " more fields";
+    if (count > lemo::catalyst::diagnostic_field_count(max_fields)) {
+        if (max_fields > 0) result += ", ";
+        result += "... " + std::to_string(count - lemo::catalyst::diagnostic_field_count(max_fields)) + " more fields";
     }
     return result + "], " + refresh_cache()->to_string();
 }

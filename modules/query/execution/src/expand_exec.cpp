@@ -72,9 +72,9 @@ size_t ExpandExec::parameter_hash() const {
     size_t hash=output().size();for(const auto &projection:projections())hash=hash*31+projection.size();
     for(const auto &expression:expression_arguments())hash=hash*31+expression->hash_code();return hash;
 }
-std::string ExpandExec::arg_string(size_t fields) const {
-    std::string result;for(size_t i=0;i<std::min(fields,projections().size());++i){if(i)result+=", ";result+='[';
-        for(size_t j=0;j<std::min(fields,projections()[i].size());++j){if(j)result+=", ";result+=projections()[i][j]->simple_string(fields);}result+=']';}return result;
+std::string ExpandExec::arg_string(int32_t fields) const {
+    std::string result;for(size_t i=0;i<std::min(lemo::catalyst::diagnostic_field_count(fields),projections().size());++i){if(i)result+=", ";result+='[';
+        for(size_t j=0;j<std::min(lemo::catalyst::diagnostic_field_count(fields),projections()[i].size());++j){if(j)result+=", ";result+=projections()[i][j]->simple_string(fields);}result+=']';}return result;
 }
 PlanningRDD::Ptr ExpandExec::do_execute() const {
     auto access = catalyst::CurrentAccess::get();

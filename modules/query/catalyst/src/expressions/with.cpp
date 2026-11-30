@@ -40,7 +40,7 @@ CommonExpressionId CommonExpressionId::canonicalize(const CanonicalizationMap &i
     const auto found = ids.find(id);
     return found == ids.end() ? *this : CommonExpressionId(found->second, true);
 }
-std::string CommonExpressionDef::arg_string(size_t fields) const { return child()->simple_string(fields) + ", " + id_string(id()); }
+std::string CommonExpressionDef::arg_string(int32_t fields) const { return child()->simple_string(fields) + ", " + id_string(id()); }
 std::string CommonExpressionDef::code_arguments() const {
     return child()->as_code() + ", CommonExpressionId(" + std::to_string(id().id) + "," + (id().canonicalized ? "true" : "false") + ")";
 }
@@ -73,7 +73,7 @@ Expression::Ptr CommonExpressionRef::copy_with_children(Children children) const
     if (!children.empty()) throw std::invalid_argument("CommonExpressionRef leaf arity");
     return NodeFactory<CommonExpressionRef>::make(access, id(), data_type(), nullable(), type_annotations());
 }
-std::string CommonExpressionRef::arg_string(size_t) const {
+std::string CommonExpressionRef::arg_string(int32_t) const {
     return id_string(id()) + ", " + data_type().ToString() + ", " + (nullable() ? "true" : "false");
 }
 std::string CommonExpressionRef::code_arguments() const {
@@ -192,7 +192,7 @@ Expression::Ptr With::compute_canonicalized() const {
     }
     return NodeFactory<With>::make(access, std::move(body), std::move(definitions));
 }
-std::string With::arg_string(size_t fields) const {
+std::string With::arg_string(int32_t fields) const {
     std::string result = child()->simple_string(fields);
     for (const auto &definition : defs()) result += ", " + definition->simple_string(fields);
     return result;

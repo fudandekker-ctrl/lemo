@@ -71,7 +71,7 @@ public:
     Input(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafExecNode(access,std::move(args.base)),fields_(std::move(args.fields)){}
     Attributes output()const override{auto access=c::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
     c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
-    std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *visitor)const override{LeafExecNode::Trace(visitor);fields_.Trace(visitor);}
 protected:
@@ -132,7 +132,7 @@ class Unstable final:public c::UnaryExpression {
 public:
     Unstable(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryExpression(access,std::move(args.origin),std::move(args.children)){}
     bool deterministic()const override{return false;}d::LogicalType data_type()const override{return child()->data_type();}
-    std::string node_name()const override{return "VolatileFixture";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "VolatileFixture";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Ptr copy_with_children(Children children)const override{return planning_node<Unstable>(children.at(0));}bool same_parameters(const c::Expression &)const override{return true;}size_t parameter_hash()const override{return 0;}

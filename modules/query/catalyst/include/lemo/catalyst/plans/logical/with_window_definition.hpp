@@ -38,7 +38,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "WithWindowDefinition"; }
-    std::string arg_string(size_t) const override { return "definitions=" + std::to_string(fields_.get<0>().size()); }
+    std::string arg_string(int32_t) const override { return "definitions=" + std::to_string(fields_.get<0>().size()); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:

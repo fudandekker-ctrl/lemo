@@ -74,7 +74,7 @@ public:
     std::string pretty_name() const override { return "nth_value"; }
     using AggregateFunction::sql;
     std::string sql() const override;
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -114,7 +114,7 @@ public:
     std::string pretty_name() const override { return is_lead()?"lead":"lag"; }
     using AggregateFunction::sql;
     std::string sql() const override;
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *v) const override {

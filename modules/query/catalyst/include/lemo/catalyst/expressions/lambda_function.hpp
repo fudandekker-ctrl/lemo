@@ -39,9 +39,9 @@ public:
     NamedExpressionPtr new_instance() const override;
     bool resolved() const override { return false; }
     std::string node_name() const override { return "UnresolvedNamedLambdaVariable"; }
-    std::string simple_string(size_t = 25) const override { return "lambda '" + name(); }
+    std::string simple_string(int32_t = 25) const override { return "lambda '" + name(); }
     std::string sql() const override { return fields_.get<1>(); }
-    std::string arg_string(size_t) const override { return fields_.get<1>(); }
+    std::string arg_string(int32_t) const override { return fields_.get<1>(); }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     static std::string fresh_var_name(const std::string &);
@@ -88,8 +88,8 @@ public:
     AttributeSet references() const override;
     NamedExpressionPtr new_instance() const override;
     std::string node_name() const override { return "NamedLambdaVariable"; }
-    std::string simple_string(size_t = 25) const override;
-    std::string arg_string(size_t fields) const override { return simple_string(fields); }
+    std::string simple_string(int32_t = 25) const override;
+    std::string arg_string(int32_t fields) const override { return simple_string(fields); }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -125,7 +125,7 @@ public:
     bool nullable() const override { return function()->nullable(); }
     AttributeSet references() const override;
     std::string node_name() const override { return "LambdaFunction"; }
-    std::string arg_string(size_t fields) const override;
+    std::string arg_string(int32_t fields) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     static PlanningBorrow<const LambdaFunction> identity();

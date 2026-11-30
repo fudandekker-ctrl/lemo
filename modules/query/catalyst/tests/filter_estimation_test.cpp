@@ -23,7 +23,7 @@ public:
     Attributes output()const override{auto access=lemo::execution::CurrentAccess::get();return c::FieldRead<std::vector<cppgc::Member<const c::Attribute>>>::read(access,fields_.get<0>());}
     c::Statistics stats(const c::StatisticsOptions &options)const override{++fields_.get<2>();auto access=lemo::execution::CurrentAccess::get();return c::FieldRead<c::StatisticsStored>::read(access,fields_.get<1>());}
     std::string node_name()const override{return "FilterStatsSource";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     int reads()const{return fields_.get<2>();}
 protected:
     Expressions expression_arguments()const override{return {};}

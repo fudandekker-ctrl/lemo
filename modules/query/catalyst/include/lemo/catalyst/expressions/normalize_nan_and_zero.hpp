@@ -39,7 +39,7 @@ public:
     }
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "NormalizeNaNAndZero"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},
         {"nativeBound",binding_matches_input()?"true":"false"}}; }

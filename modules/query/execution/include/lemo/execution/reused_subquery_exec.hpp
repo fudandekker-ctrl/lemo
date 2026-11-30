@@ -37,10 +37,10 @@ public:
     Ptr child() const override { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     catalyst::AttributeSet produced_attributes() const override { return output_set(); }
     std::string node_name() const override { return "ReusedSubquery"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
-    std::string verbose_string_with_operator_id(size_t max_fields = 25) const override;
+    std::string verbose_string_with_operator_id(int32_t max_fields = 25) const override;
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;

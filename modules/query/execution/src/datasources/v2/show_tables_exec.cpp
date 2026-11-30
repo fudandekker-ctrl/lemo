@@ -33,7 +33,7 @@ ShowTablesExec::GCArgs ShowTablesExec::prepare(PlanningOwnerAccess &access, Quer
     return {std::move(base), prepared_session, Fields(std::make_tuple(std::move(stored), access.member(catalog),
         std::move(name_space), std::move(pattern)))};
 }
-std::string ShowTablesExec::arg_string(size_t) const {
+std::string ShowTablesExec::arg_string(int32_t) const {
     std::string parts = "[";
     for (const auto &part : name_space()) { if (parts.size() > 1) parts += ','; parts += quote_json(part); }
     return catalyst::CurrentAccess::get().cast<const catalyst::CatalogPlugin>(catalog())->name() +

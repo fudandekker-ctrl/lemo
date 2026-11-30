@@ -62,7 +62,7 @@ LogicalPlan::Ptr NameParameterizedQuery::copy_with_children(Children children) c
     auto access = CurrentAccess::get();
     return NodeFactory<NameParameterizedQuery>::make(access, children.at(0), arg_names(), arg_values());
 }
-std::string NameParameterizedQuery::arg_string(size_t) const { return names_json(arg_names())+", "+expr_code(arg_values()); }
+std::string NameParameterizedQuery::arg_string(int32_t) const { return names_json(arg_names())+", "+expr_code(arg_values()); }
 std::string NameParameterizedQuery::code_arguments() const { return child()->as_code()+','+arg_string(25); }
 LogicalPlan::JsonFields NameParameterizedQuery::json_fields() const { return {{"argNames",names_json(arg_names())},{"argValues",expr_json(arg_values())}}; }
 bool NameParameterizedQuery::same_parameters(const LogicalPlan &p) const {
@@ -101,7 +101,7 @@ LogicalPlan::Ptr PosParameterizedQuery::copy_with_children(Children children) co
     auto access = CurrentAccess::get();
     return NodeFactory<PosParameterizedQuery>::make(access, children.at(0), args());
 }
-std::string PosParameterizedQuery::arg_string(size_t) const { return expr_code(args()); }
+std::string PosParameterizedQuery::arg_string(int32_t) const { return expr_code(args()); }
 std::string PosParameterizedQuery::code_arguments() const { return child()->as_code()+','+arg_string(25); }
 LogicalPlan::JsonFields PosParameterizedQuery::json_fields() const { return {{"args",expr_json(args())}}; }
 bool PosParameterizedQuery::same_parameters(const LogicalPlan &p) const { return equal(args(), static_cast<const PosParameterizedQuery &>(p).args()); }

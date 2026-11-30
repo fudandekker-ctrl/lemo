@@ -77,7 +77,7 @@ Expression::Ptr SortOrder::copy_with_children(Children children) const {
     Children same_order(children.begin() + 1, children.end());
     return NodeFactory<SortOrder>::make(access, children[0], direction(), null_ordering(), std::move(same_order),native_binding());
 }
-std::string SortOrder::arg_string(size_t fields) const { return child()->simple_string(fields) + ' ' + direction().sql() + ' ' + null_ordering().sql(); }
+std::string SortOrder::arg_string(int32_t fields) const { return child()->simple_string(fields) + ' ' + direction().sql() + ' ' + null_ordering().sql(); }
 std::string SortOrder::code_arguments() const {
     std::string result = child()->as_code() + ',' + direction().sql() + ',' + null_ordering().sql() + ",[";
     for (size_t i = 1; i < this->children().size(); ++i) { if (i > 1) result += ','; result += this->children()[i]->as_code(); }

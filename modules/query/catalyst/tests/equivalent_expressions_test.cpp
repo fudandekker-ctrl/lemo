@@ -34,7 +34,7 @@ public:
     bool deterministic() const override { return !volatile_value() && child()->deterministic(); }
     d::LogicalType data_type() const override { return child()->data_type(); }
     std::string node_name() const override { return "CseProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

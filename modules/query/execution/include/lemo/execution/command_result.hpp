@@ -43,7 +43,7 @@ public:
     std::vector<AnyPtr> inner_children() const override { return {command_logical_plan()}; }
     Statistics compute_stats(const StatisticsOptions &) const override;
     std::string node_name() const override { return "CommandResult"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"rows", std::to_string(rows()->row_count())}}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafNode::Trace(visitor); fields_.Trace(visitor); }

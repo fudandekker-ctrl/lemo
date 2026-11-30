@@ -40,7 +40,7 @@ public:
     std::optional<int32_t> limit() const { return fields_.get<1>(); }
     void Trace(cppgc::Visitor *visitor) const override { UnionBase::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "UnionLoop"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -70,8 +70,8 @@ public:
     Ptr new_instance() const final;
     Statistics compute_stats(const StatisticsOptions &) const override;
     std::string node_name() const override { return "UnionLoopRef"; }
-    std::string verbose_string_with_operator_id(size_t max_fields = 25) const override;
-    std::string arg_string(size_t) const override;
+    std::string verbose_string_with_operator_id(int32_t max_fields = 25) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -111,7 +111,7 @@ public:
         UnaryNode::Trace(visitor); fields_.Trace(visitor); self_reference_cache_.Trace(visitor);
     }
     std::string node_name() const override { return "CTERelationDef"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -150,7 +150,7 @@ public:
     PlanningBorrow<const CTERelationRef> with_new_stats(std::optional<Statistics>) const;
     Statistics compute_stats(const StatisticsOptions &) const override;
     std::string node_name() const override { return "CTERelationRef"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -183,7 +183,7 @@ public:
     PlanningBorrow<const WithCTE> with_new_plan(Ptr) const;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_with_cte(*this); }
     std::string node_name() const override { return "WithCTE"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -231,8 +231,8 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     std::vector<AnyPtr> inner_children() const override;
     std::string node_name() const override { return "UnresolvedWith"; }
-    std::string simple_string(size_t max_fields = 25) const override;
-    std::string arg_string(size_t) const override;
+    std::string simple_string(int32_t max_fields = 25) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:

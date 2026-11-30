@@ -92,7 +92,7 @@ public:
             num_shuffle_partitions(), grouping_expressions(), aggregate_expressions(), aggregate_attributes(),
             initial_input_buffer_offset(), result_expressions(), this->child(), this->alias_projection_options(), require_all_cluster_keys_for_distribution());
     }
-    std::string verbose_string_with_operator_id(size_t max_fields = 25) const override {
+    std::string verbose_string_with_operator_id(int32_t max_fields = 25) const override {
         return "\n" + this->formatted_node_name() + '\n' + field("Input", as_expressions(this->child()->output()), max_fields) + '\n' +
             field("Keys", as_expressions(grouping_expressions()), max_fields) + '\n' +
             field("Functions", as_expressions(aggregate_expressions()), max_fields) + '\n' +
@@ -146,9 +146,9 @@ protected:
     template<class T> static Expressions as_expressions(const std::vector<T> &values) {
         return {values.begin(), values.end()};
     }
-    static std::string field(const std::string &name, const Expressions &expressions, size_t max_fields) {
+    static std::string field(const std::string &name, const Expressions &expressions, int32_t max_fields) {
         std::string result = name + (expressions.empty() ? ": [" : " [" + std::to_string(expressions.size()) + "]: [");
-        const size_t limit = std::min(max_fields, expressions.size());
+        const size_t limit = std::min(catalyst::diagnostic_field_count(max_fields), expressions.size());
         for (size_t index = 0; index < limit; ++index) {
             if (index) result += ", ";
             result += expressions[index]->simple_string(max_fields);

@@ -37,7 +37,7 @@ public:
     PlanningBorrow<const catalyst::SparkDataStream> get_stream() const override { return catalyst::CurrentAccess::get().local(std::get<3>(fields_.get<0>())); }
     uint64_t row_count() const { auto data = rows(); return data ? data->row_count() : 0; }
     std::string node_name() const override { return "LocalTableScan"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"rowCount", std::to_string(row_count())}}; }
     void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); }

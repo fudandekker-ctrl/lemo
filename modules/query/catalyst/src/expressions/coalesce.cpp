@@ -29,7 +29,7 @@ TypeCheckResult Coalesce::check_input_data_types() const {
     }
     return {};
 }
-std::string Coalesce::arg_string(size_t fields) const {
+std::string Coalesce::arg_string(int32_t fields) const {
     std::string result;
     for (size_t i = 0; i < this->children().size(); ++i) { if (i) result += ", "; result += this->children()[i]->simple_string(fields); }
     return result;

@@ -84,7 +84,7 @@ public:
     void Trace(cppgc::Visitor *v)const override{NondeterministicExpression<LeafExpression>::Trace(v);fields_.Trace(v);}
     bool nullable()const override{return false;}d::LogicalType data_type()const override{return d::LogicalType::DOUBLE;}
     std::string node_name()const override{return "MetadataRandomFixture";}
-    std::string arg_string(size_t)const override{return std::to_string(seed());}
+    std::string arg_string(int32_t)const override{return std::to_string(seed());}
     std::string code_arguments()const override{return arg_string(0);}JsonFields json_fields()const override{return {};}
 protected:
     bool same_parameters(const Expression &e)const override{return seed()==static_cast<const RandomFixture &>(e).seed();}

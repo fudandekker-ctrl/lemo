@@ -317,7 +317,7 @@ TypeAnnotationsPtr ArrayJoin::type_annotations() const {
 }
 bool ArrayJoin::nullable() const { const auto values = children(); return std::any_of(values.begin(), values.end(), [](const auto &value) { return value->nullable(); }); }
 bool ArrayJoin::foldable() const { const auto values = children(); return std::all_of(values.begin(), values.end(), [](const auto &value) { return value->foldable(); }); }
-std::string ArrayJoin::arg_string(size_t fields) const {
+std::string ArrayJoin::arg_string(int32_t fields) const {
     auto result = array()->simple_string(fields) + ", " + delimiter()->simple_string(fields);
     if (null_replacement()) result += ", " + null_replacement()->simple_string(fields);
     return result;
@@ -498,7 +498,7 @@ bool Concat::same_parameters(const Expression &other) const {
     const auto &concat=static_cast<const Concat &>(other);
     return bool(this->function())==bool(concat.function())&&(!this->function()||this->function()->equals(*concat.function()));
 }
-std::string Concat::arg_string(size_t fields) const {std::string text;for(const auto &child:children()){if(!text.empty())text+=", ";text+=child->simple_string(fields);}return text;}
+std::string Concat::arg_string(int32_t fields) const {std::string text;for(const auto &child:children()){if(!text.empty())text+=", ";text+=child->simple_string(fields);}return text;}
 std::string Concat::code_arguments() const {std::string text="Seq(";for(size_t i=0;i<children().size();++i){if(i)text+=',';text+=children()[i]->as_code();}return text+')';}
 AnyTreeNode::JsonFields Concat::json_fields() const {std::string json="[";for(size_t i=0;i<children().size();++i){if(i)json+=',';json+=children()[i]->to_json();}return {{"children",json+']'},{"nativeBound",binding_matches_input()?"true":"false"}};}
 } // namespace lemo::catalyst

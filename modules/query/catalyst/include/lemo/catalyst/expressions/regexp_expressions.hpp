@@ -74,8 +74,8 @@ public:
     bool throwable() const override;
     char16_t escape_char() const { return fields_.get<0>(); }
     std::string node_name() const override { return "Like"; }
-    std::string simple_string(size_t fields = 25) const override;
-    std::string arg_string(size_t fields) const override;
+    std::string simple_string(int32_t fields = 25) const override;
+    std::string arg_string(int32_t fields) const override;
     std::string sql() const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
@@ -108,7 +108,7 @@ public:
     bool throwable() const override;
     InputTypes input_types() const override { return {NativeInputType::string()}; }
     execution::PlanningBorrow<const MultiLikeBase> with_new_patterns(Patterns patterns) const;
-    std::string arg_string(size_t fields) const override;
+    std::string arg_string(int32_t fields) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

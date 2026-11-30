@@ -124,7 +124,7 @@ public:
     CommandFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Base(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{Base::Trace(v);fields_.Trace(v);}
     std::string node_name() const override { return Preserve ? "CTECommandFixture" : "InlineCommandFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     typename LogicalPlan::JsonFields json_fields() const override { return {}; }
 protected:

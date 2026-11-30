@@ -43,7 +43,7 @@ std::string AggregateFunction::sql(bool distinct) const {
     for(size_t i=0;i<children().size();++i){if(i)result+=", ";result+=children()[i]->sql();}
     return result+')';
 }
-std::string AggregateFunction::to_agg_string(bool distinct) const { return pretty_name()+(distinct?"(distinct ":"(")+arg_string(std::numeric_limits<size_t>::max())+')'; }
+std::string AggregateFunction::to_agg_string(bool distinct) const { return pretty_name()+(distinct?"(distinct ":"(")+arg_string(std::numeric_limits<int32_t>::max())+')'; }
 AggregateExpression::GCArgs AggregateExpression::prepare(PlanningOwnerAccess &access, PlanningBorrow<const AggregateFunction> function,
         AggregateMode mode, bool distinct, std::optional<Ptr> filter, ExprId id) {
     auto origin = capture_origin();
@@ -111,7 +111,7 @@ Expression::Ptr AggregateExpression::compute_canonicalized() const {
 std::string AggregateExpression::sql() const {
     return aggregate_function()->sql(is_distinct())+(filter()?" FILTER (WHERE "+(*filter())->sql()+')':"");
 }
-std::string AggregateExpression::arg_string(size_t fields) const {
+std::string AggregateExpression::arg_string(int32_t fields) const {
     const auto prefix=mode()==AggregateMode::Partial?"partial_":mode()==AggregateMode::PartialMerge?"merge_":"";
     return prefix+aggregate_function()->to_agg_string(is_distinct())+(filter()?" FILTER (WHERE "+(*filter())->simple_string(fields)+')':"");
 }

@@ -56,7 +56,7 @@ public:
     void Trace(cppgc::Visitor *v) const override { BaseGroupingSets::Trace(v); fields_.Trace(v); }
     Groups selected_group_by_exprs() const override { return cube_exprs(grouping_sets()); }
     std::string node_name() const override { return "Cube"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -82,7 +82,7 @@ public:
     void Trace(cppgc::Visitor *v) const override { BaseGroupingSets::Trace(v); fields_.Trace(v); }
     Groups selected_group_by_exprs() const override { return rollup_exprs(grouping_sets()); }
     std::string node_name() const override { return "Rollup"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -114,7 +114,7 @@ public:
     void Trace(cppgc::Visitor *v) const override { BaseGroupingSets::Trace(v); fields_.Trace(v); }
     Groups selected_group_by_exprs() const override { return grouping_sets(); }
     std::string node_name() const override { return "GroupingSets"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -145,7 +145,7 @@ public:
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BIGINT; }
     bool nullable() const override { return false; }
     std::string node_name() const override { return "Grouping"; }
-    std::string arg_string(size_t n) const override { return child()->simple_string(n); }
+    std::string arg_string(int32_t n) const override { return child()->simple_string(n); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
 protected:
@@ -179,7 +179,7 @@ public:
     bool nullable() const override { return false; }
     std::string node_name() const override { return "GroupingID"; }
     std::string pretty_name() const override { return "grouping_id"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:

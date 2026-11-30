@@ -72,7 +72,7 @@ LogicalPlan::Ptr UnionLoop::copy_with_children(Children children) const {
 LogicalPlan::Ptr UnionLoop::copy_with_expressions(Expressions e) const { no_expressions(e); return copy_with_children({anchor(), recursion()}); }
 bool UnionLoop::same_parameters(const LogicalPlan &p) const { const auto &o = static_cast<const UnionLoop &>(p); return id() == o.id() && limit() == o.limit(); }
 size_t UnionLoop::parameter_hash() const { size_t hash = std::hash<int64_t>{}(id()); add_hash(hash, bool(limit())); if (limit()) add_hash(hash, std::hash<int32_t>{}(*limit())); return hash; }
-std::string UnionLoop::arg_string(size_t) const { return std::to_string(id()) + (limit() ? ", limit=" + std::to_string(*limit()) : ""); }
+std::string UnionLoop::arg_string(int32_t) const { return std::to_string(id()) + (limit() ? ", limit=" + std::to_string(*limit()) : ""); }
 UnionLoop::JsonFields UnionLoop::json_fields() const { return {{"id", std::to_string(id())}, {"limit", limit() ? std::to_string(*limit()) : "null"}}; }
 UnionLoopRef::GCArgs UnionLoopRef::prepare(PlanningOwnerAccess &access, int64_t id, Attributes output, bool accumulated) {
     auto origin = capture_origin();
@@ -104,8 +104,8 @@ LogicalPlan::Ptr UnionLoopRef::copy_with_expressions(Expressions expressions) co
 }
 bool UnionLoopRef::same_parameters(const LogicalPlan &p) const { const auto &o = static_cast<const UnionLoopRef &>(p); return loop_id() == o.loop_id() && accumulated() == o.accumulated() && equal_expressions(expression_arguments(), o.expression_arguments()); }
 size_t UnionLoopRef::parameter_hash() const { size_t hash = hash_attributes(output()); add_hash(hash, std::hash<int64_t>{}(loop_id())); add_hash(hash, accumulated()); return hash; }
-std::string UnionLoopRef::arg_string(size_t) const { return std::to_string(loop_id()) + ", accumulated=" + boolean(accumulated()); }
-std::string UnionLoopRef::verbose_string_with_operator_id(size_t) const {
+std::string UnionLoopRef::arg_string(int32_t) const { return std::to_string(loop_id()) + ", accumulated=" + boolean(accumulated()); }
+std::string UnionLoopRef::verbose_string_with_operator_id(int32_t) const {
     const auto attributes = output();
     std::string output = attributes.empty() ? "Output: [" : "Output [" + std::to_string(attributes.size()) + "]: [";
     for (size_t i = 0; i < attributes.size(); ++i) { if (i) output += ", "; output += attributes[i]->simple_string(); }
@@ -179,7 +179,7 @@ size_t CTERelationDef::parameter_hash() const {
     size_t hash = std::hash<int64_t>{}(id()); add_hash(hash, under_subquery()); add_hash(hash, materialized()); add_hash(hash, bool(original));
     if (original) { add_hash(hash, original->first->hash_code()); for (const auto &e : original->second) add_hash(hash, e->hash_code()); } return hash;
 }
-std::string CTERelationDef::arg_string(size_t) const { return std::to_string(id()) + ", underSubquery=" + boolean(under_subquery()) + ", materialized=" + boolean(materialized()); }
+std::string CTERelationDef::arg_string(int32_t) const { return std::to_string(id()) + ", underSubquery=" + boolean(under_subquery()) + ", materialized=" + boolean(materialized()); }
 CTERelationDef::JsonFields CTERelationDef::json_fields() const {
     const auto value = original_plan_with_predicates();
     std::string original = "null";
@@ -240,7 +240,7 @@ size_t CTERelationRef::parameter_hash() const {
     // Keep the original complete equality and safe coarse hash bucket.
     if (stats) add_hash(hash, std::hash<std::string>{}(stats->size_in_bytes.str())); return hash;
 }
-std::string CTERelationRef::arg_string(size_t) const { return std::to_string(cte_id()) + ", resolved=" + boolean(resolved()) + ", recursive=" + boolean(recursive()); }
+std::string CTERelationRef::arg_string(int32_t) const { return std::to_string(cte_id()) + ", resolved=" + boolean(resolved()) + ", recursive=" + boolean(recursive()); }
 CTERelationRef::JsonFields CTERelationRef::json_fields() const {
     const auto stats = stats_opt();
     return {{"cteId", std::to_string(cte_id())}, {"resolved", boolean(resolved())}, {"output", attributes_json(output())}, {"isStreaming", boolean(is_streaming())}, {"statsOpt", stats ? quote_json(stats->to_string()) : "null"}, {"recursive", boolean(recursive())}};
@@ -324,12 +324,12 @@ bool UnresolvedWith::same_parameters(const LogicalPlan &p) const {
     return true;
 }
 size_t UnresolvedWith::parameter_hash() const { size_t hash = allow_recursion(); for (const auto &r : cte_relations()) { add_hash(hash, std::hash<std::string>{}(r.first)); add_hash(hash, r.second->hash_code()); } return hash; }
-std::string UnresolvedWith::arg_string(size_t max_fields) const {
+std::string UnresolvedWith::arg_string(int32_t max_fields) const {
     const auto relations = cte_relations();
-    std::string result = "["; for (size_t i = 0; i < relations.size() && i < max_fields; ++i) { if (i) result += ", "; result += relations[i].first; }
-    if (relations.size() > max_fields) result += "..."; return result + ']';
+    std::string result = "["; for (size_t i = 0; i < relations.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) { if (i) result += ", "; result += relations[i].first; }
+    if (relations.size() > lemo::catalyst::diagnostic_field_count(max_fields)) result += "..."; return result + ']';
 }
-std::string UnresolvedWith::simple_string(size_t max_fields) const { return "CTE " + arg_string(max_fields); }
+std::string UnresolvedWith::simple_string(int32_t max_fields) const { return "CTE " + arg_string(max_fields); }
 UnresolvedWith::JsonFields UnresolvedWith::json_fields() const {
     const auto values = cte_relations();
     std::string relations = "["; for (size_t i = 0; i < values.size(); ++i) { if (i) relations += ','; relations += '[' + quote_json(values[i].first) + ',' + values[i].second->to_json() + ']'; }

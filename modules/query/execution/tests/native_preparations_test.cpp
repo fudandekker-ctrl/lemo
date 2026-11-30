@@ -67,7 +67,7 @@ public:
     c::PartitioningPtr output_partitioning() const override { return c::CurrentAccess::get().local(fields_.get<1>()); }
     std::vector<c::AnyTreeNode::AnyPtr> inner_children() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredHidden>::read(access, fields_.get<2>()); }
     std::string node_name() const override { return "NativePreparationInputFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
@@ -92,7 +92,7 @@ public:
     UnknownUnary(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : UnaryExecNode(access, std::move(args.base)) {}
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "UnknownJvmOperatorFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -120,7 +120,7 @@ public:
     d::LogicalType data_type() const override { return d::LogicalType::INTEGER; }
     bool nullable() const override { return true; }
     std::string node_name() const override { return "HiddenPreparationExpressionFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -157,7 +157,7 @@ public:
     d::LogicalType data_type() const override { return d::LogicalType::INTEGER; }
     bool nullable() const override { return true; }
     std::string node_name() const override { return "PhysicalSubqueryPreparationFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

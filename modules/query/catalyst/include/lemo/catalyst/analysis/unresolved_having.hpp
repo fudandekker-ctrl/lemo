@@ -45,7 +45,7 @@ public:
     }
     void Trace(cppgc::Visitor *visitor) const { UnresolvedUnaryNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "UnresolvedHaving"; }
-    std::string arg_string(size_t) const override { return having_condition()->simple_string(); }
+    std::string arg_string(int32_t) const override { return having_condition()->simple_string(); }
     std::string code_arguments() const override { return having_condition()->as_code()+","+child()->as_code(); }
     JsonFields json_fields() const override { return {{"havingCondition",having_condition()->to_json()},{"child",child()->to_json()}}; }
 protected:

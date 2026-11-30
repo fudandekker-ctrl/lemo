@@ -44,7 +44,7 @@ public:
     }
     bool require_all_cluster_keys_for_distribution() const override { return std::get<3>(fields_.get<0>()); }
     std::string node_name() const override { return "Window"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25) + "," + child()->as_code(); }
     JsonFields json_fields() const override;
 protected:

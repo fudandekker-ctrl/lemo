@@ -83,10 +83,10 @@ PlanningRDD::Ptr CommandResultExec::do_execute() const {
     }
     return access.local(rdd_);
 }
-std::string CommandResultExec::arg_string(size_t maximum) const {
+std::string CommandResultExec::arg_string(int32_t maximum) const {
     std::string text = rows()->row_count() == 0 ? "<empty> " : "";
     const auto attributes = output();
-    for (size_t i = 0; i < attributes.size() && i < maximum; ++i) {
+    for (size_t i = 0; i < attributes.size() && i < lemo::catalyst::diagnostic_field_count(maximum); ++i) {
         if (i) text += ", ";
         text += attributes[i]->simple_string(maximum);
     }

@@ -67,7 +67,7 @@ public:
     catalyst::LogicalPlan::Ptr new_instance() const override;
     catalyst::LogicalPlan::Ptr clone() const override { return with_output(output()); }
     std::string node_name() const override {return "InMemoryRelation";}
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override {return arg_string(25);}
     JsonFields json_fields() const override {return {};}
     void Trace(cppgc::Visitor *v) const override {LeafNode::Trace(v);MultiInstanceRelation::Trace(v);fields_.Trace(v);if(stats_)stats_->Trace(v);}

@@ -39,7 +39,7 @@ public:
     Logical logical() const {return CurrentAccess::get().local(fields_.get<2>());}
     std::vector<AnyPtr> inner_children() const override {auto plan=logical();return plan?std::vector<AnyPtr>{plan}:std::vector<AnyPtr>{};}
     std::string node_name() const override {return label();}
-    std::string arg_string(size_t) const override {return {};}
+    std::string arg_string(int32_t) const override {return {};}
     std::string code_arguments() const override {return {};}
     JsonFields json_fields() const override {return {};}
     void Trace(cppgc::Visitor *v) const override {TreeNode::Trace(v);fields_.Trace(v);}

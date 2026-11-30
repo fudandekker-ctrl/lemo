@@ -27,14 +27,14 @@ size_t parts_hash(const std::vector<std::string> &parts, size_t seed = 0) {
 }
 void leaf_fields(bool empty) { if (!empty) throw std::invalid_argument("catalog leaf has no children/expressions"); }
 }
-std::string UnresolvedNamespace::arg_string(size_t) const { return parts_json(multipart_identifier()) + ", " + (fetch_metadata() ? "true" : "false"); }
+std::string UnresolvedNamespace::arg_string(int32_t) const { return parts_json(multipart_identifier()) + ", " + (fetch_metadata() ? "true" : "false"); }
 std::string UnresolvedNamespace::code_arguments() const { return arg_string(25); }
 UnresolvedNamespace::JsonFields UnresolvedNamespace::json_fields() const { return {{"multipartIdentifier", parts_json(multipart_identifier())}, {"fetchMetadata", fetch_metadata() ? "true" : "false"}}; }
 LogicalPlan::Ptr UnresolvedNamespace::copy_with_expressions(Expressions e) const { leaf_fields(e.empty()); auto access = CurrentAccess::get();return NodeFactory<UnresolvedNamespace>::make(access, multipart_identifier(), fetch_metadata()); }
 LogicalPlan::Ptr UnresolvedNamespace::copy_with_children(Children c) const { leaf_fields(c.empty()); auto access = CurrentAccess::get();return NodeFactory<UnresolvedNamespace>::make(access, multipart_identifier(), fetch_metadata()); }
 bool UnresolvedNamespace::same_parameters(const LogicalPlan &p) const { const auto &other = static_cast<const UnresolvedNamespace &>(p); return multipart_identifier() == other.multipart_identifier() && fetch_metadata() == other.fetch_metadata(); }
 size_t UnresolvedNamespace::parameter_hash() const { return parts_hash(multipart_identifier(), size_t(fetch_metadata())); }
-std::string UnresolvedIdentifier::arg_string(size_t) const { return parts_json(name_parts()) + ", " + (allow_temp() ? "true" : "false"); }
+std::string UnresolvedIdentifier::arg_string(int32_t) const { return parts_json(name_parts()) + ", " + (allow_temp() ? "true" : "false"); }
 std::string UnresolvedIdentifier::code_arguments() const { return arg_string(25); }
 UnresolvedIdentifier::JsonFields UnresolvedIdentifier::json_fields() const { return {{"nameParts", parts_json(name_parts())}, {"allowTemp", allow_temp() ? "true" : "false"}}; }
 LogicalPlan::Ptr UnresolvedIdentifier::copy_with_expressions(Expressions e) const { leaf_fields(e.empty()); auto access = CurrentAccess::get();return NodeFactory<UnresolvedIdentifier>::make(access, name_parts(), allow_temp()); }
@@ -58,7 +58,7 @@ ResolvedNamespace::GCArgs ResolvedNamespace::prepare(PlanningOwnerAccess &access
 }
 ResolvedNamespace::ResolvedNamespace(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : LeafNodeWithoutStats(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-std::string ResolvedNamespace::arg_string(size_t) const { return catalog()->name() + ", " + parts_json(name_space()); }
+std::string ResolvedNamespace::arg_string(int32_t) const { return catalog()->name() + ", " + parts_json(name_space()); }
 std::string ResolvedNamespace::code_arguments() const { return arg_string(25); }
 ResolvedNamespace::JsonFields ResolvedNamespace::json_fields() const {
     std::string metadata_text = "{"; for (const auto &entry : metadata()) { if (metadata_text.size() > 1) metadata_text += ','; metadata_text += quote_json(entry.first) + ':' + quote_json(entry.second); }
@@ -161,7 +161,7 @@ ResolvedIdentifier::GCArgs ResolvedIdentifier::prepare(PlanningOwnerAccess &acce
 }
 ResolvedIdentifier::ResolvedIdentifier(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : LeafNodeWithoutStats(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-std::string ResolvedIdentifier::arg_string(size_t) const { return catalog()->name() + ", " + identifier()->to_string(); }
+std::string ResolvedIdentifier::arg_string(int32_t) const { return catalog()->name() + ", " + identifier()->to_string(); }
 std::string ResolvedIdentifier::code_arguments() const { return arg_string(25); }
 ResolvedIdentifier::JsonFields ResolvedIdentifier::json_fields() const { return {{"catalog", quote_json(catalog()->name())}, {"identifier", quote_json(identifier()->to_string())}}; }
 LogicalPlan::Ptr ResolvedIdentifier::copy_with_expressions(Expressions e) const { leaf_fields(e.empty()); auto access = CurrentAccess::get();return NodeFactory<ResolvedIdentifier>::make(access, catalog(), identifier()); }
@@ -174,7 +174,7 @@ PlanningBorrow<const FakeSystemCatalog> FakeSystemCatalog::instance() {
         return NodeFactory<FakeSystemCatalog>::make(current);
     });
 }
-std::string UnresolvedFunctionName::arg_string(size_t) const {
+std::string UnresolvedFunctionName::arg_string(int32_t) const {
     return parts_json(multipart_identifier())+", "+command_name()+", "+(require_persistent()?"true":"false");
 }
 LogicalPlan::JsonFields UnresolvedFunctionName::json_fields() const {

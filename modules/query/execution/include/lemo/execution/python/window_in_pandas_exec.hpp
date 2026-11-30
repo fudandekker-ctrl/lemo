@@ -48,7 +48,7 @@ public:
     bool require_all_cluster_keys_for_distribution() const override;
     metric::SQLMetricMap metrics() const override;
     std::string node_name() const override { return "WindowInPandas"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25) + "," + child()->as_code(); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); metrics_.Trace(visitor); }

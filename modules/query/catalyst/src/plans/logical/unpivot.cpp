@@ -130,12 +130,12 @@ size_t Unpivot::parameter_hash() const {
     for (const auto &name : value_column_names()) combine(hash, std::hash<std::string>{}(name));
     for (const auto &e : expression_arguments()) combine(hash, e->hash_code()); return hash;
 }
-std::string Unpivot::arg_string(size_t max_fields) const {
+std::string Unpivot::arg_string(int32_t max_fields) const {
     const auto ids = this->ids();
     const auto values = this->values();
     std::string text = "ids=" + (ids ? std::to_string(ids->size()) : "None") + ", values=" + (values ? std::to_string(values->size()) : "None");
     size_t seen = 0;
-    for (const auto &expression : expression_arguments()) { if (seen++ >= max_fields) { text += ", ..."; break; } text += ", " + expression->simple_string(max_fields); }
+    for (const auto &expression : expression_arguments()) { if (seen++ >= lemo::catalyst::diagnostic_field_count(max_fields)) { text += ", ..."; break; } text += ", " + expression->simple_string(max_fields); }
     return text + ", variable=" + variable_column_name();
 }
 Unpivot::JsonFields Unpivot::json_fields() const {

@@ -53,13 +53,13 @@ size_t Deduplicate::parameter_hash() const {
     for (const auto &key:keys()) hash^=key->hash_code()+0x9e3779b9+(hash<<6)+(hash>>2);
     return hash;
 }
-std::string Deduplicate::arg_string(size_t fields) const {
+std::string Deduplicate::arg_string(int32_t fields) const {
     const auto values=keys();
     std::string result="[";
-    for (size_t i=0;i<std::min(fields,values.size());++i) {if (i) result+=", ";result+=values[i]->simple_string(fields);}
+    for (size_t i=0;i<std::min(lemo::catalyst::diagnostic_field_count(fields),values.size());++i) {if (i) result+=", ";result+=values[i]->simple_string(fields);}
     return result+']';
 }
-std::string Deduplicate::code_arguments() const {return arg_string(std::numeric_limits<size_t>::max())+','+child()->as_code();}
+std::string Deduplicate::code_arguments() const {return arg_string(std::numeric_limits<int32_t>::max())+','+child()->as_code();}
 AnyTreeNode::JsonFields Deduplicate::json_fields() const {
     std::string keys="[";
     for (const auto &key:this->keys()) {if (keys.size()>1) keys+=',';keys+=key->to_json();}
@@ -98,13 +98,13 @@ size_t DeduplicateWithinWatermark::parameter_hash() const {
     for (const auto &key:keys()) hash^=key->hash_code()+0x9e3779b9+(hash<<6)+(hash>>2);
     return hash;
 }
-std::string DeduplicateWithinWatermark::arg_string(size_t fields) const {
+std::string DeduplicateWithinWatermark::arg_string(int32_t fields) const {
     const auto values=keys();
     std::string result="[";
-    for (size_t i=0;i<std::min(fields,values.size());++i) {if (i) result+=", ";result+=values[i]->simple_string(fields);}
+    for (size_t i=0;i<std::min(lemo::catalyst::diagnostic_field_count(fields),values.size());++i) {if (i) result+=", ";result+=values[i]->simple_string(fields);}
     return result+']';
 }
-std::string DeduplicateWithinWatermark::code_arguments() const {return arg_string(std::numeric_limits<size_t>::max())+','+child()->as_code();}
+std::string DeduplicateWithinWatermark::code_arguments() const {return arg_string(std::numeric_limits<int32_t>::max())+','+child()->as_code();}
 AnyTreeNode::JsonFields DeduplicateWithinWatermark::json_fields() const {
     std::string keys="[";
     for (const auto &key:this->keys()) {if (keys.size()>1) keys+=',';keys+=key->to_json();}

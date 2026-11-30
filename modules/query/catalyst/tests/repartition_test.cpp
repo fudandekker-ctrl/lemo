@@ -26,7 +26,7 @@ public:
     std::optional<int64_t>max_rows_per_partition()const override{return 6;}
     c::Statistics compute_stats(const c::StatisticsOptions&)const override{const auto output=attrs();c::ColumnStat column;column.null_count=c::BigInt(2);return c::Statistics(200,17,c::AttributeMap<c::ColumnStat>({{output[0],column}}),true);}
     std::string node_name()const override{return "RepartitionSourceFixture";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}
     Ptr copy_with_expressions(Expressions)const override{return copy_with_children({});}

@@ -100,13 +100,13 @@ size_t Project::parameter_hash() const {
     for (const auto &expression : project_list()) hash ^= expression->hash_code() + 0x9e3779b9 + (hash << 6) + (hash >> 2);
     return hash;
 }
-std::string Project::arg_string(size_t fields) const {
+std::string Project::arg_string(int32_t fields) const {
     std::string result = "[";
-    for (size_t i=0;i<std::min(fields,project_list().size());++i) {
+    for (size_t i=0;i<std::min(lemo::catalyst::diagnostic_field_count(fields),project_list().size());++i) {
         if (i) result += ", ";
         result += project_list()[i]->simple_string(fields);
     }
-    if (project_list().size() > fields) result += ", ...";
+    if (project_list().size() > lemo::catalyst::diagnostic_field_count(fields)) result += ", ...";
     return result + ']';
 }
 std::string Project::code_arguments() const {

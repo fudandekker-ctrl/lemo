@@ -39,7 +39,7 @@ public:
     const std::vector<std::string> &output_column_names() const { return fields_.get<0>(); }
     void Trace(cppgc::Visitor *visitor) const { UnresolvedUnaryNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "UnresolvedSubqueryColumnAliases"; }
-    std::string arg_string(size_t) const override {
+    std::string arg_string(int32_t) const override {
         std::string result = "[";
         for (size_t i = 0; i < output_column_names().size(); ++i) { if (i) result += ", "; result += output_column_names()[i]; }
         return result + ']';

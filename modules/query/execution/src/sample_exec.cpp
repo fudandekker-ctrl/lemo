@@ -84,7 +84,7 @@ size_t SampleExec::parameter_hash() const {
     hash = hash * 31U + std::hash<bool>{}(with_replacement());
     return hash * 31U + std::hash<int64_t>{}(seed());
 }
-std::string SampleExec::arg_string(size_t) const {
+std::string SampleExec::arg_string(int32_t) const {
     return sample_double(lower_bound()) + ", " + sample_double(upper_bound()) + ", " +
         (with_replacement() ? "true" : "false") + ", " + std::to_string(seed());
 }

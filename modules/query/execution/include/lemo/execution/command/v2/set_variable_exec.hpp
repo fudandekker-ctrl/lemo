@@ -34,7 +34,7 @@ public:
     Ptr query() const { return child(); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "SetVariable"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25) + "," + query()->as_code(); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }

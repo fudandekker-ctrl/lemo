@@ -136,7 +136,7 @@ private:
 class LeafExecNode : public catalyst::LeafLike<SparkPlan> {
 public:
     catalyst::AttributeSet produced_attributes() const override { return output_set(); }
-    std::string verbose_string_with_operator_id(size_t max_fields = 25) const override;
+    std::string verbose_string_with_operator_id(int32_t max_fields = 25) const override;
 protected:
     using GCBase = std::tuple<PreparedOrigin, PreparedChildren>;
     static GCBase prepare_base(PlanningOwnerAccess &access) {
@@ -150,7 +150,7 @@ protected:
 class UnaryExecNode : public catalyst::UnaryLike<SparkPlan> {
 public:
     static std::optional<std::pair<Ptr, Ptr>> unapply(const catalyst::AnyTreeNode::AnyPtr &);
-    std::string verbose_string_with_operator_id(size_t max_fields = 25) const override;
+    std::string verbose_string_with_operator_id(int32_t max_fields = 25) const override;
 protected:
     using GCBase = std::tuple<PreparedOrigin, PreparedChildren>;
     static GCBase prepare_base(PlanningOwnerAccess &access, Ptr child) {
@@ -163,7 +163,7 @@ protected:
 };
 class BinaryExecNode : public catalyst::BinaryLike<SparkPlan> {
 public:
-    std::string verbose_string_with_operator_id(size_t max_fields = 25) const override;
+    std::string verbose_string_with_operator_id(int32_t max_fields = 25) const override;
 protected:
     using GCBase = std::tuple<PreparedOrigin, PreparedChildren>;
     static GCBase prepare_base(PlanningOwnerAccess &access, Ptr left, Ptr right) {

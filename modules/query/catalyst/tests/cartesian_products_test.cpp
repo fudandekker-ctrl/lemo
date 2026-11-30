@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/check_cartesian_products.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
@@ -36,7 +37,7 @@ public:
     void Trace(cppgc::Visitor *v)const override{LeafNode::Trace(v);fields_.Trace(v);}
     Attributes output() const override {auto access=CurrentAccess::get();return FieldRead<AttrsStored>::read(access,fields_.get<0>());}
     std::string node_name() const override { return "CartesianSourceFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -136,6 +137,7 @@ void source_cases() {
 }
 } // namespace
 int main() {
+    lemo::test::initialize_planner_conf();
     try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){source_cases();}); std::cout << "Cartesian product check contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

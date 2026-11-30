@@ -59,7 +59,7 @@ public:
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     std::string node_name() const override { return "ExpressionProbe"; }
-    std::string arg_string(size_t) const override { return std::to_string(fields_.get<0>()); }
+    std::string arg_string(int32_t) const override { return std::to_string(fields_.get<0>()); }
     std::string code_arguments() const override { return std::to_string(fields_.get<0>()); }
     JsonFields json_fields() const override { return {{"token", std::to_string(fields_.get<0>())}}; }
 protected:
@@ -82,7 +82,7 @@ public:
     Attrs output() const override { auto access=CurrentAccess::get();return FieldRead<StoredAttrs>::read(access,fields_.get<0>()); }
     AttributeSet produced_attributes() const override { return output_set(); }
     std::string node_name() const override { return "Relation"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -128,7 +128,7 @@ public:
         return attrs;
     }
     std::string node_name() const override { return "Project"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -166,7 +166,7 @@ public:
     bool nullable() const override { return true; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     std::string node_name() const override { return "SubqueryProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -197,7 +197,7 @@ public:
     bool nullable() const override { return true; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     std::string node_name() const override { return "NonSubqueryPlanExpression"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

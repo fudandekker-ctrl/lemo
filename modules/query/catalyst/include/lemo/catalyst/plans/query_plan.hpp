@@ -239,12 +239,12 @@ public:
             text += " |-- " + field.name + ": " + field.data_type.ToString() + " (nullable = " + (field.nullable ? "true" : "false") + ")\n";
         return text;
     }
-    std::string simple_string(size_t max_fields = 25) const override {
+    std::string simple_string(int32_t max_fields = 25) const override {
         return state_prefix() + AnyTreeNode::simple_string(max_fields);
     }
-    std::string verbose_string(size_t max_fields) const override { return simple_string(max_fields); }
+    std::string verbose_string(int32_t max_fields) const override { return simple_string(max_fields); }
     std::string simple_string_with_node_id() const override { return this->node_name() + " (" + operator_id() + ')'; }
-    virtual std::string verbose_string_with_operator_id(size_t max_fields = 25) const {
+    virtual std::string verbose_string_with_operator_id(int32_t max_fields = 25) const {
         const auto arguments = this->arg_string(max_fields);
         return "\n" + formatted_node_name() + (arguments.empty() ? "\n" : "\nArguments: " + arguments + "\n");
     }

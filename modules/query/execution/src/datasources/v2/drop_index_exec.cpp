@@ -31,7 +31,7 @@ std::string DropIndexExec::table_display_name() const {
     auto value = catalyst::CurrentAccess::get().cast<const catalyst::Table>(table());
     return value ? value->name() : "SupportsIndex";
 }
-std::string DropIndexExec::arg_string(size_t) const {
+std::string DropIndexExec::arg_string(int32_t) const {
     return table_display_name() + ", " + index_name() + (ignore_if_not_exists() ? ", true" : ", false");
 }
 SparkPlan::JsonFields DropIndexExec::json_fields() const {

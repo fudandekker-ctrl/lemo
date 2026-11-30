@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/resolver/resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/expression_resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/resolution_validator.hpp"
@@ -257,6 +258,7 @@ void helper_owner_guards(){
 
 }
 int main() {
+    lemo::test::initialize_planner_conf();
     try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){names_and_ids(); subquery_copy_and_attribute_metadata(); lateral_project_chain(); diagnostics_and_failure(); result_guards(); extensions_and_logging();helper_owner_guards();});
           std::cout << "Single-pass resolver composition contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

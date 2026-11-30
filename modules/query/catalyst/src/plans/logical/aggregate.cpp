@@ -79,12 +79,12 @@ size_t Aggregate::parameter_hash() const {
     auto access=CurrentAccess::get();size_t hash=access.identity_hash(hint())^fields_.get<0>().size();
     for(const auto &e:expression_arguments())hash^=e->hash_code()+0x9e3779b9+(hash<<6)+(hash>>2);return hash;
 }
-std::string Aggregate::arg_string(size_t fields) const {
+std::string Aggregate::arg_string(int32_t fields) const {
     const auto grouping=grouping_expressions();const auto outputs=aggregate_expressions();
-    std::string result="[";for(size_t i=0;i<std::min(fields,grouping.size());++i){if(i)result+=", ";result+=grouping[i]->simple_string(fields);}result+="], [";
-    for(size_t i=0;i<std::min(fields,outputs.size());++i){if(i)result+=", ";result+=outputs[i]->simple_string(fields);}return result+']';
+    std::string result="[";for(size_t i=0;i<std::min(lemo::catalyst::diagnostic_field_count(fields),grouping.size());++i){if(i)result+=", ";result+=grouping[i]->simple_string(fields);}result+="], [";
+    for(size_t i=0;i<std::min(lemo::catalyst::diagnostic_field_count(fields),outputs.size());++i){if(i)result+=", ";result+=outputs[i]->simple_string(fields);}return result+']';
 }
-std::string Aggregate::code_arguments() const { return arg_string(std::numeric_limits<size_t>::max())+','+child()->as_code(); }
+std::string Aggregate::code_arguments() const { return arg_string(std::numeric_limits<int32_t>::max())+','+child()->as_code(); }
 AnyTreeNode::JsonFields Aggregate::json_fields() const {
     auto encode=[](const auto &items){std::string result="[";for(size_t i=0;i<items.size();++i){if(i)result+=',';result+=items[i]->to_json();}return result+']';};
     return {{"groupingExpressions",encode(grouping_expressions())},{"aggregateExpressions",encode(aggregate_expressions())},{"child",child()->to_json()},{"hint",hint()?quote_json("AggregateHint"):"null"}};

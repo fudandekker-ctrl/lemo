@@ -221,7 +221,7 @@ bool Union::same_parameters(const LogicalPlan &other) const {
     const auto &u=static_cast<const Union &>(other);
     return by_name()==u.by_name() && allow_missing_col()==u.allow_missing_col();
 }
-std::string Union::arg_string(size_t) const {return std::string(by_name()?"true":"false")+", "+(allow_missing_col()?"true":"false");}
+std::string Union::arg_string(int32_t) const {return std::string(by_name()?"true":"false")+", "+(allow_missing_col()?"true":"false");}
 std::string Union::code_arguments() const {
     std::string result="{";
     for (const auto &child:children()) {if (result.size()>1) result+=',';result+=child->as_code();}

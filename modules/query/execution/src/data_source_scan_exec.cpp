@@ -28,10 +28,10 @@ DataSourceScanExec::PreparedScan DataSourceScanExec::prepare_scan(PlanningOwnerA
     if (!conf) throw std::logic_error("DataSourceScanExec requires the actual SQLConf");
     return {std::move(name), conf->max_metadata_string_length(), access.member(session)};
 }
-std::string DataSourceScanExec::simple_string(size_t) const {
+std::string DataSourceScanExec::simple_string(int32_t) const {
     throw std::logic_error("DataSourceScanExec.simpleString is definition-only");
 }
-std::string DataSourceScanExec::verbose_string_with_operator_id(size_t) const {
+std::string DataSourceScanExec::verbose_string_with_operator_id(int32_t) const {
     throw std::logic_error("DataSourceScanExec.verboseStringWithOperatorId is definition-only");
 }
 std::string DataSourceScanExec::redact(const std::string &) const {

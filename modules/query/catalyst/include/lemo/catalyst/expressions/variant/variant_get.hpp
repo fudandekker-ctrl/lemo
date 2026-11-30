@@ -30,7 +30,7 @@ public:
     static bool check_data_type(const duckdb::LogicalType &, bool allow_structs_and_maps = true);
     std::string pretty_name() const override { return fail_on_error() ? "variant_get" : "try_variant_get"; }
     std::string node_name() const override { return "VariantGet"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"failOnError", fail_on_error() ? "true" : "false"}}; }
     void Trace(cppgc::Visitor *visitor) const override { BinaryExpression::Trace(visitor); fields_.Trace(visitor); }

@@ -95,10 +95,10 @@ size_t TransformExpression::parameter_hash() const {
     return hash;
 }
 
-std::string TransformExpression::arg_string(size_t max) const {
+std::string TransformExpression::arg_string(int32_t max) const {
     std::string result = function()->name() + "(";
     auto arguments = children();
-    for (size_t i = 0; i < arguments.size() && i < max; ++i) {
+    for (size_t i = 0; i < arguments.size() && i < lemo::catalyst::diagnostic_field_count(max); ++i) {
         if (i) result += ", ";
         result += arguments[i]->simple_string(max);
     }

@@ -35,7 +35,7 @@ public:
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType element_schema() const override;
     TypeAnnotationsPtr element_schema_annotations() const override;
-    std::string arg_string(size_t max_fields) const override { return child()->simple_string(max_fields); }
+    std::string arg_string(int32_t max_fields) const override { return child()->simple_string(max_fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -103,7 +103,7 @@ public:
     duckdb::LogicalType element_schema() const override;
     TypeAnnotationsPtr element_schema_annotations() const override;
     std::string node_name() const override { return "Inline"; }
-    std::string arg_string(size_t max_fields) const override { return child()->simple_string(max_fields); }
+    std::string arg_string(int32_t max_fields) const override { return child()->simple_string(max_fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -140,8 +140,8 @@ public:
     duckdb::LogicalType element_schema() const override;
     TypeAnnotationsPtr element_schema_annotations() const override;
     std::string node_name() const override { return "Stack"; }
-    std::string arg_string(size_t) const override;
-    std::string code_arguments() const override { return arg_string(children().size()); }
+    std::string arg_string(int32_t) const override;
+    std::string code_arguments() const override { return arg_string(INT32_MAX); }
     JsonFields json_fields() const override;
 protected:
     Ptr copy_with_children(Children) const override;
@@ -170,7 +170,7 @@ public:
     TypeAnnotationsPtr element_schema_annotations() const override { return generator()->element_schema_annotations(); }
     bool resolved() const override { return false; }
     std::string node_name() const override { return "GeneratorOuter"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
 protected:

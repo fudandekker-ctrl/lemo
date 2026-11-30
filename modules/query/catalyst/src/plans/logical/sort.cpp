@@ -48,13 +48,13 @@ size_t Sort::parameter_hash() const {
     for (const auto &key : order()) hash^=key->hash_code()+0x9e3779b9+(hash<<6)+(hash>>2);
     return hash;
 }
-std::string Sort::arg_string(size_t fields) const {
+std::string Sort::arg_string(int32_t fields) const {
     const auto values=order();
     std::string result="[";
-    for (size_t i=0;i<std::min(fields,values.size());++i) { if(i)result+=", ";result+=values[i]->simple_string(fields); }
+    for (size_t i=0;i<std::min(lemo::catalyst::diagnostic_field_count(fields),values.size());++i) { if(i)result+=", ";result+=values[i]->simple_string(fields); }
     return result+"], "+(global() ? "true" : "false");
 }
-std::string Sort::code_arguments() const { return arg_string(fields_.get<0>().size())+','+child()->as_code(); }
+std::string Sort::code_arguments() const { return arg_string(INT32_MAX)+','+child()->as_code(); }
 AnyTreeNode::JsonFields Sort::json_fields() const {
     const auto values=order();std::string order_text="[";
     for(size_t i=0;i<values.size();++i){if(i)order_text+=',';order_text+=values[i]->to_json();}

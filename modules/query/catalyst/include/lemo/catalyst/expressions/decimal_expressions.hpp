@@ -53,7 +53,7 @@ public:
     bool foldable() const override { return deterministic() && child()->foldable(); }
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || child()->throwable(); }
     std::string node_name() const override { return "UnscaledValue"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
     void Trace(cppgc::Visitor *v) const override { UnaryExpression::Trace(v); fields_.Trace(v); }
@@ -94,7 +94,7 @@ public:
     bool foldable() const override { return deterministic() && child()->foldable(); }
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || child()->throwable(); }
     std::string node_name() const override { return "MakeDecimal"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields) + ", " + std::to_string(precision()) + ", " + std::to_string(scale()); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields) + ", " + std::to_string(precision()) + ", " + std::to_string(scale()); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}, {"precision", std::to_string(precision())}, {"scale", std::to_string(scale())}, {"nullOnOverflow", null_on_overflow() ? "true" : "false"}}; }
     void Trace(cppgc::Visitor *v) const override { UnaryExpression::Trace(v); fields_.Trace(v); }

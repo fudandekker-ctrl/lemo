@@ -85,17 +85,17 @@ size_t HashAggregateExec::parameter_hash() const {
     return hash;
 }
 namespace {
-std::string expression_list(const SparkPlan::Expressions &expressions,size_t fields){
-    std::string result="[";const auto limit=std::min(fields,expressions.size());
+std::string expression_list(const SparkPlan::Expressions &expressions,int32_t fields){
+    std::string result="[";const auto limit=std::min(lemo::catalyst::diagnostic_field_count(fields),expressions.size());
     for(size_t i=0;i<limit;++i){if(i)result+=", ";result+=expressions[i]->simple_string(fields);}
     if(limit<expressions.size())result+=(limit?", ":"")+std::string("...");return result+"]";
 }
 }
-std::string HashAggregateExec::arg_string(size_t fields) const {
+std::string HashAggregateExec::arg_string(int32_t fields) const {
     return "keys="+expression_list(as_expressions(grouping_expressions()),fields)+", functions="+expression_list(as_expressions(aggregate_expressions()),fields);
 }
-std::string HashAggregateExec::simple_string(size_t fields) const {return "HashAggregate("+arg_string(fields)+")";}
-std::string HashAggregateExec::verbose_string(size_t fields) const {
+std::string HashAggregateExec::simple_string(int32_t fields) const {return "HashAggregate("+arg_string(fields)+")";}
+std::string HashAggregateExec::verbose_string(int32_t fields) const {
     return "HashAggregate("+arg_string(fields)+", output="+expression_list(as_expressions(output()),fields)+")";
 }
 catalyst::AnyTreeNode::JsonFields HashAggregateExec::json_fields() const {

@@ -44,7 +44,7 @@ public:
     std::optional<int64_t>max_rows()const override{return 10;}std::optional<int64_t>max_rows_per_partition()const override{return 2;}
     c::SortOrder::Ordering output_ordering()const override{auto attrs=output();return attrs.empty()?c::SortOrder::Ordering{}:c::SortOrder::Ordering{make_node<c::SortOrder>(attrs[0],c::SortDirection::ascending())};}
     c::Statistics compute_stats(const c::StatisticsOptions&)const override{return statistics_value();}
-    std::string node_name()const override{return "AliasDistinctSourceFixture";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "AliasDistinctSourceFixture";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}

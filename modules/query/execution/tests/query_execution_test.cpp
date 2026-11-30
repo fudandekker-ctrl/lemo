@@ -146,7 +146,7 @@ public:
     Borrow<ExecutionState> execution_state() const { return e::CurrentAccess::get().local(fields_.get<2>()); }
     Attributes output() const override { auto access = e::CurrentAccess::get(); return c::FieldRead<Output>::read(access, fields_.get<1>()); }
     std::string node_name() const override { return fields_.get<0>(); }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); }
@@ -341,7 +341,7 @@ class Command final : public c::LeafCommand {
 public:
     Command(Access &access, GCArgs &&args) noexcept : LeafCommand(access, std::move(std::get<0>(args)), std::move(std::get<1>(args))) {}
     std::string node_name() const override { return "PhaseCommand"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -572,7 +572,7 @@ public:
     Ptr child() const override { return e::CurrentAccess::get().local(fields_.get<1>().front()); }
     c::PlanningChildrenView<const e::SparkPlan> children() const override { return member_view(fields_.get<1>()); }
     std::string node_name() const override { return "CacheSubqueryFixture"; }
-    std::string arg_string(size_t) const override { return name(); }
+    std::string arg_string(int32_t) const override { return name(); }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { BaseSubqueryExec::Trace(visitor); fields_.Trace(visitor); }

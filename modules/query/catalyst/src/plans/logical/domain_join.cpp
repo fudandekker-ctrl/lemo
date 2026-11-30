@@ -99,14 +99,14 @@ size_t DomainJoin::parameter_hash() const {
     if (condition()) add((*condition())->hash_code());
     return hash;
 }
-std::string DomainJoin::arg_string(size_t max_fields) const {
+std::string DomainJoin::arg_string(int32_t max_fields) const {
     const auto attributes = domain_attrs();
     std::string result = "[";
-    for (size_t i = 0; i < attributes.size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < attributes.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
         result += attributes[i]->simple_string(max_fields);
     }
-    if (attributes.size() > max_fields) result += "...";
+    if (attributes.size() > lemo::catalyst::diagnostic_field_count(max_fields)) result += "...";
     result += "], " + join_type()->to_string();
     if (condition()) result += ", " + (*condition())->simple_string(max_fields);
     return result;

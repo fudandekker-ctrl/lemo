@@ -32,7 +32,7 @@ public:
     catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
     void reset_metrics() const override;
     std::string node_name() const override { return "CollectMetrics"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     using CollectedMetrics = std::map<std::string, AggregatingAccumulator::Row>;

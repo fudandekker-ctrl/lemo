@@ -57,7 +57,7 @@ TypeCheckResult If::check_input_data_types() const {
     const auto types = input_types_for_merging();
     return same_types(types) ? TypeCheckResult{} : different_types(pretty_name(), types);
 }
-std::string If::arg_string(size_t fields) const {
+std::string If::arg_string(int32_t fields) const {
     return predicate()->simple_string(fields) + ", " + true_value()->simple_string(fields) + ", " + false_value()->simple_string(fields);
 }
 std::string If::code_arguments() const { return code_children(this->children()); }
@@ -138,7 +138,7 @@ execution::PlanningBorrow<const CaseWhen> CaseWhen::create_from_parser(Children 
     for (size_t i = 0; i + 1 < inputs.size(); i += 2) branches.emplace_back(inputs[i], inputs[i + 1]);
     return NodeFactory<CaseWhen>::make(access, std::move(branches), inputs.size() % 2 ? inputs.back() : Expression::Ptr{});
 }
-std::string CaseWhen::arg_string(size_t fields) const {
+std::string CaseWhen::arg_string(int32_t fields) const {
     std::string result;
     for (const auto &branch : this->branches()) result += " WHEN " + branch.first->simple_string(fields) + " THEN " + branch.second->simple_string(fields);
     if (this->else_value()) result += " ELSE " + this->else_value()->simple_string(fields);

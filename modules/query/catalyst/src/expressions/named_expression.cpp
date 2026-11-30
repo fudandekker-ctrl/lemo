@@ -123,7 +123,7 @@ AttributePtr AttributeReference::with_type_annotations(TypeAnnotationsPtr annota
     auto access = execution::CurrentAccess::get();
     return access.cast<const Attribute>(NodeFactory<AttributeReference>::make(access, stored_name(), stored_type(), stored_nullable(), stored_metadata(), stored_id(), stored_qualifier(), std::move(annotations)));
 }
-std::string AttributeReference::arg_string(size_t) const { return stored_name() + '#' + std::to_string(stored_id().id) + ": " + stored_type().ToString(); }
+std::string AttributeReference::arg_string(int32_t) const { return stored_name() + '#' + std::to_string(stored_id().id) + ": " + stored_type().ToString(); }
 std::string AttributeReference::code_arguments() const { return quote_json(stored_name()) + "," + quote_json(stored_type().ToString()); }
 AnyTreeNode::JsonFields AttributeReference::json_fields() const {
     return {{"name", quote_json(stored_name())}, {"dataType", quote_json(stored_type().ToString())}, {"nullable", stored_nullable() ? "true" : "false"}, {"exprId", std::to_string(stored_id().id)}};
@@ -189,7 +189,7 @@ Expression::Ptr Alias::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("Alias arity");
     return access.cast<const Expression>(NodeFactory<Alias>::make(access, children[0], stored_name(), stored_id(), stored_qualifier(), stored_explicit_metadata(), stored_non_inheritable_metadata_keys()));
 }
-std::string Alias::arg_string(size_t) const { return stored_name() + '#' + std::to_string(stored_id().id); }
+std::string Alias::arg_string(int32_t) const { return stored_name() + '#' + std::to_string(stored_id().id); }
 std::string Alias::code_arguments() const { return child()->as_code() + ',' + quote_json(stored_name()); }
 AnyTreeNode::JsonFields Alias::json_fields() const { return {{"child", "0"}, {"name", quote_json(stored_name())}, {"exprId", std::to_string(stored_id().id)}}; }
 std::string Alias::sql() const { return child()->sql() + " AS " + qualified_name(); }

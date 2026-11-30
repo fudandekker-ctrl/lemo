@@ -51,7 +51,7 @@ public:
     execution::PlanningBorrow<const InSubquery> with_native_binding(NativeInSubqueryBinding) const;
     std::string node_name() const override { return "InSubquery"; }
     std::string sql() const override;
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

@@ -31,27 +31,27 @@ std::string CreateNamespaceExec::catalog_display_name() const {
     auto plugin = catalyst::CurrentAccess::get().cast<const catalyst::CatalogPlugin>(catalog());
     return plugin ? plugin->name() : "SupportsNamespaces";
 }
-std::string CreateNamespaceExec::arg_string(size_t max_fields) const {
+std::string CreateNamespaceExec::arg_string(int32_t max_fields) const {
     std::string result = catalog_display_name() + ", [";
     const auto &parts = namespace_parts();
-    for (size_t i = 0; i < parts.size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < parts.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
         result += parts[i];
     }
-    if (parts.size() > max_fields) {
-        if (max_fields) result += ", ";
-        result += "... " + std::to_string(parts.size() - max_fields) + " more fields";
+    if (parts.size() > lemo::catalyst::diagnostic_field_count(max_fields)) {
+        if (max_fields > 0) result += ", ";
+        result += "... " + std::to_string(parts.size() - lemo::catalyst::diagnostic_field_count(max_fields)) + " more fields";
     }
     result += std::string("], ") + (if_not_exists() ? "true" : "false") + ", [";
     size_t count = 0;
     for (const auto &entry : properties()) {
-        if (count == max_fields) break;
+        if (count == lemo::catalyst::diagnostic_field_count(max_fields)) break;
         if (count++) result += ", ";
         result += entry.first + "=" + entry.second;
     }
-    if (properties().size() > max_fields) {
+    if (properties().size() > lemo::catalyst::diagnostic_field_count(max_fields)) {
         if (count) result += ", ";
-        result += "... " + std::to_string(properties().size() - max_fields) + " more fields";
+        result += "... " + std::to_string(properties().size() - lemo::catalyst::diagnostic_field_count(max_fields)) + " more fields";
     }
     return result + ']';
 }

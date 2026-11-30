@@ -47,7 +47,7 @@ public:
     bool can_be_coercioned() const;
     bool values_type_coercioned() const;
     std::string node_name() const override { return "Unpivot"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:

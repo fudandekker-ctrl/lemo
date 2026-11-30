@@ -45,7 +45,7 @@ public:
     InvalidateTableCacheFunction3::Ptr invalidate_cache() const { return catalyst::CurrentAccess::get().local(fields_.get<7>()); }
     const catalyst::TableSpec::Properties &properties() const { return fields_.get<8>(); }
     std::string node_name() const override { return "ReplaceTableAsSelect"; }
-    std::string arg_string(size_t) const override { return ident()->to_string() + (or_create() ? ", true" : ", false"); }
+    std::string arg_string(int32_t) const override { return ident()->to_string() + (or_create() ? ", true" : ", false"); }
     std::string code_arguments() const override { return arg_string(25) + ',' + query()->as_code(); }
     JsonFields json_fields() const override { return {{"ident", quote_json(ident()->to_string())}, {"query", query()->to_json()}, {"orCreate", or_create() ? "true" : "false"}}; }
     void Trace(cppgc::Visitor *visitor) const override { V2CreateTableAsSelectBaseExec::Trace(visitor); fields_.Trace(visitor); }

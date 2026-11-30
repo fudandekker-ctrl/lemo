@@ -41,7 +41,7 @@ public:
     bool is_materialized() const override;
     bool is_direct_stage() const override;
     std::string node_name() const override { return "LogicalQueryStage"; }
-    std::string arg_string(size_t fields) const override { return logical_plan()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return logical_plan()->simple_string(fields); }
     std::string code_arguments() const override { return logical_plan()->as_code() + ", " + physical_spark_plan()->as_code(); }
     JsonFields json_fields() const override { return {{"logicalPlan", logical_plan()->to_json()}, {"physicalPlan", physical_spark_plan()->to_json()}}; }
 protected:

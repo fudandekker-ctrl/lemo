@@ -16,7 +16,7 @@ public:
     void Trace(cppgc::Visitor *v)const override{c::LeafNode::Trace(v);fields_.Trace(v);}
     Attributes output()const override{return std::get<0>(values());}c::Statistics stats(const c::StatisticsOptions &)const override{return std::get<1>(values());}
     c::DistinctKeys distinct_keys(const c::DistinctKeyOptions &)const override{const auto attrs=output();return {c::ExpressionSet(c::Expression::Children(attrs.begin(),attrs.end()))};}
-    std::string node_name()const override{return "ScriptStatsFixture";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "ScriptStatsFixture";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}

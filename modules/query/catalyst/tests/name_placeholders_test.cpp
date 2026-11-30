@@ -40,7 +40,7 @@ public:
     bool nullable() const override { return true; }
     duckdb::LogicalType data_type() const override { throw std::logic_error("unported ArraysZip type"); }
     std::string node_name() const override { return "UnportedDomainProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

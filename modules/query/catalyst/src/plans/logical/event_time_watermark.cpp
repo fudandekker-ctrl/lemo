@@ -84,7 +84,7 @@ EventTimeWatermark::GCArgs EventTimeWatermark::prepare(PlanningOwnerAccess &acce
 }
 EventTimeWatermark::EventTimeWatermark(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-std::string EventTimeWatermark::arg_string(size_t fields) const { return event_time()->simple_string(fields)+", "+interval_string(delay()); }
+std::string EventTimeWatermark::arg_string(int32_t fields) const { return event_time()->simple_string(fields)+", "+interval_string(delay()); }
 LogicalPlan::JsonFields EventTimeWatermark::json_fields() const {
     std::ostringstream id;id<<std::hex<<std::setfill('0');for(auto byte:node_id())id<<std::setw(2)<<unsigned(byte);
     return {{"nodeId",quote_json(id.str())},{"eventTime",event_time()->to_json()},{"delay",quote_json(interval_string(delay()))}};
@@ -108,7 +108,7 @@ UpdateEventTimeWatermarkColumn::UpdateEventTimeWatermarkColumn(PlanningOwnerAcce
 LogicalPlan::Attributes UpdateEventTimeWatermarkColumn::output() const {
     return delay()?EventTimeWatermark::update_event_time_column(child()->output(),EventTimeWatermark::get_delay_ms(*delay()),event_time()):child()->output();
 }
-std::string UpdateEventTimeWatermarkColumn::arg_string(size_t fields) const { return event_time()->simple_string(fields)+", "+(delay()?interval_string(*delay()):"None"); }
+std::string UpdateEventTimeWatermarkColumn::arg_string(int32_t fields) const { return event_time()->simple_string(fields)+", "+(delay()?interval_string(*delay()):"None"); }
 LogicalPlan::JsonFields UpdateEventTimeWatermarkColumn::json_fields() const { return {{"eventTime",event_time()->to_json()},{"delay",delay()?quote_json(interval_string(*delay())):"null"}}; }
 LogicalPlan::Ptr UpdateEventTimeWatermarkColumn::copy_with_expressions(Expressions expressions) const { auto access = CurrentAccess::get();return NodeFactory<UpdateEventTimeWatermarkColumn>::make(access, attribute(expressions),delay(),child()); }
 LogicalPlan::Ptr UpdateEventTimeWatermarkColumn::copy_with_children(Children children) const { auto access = CurrentAccess::get();return NodeFactory<UpdateEventTimeWatermarkColumn>::make(access, event_time(),delay(),children.at(0)); }

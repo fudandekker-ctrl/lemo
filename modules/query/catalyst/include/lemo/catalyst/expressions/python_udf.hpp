@@ -44,9 +44,9 @@ public:
     AttributePtr result_attribute() const;
     static bool is_scalar_python_udf(const Expression::Ptr &);
     std::string node_name() const override { return "PythonUDF"; }
-    std::string simple_string(size_t = 25) const override;
+    std::string simple_string(int32_t = 25) const override;
     std::string sql() const override;
-    std::string arg_string(size_t) const override { return name(); }
+    std::string arg_string(int32_t) const override { return name(); }
     std::string code_arguments() const override { return simple_string(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { Unevaluable::Trace(visitor); fields_.Trace(visitor); }

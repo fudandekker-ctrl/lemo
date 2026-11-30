@@ -59,7 +59,7 @@ bool SQLFunctionExpression::same_parameters(const Expression &e) const {
 size_t SQLFunctionExpression::parameter_hash() const {
     size_t h=function()->hash_code()^std::hash<std::string>{}(name());if(return_type())h^=return_type()->native_type.Hash()^type_annotations_hash(return_type()->annotations);return h;
 }
-std::string SQLFunctionExpression::arg_string(size_t) const { return display(name(),this->inputs(),false); }
+std::string SQLFunctionExpression::arg_string(int32_t) const { return display(name(),this->inputs(),false); }
 SQLScalarFunction::Prepared SQLScalarFunction::prepare_parts(PlanningOwnerAccess &access, PreparedOrigin &&origin,
     UnaryLike<Expression>::PreparedChildren &&children, PlanningSQLFunctionValue function, Children inputs) {
     std::vector<cppgc::Member<const Expression>> stored;
@@ -88,6 +88,6 @@ bool SQLScalarFunction::same_parameters(const Expression &e) const {
     const auto &o=static_cast<const SQLScalarFunction &>(e);return *function()==*o.function() && same_inputs(this->inputs(),o.inputs());
 }
 size_t SQLScalarFunction::parameter_hash() const { return inputs_hash(function()->hash_code(),this->inputs()); }
-std::string SQLScalarFunction::arg_string(size_t) const { return display(function()->name().to_string(),this->inputs(),false); }
+std::string SQLScalarFunction::arg_string(int32_t) const { return display(function()->name().to_string(),this->inputs(),false); }
 std::string SQLScalarFunction::sql() const { return display(function()->name().to_string(),this->inputs(),true); }
 } // namespace lemo::catalyst

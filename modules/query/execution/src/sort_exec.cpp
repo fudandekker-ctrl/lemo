@@ -63,10 +63,10 @@ std::vector<PlanningBorrow<const catalyst::Distribution>> SortExec::required_chi
     if (global()) return {catalyst::NodeFactory<catalyst::OrderedDistribution>::make(access, sort_order())};
     return {catalyst::NodeFactory<catalyst::UnspecifiedDistribution>::make(access)};
 }
-std::string SortExec::arg_string(size_t fields) const {
+std::string SortExec::arg_string(int32_t fields) const {
     const auto order = sort_order();
     std::string result;
-    for (size_t i = 0; i < std::min(fields, order.size()); ++i) {
+    for (size_t i = 0; i < std::min(lemo::catalyst::diagnostic_field_count(fields), order.size()); ++i) {
         if (i) result += ", ";
         result += order[i]->simple_string(fields);
     }

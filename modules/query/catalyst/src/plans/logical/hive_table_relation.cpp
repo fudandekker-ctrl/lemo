@@ -16,14 +16,14 @@ void validate_columns(const PlanSchema &schema, const LogicalPlan::Attributes &c
         }
     }
 }
-std::string columns_text(const LogicalPlan::Attributes &columns, size_t maximum) {
+std::string columns_text(const LogicalPlan::Attributes &columns, int32_t maximum) {
     std::string text = "[";
-    for (size_t i = 0; i < columns.size() && i < maximum; ++i) {
+    for (size_t i = 0; i < columns.size() && i < lemo::catalyst::diagnostic_field_count(maximum); ++i) {
         if (i) text += ", ";
         text += columns[i]->simple_string(maximum);
     }
-    if (columns.size() > maximum) {
-        text += ", ... " + std::to_string(columns.size() - maximum) + " more fields";
+    if (columns.size() > lemo::catalyst::diagnostic_field_count(maximum)) {
+        text += ", ... " + std::to_string(columns.size() - lemo::catalyst::diagnostic_field_count(maximum)) + " more fields";
     }
     return text + "]";
 }
@@ -124,7 +124,7 @@ size_t HiveTableRelation::parameter_hash() const {
     for (auto attribute : output()) hash = hash * 31U + attribute->hash_code();
     return hash;
 }
-std::string HiveTableRelation::arg_string(size_t maximum) const {
+std::string HiveTableRelation::arg_string(int32_t maximum) const {
     std::string text = "[" + table_meta().identifier.to_string();
     if (table_meta().storage.serde) text += ", " + *table_meta().storage.serde;
     const auto limit = size_t(sql::internal::SQLConf::get()->max_metadata_string_length());
@@ -136,7 +136,7 @@ std::string HiveTableRelation::arg_string(size_t maximum) const {
         ", Partition Cols: " + abbreviate(columns_text(partition_cols(), maximum));
     if (const auto pruned = pruned_partitions()) {
         std::string values = "[";
-        for (size_t i = 0; i < pruned->size() && i < maximum; ++i) {
+        for (size_t i = 0; i < pruned->size() && i < lemo::catalyst::diagnostic_field_count(maximum); ++i) {
             if (i) values += ", ";
             values += "(";
             bool first = true;
@@ -150,14 +150,14 @@ std::string HiveTableRelation::arg_string(size_t maximum) const {
             }
             values += ")";
         }
-        if (pruned->size() > maximum) {
-            values += ", ... " + std::to_string(pruned->size() - maximum) + " more fields";
+        if (pruned->size() > lemo::catalyst::diagnostic_field_count(maximum)) {
+            values += ", ... " + std::to_string(pruned->size() - lemo::catalyst::diagnostic_field_count(maximum)) + " more fields";
         }
         text += ", Pruned Partitions: " + abbreviate(values + "]");
     }
     return text + "]";
 }
-std::string HiveTableRelation::simple_string(size_t maximum) const {
+std::string HiveTableRelation::simple_string(int32_t maximum) const {
     return node_name() + " " + arg_string(maximum);
 }
 }

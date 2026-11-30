@@ -93,7 +93,7 @@ bool MultiLikeBase::throwable() const {
     return !binding_matches_input() || this->function()->throwable() || child()->throwable();
 }
 
-std::string Like::simple_string(size_t fields) const {
+std::string Like::simple_string(int32_t fields) const {
     auto result = left()->simple_string(fields) + " LIKE " + right()->simple_string(fields);
     if (this->escape_char() != u'\\') {
         auto access = execution::CurrentAccess::get();
@@ -101,7 +101,7 @@ std::string Like::simple_string(size_t fields) const {
     }
     return result;
 }
-std::string Like::arg_string(size_t fields) const {
+std::string Like::arg_string(int32_t fields) const {
     return left()->simple_string(fields) + ", " + right()->simple_string(fields) + ", " +
         std::to_string(static_cast<uint16_t>(this->escape_char()));
 }
@@ -137,7 +137,7 @@ execution::PlanningBorrow<const MultiLikeBase> MultiLikeBase::with_new_patterns(
     result->copy_tags_from(*this);
     return result;
 }
-std::string MultiLikeBase::arg_string(size_t fields) const {
+std::string MultiLikeBase::arg_string(int32_t fields) const {
     return child()->simple_string(fields) + ", [" + patterns_sql(this->patterns()) + ']';
 }
 std::string MultiLikeBase::code_arguments() const {

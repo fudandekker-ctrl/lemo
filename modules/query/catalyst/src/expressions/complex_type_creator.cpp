@@ -230,9 +230,9 @@ size_t CreateNamedStruct::parameter_hash() const {
     if (binding_->result_annotations) combine(1 + type_annotations_hash(*binding_->result_annotations));
     return hash;
 }
-std::string CreateNamedStruct::arg_string(size_t max_fields) const {
+std::string CreateNamedStruct::arg_string(int32_t max_fields) const {
     std::string text;
-    for (size_t i = 0; i < std::min(max_fields, this->children().size()); ++i) { if (i) text += ", "; text += this->children()[i]->simple_string(max_fields); }
+    for (size_t i = 0; i < std::min(lemo::catalyst::diagnostic_field_count(max_fields), this->children().size()); ++i) { if (i) text += ", "; text += this->children()[i]->simple_string(max_fields); }
     return text;
 }
 std::string CreateNamedStruct::pretty_name() const { return get_tag_value(FUNC_ALIAS).value_or("named_struct"); }

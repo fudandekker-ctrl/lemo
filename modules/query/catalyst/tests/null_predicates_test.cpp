@@ -46,7 +46,7 @@ public:
     bool throwable() const override { return fields_.get<2>(); }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     std::string node_name() const override { return "Probe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

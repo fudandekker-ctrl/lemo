@@ -40,9 +40,9 @@ public:
     bool foldable() const override { return can_fold(); }
     std::string node_name() const override { return "VariableReference"; }
     std::string to_string() const;
-    std::string simple_string(size_t = 25) const override { return to_string(); }
+    std::string simple_string(int32_t = 25) const override { return to_string(); }
     std::string sql() const override { return to_string(); }
-    std::string arg_string(size_t) const override { return to_string(); }
+    std::string arg_string(int32_t) const override { return to_string(); }
     std::string code_arguments() const override { return to_string(); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { LeafExpression::Trace(visitor); fields_.Trace(visitor); }

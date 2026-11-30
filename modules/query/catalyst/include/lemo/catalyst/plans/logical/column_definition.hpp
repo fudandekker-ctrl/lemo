@@ -41,7 +41,7 @@ public:
         throw std::logic_error("Unsupported DefaultValueExpression V2 column default metadata conversion");
     }
     std::string node_name() const override { return "DefaultValueExpression"; }
-    std::string arg_string(size_t) const override { return fields_.get<0>(); }
+    std::string arg_string(int32_t) const override { return fields_.get<0>(); }
     std::string code_arguments() const override { return child()->as_code() + ',' + quote_json(fields_.get<0>()); }
     JsonFields json_fields() const override { return {{"originalSQL", quote_json(fields_.get<0>())}, {"child", child()->to_json()}}; }
 protected:

@@ -17,7 +17,7 @@ public:
     PlanningBorrow<const UnboundFunction> func() const { return CurrentAccess::get().local(fields_.get<2>()); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "ResolvedPersistentFunc"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { LeafNodeWithoutStats::Trace(visitor); fields_.Trace(visitor); }
@@ -42,7 +42,7 @@ public:
     PlanningBorrow<const UnboundFunction> func() const { return CurrentAccess::get().local(fields_.get<1>()); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "ResolvedNonPersistentFunc"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { LeafNodeWithoutStats::Trace(visitor); fields_.Trace(visitor); }

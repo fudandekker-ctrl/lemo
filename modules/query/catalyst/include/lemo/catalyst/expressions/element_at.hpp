@@ -30,7 +30,7 @@ public:
     std::shared_ptr<const QueryContext> init_query_context() const override;
     std::string node_name() const override { return "ElementAt"; }
     std::string pretty_name() const override { return "element_at"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     std::string sql() const override { return "element_at(" + left()->sql() + ", " + right()->sql() + ")"; }

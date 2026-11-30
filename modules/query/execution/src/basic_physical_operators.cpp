@@ -48,8 +48,8 @@ c::AttributeSet ProjectExec::used_inputs() const {
     });
     return references().filter([&](const c::AttributePtr &attribute){return counts[attribute->expr_id()]>1;});
 }
-std::string ProjectExec::arg_string(size_t fields) const {
-    std::string result;for(size_t i=0;i<std::min(fields,project_list().size());++i){if(i)result+=", ";result+=project_list()[i]->simple_string(fields);}return result;
+std::string ProjectExec::arg_string(int32_t fields) const {
+    std::string result;for(size_t i=0;i<std::min(lemo::catalyst::diagnostic_field_count(fields),project_list().size());++i){if(i)result+=", ";result+=project_list()[i]->simple_string(fields);}return result;
 }
 SparkPlan::Ptr ProjectExec::copy_with_children(Children children) const {
     auto access = c::CurrentAccess::get();

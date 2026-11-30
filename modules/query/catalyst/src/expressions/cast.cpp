@@ -36,7 +36,7 @@ duckdb::LogicalType UpCast::data_type() const {
     if (const auto *type = std::get_if<duckdb::LogicalType>(&target())) return *type;
     throw std::logic_error("UpCast general decimal target requires native default-type adaptation");
 }
-std::string UpCast::arg_string(size_t) const {
+std::string UpCast::arg_string(int32_t) const {
     std::string result = general_decimal_target() ? "DecimalType" : data_type().ToString();
     for (const auto &part : walked_type_path()) result += ", " + quote_json(part);
     return result;
@@ -135,7 +135,7 @@ Expression::Ptr Cast::copy_with_children(Children children) const {
     return NodeFactory<Cast>::make(access, children[0], data_type(), mode(), native_binding(), type_annotations());
 }
 std::string Cast::sql() const { return std::string(is_try_cast() ? "TRY_CAST(" : "CAST(") + child()->sql() + " AS " + data_type().ToString() + ')'; }
-std::string Cast::arg_string(size_t fields) const { return child()->simple_string(fields) + " as " + data_type().ToString(); }
+std::string Cast::arg_string(int32_t fields) const { return child()->simple_string(fields) + " as " + data_type().ToString(); }
 std::string Cast::code_arguments() const {
     return child()->as_code() + ',' + quote_json(data_type().ToString()) + ',' + (is_try_cast() ? "Try" : "Native");
 }

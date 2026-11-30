@@ -133,11 +133,11 @@ size_t LogicalRelation::parameter_hash() const {
     result = result * 31 + std::hash<bool>{}(is_streaming());
     auto access = c::CurrentAccess::get(); return result * 31 + access.identity_hash(get_stream());
 }
-std::string LogicalRelation::arg_string(size_t max_fields) const {
+std::string LogicalRelation::arg_string(int32_t max_fields) const {
     auto table = catalog_table(); std::string result = table ? table->identifier.unquoted_string() : "";
     result += '['; auto attrs = output();
-    for (size_t i = 0; i < attrs.size() && i < max_fields; ++i) { if (i) result += ','; result += attrs[i]->simple_string(max_fields); }
-    if (attrs.size() > max_fields) result += "...";
+    for (size_t i = 0; i < attrs.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) { if (i) result += ','; result += attrs[i]->simple_string(max_fields); }
+    if (attrs.size() > lemo::catalyst::diagnostic_field_count(max_fields)) result += "...";
     return result + "] " + relation()->to_string();
 }
 std::optional<LogicalRelationWithTable::Match> LogicalRelationWithTable::unapply(c::LogicalPlan::Ptr plan) {

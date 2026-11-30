@@ -116,8 +116,8 @@ public:
     TypeAnnotationsPtr type_annotations() const override { return stored_annotations(); }
     bool nullable() const override { return stored_nullable(); }
     std::string node_name() const override { return "BoundReference"; }
-    std::string simple_string(size_t = 25) const override;
-    std::string arg_string(size_t) const override;
+    std::string simple_string(int32_t = 25) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

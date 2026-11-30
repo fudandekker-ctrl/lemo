@@ -44,7 +44,7 @@ public:
         auto keys=std::get<2>(values());return o.propagate_distinct_keys_enabled?c::DistinctKeys(keys.begin(),keys.end()):c::DistinctKeys{};
     }
     std::string node_name()const override{return "ProjectSourceFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:
@@ -81,7 +81,7 @@ public:
     c::PlanningSequence<Expr> project(const Expr&e)const{return project_expression(e);}
     Attrs output()const override{Attrs out;for(auto&e:output_expressions())out.push_back(e->to_attribute());return out;}
     std::string node_name()const override{return "AliasProbeFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:
@@ -105,7 +105,7 @@ public:
     c::PlanningChildrenView<const c::Expression>children()const override{return this->member_view(fields_.get<0>());}
     d::LogicalType element_schema()const override{return d::LogicalType::STRUCT({{"n",d::LogicalType::INTEGER}});}
     std::string node_name()const override{return "GeneratorFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:
@@ -129,7 +129,7 @@ public:
     bool nullable()const override{return true;}
     d::LogicalType data_type()const override{return d::LogicalType::INTEGER;}
     std::string node_name()const override{return "ProjectSubqueryFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:

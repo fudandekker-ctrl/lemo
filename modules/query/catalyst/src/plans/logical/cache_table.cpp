@@ -49,7 +49,7 @@ LogicalPlan::Ptr CacheTable::mark_as_analyzed(const AnalysisContext &) const {
     auto access=CurrentAccess::get();
     return NodeFactory<CacheTable>::make(access,table(),multipart_identifier(),is_lazy(),options(),true);
 }
-std::string CacheTable::arg_string(size_t) const {
+std::string CacheTable::arg_string(int32_t) const {
     return strings_json(multipart_identifier())+", "+(is_lazy()?"true":"false")+", "+options_json(options())+", "+(is_analyzed()?"true":"false");
 }
 LogicalPlan::JsonFields CacheTable::json_fields() const {
@@ -78,7 +78,7 @@ CacheTableAsSelect::GCArgs CacheTableAsSelect::prepare(PlanningOwnerAccess &acce
     if (!plan) throw std::invalid_argument("CacheTableAsSelect requires its actual query plan");
     return {capture_origin(),{std::move(name),StoredPlan{access.member(plan)},std::move(text),lazy,std::move(options),analyzed,std::move(functions)}};
 }
-std::string CacheTableAsSelect::arg_string(size_t) const {
+std::string CacheTableAsSelect::arg_string(int32_t) const {
     return quote_json(temp_view_name())+", "+quote_json(original_text())+", "+(is_lazy()?"true":"false")+", "+
         options_json(options())+", "+(is_analyzed()?"true":"false")+", "+strings_json(referred_temp_functions());
 }

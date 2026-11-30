@@ -51,9 +51,9 @@ template<class ChildRange> std::string expression_json(const ChildRange &childre
     for (size_t i = 0; i < children.size(); ++i) { if (i) text += ','; text += children[i]->to_json(); }
     return text + ']';
 }
-template<class ChildRange> std::string arguments(const Indexes &indexes, const ChildRange &children, size_t max_fields) {
+template<class ChildRange> std::string arguments(const Indexes &indexes, const ChildRange &children, int32_t max_fields) {
     std::string text = index_json(indexes) + ", [";
-    for (size_t i = 0; i < std::min(max_fields, children.size()); ++i) { if (i) text += ", "; text += children[i]->simple_string(max_fields); }
+    for (size_t i = 0; i < std::min(lemo::catalyst::diagnostic_field_count(max_fields), children.size()); ++i) { if (i) text += ", "; text += children[i]->simple_string(max_fields); }
     return text + ']';
 }
 }
@@ -133,8 +133,8 @@ bool Cube::same_parameters(const Expression &e) const { return grouping_set_inde
 bool Rollup::same_parameters(const Expression &e) const { return grouping_set_indexes() == static_cast<const Rollup &>(e).grouping_set_indexes(); }
 size_t Cube::parameter_hash() const { return index_hash(grouping_set_indexes()); }
 size_t Rollup::parameter_hash() const { return index_hash(grouping_set_indexes()); }
-std::string Cube::arg_string(size_t n) const { return arguments(grouping_set_indexes(), this->children(), n); }
-std::string Rollup::arg_string(size_t n) const { return arguments(grouping_set_indexes(), this->children(), n); }
+std::string Cube::arg_string(int32_t n) const { return arguments(grouping_set_indexes(), this->children(), n); }
+std::string Rollup::arg_string(int32_t n) const { return arguments(grouping_set_indexes(), this->children(), n); }
 Expression::JsonFields Cube::json_fields() const { return {{"groupingSetIndexes", index_json(grouping_set_indexes())}, {"children", expression_json(this->children())}}; }
 Expression::JsonFields Rollup::json_fields() const { return {{"groupingSetIndexes", index_json(grouping_set_indexes())}, {"children", expression_json(this->children())}}; }
 GroupingSets::Prepared GroupingSets::prepare(PlanningOwnerAccess &access, Indexes indexes, Children flat, Children user, bool legacy) {
@@ -177,7 +177,7 @@ bool GroupingSets::same_parameters(const Expression &e) const {
     return grouping_set_indexes() == other.grouping_set_indexes() && flat_grouping_sets().size() == other.flat_grouping_sets().size() && user_given_group_by_exprs().size() == other.user_given_group_by_exprs().size() && legacy_appended_user_group_by() == other.legacy_appended_user_group_by();
 }
 size_t GroupingSets::parameter_hash() const { return index_hash(grouping_set_indexes()) ^ (flat_grouping_sets().size() << 1) ^ (user_given_group_by_exprs().size() << 3) ^ size_t(legacy_appended_user_group_by()); }
-std::string GroupingSets::arg_string(size_t n) const { return arguments(grouping_set_indexes(), this->children(), n) + (legacy_appended_user_group_by() ? ", legacyAppended=true" : ""); }
+std::string GroupingSets::arg_string(int32_t n) const { return arguments(grouping_set_indexes(), this->children(), n) + (legacy_appended_user_group_by() ? ", legacyAppended=true" : ""); }
 Expression::JsonFields GroupingSets::json_fields() const {
     return {{"groupingSetIndexes", index_json(grouping_set_indexes())}, {"flatGroupingSets", expression_json(flat_grouping_sets())},
         {"userGivenGroupByExprs", expression_json(user_given_group_by_exprs())}, {"legacyAppendedUserGroupBy", legacy_appended_user_group_by() ? "true" : "false"}};
@@ -192,9 +192,9 @@ AttributeSet GroupingID::references() const {
     std::call_once(references_once_, [&] { fields_.get<2>().emplace(FieldCodec<AttributeSet>::store(access, AttributeSet(VirtualColumn::grouping_id_attribute()))); });
     return FieldRead<AttributeSetStored>::read(access, *fields_.get<2>());
 }
-std::string GroupingID::arg_string(size_t max_fields) const {
+std::string GroupingID::arg_string(int32_t max_fields) const {
     std::string text;
-    for (size_t i = 0; i < std::min(this->children().size(), max_fields); ++i) { if (i) text += ", "; text += this->children()[i]->simple_string(max_fields); }
+    for (size_t i = 0; i < std::min(this->children().size(), lemo::catalyst::diagnostic_field_count(max_fields)); ++i) { if (i) text += ", "; text += this->children()[i]->simple_string(max_fields); }
     return text;
 }
 GroupingID::JsonFields GroupingID::json_fields() const {

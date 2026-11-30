@@ -43,7 +43,7 @@ public:
     std::string node_name() const override { return "GetViewColumnByNameAndOrdinal"; }
     // Source stringArgs deliberately hides the repair DDL; structural identity
     // and JSON still retain it.
-    std::string arg_string(size_t) const override {
+    std::string arg_string(int32_t) const override {
         return view_name() + ", " + col_name() + ", " + std::to_string(ordinal()) + ", " + std::to_string(expected_num_candidates());
     }
     std::string code_arguments() const override {

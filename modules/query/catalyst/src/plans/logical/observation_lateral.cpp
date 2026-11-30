@@ -57,12 +57,12 @@ size_t CollectMetrics::parameter_hash() const {
     for (const auto &e : metrics()) hash ^= e->hash_code() + (hash << 6) + (hash >> 2);
     return hash;
 }
-std::string CollectMetrics::arg_string(size_t fields) const {
+std::string CollectMetrics::arg_string(int32_t fields) const {
     std::string text = name() + ", [";
-    for (size_t i = 0; i < metrics().size() && i < fields; ++i) {
+    for (size_t i = 0; i < metrics().size() && i < lemo::catalyst::diagnostic_field_count(fields); ++i) {
         if (i) text += ','; text += metrics()[i]->simple_string(fields);
     }
-    if (metrics().size() > fields) text += "...";
+    if (metrics().size() > lemo::catalyst::diagnostic_field_count(fields)) text += "...";
     return text + "], " + std::to_string(dataframe_id());
 }
 CollectMetrics::JsonFields CollectMetrics::json_fields() const {
@@ -127,7 +127,7 @@ bool LateralJoin::same_parameters(const LogicalPlan &p) const {
 size_t LateralJoin::parameter_hash() const {
     return join_type()->hash_code() ^ right()->hash_code() ^ (condition() ? (*condition())->hash_code() : 0);
 }
-std::string LateralJoin::arg_string(size_t fields) const {
+std::string LateralJoin::arg_string(int32_t fields) const {
     return right()->simple_string(fields) + ", " + join_type()->to_string() +
         (condition() ? ", " + (*condition())->simple_string(fields) : "");
 }

@@ -16,7 +16,7 @@ public:
     JsonFields json_fields() const override { return {}; }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "Scan OneRowRelation"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
 protected:
     Expressions expression_arguments() const override { return {}; }

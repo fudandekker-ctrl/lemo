@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/correlated_subquery_error.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/optimizer/pullup_correlated_predicates.hpp"
@@ -56,7 +57,7 @@ public:
  std::optional<int64_t>max_rows()const override{if(fields_.get<1>())throw std::runtime_error("cardinality proof must not be recomputed");return {};}
  Attributes output()const override{auto access=CurrentAccess::get();Attributes output;for(const auto &a:fields_.get<0>())output.push_back(access.local(a));return output;}
  std::string node_name()const override{return "UnknownRowsMetadataFixture";}
- std::string arg_string(size_t)const override{return {};}
+ std::string arg_string(int32_t)const override{return {};}
  std::string code_arguments()const override{return {};}
  JsonFields json_fields()const override{return {};}
 protected:
@@ -173,7 +174,8 @@ void lateral_pipeline(const DecorrelateInnerQueryServices&s){
  rejects([&]{make<PullupCorrelatedPredicates>(s)->apply(nullptr);},"null pull-up plan rejected");rejects([&]{make<RewriteLateralSubquery>(s.domain)->apply(nullptr);},"null lateral plan rejected");
 }
 }
-int main(){try{duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));auto owner=lease.get();
+int main(){
+    lemo::test::initialize_planner_conf();try{duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));auto owner=lease.get();
  lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
  auto backend=make<lemo::NativeSetOperationBackend>(lease);DecorrelateInnerQueryServices s;
  using BackendCaptures=std::tuple<PlanningBorrow<const lemo::NativeSetOperationBackend>>;

@@ -24,7 +24,7 @@ class CurrentTimestampLike : public FoldableUnevaluableExpression<LeafExpression
 public:
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::TIMESTAMP_TZ; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -87,7 +87,7 @@ public:
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::VARCHAR; }
     std::string node_name() const override { return "CurrentTimeZone"; }
     std::string pretty_name() const override { return "current_timezone"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -116,7 +116,7 @@ public:
     Ptr with_time_zone(std::string zone) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<CurrentDate>::make(access, std::move(zone)); }
     std::string node_name() const override { return "CurrentDate"; }
     std::string pretty_name() const override { return "current_date"; }
-    std::string arg_string(size_t) const override { return fields_.get<0>().value_or(""); }
+    std::string arg_string(int32_t) const override { return fields_.get<0>().value_or(""); }
     std::string code_arguments() const override { return fields_.get<0>() ? quote_json(*fields_.get<0>()) : "None"; }
     JsonFields json_fields() const override { return {{"timeZoneId",fields_.get<0>()?quote_json(*fields_.get<0>()):"null"}}; }
 protected:
@@ -147,7 +147,7 @@ public:
     Ptr with_time_zone(std::string zone) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<LocalTimestamp>::make(access, std::move(zone)); }
     std::string node_name() const override { return "LocalTimestamp"; }
     std::string pretty_name() const override { return "localtimestamp"; }
-    std::string arg_string(size_t) const override { return fields_.get<0>().value_or(""); }
+    std::string arg_string(int32_t) const override { return fields_.get<0>().value_or(""); }
     std::string code_arguments() const override { return fields_.get<0>() ? quote_json(*fields_.get<0>()) : "None"; }
     JsonFields json_fields() const override { return {{"timeZoneId",fields_.get<0>()?quote_json(*fields_.get<0>()):"null"}}; }
 protected:

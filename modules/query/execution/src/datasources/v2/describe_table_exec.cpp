@@ -32,16 +32,16 @@ DescribeTableExec::GCArgs DescribeTableExec::prepare(PlanningOwnerAccess &access
     return {capture_origin(), prepare_children(access, {}), prepare_session(access, session),
         {std::move(stored), access.member(table), is_extended}};
 }
-std::string DescribeTableExec::arg_string(size_t max_fields) const {
+std::string DescribeTableExec::arg_string(int32_t max_fields) const {
     const auto attributes = output();
     std::string result = "[";
-    for (size_t i = 0; i < attributes.size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < attributes.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
         result += attributes[i]->simple_string(max_fields);
     }
-    if (attributes.size() > max_fields) {
-        if (max_fields) result += ", ";
-        result += "... " + std::to_string(attributes.size() - max_fields) + " more fields";
+    if (attributes.size() > lemo::catalyst::diagnostic_field_count(max_fields)) {
+        if (max_fields > 0) result += ", ";
+        result += "... " + std::to_string(attributes.size() - lemo::catalyst::diagnostic_field_count(max_fields)) + " more fields";
     }
     return result + "], " + table()->name() + (is_extended() ? ", true" : ", false");
 }

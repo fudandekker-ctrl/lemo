@@ -38,8 +38,8 @@ public:
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::VARCHAR; }
     std::string node_name() const override { return "NamePlaceholder"; }
     std::string pretty_name() const override { return "NamePlaceholder"; }
-    std::string simple_string(size_t = 25) const override { return pretty_name(); }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string simple_string(int32_t = 25) const override { return pretty_name(); }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -70,7 +70,7 @@ public:
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "CreateArray"; }
     std::string pretty_name() const override { return "array"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"useStringTypeWhenEmpty", use_string_type_when_empty() ? "true" : "false"}}; }
 protected:
@@ -107,7 +107,7 @@ public:
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "CreateMap"; }
     std::string pretty_name() const override { return "map"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"useStringTypeWhenEmpty", use_string_type_when_empty() ? "true" : "false"}}; }
 protected:
@@ -160,7 +160,7 @@ public:
     std::string node_name() const override { return "CreateNamedStruct"; }
     std::string pretty_name() const override;
     std::string sql() const override;
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
 protected:

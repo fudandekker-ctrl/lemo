@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/validate_subquery_expression.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/sql_function_node.hpp"
@@ -67,7 +68,7 @@ public:
     std::optional<int64_t> max_rows()const override{return fields_.get<1>();}
     bool is_streaming()const override{return fields_.get<2>();}
     std::string node_name()const override{return "ValidationMetadataSource";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:
@@ -91,7 +92,7 @@ public:
     BufferAttributes agg_buffer_attributes()const override{throw std::logic_error("validator requested aggregate state");}
     BufferAttributes input_agg_buffer_attributes()const override{throw std::logic_error("validator requested aggregate state");}
     std::string node_name()const override{return "ValidationMetadataAggregate";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:
@@ -107,7 +108,7 @@ public:
     duckdb::LogicalType data_type()const override{return duckdb::LogicalType::BOOLEAN;}
     bool nullable()const override{return false;}
     std::string node_name()const override{return "ValidationMetadataRandom";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:
@@ -300,4 +301,5 @@ void native_cast_and_pullup() {
     rejected=false;try{DecorrelateInnerQuery::can_pull_up_over_agg(make_node<EqualTo>(unbound,outer_long));}catch(const UnsupportedAnalysisPath &){rejected=true;}check(rejected,"unbound cast proof is explicitly refused");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){scalar_contracts();correlation_paths();outer_and_lateral();check_analysis_entry_order();native_cast_and_pullup();});std::cout<<"subquery validation contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){
+    lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){scalar_contracts();correlation_paths();outer_and_lateral();check_analysis_entry_order();native_cast_and_pullup();});std::cout<<"subquery validation contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

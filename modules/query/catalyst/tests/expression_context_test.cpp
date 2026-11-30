@@ -43,7 +43,7 @@ public:
     std::shared_ptr<const QueryContext> init_query_context() const override { return enabled() ? origin().context() : nullptr; }
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     std::string node_name() const override { return "ContextExpr"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:

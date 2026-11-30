@@ -42,7 +42,7 @@ SparkPlan::Ptr ReusedSubqueryExec::copy_with_expressions(Expressions expressions
 bool ReusedSubqueryExec::same_parameters(const SparkPlan &plan) const {
     return child()->fast_equals(*static_cast<const ReusedSubqueryExec &>(plan).child());
 }
-std::string ReusedSubqueryExec::verbose_string_with_operator_id(size_t fields) const {
+std::string ReusedSubqueryExec::verbose_string_with_operator_id(int32_t fields) const {
     const auto arguments = arg_string(fields);
     return "\n" + formatted_node_name() + "\n" + format_field("Output", output()) + "\n" +
         (arguments.empty() ? "" : "Arguments: " + arguments + "\n");

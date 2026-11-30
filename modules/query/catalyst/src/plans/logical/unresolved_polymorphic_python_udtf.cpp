@@ -22,7 +22,7 @@ bool UnresolvedPolymorphicPythonUDTF::deterministic() const {
     for (auto child : children()) if (!child->deterministic()) return false;
     return true;
 }
-std::string UnresolvedPolymorphicPythonUDTF::arg_string(size_t fields) const {
+std::string UnresolvedPolymorphicPythonUDTF::arg_string(int32_t fields) const {
     std::string result = name() + "(";
     bool first = true;
     for (auto child : children()) {

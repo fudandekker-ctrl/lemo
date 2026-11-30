@@ -45,7 +45,7 @@ public:
     std::vector<Children> branch_groups() const override { return {{true_value(), false_value()}}; }
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "If"; }
-    std::string arg_string(size_t fields) const override;
+    std::string arg_string(int32_t fields) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     std::string sql() const override;
@@ -97,7 +97,7 @@ public:
     std::vector<Children> branch_groups() const override;
     static execution::PlanningBorrow<const CaseWhen> create_from_parser(Children inputs);
     std::string node_name() const override { return "CaseWhen"; }
-    std::string arg_string(size_t fields) const override;
+    std::string arg_string(int32_t fields) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     std::string sql() const override;

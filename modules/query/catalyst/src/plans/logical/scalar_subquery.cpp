@@ -77,12 +77,12 @@ size_t ScalarSubquery::parameter_hash() const {
     add(may_have_count_bug() ? (*may_have_count_bug() ? 2 : 1) : 0); add(need_single_join() ? (*need_single_join() ? 2 : 1) : 0);
     return hash;
 }
-std::string ScalarSubquery::arg_string(size_t fields) const {
+std::string ScalarSubquery::arg_string(int32_t fields) const {
     std::string text = "scalar-subquery#" + std::to_string(expr_id().id) + " outer=[";
-    for (size_t i = 0; i < outer_attrs().size() && i < fields; ++i) {
+    for (size_t i = 0; i < outer_attrs().size() && i < lemo::catalyst::diagnostic_field_count(fields); ++i) {
         if (i) text += ','; text += outer_attrs()[i]->simple_string(fields);
     }
-    if (outer_attrs().size() > fields) text += "...";
+    if (outer_attrs().size() > lemo::catalyst::diagnostic_field_count(fields)) text += "...";
     return text + "] joinConditions=" + std::to_string(join_cond().size());
 }
 std::string ScalarSubquery::code_arguments() const { return arg_string(25); }

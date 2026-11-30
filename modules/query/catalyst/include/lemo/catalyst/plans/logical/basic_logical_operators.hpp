@@ -45,7 +45,7 @@ public:
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_project(*this); }
     inline static const TreeNodeTag<Attributes> hidden_output_tag{"hidden_output"};
     std::string node_name() const override { return "Project"; }
-    std::string arg_string(size_t fields) const override;
+    std::string arg_string(int32_t fields) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -84,7 +84,7 @@ public:
     std::optional<int64_t> max_rows_per_partition() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_filter(*this); }
     std::string node_name() const override { return "Filter"; }
-    std::string arg_string(size_t fields) const override { return condition()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return condition()->simple_string(fields); }
     std::string code_arguments() const override { return condition()->as_code()+','+child()->as_code(); }
     JsonFields json_fields() const override { return {{"condition",condition()->to_json()},{"child",child()->to_json()}}; }
 protected:
@@ -119,7 +119,7 @@ public:
     Attributes metadata_output()const override;
     std::optional<int64_t>max_rows()const override{return child()->max_rows();}
     std::string node_name()const override{return "SubqueryAlias";}
-    std::string arg_string(size_t)const override{return identifier().to_string();}
+    std::string arg_string(int32_t)const override{return identifier().to_string();}
     std::string code_arguments()const override{return identifier().to_string()+','+child()->as_code();}
     JsonFields json_fields()const override;
 protected:
@@ -163,7 +163,7 @@ public:
     std::optional<int64_t>max_rows()const override{return child()->max_rows();}
     void dispatch(LogicalPlanVisitorDispatch&v)const override{v.visit_distinct(*this);}
     std::string node_name()const override{return "Distinct";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return child()->as_code();}
     JsonFields json_fields()const override{return {{"child",child()->to_json()}};}
 protected:
@@ -187,7 +187,7 @@ public:
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
     std::string node_name() const override { return "Deduplicate"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -215,7 +215,7 @@ public:
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
     std::string node_name() const override { return "DeduplicateWithinWatermark"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -271,7 +271,7 @@ public:
     std::optional<int64_t> max_rows_per_partition() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_union(*this); }
     std::string node_name() const override { return "Union"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -342,7 +342,7 @@ public:
     PartitioningPtr partitioning() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_repartition(*this); }
     std::string node_name() const override { return "Repartition"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(0)+','+child()->as_code(); }
     JsonFields json_fields() const override;
 protected:
@@ -387,7 +387,7 @@ public:
     PartitioningPtr partitioning() const override { auto access=CurrentAccess::get();return access.local(fields_.get<3>()); }
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_repartition_by_expr(*this); }
     std::string node_name() const override { return "RepartitionByExpression"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -418,7 +418,7 @@ public:
     std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_rebalance_partitions(*this); }
     std::string node_name() const override { return "RebalancePartitions"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -463,7 +463,7 @@ public:
     std::optional<int64_t>max_rows()const override;
     void dispatch(LogicalPlanVisitorDispatch&v)const override{v.visit_intersect(*this);}
     std::string node_name()const override{return is_all()?"Intersect All":"Intersect";}
-    std::string arg_string(size_t)const override{return is_all()?"true":"false";}
+    std::string arg_string(int32_t)const override{return is_all()?"true":"false";}
     std::string code_arguments()const override{return left()->as_code()+','+right()->as_code()+','+arg_string(0);}
     JsonFields json_fields()const override{return {{"left",left()->to_json()},{"right",right()->to_json()},{"isAll",is_all()?"true":"false"}};}
 protected:
@@ -497,7 +497,7 @@ public:
     std::optional<int64_t>max_rows()const override{return left()->max_rows();}
     void dispatch(LogicalPlanVisitorDispatch&v)const override{v.visit_except(*this);}
     std::string node_name()const override{return is_all()?"Except All":"Except";}
-    std::string arg_string(size_t)const override{return is_all()?"true":"false";}
+    std::string arg_string(int32_t)const override{return is_all()?"true":"false";}
     std::string code_arguments()const override{return left()->as_code()+','+right()->as_code()+','+arg_string(0);}
     JsonFields json_fields()const override{return {{"left",left()->to_json()},{"right",right()->to_json()},{"isAll",is_all()?"true":"false"}};}
 protected:
@@ -532,7 +532,7 @@ public:
     bool resolved() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_join(*this); }
     std::string node_name() const override { return "Join"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -560,7 +560,7 @@ public:
     std::optional<int64_t> max_rows() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_global_limit(*this); }
     std::string node_name() const override { return "GlobalLimit"; }
-    std::string arg_string(size_t fields) const override { return limit_expr()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return limit_expr()->simple_string(fields); }
     std::string code_arguments() const override { return limit_expr()->as_code()+','+child()->as_code(); }
     JsonFields json_fields() const override { return {{"limitExpr",limit_expr()->to_json()},{"child",child()->to_json()}}; }
 protected:
@@ -586,7 +586,7 @@ public:
     std::optional<int64_t> max_rows_per_partition() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_local_limit(*this); }
     std::string node_name() const override { return "LocalLimit"; }
-    std::string arg_string(size_t fields) const override { return limit_expr()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return limit_expr()->simple_string(fields); }
     std::string code_arguments() const override { return limit_expr()->as_code()+','+child()->as_code(); }
     JsonFields json_fields() const override { return {{"limitExpr",limit_expr()->to_json()},{"child",child()->to_json()}}; }
 protected:
@@ -612,7 +612,7 @@ public:
     std::optional<int64_t> max_rows() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_offset(*this); }
     std::string node_name() const override { return "Offset"; }
-    std::string arg_string(size_t fields) const override { return offset_expr()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return offset_expr()->simple_string(fields); }
     std::string code_arguments() const override { return offset_expr()->as_code()+','+child()->as_code(); }
     JsonFields json_fields() const override { return {{"offsetExpr",offset_expr()->to_json()},{"child",child()->to_json()}}; }
 protected:
@@ -637,7 +637,7 @@ public:
     std::optional<int64_t> max_rows() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_tail(*this); }
     std::string node_name() const override { return "Tail"; }
-    std::string arg_string(size_t fields) const override { return limit_expr()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return limit_expr()->simple_string(fields); }
     std::string code_arguments() const override { return limit_expr()->as_code()+','+child()->as_code(); }
     JsonFields json_fields() const override { return {{"limitExpr",limit_expr()->to_json()},{"child",child()->to_json()}}; }
 protected:
@@ -674,7 +674,7 @@ public:
     bool group_only() const;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_aggregate(*this); }
     std::string node_name() const override { return "Aggregate"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -706,7 +706,7 @@ public:
     SortOrder::Ordering output_ordering() const override { return order(); }
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_sort(*this); }
     std::string node_name() const override { return "Sort"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -748,7 +748,7 @@ public:
     std::optional<int64_t> max_rows_per_partition() const override { return fields_.get<2>() ? std::nullopt : child()->max_rows_per_partition(); }
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_sample(*this); }
     std::string node_name() const override { return "Sample"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(0) + ',' + child()->as_code(); }
     JsonFields json_fields() const override;
 protected:
@@ -786,7 +786,7 @@ public:
     std::optional<int64_t> max_rows_per_partition() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_expand(*this); }
     std::string node_name() const override { return "Expand"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
     JsonFields json_fields() const override;
 protected:
@@ -823,7 +823,7 @@ public:
     std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_window(*this); }
     std::string node_name() const override { return "Window"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
     JsonFields json_fields() const override;
 protected:
@@ -858,7 +858,7 @@ public:
     std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
     std::optional<int64_t> max_rows_per_partition() const override { return child()->max_rows_per_partition(); }
     std::string node_name() const override { return "WindowGroupLimit"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
     JsonFields json_fields() const override { return {{"limit", std::to_string(limit())}}; }
 protected:
@@ -898,7 +898,7 @@ public:
     AttributeSet produced_attributes() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_generate(*this); }
     std::string node_name() const override { return "Generate"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
     JsonFields json_fields() const override;
 protected:
@@ -932,7 +932,7 @@ public:
     std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
     std::optional<int64_t> max_rows_per_partition() const override { return child()->max_rows_per_partition(); }
     std::string node_name() const override { return "CollectMetrics"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -967,7 +967,7 @@ public:
     bool resolved() const override;
     AttributeSet produced_attributes() const override;
     std::string node_name() const override { return "LateralJoin"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:

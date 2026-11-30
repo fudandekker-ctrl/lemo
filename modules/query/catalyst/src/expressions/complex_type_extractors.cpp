@@ -145,7 +145,7 @@ Expression::Ptr GetStructField::compute_canonicalized() const {
     auto access = execution::CurrentAccess::get();
     return NodeFactory<GetStructField>::make(access, child()->canonicalized(), this->ordinal());
 }
-std::string GetStructField::arg_string(size_t fields) const {
+std::string GetStructField::arg_string(int32_t fields) const {
     const auto field = this->name() ? *this->name() : resolved() ? extract_field_name() : "_" + std::to_string(this->ordinal());
     return child()->simple_string(fields) + '.' + field;
 }
@@ -210,7 +210,7 @@ Expression::Ptr GetArrayStructFields::copy_with_children(Children children) cons
     if (children.size() != 1) throw std::invalid_argument("GetArrayStructFields arity");
     return NodeFactory<GetArrayStructFields>::make(access, children[0], this->field(), this->ordinal(), this->num_fields(), this->contains_null());
 }
-std::string GetArrayStructFields::arg_string(size_t fields) const { return child()->simple_string(fields) + '.' + this->field().name; }
+std::string GetArrayStructFields::arg_string(int32_t fields) const { return child()->simple_string(fields) + '.' + this->field().name; }
 std::string GetArrayStructFields::code_arguments() const {
     return child()->as_code() + ',' + quote_json(this->field().name) + ',' + quote_json(this->field().data_type.ToString()) + ',' +
         std::to_string(this->ordinal()) + ',' + std::to_string(this->num_fields()) + ',' + (this->contains_null() ? "true" : "false");
@@ -239,7 +239,7 @@ Expression::Ptr GetArrayItem::copy_with_children(Children children) const {
     if (children.size() != 2) throw std::invalid_argument("GetArrayItem arity");
     return NodeFactory<GetArrayItem>::make(access, children[0], children[1], this->fail_on_error());
 }
-std::string GetArrayItem::arg_string(size_t fields) const { return child()->simple_string(fields) + '[' + this->ordinal()->simple_string(fields) + ']'; }
+std::string GetArrayItem::arg_string(int32_t fields) const { return child()->simple_string(fields) + '[' + this->ordinal()->simple_string(fields) + ']'; }
 std::string GetArrayItem::code_arguments() const {
     return child()->as_code() + ',' + this->ordinal()->as_code() + ',' + (this->fail_on_error() ? "true" : "false");
 }
@@ -260,7 +260,7 @@ Expression::Ptr GetMapValue::copy_with_children(Children children) const {
     if (children.size() != 2) throw std::invalid_argument("GetMapValue arity");
     return NodeFactory<GetMapValue>::make(access, children[0], children[1]);
 }
-std::string GetMapValue::arg_string(size_t fields) const { return child()->simple_string(fields) + '[' + key()->simple_string(fields) + ']'; }
+std::string GetMapValue::arg_string(int32_t fields) const { return child()->simple_string(fields) + '[' + key()->simple_string(fields) + ']'; }
 std::string GetMapValue::code_arguments() const { return child()->as_code() + ',' + key()->as_code(); }
 AnyTreeNode::JsonFields GetMapValue::json_fields() const { return {{"child", child()->to_json()}, {"key", key()->to_json()}}; }
 } // namespace lemo::catalyst

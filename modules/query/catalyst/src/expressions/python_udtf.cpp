@@ -22,7 +22,7 @@ bool PythonUDTF::deterministic() const {
     for (auto child : children()) if (!child->deterministic()) return false;
     return true;
 }
-std::string PythonUDTF::simple_string(size_t fields) const {
+std::string PythonUDTF::simple_string(int32_t fields) const {
     std::string result = name() + "("; bool first = true;
     for (auto child : children()) { if (!first) result += ", "; result += child->simple_string(fields); first = false; }
     return result + ")#" + std::to_string(result_id().id);

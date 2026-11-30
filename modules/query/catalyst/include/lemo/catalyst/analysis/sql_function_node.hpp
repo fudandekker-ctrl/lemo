@@ -37,7 +37,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "SQLFunctionNode"; }
-    std::string arg_string(size_t) const override { return function()->name().to_string(); }
+    std::string arg_string(int32_t) const override { return function()->name().to_string(); }
     std::string code_arguments() const override { return arg_string(0)+","+child()->as_code(); }
     JsonFields json_fields() const override { return {{"function",quote_json(function()->name().to_string())},{"child",child()->to_json()}}; }
 protected:
@@ -70,7 +70,7 @@ public:
     Attributes output() const override;
     void Trace(cppgc::Visitor *visitor) const { LeafNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "SQLTableFunction"; }
-    std::string arg_string(size_t) const override { return name(); }
+    std::string arg_string(int32_t) const override { return name(); }
     std::string code_arguments() const override { return quote_json(name()); }
     JsonFields json_fields() const override { return {{"name",quote_json(name())}}; }
 protected:

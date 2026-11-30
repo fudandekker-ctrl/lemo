@@ -52,9 +52,9 @@ TypeAnnotationsPtr ReplicateRows::element_schema_annotations() const {
     return TypeAnnotations::struct_type(duckdb::LogicalType::STRUCT(std::move(types)), std::move(fields));
 }
 duckdb::LogicalType ReplicateRows::element_schema() const { return element_schema_annotations()->data_type(); }
-std::string ReplicateRows::arg_string(size_t max_fields) const {
+std::string ReplicateRows::arg_string(int32_t max_fields) const {
     std::string result;
-    for (size_t i = 0; i < this->children().size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < this->children().size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
         result += this->children()[i]->simple_string(max_fields);
     }

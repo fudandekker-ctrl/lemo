@@ -57,7 +57,7 @@ public:
     std::vector<std::string> execute() const { return runner()->execute_command(command(), catalyst::CaseInsensitiveStringMap(options())); }
     CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { return text_runtime()->rows(execute()); }
     std::string node_name() const override { return "ExternalCommandExecutor"; }
-    std::string arg_string(size_t) const override { return command(); }
+    std::string arg_string(int32_t) const override { return command(); }
     std::string code_arguments() const override { return command(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafRunnableCommand::Trace(visitor); fields_.Trace(visitor); }

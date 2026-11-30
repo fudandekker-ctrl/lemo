@@ -44,7 +44,7 @@ public:
     void set_sample(TableSampleInfo sample) const { sample_.emplace(catalyst::qualify_native(sample)); }
     PushedDownOperators::Ptr pushed_down_operators() const;
     std::string node_name() const override { return "ScanBuilderHolder"; }
-    std::string arg_string(size_t) const override { return relation()->name(); }
+    std::string arg_string(int32_t) const override { return relation()->name(); }
     std::string code_arguments() const override { return relation()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *) const override;

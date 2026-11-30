@@ -43,7 +43,7 @@ public:
     catalyst::AttributeSet references() const override;
     bool need_copy_result() const { return true; }
     std::string node_name() const override { return "Expand"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"projectionCount",std::to_string(projections().size())}}; }
 protected:

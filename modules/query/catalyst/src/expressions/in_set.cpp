@@ -138,14 +138,14 @@ Expression::Ptr InSet::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("InSet arity");
     return NodeFactory<InSet>::make(access, children[0], fields_.get<0>().get(), legacy_null_in_empty_behavior(), native_binding());
 }
-std::string InSet::arg_string(size_t fields) const {
+std::string InSet::arg_string(int32_t fields) const {
     if (!child()->resolved()) return child()->simple_string(fields) + " INSET (values with unresolved data types)";
     std::vector<std::string> values;
     for (const auto &value : hset()) {
-        if (values.size() >= fields) break;
+        if (values.size() >= lemo::catalyst::diagnostic_field_count(fields)) break;
         values.push_back(value.ToString());
     }
-    if (hset().size() <= fields) std::sort(values.begin(), values.end());
+    if (hset().size() <= lemo::catalyst::diagnostic_field_count(fields)) std::sort(values.begin(), values.end());
     std::string result = child()->simple_string(fields) + " INSET ";
     for (size_t i = 0; i < values.size(); ++i) { if (i) result += ", "; result += values[i]; }
     if (values.size() < hset().size()) result += ", ... " + std::to_string(hset().size() - values.size()) + " more fields";

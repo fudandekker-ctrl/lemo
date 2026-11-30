@@ -20,7 +20,7 @@ public:
     void Trace(cppgc::Visitor *v)const override{ObjectProducingNode<ObjectConsumer>::Trace(v);fields_.Trace(v);}
     AttributePtr output_obj_attr()const override{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
     std::string node_name()const override{return "ConsumerProducerFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:

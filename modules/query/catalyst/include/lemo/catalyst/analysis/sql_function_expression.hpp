@@ -45,7 +45,7 @@ public:
     std::string pretty_name() const override { return name(); }
     void Trace(cppgc::Visitor *v) const override { UnevaluableExpression::Trace(v); fields_.Trace(v); }
     std::string node_name() const override { return "SQLFunctionExpression"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(0); }
     JsonFields json_fields() const override { return {{"name",quote_json(name())}}; }
 protected:
@@ -75,7 +75,7 @@ public:
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
     bool deterministic() const override { return function()->deterministic().value_or(true) && child()->deterministic(); }
     std::string node_name() const override { return "SQLScalarFunction"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(0); }
     JsonFields json_fields() const override { return {{"function",quote_json(function()->name().to_string())},{"child",child()->to_json()}}; }
     std::string sql() const override;

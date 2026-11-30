@@ -61,7 +61,7 @@ public:
     BufferAttributes agg_buffer_attributes() const override { return {}; }
     BufferAttributes input_agg_buffer_attributes() const override { return {}; }
     std::string node_name() const override { return "AliasAggregateMetadataFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -88,7 +88,7 @@ public:
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     std::string node_name() const override { return "AliasNativeUdfMetadataFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

@@ -54,13 +54,13 @@ template<class Values> bool foldable_children(const Values &children) {
 void require_children(const Children &children) {
     for (const auto &child : children) if (!child) throw std::invalid_argument("null collection constructor child");
 }
-template<class Values> std::string arguments(const Values &children, size_t max_fields) {
+template<class Values> std::string arguments(const Values &children, int32_t max_fields) {
     std::string result;
-    for (size_t i = 0; i < std::min(children.size(), max_fields); ++i) {
+    for (size_t i = 0; i < std::min(children.size(), lemo::catalyst::diagnostic_field_count(max_fields)); ++i) {
         if (i) result += ", ";
         result += children[i]->simple_string(max_fields);
     }
-    if (children.size() > max_fields) result += ", ...";
+    if (children.size() > lemo::catalyst::diagnostic_field_count(max_fields)) result += ", ...";
     return result;
 }
 }
@@ -91,7 +91,7 @@ Expression::Ptr CreateArray::copy_with_children(Children children) const {
     auto access = execution::CurrentAccess::get();
     return NodeFactory<CreateArray>::make(access, std::move(children), use_string_type_when_empty());
 }
-std::string CreateArray::arg_string(size_t max_fields) const { return arguments(children(), max_fields); }
+std::string CreateArray::arg_string(int32_t max_fields) const { return arguments(children(), max_fields); }
 CreateMap::Prepared CreateMap::prepare(PlanningOwnerAccess &access, Children children, bool use_string_type_when_empty) {
     auto origin = capture_origin();
     require_children(children);
@@ -140,5 +140,5 @@ Expression::Ptr CreateMap::copy_with_children(Children children) const {
     auto access = execution::CurrentAccess::get();
     return NodeFactory<CreateMap>::make(access, std::move(children), use_string_type_when_empty());
 }
-std::string CreateMap::arg_string(size_t max_fields) const { return arguments(children(), max_fields); }
+std::string CreateMap::arg_string(int32_t max_fields) const { return arguments(children(), max_fields); }
 } // namespace lemo::catalyst

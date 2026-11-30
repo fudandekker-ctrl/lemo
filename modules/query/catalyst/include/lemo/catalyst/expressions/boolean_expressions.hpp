@@ -41,7 +41,7 @@ public:
     bool null_intolerant() const override { return true; }
     std::string node_name() const override { return "Not"; }
     std::string sql() const override { return "(NOT " + child()->sql() + ')'; }
-    std::string arg_string(size_t fields) const override { return "NOT " + child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return "NOT " + child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()}}; }
 protected:
@@ -70,7 +70,7 @@ public:
     std::string symbol() const override { return "&&"; }
     std::string sql_operator() const override { return "AND"; }
     std::string node_name() const override { return "And"; }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields)+" && "+right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields)+" && "+right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code()+','+right()->as_code(); }
     JsonFields json_fields() const override { return {{"left",left()->to_json()},{"right",right()->to_json()}}; }
 protected:
@@ -101,7 +101,7 @@ public:
     std::string symbol() const override { return "||"; }
     std::string sql_operator() const override { return "OR"; }
     std::string node_name() const override { return "Or"; }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields)+" || "+right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields)+" || "+right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code()+','+right()->as_code(); }
     JsonFields json_fields() const override { return {{"left",left()->to_json()},{"right",right()->to_json()}}; }
 protected:

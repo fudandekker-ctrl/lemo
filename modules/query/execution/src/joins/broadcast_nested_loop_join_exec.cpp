@@ -93,7 +93,7 @@ size_t BroadcastNestedLoopJoinExec::parameter_hash() const {
     size_t hash = join_type()->hash_code(); hash = hash * 31 + (build_side() == c::BuildLeft); hash = hash * 31 + bool(condition());
     if (condition()) hash = hash * 31 + (*condition())->hash_code(); return hash;
 }
-std::string BroadcastNestedLoopJoinExec::arg_string(size_t fields) const {
+std::string BroadcastNestedLoopJoinExec::arg_string(int32_t fields) const {
     return build_side().to_string() + ", " + join_type()->to_string() + (condition() ? ", " + (*condition())->simple_string(fields) : "");
 }
 std::string BroadcastNestedLoopJoinExec::code_arguments() const {

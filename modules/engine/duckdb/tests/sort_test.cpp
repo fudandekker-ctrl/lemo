@@ -29,7 +29,7 @@ public:
     }
     c::DistinctKeys distinct_keys(const c::DistinctKeyOptions&o)const override{return o.propagate_distinct_keys_enabled?c::DistinctKeys{c::ExpressionSet({output()[0]})}:c::DistinctKeys{};}
     std::string node_name()const override{return "SortSourceFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:

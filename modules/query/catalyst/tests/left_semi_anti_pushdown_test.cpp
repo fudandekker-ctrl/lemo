@@ -37,7 +37,7 @@ public:
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     bool nullable() const override { return true; }
     std::string node_name() const override { return "SemiAntiFunctionFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

@@ -53,8 +53,8 @@ public:
     Statistics compute_stats(const StatisticsOptions &) const override;
     LogicalPlan::Ptr new_instance() const override;
     std::string node_name() const override { return "HiveTableRelation"; }
-    std::string simple_string(size_t maximum) const override;
-    std::string arg_string(size_t maximum) const override;
+    std::string simple_string(int32_t maximum) const override;
+    std::string arg_string(int32_t maximum) const override;
     std::string code_arguments() const override { return table_meta().identifier.to_string(); }
     JsonFields json_fields() const override { return {{"table",table_meta().identifier.to_string()}}; }
     void Trace(cppgc::Visitor *visitor) const override {

@@ -46,7 +46,7 @@ public:
         return NodeFactory<Subquery>::make(access, expression.plan(), SubqueryExpression<LogicalPlan>::has_correlated_subquery(expression));
     }
     std::string node_name() const override { return "Subquery"; }
-    std::string arg_string(size_t) const override { return correlated() ? "correlated=true" : "correlated=false"; }
+    std::string arg_string(int32_t) const override { return correlated() ? "correlated=true" : "correlated=false"; }
     std::string code_arguments() const override { return child()->as_code() + "," + (correlated() ? "true" : "false"); }
     JsonFields json_fields() const override { return {{"correlated", correlated() ? "true" : "false"}}; }
 protected:

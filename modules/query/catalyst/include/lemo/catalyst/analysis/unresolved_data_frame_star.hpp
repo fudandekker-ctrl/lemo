@@ -37,8 +37,8 @@ public:
     duckdb::LogicalType data_type() const override { throw std::logic_error("unresolved UnresolvedDataFrameStar.dataType"); }
     bool nullable() const override { throw std::logic_error("unresolved UnresolvedDataFrameStar.nullable"); }
     std::string node_name() const override { return "UnresolvedDataFrameStar"; }
-    std::string simple_string(size_t = 25) const override { return node_name(); }
-    std::string arg_string(size_t) const override { return std::to_string(plan_id()); }
+    std::string simple_string(int32_t = 25) const override { return node_name(); }
+    std::string arg_string(int32_t) const override { return std::to_string(plan_id()); }
     std::string code_arguments() const override { return std::to_string(plan_id()); }
     JsonFields json_fields() const override { return {{"planId", std::to_string(plan_id())}}; }
     void Trace(cppgc::Visitor *v) const override { UnevaluableExpression::Trace(v); fields_.Trace(v); }

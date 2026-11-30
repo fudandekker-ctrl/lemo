@@ -102,7 +102,7 @@ public:
     catalyst::SortOrder::Ordering required_ordering() const override;
     CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr, SparkPlan::Ptr) const override;
     std::string node_name() const override { return "InsertIntoHadoopFsRelationCommand"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { V1WriteCommand::Trace(visitor); fields_.Trace(visitor); }

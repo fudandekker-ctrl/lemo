@@ -77,7 +77,7 @@ public:
     // This is explicit; no production default compiler installation is implied.
     PlanningBorrow<const catalyst::InSet> prepared_in_set() const;
     std::string node_name() const override { return "InSubqueryExec"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields) + " IN " + plan()->name(); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields) + " IN " + plan()->name(); }
     std::string code_arguments() const override { return child()->as_code() + ", " + plan()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()}, {"plan",plan()->to_json()}}; }
 protected:

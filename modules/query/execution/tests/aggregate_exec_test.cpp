@@ -62,7 +62,7 @@ public:
     BufferAttributes agg_buffer_attributes() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredBuffers>::read(access, fields_.get<1>()); }
     BufferAttributes input_agg_buffer_attributes() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredBuffers>::read(access, fields_.get<2>()); }
     std::string node_name() const override { return "AggregateMetadataFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { AggregateFunction::Trace(visitor); fields_.Trace(visitor); }
@@ -90,7 +90,7 @@ public:
     c::PartitioningPtr output_partitioning() const override { return c::CurrentAccess::get().local(fields_.get<1>()); }
     c::SortOrder::Ordering output_ordering() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredOrders>::read(access, fields_.get<2>()); }
     std::string node_name() const override { return "AggregateInputFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
@@ -131,7 +131,7 @@ public:
     Attrs inputs() const { return input_attributes(); }
     Attrs buffers() const { return aggregate_buffer_attributes(); }
     std::string node_name() const override { return "AggregateContractFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -206,7 +206,7 @@ public:
     Attrs output() const override { return {}; }
     e::metric::SQLMetricMap exposed_python_metrics() const { return python_metrics(); }
     std::string node_name() const override { return "PythonMetricsDefinitionFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

@@ -45,7 +45,7 @@ public:
     bool throwable() const override { return !binding_matches_input() || definition()->throwable() || child()->throwable(); }
     bool null_intolerant() const override { return true; }
     std::string node_name() const override { return "CollationKey"; }
-    std::string arg_string(size_t n) const override { return child()->simple_string(n); }
+    std::string arg_string(int32_t n) const override { return child()->simple_string(n); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:

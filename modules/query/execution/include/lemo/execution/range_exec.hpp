@@ -46,7 +46,7 @@ public:
     catalyst::PartitioningPtr output_partitioning() const override;
     RangePartitionBounds partition_bounds(int32_t partition) const;
     std::string node_name() const override { return "Range"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return range()->as_code(); }
     JsonFields json_fields() const override { return {{"range", range()->to_json()}, {"numSlices", std::to_string(num_slices())}}; }
 protected:

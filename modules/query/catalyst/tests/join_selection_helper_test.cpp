@@ -22,7 +22,7 @@ public:
     Attributes output()const override{return {attribute()};}
     Statistics stats(const StatisticsOptions&)const override{++fields_.get<2>();if(fields_.get<3>())throw std::runtime_error("statistics unavailable");return stored_stats();}
     void set_fail()const{fields_.get<3>()=true;}
-    std::string node_name()const override{return "StatsPlan";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "StatsPlan";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}

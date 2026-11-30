@@ -64,7 +64,7 @@ public:
     bool nullable() const override { return child()->nullable() || field_nullable(); }
     std::string extract_field_name() const;
     std::string node_name() const override { return "GetStructField"; }
-    std::string arg_string(size_t fields) const override;
+    std::string arg_string(int32_t fields) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     std::string sql() const override;
@@ -102,7 +102,7 @@ public:
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::LIST(field().data_type); }
     TypeAnnotationsPtr type_annotations() const override { return TypeAnnotations::collection(data_type(), contains_null(), field().type_annotations); }
     std::string node_name() const override { return "GetArrayStructFields"; }
-    std::string arg_string(size_t fields) const override;
+    std::string arg_string(int32_t fields) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     std::string sql() const override;
@@ -145,7 +145,7 @@ public:
         return fail_on_error() ? origin().context() : nullptr;
     }
     std::string node_name() const override { return "GetArrayItem"; }
-    std::string arg_string(size_t fields) const override;
+    std::string arg_string(int32_t fields) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     std::string sql() const override { return child()->sql() + '[' + ordinal()->sql() + ']'; }
@@ -179,7 +179,7 @@ public:
     duckdb::LogicalType data_type() const override;
     TypeAnnotationsPtr type_annotations() const override;
     std::string node_name() const override { return "GetMapValue"; }
-    std::string arg_string(size_t fields) const override;
+    std::string arg_string(int32_t fields) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     std::string sql() const override { return child()->sql() + '[' + key()->sql() + ']'; }

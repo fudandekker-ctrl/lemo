@@ -194,7 +194,7 @@ public:
     Attributes metadata_output()const override{return std::get<1>(values());}
     Ptr with_metadata_columns()const override{const auto data=values();return make<MetadataSource>(std::get<0>(data),std::get<1>(data),true);}
     bool exposed()const{return std::get<2>(fields_.get<0>());}
-    std::string node_name()const override{return "ViewMetadataSource";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "ViewMetadataSource";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}

@@ -35,7 +35,7 @@ public:
     }
     PlanningBorrow<const catalyst::ResolvedTable> resolved_table() const { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
     std::string node_name() const override { return "ShowColumns"; }
-    std::string arg_string(size_t) const override { return resolved_table()->name(); }
+    std::string arg_string(int32_t) const override { return resolved_table()->name(); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }

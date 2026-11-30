@@ -39,7 +39,7 @@ public:
     Attributes output() const override;
     void Trace(cppgc::Visitor *visitor) const { LeafNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "ResolvedInlineTable"; }
-    std::string arg_string(size_t) const override { return "rows=" + std::to_string(fields_.get<0>().size()); }
+    std::string arg_string(int32_t) const override { return "rows=" + std::to_string(fields_.get<0>().size()); }
     std::string code_arguments() const override { return arg_string(0); }
     JsonFields json_fields() const override { return {{"rowCount", std::to_string(fields_.get<0>().size())}}; }
 protected:

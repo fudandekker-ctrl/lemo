@@ -96,7 +96,7 @@ bool EvalPythonExec::same_parameters(const SparkPlan &plan) const {
         equal_expressions(expression_arguments(), other.expression_arguments());
 }
 size_t EvalPythonExec::parameter_hash() const { return hash_expressions(expression_arguments(), size_t(eval_type()) ^ udfs().size()); }
-std::string EvalPythonExec::arg_string(size_t fields) const {
+std::string EvalPythonExec::arg_string(int32_t fields) const {
     std::string result; for (auto udf : udfs()) { if (!result.empty()) result += ", "; result += udf->simple_string(fields); }
     return result + ", " + std::to_string(eval_type());
 }
@@ -177,7 +177,7 @@ bool EvalPythonUDTFExec::same_parameters(const SparkPlan &plan) const {
         equal_expressions(expression_arguments(), other.expression_arguments());
 }
 size_t EvalPythonUDTFExec::parameter_hash() const { return hash_expressions(expression_arguments(), size_t(eval_type()) ^ required_child_output().size()); }
-std::string EvalPythonUDTFExec::arg_string(size_t fields) const { return udtf()->simple_string(fields) + ", " + std::to_string(eval_type()); }
+std::string EvalPythonUDTFExec::arg_string(int32_t fields) const { return udtf()->simple_string(fields) + ", " + std::to_string(eval_type()); }
 EvalInputLayout EvalPythonUDTFExec::input_layout() const {
     EvalInputLayout result;
     const auto function = udtf();

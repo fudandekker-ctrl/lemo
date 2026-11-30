@@ -50,7 +50,7 @@ public:
     DistinctKeys distinct_keys(const DistinctKeyOptions &) const override { return {ExpressionSet({attrs()[0]})}; }
     ExpressionSet constraints(const ConstraintOptions &) const override { return ExpressionSet({make<IsNotNull>(attrs()[0])}); }
     std::string node_name() const override { return "SampleExpandSourceFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

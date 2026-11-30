@@ -59,7 +59,7 @@ public:
     bool duplicate_resolved() const { return left()->output_set().intersect(right()->output_set()).empty(); }
     bool resolved() const override;
     std::string node_name() const override { return "AsOfJoin"; }
-    std::string arg_string(size_t fields) const override { return join_type()->to_string()+", "+as_of_condition()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return join_type()->to_string()+", "+as_of_condition()->simple_string(fields); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"joinType",quote_json(join_type()->to_string())},{"asOfCondition",as_of_condition()->to_json()}}; }
 protected:

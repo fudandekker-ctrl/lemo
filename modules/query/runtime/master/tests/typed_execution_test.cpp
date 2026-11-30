@@ -143,7 +143,7 @@ public:
     Input(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : LeafExecNode(access,std::move(args.base)),output_(std::make_tuple(std::move(args.output))) {}
     Attributes output() const override { auto access = e::CurrentAccess::get(); return c::FieldRead<Stored>::read(access,output_.get<0>()); }
     std::string node_name() const override { return "SourceStageFixtureInput"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); output_.Trace(v); }
@@ -182,7 +182,7 @@ public:
         return materialize_new_stages({stage,false,{stage}});
     }
     mutable int optimizer_calls = 0;
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { AdaptiveSparkPlanExec::Trace(v); v->Trace(registry_); }

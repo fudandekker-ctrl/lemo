@@ -36,7 +36,7 @@ public:
     d::LogicalType agg_buffer_schema()const override{return d::LogicalType::STRUCT({{"b0",d::LogicalType::INTEGER},{"b1",d::LogicalType::INTEGER}});}
     BufferAttributes agg_buffer_attributes()const override{auto access=c::CurrentAccess::get();return c::FieldRead<StoredBuffers>::read(access,fields_.get<2>());}
     BufferAttributes input_agg_buffer_attributes()const override{auto access=c::CurrentAccess::get();return c::FieldRead<StoredBuffers>::read(access,fields_.get<3>());}
-    std::string node_name()const override{return "AggUtilsFunctionFixture";}std::string arg_string(size_t)const override{return fields_.get<1>();}
+    std::string node_name()const override{return "AggUtilsFunctionFixture";}std::string arg_string(int32_t)const override{return fields_.get<1>();}
     std::string code_arguments()const override{return fields_.get<1>();}JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *visitor)const override{AggregateFunction::Trace(visitor);fields_.Trace(visitor);}
 protected:

@@ -40,7 +40,7 @@ public:
     bool is_lazy() const override { return fields_.get<2>(); }
     const Options &options() const override { return fields_.get<3>(); }
     std::string node_name() const override { return "CacheTable"; }
-    std::string arg_string(size_t) const override { return relation_name(); }
+    std::string arg_string(int32_t) const override { return relation_name(); }
     std::string code_arguments() const override { return relation_name(); }
     JsonFields json_fields() const override { return {{"relationName",quote_json(relation_name())},{"isLazy",is_lazy()?"true":"false"}}; }
     void Trace(cppgc::Visitor *visitor) const override { BaseCacheTableExec::Trace(visitor); fields_.Trace(visitor); }
@@ -71,7 +71,7 @@ public:
     std::string relation_name() const override { return temp_view_name(); }
     LogicalPtr plan_to_cache() const override;
     std::string node_name() const override { return "CacheTableAsSelect"; }
-    std::string arg_string(size_t) const override { return temp_view_name(); }
+    std::string arg_string(int32_t) const override { return temp_view_name(); }
     std::string code_arguments() const override { return temp_view_name(); }
     JsonFields json_fields() const override { return {{"tempViewName",quote_json(temp_view_name())},{"isLazy",is_lazy()?"true":"false"}}; }
     void Trace(cppgc::Visitor *visitor) const override { BaseCacheTableExec::Trace(visitor); fields_.Trace(visitor); }
@@ -96,7 +96,7 @@ public:
     bool cascade() const { return fields_.get<1>(); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "UncacheTable"; }
-    std::string arg_string(size_t) const override { return cascade()?"cascade=true":"cascade=false"; }
+    std::string arg_string(int32_t) const override { return cascade()?"cascade=true":"cascade=false"; }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"cascade",cascade()?"true":"false"}}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafV2CommandExec::Trace(visitor); fields_.Trace(visitor); }

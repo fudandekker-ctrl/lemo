@@ -36,7 +36,7 @@ public:
         return o.propagate_distinct_keys_enabled ? c::DistinctKeys{c::ExpressionSet({output().at(0)})} : c::DistinctKeys{};
     }
     std::string node_name() const override { return "FilterSourceFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -59,7 +59,7 @@ public:
     c::PlanningBorrow<const SubqueryExpression> with_new_outer_attrs(Expressions e) const override { return planning_node<Query>(plan(),std::move(e)); }
     c::PlanningBorrow<const SubqueryExpression> with_new_hint(std::shared_ptr<const c::HintInfo>) const override { throw std::logic_error("unused fixture hint"); }
     std::string node_name() const override { return "FilterQueryFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

@@ -155,20 +155,20 @@ size_t MergeRowsExec::parameter_hash() const {
     for (const auto &expression : expression_arguments()) append(expression->hash_code());
     return hash;
 }
-std::string MergeRowsExec::arg_string(size_t max_fields) const {
+std::string MergeRowsExec::arg_string(int32_t max_fields) const {
     std::string result = "[";
     const auto attributes = output();
-    for (size_t index = 0; index < attributes.size() && index < max_fields; ++index) {
+    for (size_t index = 0; index < attributes.size() && index < lemo::catalyst::diagnostic_field_count(max_fields); ++index) {
         if (index) result += ", ";
         result += attributes[index]->simple_string(max_fields);
     }
-    if (attributes.size() > max_fields) {
-        if (max_fields) result += ", ";
-        result += "... " + std::to_string(attributes.size() - max_fields) + " more fields";
+    if (attributes.size() > lemo::catalyst::diagnostic_field_count(max_fields)) {
+        if (max_fields > 0) result += ", ";
+        result += "... " + std::to_string(attributes.size() - lemo::catalyst::diagnostic_field_count(max_fields)) + " more fields";
     }
     return result + ']';
 }
-std::string MergeRowsExec::simple_string(size_t max_fields) const { return "MergeRowsExec" + arg_string(max_fields); }
+std::string MergeRowsExec::simple_string(int32_t max_fields) const { return "MergeRowsExec" + arg_string(max_fields); }
 SparkPlan::JsonFields MergeRowsExec::json_fields() const {
     return {{"checkCardinality", check_cardinality() ? "true" : "false"},
         {"matchedCount", std::to_string(matched_instructions().size())},

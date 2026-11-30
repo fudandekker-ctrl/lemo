@@ -32,7 +32,7 @@ public:
     catalyst::AttributePtr output_obj_attr() const override { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     std::string node_name() const override { return "MapPartitions"; }
-    std::string arg_string(size_t fields) const override { return func()->to_string() + ", " + output_obj_attr()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return func()->to_string() + ", " + output_obj_attr()->simple_string(fields); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"func", quote_json(func()->to_string())}, {"outputObjAttr", output_obj_attr()->to_json()}}; }
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }

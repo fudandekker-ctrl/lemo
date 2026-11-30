@@ -37,7 +37,7 @@ public:
     Attributes output() const override;
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     std::string node_name() const override { return "AppendColumnsWithObject"; }
-    std::string arg_string(size_t) const override { return func()->to_string() + ", inputSerializers=" + std::to_string(input_serializer().size()) + ", newColumnsSerializers=" + std::to_string(new_columns_serializer().size()); }
+    std::string arg_string(int32_t) const override { return func()->to_string() + ", inputSerializers=" + std::to_string(input_serializer().size()) + ", newColumnsSerializers=" + std::to_string(new_columns_serializer().size()); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"func", quote_json(func()->to_string())}, {"inputSerializerCount", std::to_string(input_serializer().size())}, {"newColumnsSerializerCount", std::to_string(new_columns_serializer().size())}}; }
     void Trace(cppgc::Visitor *visitor) const override { ObjectConsumerExec::Trace(visitor); fields_.Trace(visitor); }

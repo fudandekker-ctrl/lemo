@@ -52,7 +52,7 @@ size_t BaseEvalPython::parameter_hash() const {
     for (auto expression : expression_arguments()) hash = hash * 31 + expression->hash_code();
     return hash;
 }
-std::string BaseEvalPython::arg_string(size_t max_fields) const {
+std::string BaseEvalPython::arg_string(int32_t max_fields) const {
     std::string result = "["; bool first = true;
     for (auto udf : udfs()) { if (!first) result += ", "; result += udf->simple_string(max_fields); first = false; }
     result += "], ["; first = true;
@@ -110,7 +110,7 @@ size_t BaseEvalPythonUDTF::parameter_hash() const {
     for (auto expression : expression_arguments()) hash = hash * 31 + expression->hash_code();
     return hash;
 }
-std::string BaseEvalPythonUDTF::arg_string(size_t fields) const {
+std::string BaseEvalPythonUDTF::arg_string(int32_t fields) const {
     std::string result = python_udtf()->simple_string(fields) + ", ["; bool first = true;
     for (auto attribute : required_child_output()) { if (!first) result += ", "; result += attribute->simple_string(fields); first = false; }
     result += "], ["; first = true;

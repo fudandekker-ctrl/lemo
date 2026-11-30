@@ -49,7 +49,7 @@ public:
     const catalyst::TableSpec::Properties &table_properties() const { return fields_.get<7>(); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "AtomicReplaceTable"; }
-    std::string arg_string(size_t) const override { return identifier()->to_string() + ", columns=" + std::to_string(columns()->length()) + (or_create() ? ", true" : ", false"); }
+    std::string arg_string(int32_t) const override { return identifier()->to_string() + ", columns=" + std::to_string(columns()->length()) + (or_create() ? ", true" : ", false"); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"identifier", quote_json(identifier()->to_string())}, {"orCreate", or_create() ? "true" : "false"}}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafV2CommandExec::Trace(visitor); fields_.Trace(visitor); }

@@ -30,7 +30,7 @@ public:
     Statistics compute_stats(const StatisticsOptions &) const override { return Statistics(100, BigInt(1), {}, true); }
     DistinctKeys distinct_keys(const DistinctKeyOptions &) const override { return {ExpressionSet({output()[0]})}; }
     std::string node_name() const override { return "GenerateSourceFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -70,7 +70,7 @@ public:
     bool resolved() const override {return ready() && Expression::resolved();}
     d::LogicalType element_schema() const override {counter()->increment();if(broken())throw std::runtime_error("generator schema not bound");return schema();}
     std::string node_name() const override {return "GeneratorSchemaFixture";}
-    std::string arg_string(size_t) const override {return {};}
+    std::string arg_string(int32_t) const override {return {};}
     std::string code_arguments() const override {return {};}
     JsonFields json_fields() const override {return {};}
 protected:

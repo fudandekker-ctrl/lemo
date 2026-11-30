@@ -34,7 +34,7 @@ public:
     Attributes output()const override{return {attribute()};}
     c::Statistics stats(const c::StatisticsOptions &)const override{if(fail())throw std::runtime_error("statistics unavailable");return c::Statistics(bytes());}
     std::string node_name()const override{return "StatsPlan";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
     bool &fail()const{return fields_.get<2>();}
@@ -192,7 +192,7 @@ public:
     Attributes output()const override{auto access=c::CurrentAccess::get();return c::FieldRead<StoredAttrs>::read(access,fields_.get<0>());}
     c::PartitioningPtr output_partitioning()const override{return make<c::UnknownPartitioning>(7);}
     std::string node_name()const override{return "FixtureInput";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:

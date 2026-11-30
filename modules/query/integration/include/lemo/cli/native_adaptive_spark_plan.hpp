@@ -77,7 +77,7 @@ public:
     execution::SparkPlan::Ptr conservative_result_plan() const;
     ActionProgress resolve_result_admission(bool installed, execution::SparkPlan::Ptr conservative = {}) const;
     execution::SparkPlan::Ptr optimize_query_stage(execution::SparkPlan::Ptr, bool is_final_stage) const override;
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return input_plan()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *) const override;

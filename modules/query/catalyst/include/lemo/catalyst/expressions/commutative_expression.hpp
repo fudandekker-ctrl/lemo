@@ -72,7 +72,7 @@ public:
     bool nullable() const override;
     duckdb::LogicalType data_type() const override;
     std::string node_name() const override { return "MultiCommutativeOp"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

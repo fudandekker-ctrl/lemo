@@ -46,7 +46,7 @@ public:
     UnitFunction0::Ptr invalidate_cache() const { return catalyst::CurrentAccess::get().local(fields_.get<4>()); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "DropTable"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     CollectedPlanResult::Ptr run() const override;

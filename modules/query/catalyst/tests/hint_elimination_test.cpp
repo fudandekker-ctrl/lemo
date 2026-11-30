@@ -41,7 +41,7 @@ public:
     Attrs output()const override{++reads();return attrs();}Attrs metadata_output()const override{return attrs();}
     std::optional<int64_t>max_rows()const override{++bound_reads();return std::get<1>(values());}
     c::Statistics compute_stats(const c::StatisticsOptions&)const override{return std::get<2>(values());}
-    std::string node_name()const override{return "HintSourceFixture";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "HintSourceFixture";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     int &reads()const{return fields_.get<1>();}int &bound_reads()const{return fields_.get<2>();}
 protected:
@@ -86,7 +86,7 @@ public:
     c::PlanningBorrow<const c::PlanExpression<c::LogicalPlan>>with_new_plan(PlanPtr p)const override{return make<Query>(std::move(p),outer_attrs(),hint(),expr_id());}
     c::PlanningBorrow<const Base>with_new_outer_attrs(Expressions outer)const override{return make<Query>(plan(),std::move(outer),hint(),expr_id());}
     c::PlanningBorrow<const Base>with_new_hint(std::shared_ptr<const c::HintInfo>h)const override{return make<Query>(plan(),outer_attrs(),std::move(h),expr_id());}
-    std::string node_name()const override{return "HintQueryFixture";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "HintQueryFixture";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     bool same_parameters(const c::Expression&e)const override{const auto&q=static_cast<const Query&>(e);return expr_id()==q.expr_id()&&bool(hint())==bool(q.hint())&&(!hint()||*hint()==*q.hint())&&plan()->fast_equals(*q.plan());}

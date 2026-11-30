@@ -30,7 +30,7 @@ std::string DropTableExec::catalog_display_name() const {
     auto plugin = catalyst::CurrentAccess::get().cast<const catalyst::CatalogPlugin>(catalog());
     return plugin ? plugin->name() : "TableCatalog";
 }
-std::string DropTableExec::arg_string(size_t) const {
+std::string DropTableExec::arg_string(int32_t) const {
     return catalog_display_name() + ", " + ident()->to_string() + ", " + (if_exists() ? "true" : "false") +
         ", " + (purge() ? "true" : "false") + ", " + invalidate_cache()->to_string();
 }

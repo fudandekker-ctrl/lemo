@@ -76,17 +76,17 @@ Statistics LocalRelation::compute_stats(const StatisticsOptions &options) const 
         std::optional<BigInt>{} : std::optional<BigInt>{rows};
     return Statistics(EstimationUtils::get_size_per_row(this->output()) * rows, std::move(count));
 }
-std::string LocalRelation::arg_string(size_t max_fields) const {
+std::string LocalRelation::arg_string(int32_t max_fields) const {
     std::string result = *max_rows() == 0 ? "<empty>, [" : "[";
-    for (size_t i = 0; i < this->output().size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < this->output().size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
         result += this->output()[i]->simple_string(max_fields);
     }
-    if (this->output().size() > max_fields) result += "...";
+    if (this->output().size() > lemo::catalyst::diagnostic_field_count(max_fields)) result += "...";
     return result + ']';
 }
 std::string LocalRelation::code_arguments() const {
-    return arg_string(this->output().size()) + ", nativeRows=" + std::to_string(*max_rows()) +
+    return arg_string(INT32_MAX) + ", nativeRows=" + std::to_string(*max_rows()) +
         ", isStreaming=" + (is_streaming() ? "true" : "false");
 }
 LocalRelation::JsonFields LocalRelation::json_fields() const {

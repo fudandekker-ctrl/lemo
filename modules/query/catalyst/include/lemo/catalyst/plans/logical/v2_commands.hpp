@@ -28,7 +28,7 @@ public:
     const std::vector<std::string> &multipart_identifier() const { return fields_.get<1>(); }
     void Trace(cppgc::Visitor *visitor) const override { LeafCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "NoopCommand"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -62,7 +62,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { AnalysisOnlyCommand::Trace(visitor); fields_.Trace(visitor); }
     Ptr mark_as_analyzed(const AnalysisContext &) const override;
     std::string node_name() const override { return "UncacheTable"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -90,7 +90,7 @@ public:
     bool if_exists() const { return fields_.get<0>(); }
     void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "DropFunction"; }
-    std::string arg_string(size_t) const override { return if_exists() ? "true" : "false"; }
+    std::string arg_string(int32_t) const override { return if_exists() ? "true" : "false"; }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"ifExists",if_exists()?"true":"false"}}; }
 protected:
@@ -122,7 +122,7 @@ public:
     bool if_exists() const { return fields_.get<0>(); }
     void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "DropVariable"; }
-    std::string arg_string(size_t) const override { return if_exists() ? "true" : "false"; }
+    std::string arg_string(int32_t) const override { return if_exists() ? "true" : "false"; }
     std::string code_arguments() const override { return child()->as_code()+','+arg_string(25); }
     JsonFields json_fields() const override { return {{"name",child()->to_json()},{"ifExists",if_exists()?"true":"false"}}; }
 protected:
@@ -157,7 +157,7 @@ public:
     PlanningBorrow<const DescribeNamespace> with_output(Attributes output) const { auto access = CurrentAccess::get(); return NodeFactory<DescribeNamespace>::make(access, child(), extended(), std::move(output)); }
     void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "DescribeNamespace"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -189,7 +189,7 @@ public:
     PlanningBorrow<const ShowNamespaces> with_output(Attributes output) const { auto access = CurrentAccess::get(); return NodeFactory<ShowNamespaces>::make(access, child(), pattern(), std::move(output)); }
     void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "ShowNamespaces"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -221,7 +221,7 @@ public:
     PlanningBorrow<const ShowTables> with_output(Attributes output) const { auto access = CurrentAccess::get(); return NodeFactory<ShowTables>::make(access, child(), pattern(), std::move(output)); }
     void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "ShowTables"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -253,7 +253,7 @@ public:
     PlanningBorrow<const ShowTableProperties> with_output(Attributes output) const { auto access = CurrentAccess::get(); return NodeFactory<ShowTableProperties>::make(access, child(), property_key(), std::move(output)); }
     void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "ShowTableProperties"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -288,7 +288,7 @@ public:
     bool replace() const { return fields_.get<1>(); }
     void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "CreateVariable"; }
-    std::string arg_string(size_t) const override { return replace() ? "true" : "false"; }
+    std::string arg_string(int32_t) const override { return replace() ? "true" : "false"; }
     std::string code_arguments() const override { return child()->as_code()+','+default_expr()->as_code()+','+arg_string(25); }
     JsonFields json_fields() const override { return {{"name",child()->to_json()},{"defaultExpr",default_expr()->to_json()},{"replace",replace()?"true":"false"}}; }
 protected:

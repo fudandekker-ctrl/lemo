@@ -82,9 +82,9 @@ size_t CollectMetricsExec::parameter_hash() const {
     for (auto expression : metric_expressions()) result = result * 31 + expression->hash_code();
     return result;
 }
-std::string CollectMetricsExec::arg_string(size_t limit) const {
+std::string CollectMetricsExec::arg_string(int32_t limit) const {
     std::string result = name(); size_t n = 0;
-    for (auto expression : metric_expressions()) { if (n++ == limit) break; result += ", " + expression->simple_string(limit); }
+    for (auto expression : metric_expressions()) { if (n++ == lemo::catalyst::diagnostic_field_count(limit)) break; result += ", " + expression->simple_string(limit); }
     return result;
 }
 std::string CollectMetricsExec::code_arguments() const {

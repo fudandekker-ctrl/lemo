@@ -35,7 +35,7 @@ std::string AlterTableExec::catalog_display_name() const {
     auto plugin = catalyst::CurrentAccess::get().cast<const catalyst::CatalogPlugin>(catalog());
     return plugin ? plugin->name() : "TableCatalog";
 }
-std::string AlterTableExec::arg_string(size_t) const {
+std::string AlterTableExec::arg_string(int32_t) const {
     // Native diagnostic labels; Java descriptor Object.toString identities are
     // not stable source text and are not structural keys.
     return catalog_display_name() + ", " + ident()->to_string() + ", changes=" + std::to_string(changes().size());

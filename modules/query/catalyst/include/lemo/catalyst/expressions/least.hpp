@@ -65,7 +65,7 @@ public:
     bool throwable() const override;
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "Least"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -105,7 +105,7 @@ public:
     bool throwable() const override;
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "Greatest"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

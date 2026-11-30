@@ -103,7 +103,7 @@ Expression::Ptr NamedLambdaVariable::copy_with_children(Children children) const
     if (!children.empty()) throw std::invalid_argument("named lambda variable child arity");
     return NodeFactory<NamedLambdaVariable>::make(access, name(), data_type(), nullable(), expr_id(), value_identity(), type_annotations());
 }
-std::string NamedLambdaVariable::simple_string(size_t) const { return "lambda " + name() + "#" + std::to_string(expr_id().id) + ": " + data_type().ToString(); }
+std::string NamedLambdaVariable::simple_string(int32_t) const { return "lambda " + name() + "#" + std::to_string(expr_id().id) + ": " + data_type().ToString(); }
 std::string NamedLambdaVariable::code_arguments() const { return quote_json(name()) + ", " + data_type().ToString() + ", " + std::to_string(expr_id().id); }
 NamedLambdaVariable::JsonFields NamedLambdaVariable::json_fields() const {
     return {{"name", quote_json(name())}, {"dataType", quote_json(data_type().ToString())}, {"nullable", nullable() ? "true" : "false"},
@@ -151,6 +151,6 @@ PlanningBorrow<const LambdaFunction> LambdaFunction::identity() {
         return NodeFactory<LambdaFunction>::make(owner, variable, Arguments{variable});
     });
 }
-std::string LambdaFunction::arg_string(size_t fields) const { return function()->simple_string(fields) + ", arguments=" + std::to_string(arguments().size()) + (hidden() ? ", hidden" : ""); }
+std::string LambdaFunction::arg_string(int32_t fields) const { return function()->simple_string(fields) + ", arguments=" + std::to_string(arguments().size()) + (hidden() ? ", hidden" : ""); }
 LambdaFunction::JsonFields LambdaFunction::json_fields() const { return {{"function", function()->to_json()}, {"hidden", hidden() ? "true" : "false"}, {"argumentsCount", std::to_string(arguments().size())}}; }
 } // namespace lemo::catalyst

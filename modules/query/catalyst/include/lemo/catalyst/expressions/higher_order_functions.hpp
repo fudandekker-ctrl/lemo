@@ -98,7 +98,7 @@ public:
     PlanningBorrow<const NamedLambdaVariable> element_variable() const;
     PlanningBorrow<const NamedLambdaVariable> index_variable() const;
     std::string node_name() const override { return "transform"; }
-    std::string arg_string(size_t fields) const override { return argument()->simple_string(fields) + ", " + function()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return argument()->simple_string(fields) + ", " + function()->simple_string(fields); }
     std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code(); }
     JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}}; }
 protected:
@@ -130,7 +130,7 @@ public:
     TypeAnnotationsPtr type_annotations() const override { return argument()->type_annotations(); }
     NativeInputType function_type() const override { return NativeInputType::exact(duckdb::LogicalType::INTEGER); }
     std::string node_name() const override { return "array_sort"; }
-    std::string arg_string(size_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string arg_string(int32_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
     std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code() + ", " + (allow_null_comparison_result() ? "true" : "false"); }
     JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}, {"allowNullComparisonResult", allow_null_comparison_result() ? "true" : "false"}}; }
 protected:
@@ -158,7 +158,7 @@ public:
     TypeAnnotationsPtr type_annotations() const override { return argument()->type_annotations(); }
     NativeInputType function_type() const override { return NativeInputType::exact(duckdb::LogicalType::BOOLEAN); }
     std::string node_name() const override { return "filter"; }
-    std::string arg_string(size_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string arg_string(int32_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
     std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code(); }
     JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}}; }
 protected:
@@ -193,7 +193,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { ArrayBasedSimpleHigherOrderFunction::Trace(visitor); three_valued_.Trace(visitor); }
 
     std::string node_name() const override { return "exists"; }
-    std::string arg_string(size_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string arg_string(int32_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
     std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code(); }
     JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}}; }
 protected:
@@ -222,7 +222,7 @@ public:
     bool nullable() const override { return argument()->nullable() || function()->nullable(); }
     NativeInputType function_type() const override { return NativeInputType::exact(duckdb::LogicalType::BOOLEAN); }
     std::string node_name() const override { return "forall"; }
-    std::string arg_string(size_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string arg_string(int32_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
     std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code(); }
     JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}}; }
 protected:
@@ -262,7 +262,7 @@ public:
     bool nullable() const override { return argument()->nullable() || finish()->nullable(); }
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "aggregate"; }
-    std::string arg_string(size_t limit) const override;
+    std::string arg_string(int32_t limit) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -299,7 +299,7 @@ public:
         return TypeAnnotations::collection(data_type(), function()->nullable(), function()->type_annotations());
     }
     std::string node_name() const override { return "zip_with"; }
-    std::string arg_string(size_t limit) const override { return left()->simple_string(limit) + ", " + right()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string arg_string(int32_t limit) const override { return left()->simple_string(limit) + ", " + right()->simple_string(limit) + ", " + function()->simple_string(limit); }
     std::string code_arguments() const override { return left()->as_code() + ", " + right()->as_code() + ", " + function()->as_code(); }
     JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}, {"function", function()->to_json()}}; }
 protected:
@@ -335,7 +335,7 @@ public:
     TypeAnnotationsPtr type_annotations() const override;
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "map_zip_with"; }
-    std::string arg_string(size_t limit) const override { return left()->simple_string(limit) + ", " + right()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string arg_string(int32_t limit) const override { return left()->simple_string(limit) + ", " + right()->simple_string(limit) + ", " + function()->simple_string(limit); }
     std::string code_arguments() const override { return left()->as_code() + ", " + right()->as_code() + ", " + function()->as_code(); }
     JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}, {"function", function()->to_json()}}; }
 protected:
@@ -363,7 +363,7 @@ public:
     TypeAnnotationsPtr type_annotations() const override { return argument()->type_annotations(); }
     NativeInputType function_type() const override { return NativeInputType::exact(duckdb::LogicalType::BOOLEAN); }
     std::string node_name() const override { return "map_filter"; }
-    std::string arg_string(size_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string arg_string(int32_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
     std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code(); }
     JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}}; }
 protected:
@@ -399,7 +399,7 @@ public:
     TypeAnnotationsPtr type_annotations() const override;
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "transform_keys"; }
-    std::string arg_string(size_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
+    std::string arg_string(int32_t limit) const override { return argument()->simple_string(limit) + ", " + function()->simple_string(limit); }
     std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code() + ", " + (last_win() ? "true" : "false"); }
     JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}, {"lastWin", last_win() ? "true" : "false"}}; }
 protected:
@@ -436,7 +436,7 @@ public:
     PlanningBorrow<const NamedLambdaVariable> key_variable() const;
     PlanningBorrow<const NamedLambdaVariable> value_variable() const;
     std::string node_name() const override { return "transform_values"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

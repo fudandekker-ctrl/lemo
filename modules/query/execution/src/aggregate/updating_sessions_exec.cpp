@@ -99,7 +99,7 @@ size_t UpdatingSessionsExec::parameter_hash() const {
     append(session_expression() ? session_expression()->hash_code() : 0);
     return hash;
 }
-std::string UpdatingSessionsExec::arg_string(size_t max_fields) const {
+std::string UpdatingSessionsExec::arg_string(int32_t max_fields) const {
     return "groups=" + std::to_string(grouping_expression().size()) + ", session=" +
         (session_expression() ? session_expression()->simple_string(max_fields) : "null");
 }

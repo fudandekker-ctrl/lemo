@@ -25,7 +25,7 @@ public:
     Orders output_ordering() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredOrders>::read(access, fields_.get<2>()); }
     int &reads() const { return fields_.get<3>(); }
     std::string node_name() const override { return "Input"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
@@ -57,7 +57,7 @@ public:
     c::BuildSide build_side() const override { return fields_.get<3>().get(); }
     using Parent::build_plan;using Parent::streamed_plan;using Parent::build_keys;using Parent::streamed_keys;using Parent::build_output;using Parent::streamed_output;
     std::string node_name() const override { return "HashProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { Parent::Trace(visitor); fields_.Trace(visitor); }
@@ -90,7 +90,7 @@ public:
  c::PartitioningPtr output_partitioning()const override{return j::ShuffledJoin::output_partitioning();}
  c::SortOrder::Ordering output_ordering()const override{return {};}
  using Parent::build_keys;
- std::string arg_string(size_t)const override{return {};}
+ std::string arg_string(int32_t)const override{return {};}
  std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
  std::string shuffled_join_node_name()const override{return "CombinedHash";}
@@ -134,7 +134,7 @@ public:
  TypeProbe(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : LeafExpression(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
  bool nullable()const override{return false;}
  duckdb::LogicalType data_type()const override{reads()->value().push_back(fields_.get<0>());if(fail()->value())throw std::runtime_error("type getter failure");return fields_.get<1>().get();}
- std::string node_name()const override{return "TypeProbe";}std::string arg_string(size_t)const override{return {};}
+ std::string node_name()const override{return "TypeProbe";}std::string arg_string(int32_t)const override{return {};}
  std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
  void Trace(cppgc::Visitor *visitor)const override{LeafExpression::Trace(visitor);fields_.Trace(visitor);}
 protected:

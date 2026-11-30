@@ -58,7 +58,7 @@ public:
  void Trace(cppgc::Visitor *v)const override{LeafExecNode::Trace(v);fields_.Trace(v);}
  Attributes output()const override{auto access=c::CurrentAccess::get();Attributes result;for(const auto &a:fields_.get<0>())result.push_back(access.local(a));return result;}
  c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
- std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
+ std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(int32_t)const override{return {};}
  std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
  Expressions expression_arguments()const override{return {};}
@@ -205,7 +205,7 @@ public:
     bool throwable() const override { return fields_.get<1>(); }
     bool foldable() const override { return fields_.get<2>(); }
     std::string node_name() const override { return "LikeInputFacts"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

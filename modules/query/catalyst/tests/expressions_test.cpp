@@ -66,7 +66,7 @@ public:
     bool foldable() const override { return fields_.get<0>(); }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     std::string node_name() const override { return "PropertyLeaf"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -96,7 +96,7 @@ public:
     duckdb::LogicalType data_type() const override { return left()->data_type(); }
     TypeCheckResult check_input_data_types() const override { return fields_.get<0>() ? TypeCheckResult{} : TypeCheckResult{TypeCheckResult::Kind::DataTypeMismatch, "fixture mismatch", {{"parameter", "left"}}}; }
     std::string node_name() const override { return "Pair"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return left()->as_code() + ',' + right()->as_code(); }
     JsonFields json_fields() const override { return {{"left", "0"}, {"right", "1"}}; }
 protected:
@@ -120,7 +120,7 @@ public:
         return duckdb::LogicalType::STRUCT({{"column", duckdb::LogicalType::INTEGER}});
     }
     std::string node_name() const override { return "TestGenerator"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

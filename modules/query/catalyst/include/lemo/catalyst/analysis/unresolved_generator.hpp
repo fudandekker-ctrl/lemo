@@ -33,8 +33,8 @@ public:
     bool nullable() const override { throw std::logic_error("unresolved generator: nullable"); }
     std::string pretty_name() const override { return name().unquoted_string(); }
     std::string node_name() const override { return "UnresolvedGenerator"; }
-    std::string simple_string(size_t fields = 25) const override { return "'" + arg_string(fields); }
-    std::string arg_string(size_t fields) const override {
+    std::string simple_string(int32_t fields = 25) const override { return "'" + arg_string(fields); }
+    std::string arg_string(int32_t fields) const override {
         std::string result = name().to_string() + '(';
         bool first = true;
         for (auto argument : children()) {

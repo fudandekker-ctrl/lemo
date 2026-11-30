@@ -44,7 +44,7 @@ public:
     std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
     std::string node_name() const override { return "BroadcastNestedLoopJoin"; }
     std::string simple_string_with_node_id() const override;
-    std::string arg_string(size_t max_fields = 25) const override;
+    std::string arg_string(int32_t max_fields = 25) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

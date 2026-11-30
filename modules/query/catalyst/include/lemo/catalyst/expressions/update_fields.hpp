@@ -57,7 +57,7 @@ public:
     FieldExprs apply(const FieldExprs &) const override;
     std::string node_name() const override { return "WithField"; }
     std::string pretty_name() const override { return "WithField"; }
-    std::string arg_string(size_t) const override { return fields_.get<0>(); }
+    std::string arg_string(int32_t) const override { return fields_.get<0>(); }
     std::string code_arguments() const override { return quote_json(name()) + ',' + child()->as_code() + (case_sensitive() ? ",true" : ",false"); }
     JsonFields json_fields() const override { return {{"name", quote_json(name())}, {"caseSensitive", case_sensitive() ? "true" : "false"}}; }
 protected:
@@ -86,7 +86,7 @@ public:
     const std::string &name() const { return fields_.get<0>(); }
     FieldExprs apply(const FieldExprs &) const override;
     std::string node_name() const override { return "DropField"; }
-    std::string arg_string(size_t) const override { return fields_.get<0>(); }
+    std::string arg_string(int32_t) const override { return fields_.get<0>(); }
     std::string code_arguments() const override { return quote_json(name()) + (case_sensitive() ? ",true" : ",false"); }
     JsonFields json_fields() const override { return {{"name", quote_json(name())}, {"caseSensitive", case_sensitive() ? "true" : "false"}}; }
 protected:
@@ -152,7 +152,7 @@ public:
     execution::PlanningBorrow<const UpdateFields> with_native_binding(NativeUpdateFieldsBinding) const;
     std::string node_name() const override { return "UpdateFields"; }
     std::string pretty_name() const override { return "update_fields"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override;
     JsonFields json_fields() const override { return {}; }
 protected:

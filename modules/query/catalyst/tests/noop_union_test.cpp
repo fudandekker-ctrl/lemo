@@ -29,7 +29,7 @@ public:
     std::optional<int64_t>max_rows()const override{return 42;}std::optional<int64_t>max_rows_per_partition()const override{return 5;}
     c::Statistics compute_stats(const c::StatisticsOptions&)const override{return c::Statistics(100,7,{},true);}
     std::string node_name()const override{return "NoopUnionSourceFixture";}
-    std::string arg_string(size_t)const override{return std::to_string(identity());}std::string code_arguments()const override{return arg_string(0);}
+    std::string arg_string(int32_t)const override{return std::to_string(identity());}std::string code_arguments()const override{return arg_string(0);}
     JsonFields json_fields()const override{return {{"identity",std::to_string(identity())}};}
 protected:
     Expressions expression_arguments()const override{return {};}

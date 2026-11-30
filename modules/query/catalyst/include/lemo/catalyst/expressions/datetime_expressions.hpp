@@ -77,7 +77,7 @@ public:
     bool nullable() const override { return true; }
     bool null_intolerant() const override { return true; }
     bool throwable() const override { return true; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()}}; }
 protected:
@@ -146,7 +146,7 @@ public:
     bool throwable() const override { return true; }
     std::string node_name() const override { return "LastDay"; }
     std::string pretty_name() const override { return "last_day"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"startDate", child()->to_json()}}; }
 protected:
@@ -182,7 +182,7 @@ public:
     // checked by DuckDB rather than reproducing JVM Int overflow.
     bool throwable() const override { return true; }
     std::string node_name() const override { return "DateDiff"; }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
     JsonFields json_fields() const override { return {{"endDate", left()->to_json()}, {"startDate", right()->to_json()}}; }
 protected:
@@ -208,7 +208,7 @@ public:
     Ptr start_date() const { return left(); }
     Ptr days() const { return right(); }
     InputTypes input_types() const override;
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
     JsonFields json_fields() const override { return {{"startDate", left()->to_json()}, {"days", right()->to_json()}}; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::DATE; }
@@ -238,7 +238,7 @@ public:
     Ptr start_date() const { return left(); }
     Ptr days() const { return right(); }
     InputTypes input_types() const override;
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
     JsonFields json_fields() const override { return {{"startDate", left()->to_json()}, {"days", right()->to_json()}}; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::DATE; }

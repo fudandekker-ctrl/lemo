@@ -29,7 +29,7 @@ public:
     Statistics compute_stats(const StatisticsOptions&)const override{return Statistics(1200,BigInt(100),{},true);}
     DistinctKeys distinct_keys(const DistinctKeyOptions&)const override{return {ExpressionSet({a()})};}
     std::string node_name()const override{return "ObservationLateralSourceFixture";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}
     Ptr copy_with_expressions(Expressions e)const override{if(!e.empty())throw std::invalid_argument("source arity");return copy_with_children({});}

@@ -43,7 +43,7 @@ public:
     PlanningBorrow<const catalyst::Table> table() const { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
     bool is_extended() const { return fields_.get<2>(); }
     std::string node_name() const override { return "DescribeTable"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override {
         return {{"table", quote_json(table()->name())}, {"isExtended", is_extended() ? "true" : "false"}};

@@ -28,7 +28,7 @@ public:
     TypeAnnotationsPtr type_annotations() const override { return original_type().annotations; }
     bool nullable() const override { return true; }
     std::string node_name() const override { return "ScalarSubqueryReference"; }
-    std::string arg_string(size_t) const override {
+    std::string arg_string(int32_t) const override {
         return std::to_string(subquery_index()) + ", " + std::to_string(header_index()) + ", " + data_type().ToString() + ", " + std::to_string(expr_id().id);
     }
     std::string code_arguments() const override { return arg_string(25); }

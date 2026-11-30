@@ -72,7 +72,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { Expression::Trace(visitor); fields_.Trace(visitor); cache_.Trace(visitor); }
     std::string node_name() const override { return "AggregateExpression"; }
     std::string sql() const override;
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

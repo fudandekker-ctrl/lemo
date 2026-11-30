@@ -45,8 +45,8 @@ public:
     Statistics compute_stats(const StatisticsOptions &) const override;
     std::string node_name() const override { return "Range"; }
     std::string to_sql() const;
-    std::string simple_string(size_t max_fields = 25) const override;
-    std::string arg_string(size_t) const override;
+    std::string simple_string(int32_t max_fields = 25) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:

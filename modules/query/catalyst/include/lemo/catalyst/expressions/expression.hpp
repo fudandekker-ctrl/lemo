@@ -62,7 +62,7 @@ public:
     Ptr fresh_copy_if_contains_stateful_expression() const;
     virtual std::string pretty_name() const;
     virtual std::string sql() const;
-    std::string verbose_string(size_t fields) const final { return simple_string(fields); }
+    std::string verbose_string(int32_t fields) const final { return simple_string(fields); }
 protected:
     Expression(PlanningOwnerAccess &, PreparedOrigin &&) noexcept;
     virtual Ptr compute_canonicalized() const;

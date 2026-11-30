@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
@@ -28,7 +29,7 @@ public:
     std::optional<int64_t> max_rows() const override {return fields_.get<2>();}
     std::optional<int64_t> max_rows_per_partition() const override {return fields_.get<3>();}
     std::string node_name() const override {return "CTEStatsSource";}
-    std::string arg_string(size_t) const override {return {};}
+    std::string arg_string(int32_t) const override {return {};}
     std::string code_arguments() const override {return {};}
     JsonFields json_fields() const override {return {};}
 protected:
@@ -46,7 +47,7 @@ public:
     Command(PlanningOwnerAccess &access,GCArgs &&args) noexcept : CTEInChildren<UnaryNode>(access,std::move(args.origin),std::move(args.children)) {}
     Attributes output() const override {return child()->output();}
     std::string node_name() const override {return "CTEInChildrenFixture";}
-    std::string arg_string(size_t) const override {return {};}
+    std::string arg_string(int32_t) const override {return {};}
     std::string code_arguments() const override {return {};}
     JsonFields json_fields() const override {return {};}
 protected:
@@ -145,4 +146,5 @@ void wrappers_and_visitors() {
     auto attached=cast<const WithCTE>(wrapped->children()[0]);check(attached&&attached->plan()==replacement&&attached->cte_defs()[0]==def,"CTEInChildren wraps each ordinary child without changing command family");
 }
 } // namespace
-int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){references_and_instances();definitions_and_recursive_shapes();wrappers_and_visitors();});std::cout<<"CTE node identities, recursion metadata, wrappers and visitors passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){
+    lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){references_and_instances();definitions_and_recursive_shapes();wrappers_and_visitors();});std::cout<<"CTE node identities, recursion metadata, wrappers and visitors passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

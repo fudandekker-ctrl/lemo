@@ -65,7 +65,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
     c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
-    std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}

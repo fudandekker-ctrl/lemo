@@ -50,7 +50,7 @@ std::string PythonUDAF::to_agg_string(bool distinct) const {
     return render(name(), children(), distinct ? "(distinct " : "(") + '#' + std::to_string(result_id().id) +
         (resolved() && data_type().id() == duckdb::LogicalTypeId::BIGINT ? "L" : "");
 }
-std::string PythonUDAF::simple_string(size_t) const { return to_agg_string(false); }
+std::string PythonUDAF::simple_string(int32_t) const { return to_agg_string(false); }
 Expression::JsonFields PythonUDAF::json_fields() const {
     return {{"name", quote_json(name())}, {"dataType", quote_json(data_type().ToString())},
         {"udfDeterministic", udf_deterministic() ? "true" : "false"}, {"resultId", std::to_string(result_id().id)}};
@@ -81,7 +81,7 @@ PrettyPythonUDF::GCArgs PrettyPythonUDF::prepare(PlanningOwnerAccess &access, st
 }
 std::string PrettyPythonUDF::sql(bool distinct) const { return render(name(), children(), distinct ? "(DISTINCT " : "("); }
 std::string PrettyPythonUDF::to_agg_string(bool distinct) const { return render(name(), children(), distinct ? "(distinct " : "("); }
-std::string PrettyPythonUDF::simple_string(size_t) const { return to_agg_string(false); }
+std::string PrettyPythonUDF::simple_string(int32_t) const { return to_agg_string(false); }
 Expression::Ptr PrettyPythonUDF::copy_with_children(Children children) const {
     auto access = CurrentAccess::get();
     return NodeFactory<PrettyPythonUDF>::make(access, name(), result_type(), std::move(children));

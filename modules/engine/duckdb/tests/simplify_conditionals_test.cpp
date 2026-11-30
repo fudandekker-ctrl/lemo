@@ -35,7 +35,7 @@ public:
     Flagged(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryExpression(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     bool nullable()const override{return child()->nullable();}bool deterministic()const override{return fields_.get<0>();}bool throwable()const override{return fields_.get<1>();}
     d::LogicalType data_type()const override{return d::LogicalType::BOOLEAN;}
-    std::string node_name()const override{return "ConditionalEffectFixture";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "ConditionalEffectFixture";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *visitor)const override{UnaryExpression::Trace(visitor);fields_.Trace(visitor);}
 protected:

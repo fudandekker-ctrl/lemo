@@ -26,18 +26,18 @@ AttachDistributedSequenceExec::GCArgs AttachDistributedSequenceExec::prepare(Pla
     for (auto attribute : child->output()) output.push_back(access.member(attribute));
     return {prepare_base(access, child), {access.member(sequence), std::move(output)}};
 }
-std::string AttachDistributedSequenceExec::arg_string(size_t max_fields) const {
+std::string AttachDistributedSequenceExec::arg_string(int32_t max_fields) const {
     // Spark SQL StringUtils.truncatedString: preserve up to maxFields items
     // and append the number omitted. Attribute rendering uses the C++ tree.
     const auto attributes = output();
     std::string result = "[";
-    for (size_t i = 0; i < attributes.size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < attributes.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
         result += attributes[i]->simple_string();
     }
-    if (attributes.size() > max_fields) {
-        if (max_fields) result += ", ";
-        result += "... " + std::to_string(attributes.size() - max_fields) + " more fields";
+    if (attributes.size() > lemo::catalyst::diagnostic_field_count(max_fields)) {
+        if (max_fields > 0) result += ", ";
+        result += "... " + std::to_string(attributes.size() - lemo::catalyst::diagnostic_field_count(max_fields)) + " more fields";
     }
     return result + "] Index: " + sequence_attr()->simple_string();
 }

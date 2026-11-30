@@ -33,7 +33,7 @@ const char *shuffle_origin_name(ShuffleOrigin origin) {
     throw std::invalid_argument("invalid ShuffleOrigin");
 }
 namespace {
-std::string describe_partitioning(const c::PartitioningPtr &partitioning, size_t fields) {
+std::string describe_partitioning(const c::PartitioningPtr &partitioning, int32_t fields) {
     if (auto expression = c::CurrentAccess::get().cast<const c::Expression>(partitioning))
         return expression->simple_string(fields);
     std::string name;
@@ -92,7 +92,7 @@ size_t ShuffleExchangeExec::parameter_hash() const {
     if (advisory_partition_size()) hash = hash * 31 + std::hash<int64_t>{}(*advisory_partition_size());
     return hash;
 }
-std::string ShuffleExchangeExec::arg_string(size_t fields) const {
+std::string ShuffleExchangeExec::arg_string(int32_t fields) const {
     return describe_partitioning(output_partitioning(), fields) + ", " + shuffle_origin_name(shuffle_origin()) +
         (advisory_partition_size() ? ", " + std::to_string(*advisory_partition_size()) : "") + ", " + Exchange::arg_string(fields);
 }

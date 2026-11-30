@@ -122,12 +122,12 @@ size_t Pivot::parameter_hash() const {
     for (const auto &expression : expression_arguments()) combine(expression->hash_code());
     return result;
 }
-std::string Pivot::arg_string(size_t fields) const {
+std::string Pivot::arg_string(int32_t fields) const {
     const auto &groups = fields_.get<0>();
     std::string result = groups ? "groups=" + std::to_string(groups->size()) : "groups=None";
     size_t index = 0;
     for (const auto &expression : expression_arguments()) {
-        if (index++ >= fields) { result += ", ..."; break; }
+        if (index++ >= lemo::catalyst::diagnostic_field_count(fields)) { result += ", ..."; break; }
         result += ", " + expression->simple_string(fields);
     }
     return result;

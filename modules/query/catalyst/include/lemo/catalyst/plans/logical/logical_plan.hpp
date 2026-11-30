@@ -69,7 +69,7 @@ public:
     Attributes resolve_schema(const PlanSchema &,const Resolver &) const;
     virtual void refresh() const;
     bool same_output(const LogicalPlan &) const;
-    std::string verbose_string_with_suffix(size_t) const override;
+    std::string verbose_string_with_suffix(int32_t) const override;
     // Source LogicalPlanVisitor's final generic pattern case. Concrete listed
     // nodes select their exact typed case instead of silently using a default.
     virtual void dispatch(LogicalPlanVisitorDispatch &visitor) const { visitor.visit_default(*this); }
@@ -181,7 +181,7 @@ public:
     std::optional<int64_t> max_rows() const override { return 1; }
     Statistics compute_stats(const StatisticsOptions &) const override { return Statistics(1); }
     std::string node_name() const override { return "OneRowRelation"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

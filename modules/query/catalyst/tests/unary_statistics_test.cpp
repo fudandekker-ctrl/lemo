@@ -21,7 +21,7 @@ public:
     int reads() const {return fields_.get<2>();}
     void set_fail(bool value) const {fields_.get<3>()=value;}void set_fail_output(bool value) const {fields_.get<4>()=value;}
     std::string node_name() const override {return "StatisticsSource";}
-    std::string arg_string(size_t) const override {return {};}
+    std::string arg_string(int32_t) const override {return {};}
     std::string code_arguments() const override {return {};}
     JsonFields json_fields() const override {return {};}
 protected:

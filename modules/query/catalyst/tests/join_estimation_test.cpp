@@ -48,7 +48,7 @@ public:
     void set_fail_stats(bool fail)const{fields_.get<5>()=fail;}
     void set_fail_keys(bool fail)const{fields_.get<6>()=fail;}
     std::string node_name()const override{return "JoinStatsSource";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:

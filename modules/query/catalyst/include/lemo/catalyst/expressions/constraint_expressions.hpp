@@ -44,7 +44,7 @@ public:
     KnownFloatingPointNormalized(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : TaggingExpression(access, std::move(args.origin), std::move(args.children)) {}
     std::string node_name() const override { return "KnownFloatingPointNormalized"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
 protected:
@@ -65,7 +65,7 @@ public:
         : TaggingExpression(access, std::move(args.origin), std::move(args.children)) {}
     bool nullable() const override { return false; }
     std::string node_name() const override { return "KnownNotNull"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
 protected:

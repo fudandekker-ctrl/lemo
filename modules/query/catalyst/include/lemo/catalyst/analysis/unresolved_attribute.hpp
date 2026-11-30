@@ -49,7 +49,7 @@ public:
     AttributePtr with_expr_id(ExprId) const override { return to_attribute(); }
     AttributePtr with_data_type(duckdb::LogicalType) const override { return to_attribute(); }
     std::string node_name() const override { return "UnresolvedAttribute"; }
-    std::string arg_string(size_t) const override { return fields_.get<1>(); }
+    std::string arg_string(int32_t) const override { return fields_.get<1>(); }
     std::string code_arguments() const override { return quote_json(name()); }
     JsonFields json_fields() const override;
     std::string sql() const override;

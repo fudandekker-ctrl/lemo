@@ -108,3 +108,24 @@ GC field 只接受具体 lease 的 NativeQualification；reader 保留原 settin
 String 标识符复用既有 AttributeNameParser；Seq 标识符始终引用每部分并双写反引号，仅当还有后续部分时去掉首个自动子查询标记。nullable String 以 optional 表示，NULL 与空串不同，按源规则转义反斜线和单引号；整数后缀及浮点 NaN/正负 Infinity 已有定义体。ASCII 的 ROOT 大写转换和原样双引号包裹已实现；Unicode ROOT 转换、有限浮点 JVM 格式、AbstractDataType 与 UTF8String 格式化均明确 mock，避免不相容的近似结果。后两者只保留不透明类型前向声明与方法签名，不创建另一套 Spark 类型/值实现。
 
 QueryContext 复用既有接口，summary 保留该接口的 UTF-16 域；空上下文返回空摘要/空数组，非空保留同一上下文身份并返回新容器。[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)含这些边界及重载签名断言，未编译/未执行；不声明完整诊断格式化或变量命令运行支持。使用该 trait 的 PP 见 [DropVariableExec](spark-plan.md#drop-variable-definition)。
+
+<a id="tree-rendering-contract-decision"></a>
+## TreeNode 展示覆盖点与有符号参数域（已确认并适配，未编译/运行）
+
+用户已确认先独立完成公共适配，再分别翻译 InputAdapter、WholeStageCodegenExec。固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 TreeNode.scala:938–959、1017–1083、WholeStageCodegenExec.scala 的两个 generateTreeString override、TreeNodeSuite.scala 的 `treeString limits plan length` / `treeString limit at zero`，以及 util.StringUtils.PlanStringConcat、SparkStringUtils.StringConcat/truncatedString 和 SQLConf.MAX_PLAN_STRING_LENGTH。没有将这次公共适配计为两个具体 PP 已完成；BaseSubqueryExec 等已有节点尚缺的源展示覆盖点仍须逐个处理。
+
+[AnyTreeNode](../../modules/query/catalyst/include/lemo/catalyst/trees/tree_node.hpp)现在公开 virtual generate_tree_string，按源顺序保留 depth、last_children、append、verbose、prefix、add_suffix、max_fields、print_node_id、indent。三个 Int 参数使用 int32_t；indent 默认零；空 prefix/false suffix 通过显式短重载组合默认。C++ 不支持源命名实参和必填参数之前的默认参数，需要单独指定 prefix 或 suffix 时传完整参数；不以隐式指针转 bool 的歧义重载表达它们。
+
+last_children 是同一可变、可空列表对象，元素允许 null Boolean。TreeStringLastChildren 使用 vector<optional<bool>> 保存单元，shared_ptr 按值转交同一列表身份，保留调用过程中原引用的寿命；不是复制列表，也不受外部 shared_ptr 变量重置影响。add/remove 更新无符号 32 位结构版本，对应 Java ArrayList.modCount 的回绕/iterator fail-fast；set 不改变结构版本。它只适配展示所用列表操作，不声称提供 Java ArrayList 的全部方法/反射/Serializable。空列表指针、越界和空 Boolean 在实际访问/解包处分别拒绝；depth=0 且无孩子的叶不提前访问列表。原生异常类别保留 C++ 差异。
+
+prefix 以原生字符串值参数保留调用时快照，不因 callback 重赋调用方的字符串变量而改变。append 是同步片段回调，不持久保存、不存规划引用、不增加 GC 字段或闭包资格。新五参数 virtual tree_string(append, verbose, add_suffix, max_fields, print_operator_id)启动同一虚遍历；字符串 facade 委派该覆盖点并使用原有有界 PlanStringBuffer。TreeStringAppendFunction 是按值传递的稳定共享 callable handle，调用方在 callback 中重绑其变量不会替换本次遍历的目标；lvalue functor 仅在同步调用内借用，rvalue 目标被 handle 持有，std::function 输入保留进入边界时的目标快照。callable 短适配避免非捕获 lambda 误入 bool facade 或复制可变观察状态。默认 maxFields 在调用时读取活动 SQLConf，显式字段数仍原样传递；maximum_length 为保留的 native 可选扩展，不指定时读取同一 SQLConf 的 maxPlanStringLength。两者不是节点构造快照。
+
+[遍历实现](../../modules/query/catalyst/src/trees/tree_node.cpp)逐片段保留缩进、树枝、prefix、节点正文、新行的调用顺序。indent 为负时不缩进，depth 仅大于零时输出树枝；普通 children 继承 prefix，innerChildren 使用空 prefix，并保留源先 inner 后 ordinary 的深度/编号次序。display_children 在 TreeNode 中为 final，直接提供普通 children，不引入另一套 PP 孩子关系。普通 init 兄弟共享同一 false 标记，最后孩子重新压入 true；inner init/last 按源分别管理两层标记。callback 或子树异常直接传播，保留调用方列表当时的内容，不用异常恢复式清栈覆盖源可观察状态。深度加法以无符号位模式明确实现 JVM Int 回绕，避免 C++ signed overflow。
+
+simple_string / verbose_string / verbose_string_with_suffix / arg_string / verbose_string_with_operator_id 的实际虚声明、定义、覆盖者及必要诊断 helper 同步使用 int32_t。初始 504 文件搜索仅覆盖部分声明；完整同步包含实现和跨模块测试夹具。容器长度/索引、字符长度、哈希和非诊断数量继续保留各自类型。字段数向子 formatter 传递时保持原始有符号值，仅在实际 Seq.take/容器索引/遗漏数运算时取非负计数，避免混合类型 std::min、负值无符号绕回、遗漏数下溢或零字段前的伪分隔符。原内部“显示全部”调用使用 INT32_MAX，不再将 size_t 最大值窄化为负预算。未添加接受任意 size_t maxFields 的兼容入口。
+
+SQLConf 的 `spark.sql.maxPlanStringLength` 沿既有配置模块注册为 BYTE 单位 Long entry，范围 0..2147483632、默认字符串 2147483632，getter 受校验后返回 Int，采用固定源的非负/最大数组长度约束。没有新配置权威或模块边；Catalyst 已公开依赖 SQL 配置模块。SQLConf 注册入口见[配置 owner](catalyst-catalog.md#sqlconf-core-port-map)。
+
+[树定义断言](../../modules/query/catalyst/tests/trees_test.cpp)覆盖普通/inner 树、共享兄弟标记、prefix/indent、base 视图虚派发、callback 片段顺序、mutable functor 不复制、printId/suffix 优先级、完整 signed 字段数、活动 SQLConf 默认值、长度为零/字节单位/越界配置、空列表/空 Boolean、失败残留状态、结构修改 fail-fast、深度回绕和 take-count 与截断谓词的区别。[PP 断言](../../modules/query/execution/tests/spark_plan_test.cpp)增加 AttachDistributedSequence 的负/零/最大预算。这些独立测试及实际消费错误/日志展示的对应夹具通过既有 planner_conf_fixture 安装真实测试 host/SQLConf；不改变 SQLConf 缺 host 的默认拒绝。C++ 均未编译/未执行；静态检查与固定候选独立源码审查单独报告，不据断言源码宣称实际 ABI、重载、渲染或 GC 验证通过。
+
+**保留差异和后续范围**：树字符串仍为 UTF-8，长度/截断按字节计，不承诺 JVM UTF-16 的逐字符相同；原生诊断未新增 Spark 日志告警或 Product 反射。每个 LP/表达式/PP 已有的节点字段展示差异不因签名同步而自动关闭，本轮不重写所有节点的完整 argString/formatArg。具体 PP 的源 generateTreeString override、Task-local 计算、代码生成/JIT、广播和执行体仍按各自增量推进；四个自定义 PP、Sort 和 Task metric 的待确认事项均未替换或默认获批。

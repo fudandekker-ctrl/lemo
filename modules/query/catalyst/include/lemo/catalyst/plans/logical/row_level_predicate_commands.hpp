@@ -22,7 +22,7 @@ public:
     duckdb::LogicalType data_type() const override { throw std::logic_error("unresolved Assignment dataType"); }
     std::string node_name() const override { return "Assignment"; }
     std::string sql() const override { return key()->sql() + " = " + value()->sql(); }
-    std::string arg_string(size_t) const override { return sql(); }
+    std::string arg_string(int32_t) const override { return sql(); }
     std::string code_arguments() const override { return key()->as_code() + ", " + value()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -91,7 +91,7 @@ public:
         if constexpr (Kind == MergeActionKind::Insert) return "InsertAction";
         return "InsertStarAction";
     }
-    std::string arg_string(size_t limit) const override { return condition() ? (*condition())->simple_string(limit) : "None"; }
+    std::string arg_string(int32_t limit) const override { return condition() ? (*condition())->simple_string(limit) : "None"; }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { MergeAction::Trace(visitor); fields_.Trace(visitor); }
@@ -146,7 +146,7 @@ public:
         return value ? std::optional<Expression::Ptr>{value} : std::nullopt;
     }
     std::string node_name() const override { return "UpdateTable"; }
-    std::string arg_string(size_t limit) const override { return condition() ? (*condition())->simple_string(limit) : "None"; }
+    std::string arg_string(int32_t limit) const override { return condition() ? (*condition())->simple_string(limit) : "None"; }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
@@ -220,7 +220,7 @@ public:
     bool with_schema_evolution() const { return fields_.get<4>(); }
     bool duplicate_resolved() const { return target_table()->output_set().intersect(source_table()->output_set()).empty(); }
     std::string node_name() const override { return "MergeIntoTable"; }
-    std::string arg_string(size_t limit) const override { return merge_condition()->simple_string(limit); }
+    std::string arg_string(int32_t limit) const override { return merge_condition()->simple_string(limit); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { BinaryCommand::Trace(visitor); fields_.Trace(visitor); }

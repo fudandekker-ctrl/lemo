@@ -64,7 +64,7 @@ public:
     int &stats_calls()const{return fields_.get<1>();}
     int &refresh_calls()const{return fields_.get<2>();}
     std::string node_name() const override { return "TestLeaf"; }
-    std::string arg_string(size_t) const override { return std::to_string(token()); }
+    std::string arg_string(int32_t) const override { return std::to_string(token()); }
     std::string code_arguments() const override { return std::to_string(token()); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -104,7 +104,7 @@ public:
     Attrs output() const override { const auto output=output_override();return output?*output:child()->output(); }
     c::ExpressionSet aliases(const std::vector<Named> &list,const EqualityFactory &factory) const {return get_all_valid_constraints(list,{},factory);}
     std::string node_name() const override { return "TestUnary"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -130,7 +130,7 @@ public:
     TestBinary(c::PlanningOwnerAccess &access,GCArgs &&args)noexcept:BinaryNode(access,std::move(args.origin),std::move(args.children)){}
     Attrs output() const override { auto a=left()->output(),b=right()->output();a.insert(a.end(),b.begin(),b.end());return a; }
     std::string node_name() const override { return "TestBinary"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -176,7 +176,7 @@ public:
     bool nullable()const override{return true;}
     d::LogicalType data_type()const override{return d::LogicalType::BOOLEAN;}
     std::string node_name()const override{return "PlanExprFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:

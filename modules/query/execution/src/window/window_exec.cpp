@@ -20,9 +20,9 @@
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 namespace lemo::execution::window {
 namespace {
-template<class Sequence> std::string show(const Sequence &expressions, size_t fields, bool json = false) {
+template<class Sequence> std::string show(const Sequence &expressions, int32_t fields, bool json = false) {
     std::string result = "[";
-    for (size_t i = 0; i < std::min(fields, expressions.size()); ++i) {
+    for (size_t i = 0; i < std::min(lemo::catalyst::diagnostic_field_count(fields), expressions.size()); ++i) {
         if (i) result += ',';
         result += json ? expressions[i]->to_json() : expressions[i]->simple_string(fields);
     }
@@ -84,7 +84,7 @@ size_t WindowExec::parameter_hash() const {
     for (const auto &expression : expression_arguments()) result = result * 31 + expression->hash_code();
     return result;
 }
-std::string WindowExec::arg_string(size_t fields) const {
+std::string WindowExec::arg_string(int32_t fields) const {
     return show(window_expressions(), fields) + ", " + show(partition_spec(), fields) + ", " + show(order_spec(), fields);
 }
 SparkPlan::JsonFields WindowExec::json_fields() const {

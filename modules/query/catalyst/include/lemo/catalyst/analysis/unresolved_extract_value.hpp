@@ -36,7 +36,7 @@ public:
     bool resolved() const override { return false; }
     std::string node_name() const override { return "UnresolvedExtractValue"; }
     std::string sql() const override { return child()->sql() + '[' + extraction()->sql() + ']'; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields) + '[' + extraction()->simple_string(fields) + ']'; }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields) + '[' + extraction()->simple_string(fields) + ']'; }
     std::string code_arguments() const override { return child()->as_code() + ',' + extraction()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:

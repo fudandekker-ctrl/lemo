@@ -36,7 +36,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { BaseJoinExec::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override;
     std::string node_name() const override { return "CartesianProduct"; }
-    std::string arg_string(size_t max_fields = 25) const override;
+    std::string arg_string(int32_t max_fields = 25) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override { return {}; }
 protected:

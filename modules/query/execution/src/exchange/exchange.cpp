@@ -21,7 +21,7 @@
 
 namespace lemo::execution::exchange {
 namespace c = catalyst;
-std::string Exchange::arg_string(size_t) const { return "[plan_id=" + std::to_string(id()) + ']'; }
+std::string Exchange::arg_string(int32_t) const { return "[plan_id=" + std::to_string(id()) + ']'; }
 ReusedExchangeExec::Prepared ReusedExchangeExec::prepare(PlanningOwnerAccess &access,
         Attributes output, PlanningBorrow<const Exchange> child) {
     if (!child) throw std::invalid_argument("ReusedExchangeExec requires an Exchange");
@@ -95,7 +95,7 @@ size_t ReusedExchangeExec::parameter_hash() const {
     for (const auto &attribute : output()) result ^= attribute->hash_code() + (result << 6) + (result >> 2);
     return result;
 }
-std::string ReusedExchangeExec::arg_string(size_t) const { return format_field("Output", output()) + ", " + child()->simple_string(); }
+std::string ReusedExchangeExec::arg_string(int32_t) const { return format_field("Output", output()) + ", " + child()->simple_string(); }
 std::string ReusedExchangeExec::code_arguments() const {
     std::string result = "[";
     for (size_t i = 0; i < output().size(); ++i) { if (i) result += ','; result += output()[i]->as_code(); }
@@ -106,7 +106,7 @@ SparkPlan::JsonFields ReusedExchangeExec::json_fields() const {
     for (size_t i = 0; i < this->output().size(); ++i) { if (i) output += ','; output += this->output()[i]->to_json(); }
     return {{"output", output + ']'}, {"child", child()->to_json()}};
 }
-std::string ReusedExchangeExec::verbose_string_with_operator_id(size_t) const {
+std::string ReusedExchangeExec::verbose_string_with_operator_id(int32_t) const {
     const auto &ids = c::PlanOperatorIds::get();
     const auto found = ids->lookup(child());
     const auto reuse_id = !found ? "unknown" : std::to_string(*found);

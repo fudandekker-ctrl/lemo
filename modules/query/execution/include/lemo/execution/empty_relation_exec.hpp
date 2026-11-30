@@ -37,7 +37,7 @@ public:
     }
     void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "EmptyRelation"; }
-    std::string arg_string(size_t) const override { return "[plan_id=" + std::to_string(id()) + ']'; }
+    std::string arg_string(int32_t) const override { return "[plan_id=" + std::to_string(id()) + ']'; }
     std::string code_arguments() const override { return logical()->as_code(); }
     JsonFields json_fields() const override { return {{"logical", logical()->to_json()}}; }
 protected:

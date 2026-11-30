@@ -28,7 +28,7 @@ public:
     c::PartitioningPtr output_partitioning() const override { ++fields_.get<2>(); return partitioning(); }
     c::SortOrder::Ordering output_ordering() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredOrder>::read(access, fields_.get<1>()); }
     std::string node_name() const override { return "Input"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); }
@@ -62,7 +62,7 @@ public:
     NamedList projects() const { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredOutput>::read(access, fields_.template get<0>()); }
     Attributes output() const override { Attributes out; for (const auto &item : projects()) out.push_back(item->to_attribute()); return out; }
     std::string node_name() const override { return "Projection"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v); fields_.Trace(v); }

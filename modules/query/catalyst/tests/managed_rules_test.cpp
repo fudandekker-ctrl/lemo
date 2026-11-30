@@ -27,7 +27,7 @@ public:
     int value() const { return fields_.get<0>(); }
     void Trace(cppgc::Visitor *visitor) const override { LeafLike::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "Number"; }
-    std::string arg_string(size_t) const override { return std::to_string(value()); }
+    std::string arg_string(int32_t) const override { return std::to_string(value()); }
     std::string code_arguments() const override { return std::to_string(value()); }
     JsonFields json_fields() const override { return {{"value", std::to_string(value())}}; }
 protected:

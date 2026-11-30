@@ -224,6 +224,7 @@ public:
     bool ansi_enabled() const override;
     bool case_sensitive_analysis() const override;
     int32_t max_to_string_fields() const override;
+    int32_t max_plan_string_length() const;
     bool set_ops_precedence_enforced() const override;
     bool exponent_literal_as_decimal_enabled() const override;
     bool enforce_reserved_keywords() const override;

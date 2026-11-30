@@ -47,7 +47,7 @@ public:
     // Source override exposes doExecute publicly.
     PlanningRDD::Ptr do_execute() const override;
     std::string node_name() const override { return "ColumnarToRow"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); metrics_.Trace(visitor); }
@@ -89,7 +89,7 @@ public:
     bool supports_columnar() const override { return true; }
     metric::SQLMetricMap metrics() const override;
     std::string node_name() const override { return "RowToColumnar"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:

@@ -27,7 +27,7 @@ public:
     bool nullable() const override { return true; }
     d::LogicalType data_type() const override { return d::LogicalType::INTEGER; }
     std::string node_name() const override { return "UnpivotResolutionProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

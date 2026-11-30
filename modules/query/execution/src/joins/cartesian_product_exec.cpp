@@ -53,7 +53,7 @@ bool CartesianProductExec::same_parameters(const SparkPlan &plan) const {
     return bool(condition()) == bool(other.condition()) && (!condition() || (*condition())->fast_equals(**other.condition()));
 }
 size_t CartesianProductExec::parameter_hash() const { return condition() ? (*condition())->hash_code() : 0; }
-std::string CartesianProductExec::arg_string(size_t fields) const { return condition() ? (*condition())->simple_string(fields) : ""; }
+std::string CartesianProductExec::arg_string(int32_t fields) const { return condition() ? (*condition())->simple_string(fields) : ""; }
 std::string CartesianProductExec::code_arguments() const {
     return left()->as_code() + ',' + right()->as_code() + ',' + (condition() ? "Some(" + (*condition())->as_code() + ')' : "None");
 }

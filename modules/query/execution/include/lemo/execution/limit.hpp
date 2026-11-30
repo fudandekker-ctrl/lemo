@@ -33,7 +33,7 @@ public:
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
     catalyst::AttributeSet used_inputs() const { return {}; }
-    std::string arg_string(size_t) const override { return std::to_string(limit()); }
+    std::string arg_string(int32_t) const override { return std::to_string(limit()); }
     std::string code_arguments() const override { return std::to_string(limit()) + "," + child()->as_code(); }
     JsonFields json_fields() const override { return {{"limit", std::to_string(limit())}}; }
     void Trace(cppgc::Visitor *visitor) const override { LimitExec::Trace(visitor); limit_fields_.Trace(visitor); }
@@ -77,7 +77,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { BaseLimitExec::Trace(visitor); fields_.Trace(visitor); }
     std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
     std::string node_name() const override { return "GlobalLimit"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -100,7 +100,7 @@ public:
     Attributes output() const override { return child()->output(); }
     catalyst::PartitioningPtr output_partitioning() const override { return catalyst::SinglePartition::instance(); }
     std::string node_name() const override { return "CollectLimit"; }
-    std::string arg_string(size_t) const override { return std::to_string(limit()) + ", " + std::to_string(offset()); }
+    std::string arg_string(int32_t) const override { return std::to_string(limit()) + ", " + std::to_string(offset()); }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -125,7 +125,7 @@ public:
     Attributes output() const override { return child()->output(); }
     catalyst::PartitioningPtr output_partitioning() const override { return catalyst::SinglePartition::instance(); }
     std::string node_name() const override { return "CollectTail"; }
-    std::string arg_string(size_t) const override { return std::to_string(limit()); }
+    std::string arg_string(int32_t) const override { return std::to_string(limit()); }
     std::string code_arguments() const override { return std::to_string(limit()) + "," + child()->as_code(); }
     JsonFields json_fields() const override { return {{"limit", std::to_string(limit())}}; }
 protected:
@@ -166,7 +166,7 @@ public:
     Attributes output() const override;
     catalyst::PartitioningPtr output_partitioning() const override { return catalyst::SinglePartition::instance(); }
     std::string node_name() const override { return "TakeOrderedAndProject"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *v) const override { OrderPreservingUnaryExecNode::Trace(v); fields_.Trace(v); }

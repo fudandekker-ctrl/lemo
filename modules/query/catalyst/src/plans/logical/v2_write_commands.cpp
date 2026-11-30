@@ -69,7 +69,7 @@ void require_output_scope(const V2WriteCommand &command) {
         throw std::logic_error("`outputResolved` can only be called when `table` and `query` are both resolved.");
     }
 }
-std::string write_args(const V2WriteCommand &command, size_t maximum) {
+std::string write_args(const V2WriteCommand &command, int32_t maximum) {
     return command.table()->simple_string(maximum) + ", " + command.query()->simple_string(maximum);
 }
 }
@@ -153,7 +153,7 @@ LogicalPlan::Ptr AppendData::copy_with_expressions(Expressions expressions) cons
     return with_new_query(query());
 }
 bool AppendData::same_parameters(const LogicalPlan &other) const { return same_batch_parameters(static_cast<const AppendData &>(other)); }
-std::string AppendData::arg_string(size_t maximum) const { return write_args(*this, maximum); }
+std::string AppendData::arg_string(int32_t maximum) const { return write_args(*this, maximum); }
 OverwriteByExpression::GCArgs OverwriteByExpression::prepare(PlanningOwnerAccess &access, Ptr table,
         Expression::Ptr expression, Ptr query, V2WriteOptions options, bool by_name, connector::Write::Ptr write,
         std::optional<Ptr> analyzed) {
@@ -199,7 +199,7 @@ bool OverwriteByExpression::same_parameters(const LogicalPlan &other) const {
     const auto &node = static_cast<const OverwriteByExpression &>(other);
     return same_batch_parameters(node) && delete_expr()->fast_equals(*node.delete_expr());
 }
-std::string OverwriteByExpression::arg_string(size_t maximum) const { return write_args(*this, maximum); }
+std::string OverwriteByExpression::arg_string(int32_t maximum) const { return write_args(*this, maximum); }
 PlanningBorrow<const OverwritePartitionsDynamic> OverwritePartitionsDynamic::by_name(Ptr table, Ptr query, V2WriteOptions options) {
     auto access = CurrentAccess::get();
     return NodeFactory<OverwritePartitionsDynamic>::make(access, table, query, std::move(options), true);
@@ -230,7 +230,7 @@ LogicalPlan::Ptr OverwritePartitionsDynamic::copy_with_expressions(Expressions e
     return with_new_query(query());
 }
 bool OverwritePartitionsDynamic::same_parameters(const LogicalPlan &other) const { return same_batch_parameters(static_cast<const OverwritePartitionsDynamic &>(other)); }
-std::string OverwritePartitionsDynamic::arg_string(size_t maximum) const { return write_args(*this, maximum); }
+std::string OverwritePartitionsDynamic::arg_string(int32_t maximum) const { return write_args(*this, maximum); }
 RowLevelWrite::GCBase RowLevelWrite::prepare_row_level(PlanningOwnerAccess &access, Ptr table,
         Expression::Ptr condition, Ptr query, Ptr original) {
     require_named(original);
@@ -337,7 +337,7 @@ size_t ReplaceData::parameter_hash() const {
     if (auto filter = group_filter_condition()) hash = hash * 31U + (*filter)->hash_code();
     return hash;
 }
-std::string ReplaceData::arg_string(size_t maximum) const { return write_args(*this, maximum); }
+std::string ReplaceData::arg_string(int32_t maximum) const { return write_args(*this, maximum); }
 WriteDelta::GCArgs WriteDelta::prepare(PlanningOwnerAccess &access, Ptr table, Expression::Ptr condition,
         Ptr query, Ptr original, WriteDeltaProjections projections, connector::DeltaWrite::Ptr write) {
     return {prepare_row_level(access, table, condition, query, original), {qualify_native(std::move(projections)), access.member(write)}};
@@ -405,7 +405,7 @@ bool WriteDelta::same_parameters(const LogicalPlan &plan) const {
     return same_row_level_parameters(other) && projections() == other.projections() &&
         bool(write()) == bool(other.write()) && (!write() || CurrentAccess::get().same_identity(write(), other.write()));
 }
-std::string WriteDelta::arg_string(size_t maximum) const { return write_args(*this, maximum); }
+std::string WriteDelta::arg_string(int32_t maximum) const { return write_args(*this, maximum); }
 DeleteFromTable::GCArgs DeleteFromTable::prepare(PlanningOwnerAccess &access, Ptr table, Expression::Ptr condition) {
     if (!table || !condition) throw std::invalid_argument("DeleteFromTable requires its table and condition");
     return {capture_origin(), prepare_children(access, {table}), access.member(condition)};

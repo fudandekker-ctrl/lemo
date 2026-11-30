@@ -45,7 +45,7 @@ public:
     CollectedPlanResult::Ptr execute_take(int32_t) const override;
     CollectedPlanResult::Ptr execute_tail(int32_t) const override;
     std::string node_name() const override { return "CommandResult"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"rows", std::to_string(rows()->row_count())}}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); visitor->Trace(rdd_); }

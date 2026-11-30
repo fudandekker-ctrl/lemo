@@ -38,8 +38,8 @@ public:
     Attributes metadata_output() const override;
     catalyst::LogicalPlan::Ptr with_metadata_columns() const override;
     std::string node_name() const override { return "LogicalRelation"; }
-    std::string arg_string(size_t) const override;
-    std::string code_arguments() const override { return arg_string(output().size()); }
+    std::string arg_string(int32_t) const override;
+    std::string code_arguments() const override { return arg_string(INT32_MAX); }
     JsonFields json_fields() const override { return {{"isStreaming",is_streaming() ? "true" : "false"}}; }
     void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); }
 protected:

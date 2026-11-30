@@ -45,8 +45,8 @@ bool collection_compatible(const ShuffleSpec &self,const ShuffleSpec &other) {
     const auto specs = collection->specs();
     return std::any_of(specs.begin(), specs.end(), [&](const auto &spec) { return self.is_compatible_with(*spec); });
 }
-template<class Sequence> std::string expr_string(const Sequence &expressions,size_t fields) {
-    std::string result="[";for (size_t i=0;i<std::min(expressions.size(),fields);++i) {if (i) result+=", ";result+=expressions[i]->simple_string(fields);}return result+']';
+template<class Sequence> std::string expr_string(const Sequence &expressions,int32_t fields) {
+    std::string result="[";for (size_t i=0;i<std::min(expressions.size(),lemo::catalyst::diagnostic_field_count(fields));++i) {if (i) result+=", ";result+=expressions[i]->simple_string(fields);}return result+']';
 }
 template<class Sequence> std::string expr_json(const Sequence &expressions) {
     std::string result="[";for (const auto &e:expressions) {if (result.size()>1) result+=',';result+=e->to_json();}return result+']';
@@ -132,8 +132,8 @@ ShuffleSpecPtr HashPartitioning::create_shuffle_spec(const ClusteredDistribution
     return NodeFactory<HashShuffleSpec>::make(access, execution::CurrentAccess::get().cast<const HashPartitioning>(clone()),distribution.self(),options);
 }
 Expression::Ptr HashPartitioning::partition_id_expression() const {throw std::logic_error("Native hash partitionIdExpression binding is not ported");}
-std::string HashPartitioning::arg_string(size_t fields) const {return expr_string(expressions(),fields)+", "+std::to_string(num_partitions());}
-std::string HashPartitioning::code_arguments() const {return arg_string(expressions().size());}
+std::string HashPartitioning::arg_string(int32_t fields) const {return expr_string(expressions(),fields)+", "+std::to_string(num_partitions());}
+std::string HashPartitioning::code_arguments() const {return arg_string(INT32_MAX);}
 AnyTreeNode::JsonFields HashPartitioning::json_fields() const {return {{"expressions",expr_json(expressions())},{"numPartitions",std::to_string(num_partitions())}};}
 CoalescedHashPartitioning::Prepared CoalescedHashPartitioning::prepare(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const HashPartitioning> from, std::vector<CoalescedBoundary> partitions) {
@@ -157,7 +157,7 @@ Expression::Ptr CoalescedHashPartitioning::copy_with_children(Children children)
     auto access = execution::CurrentAccess::get(); return NodeFactory<CoalescedHashPartitioning>::make(access, execution::CurrentAccess::get().cast<const HashPartitioning>(from()->with_new_children(std::move(children))),partitions());}
 bool CoalescedHashPartitioning::same_parameters(const Expression &other) const {const auto &p=static_cast<const CoalescedHashPartitioning &>(other);return partitions()==p.partitions() && from()->fast_equals(*p.from());}
 size_t CoalescedHashPartitioning::parameter_hash() const {size_t hash=from()->hash_code();for (const auto &b:partitions()) hash^=std::hash<int32_t>{}(b.start_reducer_index)+(hash<<6)+(hash>>2)+std::hash<int32_t>{}(b.end_reducer_index);return hash;}
-std::string CoalescedHashPartitioning::arg_string(size_t fields) const {return from()->simple_string(fields)+", "+std::to_string(partitions().size());}
+std::string CoalescedHashPartitioning::arg_string(int32_t fields) const {return from()->simple_string(fields)+", "+std::to_string(partitions().size());}
 std::string CoalescedHashPartitioning::code_arguments() const {std::string result=from()->as_code()+",{";for (size_t i=0;i<partitions().size();++i) {if (i) result+=',';result+="{"+std::to_string(partitions()[i].start_reducer_index)+','+std::to_string(partitions()[i].end_reducer_index)+"}";}return result+'}';}
 AnyTreeNode::JsonFields CoalescedHashPartitioning::json_fields() const {std::string boundaries="[";for (const auto &b:partitions()) {if (boundaries.size()>1) boundaries+=',';boundaries+="["+std::to_string(b.start_reducer_index)+','+std::to_string(b.end_reducer_index)+"]";}return {{"from",from()->to_json()},{"partitions",boundaries+']'}};}
 RangePartitioning::Prepared RangePartitioning::prepare(execution::PlanningOwnerAccess &access,
@@ -191,8 +191,8 @@ Expression::Ptr RangePartitioning::copy_with_children(Children children) const {
 }
 ShuffleSpecPtr RangePartitioning::create_shuffle_spec(const ClusteredDistribution &distribution,ShuffleSpecOptions) const {
     auto access = execution::CurrentAccess::get(); return NodeFactory<RangeShuffleSpec>::make(access, num_partitions(),distribution.self());}
-std::string RangePartitioning::arg_string(size_t fields) const {return expr_string(children(),fields)+", "+std::to_string(num_partitions());}
-std::string RangePartitioning::code_arguments() const {return arg_string(children().size());}
+std::string RangePartitioning::arg_string(int32_t fields) const {return expr_string(children(),fields)+", "+std::to_string(num_partitions());}
+std::string RangePartitioning::code_arguments() const {return arg_string(INT32_MAX);}
 AnyTreeNode::JsonFields RangePartitioning::json_fields() const {return {{"ordering",expr_json(children())},{"numPartitions",std::to_string(num_partitions())}};}
 PartitioningCollection::Prepared PartitioningCollection::prepare(execution::PlanningOwnerAccess &access,
         std::vector<PartitioningPtr> partitionings) {
@@ -230,8 +230,8 @@ Expression::Ptr PartitioningCollection::copy_with_children(Children children) co
 }
 ShuffleSpecPtr PartitioningCollection::create_shuffle_spec(const ClusteredDistribution &distribution,ShuffleSpecOptions options) const {
     auto access = execution::CurrentAccess::get(); std::vector<ShuffleSpecPtr> specs;for (const auto &p:partitionings()) if (p->satisfies(distribution)) specs.push_back(p->create_shuffle_spec(distribution,options));return NodeFactory<ShuffleSpecCollection>::make(access, std::move(specs));}
-std::string PartitioningCollection::arg_string(size_t fields) const {return expr_string(children(),fields)+", "+std::to_string(partitionings().size())+" alternatives";}
-std::string PartitioningCollection::code_arguments() const {return arg_string(children().size());}
+std::string PartitioningCollection::arg_string(int32_t fields) const {return expr_string(children(),fields)+", "+std::to_string(partitionings().size())+" alternatives";}
+std::string PartitioningCollection::code_arguments() const {return arg_string(INT32_MAX);}
 AnyTreeNode::JsonFields PartitioningCollection::json_fields() const {return {{"expressionPartitionings",expr_json(children())},{"partitioningCount",std::to_string(partitionings().size())}};}
 BroadcastPartitioning::Prepared BroadcastPartitioning::prepare(execution::PlanningOwnerAccess &access, BroadcastMode::Ptr mode) {
     require(bool(mode), "missing broadcast mode");

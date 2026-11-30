@@ -58,14 +58,14 @@ size_t Transpose::parameter_hash() const {
     for (const auto &a : output()) h ^= a->hash_code() + (h << 6) + (h >> 2);
     return h;
 }
-std::string Transpose::arg_string(size_t max_fields) const {
+std::string Transpose::arg_string(int32_t max_fields) const {
     const auto attributes = output();
     std::string result = "[";
-    for (size_t i = 0; i < attributes.size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < attributes.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
         result += attributes[i]->simple_string(max_fields);
     }
-    if (attributes.size() > max_fields) result += "...";
+    if (attributes.size() > lemo::catalyst::diagnostic_field_count(max_fields)) result += "...";
     return result + "], nativeRows=" + std::to_string(data() ? data()->row_count() : 0);
 }
 } // namespace lemo::catalyst

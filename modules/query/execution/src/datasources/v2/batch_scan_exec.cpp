@@ -69,9 +69,9 @@ std::vector<c::Batch::Partitions> BatchScanExec::partitions() const {
     for (const auto &partition : input_partitions()) result.push_back({partition});
     return result;
 }
-std::string BatchScanExec::arg_string(size_t fields) const {
+std::string BatchScanExec::arg_string(int32_t fields) const {
     std::string result = "[";
-    for (size_t i = 0; i < output().size() && i < fields; ++i) {
+    for (size_t i = 0; i < output().size() && i < lemo::catalyst::diagnostic_field_count(fields); ++i) {
         if (i) result += ", "; result += output()[i]->simple_string(fields);
     }
     return result + "] " + scan()->description() + " RuntimeFilters: []";

@@ -36,7 +36,7 @@ public:
     void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); }
     Attributes output() const override { return plan()->output(); }
     std::string node_name() const override { return "PlanLater"; }
-    std::string arg_string(size_t fields = 25) const override { return plan()->simple_string(fields); }
+    std::string arg_string(int32_t fields = 25) const override { return plan()->simple_string(fields); }
     std::string code_arguments() const override { return plan()->as_code(); }
     JsonFields json_fields() const override { return {{"plan", plan()->to_json()}}; }
 protected:

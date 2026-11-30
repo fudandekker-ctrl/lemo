@@ -41,7 +41,7 @@ public:
     c::Statistics stats(const c::StatisticsOptions &options) const override {++fields_.get<2>();fields_.get<3>()=options.cbo_enabled;if(fields_.get<4>())throw std::runtime_error("leaf statistics failed");return statistics_value();}
     bool seen_cbo() const {return fields_.get<3>();}void set_fail_stats(bool value) const {fields_.get<4>()=value;}
     std::string node_name() const override {return "StarSource";}
-    std::string arg_string(size_t) const override {return {};}
+    std::string arg_string(int32_t) const override {return {};}
     std::string code_arguments() const override {return {};}
     JsonFields json_fields() const override {return {};}
 protected:
@@ -60,7 +60,7 @@ public:Volatile(PlanningOwnerAccess &access,GCArgs &&args) noexcept : UnaryExpre
     bool deterministic() const override { return false; }
     d::LogicalType data_type() const override { return d::LogicalType::BOOLEAN; }
     std::string node_name() const override { return "StarVolatileFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

@@ -72,7 +72,7 @@ public:
     Attributes output() const override { return {}; }
     Named resolve(const std::vector<std::string> &, const Resolver &) const override { throw std::domain_error("backend failure"); }
     std::string node_name() const override { return "FailurePlan"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

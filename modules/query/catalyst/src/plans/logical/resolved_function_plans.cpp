@@ -29,7 +29,7 @@ ResolvedNonPersistentFunc::GCArgs ResolvedNonPersistentFunc::prepare(PlanningOwn
     if (!function) throw std::invalid_argument("null non-persistent function descriptor");
     return {std::move(origin), std::move(children), Fields({std::move(name), access.member(function)})};
 }
-std::string ResolvedPersistentFunc::arg_string(size_t) const { return identifier()->to_string() + ", " + func()->name(); }
+std::string ResolvedPersistentFunc::arg_string(int32_t) const { return identifier()->to_string() + ", " + func()->name(); }
 AnyTreeNode::JsonFields ResolvedPersistentFunc::json_fields() const { return {{"identifier", quote_json(identifier()->to_string())}, {"func", quote_json(func()->name())}}; }
 LogicalPlan::Ptr ResolvedPersistentFunc::copy_with_expressions(Expressions expressions) const {
     if (!expressions.empty()) throw std::invalid_argument("resolved function has no expressions");
@@ -46,7 +46,7 @@ bool ResolvedPersistentFunc::same_parameters(const LogicalPlan &plan) const {
     return access.same_identity(catalog(), other.catalog()) && identifier()->equals(*other.identifier()) && same_function(func(), other.func());
 }
 size_t ResolvedPersistentFunc::parameter_hash() const { return CurrentAccess::get().identity_hash(catalog()) ^ identifier()->hash_code() ^ function_hash(func()); }
-std::string ResolvedNonPersistentFunc::arg_string(size_t) const { return name() + ", " + func()->name(); }
+std::string ResolvedNonPersistentFunc::arg_string(int32_t) const { return name() + ", " + func()->name(); }
 AnyTreeNode::JsonFields ResolvedNonPersistentFunc::json_fields() const { return {{"name", quote_json(name())}, {"func", quote_json(func()->name())}}; }
 LogicalPlan::Ptr ResolvedNonPersistentFunc::copy_with_expressions(Expressions expressions) const {
     if (!expressions.empty()) throw std::invalid_argument("resolved function has no expressions");

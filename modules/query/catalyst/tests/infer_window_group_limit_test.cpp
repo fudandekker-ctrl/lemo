@@ -48,7 +48,7 @@ public:
     void Trace(cppgc::Visitor *v) const override {LeafNode::Trace(v);fields_.Trace(v);}
     Attributes output() const override {auto access=CurrentAccess::get();return FieldRead<Stored>::read(access,fields_.get<0>());}
     std::string node_name() const override { return "UnknownRowsStatisticsFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -186,7 +186,7 @@ public:
     bool nullable() const override { return false; }
     bool foldable() const override { return false; }
     std::string node_name() const override { return "SizedWindowClassificationFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

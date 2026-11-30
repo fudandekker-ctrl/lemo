@@ -55,8 +55,8 @@ public:
     std::string sql(bool is_distinct) const override;
     std::string to_agg_string(bool is_distinct) const override;
     std::string node_name() const override { return "PythonUDAF"; }
-    std::string simple_string(size_t = 25) const override;
-    std::string arg_string(size_t) const override { return name(); }
+    std::string simple_string(int32_t = 25) const override;
+    std::string arg_string(int32_t) const override { return name(); }
     std::string code_arguments() const override { return simple_string(); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
@@ -87,9 +87,9 @@ public:
     using Shape::sql;
     std::string sql(bool is_distinct) const override;
     std::string to_agg_string(bool is_distinct) const override;
-    std::string simple_string(size_t = 25) const override;
+    std::string simple_string(int32_t = 25) const override;
     std::string node_name() const override { return "PrettyPythonUDF"; }
-    std::string arg_string(size_t) const override { return name(); }
+    std::string arg_string(int32_t) const override { return name(); }
     std::string code_arguments() const override { return simple_string(); }
     JsonFields json_fields() const override { return {{"name", quote_json(name())}}; }
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }

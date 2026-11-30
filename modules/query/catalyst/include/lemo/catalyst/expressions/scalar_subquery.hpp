@@ -59,7 +59,7 @@ public:
     execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> with_new_hint(std::shared_ptr<const HintInfo>) const override;
     static bool has_correlated_scalar_subquery(const Expression &);
     std::string node_name() const override { return "ScalarSubquery"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

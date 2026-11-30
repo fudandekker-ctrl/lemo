@@ -36,7 +36,7 @@ public:
     const ScriptTransformationIOSchema &ioschema() const override { return fields_.get<2>().get(); }
     RowIterator process_iterator(RowIterator, Configuration) const override;
     std::string node_name() const override { return "SparkScriptTransformation"; }
-    std::string arg_string(size_t) const override { return quote_json(script()) + ", output=" + std::to_string(output().size()); }
+    std::string arg_string(int32_t) const override { return quote_json(script()) + ", output=" + std::to_string(output().size()); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"script", quote_json(script())}, {"outputCount", std::to_string(output().size())}}; }
     void Trace(cppgc::Visitor *visitor) const override { BaseScriptTransformationExec::Trace(visitor); fields_.Trace(visitor); }

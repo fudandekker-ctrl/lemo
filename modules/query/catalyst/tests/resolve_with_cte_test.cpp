@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/analysis/resolve_with_cte.hpp"
 #include "lemo/catalyst/analysis/deduplicate_relations.hpp"
 #include "lemo/catalyst/analysis/resolve_subquery_column_aliases.hpp"
@@ -132,4 +133,5 @@ void positions() {
     error([&]{ResolveWithCTE::check_if_self_reference_is_placed_correctly(recursive,55,false);},"INVALID_RECURSIVE_REFERENCE.PLACE");
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){regular_references();recursive_shapes();rejects_and_waits();positions();});std::cout<<"CTE resolution contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){
+    lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){regular_references();recursive_shapes();rejects_and_waits();positions();});std::cout<<"CTE resolution contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

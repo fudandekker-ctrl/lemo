@@ -38,7 +38,7 @@ public:
     std::optional<int64_t> max_rows_per_partition() const override {++partition_reads;return per_partition();}
     c::Statistics compute_stats(const c::StatisticsOptions &) const override {++stats_reads;return statistics();}
     std::string node_name() const override {return "UnionSourceFixture";}
-    std::string arg_string(size_t) const override {return {};}
+    std::string arg_string(int32_t) const override {return {};}
     std::string code_arguments() const override {return {};}
     JsonFields json_fields() const override {return {};}
     mutable int reads=0,total_reads=0,partition_reads=0,stats_reads=0;

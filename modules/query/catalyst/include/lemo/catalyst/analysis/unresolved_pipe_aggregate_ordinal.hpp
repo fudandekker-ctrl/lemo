@@ -35,7 +35,7 @@ public:
     duckdb::LogicalType data_type() const override { throw std::logic_error("unresolved ordinal: dataType"); }
     bool nullable() const override { throw std::logic_error("unresolved ordinal: nullable"); }
     std::string node_name() const override { return "UnresolvedPipeAggregateOrdinal"; }
-    std::string arg_string(size_t) const override { return std::to_string(ordinal()); }
+    std::string arg_string(int32_t) const override { return std::to_string(ordinal()); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"ordinal", std::to_string(ordinal())}}; }
 protected:

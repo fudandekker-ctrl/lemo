@@ -40,7 +40,7 @@ public:
     ExpressionSet constraints(const ConstraintOptions &) const override { return ExpressionSet({make<IsNotNull>(attribute())}); }
     SortOrder::Ordering output_ordering() const override { return {make<SortOrder>(attribute(), SortDirection::ascending())}; }
     std::string node_name() const override { return "WindowSourceFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

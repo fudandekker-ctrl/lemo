@@ -35,7 +35,7 @@ public:OnlyCommand(lemo::execution::PlanningOwnerAccess &access,GCArgs &&args)no
         marks()->increment();return make_node<OnlyCommand>(true,plans(),context.values().is_execute_immediate,marks());
     }
     std::string node_name() const override { return "SourceAnalysisOnlyCommandFixture"; }
-    std::string arg_string(size_t) const override { return fields_.get<0>()?"true":"false"; }
+    std::string arg_string(int32_t) const override { return fields_.get<0>()?"true":"false"; }
     std::string code_arguments() const override { return arg_string(0); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -60,7 +60,7 @@ public:KeepCommand(lemo::execution::PlanningOwnerAccess &access,GCArgs &&args)no
     Ptr saved()const{auto access=lemo::execution::CurrentAccess::get();return access.local(fields_.get<0>());}
     lemo::execution::PlanningBorrow<const c::Command> store_analyzed_query() const override { return make_node<KeepCommand>(child(),child()); }
     std::string node_name() const override { return "SourceKeepAnalyzedQueryFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

@@ -73,7 +73,7 @@ public:
     c::SortOrder::Ordering output_ordering() const override { return state()->ordering(); }
     c::Statistics compute_stats(const c::StatisticsOptions &) const override { ++state()->stats_reads; throw std::logic_error("eliminated plan statistics must not be consulted"); }
     std::string node_name() const override { return "EliminatedMetadataFixture"; }
-    std::string arg_string(size_t) const override { return std::to_string(label()); }
+    std::string arg_string(int32_t) const override { return std::to_string(label()); }
     std::string code_arguments() const override { return std::to_string(label()); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor)const override{LeafNode::Trace(visitor);fields_.Trace(visitor);}

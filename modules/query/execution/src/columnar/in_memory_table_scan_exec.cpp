@@ -84,9 +84,9 @@ c::Statistics InMemoryTableScanExec::runtime_statistics() const {
 std::string InMemoryTableScanExec::node_name() const {
     auto builder=relation()->cache_builder();return builder->table_name()?"Scan "+builder->cached_name():"InMemoryTableScan";
 }
-std::string InMemoryTableScanExec::arg_string(size_t max) const {
-    std::string result="[";auto attributes=output();for(size_t i=0;i<attributes.size()&&i<max;++i){if(i)result+=", ";result+=attributes[i]->simple_string(max);}
-    result+="], predicates=[";auto filters=predicates();for(size_t i=0;i<filters.size()&&i<max;++i){if(i)result+=", ";result+=filters[i]->simple_string(max);}
+std::string InMemoryTableScanExec::arg_string(int32_t max) const {
+    std::string result="[";auto attributes=output();for(size_t i=0;i<attributes.size()&&i< lemo::catalyst::diagnostic_field_count(max);++i){if(i)result+=", ";result+=attributes[i]->simple_string(max);}
+    result+="], predicates=[";auto filters=predicates();for(size_t i=0;i<filters.size()&&i< lemo::catalyst::diagnostic_field_count(max);++i){if(i)result+=", ";result+=filters[i]->simple_string(max);}
     result+=']';if(relation()->cache_builder()->supports_columnar_input()||supports_columnar())result+=" (columnarIn="+std::string(relation()->cache_builder()->supports_columnar_input()?"true":"false")+", columnarOut="+(supports_columnar()?"true":"false")+")";
     return result;
 }

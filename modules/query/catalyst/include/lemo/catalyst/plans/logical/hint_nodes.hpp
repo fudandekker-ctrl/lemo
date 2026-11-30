@@ -37,7 +37,7 @@ public:
     bool resolved() const override { return child()->resolved(); }
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "UnresolvedHint"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -77,7 +77,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "ResolvedHint"; }
-    std::string arg_string(size_t) const override { return hints().to_string(); }
+    std::string arg_string(int32_t) const override { return hints().to_string(); }
     std::string code_arguments() const override { return child()->as_code()+','+hints().to_string(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"hints",quote_json(hints().to_string())}}; }
 protected:

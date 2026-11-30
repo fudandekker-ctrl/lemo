@@ -87,7 +87,7 @@ public:
     AttributePtr with_expr_id(ExprId) const override;
     AttributePtr with_data_type(duckdb::LogicalType) const override;
     std::string node_name() const override { return "AttributeReference"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     std::string sql() const override { return qualified_name(); }
@@ -136,9 +136,9 @@ public:
     AttributePtr with_expr_id(ExprId) const override;
     AttributePtr with_data_type(duckdb::LogicalType) const override;
     std::string node_name() const override { return "PrettyAttribute"; }
-    std::string simple_string(size_t = 25) const override { return stored_name(); }
+    std::string simple_string(int32_t = 25) const override { return stored_name(); }
     std::string sql() const override { return stored_name(); }
-    std::string arg_string(size_t) const override { return stored_name(); }
+    std::string arg_string(int32_t) const override { return stored_name(); }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -180,7 +180,7 @@ public:
     NamedExpressionPtr new_instance() const override;
     NamedExpressionPtr with_name(std::string) const;
     std::string node_name() const override { return "Alias"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     std::string sql() const override;
@@ -224,7 +224,7 @@ public:
     NamedExpressionPtr new_instance() const override;
     std::string node_name() const override { return "OuterReference"; }
     std::string pretty_name() const override { return "outer"; }
-    std::string arg_string(size_t) const override { return expression()->simple_string(); }
+    std::string arg_string(int32_t) const override { return expression()->simple_string(); }
     std::string code_arguments() const override { return expression()->as_code(); }
     JsonFields json_fields() const override { return {{"e", expression()->to_json()}}; }
     std::string sql() const override { return "outer(" + expression()->sql() + ')'; }

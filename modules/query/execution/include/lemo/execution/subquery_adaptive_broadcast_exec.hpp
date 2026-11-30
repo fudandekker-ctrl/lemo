@@ -45,7 +45,7 @@ public:
     Ptr child() const override { return children()[0]; }
     void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "SubqueryAdaptiveBroadcast"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:

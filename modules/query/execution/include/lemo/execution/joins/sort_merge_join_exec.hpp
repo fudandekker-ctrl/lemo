@@ -46,7 +46,7 @@ public:
     PlanningBorrow<const SortMergeJoinExec> with_skew_join_children(Ptr, Ptr, bool) const;
     catalyst::SortOrder::Ordering output_ordering() const override;
     std::vector<catalyst::SortOrder::Ordering> required_child_ordering() const override;
-    std::string arg_string(size_t max_fields = 25) const override;
+    std::string arg_string(int32_t max_fields = 25) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

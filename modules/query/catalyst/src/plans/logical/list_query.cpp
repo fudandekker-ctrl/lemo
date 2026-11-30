@@ -92,12 +92,12 @@ size_t ListQuery::parameter_hash() const {
     if (hint()) add(std::hash<std::string>{}(hint()->to_string()));
     return hash;
 }
-std::string ListQuery::arg_string(size_t fields) const {
+std::string ListQuery::arg_string(int32_t fields) const {
     std::string text = "list#" + std::to_string(expr_id().id) + " outer=[";
-    for (size_t i = 0; i < outer_attrs().size() && i < fields; ++i) {
+    for (size_t i = 0; i < outer_attrs().size() && i < lemo::catalyst::diagnostic_field_count(fields); ++i) {
         if (i) text += ','; text += outer_attrs()[i]->simple_string(fields);
     }
-    if (outer_attrs().size() > fields) text += "...";
+    if (outer_attrs().size() > lemo::catalyst::diagnostic_field_count(fields)) text += "...";
     return text + "] joinConditions=" + std::to_string(join_cond().size());
 }
 ListQuery::JsonFields ListQuery::json_fields() const { return {{"exprId", std::to_string(expr_id().id)}, {"numCols", std::to_string(num_cols())}}; }

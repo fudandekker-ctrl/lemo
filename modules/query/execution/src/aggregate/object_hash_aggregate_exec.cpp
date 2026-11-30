@@ -110,9 +110,9 @@ size_t ObjectHashAggregateExec::parameter_hash() const {
     return hash;
 }
 namespace {
-std::string expression_list(const SparkPlan::Expressions &expressions, size_t max_fields) {
+std::string expression_list(const SparkPlan::Expressions &expressions, int32_t max_fields) {
     std::string result = "[";
-    const auto limit = std::min(max_fields, expressions.size());
+    const auto limit = std::min(lemo::catalyst::diagnostic_field_count(max_fields), expressions.size());
     for (size_t i = 0; i < limit; ++i) {
         if (i) result += ", ";
         result += expressions[i]->simple_string(max_fields);
@@ -122,12 +122,12 @@ std::string expression_list(const SparkPlan::Expressions &expressions, size_t ma
     return result + ']';
 }
 }
-std::string ObjectHashAggregateExec::arg_string(size_t max_fields) const {
+std::string ObjectHashAggregateExec::arg_string(int32_t max_fields) const {
     return "keys=" + expression_list(as_expressions(grouping_expressions()), max_fields) +
         ", functions=" + expression_list(as_expressions(aggregate_expressions()), max_fields);
 }
-std::string ObjectHashAggregateExec::simple_string(size_t max_fields) const { return "ObjectHashAggregate(" + arg_string(max_fields) + ')'; }
-std::string ObjectHashAggregateExec::verbose_string(size_t max_fields) const {
+std::string ObjectHashAggregateExec::simple_string(int32_t max_fields) const { return "ObjectHashAggregate(" + arg_string(max_fields) + ')'; }
+std::string ObjectHashAggregateExec::verbose_string(int32_t max_fields) const {
     return "ObjectHashAggregate(" + arg_string(max_fields) + ", output=" + expression_list(as_expressions(output()), max_fields) + ')';
 }
 catalyst::AnyTreeNode::JsonFields ObjectHashAggregateExec::json_fields() const {

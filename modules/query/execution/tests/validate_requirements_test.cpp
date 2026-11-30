@@ -50,7 +50,7 @@ public:
     }
     std::vector<Orders> required_child_ordering() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<std::vector<StoredOrdering>>::read(access, std::get<4>(fields_.get<0>())); }
     std::string node_name() const override { return "Properties"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     int requirements_reads() const { return std::get<5>(fields_.get<0>()); }

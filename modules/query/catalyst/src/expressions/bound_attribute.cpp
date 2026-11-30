@@ -72,8 +72,8 @@ BoundReference::BoundReference(PlanningOwnerAccess &access, GCArgs &&prepared) n
     : LeafExpression(access, std::move(prepared.origin), std::move(prepared.children)), fields_(std::move(prepared.fields)) {
     static_assert(std::is_nothrow_move_constructible_v<Fields>);
 }
-std::string BoundReference::simple_string(size_t) const { return "input[" + std::to_string(stored_ordinal()) + ", " + stored_type().ToString() + ", " + (stored_nullable() ? "true" : "false") + ']'; }
-std::string BoundReference::arg_string(size_t) const { return simple_string(); }
+std::string BoundReference::simple_string(int32_t) const { return "input[" + std::to_string(stored_ordinal()) + ", " + stored_type().ToString() + ", " + (stored_nullable() ? "true" : "false") + ']'; }
+std::string BoundReference::arg_string(int32_t) const { return simple_string(); }
 std::string BoundReference::code_arguments() const { return std::to_string(stored_ordinal()) + ", " + quote_json(stored_type().ToString()) + ", " + (stored_nullable() ? "true" : "false"); }
 AnyTreeNode::JsonFields BoundReference::json_fields() const { return {{"ordinal", std::to_string(stored_ordinal())}, {"dataType", quote_json(stored_type().ToString())}, {"nullable", stored_nullable() ? "true" : "false"}}; }
 bool BoundReference::same_parameters(const Expression &other) const {

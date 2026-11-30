@@ -30,7 +30,7 @@ std::string TruncateTableExec::table_display_name() const {
     auto value = catalyst::CurrentAccess::get().cast<const catalyst::Table>(table());
     return value ? value->name() : "TruncatableTable";
 }
-std::string TruncateTableExec::arg_string(size_t) const {
+std::string TruncateTableExec::arg_string(int32_t) const {
     return table_display_name() + ", " + refresh_cache()->to_string();
 }
 SparkPlan::JsonFields TruncateTableExec::json_fields() const {

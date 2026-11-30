@@ -25,7 +25,7 @@ namespace lemo::execution::exchange {
 class Exchange : public UnaryExecNode {
 public:
     Attributes output() const override { return child()->output(); }
-    std::string arg_string(size_t max_fields = 25) const override;
+    std::string arg_string(int32_t max_fields = 25) const override;
 protected:
     Exchange(PlanningOwnerAccess &access, GCBase &&base) noexcept : UnaryExecNode(access, std::move(base)) {}
     std::vector<catalyst::TreePattern> node_patterns() const final override {
@@ -48,10 +48,10 @@ public:
     catalyst::PartitioningPtr output_partitioning() const override;
     catalyst::SortOrder::Ordering output_ordering() const override;
     std::string node_name() const override { return "ReusedExchange"; }
-    std::string arg_string(size_t max_fields = 25) const override;
+    std::string arg_string(int32_t max_fields = 25) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
-    std::string verbose_string_with_operator_id(size_t max_fields = 25) const override;
+    std::string verbose_string_with_operator_id(int32_t max_fields = 25) const override;
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_children(Children) const override;

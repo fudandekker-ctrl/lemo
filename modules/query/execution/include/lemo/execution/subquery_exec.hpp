@@ -48,7 +48,7 @@ public:
     const std::string &name() const override { return fields_.get<0>(); }
     std::optional<int32_t> max_num_rows() const override { return fields_.get<1>(); }
     std::string node_name() const override { return "Subquery"; }
-    std::string arg_string(size_t) const override { return name(); }
+    std::string arg_string(int32_t) const override { return name(); }
     std::string code_arguments() const override { return name(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { CollectedSubqueryExec::Trace(v); fields_.Trace(v); }
@@ -75,7 +75,7 @@ public:
     Expressions build_keys() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<Keys>::read(access, fields_.get<2>()); }
     Attributes output() const override;
     std::string node_name() const override { return "SubqueryBroadcast"; }
-    std::string arg_string(size_t) const override { return name(); }
+    std::string arg_string(int32_t) const override { return name(); }
     std::string code_arguments() const override { return name(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { CollectedSubqueryExec::Trace(v); fields_.Trace(v); }

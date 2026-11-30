@@ -41,7 +41,7 @@ public:
         return NodeFactory<LambdaVariable>::make(access, name(), fields_.get<1>().get(), nullable(), id);
     }
     std::string node_name() const override { return "LambdaVariable"; }
-    std::string arg_string(size_t) const override { return name() + ", " + std::to_string(id()); }
+    std::string arg_string(int32_t) const override { return name() + ", " + std::to_string(id()); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { NonSQLExpression::Trace(v); fields_.Trace(v); }
@@ -96,7 +96,7 @@ public:
             TypeAnnotations::collection(data_type(), lambda_function()->nullable(), lambda_function()->type_annotations());
     }
     std::string node_name() const override { return "MapObjects"; }
-    std::string arg_string(size_t fields) const override { return lambda_function()->simple_string(fields) + ", " + input_data()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return lambda_function()->simple_string(fields) + ", " + input_data()->simple_string(fields); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { NonSQLExpression::Trace(v); fields_.Trace(v); }
@@ -147,7 +147,7 @@ public:
     TypeAnnotationsPtr type_annotations() const override { return TypeAnnotations::map(data_type(),
         value_converter()->nullable(), key_converter()->type_annotations(), value_converter()->type_annotations()); }
     std::string node_name() const override { return "ExternalMapToCatalyst"; }
-    std::string arg_string(size_t fields) const override { return key_converter()->simple_string(fields) + ", " + value_converter()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return key_converter()->simple_string(fields) + ", " + value_converter()->simple_string(fields); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { NonSQLExpression::Trace(v); fields_.Trace(v); }

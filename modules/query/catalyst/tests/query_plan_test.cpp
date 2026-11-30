@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/query_plan.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
 #include "lemo/catalyst/util/best_effort_lazy_val.hpp"
@@ -62,7 +63,7 @@ public:
     Attrs output() const override { return attributes_value(); }
     AttributeSet produced_attributes() const override { return output_set(); }
     std::string node_name() const override { return "Relation"; }
-    std::string arg_string(size_t) const override { return source_value(); }
+    std::string arg_string(int32_t) const override { return source_value(); }
     std::string code_arguments() const override { return quote_json(source_value()); }
     JsonFields json_fields() const override { return {{"source", quote_json(source_value())}}; }
 protected:
@@ -110,7 +111,7 @@ public:
         return result;
     }
     std::string node_name() const override { return "Project"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -146,7 +147,7 @@ public:
     PlanningChildrenView<const Plan> children() const override { return this->member_view(std::get<1>(fields_.get<0>())); }
     Attrs output() const override { return children()[0]->output(); }
     std::string node_name() const override { return "Filter"; }
-    std::string arg_string(size_t) const override { return condition_value()->simple_string(); }
+    std::string arg_string(int32_t) const override { return condition_value()->simple_string(); }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -181,7 +182,7 @@ public:
         return result;
     }
     std::string node_name() const override { return "LeftOuterJoin"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -224,7 +225,7 @@ public:
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     std::string node_name() const override { return "EmbeddedQuery"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -257,7 +258,7 @@ public:
     AttributeSet input_set() const override { return {}; }
     Attrs output() const override { throw std::runtime_error("output unresolved"); }
     std::string node_name() const override { return "UnresolvedAllColumns"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -298,7 +299,7 @@ public:
         ++facts()->output();if(std::exchange(facts()->fail_output(),false))throw std::runtime_error("QueryPlan output retry");return {field()};
     }
     std::string node_name()const override{return "QueryPlanCacheProbe";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:
@@ -597,6 +598,7 @@ void expression_field_contracts() {
 }
 } // namespace
 int main() {
+    lemo::test::initialize_planner_conf();
     try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){basic_contracts(); subquery_contracts(); output_rewrite_contracts(); canonicalization_contracts(); actual_query_plan_cache_contracts(); expression_field_contracts();});actual_query_plan_owner_concurrency(host);lazy_contracts(); std::cout << "QueryPlan contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

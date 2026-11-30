@@ -176,7 +176,7 @@ public:
     Attributes output()const override{return state()->output();}
     e::CollectedPlanResult::Ptr run(e::QueryExecutionSession::Ptr session)const override{return state()->run(session);}
     std::string node_name()const override{return "FixtureCommand";}
-    std::string arg_string(size_t)const override{return "fixture-args";}
+    std::string arg_string(int32_t)const override{return "fixture-args";}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *v)const override{LeafRunnableCommand::Trace(v);v->Trace(state_);}
@@ -198,7 +198,7 @@ public:
     Attributes output()const override{return state()->output();}
     e::CollectedPlanResult::Ptr run(e::QueryExecutionSession::Ptr session)const override{return state()->run(session);}
     std::string node_name()const override{return "FixtureUnaryCommand";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *v)const override{UnaryRunnableCommand::Trace(v);v->Trace(state_);}
@@ -221,7 +221,7 @@ public:
     std::vector<std::string> output_column_names()const override{return {"renamed"};}
     e::CollectedPlanResult::Ptr run(e::QueryExecutionSession::Ptr session,e::SparkPlan::Ptr child)const override{return state()->run(session,child);}
     std::string node_name()const override{return "FixtureWrite";}
-    std::string arg_string(size_t)const override{return "write-args";}
+    std::string arg_string(int32_t)const override{return "write-args";}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *v)const override{DataWritingCommand::Trace(v);v->Trace(state_);}
@@ -242,7 +242,7 @@ public:
     Borrow<State> state()const{return e::CurrentAccess::get().local(state_);}
     Attributes output()const override{return state()->output();}
     std::string node_name()const override{return "FixtureV2";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
     e::CollectedPlanResult::Ptr adapt_row(e::CollectedPlanResult::Ptr row)const{return to_catalyst_row(row);}
@@ -267,7 +267,7 @@ public:
     mutable int calls=0;
     Attributes output()const override{return staged()->output();}
     std::string node_name()const override{return "StageForExplain";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *v)const override{LeafLike::Trace(v);v->Trace(plan_);}
@@ -380,7 +380,7 @@ public:
     Borrow<State> state() const { return e::CurrentAccess::get().local(state_); }
     Attributes output() const override { return state()->output(); }
     std::string node_name() const override { return "ComposedV2Fixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); visitor->Trace(state_); }
@@ -2258,7 +2258,7 @@ public:
     c::SortOrder::Ordering output_ordering() const override { return output().empty() ? c::SortOrder::Ordering{} : c::SortOrder::Ordering{make<c::SortOrder>(output()[0], c::SortDirection::ascending())}; }
     e::CollectedPlanResult::Ptr execute_collect() const override { ++collect_calls; throw std::logic_error("query collection fixture must not run"); }
     std::string node_name() const override { return "SetVariableQueryDefinitionFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
@@ -2653,7 +2653,7 @@ public:
     using V2CreateTableAsSelectBaseExec::get_v2_columns;
     using V2CreateTableAsSelectBaseExec::write_to_table;
     std::string node_name() const override { return "CreateAsSelectBaseProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -3023,7 +3023,7 @@ public:
     Attributes output() const override { return {}; }
     bool supports_columnar() const override { return lemo::sql::internal::SQLConf::get()->enable_radix_sort(); }
     std::string node_name() const override { return "SessionSensitiveColumnarDefinitionFixture"; }
-    std::string arg_string(size_t) const override { return std::to_string(fields_.get<0>()); }
+    std::string arg_string(int32_t) const override { return std::to_string(fields_.get<0>()); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
@@ -3252,7 +3252,7 @@ public:
     bool need_copy_result() const override { return true; }
     InputRDDs input_rdds() const override { ++fields_.get<5>(); return {}; }
     std::string node_name() const override { return "DebugInputDefinitionFixture"; }
-    std::string arg_string(size_t) const override { return std::to_string(fields_.get<3>()); }
+    std::string arg_string(int32_t) const override { return std::to_string(fields_.get<3>()); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
@@ -3728,7 +3728,7 @@ public:
     int32_t metadata_length() const { return max_metadata_value_length(); }
     e::QueryExecutionSession::Ptr captured_session() const { return copy_context_session(); }
     std::string redact_for_definition(const std::string &text) const { return redact(text); }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { DataSourceScanExec::Trace(v); fields_.Trace(v); }

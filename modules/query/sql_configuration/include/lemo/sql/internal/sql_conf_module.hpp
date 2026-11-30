@@ -155,6 +155,7 @@ public:
     const Entry<bool> allow_negative_scale_of_decimal_enabled;
     const Entry<bool> legacy_allow_untyped_scala_udfs;
     const Entry<int32_t> max_to_string_fields;
+    const Entry<int64_t> max_plan_string_length;
     const Entry<std::string> timestamp_type;
     const Entry<bool> datetime_java8_api_enabled;
     const Entry<std::string> legacy_time_parser_policy;

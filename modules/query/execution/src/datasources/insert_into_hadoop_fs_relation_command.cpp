@@ -310,7 +310,7 @@ size_t InsertIntoHadoopFsRelationCommand::parameter_hash() const {
     if (const auto adapter = host()) hash = mix(hash, access.identity_hash(adapter));
     return mix(hash, strings_hash(output_column_names()));
 }
-std::string InsertIntoHadoopFsRelationCommand::arg_string(size_t) const {
+std::string InsertIntoHadoopFsRelationCommand::arg_string(int32_t) const {
     return output_path() + ", " + save_mode_name(mode());
 }
 InsertIntoHadoopFsRelationCommand::JsonFields InsertIntoHadoopFsRelationCommand::json_fields() const {

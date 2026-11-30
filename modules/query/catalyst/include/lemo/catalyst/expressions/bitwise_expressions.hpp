@@ -97,7 +97,7 @@ public:
     std::string pretty_name() const override {
         return get_tag_value(TreeNodeTag<std::string>{"functionAliasName"}).value_or("bit_get");
     }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
     JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
 protected:
@@ -132,7 +132,7 @@ public:
     bool throwable() const override { return true; }
     std::string node_name() const override { return "BitwiseNot"; }
     std::string sql() const override { return "~" + child()->sql(); }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
 protected:
@@ -167,7 +167,7 @@ public:
     bool throwable() const override { return true; }
     std::string node_name() const override { return "BitwiseCount"; }
     std::string pretty_name() const override { return "bit_count"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
 protected:

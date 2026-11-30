@@ -33,7 +33,7 @@ public:
     UnitFunction0::Ptr refresh_cache() const override { return catalyst::CurrentAccess::get().local(fields_.get<2>()); }
     PlanningBorrow<const catalyst::connector::V1Write> write() const override { return catalyst::CurrentAccess::get().local(fields_.get<3>()); }
     std::string node_name() const override { return "AppendDataExecV1"; }
-    std::string arg_string(size_t) const override { return "V1FallbackWrite"; }
+    std::string arg_string(int32_t) const override { return "V1FallbackWrite"; }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { V1FallbackWriters::Trace(visitor); fields_.Trace(visitor); }

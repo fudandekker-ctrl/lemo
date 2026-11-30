@@ -31,7 +31,7 @@ std::string BaseJoinExec::simple_string_with_node_id() const {
     const auto op_id = !found ? "unknown" : std::to_string(*found);
     return node_name() + ' ' + join_type()->to_string() + " (" + op_id + ')';
 }
-std::string BaseJoinExec::verbose_string_with_operator_id(size_t) const {
+std::string BaseJoinExec::verbose_string_with_operator_id(int32_t) const {
     std::string result = "\n" + formatted_node_name() + '\n';
     if (!left_keys().empty() || !right_keys().empty())
         result += field("Left keys", left_keys()) + '\n' + field("Right keys", right_keys()) + '\n';

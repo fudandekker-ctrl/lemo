@@ -64,17 +64,17 @@ Statistics DataSourceV2ScanRelation::compute_stats(const StatisticsOptions &opti
     // Original no-SupportsReportStatistics path: size-only, no fabricated rows.
     return Statistics(BigInt(options.default_size_in_bytes));
 }
-std::string DataSourceV2ScanRelation::arg_string(size_t max_fields) const {
+std::string DataSourceV2ScanRelation::arg_string(int32_t max_fields) const {
     std::string result = "[";
-    for (size_t i = 0; i < this->output().size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < this->output().size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
         if (i) result += ", ";
         result += this->output()[i]->simple_string(max_fields);
     }
-    if (this->output().size() > max_fields) result += "...";
+    if (this->output().size() > lemo::catalyst::diagnostic_field_count(max_fields)) result += "...";
     return result + "] " + name();
 }
 std::string DataSourceV2ScanRelation::code_arguments() const {
-    return relation()->as_code() + ", " + quote_json(scan()->description()) + ", " + arg_string(this->output().size());
+    return relation()->as_code() + ", " + quote_json(scan()->description()) + ", " + arg_string(INT32_MAX);
 }
 DataSourceV2ScanRelation::JsonFields DataSourceV2ScanRelation::json_fields() const {
     return {{"relation", relation()->to_json()}, {"scan", quote_json(scan()->description())},

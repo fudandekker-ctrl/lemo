@@ -26,7 +26,7 @@ public:
     Attrs output()const override{if(fail_output())throw std::runtime_error("fixture output read");auto access=c::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
     bool &fail_output()const{return fields_.get<1>();}
     std::string node_name()const override{return "UnionProjectionSourceFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *visitor)const override{LeafNode::Trace(visitor);fields_.Trace(visitor);}
@@ -46,7 +46,7 @@ public:
     bool deterministic()const override{return false;}
     d::LogicalType data_type()const override{return child()->data_type();}
     std::string node_name()const override{return "UnstableFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:

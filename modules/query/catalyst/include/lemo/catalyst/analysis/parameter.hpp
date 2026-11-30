@@ -43,7 +43,7 @@ public:
     void Trace(cppgc::Visitor *v) const override { Parameter::Trace(v); fields_.Trace(v); }
     std::string name() const override { return fields_.get<0>(); }
     std::string node_name() const override { return "NamedParameter"; }
-    std::string arg_string(size_t) const override { return fields_.get<0>(); }
+    std::string arg_string(int32_t) const override { return fields_.get<0>(); }
     std::string code_arguments() const override { return quote_json(fields_.get<0>()); }
     JsonFields json_fields() const override { return {{"name", quote_json(fields_.get<0>())}}; }
 protected:
@@ -66,7 +66,7 @@ public:
     int32_t pos() const { return fields_.get<0>(); }
     std::string name() const override { return "_" + std::to_string(fields_.get<0>()); }
     std::string node_name() const override { return "PosParameter"; }
-    std::string arg_string(size_t) const override { return std::to_string(fields_.get<0>()); }
+    std::string arg_string(int32_t) const override { return std::to_string(fields_.get<0>()); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"pos", std::to_string(fields_.get<0>())}}; }
 protected:

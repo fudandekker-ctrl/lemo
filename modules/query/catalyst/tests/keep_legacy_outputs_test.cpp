@@ -49,7 +49,7 @@ public:
     OtherCommand(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafCommand(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{LeafCommand::Trace(v);fields_.Trace(v);}
     std::string node_name() const override { return "OtherCommandFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

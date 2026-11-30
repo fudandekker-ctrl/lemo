@@ -26,10 +26,10 @@ CommandResult::GCArgs CommandResult::prepare(PlanningOwnerAccess &access, Attrib
 Statistics CommandResult::compute_stats(const StatisticsOptions &) const {
     return Statistics(EstimationUtils::get_size_per_row(output()) * BigInt(rows()->row_count()));
 }
-std::string CommandResult::arg_string(size_t maximum) const {
+std::string CommandResult::arg_string(int32_t maximum) const {
     std::string text;
     const auto attributes = output();
-    for (size_t i = 0; i < attributes.size() && i < maximum; ++i) {
+    for (size_t i = 0; i < attributes.size() && i < lemo::catalyst::diagnostic_field_count(maximum); ++i) {
         if (i) text += ", ";
         text += attributes[i]->simple_string(maximum);
     }

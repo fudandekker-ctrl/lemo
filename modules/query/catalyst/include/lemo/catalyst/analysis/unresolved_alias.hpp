@@ -45,8 +45,8 @@ public:
     AttributePtr to_attribute() const override { throw std::logic_error("unresolved multi-alias: toAttribute"); }
     NamedExpressionPtr new_instance() const override { throw std::logic_error("unresolved multi-alias: newInstance"); }
     std::string node_name() const override { return "MultiAlias"; }
-    std::string simple_string(size_t max_fields = 25) const override;
-    std::string arg_string(size_t) const override;
+    std::string simple_string(int32_t max_fields = 25) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -83,8 +83,8 @@ public:
     AttributePtr to_attribute() const override { throw std::logic_error("unresolved alias: toAttribute"); }
     NamedExpressionPtr new_instance() const override { throw std::logic_error("unresolved alias: newInstance"); }
     std::string node_name() const override { return "UnresolvedAlias"; }
-    std::string simple_string(size_t max_fields = 25) const override { return pretty_name() + '(' + child()->simple_string(max_fields) + ')'; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string simple_string(int32_t max_fields = 25) const override { return pretty_name() + '(' + child()->simple_string(max_fields) + ')'; }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

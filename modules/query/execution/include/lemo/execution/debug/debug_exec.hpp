@@ -48,7 +48,7 @@ public:
     std::any do_execute_broadcast() const override;
     PlanningRDD::Ptr do_execute_columnar() const override;
     std::string node_name() const override { return "Debug"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }

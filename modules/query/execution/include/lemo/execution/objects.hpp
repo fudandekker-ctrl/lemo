@@ -36,7 +36,7 @@ public:
     InputRDDs input_rdds() const override;
     std::string do_consume(Context &, const ExprCodes &, ExprCode) const override;
     std::string node_name() const override { return "DeserializeToObject"; }
-    std::string arg_string(size_t n) const override { return deserializer()->simple_string(n); }
+    std::string arg_string(int32_t n) const override { return deserializer()->simple_string(n); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { Shape::Trace(v); fields_.Trace(v); }

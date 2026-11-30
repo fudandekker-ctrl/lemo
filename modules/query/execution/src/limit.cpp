@@ -48,7 +48,7 @@ std::vector<PlanningBorrow<const catalyst::Distribution>> GlobalLimitExec::requi
     auto access = catalyst::CurrentAccess::get();
     return {catalyst::NodeFactory<catalyst::AllTuples>::make(access)};
 }
-std::string GlobalLimitExec::arg_string(size_t) const { return std::to_string(limit()) + ", " + std::to_string(offset()); }
+std::string GlobalLimitExec::arg_string(int32_t) const { return std::to_string(limit()) + ", " + std::to_string(offset()); }
 std::string GlobalLimitExec::code_arguments() const {
     return std::to_string(limit()) + "," + child()->as_code() + "," + std::to_string(offset());
 }
@@ -201,9 +201,9 @@ size_t TakeOrderedAndProjectExec::parameter_hash() const {
     for (const auto &project : project_list()) result = result * 31 + project->hash_code();
     return result;
 }
-std::string TakeOrderedAndProjectExec::arg_string(size_t fields) const {
+std::string TakeOrderedAndProjectExec::arg_string(int32_t fields) const {
     std::string result = "limit=" + std::to_string(limit()) + ", offset=" + std::to_string(offset()) + ", orderBy=[";
-    for (size_t i = 0; i < std::min(fields, sort_order().size()); ++i) { if (i) result += ','; result += sort_order()[i]->simple_string(fields); }
+    for (size_t i = 0; i < std::min(lemo::catalyst::diagnostic_field_count(fields), sort_order().size()); ++i) { if (i) result += ','; result += sort_order()[i]->simple_string(fields); }
     return result + "], " + format_field("Output", output());
 }
 std::string TakeOrderedAndProjectExec::code_arguments() const {

@@ -75,9 +75,9 @@ public:
     const HashAggregateSupport &native_support() const { return std::get<8>(fields_.get<0>()).get(); }
     Attributes all_attributes() const override;
     std::string node_name() const override { return "HashAggregate"; }
-    std::string simple_string(size_t fields=25) const override;
-    std::string verbose_string(size_t fields=25) const override;
-    std::string arg_string(size_t) const override;
+    std::string simple_string(int32_t fields=25) const override;
+    std::string verbose_string(int32_t fields=25) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:

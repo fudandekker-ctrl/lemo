@@ -127,7 +127,7 @@ bool Join::same_parameters(const LogicalPlan &other) const {
         (!condition() || (*condition())->fast_equals(**join.condition()));
 }
 size_t Join::parameter_hash() const { return join_type()->hash_code() ^ hint_hash(hint()) ^ (condition() ? (*condition())->hash_code()+1 : 0); }
-std::string Join::arg_string(size_t fields) const {
+std::string Join::arg_string(int32_t fields) const {
     auto result=join_type()->to_string();
     if (condition()) result+=", "+(*condition())->simple_string(fields);
     if (!hint().is_empty()) result+=", "+hint().to_string();

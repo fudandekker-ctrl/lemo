@@ -62,7 +62,7 @@ public:
     bool nullable() const override { return !null_safe() && BinaryExpression::nullable(); }
     execution::PlanningBorrow<const BinaryComparison> with_native_binding(NativeComparisonBinding) const;
     std::string sql() const override { return '(' + left()->sql() + ' ' + symbol() + ' ' + right()->sql() + ')'; }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ' ' + symbol() + ' ' + right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields) + ' ' + symbol() + ' ' + right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code() + ',' + right()->as_code(); }
     JsonFields json_fields() const override;
 protected:

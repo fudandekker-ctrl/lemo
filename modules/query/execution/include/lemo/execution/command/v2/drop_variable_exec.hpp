@@ -34,7 +34,7 @@ public:
     bool if_exists() const { return fields_.get<1>(); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "DropVariable"; }
-    std::string arg_string(size_t) const override { return name() + (if_exists() ? ", true" : ", false"); }
+    std::string arg_string(int32_t) const override { return name() + (if_exists() ? ", true" : ", false"); }
     std::string code_arguments() const override { return quote_json(name()) + (if_exists() ? ",true" : ",false"); }
     JsonFields json_fields() const override { return {{"name", quote_json(name())}, {"ifExists", if_exists() ? "true" : "false"}}; }
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }

@@ -35,8 +35,8 @@ public:
         : LeafLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     const Target &target() const override { return fields_.get<0>(); }
     std::string node_name() const override { return "UnresolvedStar"; }
-    std::string simple_string(size_t = 25) const override { return arg_string(25); }
-    std::string arg_string(size_t) const override;
+    std::string simple_string(int32_t = 25) const override { return arg_string(25); }
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { LeafLike<UnresolvedStarBase>::Trace(visitor); fields_.Trace(visitor); }

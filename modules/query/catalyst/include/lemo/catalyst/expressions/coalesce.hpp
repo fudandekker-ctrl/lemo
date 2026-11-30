@@ -58,7 +58,7 @@ public:
     }
     std::vector<Children> branch_groups() const override { return children().size() > 1 ? std::vector<Children>{Children(children().begin(), children().end())} : std::vector<Children>{}; }
     std::string node_name() const override { return "Coalesce"; }
-    std::string arg_string(size_t fields) const override;
+    std::string arg_string(int32_t fields) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

@@ -55,7 +55,7 @@ public:
     std::optional<int64_t> advisory_partition_size() const override { return std::get<2>(fields_.get<0>()); }
     void Trace(cppgc::Visitor *v) const override { ShuffleExchangeLike::Trace(v); fields_.Trace(v); }
     std::string node_name() const override { return "Exchange"; }
-    std::string arg_string(size_t max_fields = 25) const override;
+    std::string arg_string(int32_t max_fields = 25) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

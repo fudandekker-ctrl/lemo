@@ -40,7 +40,7 @@ public:
     // Native optimizations must not erase a potentially failing assertion.
     bool throwable() const override { return child()->nullable() || child()->throwable(); }
     std::string node_name() const override { return "AssertNotNull"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

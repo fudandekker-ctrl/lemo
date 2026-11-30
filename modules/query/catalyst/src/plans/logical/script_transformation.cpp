@@ -87,7 +87,7 @@ size_t ScriptTransformation::parameter_hash() const {
     for (const auto &attribute : output()) hash ^= attribute->hash_code() + (hash << 6) + (hash >> 2);
     return hash;
 }
-std::string ScriptTransformation::arg_string(size_t) const { return script() + ", " + ioschema().to_json(); }
+std::string ScriptTransformation::arg_string(int32_t) const { return script() + ", " + ioschema().to_json(); }
 ScriptTransformation::JsonFields ScriptTransformation::json_fields() const {
     const auto attributes = output();
     std::string output_text = "[";

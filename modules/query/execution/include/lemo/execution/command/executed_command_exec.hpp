@@ -31,7 +31,7 @@ public:
     Attributes output() const override { return cmd()->output(); }
     std::vector<AnyPtr> inner_children() const override { return {cmd()}; }
     std::string node_name() const override { return "Execute " + cmd()->node_name(); }
-    std::string arg_string(size_t fields) const override { return cmd()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return cmd()->simple_string(fields); }
     std::string code_arguments() const override { return cmd()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     metric::SQLMetricMap metrics() const override;

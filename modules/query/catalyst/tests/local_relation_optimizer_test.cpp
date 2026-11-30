@@ -98,7 +98,7 @@ public:
     AttributePtr reference() const {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
     Attributes output() const override { auto result = left()->output(); const auto other = right()->output(); result.insert(result.end(), other.begin(), other.end()); return result; }
     std::string node_name() const override { return "NullableConflictProbe"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

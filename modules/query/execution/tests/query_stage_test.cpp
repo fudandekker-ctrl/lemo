@@ -168,7 +168,7 @@ public:
     void reset_metrics() const override { ++resets; e::SparkPlan::reset_metrics(); }
     void cleanup_resources() const override { ++cleanups; }
     std::string node_name() const override { return "StageInputFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { SparkPlan::Trace(visitor); fields_.Trace(visitor); }
@@ -682,7 +682,7 @@ public:
     const auto &events() const { return fields_.get<0>(); }
     void bad_post(bool value) const { fields_.get<2>() = value; }
     void competitor(e::PlanningBorrow<const aq::ExchangeQueryStageExec> value) const { fields_.get<1>() = e::CurrentAccess::get().member(value); }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -733,7 +733,7 @@ public:
         : AdaptiveSparkPlanExec(access, std::move(args.base)), fields_(std::move(args.fields)) {}
     PP run(PP plan, bool final) const { return optimize_query_stage(plan, final); }
     void Trace(cppgc::Visitor *visitor) const override { AdaptiveSparkPlanExec::Trace(visitor); fields_.Trace(visitor); }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -818,7 +818,7 @@ class ReplanController final : public aq::AdaptiveSparkPlanExec {
     }
 public:
     ReplanController(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : AdaptiveSparkPlanExec(access,std::move(args.base)),fields_(std::move(args.fields)) {}
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override {
@@ -890,7 +890,7 @@ public:
     auto post_rules() const { return query_post_planner_strategy_rules(); }
     auto preparation_rules() const { return query_stage_preparation_rules(); }
     auto stage_rules() const { return query_stage_optimizer_rules(); }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

@@ -46,7 +46,7 @@ public:
     }
     void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "FlatMapGroupsInPandas"; }
-    std::string arg_string(size_t limit) const override { return function_expr()->simple_string(limit); }
+    std::string arg_string(int32_t limit) const override { return function_expr()->simple_string(limit); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -112,7 +112,7 @@ public:
     AttributeSet produced_attributes() const override {
         const auto produced = result_attrs(); return AttributeSet::from_expressions({produced.begin(), produced.end()});
     }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
@@ -181,7 +181,7 @@ public:
         return FieldRead<std::vector<cppgc::Member<const Attribute>>>::read(access, fields_.get<2>());
     }
     virtual int32_t eval_type() const = 0;
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { BaseEvalUDTF::Trace(visitor); fields_.Trace(visitor); }

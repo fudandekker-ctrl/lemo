@@ -40,7 +40,7 @@ public:
     bool resolved() const override { return false; }
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "AllColumnsFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:

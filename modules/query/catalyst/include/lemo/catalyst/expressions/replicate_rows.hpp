@@ -36,7 +36,7 @@ public:
     duckdb::LogicalType element_schema() const override;
     TypeAnnotationsPtr element_schema_annotations() const override;
     std::string node_name() const override { return "ReplicateRows"; }
-    std::string arg_string(size_t max_fields) const override;
+    std::string arg_string(int32_t max_fields) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override { return {}; }
 protected:

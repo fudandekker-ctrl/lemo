@@ -47,7 +47,7 @@ public:
     std::vector<catalyst::Batch::Partitions> partitions() const;
     catalyst::SortOrder::Ordering output_ordering() const override { return ordering().value_or(catalyst::SortOrder::Ordering{}); }
     std::string node_name() const override { return "BatchScan " + table()->name(); }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); }

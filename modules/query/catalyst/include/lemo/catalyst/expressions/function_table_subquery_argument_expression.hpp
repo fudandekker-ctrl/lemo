@@ -42,7 +42,7 @@ public:
     PlanningBorrow<const SubqueryExpression<LogicalPlan>> with_new_outer_attrs(Expressions) const override;
     PlanningBorrow<const SubqueryExpression<LogicalPlan>> with_new_hint(std::shared_ptr<const HintInfo>) const override;
     std::string node_name() const override { return "FunctionTableSubqueryArgumentExpression"; }
-    std::string arg_string(size_t) const override { return "table-argument#" + std::to_string(expr_id().id); }
+    std::string arg_string(int32_t) const override { return "table-argument#" + std::to_string(expr_id().id); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"exprId", std::to_string(expr_id().id)}}; }
     void Trace(cppgc::Visitor *visitor) const override {

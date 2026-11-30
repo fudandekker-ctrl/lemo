@@ -43,7 +43,7 @@ public:
     void Trace(cppgc::Visitor *v)const override{LeafNode::Trace(v);fields_.Trace(v);}
     Attributes output()const override{return {a()};}std::optional<int64_t>max_rows()const override{return fields_.get<1>();}
     std::optional<int64_t>max_rows_per_partition()const override{return fields_.get<2>();}bool is_streaming()const override{return fields_.get<3>();}
-    std::string node_name()const override{return "OneRowBoundFixture";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "OneRowBoundFixture";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}

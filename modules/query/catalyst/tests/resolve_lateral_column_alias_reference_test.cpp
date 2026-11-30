@@ -63,7 +63,7 @@ public:
     bool nullable() const override { return false; }
     d::LogicalType data_type() const override { return d::LogicalType::DOUBLE; }
     std::string node_name() const override { return "MetadataRandomFixture"; }
-    std::string arg_string(size_t) const override { return std::to_string(fields_.get<0>()); }
+    std::string arg_string(int32_t) const override { return std::to_string(fields_.get<0>()); }
     std::string code_arguments() const override { return arg_string(0); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -88,7 +88,7 @@ public:
     BufferAttributes agg_buffer_attributes() const override { throw std::logic_error("execution state requested"); }
     BufferAttributes input_agg_buffer_attributes() const override { throw std::logic_error("execution state requested"); }
     std::string node_name() const override { return "AggregateMetadataFixture"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

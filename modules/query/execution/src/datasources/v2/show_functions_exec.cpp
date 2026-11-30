@@ -33,7 +33,7 @@ ShowFunctionsExec::GCArgs ShowFunctionsExec::prepare(PlanningOwnerAccess &access
     return {std::move(base), prepared_session, Fields(std::make_tuple(std::move(stored), access.member(catalog),
         std::move(name_space), user_scope, system_scope, std::move(pattern)))};
 }
-std::string ShowFunctionsExec::arg_string(size_t) const {
+std::string ShowFunctionsExec::arg_string(int32_t) const {
     return catalyst::CurrentAccess::get().cast<const catalyst::CatalogPlugin>(catalog())->name() +
         ", userScope=" + (user_scope() ? "true" : "false") + ", systemScope=" + (system_scope() ? "true" : "false") +
         ", pattern=" + (pattern() ? quote_json(*pattern()) : "None");

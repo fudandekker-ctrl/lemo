@@ -28,7 +28,7 @@ public:
     Statistics compute_stats(const StatisticsOptions &)const override{++fields_.get<3>();if(fields_.get<5>())throw std::runtime_error("stats failed");auto access=CurrentAccess::get();return FieldRead<StatisticsStored>::read(access,fields_.get<1>());}
     DistinctKeys distinct_keys(const DistinctKeyOptions &options)const override{++fields_.get<4>();if(fields_.get<6>())throw std::runtime_error("keys failed");return options.propagate_distinct_keys_enabled?keys():DistinctKeys{};}
     std::string node_name()const override{return "StatisticalSourceFixture";}
-    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     int key_reads()const{return fields_.get<4>();}void fail_stats()const{fields_.get<5>()=true;}void fail_keys()const{fields_.get<6>()=true;}
 protected:
     Expressions expression_arguments()const override{return {};}
@@ -119,7 +119,7 @@ public:
     duckdb::LogicalType data_type()const override{return child()->data_type();}
     bool nullable()const override{return child()->nullable();}
     std::string node_name()const override{return "CanonicalTrap";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
     int canonical_calls()const{return fields_.get<1>();}

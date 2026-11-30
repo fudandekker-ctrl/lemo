@@ -118,6 +118,6 @@ bool Stack::same_parameters(const Expression &expression) const {
     return !native_binding() || (native_binding()->num_rows == other.native_binding()->num_rows && bool(native_binding()->row_expression) == bool(other.native_binding()->row_expression) && (!native_binding()->row_expression || native_binding()->row_expression->fast_equals(*other.native_binding()->row_expression)));
 }
 size_t Stack::parameter_hash() const { return native_binding() ? std::hash<int32_t>{}(native_binding()->num_rows) ^ (native_binding()->row_expression ? native_binding()->row_expression->hash_code() : 0) ^ 1 : 0; }
-std::string Stack::arg_string(size_t max_fields) const { std::string result; for (size_t i = 0; i < this->children().size() && i < max_fields; ++i) { if (i) result += ", "; result += this->children()[i]->simple_string(max_fields); } return result; }
+std::string Stack::arg_string(int32_t max_fields) const { std::string result; for (size_t i = 0; i < this->children().size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) { if (i) result += ", "; result += this->children()[i]->simple_string(max_fields); } return result; }
 Stack::JsonFields Stack::json_fields() const { return {{"nativeNumRows", native_binding() ? std::to_string(native_binding()->num_rows) : "null"}}; }
 } // namespace lemo::catalyst

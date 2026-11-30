@@ -127,7 +127,7 @@ std::optional<std::vector<int64_t>> AQEShuffleReadExec::partition_data_sizes() c
     }
     sizes_ = value; sizes_ready_ = true; return value;
 }
-std::string AQEShuffleReadExec::arg_string(size_t) const {
+std::string AQEShuffleReadExec::arg_string(int32_t) const {
     if (is_local_read()) return "local";
     if (has_coalesced_partition() && has_skewed_partition()) return "coalesced and skewed";
     if (has_coalesced_partition()) return "coalesced";

@@ -87,7 +87,7 @@ Expression::Ptr Least::compute_canonicalized() const {
         return {};
     }), native_binding());
 }
-std::string Least::arg_string(size_t fields) const {
+std::string Least::arg_string(int32_t fields) const {
     std::string text;
     for (const auto &child : this->children()) { if (!text.empty()) text += ", "; text += child->simple_string(fields); }
     return text;
@@ -163,7 +163,7 @@ Expression::Ptr Greatest::compute_canonicalized() const {
         return {};
     }), native_binding());
 }
-std::string Greatest::arg_string(size_t fields) const {
+std::string Greatest::arg_string(int32_t fields) const {
     std::string text;
     for (const auto &child : this->children()) { if (!text.empty()) text += ", "; text += child->simple_string(fields); }
     return text;

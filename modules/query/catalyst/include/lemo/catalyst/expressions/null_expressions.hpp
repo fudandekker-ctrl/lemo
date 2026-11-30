@@ -71,7 +71,7 @@ public:
     bool nullable() const override { return false; }
     std::string sql() const override { return '(' + child()->sql() + " IS NULL)"; }
     std::string node_name() const override { return "IsNull"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
 protected:
@@ -100,7 +100,7 @@ public:
     bool nullable() const override { return false; }
     std::string sql() const override { return '(' + child()->sql() + " IS NOT NULL)"; }
     std::string node_name() const override { return "IsNotNull"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
 protected:

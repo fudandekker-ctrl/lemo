@@ -61,7 +61,7 @@ public:
     bool foldable() const override { return deterministic() && child()->foldable(); }
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || child()->throwable(); }
     TypeCheckResult check_input_data_types() const override;
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *v) const override { UnaryExpression::Trace(v); fields_.Trace(v); }

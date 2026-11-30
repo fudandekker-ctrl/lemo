@@ -65,12 +65,12 @@ SparkPlan::Ptr SubqueryAdaptiveBroadcastExec::do_canonicalize() const {
     return c::NodeFactory<SubqueryAdaptiveBroadcastExec>::make(access, "dpp", indices(), only_in_broadcast(),
         build_plan(), std::move(keys), child()->canonicalized());
 }
-std::string SubqueryAdaptiveBroadcastExec::arg_string(size_t max_fields) const {
+std::string SubqueryAdaptiveBroadcastExec::arg_string(int32_t max_fields) const {
     std::string result = name() + ", [";
     for (size_t i = 0; i < indices().size(); ++i) { if (i) result += ", "; result += std::to_string(indices()[i]); }
     result += "], " + std::string(only_in_broadcast() ? "true" : "false") + ", " + build_plan()->simple_string(max_fields) + ", [";
     const auto keys = build_keys();
-    for (size_t i = 0; i < keys.size() && i < max_fields; ++i) { if (i) result += ", "; result += keys[i]->simple_string(max_fields); }
+    for (size_t i = 0; i < keys.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) { if (i) result += ", "; result += keys[i]->simple_string(max_fields); }
     return result + "]";
 }
 SparkPlan::JsonFields SubqueryAdaptiveBroadcastExec::json_fields() const {

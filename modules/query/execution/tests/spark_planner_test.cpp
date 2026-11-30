@@ -41,7 +41,7 @@ public:
     Physical(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkPlan(access,std::move(args.origin)),fields_(std::move(args.fields)){}
     c::PlanningChildrenView<const e::SparkPlan> children()const override{return member_view(fields_.get<1>());}
     Attributes output()const override{auto access=c::CurrentAccess::get();return c::FieldRead<StoredAttrs>::read(access,fields_.get<2>());}
-    std::string node_name()const override{return fields_.get<0>();}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return fields_.get<0>();}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *visitor)const override{SparkPlan::Trace(visitor);fields_.Trace(visitor);}
 protected:

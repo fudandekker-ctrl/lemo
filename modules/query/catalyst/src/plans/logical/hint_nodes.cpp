@@ -41,10 +41,10 @@ bool UnresolvedHint::same_parameters(const LogicalPlan &plan) const {
     return true;
 }
 size_t UnresolvedHint::parameter_hash() const { size_t hash=std::hash<std::string>{}(name()); for (const auto &e : parameters()) hash^=e->hash_code()+0x9e3779b9+(hash<<6)+(hash>>2); return hash; }
-std::string UnresolvedHint::arg_string(size_t fields) const {
+std::string UnresolvedHint::arg_string(int32_t fields) const {
     const auto expressions = parameters();
     std::string result=name()+", [";
-    for (size_t i=0; i<std::min(fields, expressions.size()); ++i) { if (i) result+=", "; result+=expressions[i]->simple_string(fields); }
+    for (size_t i=0; i<std::min(lemo::catalyst::diagnostic_field_count(fields), expressions.size()); ++i) { if (i) result+=", "; result+=expressions[i]->simple_string(fields); }
     return result+']';
 }
 std::string UnresolvedHint::code_arguments() const {

@@ -122,9 +122,9 @@ Expression::Ptr In::compute_canonicalized() const {
     });
     return NodeFactory<In>::make(access, canonical_value, std::move(canonical_list), legacy_null_in_empty_behavior(), native_binding());
 }
-std::string In::arg_string(size_t fields) const {
+std::string In::arg_string(int32_t fields) const {
     std::string result = value()->simple_string(fields) + " IN (";
-    const auto count = std::min(fields, this->list().size());
+    const auto count = std::min(lemo::catalyst::diagnostic_field_count(fields), this->list().size());
     for (size_t i = 0; i < count; ++i) { if (i) result += ','; result += this->list()[i]->simple_string(fields); }
     if (count < this->list().size()) result += (count ? ",... " : "... ") + std::to_string(this->list().size() - count) + " more fields";
     return result + ')';

@@ -102,7 +102,7 @@ public:
     bool throwable()const override{event(".throw");if(fields_.get<5>())throw std::runtime_error(fields_.get<3>()+" throwable failed");return fields_.get<1>();}
     c::AttributeSet references()const override{event(".refs");return child()->references();}
     d::LogicalType data_type()const override{return d::LogicalType::BOOLEAN;}
-    std::string node_name()const override{return "PushdownFactsFixture";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "PushdownFactsFixture";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *visitor)const override{UnaryExpression::Trace(visitor);fields_.Trace(visitor);}
 protected:
@@ -156,7 +156,7 @@ public:
     Input(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafExecNode(access,std::move(args.base)),fields_(std::move(args.fields)){}
     Attributes output()const override{auto access=c::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
     c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
-    std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *visitor)const override{LeafExecNode::Trace(visitor);fields_.Trace(visitor);}
 protected:
@@ -289,7 +289,7 @@ public:
     StatsSource(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     Attributes output()const override{auto access=c::CurrentAccess::get();return c::FieldRead<StoredOutput>::read(access,fields_.get<0>());}
     c::Statistics stats(const c::StatisticsOptions &)const override{auto access=c::CurrentAccess::get();return c::FieldRead<StoredStats>::read(access,fields_.get<1>());}
-    std::string node_name()const override{return "PushdownBatchStats";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "PushdownBatchStats";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     void Trace(cppgc::Visitor *visitor)const override{LeafNode::Trace(visitor);fields_.Trace(visitor);}
 protected:

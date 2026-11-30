@@ -54,7 +54,7 @@ public:
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
     std::string node_name() const override { return "CommonExpressionDef"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -81,7 +81,7 @@ public:
     bool nullable() const override { return fields_.get<3>(); }
     void Trace(cppgc::Visitor *v) const override { UnevaluableExpression::Trace(v); fields_.Trace(v); }
     std::string node_name() const override { return "CommonExpressionRef"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -116,7 +116,7 @@ public:
     static PlanningBorrow<const With> make(Children common_expressions, const Replaced &);
     static bool child_contains_unsupported_agg_expr(const With &);
     std::string node_name() const override { return "With"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override { return {}; }
 protected:

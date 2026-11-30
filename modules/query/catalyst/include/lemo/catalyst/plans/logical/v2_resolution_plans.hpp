@@ -48,7 +48,7 @@ public:
     const std::optional<std::vector<std::string>> &possible_qualified_name() const { return fields_.get<4>(); }
     void Trace(cppgc::Visitor *visitor) const override { UnresolvedLeafNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "UnresolvedFunctionName"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -77,7 +77,7 @@ public:
     bool fetch_metadata() const { return fields_.get<1>(); }
     void Trace(cppgc::Visitor *visitor) const override { UnresolvedLeafNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "UnresolvedNamespace"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -105,7 +105,7 @@ public:
     bool allow_temp() const { return fields_.get<1>(); }
     void Trace(cppgc::Visitor *visitor) const override { UnresolvedLeafNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "UnresolvedIdentifier"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -130,7 +130,7 @@ public:
         : UnresolvedLeafNode(access, std::move(args.origin), std::move(args.children)) {}
     static PlanningBorrow<const CurrentNamespace> instance();
     std::string node_name() const override { return "CurrentNamespace"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -165,7 +165,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { LeafNodeWithoutStats::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "ResolvedNamespace"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
@@ -200,7 +200,7 @@ public:
     Attributes output() const override;
     std::string name() const;
     std::string node_name() const override { return "ResolvedTable"; }
-    std::string arg_string(size_t) const override { return name(); }
+    std::string arg_string(int32_t) const override { return name(); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { LeafNodeWithoutStats::Trace(visitor); fields_.Trace(visitor); }
@@ -231,7 +231,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { LeafNodeWithoutStats::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "ResolvedIdentifier"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

@@ -39,7 +39,7 @@ public:
     duckdb::LogicalType data_type() const override { return fields_.get<1>().get(); }
     bool nullable() const override { throw std::logic_error("unresolved GetColumnByOrdinal.nullable"); }
     std::string node_name() const override { return "GetColumnByOrdinal"; }
-    std::string arg_string(size_t) const override { return std::to_string(ordinal()) + ", " + data_type().ToString(); }
+    std::string arg_string(int32_t) const override { return std::to_string(ordinal()) + ", " + data_type().ToString(); }
     std::string code_arguments() const override { return std::to_string(ordinal()) + ',' + quote_json(data_type().ToString()); }
     JsonFields json_fields() const override { return {{"ordinal", std::to_string(ordinal())}, {"dataType", quote_json(data_type().ToString())}}; }
     void Trace(cppgc::Visitor *v) const override { NonSQLExpression::Trace(v); fields_.Trace(v); }

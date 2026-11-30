@@ -102,7 +102,7 @@ size_t MultiCommutativeOp::parameter_hash() const {
 }
 Expression::Ptr MultiCommutativeOp::copy_with_children(Children children) const {
     auto access = execution::CurrentAccess::get(); return NodeFactory<MultiCommutativeOp>::make(access, std::move(children),op_class(),eval_mode(),original_root()); }
-std::string MultiCommutativeOp::arg_string(size_t) const { return original_root()->node_name()+", "+std::to_string(children().size())+" operands"; }
+std::string MultiCommutativeOp::arg_string(int32_t) const { return original_root()->node_name()+", "+std::to_string(children().size())+" operands"; }
 std::string MultiCommutativeOp::code_arguments() const { return arg_string(0); }
 AnyTreeNode::JsonFields MultiCommutativeOp::json_fields() const {
     std::string operands="[";

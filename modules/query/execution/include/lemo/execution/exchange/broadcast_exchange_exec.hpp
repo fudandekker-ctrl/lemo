@@ -36,7 +36,7 @@ public:
     void Trace(cppgc::Visitor *v) const override { BroadcastExchangeLike::Trace(v); fields_.Trace(v); }
     catalyst::PartitioningPtr output_partitioning() const override;
     std::string node_name() const override { return "BroadcastExchange"; }
-    std::string arg_string(size_t max_fields = 25) const override;
+    std::string arg_string(int32_t max_fields = 25) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:

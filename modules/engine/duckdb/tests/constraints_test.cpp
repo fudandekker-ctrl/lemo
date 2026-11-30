@@ -47,7 +47,7 @@ public:
     bool null_intolerant() const override { return true; }
     d::LogicalType data_type() const override { return d::LogicalType::BOOLEAN; }
     std::string node_name() const override { return "UnstableFixture"; }
-    std::string arg_string(size_t f) const override { return child()->simple_string(f); }
+    std::string arg_string(int32_t f) const override { return child()->simple_string(f); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -64,7 +64,7 @@ public:
     std::string symbol() const override { return "+"; }
     d::LogicalType data_type() const override { return d::LogicalType::INTEGER; }
     std::string node_name() const override { return "IntegralOperatorFixture"; }
-    std::string arg_string(size_t) const override { return symbol(); }
+    std::string arg_string(int32_t) const override { return symbol(); }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:

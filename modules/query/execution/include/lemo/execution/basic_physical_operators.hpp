@@ -40,7 +40,7 @@ public:
     Attributes output() const override;
     catalyst::AttributeSet used_inputs() const;
     std::string node_name() const override { return "Project"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -72,7 +72,7 @@ public:
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
     std::string node_name() const override { return "Filter"; }
-    std::string arg_string(size_t fields) const override { return condition()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return condition()->simple_string(fields); }
     std::string code_arguments() const override { return condition()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -99,7 +99,7 @@ public:
     bool supports_columnar() const override;
     bool supports_row_based() const override;
     std::string node_name() const override { return "Union"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override;
     JsonFields json_fields() const override { return {}; }
 protected:
@@ -128,7 +128,7 @@ public:
     Attributes output() const override { return child()->output(); }
     catalyst::PartitioningPtr output_partitioning() const override;
     std::string node_name() const override { return "Coalesce"; }
-    std::string arg_string(size_t) const override { return std::to_string(num_partitions()); }
+    std::string arg_string(int32_t) const override { return std::to_string(num_partitions()); }
     std::string code_arguments() const override { return std::to_string(num_partitions()) + ',' + child()->as_code(); }
     JsonFields json_fields() const override { return {{"numPartitions", std::to_string(num_partitions())}}; }
 protected:

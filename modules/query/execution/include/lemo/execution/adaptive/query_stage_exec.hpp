@@ -51,7 +51,7 @@ public:
     CollectedPlanResult::Ptr execute_tail(int32_t limit) const override { return plan()->execute_tail(limit); }
     CollectedPlanResult::IteratorPtr execute_to_iterator() const override { return plan()->execute_to_iterator(); }
     void cleanup_resources() const override;
-    std::string arg_string(size_t) const override { return std::to_string(id()); }
+    std::string arg_string(int32_t) const override { return std::to_string(id()); }
     std::string code_arguments() const override { return std::to_string(id()) + ", " + plan()->as_code(); }
     JsonFields json_fields() const override { return {{"id", std::to_string(id())}, {"plan", plan()->to_json()}}; }
     std::string simple_string_with_node_id() const override;

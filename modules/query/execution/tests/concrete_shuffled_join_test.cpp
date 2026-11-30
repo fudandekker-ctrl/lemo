@@ -39,7 +39,7 @@ public:
     c::PartitioningPtr output_partitioning() const override { return c::CurrentAccess::get().local(fields_.get<1>()); }
     c::SortOrder::Ordering output_ordering() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredOrdering>::read(access, fields_.get<2>()); }
     std::string node_name() const override { return "Input"; }
-    std::string arg_string(size_t) const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); }
@@ -119,7 +119,7 @@ public:
     RandomFixture(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : NondeterministicExpression(access, std::move(args.origin), std::move(args.children)) {}
     bool nullable()const override{return false;} duckdb::LogicalType data_type()const override{return duckdb::LogicalType::INTEGER;}
-    std::string node_name()const override{return "MetadataRandom";}std::string arg_string(size_t)const override{return {};}
+    std::string node_name()const override{return "MetadataRandom";}std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     bool same_parameters(const c::Expression&)const override{return true;}size_t parameter_hash()const override{return 0;}

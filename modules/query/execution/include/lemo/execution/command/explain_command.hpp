@@ -52,7 +52,7 @@ public:
     catalyst::LogicalPlan::Ptr with_transformed_supervised_plan(
         const std::function<catalyst::LogicalPlan::Ptr(const catalyst::LogicalPlan::Ptr &)> &) const override;
     std::string node_name() const override { return "ExplainCommand"; }
-    std::string arg_string(size_t fields) const override { return std::string(explain_mode_name(mode())) + " " + logical_plan()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return std::string(explain_mode_name(mode())) + " " + logical_plan()->simple_string(fields); }
     std::string code_arguments() const override { return logical_plan()->as_code(); }
     JsonFields json_fields() const override { return {{"mode", explain_mode_name(mode())}}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafRunnableCommand::Trace(visitor); fields_.Trace(visitor); }

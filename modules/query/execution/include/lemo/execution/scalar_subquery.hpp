@@ -72,7 +72,7 @@ public:
     PlanningBorrow<const catalyst::Literal> to_literal() const;
     PlanningBorrow<const catalyst::PlanExpression<BaseSubqueryExec>> with_new_plan(PlanPtr) const override;
     std::string node_name() const override { return "ScalarSubquery"; }
-    std::string arg_string(size_t fields) const override { return plan()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return plan()->simple_string(fields); }
     std::string code_arguments() const override { return plan()->as_code() + ", " + std::to_string(expr_id().id); }
     JsonFields json_fields() const override { return {{"plan", plan()->to_json()}}; }
     void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); }

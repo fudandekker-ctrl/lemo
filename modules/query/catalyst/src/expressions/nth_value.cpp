@@ -51,7 +51,7 @@ duckdb::LogicalType NthValue::agg_buffer_schema() const { reject_buffer(); }
 AggregateFunction::BufferAttributes NthValue::agg_buffer_attributes() const { reject_buffer(); }
 AggregateFunction::BufferAttributes NthValue::input_agg_buffer_attributes() const { reject_buffer(); }
 std::string NthValue::sql() const { return "nth_value("+input()->sql()+", "+offset()->sql()+")"+(ignore_nulls()?" ignore nulls":""); }
-std::string NthValue::arg_string(size_t fields) const { return input()->simple_string(fields)+", "+offset()->simple_string(fields)+(ignore_nulls()?", true":", false"); }
+std::string NthValue::arg_string(int32_t fields) const { return input()->simple_string(fields)+", "+offset()->simple_string(fields)+(ignore_nulls()?", true":", false"); }
 Expression::JsonFields NthValue::json_fields() const { return {{"ignoreNulls",ignore_nulls()?"true":"false"},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 Expression::Ptr NthValue::copy_with_children(Children children) const { auto access = execution::CurrentAccess::get(); return NodeFactory<NthValue>::make(access, children.at(0),children.at(1),ignore_nulls(),definition()); }
 bool NthValue::same_parameters(const Expression &other) const {
@@ -108,7 +108,7 @@ duckdb::LogicalType LeadLag::agg_buffer_schema() const { reject_buffer(); }
 AggregateFunction::BufferAttributes LeadLag::agg_buffer_attributes() const { reject_buffer(); }
 AggregateFunction::BufferAttributes LeadLag::input_agg_buffer_attributes() const { reject_buffer(); }
 std::string LeadLag::sql() const { return pretty_name()+"("+input()->sql()+", "+input_offset()->sql()+", "+default_value()->sql()+")"+(ignore_nulls()?" ignore nulls":""); }
-std::string LeadLag::arg_string(size_t n) const { return input()->simple_string(n)+", "+input_offset()->simple_string(n)+", "+default_value()->simple_string(n); }
+std::string LeadLag::arg_string(int32_t n) const { return input()->simple_string(n)+", "+input_offset()->simple_string(n)+", "+default_value()->simple_string(n); }
 Expression::JsonFields LeadLag::json_fields() const { return {{"ignoreNulls",ignore_nulls()?"true":"false"},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 bool LeadLag::same_parameters(const Expression &other) const {
     const auto &value=static_cast<const LeadLag &>(other);

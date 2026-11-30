@@ -44,7 +44,7 @@ public:
     bool null_intolerant() const override { return true; }
     std::string node_name() const override { return "Base64Encode"; }
     std::string pretty_name() const override { return "base64"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code() + (chunk_base64() ? ",true" : ",false"); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()}, {"chunkBase64",chunk_base64()?"true":"false"}}; }
     void Trace(cppgc::Visitor *v) const override { Shape::Trace(v); fields_.Trace(v); }
@@ -75,7 +75,7 @@ public:
     bool foldable() const override { return child()->foldable(); }
     std::string node_name() const override { return "Base64"; }
     std::string pretty_name() const override { return "base64"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code() + (chunk_base64() ? ",true" : ",false"); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()}, {"chunkBase64",chunk_base64()?"true":"false"}}; }
     void Trace(cppgc::Visitor *v) const override { Shape::Trace(v); fields_.Trace(v); }
@@ -107,7 +107,7 @@ public:
     bool null_intolerant() const override { return true; }
     std::string node_name() const override { return "FindInSet"; }
     std::string pretty_name() const override { return "find_in_set"; }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
     JsonFields json_fields() const override { return {{"left",left()->to_json()}, {"right",right()->to_json()}}; }
 protected:
@@ -145,7 +145,7 @@ public:
     bool nullable() const override { return true; }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
     std::string node_name() const override { return "Empty2Null"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()}}; }
 protected:
@@ -185,7 +185,7 @@ public:
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
     std::string node_name() const override { return "Substring"; }
     std::string pretty_name() const override { return "substring"; }
-    std::string arg_string(size_t fields) const override { return first()->simple_string(fields)+", "+second()->simple_string(fields)+", "+third()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return first()->simple_string(fields)+", "+second()->simple_string(fields)+", "+third()->simple_string(fields); }
     std::string code_arguments() const override { return first()->as_code()+","+second()->as_code()+","+third()->as_code(); }
     JsonFields json_fields() const override { return {{"str",first()->to_json()},{"pos",second()->to_json()},{"len",third()->to_json()}}; }
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
@@ -230,7 +230,7 @@ public:
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
     std::string node_name() const override { return "StringRepeat"; }
     std::string pretty_name() const override { return "repeat"; }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code()+","+right()->as_code(); }
     JsonFields json_fields() const override { return {{"str",left()->to_json()},{"times",right()->to_json()}}; }
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
@@ -275,7 +275,7 @@ public:
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
     std::string node_name() const override { return "StringInstr"; }
     std::string pretty_name() const override { return "instr"; }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code()+","+right()->as_code(); }
     JsonFields json_fields() const override { return {{"str",left()->to_json()},{"substr",right()->to_json()}}; }
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
@@ -321,7 +321,7 @@ public:
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
     std::string node_name() const override { return "StringReplace"; }
     std::string pretty_name() const override { return "replace"; }
-    std::string arg_string(size_t fields) const override { return first()->simple_string(fields)+", "+second()->simple_string(fields)+", "+third()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return first()->simple_string(fields)+", "+second()->simple_string(fields)+", "+third()->simple_string(fields); }
     std::string code_arguments() const override { return first()->as_code()+","+second()->as_code()+","+third()->as_code(); }
     JsonFields json_fields() const override { return {{"srcExpr",first()->to_json()},{"searchExpr",second()->to_json()},{"replaceExpr",third()->to_json()}}; }
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
@@ -367,7 +367,7 @@ public:
     std::string node_name() const override { return "StringTrim"; }
     std::string pretty_name() const override { return "trim"; }
     std::string sql() const override { const auto trim=trim_str();return trim?"TRIM(BOTH "+(*trim)->sql()+" FROM "+src_str()->sql()+")":Expression::sql(); }
-    std::string arg_string(size_t fields) const override { const auto trim=trim_str();return src_str()->simple_string(fields)+(trim?", "+(*trim)->simple_string(fields):""); }
+    std::string arg_string(int32_t fields) const override { const auto trim=trim_str();return src_str()->simple_string(fields)+(trim?", "+(*trim)->simple_string(fields):""); }
     std::string code_arguments() const override { const auto trim=trim_str();return src_str()->as_code()+(trim?","+(*trim)->as_code():""); }
     JsonFields json_fields() const override { const auto trim=trim_str();return {{"srcStr",src_str()->to_json()},{"trimStr",trim?(*trim)->to_json():"null"}}; }
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
@@ -412,7 +412,7 @@ public:
     std::string node_name() const override { return "StringTrimLeft"; }
     std::string pretty_name() const override { return "ltrim"; }
     std::string sql() const override { const auto trim=trim_str();return trim?"TRIM(LEADING "+(*trim)->sql()+" FROM "+src_str()->sql()+")":Expression::sql(); }
-    std::string arg_string(size_t fields) const override { const auto trim=trim_str();return src_str()->simple_string(fields)+(trim?", "+(*trim)->simple_string(fields):""); }
+    std::string arg_string(int32_t fields) const override { const auto trim=trim_str();return src_str()->simple_string(fields)+(trim?", "+(*trim)->simple_string(fields):""); }
     std::string code_arguments() const override { const auto trim=trim_str();return src_str()->as_code()+(trim?","+(*trim)->as_code():""); }
     JsonFields json_fields() const override { const auto trim=trim_str();return {{"srcStr",src_str()->to_json()},{"trimStr",trim?(*trim)->to_json():"null"}}; }
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
@@ -457,7 +457,7 @@ public:
     std::string node_name() const override { return "StringTrimRight"; }
     std::string pretty_name() const override { return "rtrim"; }
     std::string sql() const override { const auto trim=trim_str();return trim?"TRIM(TRAILING "+(*trim)->sql()+" FROM "+src_str()->sql()+")":Expression::sql(); }
-    std::string arg_string(size_t fields) const override { const auto trim=trim_str();return src_str()->simple_string(fields)+(trim?", "+(*trim)->simple_string(fields):""); }
+    std::string arg_string(int32_t fields) const override { const auto trim=trim_str();return src_str()->simple_string(fields)+(trim?", "+(*trim)->simple_string(fields):""); }
     std::string code_arguments() const override { const auto trim=trim_str();return src_str()->as_code()+(trim?","+(*trim)->as_code():""); }
     JsonFields json_fields() const override { const auto trim=trim_str();return {{"srcStr",src_str()->to_json()},{"trimStr",trim?(*trim)->to_json():"null"}}; }
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
@@ -501,7 +501,7 @@ public:
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
     std::string node_name() const override { return "StringLPad"; }
     std::string pretty_name() const override { return "lpad"; }
-    std::string arg_string(size_t fields) const override { return first()->simple_string(fields)+", "+second()->simple_string(fields)+", "+third()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return first()->simple_string(fields)+", "+second()->simple_string(fields)+", "+third()->simple_string(fields); }
     std::string code_arguments() const override { return first()->as_code()+","+second()->as_code()+","+third()->as_code(); }
     JsonFields json_fields() const override { return {{"str",first()->to_json()},{"len",second()->to_json()},{"pad",third()->to_json()}}; }
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
@@ -546,7 +546,7 @@ public:
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
     std::string node_name() const override { return "StringRPad"; }
     std::string pretty_name() const override { return "rpad"; }
-    std::string arg_string(size_t fields) const override { return first()->simple_string(fields)+", "+second()->simple_string(fields)+", "+third()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return first()->simple_string(fields)+", "+second()->simple_string(fields)+", "+third()->simple_string(fields); }
     std::string code_arguments() const override { return first()->as_code()+","+second()->as_code()+","+third()->as_code(); }
     JsonFields json_fields() const override { return {{"str",first()->to_json()},{"len",second()->to_json()},{"pad",third()->to_json()}}; }
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
@@ -586,7 +586,7 @@ public:
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
     std::string node_name() const override { return "ConcatWs"; }
     std::string pretty_name() const override { return "concat_ws"; }
-    std::string arg_string(size_t) const override;
+    std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
@@ -638,7 +638,7 @@ public:
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
     std::string node_name() const override { return "Left"; }
     std::string pretty_name() const override { return "left"; }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code()+","+right()->as_code(); }
     JsonFields json_fields() const override { return {{"str",left()->to_json()},{"len",right()->to_json()}}; }
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
@@ -677,7 +677,7 @@ public:
     bool throwable() const override { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
     std::string node_name() const override { return "Right"; }
     std::string pretty_name() const override { return "right"; }
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code()+","+right()->as_code(); }
     JsonFields json_fields() const override { return {{"str",left()->to_json()},{"len",right()->to_json()}}; }
     void Trace(cppgc::Visitor *v) const override { Base::Trace(v);fields_.Trace(v); }
@@ -718,7 +718,7 @@ public:
     bool foldable() const override;
     bool throwable() const override;
     TypeCheckResult check_input_data_types() const override;
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
@@ -800,7 +800,7 @@ public:
     bool deterministic() const override;
     bool foldable() const override;
     bool throwable() const override;
-    std::string arg_string(size_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return left()->simple_string(fields)+", "+right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code()+", "+right()->as_code(); }
     JsonFields json_fields() const override { return {{"left",left()->to_json()},{"right",right()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
@@ -908,7 +908,7 @@ public:
     bool throwable() const override;
     std::string node_name() const override { return "Length"; }
     std::string pretty_name() const override { return "length"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
@@ -954,7 +954,7 @@ public:
     bool throwable() const override;
     std::string node_name() const override { return "BitLength"; }
     std::string pretty_name() const override { return "bit_length"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
@@ -1000,7 +1000,7 @@ public:
     bool throwable() const override;
     std::string node_name() const override { return "OctetLength"; }
     std::string pretty_name() const override { return "octet_length"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
@@ -1046,7 +1046,7 @@ public:
     bool throwable() const override;
     std::string node_name() const override { return "Ascii"; }
     std::string pretty_name() const override { return "ascii"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
@@ -1092,7 +1092,7 @@ public:
     bool throwable() const override;
     std::string node_name() const override { return "Chr"; }
     std::string pretty_name() const override { return "chr"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string arg_string(int32_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:

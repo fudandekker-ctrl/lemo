@@ -26,10 +26,10 @@ SetVariableExec::GCArgs SetVariableExec::prepare(PlanningOwnerAccess &access, Qu
     }
     return {capture_origin(), prepare_children(access, {query}), prepare_session(access, session), std::move(stored)};
 }
-std::string SetVariableExec::arg_string(size_t fields) const {
+std::string SetVariableExec::arg_string(int32_t fields) const {
     std::string result = "[";
     const auto values = variables();
-    for (size_t i = 0; i < std::min(fields, values.size()); ++i) { if (i) result += ','; result += values[i]->sql(); }
+    for (size_t i = 0; i < std::min(lemo::catalyst::diagnostic_field_count(fields), values.size()); ++i) { if (i) result += ','; result += values[i]->sql(); }
     return result + ']';
 }
 SparkPlan::JsonFields SetVariableExec::json_fields() const {

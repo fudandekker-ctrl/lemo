@@ -78,13 +78,13 @@ size_t Window::parameter_hash() const {
     for (const auto &e : expression_arguments()) add(e->hash_code());
     return hash;
 }
-std::string Window::arg_string(size_t fields) const {
+std::string Window::arg_string(int32_t fields) const {
     auto list = [&](const auto &expressions) {
         std::string text = "[";
-        for (size_t i = 0; i < expressions.size() && i < fields; ++i) {
+        for (size_t i = 0; i < expressions.size() && i < lemo::catalyst::diagnostic_field_count(fields); ++i) {
             if (i) text += ','; text += expressions[i]->simple_string(fields);
         }
-        if (expressions.size() > fields) text += "...";
+        if (expressions.size() > lemo::catalyst::diagnostic_field_count(fields)) text += "...";
         return text + ']';
     };
     return list(window_expressions()) + ',' + list(partition_spec()) + ',' + list(order_spec());
@@ -136,10 +136,10 @@ size_t WindowGroupLimit::parameter_hash() const {
     for (const auto &e : expression_arguments()) hash = hash * 31 + e->hash_code();
     return hash;
 }
-std::string WindowGroupLimit::arg_string(size_t fields) const {
+std::string WindowGroupLimit::arg_string(int32_t fields) const {
     std::string result;
     const auto expressions = expression_arguments();
-    for (size_t i = 0; i < expressions.size() && i < fields; ++i) {
+    for (size_t i = 0; i < expressions.size() && i < lemo::catalyst::diagnostic_field_count(fields); ++i) {
         if (i) result += ", ";
         result += expressions[i]->simple_string(fields);
     }

@@ -57,15 +57,15 @@ public:
     Expressions expand(const LogicalPlan &, const Resolver &) const override { return Expressions(expressions().begin(), expressions().end()); }
     void Trace(cppgc::Visitor *v) const override { LeafLike<Star>::Trace(v); fields_.Trace(v); }
     std::string node_name() const override { return "ResolvedStar"; }
-    std::string arg_string(size_t limit) const override {
+    std::string arg_string(int32_t limit) const override {
         std::string result;
-        for (size_t i = 0; i < expressions().size() && i < limit; ++i) {
+        for (size_t i = 0; i < expressions().size() && i < lemo::catalyst::diagnostic_field_count(limit); ++i) {
             if (i) result += ", ";
             result += expressions()[i]->simple_string(limit);
         }
         return result;
     }
-    std::string code_arguments() const override { return arg_string(expressions().size()); }
+    std::string code_arguments() const override { return arg_string(INT32_MAX); }
     JsonFields json_fields() const override {
         std::string result = "[";
         for (const auto &e : expressions()) { if (result.size() > 1) result += ','; result += e->to_json(); }

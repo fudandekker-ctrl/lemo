@@ -53,7 +53,7 @@ public:
     BufferAttributes agg_buffer_attributes()const override{throw std::logic_error("analysis requested state");}
     BufferAttributes input_agg_buffer_attributes()const override{throw std::logic_error("analysis requested state");}
     std::string node_name()const override{return "MetadataAggregateFixture";}
-    std::string arg_string(size_t)const override{return {};}
+    std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
     JsonFields json_fields()const override{return {};}
 protected:
