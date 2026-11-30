@@ -113,12 +113,12 @@ class NativeNumericOracleTests(unittest.TestCase):
                  'block 0 0 0 0 0 0\ninputs 0\nprojections 0\nend')
         wire='LEMO_NATIVE_QUERY 20 '+shlex.quote(payload)
         self.assertEqual(check(wire),payload.splitlines())
-        for version,composition in [(9,1),(18,10),(19,11),(21,13),(22,14),(23,15),(24,16),(25,17)]:
+        for version,composition in [(9,1),(18,10),(19,11),(21,13),(22,14),(23,15),(24,16),(25,17),(26,18)]:
             with self.subTest(version=version):
                 updated=payload.replace('COMPOSITION 12','COMPOSITION '+str(composition))
                 self.assertEqual(check('LEMO_NATIVE_QUERY '+str(version)+' '+shlex.quote(updated)),updated.splitlines())
         for invalid in [wire.replace('QUERY 20','QUERY 19'),
-                        wire.replace('QUERY 20','QUERY 26'),
+                        wire.replace('QUERY 20','QUERY 27'),
                         wire.replace('QUERY 20','QUERY 8'),
                         wire.replace('LEMO_NATIVE_QUERY','CSPARK_NATIVE_QUERY'),
                         'LEMO_NATIVE_QUERY 20 '+shlex.quote(payload.replace('LEMO_NATIVE_COMPOSITION','CSPARK_NATIVE_COMPOSITION')),

@@ -76,6 +76,28 @@ void expression_slice_analysis() {
     query.native_blocks[1].limit_expression=integer_expression(-1);
     fails([&]{(void)analyze_native_query(request,{});},"cannot be negative");
 }
+void recursive_cte_analysis() {
+    for(bool distinct:{false,true})for(bool repeated:{false,true}) {
+        auto query=test::recursive_query_fixture(distinct,repeated);query.native_analysis_only=true;
+        const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis({query})),{});
+        require(result.fields.size()==size_t(repeated?2:1),"recursive Binder preserves external occurrence width");
+        for(const auto &field:result.fields)require(field.type.kernel_type=="BIGINT","recursive native working-table type follows the actual anchor");
+    }
+    auto narrow=test::recursive_integer_division_fixture();narrow.native_analysis_only=true;
+    require(analyze_native_query(decode_native_analysis(encode_native_analysis({narrow})),{}).fields[0].type.kernel_type=="INTEGER",
+        "native recursive Binder casts a DOUBLE term back to the INTEGER anchor rather than widening the loop");
+    auto query=test::recursive_query_fixture();query.native_analysis_only=true;
+    auto &blocks=query.native_blocks;blocks[0].projections[0].expression=arithmetic_expression(ExpressionKind::Divide,integer_expression(3),integer_expression(2));
+    blocks[0].output_schema[0].type={TypeKind::Double};blocks[1].output_schema[0].type={TypeKind::Double};blocks[3].output_schema[0].type={TypeKind::Double};
+    // The loop/ref declarations remain provisional BIGINT hints. The actual
+    // anchor/work table is DOUBLE, with an explicit public DOUBLE boundary.
+    const auto value=bind_column(1,"work",blocks[1].inputs[0].schema,"n");
+    blocks[1].projections[0].expression=arithmetic_expression(ExpressionKind::Add,cast_expression(value,{TypeKind::Double}),cast_expression(integer_expression(1),{TypeKind::Double}));
+    blocks[1].filter=comparison_expression("<",cast_expression(value,{TypeKind::Double}),cast_expression(integer_expression(3),{TypeKind::Double}));
+    blocks[3].projections[0].expression=cast_expression(bind_column(1,"a",blocks[3].inputs[0].schema,"n"),{TypeKind::Double});
+    require(analyze_native_query(decode_native_analysis(encode_native_analysis({query})),{}).fields[0].type.kernel_type=="DOUBLE",
+        "RecursiveCTENode binds native division before registering its work table");
+}
 void ceil_analysis() {
     for(const auto *alias:{"ceil","ceiling"})for(const auto type:std::vector<DataType>{{TypeKind::Double},{TypeKind::Decimal,9,2}}) {
         BoundExpression call{ExpressionKind::Scalar,type,true};call.name=alias;call.children={null_expression(type)};
@@ -802,4 +824,4 @@ void contracts() {
     fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
 }
 }
-int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();expression_slice_analysis();lateral_analysis();text_length_analysis();concat_analysis();like_analysis();substring_analysis();nullif_analysis();least_analysis();greatest_analysis();ascii_analysis();chr_analysis();floor_analysis();ceil_analysis();sign_analysis();sqrt_analysis();cbrt_analysis();exp_analysis();round_analysis();round_control_analysis();ln_analysis();log10_analysis();logarithm_analysis();power_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();expression_slice_analysis();recursive_cte_analysis();lateral_analysis();text_length_analysis();concat_analysis();like_analysis();substring_analysis();nullif_analysis();least_analysis();greatest_analysis();ascii_analysis();chr_analysis();floor_analysis();ceil_analysis();sign_analysis();sqrt_analysis();cbrt_analysis();exp_analysis();round_analysis();round_control_analysis();ln_analysis();log10_analysis();logarithm_analysis();power_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

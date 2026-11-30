@@ -675,6 +675,30 @@ int main(){
             expression_block.offset=1;Handle duplicate_offset(lemo_pg_adapt_native_query(&expression_query,&error),lemo_pg_plan_free);check(!duplicate_offset,"offset ABI accepted two authorities");expression_block.offset=0;
             expression_block.limit_expression=&id;Handle input_count(lemo_pg_adapt_native_query(&expression_query,&error),lemo_pg_plan_free);check(!input_count,"count ABI accepted owner-row dependence");
         }
+        {
+            LemoPgField field{1,0,0,0,1,"n"};
+            LemoPgExpr one{};one.kind=LEMO_PG_INTEGER;one.type=0;one.value="1";
+            LemoPgExpr column{};column.kind=LEMO_PG_COLUMN;column.type=0;column.relation=1;column.slot=1;
+            const LemoPgExpr *args[]={&column,&one};LemoPgExpr sum{};sum.kind=LEMO_PG_ARITHMETIC;sum.type=0;sum.value="+";sum.children=2;sum.args=args;
+            LemoPgOutput seed{"n",&one},next{"n",&sum},result{"n",&column};
+            LemoPgNativeInput work{};work.kind=3;work.loop=3;work.alias="work";work.fields=1;work.schema=&field;
+            LemoPgNativeInput use{};use.query=3;use.alias="out";use.fields=1;use.schema=&field;
+            LemoPgNativeJoin leaf{};leaf.source=1;
+            LemoPgNativeBlock blocks[4]{};
+            for(auto &block:blocks){block.outputs=1;block.schema=&field;}
+            blocks[0].parent=3;blocks[0].target=&seed;
+            blocks[1].parent=3;blocks[1].inputs=1;blocks[1].input=&work;blocks[1].joins=blocks[1].join_root=1;blocks[1].join=&leaf;blocks[1].target=&next;
+            blocks[2].kind=1;blocks[2].left=1;blocks[2].right=2;blocks[2].recursive=1;blocks[2].materialized=1;blocks[2].parent=4;
+            blocks[3].inputs=1;blocks[3].input=&use;blocks[3].joins=blocks[3].join_root=1;blocks[3].join=&leaf;blocks[3].target=&result;
+            LemoPgQuery recursive{};recursive.native_blocks=recursive.native_root=4;recursive.native_block=blocks;recursive.native_binder_types=1;
+            Handle adapted(lemo_pg_adapt_native_query(&recursive,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
+            const auto wire=std::string(lemo_pg_plan_wire(adapted.get()));const auto decoded=decode_native_query(wire);
+            check(decoded.native_query_version==26 && decoded.native_blocks[2].recursive && decoded.native_blocks[1].inputs[0].loop==3,
+                "recursive ABI retains symbolic owner rather than a query cycle");
+            one.value="2";Handle rebound(lemo_pg_adapt_native_query(&recursive,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),error.message);
+            blocks[2].recursive=2;Handle invalid(lemo_pg_adapt_native_query(&recursive,&error),lemo_pg_plan_free);check(!invalid,"recursive ABI accepted a bad marker");blocks[2].recursive=1;
+            work.loop=4;Handle owner(lemo_pg_adapt_native_query(&recursive,&error),lemo_pg_plan_free);check(!owner,"recursive ABI accepted another owner");
+        }
         LemoPgExpr count_reference{};count_reference.kind=LEMO_PG_NATIVE_AGGREGATE;count_reference.type=0;count_reference.slot=1;
         LemoPgNativeAggregate count{};count.function="count_star";count.type=0;
         LemoPgOutput grouped_output[]={{"n",&count_reference},{"id",&id}};

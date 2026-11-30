@@ -2271,8 +2271,9 @@ LP-BOUND-58 只消除 PG SELECT 入口把 `Query.hasRecursive` 当作真实递�
 `WithCTE/CTERelationDef/CTERelationRef` 路径，不产生 UnionLoop。
 普通非物化展开、显式 MATERIALIZED/NOT MATERIALIZED 和 volatile 围栏规则不变。
 
-`query_scope` 仍逐一定义检查 `cterecursive`，包括未被主查询引用的定义；
-`cte_scope` 的 `self_reference` 拒绝也保留。所有导出与分析路径先构造这些
+本历史增量的 `query_scope` 仍逐一定义检查 `cterecursive`，包括未被主查询引用的定义；
+该历史增量保留的 `self_reference` 拒绝后由 LP-BOUND-95 替换为受限符号接线。
+所有导出与分析路径先构造这些
 作用域，再进入权限检查；本项仅从后者移除关键字判断，保留 SELECT、写 CTE、
 rowMarks、RLS、security qualifiers/barrier 与权限门禁。INSERT 的保留 CTE
 声明合同不改。未新增描述字段、wire 版本、递归 LP 接线或 PP 能力。
@@ -2284,13 +2285,63 @@ rowMarks、RLS、security qualifiers/barrier 与权限门禁。INSERT 的保留 
 DuckDB **2.0.0** 的 `bind_basetableref.cpp` 对已注册的递归或物化绑定走 LogicalCTERef，
 本项复用已有普通查询描述；没有迁移 DuckDB 递归执行机制。
 同时核读 PG `with.sql` 的 RECURSIVE/前向依赖用例和 DuckDB
-`test_recursive_cte_union_all.test` 的真实递归用例，后者仍属于拒绝范围。
+`test_recursive_cte_union_all.test` 的真实递归用例；后者的后续接线见 LP-BOUND-95。
 
 现有 `pg_native_query_scopes.py` 新增实际 PG `lemo_compile` 描述相等断言源码：
 默认、物化、显式不物化、无环前向依赖与派生查询内部的关键字，分别比较普通 WITH
-等价描述；真实自引用、未使用的递归定义及嵌套递归均检查具体拒绝诊断，避免把
-缺业务来源的拒绝误当成递归门禁。未编译、未运行这些断言或实际 PG/PP 查询。
-真实递归描述、SEARCH/CYCLE 和完整相关/易变组合仍归 LP-BOUND-06/10。
+等价描述；真实自引用/未使用定义/嵌套递归的历史拒绝断言已由 LP-BOUND-95 更新
+为描述断言，未编译或运行。SEARCH/CYCLE 和完整相关/易变组合仍归 LP-BOUND-06/10。
+
+<a id="bound-recursive-cte"></a>
+#### 真实递归 CTE 到标准 Loop（LP-BOUND-95，v26 已接 LP，运行未验）
+
+按本轮确认扩展 NativeQuery v26/composition 18、PG ABI 和缓存签名：set block
+增加 recursive 标记，input 新增 RecursiveReference kind 与 loop 所属 block ID。
+left/right 保锚点/递归项，UnionAll/UnionDistinct 保重复策略；source/query 为零，
+loop 是符号而非依赖回边。旧 v9–v25 编解码和无自引用 WITH RECURSIVE 含义保留。
+PG 先登记定义身份再处理其项，自引用不进入普通 children，完整导出后绑定符号 ID；
+每轮 metadata/probe 重建也重新绑定，保原权限、来源、子查询、词法 parent 与预算。
+SEARCH/CYCLE 在导出前拒绝，不丢掉其元数据。
+
+DTO 对每个递归 owner 核锚点零自引用、递归项恰一引用、owner/字段位置/类型和
+可空工作表 schema；按实际有限图再核作用域、nullable Join 分支、子查询和
+aggregate/grouping 等位置。未绑定、跨 owner、工作表当普通 query、重复引用、
+锚点引用和真实图循环拒绝。普通 query 依赖仍为前序 ID，不能拿符号放宽图遍历。
+
+原生分析桥构造固定 DuckDB RecursiveCTENode 和 BaseTableRef 工作表，不传 SQL
+文本重解析。先绑定锚点作为计算类型，再登记工作表、绑定递归项并 Cast 回锚点域，
+不复用普通 set 的两侧共同类型。PG 递归根不作普通 set 的部分探针；用完整图的
+Binder 观察更新声明，analysis-only set observer 也保自己的词法定义。v26 内部块
+保真实 native 结果类型，最终公开结果桥仍单独处理；未知公开类型继续要求显式 Cast。
+
+LP builder 复用 WithCTE/CTERelationDef/CTERelationRef、UnionLoop/UnionLoopRef。
+同 owner 共享一个定义及 Loop ID，外部 occurrence 和工作表字段独立实例化；
+生成工作表实际类型来自锚点，不取 PG 声明冒充计算类型。工作表字段保守可空，
+不能把第一轮非 NULL 事实传播到可能产生 NULL 的后续轮。UNION ALL 保原锚点与
+前轮输入；UNION DISTINCT 用 Distinct(anchor) 和
+Except(term, UnionLoopRef(accumulated=true), isAll=false)，按累计历史去重，
+不能只对最终结果去重。不引入默认迭代截断或新的迭代/恢复状态。
+
+本单元接单次自引用、合法标准位置的 UNION ALL/UNION DISTINCT、列别名、外部
+重复引用和同层非递归依赖。SEARCH/CYCLE、多工作表引用、互递归、USING KEY、
+递归根 ORDER/切片及未准入的相关/函数/类型继续拒绝；aggregate/grouping 位置仍
+按标准 Spark 限制，不声称 DuckDB 支持的所有递归位置已开放。已有 native read/
+compiler 对未支持 CTE/Loop 的下游资格仍明确拒绝；构造 LP 不因 PP 缺失而提前拒绝，
+也不新增 PP、Task 或执行阶段。
+
+源码依据为 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的
+cteOperators.scala、ResolveWithCTE.scala 与 ResolveRecursiveCTESuite 的别名/
+ALL 用例（DISTINCT 另核主实现）；PG REL_17_4 parse_cte.c/with.sql 的单次引用、
+依赖和位置检查；DuckDB 2.0.0 bind_recursive_cte_node.cpp、RecursiveCTENode/
+BaseTableRef 与 UNION ALL/DISTINCT 的递归 suites。采用标准节点与原生锚点类型，
+适配仅为有限 owned 描述、身份/NULL 性和前端绑定，不导入上游执行器。
+
+新增 codec/ABI/缓存签名、原生类型分析和 LP 断言源码：旧版兼容、重复 occurrence、
+Loop/Def 同 ID、前轮/累计历史、NULL 性、锚点真实 DOUBLE、递归 DOUBLE 项 Cast 回
+INTEGER、克隆及版本/owner/schema/多引用/锚点/非法位置拒绝。实际 PG lemo_compile
+断言源码改为核 v26 描述，含未使用定义、嵌套查询和同层依赖；不执行递归 LP。
+按用户要求未编译、未运行测试、SQL 或依赖准备，无运行报告；完整相关/类型和执行
+仍归 LP-BOUND-06/07/10，不以本单元关闭整个父目标。
 
 <a id="bound-lateral-inputs"></a>
 #### LATERAL 派生子查询到标准 LateralJoin（源码已写入，未运行）
@@ -2488,8 +2539,8 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | CTERelationDef | child/id/originalPlanWithPredicates/underSubquery；输出归 child；PG materialized fence 是必要最小扩展 | 已接线 LP-BOUND-16；复制/规范化及 InlineCTE/引用下推保 fence，运行未验 |
 | CTERelationRef | cteId/resolved/output/isStreaming/stats/recursive；引用输出可独立实例化 | materialized 引用已接线 LP-BOUND-16；共享定义 ID、各 occurrence 分配新字段 ID |
 | WithCTE | plan/cteDefs；公开输出只取 plan，不拼接定义输出 | 已按词法 owner 实例接线 LP-BOUND-16，重复 owner 不按全局 block ID 合并；复杂组合仍待核对 |
-| UnionLoop | id/anchor/recursion/limit；两分支、继承 UnionBase 输出 | 节点合同已承接；PG composition 尚无递归描述，cterecursive/self_reference 拒绝真实递归，未接到该节点；无自引用关键字见 LP-BOUND-58，真实递归仍归 LP-BOUND-06 |
-| UnionLoopRef | loopId/output/accumulated；叶引用不递归遍历；newInstance 新字段身份 | 节点保前轮结果/累计历史字段与独立引用身份；PG 自引用和递归 composition 仍拒绝，未取得入口接线证据（LP-BOUND-06） |
+| UnionLoop | id/anchor/recursion/limit；两分支、继承 UnionBase 输出 | v26 单自引用接线见 LP-BOUND-95，保锚点类型与 ALL/DISTINCT；无自引用关键字见 LP-BOUND-58；完整域和执行仍归 LP-BOUND-06 |
+| UnionLoopRef | loopId/output/accumulated；叶引用不递归遍历；newInstance 新字段身份 | v26 符号工作表已接 LP-BOUND-95，保前轮/累计历史及独立字段；完整域与执行仍归 LP-BOUND-06 |
 | DomainJoin | domainAttrs/child/joinType/condition；相关域字段与 child 输出合同 | 节点存在，属相关改写的中间 LP；不要求 PG adapter 直接生成 |
 | WindowGroupLimit | partition/order/rankLike/positive limit；输出保 child | 节点存在，属可选优化产生；不是 LP 入口必备输出 |
 | Deduplicate | keys/child；输出保 child；PG 整行 DISTINCT 已有 Distinct，不用此节点冒充 DISTINCT ON | 节点存在；本次直接 PG 映射不适用 |
@@ -2556,9 +2607,9 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | limitCount / limitOffset | 标准 GlobalLimit/LocalLimit/Offset，计数表达式应保其语义 | 当前 DTO 仅 int8 值，PG native_slice_value 只接整数常量/外参及少量转换/一元负号；一般表达式和子查询缺失 |
 | RTE_VALUES | 常量 ResolvedInlineTable/可选 LocalRelation；非恒定行 Project/OneRowRelation + Union ALL | 已接无 evaluator 和非恒定单元的标准 LP 路径；普通 lateral VALUES SQL 的派生内部相关行见 LP-BOUND-31；直接带标记 RTE_VALUES 不由本入口放行；未定型 numeric 及未登记表达式仍缺失 |
 | RTE_FUNCTION / ordinality | 标准 Generate；冻结无依赖整数序列复用 Range/Project | 冻结 inclusive integer generate_series 及 WITH ORDINALITY 已接标准组合（LP-BOUND-25），运行未验；一般表函数、动态/相关展开和 ROWS FROM 多生成器仍缺失 |
-| target SRF / ProjectSet | 标准 Generate；保 BeforeGroup/BeforeWindow/AfterWindow/AfterOrder 位置 | 描述已有单 series/phase，PG 可导出，但 Builder::build_block 明确拒绝 ProjectSet，未接标准 Generate；多 SRF 的 zip/NULL padding/嵌套描述仍缺（LP-BOUND-02），不能用笛卡尔积替代 |
+| target SRF / ProjectSet | 标准 Generate；保 BeforeGroup/BeforeWindow/AfterWindow/AfterOrder 位置 | 单 series/phase 已经 LP-BOUND-92/93 接标准 Generate，四阶段及真实 INTEGER Cast 运行未验；多 SRF 的 zip/NULL padding/嵌套描述仍缺（LP-BOUND-02），不能用笛卡尔积替代 |
 | 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 已接线 LP-BOUND-16；保 PG materialized/default 多引用/volatile 条件及词法 owner；完整表达式与相关组合仍待核对 |
-| recursive CTE | UnionLoop/UnionLoopRef；递归 DISTINCT 用标准 Distinct/Except 对累计历史去重 | 当前 NativeQueryKind 没有递归分支，PG CTE 路径拒绝 self_reference/cterecursive；无自引用 WITH RECURSIVE 见 LP-BOUND-58，真实递归仍未接通并归 LP-BOUND-06 |
+| recursive CTE | UnionLoop/UnionLoopRef；递归 DISTINCT 用标准 Distinct/Except 对累计历史去重 | v26 recursive UNION/符号工作表已接标准 LP（LP-BOUND-95）；无自引用关键字见 LP-BOUND-58，SEARCH/CYCLE、多引用和完整域/执行仍归 LP-BOUND-06 |
 | EXPR/EXISTS SubLink | ScalarSubquery / Exists + OuterReference | 普通形式已接；实际 native 类型穿透 scalar/outer 引用见 LP-BOUND-26，运行未验；ARRAY/ROWCOMPARE/MULTIEXPR 等仍缺描述/分类 |
 | ANY/ALL SubLink | 已绑定 testexpr、量词和 RHS 关系应整体保留 | DTO 已有 Any/All/test；按序 =ANY / <>ALL 用 IN/NOT IN（LP-BOUND-23）；非直接 Boolean test 接标准组合（LP-BOUND-44）；无相关单列有序比较见 LP-BOUND-59（下游拒绝），同类型 total 叶子的 =ALL / <>ANY 见 LP-BOUND-79，原生证明的计算左值见 LP-BOUND-86，相关有序 total 左值见 LP-BOUND-87，原生 total 混合比较转换见 LP-BOUND-88，其余直接比较仍拒绝 |
 | Const/Param/OpExpr/FuncExpr/CASE/COALESCE/NullTest 等 | Literal、Cast、标准表达式或 provider 函数身份；不保存 SQL 文本重解析 | 部分：已登记标量 fallback 到 ApplyFunctionExpression；未登记函数、常量依赖绑定、数组/复合/域/排序规则和全部 PG 节点未完成全量映射 |
@@ -3513,9 +3564,9 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 
 LP-BOUND-10 的共享 PG 描述断言 `pg_native_query_checks.py::assert_composition`
 原先仍锁定 `CSPARK_NATIVE_QUERY 19` / `CSPARK_NATIVE_COMPOSITION 11`，与当前
-`native_query.cpp` / `native_values.cpp` 的 LEMO 标识及 v9–v25 支持域不一致，
+`native_query.cpp` / `native_values.cpp` 的 LEMO 标识及 v9–v26 支持域不一致，
 会在结构检查前拒绝 CTE/LATERAL 等已接线描述。本项按实际 codec 校验 LEMO 标识、
-v9–v25 和 composition=version−8 的严格配对，不接受未知未来版本；原 relation/
+v9–v26 和 composition=version−8 的严格配对，不接受未知未来版本；原 relation/
 block/root、inputs/projections 数量断言保留。此 helper 仍是局部结构断言，
 不冒充完整 codec/语义验证，不改变生产协议或已有拒绝资格。
 
@@ -3607,13 +3658,14 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-03 | 部分接线；adapter/作用域 | v24 派生子查询/复合右树和嵌套捕获见 LP-BOUND-27，普通 lateral VALUES SQL 的内部相关行见 LP-BOUND-31；函数 lateral 仍拒绝，直接带标记 RTE_VALUES 不纳入普通 SELECT 缺口 | 继续补同一标准 LateralJoin 的函数域、完整表达式及降低证据，不把当前接线写成全域执行完成 |
 | LP-BOUND-04 | 部分接线；动态 WITH TIES 与执行仍缺 | 冻结 BIGINT 见 LP-BOUND-24，一般表达式的 v25/标准 Limit/Offset 见 LP-BOUND-94 | 保留动态 peer/rank 边界与初始化/PP 门禁，单遍 Resolver 和完整表达式/类型域未扩 |
 | LP-BOUND-05 | 未实现目标；来源描述，入口拒绝已静态核对 | 标准 Sample 字段/输出/校验已承接；实际业务 foreign-table 在固定 PG parse analysis 即拒绝 TABLESAMPLE，非当前静默忽略缺陷；adapter/DTO 仍无 method/args/repeatable | [逐项证据与拒绝边界](#bound-sample-admission)；新增具体诊断/嵌套/空消费者断言源码未运行；实际接线需保方法/表达式/种子，SYSTEM 不冒充行采样 |
-| LP-BOUND-06 | 部分接线+未实现目标；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；真实递归缺描述且入口明确拒绝，无自引用 WITH RECURSIVE 复用普通 CTE（LP-BOUND-58）；SEARCH/CYCLE 与完整相关/易变组合未闭合 | 先按固定 PG CTE 和 Spark Def/Ref/Loop 合同明确递归描述/作用域扩展及必要确认，再补 adapter/LP 接线与结构断言；不把节点定义当入口完成 |
+| LP-BOUND-06 | 部分接线；完整递归域与执行仍缺 | 物化定义见 LP-BOUND-16，无自引用关键字见 LP-BOUND-58，v26 单自引用 ALL/DISTINCT 标准 Loop 接线见 LP-BOUND-95 | 保 SEARCH/CYCLE、多工作表/互递归、相关/类型与执行门禁，不把节点和单域接线当成全域完成 |
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80，原生 LP 的 INTERVAL 绑定见 LP-BOUND-91（PG 未接）；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，原生 total 常量 ROWS/GROUPS 控制见 LP-BOUND-89、数值 RANGE 控制见 LP-BOUND-90，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
 | LP-BOUND-92 | 内部准备已接；标准 Generate 的整数 provider，运行未验 | 三个 traced BIGINT 孩子、固定原生 in-out 身份、分析/Before 准入与 After 拒绝；不扩公共描述/PP | traits/schema/身份/作用域/NULL与零步长/极值/换子/错误拒绝断言源码已补，未运行；ProjectSet 接线见 LP-BOUND-93，执行仍未接 |
 | LP-BOUND-93 | 已接线；单整数 ProjectSet，运行未验 | 四阶段标准 Generate、真实 INTEGER Cast、marker/分组 NULL 性与 AfterOrder 物化键；不扩协议/PP | 四阶段/排序/窗口/分组/切片/拒绝断言源码已补，未运行；多 SRF、函数 lateral、动态参数和执行仍未接 |
 | LP-BOUND-94 | 已接线；v25 一般 LIMIT/OFFSET，运行未验 | owned 表达式/ABI/codec/签名、原生 count profile、标准节点和未知统计；不扩 PP | NULL/算术/独立子查询/身份/作用域/旧版/拒绝断言源码已补，未运行；动态 WITH TIES 与执行未接 |
+| LP-BOUND-95 | 已接线；v26 真实递归 CTE，运行未验 | 有限符号工作表、原生锚点域、共享 Def/Loop、前轮/累计 Ref 和 Distinct/Except；不扩 PP | codec/ABI/签名/类型/字段/拒绝/PG 描述断言源码已补，未运行；完整域与执行仍未接 |
 | LP-BOUND-91 | 节点原生绑定已接；INTERVAL Extract，PG 未接，运行未验 | 固定 DatePart INTERVAL family、原 source 类型与 snapshot 身份，保整数秒/分数 epoch/原生分量；不扩描述/PG/PP | 上游值/负分量/25h/NULL/行槽/换子/规则/read 与原生 SQL 对照断言源码已补，未运行；PG 通用 INTERVAL 描述及完整执行仍未认证 |
 | LP-BOUND-90 | 已接线；数值 RANGE 的原生 total 常量控制，运行未验 | 原生纯度/非抛错证明后冻结精确类型，保双端、NULL 与原 ORDER 资格；不扩协议/PP | 五函数/三数值域/双端/方向/前读/SQL 对照及风险控制拒绝断言源码已补，未运行；一般初始化/日历树/特殊帧和执行仍未认证 |
 | LP-BOUND-89 | 已接线；ROWS/GROUPS 的原生 total 常量控制，运行未验 | 原生 foldable/consistent/非volatile/非抛错证明后冻结，保 ROWS NULL 拒绝与 GROUPS NULL peer；不扩协议/PP | 五类函数/两种单位/双端/身份/前读/独立 SQL 对照及错误拒绝断言源码已补，未运行；一般初始化/特殊帧及执行仍未认证 |
@@ -3647,7 +3699,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-61 | 部分接线；固定日历 RANGE，运行未验 | 标准 Literal(INTERVAL) 保月份/天/微秒与 NULL，逐端算术资格；复用既有 consumer，NULL 下游仍拒绝 | ABI/codec/类型/方向/双端/边界/混合端点/月末反例及拒绝断言源码已补；混合符号、一般树/初始化、完整执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-60 | 已接线；安全整数 Cast 的 RANGE 端点，运行未验 | 逐层范围证明与真实原生 Cast 结果认证，保两端实际类型/符号和原算术资格；无协议/PP 扩展 | ABI/codec/参数签名/窄化宽化嵌套/极值/双端方向及拒绝断言源码已补；一般初始化和完整执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-59 | 部分接线；无相关有序 ANY/ALL，运行未验 | 标准 Aggregate/CaseWhen 与词法共享 RHS 汇总保空/NULL/比较方向；无协议/PP 扩展，下游仍拒绝 | 八类结构/公式/身份/fence/拒绝断言源码已补；其它量词/相关/复杂 owner/类型仍归 LP-BOUND-01/07/10 |
-| LP-BOUND-58 | 已接线；无自引用 WITH RECURSIVE，运行未验 | PG 关键字与实际自引用区分，保已绑定前向依赖和现有 CTE 路径；真实递归仍拒绝 | 五类描述等价及三类具体拒绝断言源码已补；不扩协议/PP，真实递归仍归 LP-BOUND-06 |
+| LP-BOUND-58 | 已接线；无自引用 WITH RECURSIVE，运行未验 | PG 关键字与实际自引用区分，保已绑定前向依赖和现有 CTE 路径；真实递归后续见 LP-BOUND-95 | 五类描述等价断言保留，旧三类拒绝断言由后续更新；完整递归/PP 仍归 LP-BOUND-06 |
 | LP-BOUND-57 | 部分接线；NULL 数值 RANGE 的 LP 字段，下游拒绝，运行未验 | 保 NULL 端点类型与算术资格，不归零/偷换 peer 域；无 PP 扩展 | ABI/codec/两端/类型/错误 ORDER/原生反例与下游拒绝断言源码已补；执行资格及一般初始化仍归 LP-BOUND-09/10 |
 | LP-BOUND-56 | 已接线；固定 NULL GROUPS 控制，运行未验 | 仅 NULL Literal/Cast 归零到当前 peer；实际 Cast 结果认证，ROWS 拒绝不变 | ABI/codec/参数签名/双端/混合端及原生公式与 ROWS 拒绝断言源码已补；一般初始化、EXCLUDE/日历与执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-55 | 部分接线；固定 GROUPS，运行未验 | 标准 DenseRank/Project/HUGEINT RANGE 保完整 peer 距离、极值与隐藏身份，不扩 PP | ABI/codec/共享分离/多键NULL/极值/五函数/公式与拒绝断言源码已补；固定 NULL 见 LP-BOUND-56；一般初始化、EXCLUDE/日历及执行仍归 LP-BOUND-09/10 |

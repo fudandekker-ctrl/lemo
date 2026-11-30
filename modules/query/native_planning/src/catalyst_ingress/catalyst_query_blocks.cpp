@@ -2,6 +2,7 @@
 #include "catalyst_query_builder.hpp"
 #include "catalyst_integer_series.hpp"
 #include "catalyst_lateral_read.hpp"
+#include "lemo/catalyst/analysis/resolve_with_cte.hpp"
 #include <duckdb/main/connection.hpp>
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
@@ -82,7 +83,9 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
         require(occurrence && occurrence<=block.inputs.size(),"Catalyst ingress join leaf input is missing");
         const auto &input=block.inputs[occurrence-1];
         c::LogicalPlan::Ptr child;
-        if (input.kind==NativeQueryInputKind::Values) {
+        if(input.kind==NativeQueryInputKind::RecursiveReference) {
+            child=recursive_input(input);
+        } else if (input.kind==NativeQueryInputKind::Values) {
             child=values(input);
         } else if (input.kind==NativeQueryInputKind::IntegerSeries) {
             child=integer_series(input);
@@ -91,7 +94,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
             // No name lookup or parent-scope reuse: the child allocates its
             // own scan/output/aggregate identities, including repeated refs.
             Builder nested(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
-            nested.outer_=outer_;
+            nested.outer_=outer_;nested.recursive_scopes_=recursive_scopes_;
             // Non-LATERAL FROM cannot capture this block's input fields,
             // but ancestors remain reachable through their real parent IDs.
             nested.outer_.push_back({this,block_id_,input.lateral?prefix:c::LogicalPlan::Attributes{}});
@@ -108,7 +111,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
         for (size_t i=0;i<output.size();++i) {
             // Derived fields inherit the child's actual bound type. PG's
             // schema still supplies positional IDs, names and scope only.
-            if (!input.query)
+            if (!input.query && input.kind!=NativeQueryInputKind::RecursiveReference)
                 require(output[i]->data_type().EqualsIncludingCollation(decode_duckdb_type(input.schema[i].type)),
                     "Catalyst ingress input type disagrees with its bound schema");
             require(attributes_.emplace(std::make_pair(occurrence,input.schema[i].id),output[i]).second,
@@ -268,10 +271,11 @@ c::LogicalPlan::Ptr Builder::materialized_input(const NativeQuery &query,uint32_
         // Build the body with its own field/slot state. The owning query's
         // inputs are invisible, but its lexical ancestors remain available.
         Builder definition(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
-        definition.outer_=owner->outer_;
+        definition.outer_=owner->outer_;definition.recursive_scopes_=owner->recursive_scopes_;
+        if(query.native_blocks[id-1].recursive)definition.recursive_definition_id_=c::CTERelationDef::new_id();
         definition.outer_.push_back({owner,owner_id,{}});
         auto body=definition.build_block(query,id);
-        const auto cte=c::NodeFactory<c::CTERelationDef>::make(access,body,c::CTERelationDef::new_id(),
+        const auto cte=c::NodeFactory<c::CTERelationDef>::make(access,body,definition.recursive_definition_id_?*definition.recursive_definition_id_:c::CTERelationDef::new_id(),
             std::optional<c::CTERelationDef::OriginalPlanWithPredicates>{},false,true);
         found=owner->materialized_ctes_.emplace(id,cte).first;
         owner->building_ctes_.erase(id);
@@ -347,10 +351,61 @@ c::LogicalPlan::Ptr Builder::align_set_branch(const NativeQueryBlock &block,c::L
     return c::NodeFactory<c::Project>::make(access,std::move(projected),std::move(child));
 }
 
+c::LogicalPlan::Ptr Builder::recursive_input(const NativeQueryInput &input) {
+    auto access=execution::CurrentAccess::get();
+    require(!recursive_scopes_.empty() && recursive_scopes_.back().descriptor==input.loop,
+        "Catalyst ingress recursive reference has no active loop owner");
+    const auto &owner=recursive_scopes_.back();
+    require(owner.output.size()==input.schema.size(),"Catalyst ingress recursive reference width");
+    c::LogicalPlan::Attributes output;
+    for(size_t column=0;column<input.schema.size();++column) {
+        // Working rows can become NULL in a later iteration even when the
+        // seed is non-NULL. Type comes from the actual anchor, not PG hints.
+        auto field=access.cast<const c::Attribute>(owner.output[column]->new_instance());
+        output.push_back(field->with_name(input.schema[column].name)->with_nullability(true));
+    }
+    consume_entries(1+output.size());
+    return c::NodeFactory<c::UnionLoopRef>::make(access,owner.id,std::move(output),false);
+}
+
+c::LogicalPlan::Ptr Builder::recursive_set(const NativeQuery &query,const NativeQueryBlock &block) {
+    auto access=execution::CurrentAccess::get();
+    Builder left(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
+    left.outer_=outer_;left.outer_.push_back({this,block_id_,{}});left.recursive_scopes_=recursive_scopes_;
+    auto anchor=left.build_block(query,block.left);const auto output=anchor->output();
+    require(output.size()==block.output_schema.size(),"Catalyst ingress recursive anchor width");
+    const auto loop_id=recursive_definition_id_?*recursive_definition_id_:c::CTERelationDef::new_id();
+    Builder right(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
+    right.outer_=outer_;right.outer_.push_back({this,block_id_,{}});right.recursive_scopes_=recursive_scopes_;
+    right.recursive_scopes_.push_back({block_id_,loop_id,output});
+    auto recursion=right.build_block(query,block.right);
+    std::vector<c::AnnotatedType> types;
+    for(const auto &field:output)types.emplace_back(field->data_type(),field->type_annotations());
+    // DuckDB's recursive Binder fixes the work table/result to the anchor
+    // domain; ordinary set common-type inference would change that contract.
+    recursion=align_set_branch(block,recursion,types);
+    c::ResolveWithCTE::check_if_self_reference_is_placed_correctly(recursion,loop_id);
+    if(block.kind==NativeQueryKind::UnionDistinct) {
+        anchor=c::NodeFactory<c::Distinct>::make(access,anchor);
+        c::LogicalPlan::Attributes history;
+        for(const auto &field:output)history.push_back(access.cast<const c::Attribute>(field->new_instance())->with_nullability(true));
+        const auto accumulated=c::NodeFactory<c::UnionLoopRef>::make(access,loop_id,std::move(history),true);
+        recursion=c::NodeFactory<c::Except>::make(access,recursion,accumulated,false);
+    }
+    const auto loop=c::NodeFactory<c::UnionLoop>::make(access,loop_id,anchor,recursion);
+    c::Project::ProjectList projected;const auto fields=loop->output();
+    for(size_t column=0;column<fields.size();++column)
+        projected.push_back(c::NodeFactory<c::Alias>::make(access,fields[column],block.output_schema[column].name));
+    consume_entries(4+2*fields.size());
+    return check_block_output(block,c::NodeFactory<c::Project>::make(access,std::move(projected),loop));
+}
+
 c::LogicalPlan::Ptr Builder::build_set(const NativeQuery &query,const NativeQueryBlock &block) {
+    if(block.recursive)return recursive_set(query,block);
     auto access=execution::CurrentAccess::get();
     Builder left_builder(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_),right_builder(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
     left_builder.outer_=outer_;right_builder.outer_=outer_;
+    left_builder.recursive_scopes_=recursive_scopes_;right_builder.recursive_scopes_=recursive_scopes_;
     left_builder.outer_.push_back({this,block_id_,{}});
     right_builder.outer_.push_back({this,block_id_,{}});
     auto left=left_builder.build_block(query,block.left);

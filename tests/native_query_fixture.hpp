@@ -29,6 +29,41 @@ inline void query_outputs(NativeQuery &query, const std::vector<BoundProjection>
     for(const auto &output:outputs)block.output_schema.push_back({static_cast<uint32_t>(block.output_schema.size()+1),output.name,output.expression->type,output.expression->nullable});
 
 }
+// Finite v26 descriptor: the work table is a symbol for block 3, not a
+// backwards/forwards query dependency. Used by codec, binding and LP assertions.
+inline NativeQuery recursive_query_fixture(bool distinct=false,bool repeated=false) {
+    NativeQuery query;query.native_query_version=26;query.relational=LogicalPlan{};query.native_root=4;
+    const Schema fields{{1,"n",{TypeKind::BigInt},true}};
+    NativeQueryBlock anchor;anchor.parent=3;anchor.projections={{"n",integer_expression(1)}};anchor.output_schema=fields;
+    NativeQueryInput working;working.kind=NativeQueryInputKind::RecursiveReference;working.loop=3;working.alias="work";working.schema=fields;
+    NativeQueryBlock term;term.parent=3;term.inputs={working};term.joins={{1,0,0,NativeJoinKind::Inner,{}}};term.join_root=1;
+    const auto value=bind_column(1,"work",fields,"n");
+    term.projections={{"n",arithmetic_expression(ExpressionKind::Add,value,integer_expression(1))}};term.output_schema=fields;
+    term.filter=comparison_expression("<",value,integer_expression(3));
+    NativeQueryBlock loop;loop.kind=distinct?NativeQueryKind::UnionDistinct:NativeQueryKind::UnionAll;loop.left=1;loop.right=2;
+    loop.output_schema=fields;loop.recursive=true;loop.materialized=true;loop.parent=4;
+    NativeQueryBlock root;root.inputs={{0,3,"a",fields}};root.joins={{1,0,0,NativeJoinKind::Inner,{}}};root.join_root=1;
+    root.projections={{"n",bind_column(1,"a",fields,"n")}};root.output_schema=fields;
+    if(repeated) {
+        root.inputs.push_back({0,3,"b",fields});root.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
+        root.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",bind_column(1,"a",fields,"n"),bind_column(2,"b",fields,"n"))});root.join_root=3;
+        root.projections.push_back({"again",bind_column(2,"b",fields,"n")});root.output_schema.push_back({2,"again",{TypeKind::BigInt},true});
+    }
+    query.native_blocks={anchor,term,loop,root};return query;
+}
+inline NativeQuery recursive_integer_division_fixture() {
+    auto query=recursive_query_fixture();
+    for(auto &block:query.native_blocks)for(auto &field:block.output_schema)field.type={TypeKind::Integer};
+    query.native_blocks[1].inputs[0].schema[0].type={TypeKind::Integer};query.native_blocks[3].inputs[0].schema[0].type={TypeKind::Integer};
+    const auto one=cast_expression(integer_expression(1),{TypeKind::Integer});
+    query.native_blocks[0].projections[0].expression=one;
+    const auto value=bind_column(1,"work",query.native_blocks[1].inputs[0].schema,"n");
+    query.native_blocks[1].projections[0].expression=arithmetic_expression(ExpressionKind::Divide,arithmetic_expression(ExpressionKind::Add,value,one),one);
+    query.native_blocks[1].output_schema[0].type={TypeKind::Double};
+    query.native_blocks[1].filter=comparison_expression("<",value,cast_expression(integer_expression(3),{TypeKind::Integer}));
+    query.native_blocks[3].projections[0].expression=bind_column(1,"a",query.native_blocks[3].inputs[0].schema,"n");
+    return query;
+}
 // Owned v24 descriptors, shared by codec and LP boundary assertions.
 inline NativeQuery lateral_query_fixture(bool left_outer = false) {
     auto query=scan_query_fixture("lateral_source",TableDefinition({},{{1,"k",{TypeKind::BigInt},false}}));

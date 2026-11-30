@@ -56,6 +56,7 @@ typedef struct LemoPgNativeInput {
     const uint32_t *infer_numeric_column; /* Zero-based columns, analysis only. */
     const LemoPgNativeGenerator *generator;
     uint32_t lateral; /* Derived subquery only; owned lexical references. */
+    uint32_t loop; /* v26 symbolic recursive UNION block ID, input kind 3. */
 } LemoPgNativeInput;
 typedef struct LemoPgCalendarOffset LemoPgCalendarOffset;
 typedef struct LemoPgNativeWindow {
@@ -106,6 +107,7 @@ typedef struct LemoPgNativeBlock {
     const LemoPgNativeProjectSet *project_set;
     uint32_t with_ties;
     const LemoPgExpr *limit_expression,*offset_expression; /* v25, alternative frozen count authority. */
+    uint32_t recursive; /* v26 recursive UNION marker. */
 } LemoPgNativeBlock;
 typedef struct LemoPgQuery {
     uint32_t sources;

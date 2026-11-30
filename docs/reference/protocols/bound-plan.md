@@ -14,7 +14,7 @@
 
 ## 查询编码
 
-NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v25。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
+NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v26。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
 
 结果 Schema 唯一由 `native_blocks[native_root - 1].output_schema` 拥有；全局来源描述不另存副本。现有校验继续要求根身份、块内投影、Schema 和类型相符。编译与 Statement 读取同一根签名，不提供旧顶层结果 Schema 回退；现有文本/Protobuf 载荷和版本不变，因为编码原本只保存块内 Schema。
 
@@ -23,6 +23,24 @@ NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询
 文本读写上限 4 MiB；RPC 与 PG C ABI 使用更窄的 512 KiB 预算。native 版本、内层版本、结果 Schema 和作用域必须相互一致；分析模板不能作为执行查询。旧 `LEMO_BOUND_PLAN`、native v1 的历史包装以及分析 magic 均不能通过生产查询解码入口。
 
 网络 `NativeQuery` 消息仅包含独立 native payload，不保留旧图/线性字段，也不能混入 SourceBinding。内部协议要求匹配构建的 frontend/master，不提供旧查询消息与新消息混用的滚动兼容保证。
+
+<a id="v26-recursive-cte"></a>
+### v26：递归 UNION 与符号工作表
+
+v26（composition 18）在每个 input 的 `input_lateral` 之后追加 `input_loop ID`，
+在 block 的 `with_ties` 之后追加 `recursive 0|1`。仅存在 recursive UNION 时
+使用 v26；旧 v9–v25 不写新字段，含义/字节解释保留。v26 可组合原 v25 等字段。
+
+input kind 3 为 RecursiveReference：source/query 为零、loop 指向 recursive
+UnionAll/UnionDistinct owner block；这是符号绑定，普通 query 依赖仍要求前序 ID。
+别名和 schema 保位置/身份，字段类型与 owner 声明一致且工作表字段为可空；实际
+计算类型由原生锚点绑定，不能用该声明取代。校验锚点零引用、项恰一引用、作用域和
+合法位置，拒绝跨 owner、逃逸、多引用、坏 schema 和图循环。递归根 ORDER/切片
+及 SEARCH/CYCLE 等没有对应承接的形状仍拒绝。
+
+PG ABI 对 block 追加 recursive、input 追加 loop；frontend/master 仍需匹配构建，
+不承诺新旧二进制 ABI 混用。analysis-only 使用同一描述和固定 RecursiveCTENode
+绑定，不执行循环；标准 LP 和下游拒绝边界见 [LP-BOUND-95](../planning-kernel.md#bound-recursive-cte)。
 
 <a id="v25-expression-slice"></a>
 ### v25：一般 LIMIT/OFFSET 表达式

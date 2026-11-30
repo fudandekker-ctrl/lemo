@@ -43,6 +43,7 @@
 #include <duckdb/parser/tableref/table_function_ref.hpp>
 #include <duckdb/parser/literal.hpp>
 #include <duckdb/parser/common_table_expression_info.hpp>
+#include <duckdb/parser/query_node/recursive_cte_node.hpp>
 #include <duckdb/parser/result_modifier.hpp>
 #include <duckdb/parser/tableref/joinref.hpp>
 #include <duckdb/parser/expression/columnref_expression.hpp>
@@ -608,7 +609,13 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
             return output;
         };
         d::unique_ptr<d::QueryNode> result;
-        if(block.kind!=NativeQueryKind::Select) {
+        if(block.recursive) {
+            auto recursive=d::make_uniq<d::RecursiveCTENode>();
+            recursive->ctename=d::Identifier(cte_name(id));recursive->union_all=block.kind==NativeQueryKind::UnionAll;
+            for(const auto &field:block.output_schema)recursive->aliases.emplace_back(field.name);
+            recursive->left=build(block.left);recursive->right=build(block.right);
+            result=std::move(recursive);
+        } else if(block.kind!=NativeQueryKind::Select) {
             auto set=d::make_uniq<d::SetOperationNode>();
             switch(block.kind) {
             case NativeQueryKind::UnionAll:case NativeQueryKind::UnionDistinct:set->setop_type=d::SetOperationType::UNION;break;
@@ -638,7 +645,9 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
             d::vector<d::unique_ptr<d::TableRef>> inputs;
             for(size_t i=0;i<block.inputs.size();++i) {
                 const auto &input=block.inputs[i];d::unique_ptr<d::TableRef> ref;
-                if(input.kind==NativeQueryInputKind::IntegerSeries) {
+                if(input.kind==NativeQueryInputKind::RecursiveReference) {
+                    auto table=d::make_uniq<d::BaseTableRef>();table->SetTable(d::Identifier(cte_name(input.loop)));ref=std::move(table);
+                } else if(input.kind==NativeQueryInputKind::IntegerSeries) {
                     require(input.generator.has_value(),"missing native input generator");
                     auto seed=d::make_uniq<d::SelectNode>();seed->from_table=d::make_uniq<d::EmptyTableRef>();seed->select_list.push_back(d::ConstantExpression::Integer(1));
                     auto statement=d::make_uniq<d::SelectStatement>();statement->node=streaming_series(connection,std::move(seed),{},*input.generator,
@@ -822,7 +831,8 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                                       query.native_query_version >= 18, &scope);
                 };
                 auto value = query.native_query_version >= 18 && !staged &&
-                    block.order.empty() && !block.distinct && block.distinct_on.empty()
+                    block.order.empty() && !block.distinct && block.distinct_on.empty() &&
+                    (query.native_query_version<26 || id==query.native_root)
                     ? bind_public_sum_projection(block.projections[i].expression, block, bind)
                     : bind(block.projections[i].expression);
                 value->SetAlias(d::Identifier(block.output_schema[i].name));select->select_list.push_back(std::move(value));

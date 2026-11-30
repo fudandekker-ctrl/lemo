@@ -22,6 +22,25 @@ int main(){
              "__cspark_slice_bounds", "__cspark_deferred_error"}) {
             rejects([&] { scalar_contract(name); });
         }
+        for(bool distinct:{false,true})for(bool repeated:{false,true}) {
+            const auto query=test::recursive_query_fixture(distinct,repeated);const auto wire=encode_native_query(query);
+            const auto decoded=decode_native_query(wire);check(decoded.native_query_version==26 && decoded.native_blocks[2].recursive &&
+                decoded.native_blocks[1].inputs[0].kind==NativeQueryInputKind::RecursiveReference && decoded.native_blocks[1].inputs[0].loop==3 &&
+                !decoded.native_blocks[1].inputs[0].query && encode_native_query(decoded)==wire);
+            auto analysis=query;analysis.native_analysis_only=true;check(decode_native_analysis(encode_native_analysis({analysis})).query.native_blocks[2].recursive);
+            auto old=query;old.native_query_version=25;rejects([&]{encode_native_query(old);});
+            auto unbound=query;unbound.native_blocks[1].inputs[0].loop=128;rejects([&]{encode_native_query(unbound);});
+            auto owner=query;owner.native_blocks[1].inputs[0].loop=4;rejects([&]{encode_native_query(owner);});
+            auto cycle=query;cycle.native_blocks[1].inputs[0].query=3;rejects([&]{encode_native_query(cycle);});
+            auto anchor=query;std::swap(anchor.native_blocks[2].left,anchor.native_blocks[2].right);rejects([&]{encode_native_query(anchor);});
+            auto bad_schema=query;bad_schema.native_blocks[1].inputs[0].schema[0].nullable=false;rejects([&]{encode_native_query(bad_schema);});
+            auto modifiers=query;modifiers.native_blocks[2].has_slice=true;modifiers.native_blocks[2].limit=1;rejects([&]{encode_native_query(modifiers);});
+            auto escaped=query;escaped.native_blocks[3].inputs[0]=escaped.native_blocks[1].inputs[0];rejects([&]{encode_native_query(escaped);});
+            auto two=query;auto &term=two.native_blocks[1];term.inputs.push_back(term.inputs[0]);term.inputs.back().alias="other";
+            term.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,NativeJoinKind::Inner,comparison_expression("=",integer_expression(1),integer_expression(1))}};term.join_root=3;
+            rejects([&]{encode_native_query(two);});
+            auto aggregate=query;aggregate.native_blocks[1].aggregation=true;aggregate.native_blocks[1].groups={bind_column(1,"work",aggregate.native_blocks[1].inputs[0].schema,"n")};rejects([&]{encode_native_query(aggregate);});
+        }
         for(bool left:{false,true}) {
             auto lateral=test::lateral_query_fixture(left);
             const auto wire=encode_native_query(lateral);const auto decoded=decode_native_query(wire);

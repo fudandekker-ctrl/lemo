@@ -42,8 +42,19 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
         'WITH RECURSIVE '+recursive_definition+' SELECT n FROM x',
         'WITH RECURSIVE '+recursive_definition+' SELECT user_id FROM business.native_values',
         'SELECT d.n FROM (WITH RECURSIVE '+recursive_definition+' SELECT n FROM x) d']:
-        rows,errors,_,_=client.query('SELECT lemo_compile('+literal(body)+')')
-        assert not rows and errors and errors[0]['C']=='0A000' and 'recursive CTE definition unsupported' in errors[0]['M'],(body,rows,errors)
+        wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
+        lines=assert_composition(wire)
+        assert wire.startswith('LEMO_NATIVE_QUERY 26 ') and 'recursive 1' in lines,(body,wire)
+        assert any(line.startswith('input_loop ') and line!='input_loop 0' for line in lines),(body,wire)
+    for body in [
+        'WITH RECURSIVE x(n) AS (SELECT 1::BIGINT UNION SELECT n FROM x) SELECT a.n,b.n FROM x a JOIN x b ON a.n=b.n',
+        'WITH RECURSIVE seed(n) AS (SELECT 1::BIGINT), x(n) AS (SELECT n FROM seed UNION ALL SELECT n+1 FROM x WHERE n<3) SELECT n FROM x']:
+        wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
+        assert wire.startswith('LEMO_NATIVE_QUERY 26 ') and 'recursive 1' in assert_composition(wire),(body,wire)
+    for body in [
+        'WITH RECURSIVE x(n) AS (SELECT 1::BIGINT UNION ALL SELECT n+1 FROM x WHERE n<3) SEARCH DEPTH FIRST BY n SET ordering SELECT n FROM x',
+        'WITH RECURSIVE x(n) AS (SELECT 1::BIGINT UNION ALL SELECT n+1 FROM x WHERE n<3) CYCLE n SET cycle USING path SELECT n FROM x']:
+        failed('SELECT lemo_compile('+literal(body)+')','0A000')
     # Native query scopes retain bag, dedup and local ordering boundaries.
     composition_cases=[
         'SELECT d.user_id FROM (SELECT user_id,abs(user_id-9223372036854775807::BIGINT-2::BIGINT) AS unused_failure FROM business.native_values) d',

@@ -635,6 +635,64 @@ void expression_slice_counts(d::Connection &connection) {
         check(rows && rows->GetValue(0,0)==d::Value::BIGINT(item.second),"native count NULL/offset/subquery semantics retain the reference row domain");
     }
 }
+void recursive_cte_lp_ingress(d::Connection &connection) {
+    auto access=execution::CurrentAccess::get();
+    for(bool distinct:{false,true})for(bool repeated:{false,true}) {
+        const auto query=test::recursive_query_fixture(distinct,repeated);
+        const auto plan=build_readable_query(connection,decode_native_query(encode_native_query(query)));
+        execution::PlanningBorrow<const c::CTERelationDef> definition;
+        execution::PlanningBorrow<const c::UnionLoop> loop;
+        std::vector<execution::PlanningBorrow<const c::CTERelationRef>> uses;
+        std::vector<execution::PlanningBorrow<const c::UnionLoopRef>> refs;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node){
+            if(const auto value=planning_cast<const c::CTERelationDef>(node))definition=value;
+            if(const auto value=planning_cast<const c::UnionLoop>(node))loop=value;
+            if(const auto value=planning_cast<const c::CTERelationRef>(node))uses.push_back(value);
+            if(const auto value=planning_cast<const c::UnionLoopRef>(node))refs.push_back(value);
+        });
+        check(plan->resolved() && definition && loop && definition->materialized() && definition->id()==loop->id() && definition->has_self_reference_as_union_loop_ref(),
+            "recursive CTE definition and standard loop share one actual identity");
+        check(uses.size()==size_t(repeated?2:1) && refs.size()==size_t(distinct?2:1) && !loop->limit(),"one symbolic previous-round input and optional accumulated history retain an unlimited loop");
+        size_t previous=0,history=0;for(const auto &ref:refs) {
+            check(ref->loop_id()==loop->id() && ref->children().empty() && ref->output()[0]->nullable() && ref->output()[0]->data_type()==loop->anchor()->output()[0]->data_type(),
+                "working references retain the native anchor type and conservative later-round NULL domain");
+            previous+=!ref->accumulated();history+=ref->accumulated();
+            check(ref->output()[0]->expr_id()!=loop->anchor()->output()[0]->expr_id(),"work table occurrence fields are independent from the seed's producer");
+        }
+        check(previous==1 && history==size_t(distinct),"DISTINCT recursion subtracts accumulated history, not only the final output");
+        check(bool(planning_cast<const c::Distinct>(loop->anchor()))==distinct && bool(planning_cast<const c::Except>(loop->recursion()))==distinct,
+            "UNION ALL preserves anchor/term while UNION DISTINCT uses standard Distinct plus Except");
+        for(const auto &use:uses)check(use->cte_id()==definition->id() && !use->recursive(),"external references share one recursive definition rather than masquerading as work-table refs");
+        if(repeated)check(uses[0]->output()[0]->expr_id()!=uses[1]->output()[0]->expr_id(),"repeated CTE occurrences export independent fields");
+        const auto clone=planning_cast<const c::UnionLoop>(loop->with_new_children({loop->anchor(),loop->recursion()}));
+        check(clone && clone->id()==loop->id() && clone->fast_equals(*loop),"standard loop cloning preserves its identity and children");
+        rejects([&]{validate_native_analyzer_read_plan(connection,plan);},"logical node family");
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"logical node family");
+    }
+    const auto narrowed=build_readable_query(connection,test::recursive_integer_division_fixture());size_t term_casts=0;
+    narrowed->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto loop=planning_cast<const c::UnionLoop>(node)){
+        check(loop->anchor()->output()[0]->data_type()==d::LogicalType::INTEGER,"recursive anchor retains its own INTEGER domain");
+        loop->recursion()->foreach([&](const c::LogicalPlan::Ptr &term){for(const auto &expression:term->expressions())expression->foreach([&](const c::Expression::Ptr &value){
+            if(const auto cast=planning_cast<const c::Cast>(value);cast && cast->data_type()==d::LogicalType::INTEGER && cast->child()->data_type()==d::LogicalType::DOUBLE)++term_casts;
+        });});
+    }});
+    check(term_casts==1 && narrowed->output()[0]->data_type()==d::LogicalType::INTEGER,"a real native Cast returns the DOUBLE recursive result to the INTEGER anchor domain");
+    // Provisional PG integer division is native DOUBLE. The computed anchor,
+    // not a two-sided common type or PG schema hint, owns the work-table type.
+    auto native=test::recursive_query_fixture();auto &blocks=native.native_blocks;
+    blocks[0].projections[0].expression=arithmetic_expression(ExpressionKind::Divide,integer_expression(3),integer_expression(2));
+    blocks[0].output_schema[0].type={TypeKind::Double};blocks[1].output_schema[0].type={TypeKind::Double};blocks[3].output_schema[0].type={TypeKind::Double};
+    // The loop/ref declarations remain provisional BIGINT hints. The actual
+    // anchor/work table is DOUBLE, with an explicit public DOUBLE boundary.
+    const auto value=bind_column(1,"work",blocks[1].inputs[0].schema,"n");
+    blocks[1].projections[0].expression=arithmetic_expression(ExpressionKind::Add,cast_expression(value,{TypeKind::Double}),cast_expression(integer_expression(1),{TypeKind::Double}));
+    blocks[1].filter=comparison_expression("<",cast_expression(value,{TypeKind::Double}),cast_expression(integer_expression(3),{TypeKind::Double}));
+    blocks[3].projections[0].expression=cast_expression(bind_column(1,"a",blocks[3].inputs[0].schema,"n"),{TypeKind::Double});
+    const auto plan=build_readable_query(connection,native);size_t refs=0;
+    plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto ref=planning_cast<const c::UnionLoopRef>(node)){
+        ++refs;check(ref->output()[0]->data_type()==d::LogicalType::DOUBLE,"work table uses the actual native DOUBLE anchor");}});
+    check(refs==1 && plan->output()[0]->data_type()==d::LogicalType::DOUBLE,"recursive native type survives the final public interface");
+}
 void materialized_cte_lp_ingress(d::Connection &connection) {
     auto access=execution::CurrentAccess::get();
     auto query=test::scan_query_fixture("cte_lp",TableDefinition({},{{7,"k",{TypeKind::BigInt},true}}));
@@ -8079,7 +8137,7 @@ int main(int argc,char **argv) {
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
-                {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"expression_slice_counts",expression_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
+                {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"recursive_cte_lp_ingress",recursive_cte_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"expression_slice_counts",expression_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"merged_join_columns",merged_join_columns},{"aggregates",aggregates},

@@ -47,7 +47,7 @@ struct NativeQueryProjectSet {
     NativeQueryGenerator generator;
     NativeQueryProjectSetPhase phase = NativeQueryProjectSetPhase::AfterWindow;
 };
-enum class NativeQueryInputKind { Existing, Values, IntegerSeries };
+enum class NativeQueryInputKind { Existing, Values, IntegerSeries, RecursiveReference };
 struct NativeQueryInput {
     uint32_t source = 0, query = 0;
     std::string alias;
@@ -57,6 +57,7 @@ struct NativeQueryInput {
     std::vector<uint32_t> infer_numeric_columns;
     std::optional<NativeQueryGenerator> generator;
     bool lateral = false; // v24: derived input may capture its legal left prefix.
+    uint32_t loop = 0; // v26: symbolic recursive UNION owner, never a query edge.
 };
 enum class NativeQuerySubqueryKind { Scalar, Exists, Any, All };
 struct NativeQuerySubquery {
@@ -88,6 +89,7 @@ struct NativeQueryBlock {
     std::optional<NativeQueryProjectSet> project_set;
     bool with_ties = false; // Query23: FETCH boundary peers after complete ORDER domain.
     Expression limit_expression, offset_expression; // v25: alternative to each frozen count, never a second authority.
+    bool recursive = false; // v26: UNION anchor/term with one symbolic self-reference.
 };
 // Owned query semantics handed to the fixed Binder.
 struct NativeQuery {

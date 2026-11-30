@@ -48,6 +48,8 @@ private:
     c::LogicalPlan::Ptr align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan);
     c::LogicalPlan::Ptr align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child,
             const std::vector<c::AnnotatedType> &native_targets);
+    c::LogicalPlan::Ptr recursive_set(const NativeQuery &,const NativeQueryBlock &);
+    c::LogicalPlan::Ptr recursive_input(const NativeQueryInput &);
     c::LogicalPlan::Ptr build_set(const NativeQuery &query,const NativeQueryBlock &block);
     bool offset_descriptor(const Expression &value) const;
     c::Expression::Ptr column_offset(const Expression &descriptor,const c::LogicalPlan::Attributes &input,
@@ -72,6 +74,9 @@ private:
     c::WithCTE::Definitions quantified_ctes_;
     std::set<uint32_t> building_ctes_;
     std::vector<OuterScope> outer_;
+    struct RecursiveScope {uint32_t descriptor;int64_t id;c::LogicalPlan::Attributes output;};
+    std::vector<RecursiveScope> recursive_scopes_;
+    std::optional<int64_t> recursive_definition_id_;
     c::LogicalPlan::Attributes quantified_output_;
     const NativeQuery *query_=nullptr;
     uint32_t block_id_=0;

@@ -227,9 +227,10 @@ typedef struct QueryScope {
     struct QueryScope *native_source_owner;
     const char *cte_name;
     bool converted;
-    uint32 native_id;bool native_materialized;
+    uint32 native_id,native_loop_id;bool native_materialized,native_recursive;
     int relation_ids[257];
     struct QueryScope *children[257];
+    struct QueryScope *recursive_input[257];
 } QueryScope;
 
 typedef struct NativeSubLinkScope {SubLink *link;QueryScope *scope;} NativeSubLinkScope;
@@ -736,25 +737,33 @@ static void native_analysis_bindings(QueryScope *scope,List *relations,PlanConte
  * enter the flat owned graph, in deterministic depth-first order. */
 static QueryScope *cte_scope(QueryScope *scope,RangeTblEntry *r) {
     ListCell *cell;
-    if(r->self_reference)lemo_pg_unsupported("recursive CTE reference unsupported");
+
     for(Index level=0;level<r->ctelevelsup;++level){scope=scope->parent;if(!scope)lemo_pg_unsupported("invalid CTE scope level");}
-    foreach(cell,scope->ctes){QueryScope *body=lfirst(cell);if(!strcmp(body->cte_name,r->ctename))return body;}
+    foreach(cell,scope->ctes){QueryScope *body=lfirst(cell);if(!strcmp(body->cte_name,r->ctename)){if(r->self_reference && !body->native_recursive)lemo_pg_unsupported("invalid recursive CTE owner");return body;}}
     lemo_pg_unsupported(psprintf("unbound CTE scope: %s at level %u",r->ctename,r->ctelevelsup));return NULL;
 }
 static QueryScope *query_scope(Query *query,QueryScope *parent,int depth) {
     QueryScope *scope;ListCell *cell;int index=0;
     if(depth>=64 || list_length(query->rtable)>256 || list_length(query->cteList)>256)lemo_pg_unsupported("query scope limits");
     scope=palloc0(sizeof(*scope));scope->query=query;scope->parent=parent;
-    foreach(cell,query->cteList){CommonTableExpr *cte=lfirst(cell);QueryScope *body;
-        if(cte->cterecursive)lemo_pg_unsupported("recursive CTE definition unsupported");
+    /* Publish definition identity before descending into its term, while
+     * keeping self-reference out of the ordinary child dependency graph. */
+    if(parent)foreach(cell,parent->query->cteList){CommonTableExpr *cte=lfirst(cell);if(cte->ctequery==(Node *)query){
+        if(cte->search_clause || cte->cycle_clause)lemo_pg_unsupported("recursive SEARCH/CYCLE requires owned metadata");
+        scope->cte_name=cte->ctename;scope->native_recursive=cte->cterecursive;
+        scope->native_materialized=cte->cterecursive || cte->ctematerialized==CTEMaterializeAlways ||
+            (cte->ctematerialized==CTEMaterializeDefault && cte->cterefcount>1) || contain_volatile_functions(cte->ctequery);
+        parent->ctes=lappend(parent->ctes,scope);break;
+    }}
+    if(scope->native_recursive && (!query->setOperations || !IsA(query->setOperations,SetOperationStmt) || ((SetOperationStmt *)query->setOperations)->op!=SETOP_UNION || query->sortClause || query->limitCount || query->limitOffset))
+        lemo_pg_unsupported("recursive CTE requires an unmodified UNION anchor and term");
+    foreach(cell,query->cteList){CommonTableExpr *cte=lfirst(cell);
         if(!IsA(cte->ctequery,Query))lemo_pg_unsupported("invalid retained CTE");
-        body=query_scope((Query *)cte->ctequery,scope,depth+1);body->cte_name=cte->ctename;body->native_materialized=cte->ctematerialized==CTEMaterializeAlways ||
-            (cte->ctematerialized==CTEMaterializeDefault && cte->cterefcount>1) ||
-            contain_volatile_functions(cte->ctequery);scope->ctes=lappend(scope->ctes,body);
+        (void)query_scope((Query *)cte->ctequery,scope,depth+1);
     }
     foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);++index;
         if(r->rtekind==RTE_SUBQUERY)scope->children[index]=query_scope(r->subquery,scope,depth+1);
-        else if(r->rtekind==RTE_CTE)scope->children[index]=cte_scope(scope,r);
+        else if(r->rtekind==RTE_CTE){QueryScope *owner=cte_scope(scope,r);if(r->self_reference)scope->recursive_input[index]=owner;else scope->children[index]=owner;}
         else if(r->rtekind==RTE_FUNCTION){
             if(list_length(r->functions)!=1)lemo_pg_unsupported("ROWS FROM zip requires owned multi-generator semantics");
             (void)integer_series_call(linitial_node(RangeTblFunction,r->functions));
@@ -807,7 +816,7 @@ static Node *refresh_derived_var(Node *node,void *opaque) {
             if(r->rtekind==RTE_VALUES){
                 if(v->varattno<=0 || v->varattno>list_length(r->coltypes))lemo_pg_unsupported("invalid VALUES column");
                 v->vartype=list_nth_oid(r->coltypes,v->varattno-1);v->vartypmod=list_nth_int(r->coltypmods,v->varattno-1);v->varcollid=list_nth_oid(r->colcollations,v->varattno-1);
-            }else if(binding->children[v->varno]){Query *child=binding->children[v->varno]->query;
+            }else if(binding->children[v->varno] || binding->recursive_input[v->varno]){QueryScope *producer=binding->children[v->varno]?binding->children[v->varno]:binding->recursive_input[v->varno];Query *child=producer->query;
                 NativeOutputDeclaration declaration=native_output_declaration(child,get_tle_by_resno(child->targetList,v->varattno));
                 v->vartype=declaration.type;v->vartypmod=declaration.typmod;v->varcollid=declaration.collation;
             }
@@ -1390,7 +1399,14 @@ typedef struct NativeComposeBuild {
     PlanContext *context;
     LemoPgNativeBlock blocks[128];
     uint32 count;
+    List *recursive_inputs;
 } NativeComposeBuild;
+typedef struct NativeRecursiveInput {LemoPgNativeInput *input;QueryScope *owner;} NativeRecursiveInput;
+static void native_bind_recursive_inputs(NativeComposeBuild *build){
+    ListCell *cell;foreach(cell,build->recursive_inputs){NativeRecursiveInput *item=lfirst(cell);uint32 loop=item->owner->native_loop_id;
+        if(!loop || loop>build->count || !build->blocks[loop-1].recursive)lemo_pg_unsupported("unbound native recursive working table");item->input->loop=loop;
+    }
+}
 static LemoPgField native_field(Oid oid,int32 typmod,uint32 position,bool hint) {
     LemoPgField field;memset(&field,0,sizeof(field));field.id=position;field.type=owned_type(oid);field.nullable=1;field.name=psprintf("__pg_col_%u",position);
     if(oid==NUMERICOID){if(typmod<VARHDRSZ){if(!hint)native_unsupported("numeric_output_typmod","native scoped NUMERIC output requires a fixed typmod");typmod=((38<<16)|0)+VARHDRSZ;}typmod-=VARHDRSZ;field.precision=(typmod>>16)&65535;field.scale=typmod&2047;}
@@ -1462,10 +1478,9 @@ static uint32 native_append_block(NativeComposeBuild *build,LemoPgNativeBlock *b
 static void native_scope_permissions(QueryScope *scope,List **seen) {
     ListCell *cell;if(list_member_ptr(*seen,scope))return;*seen=lappend(*seen,scope);
     Query *q=scope->query;
-    /* hasRecursive records the WITH keyword, not a self-reference. query_scope
-     * has already rejected recursive definitions and self-referencing RTEs,
-     * including unused definitions; PG orders acyclic forward dependencies. */
-    if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->rowMarks || q->resultRelation)native_unsupported("unsupported_statement","native composition requires nonrecursive read-only SELECT scopes");
+    /* hasRecursive records the keyword. query_scope preserves a finite
+     * dependency graph and exports validated self-references as symbols. */
+    if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->rowMarks || q->resultRelation)native_unsupported("unsupported_statement","native composition requires read-only SELECT scopes");
     {uint32 phase;(void)native_target_series(q,&phase);}
     if(q->hasRowSecurity)native_unsupported("unsupported_security","native row security is not supported");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);
@@ -1557,7 +1572,7 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
     if(q->setOperations){
         uint32 root=native_set_value(q->setOperations,scope,build);block=build->blocks[root-1];
         for(int i=1;i<257;++i)context->relation_ids[i]=1;
-        native_block_terminal(q,context,&block);block.materialized=scope->native_materialized;build->blocks[root-1]=block;scope->native_id=root;
+        native_block_terminal(q,context,&block);block.materialized=scope->native_materialized;block.recursive=scope->native_recursive;build->blocks[root-1]=block;scope->native_id=root;if(scope->native_recursive)scope->native_loop_id=root;
         if(context->native_analysis && (context->native_set_probe_scope==scope || context->observation_scope==scope)){
             LemoPgNativeBlock probe;memset(&probe,0,sizeof(probe));
             LemoPgNativeInput *input=palloc0(sizeof(*input));input->query=root;input->alias="set_type_probe";input->fields=block.outputs;input->schema=block.schema;
@@ -1587,6 +1602,11 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
             else if(r->rtekind==RTE_VALUES)native_values_input(r,context,a);
             else if(r->rtekind==RTE_FUNCTION){if(list_length(r->functions)!=1)native_unsupported("unsupported_source","ROWS FROM zip unsupported");FuncExpr *function=integer_series_call(linitial_node(RangeTblFunction,r->functions));a->kind=2;a->generator=native_generator_value(function,context,r->funcordinality);a->fields=r->funcordinality?2:1;LemoPgField *fields=palloc0(sizeof(*fields)*a->fields);fields[0]=native_field(function->funcresulttype,-1,1,false);fields[0].nullable=0;if(r->funcordinality){fields[1]=native_field(INT8OID,-1,2,false);fields[1].nullable=0;}a->schema=fields;}
 
+            else if(scope->recursive_input[index]) {
+                a->kind=3;a->fields=list_length(r->coltypes);LemoPgField *fields=palloc0(sizeof(*fields)*a->fields);
+                for(uint32 col=0;col<a->fields;++col)fields[col]=native_field(list_nth_oid(r->coltypes,col),list_nth_int(r->coltypmods,col),col+1,context->native_analysis);
+                a->schema=fields;NativeRecursiveInput *pending=palloc(sizeof(*pending));pending->input=a;pending->owner=scope->recursive_input[index];build->recursive_inputs=lappend(build->recursive_inputs,pending);
+            }
             else {a->query=scope->children[index]->native_id;a->fields=build->blocks[a->query-1].outputs;a->schema=build->blocks[a->query-1].schema;}++slot;}
         block.inputs=inputs;block.input=in;block.schema=native_target_fields(q,&block.outputs,context->native_analysis);block.aggregation=q->hasAggs || q->groupClause || q->groupingSets || q->havingQual;block.distinct=q->distinctClause!=NIL && !q->hasDistinctOn;block.materialized=scope->native_materialized;
         if(context->native_series_node){LemoPgNativeProjectSet *set=palloc0(sizeof(*set));set->generator=*native_generator_value(context->native_series_node,context,false);set->phase=series_phase;block.project_set=set;}
@@ -1618,7 +1638,7 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
     context->native_series_node=saved_series;context->scope=saved_scope;memcpy(context->relation_ids,saved,sizeof(saved));return scope->native_id;
 }
 static bool native_needs_lexical_graph(QueryScope *scope,List **seen){
-    if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);if(scope->native_sublinks || scope->native_materialized)return true;ListCell *cell;
+    if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);if(scope->native_sublinks || scope->native_materialized || scope->native_recursive)return true;ListCell *cell;
     foreach(cell,scope->query->rtable)if(((RangeTblEntry *)lfirst(cell))->lateral)return true;
     foreach(cell,scope->ctes)if(native_needs_lexical_graph(lfirst(cell),seen))return true;
     for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i] && native_needs_lexical_graph(scope->children[i],seen))return true;return false;
@@ -1638,6 +1658,8 @@ static bool native_refresh_sublink(Node *node,void *opaque){
 static void native_scope_parents(QueryScope *scope,NativeComposeBuild *build,List **seen){
     if(list_member_ptr(*seen,scope))return;*seen=lappend(*seen,scope);ListCell *cell;
     if(scope->parent && scope->native_id)build->blocks[scope->native_id-1].parent=scope->parent->native_id;
+    if(scope->native_loop_id && scope->native_loop_id!=scope->native_id)
+        build->blocks[scope->native_loop_id-1].parent=scope->native_id; // Analysis-only set observer owns this definition.
     foreach(cell,scope->ctes)native_scope_parents(lfirst(cell),build,seen);
     for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i])native_scope_parents(scope->children[i],build,seen);
     foreach(cell,scope->native_sublinks)native_scope_parents(((NativeSubLinkScope *)lfirst(cell))->scope,build,seen);
@@ -1646,7 +1668,7 @@ static void *native_composition_value(Query *query,PlanContext *context,List *se
     QueryScope *scope=query_scope(query,NULL,0);List *relations=NIL,*seen=NIL;native_collect_sublinks(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)query,NULL);
     seen=NIL;scope_relations(scope,&relations,&seen);get_bindings(relations,seeds,context);
     NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_needs_lexical_graph(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=1;
+    uint32 root=native_scope_value(scope,&build);native_bind_recursive_inputs(&build);seen=NIL;bool sublinks=native_needs_lexical_graph(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery out;memset(&out,0,sizeof(out));out.sources=context->sources;out.bindings=context->bindings;out.native_blocks=build.count;out.native_root=root;out.native_block=build.blocks;seen=NIL;out.native_binder_values=native_has_binder_values(scope,&seen);out.native_binder_types=1;
     LemoPgError error;void *result=lemo_pg_adapt_native_query(&out,&error);if(!result)lemo_pg_abi_error(&error);return result;
 }
 /* Native preparation assembles PG metadata from the public Binder response. */
@@ -1756,7 +1778,7 @@ static void native_prepare_values_rte(ParseState *pstate,QueryScope *scope,Range
     ListCell *rowcell;foreach(rowcell,r->values_lists){List *row=lfirst(rowcell);for(uint32 i=0;i<input.fields;++i)list_nth_cell(row,i)->ptr_value=native_declared_boundary(pstate,list_nth(row,i),&fields[i]);}
 }
 static void native_reset_scope_ids(QueryScope *scope,List **seen){
-    if(list_member_ptr(*seen,scope))return;*seen=lappend(*seen,scope);scope->native_id=0;ListCell *cell;foreach(cell,scope->native_sublinks)native_reset_scope_ids(((NativeSubLinkScope *)lfirst(cell))->scope,seen);foreach(cell,scope->ctes)native_reset_scope_ids(lfirst(cell),seen);for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i])native_reset_scope_ids(scope->children[i],seen);
+    if(list_member_ptr(*seen,scope))return;*seen=lappend(*seen,scope);scope->native_id=0;scope->native_loop_id=0;ListCell *cell;foreach(cell,scope->native_sublinks)native_reset_scope_ids(((NativeSubLinkScope *)lfirst(cell))->scope,seen);foreach(cell,scope->ctes)native_reset_scope_ids(lfirst(cell),seen);for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i])native_reset_scope_ids(scope->children[i],seen);
 }
 static void *native_describe_scope(QueryScope *scope,PlanContext *context,bool observe){
     const uint64 startup_begin=lemo_pg_startup_clock_ns();
@@ -1764,7 +1786,7 @@ static void *native_describe_scope(QueryScope *scope,PlanContext *context,bool o
     List *relations=NIL,*seen=NIL;native_refresh_scope_bindings(scope,&seen);seen=NIL;native_scope_permissions(scope,&seen);native_parameter((Node *)scope->query,NULL);seen=NIL;scope_relations(scope,&relations,&seen);native_analysis_bindings(scope,relations,context);
     context->validating=true;context->native_analysis=true;context->observation_scope=observe?observed_scope:NULL;
     seen=NIL;native_reset_scope_ids(scope,&seen);NativeComposeBuild build;memset(&build,0,sizeof(build));build.context=context;
-    uint32 root=native_scope_value(scope,&build);seen=NIL;bool sublinks=native_needs_lexical_graph(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;
+    uint32 root=native_scope_value(scope,&build);native_bind_recursive_inputs(&build);seen=NIL;bool sublinks=native_needs_lexical_graph(scope,&seen);seen=NIL;if(sublinks)native_scope_parents(scope,&build,&seen);LemoPgQuery query;memset(&query,0,sizeof(query));query.sources=context->sources;query.bindings=context->bindings;query.native_blocks=build.count;query.native_root=root;query.native_block=build.blocks;seen=NIL;query.native_binder_values=native_has_binder_values(scope,&seen);query.native_binder_types=1;
     void *result=lemo_pg_describe_native(&query);
     lemo_pg_startup_phase("frontend.describe_scope",startup_begin,query.sources,query.native_blocks);return result;
 }
@@ -1890,13 +1912,26 @@ static void native_prepare_scope(ParseState *pstate,QueryScope *scope){
     Query *updated=query_tree_mutator(query,refresh_derived_var,scope,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);*query=*updated;native_relink_scope_queries(scope);
     updated=query_tree_mutator(query,native_expand_join_alias,scope,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);*query=*updated;native_relink_scope_queries(scope);
     native_refresh_cte_declarations(scope);
-    if(query->setOperations){native_prepare_set_types(pstate,scope,query->setOperations);SetOperationStmt *set=(SetOperationStmt *)query->setOperations;uint32 col=0;foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry->resjunk)continue;if(!IsA(entry->expr,Var))native_unsupported("analysis_set_output","native set output must be positional");Var *v=(Var *)entry->expr;v->vartype=list_nth_oid(set->colTypes,col);v->vartypmod=list_nth_int(set->colTypmods,col);v->varcollid=list_nth_oid(set->colCollations,col++);}}
+    if(query->setOperations && !scope->native_recursive){native_prepare_set_types(pstate,scope,query->setOperations);SetOperationStmt *set=(SetOperationStmt *)query->setOperations;uint32 col=0;foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry->resjunk)continue;if(!IsA(entry->expr,Var))native_unsupported("analysis_set_output","native set output must be positional");Var *v=(Var *)entry->expr;v->vartype=list_nth_oid(set->colTypes,col);v->vartypmod=list_nth_int(set->colTypmods,col);v->varcollid=list_nth_oid(set->colCollations,col++);}}
     PlanContext context;memset(&context,0,sizeof(context));uint32 outputs=0;foreach(cell,query->targetList)if(!((TargetEntry *)lfirst(cell))->resjunk)++outputs;LemoPgField *fields=palloc0(sizeof(*fields)*outputs);void *volatile result=native_describe_scope(scope,&context,true);
     PG_TRY();{
         if(!sublinks || scope==lexical_root)native_read_scope_fields(result,query,outputs,fields);
         for(uint32 i=0;i<lemo_pg_native_analysis_expression_count(result);++i){LemoPgField field;const char *kernel=NULL;int public_type=0;if(!lemo_pg_native_analysis_expression(result,i,&field,&kernel,&public_type))lemo_pg_unsupported("native expression analysis response");ListCell *item;foreach(item,context.observations){NativeObservation *observation=lfirst(item);if(observation->id==field.id){observation->field=field;observation->public_type=public_type!=0;observation->kernel_type=pstrdup(kernel);}}}
     }PG_FINALLY();{lemo_pg_native_analysis_result_free(result);}PG_END_TRY();
     if(sublinks && scope!=lexical_root){uint32 position=0;foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);if(target->resjunk)continue;NativeObservation *found=NULL;ListCell *item;foreach(item,context.observations){NativeObservation *candidate=lfirst(item);if(candidate->node==(Node *)target->expr){found=candidate;break;}}if(!found)native_unsupported("missing_subquery_observation",psprintf("native scoped output %u has no Binder observation",position+1));if(!found->public_type && !native_sum_public_boundary((Node *)target->expr,found->kernel_type,&found->field))native_unsupported("unsupported_subquery_public_type",psprintf("native scoped output %u type %s needs an explicit public CAST",position+1,found->kernel_type?found->kernel_type:"unknown"));fields[position++]=found->field;}}
+    if(scope->native_recursive) {
+        // Full-graph RecursiveCTENode analysis owns the anchor type. A partial
+        // ordinary set probe would infer a two-sided common type or remove the
+        // work-table use site; neither represents the recursive computation.
+        SetOperationStmt *set=(SetOperationStmt *)query->setOperations;
+        set->colTypes=NIL;set->colTypmods=NIL;set->colCollations=NIL;
+        for(uint32 col=0;col<outputs;++col){Oid oid=lemo_pg_output_type(fields[col].type);int32 typmod=native_field_typmod(&fields[col]);Oid collation=fields[col].type==3?C_COLLATION_OID:InvalidOid;
+            set->colTypes=lappend_oid(set->colTypes,oid);set->colTypmods=lappend_int(set->colTypmods,typmod);set->colCollations=lappend_oid(set->colCollations,collation);
+        }
+        uint32 col=0;foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry->resjunk)continue;
+            if(IsA(entry->expr,Var)){Var *var=(Var *)entry->expr;var->vartype=list_nth_oid(set->colTypes,col);var->vartypmod=list_nth_int(set->colTypmods,col);var->varcollid=list_nth_oid(set->colCollations,col);}++col;
+        }
+    }
     uint32 public_index=0;foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry->resjunk)continue;
         if(fields[public_index++].type==1 && native_unbounded_numeric_parameter((Node *)entry->expr,NULL))
             native_unsupported("numeric_output_typmod","native NUMERIC parameter output requires an explicit fixed typmod cast");}
