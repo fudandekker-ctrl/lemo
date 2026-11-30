@@ -2847,13 +2847,14 @@ void ordered_quantified_lp_ingress(d::Connection &connection) {
     BoundExpression keep{ExpressionKind::Or,{TypeKind::Boolean},true};
     keep.children={comparison_expression("=",field,std::make_shared<const BoundExpression>(outer)),std::make_shared<const BoundExpression>(null_row)};
     correlated.native_blocks[0].filter=std::make_shared<const BoundExpression>(keep);
-    for(const auto &operation:std::vector<std::string>{"<","<=",">",">="})for(bool all:{false,true})for(bool computed:{false,true}) {
+    for(const auto &operation:std::vector<std::string>{"<","<=",">",">="})for(bool all:{false,true})for(bool computed:{false,true})for(bool mixed:{false,true}) {
         auto query=correlated;query.native_blocks[1].subqueries[0].kind=all?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any;
         auto test=std::make_shared<BoundExpression>(*query.native_blocks[1].subqueries[0].test);test->name=operation;test->children[0]=field;
         if(computed) {
             BoundExpression total{ExpressionKind::Coalesce,{TypeKind::BigInt},false};total.children={field,integer_expression(2)};
             test->children[0]=std::make_shared<const BoundExpression>(total);
         }
+        if(mixed)test->children[0]=cast_expression(test->children[0],{TypeKind::Double});
         query.native_blocks[1].subqueries[0].test=test;
         const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
         const auto owner=planning_cast<const c::Project>(plan)->child()->output()[0];
@@ -2868,9 +2869,12 @@ void ordered_quantified_lp_ingress(d::Connection &connection) {
         const auto project=planning_cast<const c::Project>(in->query()->plan());
         const auto predicate=planning_cast<const c::Alias>(project->project_list()[0])->child();
         auto comparison=predicate;if(all)comparison=planning_cast<const c::Not>(comparison)->child();
-        check(planning_cast<const c::BinaryComparison>(comparison) &&
-            bool(planning_cast<const c::Coalesce>(comparison->children()[0]))==computed,
-            "correlated ordered comparison retains its original scalar inside the row predicate");
+        const auto binary=planning_cast<const c::BinaryComparison>(comparison);
+        check(bool(binary),"correlated ordered predicate remains a standard comparison");
+        const auto lhs_cast=planning_cast<const c::Cast>(binary->left());
+        check(bool(lhs_cast)==mixed && bool(planning_cast<const c::Cast>(binary->right()))==mixed &&
+            bool(planning_cast<const c::Coalesce>(lhs_cast?lhs_cast->child():binary->left()))==computed,
+            "correlated ordered comparison retains its scalar and native mixed-type conversion");
         check(!plan->exists([](const c::LogicalPlan::Ptr &node){return bool(planning_cast<const c::WithCTE>(node));}),
             "correlated RHS never acquires the uncorrelated materialized summary");
         c::Expression::Ptr filter;
@@ -2896,7 +2900,8 @@ void ordered_quantified_lp_ingress(d::Connection &connection) {
                 c::Expression::Ptr formula=compiler.bind_in(planning_node<c::In>(in->values()[0],candidates));
                 if(all)formula=planning_node<c::Not>(formula);
                 const auto actual=compiler.evaluate_constant(formula);const auto value=owner_value?std::to_string(*owner_value):"NULL::BIGINT";
-                const auto lhs=computed?"coalesce("+value+",2::BIGINT)":value;
+                auto lhs=computed?"coalesce("+value+",2::BIGINT)":value;
+                if(mixed)lhs="CAST("+lhs+" AS DOUBLE)";
                 auto oracle=connection.Query("SELECT "+lhs+" "+operation+(all?" ALL(":" ANY(")+"SELECT n FROM ("+bag.sql+") r(n) WHERE n="+value+" OR n IS NULL)");
                 check(!oracle->HasError(),"independent correlated ordered-quantifier oracle binds");const auto expected=oracle->Fetch()->GetValue(0,0);
                 check(actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.GetValue<bool>()==expected.GetValue<bool>()),
@@ -2914,10 +2919,14 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
         BoundExpression node{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};node.name=value;
         return std::make_shared<const BoundExpression>(std::move(node));
     };
-    const auto make_query=[](bool all,Expression left,bool owner=false) {
+    const auto make_query=[](bool all,Expression left,bool owner=false,bool rhs_double=false) {
         auto query=test::scan_query_fixture("total_leaf_quantified",TableDefinition({},{{1,"n",{TypeKind::BigInt},true}}));
         auto rhs=query.native_blocks[0];rhs.parent=2;
-        BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},true};slot.name="__cspark_native_subquery_column";slot.integer=1;
+        if(rhs_double) {
+            rhs.projections[0].expression=cast_expression(rhs.projections[0].expression,{TypeKind::Double});
+            rhs.output_schema[0].type={TypeKind::Double};
+        }
+        BoundExpression slot{ExpressionKind::Scalar,rhs_double?DataType{TypeKind::Double}:DataType{TypeKind::BigInt},true};slot.name="__cspark_native_subquery_column";slot.integer=1;
         NativeQueryBlock root;
         if(owner){root.inputs=rhs.inputs;root.joins=rhs.joins;root.join_root=rhs.join_root;}
         root.subqueries={{all?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any,1,
@@ -2934,8 +2943,8 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
         {"VALUES (2::BIGINT),(NULL::BIGINT)",{2,std::nullopt},-1,-1},
         {"VALUES (3::BIGINT),(NULL::BIGINT)",{3,std::nullopt},1,0},
         {"VALUES (2::BIGINT),(3::BIGINT),(2::BIGINT)",{2,3,2},1,0}};
-    for(bool all:{false,true})for(bool null_left:{false,true})for(bool owner:{false,true})for(bool computed:{false,true}) {
-        auto query=make_query(all,null_left?null_expression({TypeKind::BigInt}):integer_expression(2),owner);
+    for(bool all:{false,true})for(bool null_left:{false,true})for(bool owner:{false,true})for(bool computed:{false,true})for(int mixed:{0,1,2}) {
+        auto query=make_query(all,null_left?null_expression({TypeKind::BigInt}):integer_expression(2),owner,mixed==2);
         if(owner)query.native_blocks[1].subqueries[0].test=comparison_expression(all?"=":"<>",
             bind_column(1,query.native_blocks[1].inputs[0].alias,query.native_blocks[1].inputs[0].schema,"n"),
             query.native_blocks[1].subqueries[0].test->children[1]);
@@ -2943,6 +2952,11 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
             auto test=std::make_shared<BoundExpression>(*query.native_blocks[1].subqueries[0].test);
             BoundExpression total{ExpressionKind::Coalesce,{TypeKind::BigInt},false};total.children={test->children[0],integer_expression(2)};
             test->children[0]=std::make_shared<const BoundExpression>(total);query.native_blocks[1].subqueries[0].test=test;
+        }
+        if(mixed==1) {
+            auto test=std::make_shared<BoundExpression>(*query.native_blocks[1].subqueries[0].test);
+            test->children[0]=cast_expression(test->children[0],{TypeKind::Double});
+            query.native_blocks[1].subqueries[0].test=test;
         }
         const auto plan=admitted_scalar_query(connection,query);
         auto value=planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
@@ -2954,8 +2968,13 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
         // Both <> ANY and = ALL quantify NOT(EqualTo); ALL adds an outer NOT.
         const auto not_equal=planning_cast<const c::Not>(predicate);check(bool(not_equal),"direct quantifier retains its row negation");
         const auto equal=planning_cast<const c::EqualTo>(not_equal->child());
-        check(equal && !planning_cast<const c::Cast>(equal->left()) && !planning_cast<const c::Cast>(equal->right()),
-            "direct Boolean projection preserves the original same-type comparison without casts");
+        check(bool(equal),"direct Boolean projection keeps standard equality");
+        const auto comparison_type=mixed?d::LogicalType::DOUBLE:d::LogicalType::BIGINT;
+        check(equal->left()->data_type()==comparison_type && equal->right()->data_type()==comparison_type,
+            "direct mixed comparison preserves native ANY common type on both operands");
+        check(bool(planning_cast<const c::Cast>(equal->left()))==bool(mixed) &&
+            bool(planning_cast<const c::Cast>(equal->right()))==(mixed==1),
+            "native comparison casts occur on the required lexical side");
         check(in->query()->outer_attrs().size()==size_t(owner),"only an actual owner field becomes a capture");
         if(owner) {
             const auto field=planning_cast<const c::Project>(plan)->child()->output()[0];
@@ -2965,7 +2984,8 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
             }),"direct owner scalar retains its lexical captured ExprId");
         }
         if(computed) {
-            const auto coalesce=planning_cast<const c::Coalesce>(equal->left());
+            const auto left_cast=planning_cast<const c::Cast>(equal->left());
+            const auto coalesce=planning_cast<const c::Coalesce>(left_cast?left_cast->child():equal->left());
             check(coalesce && coalesce->children().size()==2,"native-proven total computation remains inside the standard row predicate");
             auto original=coalesce->transform([](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr> {
                 if(const auto capture=planning_cast<const c::OuterReference>(node))return capture->to_attribute();
@@ -2977,6 +2997,19 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
             check(proof.consistent && !proof.volatile_expression && !proof.can_throw,
                 "accepted computed quantifier LHS has actual total deterministic native proof");
         }
+        for(const auto &operand:c::Expression::Children{equal->left(),equal->right()}) {
+            if(!planning_cast<const c::Cast>(operand))continue;
+            const auto original=operand->transform([](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr> {
+                if(const auto capture=planning_cast<const c::OuterReference>(node))return capture->to_attribute();
+                return {};
+            });
+            auto fields=planning_cast<const c::Project>(plan)->child()->output();
+            const auto rhs_fields=projected->child()->output();fields.insert(fields.end(),rhs_fields.begin(),rhs_fields.end());
+            const auto native=CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(original);
+            const auto proof=native_expression_properties(*native);
+            check(proof.consistent && !proof.volatile_expression && !proof.can_throw,
+                "each accepted original or inserted comparison cast has actual native total proof");
+        }
         const auto rhs=projected->child()->output()[0];
         for(const auto &bag:bags) {
             c::Expression::Children candidates;
@@ -2984,7 +3017,8 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
                 if(owner && planning_cast<const c::OuterReference>(node))
                     return planning_node<c::Literal>(null_left?d::Value(d::LogicalType::BIGINT):d::Value::BIGINT(2));
                 const auto field=planning_cast<const c::AttributeReference>(node);
-                if(field && field->expr_id()==rhs->expr_id())return planning_node<c::Literal>(row?d::Value::BIGINT(*row):d::Value(d::LogicalType::BIGINT));
+                if(field && field->expr_id()==rhs->expr_id())return planning_node<c::Literal>(
+                    row?(mixed==2?d::Value::DOUBLE(double(*row)):d::Value::BIGINT(*row)):d::Value(rhs->data_type()));
                 return {};
             }));
             CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
@@ -2995,18 +3029,56 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
             check(expected<0?actual.IsNull():!actual.IsNull() && actual.GetValue<bool>()==bool(expected),
                 "direct formula retains independent NULL, duplicate and empty-bag truth values");
             const auto original=std::string(null_left?"NULL::BIGINT":"2::BIGINT");
-            const auto lhs=computed?"coalesce("+original+",2::BIGINT)":original;
-            auto oracle=connection.Query("SELECT "+lhs+(all?" = ALL(":" <> ANY(")+bag.sql+")");
+            auto lhs=computed?"coalesce("+original+",2::BIGINT)":original;
+            if(mixed==1)lhs="CAST("+lhs+" AS DOUBLE)";
+            const auto rhs_sql=mixed==2?"SELECT CAST(n AS DOUBLE) FROM ("+std::string(bag.sql)+") r(n)":std::string(bag.sql);
+            auto oracle=connection.Query("SELECT "+lhs+(all?" = ALL(":" <> ANY(")+rhs_sql+")");
             check(!oracle->HasError(),"independent native direct quantifier oracle binds");const auto reference=oracle->Fetch()->GetValue(0,0);
             check(actual.IsNull()==reference.IsNull() && (actual.IsNull() || actual.GetValue<bool>()==reference.GetValue<bool>()),
                 "constructed Boolean formula matches original native quantified comparison");
         }
         rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"subquery");
     }
+    // Native ANY chooses DOUBLE here: the BIGINT value rounds at 2^53.
+    // A total conversion need not be injective; preserve DuckDB's actual
+    // comparison domain rather than comparing the original integers.
+    for(bool all:{false,true}) {
+        auto query=make_query(all,integer_expression(INT64_C(9007199254740993)),false,true);
+        const auto plan=admitted_scalar_query(connection,query);
+        auto expression=planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+        if(all)expression=planning_cast<const c::Not>(expression)->child();
+        const auto in=planning_cast<const c::InSubquery>(expression);
+        const auto project=planning_cast<const c::Project>(in->query()->plan());
+        const auto row=planning_cast<const c::Alias>(project->project_list()[0])->child()->transform(
+            [&](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr> {
+                const auto field=planning_cast<const c::AttributeReference>(node);
+                if(field && field->expr_id()==project->child()->output()[0]->expr_id())
+                    return planning_node<c::Literal>(d::Value::DOUBLE(9007199254740992.0));
+                return {};
+            });
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+        c::Expression::Ptr formula=compiler.bind_in(planning_node<c::In>(in->values()[0],c::Expression::Children{row}));
+        if(all)formula=planning_node<c::Not>(formula);
+        const auto actual=compiler.evaluate_constant(formula);
+        auto oracle=connection.Query(std::string("SELECT 9007199254740993::BIGINT")+
+            (all?" = ALL(":" <> ANY(")+"SELECT 9007199254740992::DOUBLE)");
+        check(!oracle->HasError(),"independent precision-boundary quantifier binds");
+        const auto expected=oracle->Fetch()->GetValue(0,0);
+        check(!actual.IsNull() && actual.GetValue<bool>()==all && !expected.IsNull() && expected.GetValue<bool>()==all,
+            "mixed quantifier preserves native rounding at the DOUBLE integer precision boundary");
+        auto decimal=make_query(all,integer_expression(2));
+        auto &rhs=decimal.native_blocks[0];
+        rhs.projections[0].expression=cast_expression(rhs.projections[0].expression,{TypeKind::Decimal,38,37});
+        rhs.output_schema[0].type={TypeKind::Decimal,38,37};
+        auto test=std::make_shared<BoundExpression>(*decimal.native_blocks[1].subqueries[0].test);
+        auto slot=std::make_shared<BoundExpression>(*test->children[1]);slot->type={TypeKind::Decimal,38,37};
+        test->children[1]=slot;decimal.native_blocks[1].subqueries[0].test=test;
+        rejects([&]{(void)build_catalyst_query(connection,decimal);},"direct quantified comparison requires");
+    }
     for(bool all:{false,true}) {
         BoundExpression failing{ExpressionKind::Scalar,{TypeKind::BigInt},true};failing.name="abs";failing.children={integer_expression(INT64_MIN)};
         for(const auto &left:std::vector<Expression>{std::make_shared<const BoundExpression>(failing),
-                cast_expression(integer_expression(2),{TypeKind::Double}),cast_expression(text("bad"),{TypeKind::BigInt})})
+                text("bad"),cast_expression(text("bad"),{TypeKind::BigInt})})
             rejects([&]{(void)build_catalyst_query(connection,make_query(all,left));},"direct quantified comparison requires");
     }
 }
