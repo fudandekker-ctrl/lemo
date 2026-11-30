@@ -7933,7 +7933,7 @@ void parallel_ordinal_input_lp_ingress(d::Connection &connection) {
 }
 void scalar_project_set_lp_ingress(d::Connection &connection) {
     using Phase=NativeQueryProjectSetPhase;
-    for(const auto name:{"abs","mod","length","ascii","nested","case","cast"})
+    for(const auto name:{"abs","mod","length","ascii","nested","case","cast","text_cast"})
         for(auto phase:{Phase::BeforeGroup,Phase::BeforeWindow,Phase::AfterWindow,Phase::AfterOrder}){
             const auto query=test::scalar_project_set_query_fixture(name,phase);
             const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));

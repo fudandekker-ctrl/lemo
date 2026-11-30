@@ -158,7 +158,7 @@ static bool integer_series_argument(Node *node,bool row_arguments) {
         if(get_func_namespace(function)!=PG_CATALOG_NAMESPACE || func_volatile(function)==PROVOLATILE_VOLATILE)return false;
     }else if(IsA(node,ArrayExpr)){
         if(((ArrayExpr *)node)->multidims)return false; // Only the existing flat IN-list export can consume this.
-    }else if(!(IsA(node,RelabelType) || IsA(node,MinMaxExpr) || IsA(node,CoalesceExpr) ||
+    }else if(!(IsA(node,List) || IsA(node,RelabelType) || IsA(node,CoerceViaIO) || IsA(node,MinMaxExpr) || IsA(node,CoalesceExpr) ||
         IsA(node,NullTest) || IsA(node,BooleanTest) || IsA(node,CaseTestExpr) ||
         IsA(node,BoolExpr) || IsA(node,CaseExpr) || IsA(node,CaseWhen)))return false;
     return !expression_tree_walker(node,integer_series_argument_walker,&row_arguments);

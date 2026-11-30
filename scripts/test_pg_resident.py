@@ -6757,6 +6757,12 @@ print(json.dumps(result))
                     wire=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
                     assert wire.startswith('LEMO_NATIVE_QUERY ') and 'project_set 1' in wire,(sql,wire)
                 scalar_series_descriptors=[
+                    'SELECT generate_series(1,COALESCE(id,0)) FROM business.items',
+                    'SELECT generate_series(1,greatest(id,1)) FROM business.items',
+                    'SELECT generate_series(1,least(id,3)) FROM business.items',
+                    'SELECT generate_series(1,CASE WHEN id IN (id,1,NULL) THEN 2 ELSE 0 END) FROM business.items',
+                    'SELECT generate_series(1,CAST(label AS integer)) FROM business.items',
+                    'SELECT generate_series(1,length(CAST(id::bigint AS text))) FROM business.items',
                     'SELECT generate_series(abs(-2),abs(-5))',
                     'SELECT generate_series(1,abs(id)) FROM business.items',
                     'SELECT generate_series(1,mod(id,3)) FROM business.items',
@@ -6781,6 +6787,7 @@ print(json.dumps(result))
                     'SELECT generate_series(1,count(*)::integer) FROM business.items',
                     'SELECT generate_series(1,row_number() OVER()) FROM business.items',
                     'SELECT generate_series(1,CAST(random()*3 AS integer))',
+                    'SELECT generate_series(1,COALESCE(id,CAST(random()*3 AS integer))) FROM business.items',
                 ]:
                     rows,errors,_,_=client.query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')
                     assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)

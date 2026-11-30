@@ -54,7 +54,7 @@ int main(){
                 auto malformed=query;arithmetic=std::make_shared<BoundExpression>(*malformed.native_blocks[0].project_set->generator.end);arithmetic->children.pop_back();malformed.native_blocks[0].project_set->generator.end=arithmetic;rejects([&]{encode_native_query(malformed);});
                 auto outside=query;arithmetic=std::make_shared<BoundExpression>(*outside.native_blocks[0].project_set->generator.end);auto column=std::make_shared<BoundExpression>(*arithmetic->children[0]);column->relation_id=2;arithmetic->children[0]=column;outside.native_blocks[0].project_set->generator.end=arithmetic;rejects([&]{encode_native_query(outside);});
             }
-        for(const auto name:{"abs","mod","length","ascii","nested","case","cast"}){
+        for(const auto name:{"abs","mod","length","ascii","nested","case","cast","text_cast"}){
             const auto query=test::scalar_project_set_query_fixture(name);const auto wire=encode_native_query(query);
             check(encode_native_query(decode_native_query(wire))==wire);
             auto unknown=query;BoundExpression call{ExpressionKind::Scalar,query.native_blocks[0].project_set->generator.type,true};call.name="random";

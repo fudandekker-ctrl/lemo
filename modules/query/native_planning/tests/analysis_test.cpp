@@ -97,7 +97,7 @@ void parallel_ordinal_input_analysis() {
     }
 }
 void scalar_project_set_analysis() {
-    for(const auto name:{"abs","mod","length","ascii","nested","case","cast"}){
+    for(const auto name:{"abs","mod","length","ascii","nested","case","cast","text_cast"}){
         auto query=test::scalar_project_set_query_fixture(name);const auto type=query.native_blocks[0].project_set->generator.type;query.native_analysis_only=true;
         const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis({query})),{});
         require(result.fields.size()==1 && result.fields[0].type.kernel_type==(type.kind==TypeKind::Integer?"INTEGER":"BIGINT"),"generator reuses ordinary scalar types and explicit conversions");

@@ -42,11 +42,11 @@ inline NativeQuery scalar_project_set_query_fixture(const std::string &name,
     const bool text=name=="length" || name=="ascii" || name=="nested" || name=="case";
     const DataType result{text?TypeKind::Integer:TypeKind::BigInt};
     auto query=row_project_set_query_fixture(phase,result);auto &block=query.native_blocks[0];
-    const DataType input{text?TypeKind::Varchar:name=="cast"?TypeKind::Double:TypeKind::BigInt};
+    const DataType input{(text || name=="text_cast")?TypeKind::Varchar:name=="cast"?TypeKind::Double:TypeKind::BigInt};
     block.inputs[0].schema[0].type=input;query.relational->relations[0].definition.schema=block.inputs[0].schema;
     const auto key=bind_column(1,"s",block.inputs[0].schema,"k");
     const auto string=[](const std::string &value){BoundExpression e{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};e.name=value;return std::make_shared<const BoundExpression>(e);};
-    if(name=="cast")block.project_set->generator.end=cast_expression(key,result);
+    if(name=="cast" || name=="text_cast")block.project_set->generator.end=cast_expression(key,result);
     else if(name=="mod")block.project_set->generator.end=scalar_expression("mod",{key,integer_expression(3)});
     else if(name=="case"){
         BoundExpression test{ExpressionKind::IsNull,{TypeKind::Boolean},false};test.children={key};
