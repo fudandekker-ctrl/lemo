@@ -3149,4 +3149,23 @@ protected 非 final writeWithV2(BatchWrite) 的签名保留，方法在 query.ex
 
 [定义断言](../../modules/query/execution/tests/command_exec_test.cpp)用完整现有单根 V2/Unary fixture 覆盖实际继承/可见性、唯一 query、输出/属性默认、真实默认 task 单例、None/Some(null)/非 null 进度、clone 冷状态与结构 key、真实 metric 句柄/别名及 reset、mock 无 factory/commit/abort/进度变化和失败不缓存。另以只导出 V2 角色的根跨 frame/GC 保留 Session/query/progress/metrics，并核对最后根释放。C++ 全部未编译/运行；这些是源码断言，不是实际 GC/ABI、任务或写入认证，脚本文档/模块与独立静态审查分开报告。
 
-WriteToDataSourceV2Exec/V2ExistingTableWriteExec 及其他具体写 PP 尚未翻译，完整 DataWriter/CustomTaskMetric runtime 角色决策仍待处理；本增量只补齐该抽象定义，不新增 Task/Worker 协议、提交状态权威、物理数据编码或真实生产接线，四处自定义 PP 不变。
+V2ExistingTableWriteExec 已在[后续独立定义](#v2-existing-table-write-definition)补齐抽象及 run 控制流、指标发布仍 mock；WriteToDataSourceV2Exec 及其他具体写 PP 尚未翻译，完整 DataWriter/CustomTaskMetric runtime 角色决策仍待处理；本增量只补齐该抽象定义，不新增 Task/Worker 协议、提交状态权威、物理数据编码或真实生产接线，四处自定义 PP 不变。
+
+<a id="v2-existing-table-write-definition"></a>
+## V2ExistingTableWriteExec（抽象定义与 run 控制流完成，指标发布 mock）
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WriteToDataSourceV2Exec.scala:351–379 全 trait；已核同文件父 V2TableWriteExec 和已有表写的 concrete trait 组合/字段，Write.java 的 supportedCustomMetrics/reportDriverMetrics 默认、SQLMetrics.scala:151–155 createV2CustomMetric，以及 DataSourceV2Suite 的 onDataWriterCommit 分区计数消费用例。上游源码/用例仅取证、未运行；不是 driver 指标、实际表写或提交恢复已经迁移的证明。
+
+[定义](../../modules/query/execution/include/lemo/execution/datasources/v2/v2_existing_table_write_exec.hpp)直接继承 [V2TableWriteExec](#v2-table-write-definition)，保留 public 纯虚 refreshCache: Function0[Unit] 与 write: Write；回调复用既有受管 UnitFunction0，write 采用既有受管 connector Write，不换成 V1Write/BatchWrite 或裸 native callback。父 query/child、输出/属性、progress、writing task、V2 Session/result 角色与唯一根保持原合同，本抽象仍不可单独实例化。源本层 `override val customMetrics` 未带 protected，将父只读属性提升为 public；native 的 custom_metrics 覆写也保持公开，不沿用父层的 protected 可见性。
+
+**eager customMetrics**：通过受保护、构造封闭的 PreparedExisting 在 GC 分配前读取实际 write.supportedCustomMetrics 一次，再按原序逐个读取 name、实际 Session 的 SparkContext、调用现有 createV2CustomMetric，按 name 后值覆盖形成 map；空序列不访问 Context。结果用现有封闭 SQLMetricMapLease 保存，之后 lazy metrics 不重新调 provider。helper 将 concrete write 字段存为唯一 Member；具体节点的 write getter 必须观察 protected prepared_write，不另存另一份 write，重建时重新做这次 eager 捕获。这沿用 NodeFactory 的 prepare/消费构造与[原父树准备适配](#v2-table-write-definition)，不是在构造器内调用尚未初始化的派生虚字段。prepare 失败不分配半成品节点，name/context/工厂错误原样传播。
+
+现有 SQLMetrics.createV2CustomMetric 仍为明确 mock（JVM class-name/plugin 适配未提供），所以非空 supported metrics 当前在构造时失败；不能据空序列定义可用宣称非空指标已经支持，也不能为避免失败将 eager 初始化改为 lazy、静默丢指标或填假零。此定义不修改 CustomMetric/CustomTaskMetric 的公共角色，后者的 Task runtime 决策保持待决。
+
+protected 非 final run 已保留源控制流：write.toBatch 和 writeWithV2 在 try 范围内；成功或异常都调用 postDriverMetrics 一次，只有这一阶段成功后才执行 refreshCache 并返回同一 writtenRows。写失败而 post 成功时重抛原异常；两者均失败则按 Scala finally 语义由 post 异常替代原异常，不添加 suppressed/wrapper，也不重复 post。refresh 自身失败不会再触发 post。native 空 receiver 用明确异常拒绝，不产生 C++ 空指针解引用；这不是 JVM 异常 ABI 等价声明。
+
+protected 可覆写 postDriverMetrics 的签名保留，执行体在 reportDriverMetrics、metrics 名称查找/set、executionId 读取和 driver post 之前抛 definition-only；父 writeWithV2 仍整体 mock。本抽象默认 run 因而不能完成实际写入或指标发布；post mock 在 finally 内失败时会遮盖此前的 write/toBatch 错误，这是源 finally 合同的明确结果，不将其写成原写入错误已消失或提交成功。
+
+[定义断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖真实继承/字段引用、customMetrics 的父 protected/本层 public 可见性及实际公开读取、空 metrics 的 eager 单次捕获且不读 Context、后续 lazy 读取不重采、clone 重采、name→Context→工厂的非空构造失败次序，以及正常/toBatch/write/post/refresh 分支的严格日志顺序与 finally 错误优先级。夹具仅为控制流覆盖覆写 helper，提供真实不可变的已完成零列空结果；没有运行 writer/Task/commit，也没有把 null/伪空结果当完成数据。默认实际 mock 路径另检查无 report/factory/commit/abort/refresh 成功。只导出 V2 角色的 frame/GC 断言检查 write/eager map、Session/query/callback 和既有结果 backing 的持有/最后释放。
+
+上述 C++ 全部未编译/运行，不能当成 GC/ABI、成功数据写入、并发指标初始化、异常清理或真实 cache invalidation 的运行认证。脚本文档/模块与固定快照独立审查分开报告。WriteToDataSourceV2Exec、AppendData/Overwrite/Replace/Delta 等具体写 PP、实际 post、完整 DataWriter/CustomTaskMetric runtime 与四处自定义 PP 替换继续留在剩余范围，无新执行阶段/Task wire/提交或恢复权威。
