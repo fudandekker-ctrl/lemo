@@ -25,6 +25,7 @@
 #include "lemo/catalyst/connector/metric/custom_task_metric.hpp"
 #include "lemo/catalyst/connector/write/physical_write_info_impl.hpp"
 #include "lemo/catalyst/connector/write/batch_write.hpp"
+#include "lemo/catalyst/connector/write/data_writer_factory.hpp"
 #include "lemo/execution/datasources/v2/stream_writer_commit_progress.hpp"
 #include <limits>
 #include "lemo/cli/native_subquery_result.hpp"
@@ -3650,7 +3651,37 @@ void stream_writer_commit_progress_definition() {
     }
 }
 
+// DataWriterFactory.java uses Int partitionId and Long taskAttemptId, not a
+// partition-local attempt number. Definition fixture throws before any writer exists.
+void data_writer_factory_definition() {
+    using Factory = lemo::connector::DataWriterFactory;
+    using Writer = lemo::connector::DataWriter<c::InternalRow>;
+    static_assert(std::is_abstract_v<Factory> && !std::is_base_of_v<e::PlanningHeapObject, Factory>);
+    static_assert(std::is_same_v<decltype(std::declval<Factory &>().create_writer(int32_t{}, int64_t{})), std::shared_ptr<Writer>>);
+    struct Failure final : std::runtime_error { Failure() : std::runtime_error("no actual writer installed") {} };
+    struct Provider final : Factory {
+        std::shared_ptr<Writer> create_writer(int32_t partition_id, int64_t task_id) override {
+            ++calls; observed_partition = partition_id; observed_task = task_id;
+            throw Failure();
+        }
+        int calls = 0;
+        int32_t observed_partition = 0;
+        int64_t observed_task = 0;
+    } provider;
+    Factory &role = provider;
+    int calls = 0;
+    for (int32_t partition : {std::numeric_limits<int32_t>::min(), int32_t(-1), int32_t(0), std::numeric_limits<int32_t>::max()}) {
+        for (int64_t task : {std::numeric_limits<int64_t>::min(), int64_t(-1), int64_t(0), int64_t(1) << 40,
+                            std::numeric_limits<int64_t>::max()}) {
+            rejects<Failure>([&] { role.create_writer(partition, task); });
+            check(provider.calls == ++calls && provider.observed_partition == partition && provider.observed_task == task,
+                "factory dispatch preserves full signed source id widths/order and propagates provider failure");
+        }
+    }
+}
+
 void contracts(){
+    data_writer_factory_definition();
     stream_writer_commit_progress_definition();
     physical_write_info_definition();
     batch_write_definition();
