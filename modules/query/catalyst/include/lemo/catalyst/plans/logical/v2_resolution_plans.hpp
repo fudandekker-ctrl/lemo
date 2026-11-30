@@ -18,6 +18,7 @@
 #pragma once
 #include "lemo/catalyst/analysis/unresolved_plan.hpp"
 #include "lemo/catalyst/catalog/catalog_plugin.hpp"
+#include "lemo/catalyst/catalog/table_catalog.hpp"
 #include "lemo/catalyst/catalog/identifier.hpp"
 #include "lemo/catalyst/catalog/planning_native_properties.hpp"
 #include "lemo/catalyst/plans/logical/planning_native_relations.hpp"
@@ -175,6 +176,44 @@ protected:
     size_t parameter_hash() const override;
 private:
     PlanningFields<cppgc::Member<const CatalogPlugin>, std::vector<std::string>, QualifiedNative<Properties>> fields_;
+};
+// Required metadata plan for ShowColumns/ShowCreateTable, not an executable scan.
+class ResolvedTable final : public LeafNodeWithoutStats {
+    using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
+    using Fields = PlanningFields<cppgc::Member<const TableCatalog>, QualifiedNative<std::shared_ptr<const Identifier>>,
+        cppgc::Member<const Table>, StoredOutput>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; Fields fields; };
+    friend struct NodeFactory<ResolvedTable>;
+    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const TableCatalog>, std::shared_ptr<const Identifier>,
+        PlanningBorrow<const Table>, Attributes);
+public:
+    ResolvedTable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafNodeWithoutStats(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    static PlanningBorrow<const ResolvedTable> create(PlanningOwnerAccess &, PlanningBorrow<const TableCatalog>,
+        std::shared_ptr<const Identifier>, PlanningBorrow<const Table>);
+    PlanningBorrow<const TableCatalog> catalog() const { return CurrentAccess::get().local(fields_.get<0>()); }
+    const std::shared_ptr<const Identifier> &identifier() const { return fields_.get<1>().get(); }
+    PlanningBorrow<const Table> table() const { return CurrentAccess::get().local(fields_.get<2>()); }
+    Attributes output_attributes() const {
+        auto access = CurrentAccess::get(); return FieldRead<StoredOutput>::read(access, fields_.get<3>());
+    }
+    Attributes output() const override;
+    std::string name() const;
+    std::string node_name() const override { return "ResolvedTable"; }
+    std::string arg_string(size_t) const override { return name(); }
+    std::string code_arguments() const override { return arg_string(25); }
+    JsonFields json_fields() const override;
+    void Trace(cppgc::Visitor *visitor) const override { LeafNodeWithoutStats::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    Expressions expression_arguments() const override {
+        const auto attributes = output_attributes(); return {attributes.begin(), attributes.end()};
+    }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+private:
+    const Fields fields_;
 };
 class ResolvedIdentifier final : public LeafNodeWithoutStats {
 private:

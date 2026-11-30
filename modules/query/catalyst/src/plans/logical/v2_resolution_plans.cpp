@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
 namespace lemo::catalyst {
 namespace {
 std::string parts_json(const std::vector<std::string> &parts) {
@@ -70,6 +71,86 @@ size_t ResolvedNamespace::parameter_hash() const {
     auto access = CurrentAccess::get();
     size_t result = parts_hash(name_space(), access.identity_hash(catalog()));
     for (const auto &entry : metadata()) result ^= std::hash<std::string>{}(entry.first) + std::hash<std::string>{}(entry.second) + (result << 6) + (result >> 2); return result;
+}
+ResolvedTable::GCArgs ResolvedTable::prepare(PlanningOwnerAccess &access,
+        PlanningBorrow<const TableCatalog> catalog, std::shared_ptr<const Identifier> identifier,
+        PlanningBorrow<const Table> table, Attributes attributes) {
+    auto origin = capture_origin();
+    auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+    // Native TableCatalog is a role; source TableCatalog is also a CatalogPlugin.
+    if (!catalog || !access.cast<const CatalogPlugin>(catalog) || !identifier || !table)
+        throw std::invalid_argument("null or incomplete ResolvedTable dependency");
+    StoredOutput stored;
+    for (auto attribute : attributes) {
+        if (!attribute) throw std::invalid_argument("null ResolvedTable output attribute");
+        stored.push_back(access.member(attribute));
+    }
+    return {std::move(origin), std::move(children), Fields(std::make_tuple(access.member(catalog),
+        qualify_native(std::move(identifier)), access.member(table), std::move(stored)))};
+}
+PlanningBorrow<const ResolvedTable> ResolvedTable::create(PlanningOwnerAccess &, PlanningBorrow<const TableCatalog>,
+        std::shared_ptr<const Identifier>, PlanningBorrow<const Table>) {
+    throw std::logic_error("ResolvedTable.create is not implemented (definition-only translation)");
+}
+LogicalPlan::Attributes ResolvedTable::output() const {
+    auto access = CurrentAccess::get();
+    std::vector<std::string> qualifier{access.cast<const CatalogPlugin>(catalog())->name()};
+    const auto &name_space = identifier()->name_space();
+    qualifier.insert(qualifier.end(), name_space.begin(), name_space.end());
+    qualifier.push_back(identifier()->name());
+    Attributes attributes;
+    for (auto attribute : output_attributes()) attributes.push_back(attribute->with_qualifier(qualifier));
+    return attributes;
+}
+std::string ResolvedTable::name() const {
+    // CatalogV2Implicits.MultipartIdentifierHelper.quoted -> quoteIfNeeded.
+    const auto quoted = [](const std::string &part) {
+        const auto letter = [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };
+        bool valid = !part.empty() && letter(part[0]);
+        for (unsigned char c : part) valid = valid && (letter(c) || (c >= '0' && c <= '9'));
+        if (valid) return part;
+        std::string result = "`";
+        for (char c : part) { result += c; if (c == '`') result += c; }
+        return result + '`';
+    };
+    auto result = quoted(CurrentAccess::get().cast<const CatalogPlugin>(catalog())->name());
+    for (const auto &part : identifier()->name_space()) result += '.' + quoted(part);
+    return result + '.' + quoted(identifier()->name());
+}
+ResolvedTable::JsonFields ResolvedTable::json_fields() const {
+    std::string attributes = "[";
+    for (auto attribute : output_attributes()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->to_json(); }
+    return {{"catalog", quote_json(CurrentAccess::get().cast<const CatalogPlugin>(catalog())->name())},
+        {"identifier", quote_json(identifier()->to_string())}, {"table", quote_json(table()->name())}, {"outputAttributes", attributes + ']'}};
+}
+LogicalPlan::Ptr ResolvedTable::copy_with_children(Children children) const {
+    leaf_fields(children.empty());
+    auto access = CurrentAccess::get();
+    return NodeFactory<ResolvedTable>::make(access, catalog(), identifier(), table(), output_attributes());
+}
+LogicalPlan::Ptr ResolvedTable::copy_with_expressions(Expressions expressions) const {
+    ExpressionFieldRewriter rewrite(expressions);
+    auto attributes = rewrite.rewrite(output_attributes());
+    rewrite.require_consumed();
+    auto access = CurrentAccess::get();
+    return NodeFactory<ResolvedTable>::make(access, catalog(), identifier(), table(), std::move(attributes));
+}
+bool ResolvedTable::same_parameters(const LogicalPlan &plan) const {
+    const auto &other = static_cast<const ResolvedTable &>(plan);
+    auto access = CurrentAccess::get();
+    if (!access.same_identity(catalog(), other.catalog()) || !identifier()->equals(*other.identifier()) ||
+            !access.same_identity(table(), other.table())) return false;
+    const auto ours = output_attributes(), theirs = other.output_attributes();
+    if (ours.size() != theirs.size()) return false;
+    for (size_t i = 0; i < ours.size(); ++i) if (!ours[i]->fast_equals(*theirs[i])) return false;
+    return true;
+}
+size_t ResolvedTable::parameter_hash() const {
+    auto access = CurrentAccess::get();
+    size_t hash = access.identity_hash(catalog()) * 31 + identifier()->hash_code();
+    hash = hash * 31 + access.identity_hash(table());
+    for (auto attribute : output_attributes()) hash = hash * 31 + attribute->hash_code();
+    return hash;
 }
 ResolvedIdentifier::GCArgs ResolvedIdentifier::prepare(PlanningOwnerAccess &access,
         PlanningBorrow<const CatalogPlugin> catalog, std::shared_ptr<const Identifier> identifier) {

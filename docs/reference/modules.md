@@ -1461,3 +1461,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 `execution/datasources/v2/v2_command_exec.hpp/.cpp` 的 V2 角色与单根组合模板、SetVariable 的 UnaryLike 适配以及 InsertAdaptiveSparkPlan 的同计划视图识别均归既有 `lemo_spark_execution`。LeafV2 继续是 LeafLike[SparkPlan]；公共模板可组合真实 LeafExecNode/UnaryExecNode，不增加模块、计划包装、执行阶段或 wire 合同。Session/完成结果仍沿原 managed Member/Trace 与原 DuckDB backend，采用已确认的显式角色→计划视图；字段、缓存、失败/复制及未编译边界见 [V2 公共组合 owner](spark-plan.md#v2-command-composition)。
+
+
+`catalyst/plans/logical/v2_resolution_plans.hpp/.cpp` 的 ResolvedTable 继续归 `lemo_catalyst_plans`，只消费既有 TableCatalog/CatalogPlugin/Table/Identifier 和受管 Attribute 描述；create schema 工厂明确 mock，不链接 analysis 实现或查询执行。`execution/datasources/v2/show_columns_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，组合已确认 V2 角色和实际 LeafExecNode，持有 ResolvedTable 非 child 元信息，没有新增模块或运行 provider。[元信息 owner](catalyst-catalog.md#resolved-table-definition)和 [PP owner](spark-plan.md#show-columns-definition)分别记录字段、接口与未运行边界。

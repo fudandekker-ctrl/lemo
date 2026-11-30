@@ -597,3 +597,17 @@ StagedTable 真实继承 Table，保留 commitStagedChanges/abortStagedChanges �
 负数、零及 Int 两端值均按原字段保存，不把它改为 size_t 或提前修正为一个分区。实际源调用 WriteToDataSourceV2Exec.writeWithV2 先把零分区输入换成一个空分区，再以实际 rdd.getNumPartitions 构造此描述；该规范化属于调用方，不属于本类型。核读固定 InMemoryRowLevelOperationTable.TestDeltaBatchWrite 的工厂接收签名；它不验证计数，不能作为值域测试证据。DataSourceV2Suite/DataFrameSuite 的核查没有找到此接口的直接计数断言；本次边界断言依据来自接口和 case class 全文，不声称已运行上游测试。
 
 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增完整 Int 值域、接口分派、字段值/身份区别、copy 默认与显式零替换的定义断言，未编译/未运行。仅补必要描述抽象；BatchWrite、DataWriterFactory 和提交消息数组接口仍未翻译，没有提交协调、Task writer、commit/abort 或运行支持，也未改动待决的 V2 公共继承。
+
+
+<a id="resolved-table-definition"></a>
+## ResolvedTable：ShowColumns 所需的已解析表描述
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 analysis/v2ResolutionPlans.scala 中 ResolvedTable 是 LeafNodeWithoutStats：原四字段 catalog: TableCatalog、identifier: Identifier、table: Table、outputAttributes: Seq[Attribute]。本轮在[原 v2_resolution_plans.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_resolution_plans.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/v2_resolution_plans.cpp)补此定义，供[ShowColumnsExec](spark-plan.md#show-columns-definition)保存元信息；不新建独立 lookup、scan 或目录状态。
+
+构造保留四字段，不读 catalog.name/table schema/columns；原始属性按原顺序、重复、ExprId/type/nullability/metadata/qualifier 保存并参与表达式重写。output 每次先读取实际 catalog.name，组合 catalog + namespace + identifier.name 的 raw qualifier，再逐项 withQualifier，不修改原始字段。name 沿 CatalogV2Implicits.MultipartIdentifierHelper.quoted → QuotingUtils.quoteIfNeeded：ASCII `[a-zA-Z_][a-zA-Z0-9_]*` 保持裸名，其余逐段反引号引用并双写内部反引号；空 namespace 不加多余分段，空字符串分段仍需引用。stats 沿原 LeafNodeWithoutStats 直接返回 DUMMY，绕过统计缓存，不查询 provider 或扫描数据。
+
+四字段分别参与复制/相等/hash，catalog 和 table 沿既有 managed 服务身份、Identifier 沿现有受约束的 IdentifierImpl 值域、属性序列沿结构比较；两个同名 provider 实例不合并。native TableCatalog 为独立 mixin，prepare 校验同一对象具有 CatalogPlugin，再由它读取名字；不添加第二 catalog 或复制服务。原始表达式重写仍要求 Attribute，clone 不拿已限定 output 覆盖原始 outputAttributes。原生 graph 的 null 依赖/属性拒绝、受约束 Identifier 值域及非 JVM 字节一致的显示/JSON/hash 为既有表示边界，不宣称任意 JVM 插件自定义 equals/反射支持。
+
+companion 的 public create(catalog, identifier, table) 名义签名保留（native 显式 owner access），**函数体仍为明确 mock**，在 table.columns/schema 或 CharVarchar 转换之前拒绝。源工厂应从 columns.asSchema 保留字段元信息、将 CHAR/VARCHAR 替换为 String，再 toAttributes 生成新 ExprId；未用 Table.schema、空属性或普通 DuckDB VARCHAR 转换冒充这套行为。此工厂、完整 CharVarcharUtils/列转 schema、目录解析规则/生产 lookup 和 ShowCreateTable 等后续命令没有自动纳入运行支持。
+
+配套定义断言在 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)，覆盖上述原始/派生属性、四字段独立比较、复制及类型拒绝、特殊/简单名称、空字段与 namespace、DUMMY、工厂无 provider 副作用和 PP 非 child 持有。未编译/运行 C++，未提供 schema 工厂、GC/并发或真实命令结果的运行认证。

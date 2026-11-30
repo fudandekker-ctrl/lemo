@@ -77,6 +77,7 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/datasources/v2/explain_only_spark_plan.cpp
   modules/query/execution/src/python/attach_distributed_sequence_exec.cpp
   modules/query/execution/src/columnar.cpp
+  modules/query/execution/src/datasources/v2/show_columns_exec.cpp
   modules/query/execution/src/datasources/v2/describe_table_exec.cpp
   modules/query/execution/src/datasources/v2/describe_column_exec.cpp
   modules/query/execution/src/datasources/v2/show_table_properties_exec.cpp

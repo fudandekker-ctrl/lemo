@@ -35,6 +35,7 @@
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/datasources/v2/describe_table_exec.hpp"
+#include "lemo/execution/datasources/v2/show_columns_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_column_exec.hpp"
 #include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
@@ -906,6 +907,101 @@ public:
 private:
     c::PlanningFields<cppgc::Member<const DefinitionTableCatalog>> fields_;
 };
+void show_columns_definition(Borrow<Session> session) {
+    using Resolved = c::ResolvedTable;
+    using Show = e::datasources::v2::ShowColumnsExec;
+    using Role = e::datasources::v2::V2CommandExec;
+    static_assert(std::is_base_of_v<c::LeafNodeWithoutStats, Resolved> && std::is_final_v<Resolved>);
+    static_assert(std::is_base_of_v<Role, Show> && std::is_base_of_v<e::LeafExecNode, Show>);
+    static_assert(!std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Show>);
+    static_assert(std::is_convertible_v<const Show *, const e::SparkPlan *> && std::is_convertible_v<const Show *, const e::PlanningHeapObject *>);
+    auto access = e::CurrentAccess::get();
+    auto plugin = make<DefinitionTableCatalog>("Cat.name");
+    auto catalog = access.cast<const c::TableCatalog>(plugin);
+    auto table = make<DefinitionTable>("underlying table, not identifier");
+    auto ident = c::Identifier::of({"", "a.b", "ti`ck"}, "Ta.ble");
+    auto raw = make<c::AttributeReference>("payload", d::LogicalType::INTEGER, false)->with_qualifier({"old"});
+    auto other = make<c::AttributeReference>("nullable", d::LogicalType::VARCHAR, true);
+    e::SparkPlan::Attributes fields{raw, raw, other};
+    auto resolved = make<Resolved>(catalog, ident, table, fields);
+    check(plugin->calls == 0 && table->schema_reads == 0 && table->property_reads == 0,
+        "ResolvedTable construction stores four source fields without provider/schema/qualifier lookup");
+    check(resolved->catalog() == catalog && resolved->identifier()->equals(*ident) && resolved->table() == table &&
+        resolved->output_attributes() == fields && resolved->children().empty() && resolved->resolved(),
+        "ResolvedTable raw outputAttributes retain original identity, duplicates and independent table/catalog/identifier");
+    const auto qualified = resolved->output();
+    const std::vector<std::string> qualifier{"Cat.name", "", "a.b", "ti`ck", "Ta.ble"};
+    check(plugin->calls == 1 && qualified.size() == 3 && qualified[0]->qualifier() == qualifier &&
+        qualified[1]->qualifier() == qualifier && qualified[2]->qualifier() == qualifier && raw->qualifier() == std::vector<std::string>{"old"},
+        "output computes the full raw qualifier once and does not mutate raw case fields");
+    for (size_t i = 0; i < qualified.size(); ++i) check(qualified[i]->expr_id() == fields[i]->expr_id() &&
+        qualified[i]->data_type() == fields[i]->data_type() && qualified[i]->nullable() == fields[i]->nullable() &&
+        qualified[i]->metadata() == fields[i]->metadata(), "withQualifier preserves source field identity/type/nullability/metadata");
+    check(resolved->name() == "`Cat.name`.``.`a.b`.`ti``ck`.`Ta.ble`", "multipart name uses conditional quoting and backtick escaping");
+    check(resolved->stats({}) == c::Statistics::dummy() && resolved->stats({}) == c::Statistics::dummy(),
+        "LeafNodeWithoutStats returns DUMMY independently of catalog/provider and statistics cache");
+    auto copy = access.cast<const Resolved>(resolved->clone());
+    auto same = make<Resolved>(catalog, c::Identifier::of({"", "a.b", "ti`ck"}, "Ta.ble"), table, fields);
+    check(copy && copy != resolved && copy->output_attributes() == fields && copy->fast_equals(*resolved) &&
+        same->fast_equals(*resolved) && same->hash_code() == resolved->hash_code(), "ResolvedTable copies four raw fields and Identifier equality is by value");
+    check(!make<Resolved>(access.cast<const c::TableCatalog>(make<DefinitionTableCatalog>("Cat.name")), ident, table, fields)->fast_equals(*resolved) &&
+        !make<Resolved>(catalog, c::Identifier::of({}, "different"), table, fields)->fast_equals(*resolved) &&
+        !make<Resolved>(catalog, ident, make<DefinitionTable>(table->name()), fields)->fast_equals(*resolved) &&
+        !make<Resolved>(catalog, ident, table, e::SparkPlan::Attributes{other, raw, raw})->fast_equals(*resolved),
+        "catalog identity, identifier, table identity and ordered raw attributes independently enter the source key");
+    size_t visits = 0;
+    auto rewritten = access.cast<const Resolved>(resolved->map_expressions([&](const c::Expression::Ptr &expr) -> c::Expression::Ptr {
+        ++visits; auto attribute = access.cast<const c::Attribute>(expr); return attribute->with_name(attribute->name() + "_new");
+    }));
+    check(visits == 3 && rewritten && rewritten->output_attributes()[0]->qualifier() == raw->qualifier() &&
+        rewritten->output()[0]->qualifier() == qualifier && rewritten->output_attributes()[0]->name() == "payload_new" &&
+        rewritten->catalog() == catalog && rewritten->table() == table, "typed expression mapping rewrites raw attrs, not derived qualified output or provider fields");
+    rejects<std::invalid_argument>([&] { resolved->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return make<c::Literal>(d::Value::INTEGER(1)); }); });
+    auto empty = make<Resolved>(access.cast<const c::TableCatalog>(make<DefinitionTableCatalog>("plain")), c::Identifier::of({}, "_table1"), table, e::SparkPlan::Attributes{});
+    check(empty->output().empty() && empty->name() == "plain._table1" && empty->resolved(), "zero fields and empty namespace are legal, simple identifiers stay unquoted");
+    const int before_mock = plugin->calls;
+    bool factory_mock = false;
+    try { (void)Resolved::create(access, catalog, ident, table); }
+    catch (const std::logic_error &error) { factory_mock = std::string(error.what()) == "ResolvedTable.create is not implemented (definition-only translation)"; }
+    check(factory_mock && plugin->calls == before_mock && table->schema_reads == 0,
+        "schema factory is an explicit mock, not a simplified Table.schema/empty-schema implementation");
+    auto result_attr = make<c::AttributeReference>("col_name", d::LogicalType::VARCHAR, false);
+    auto plan = make<Show>(session, e::SparkPlan::Attributes{result_attr, result_attr}, resolved);
+    auto role = access.cast<const Role>(plan);
+    check(role && role->spark_plan() == plan && plan->resolved_table() == resolved && plan->children().empty() &&
+        plan->output() == e::SparkPlan::Attributes({result_attr, result_attr}) && plan->expressions().size() == 2 &&
+        plan->produced_attributes() == plan->output_set() && plan->references().empty(),
+        "ShowColumns source output and ResolvedTable are separate fields; metadata plan is not an execution child/expression");
+    check(plan->required_child_distribution().empty() && plan->required_child_ordering().empty() && plan->output_ordering().empty() &&
+        plan->metrics().empty() && !plan->supports_columnar() && access.cast<const c::UnknownPartitioning>(plan->output_partitioning())->num_partitions() == 0,
+        "ShowColumns keeps source inherited leaf defaults");
+    auto cloned = access.cast<const Show>(plan->clone());
+    auto equivalent = make<Show>(session, plan->output(), same);
+    check(cloned && cloned != plan && cloned->resolved_table() == resolved && cloned->session() == session &&
+        cloned->fast_equals(*plan) && equivalent->fast_equals(*plan) && equivalent->hash_code() == plan->hash_code(),
+        "PP clone retains nonchild metadata plan; structurally equal ResolvedTable participates by source equality");
+    check(!make<Show>(session, e::SparkPlan::Attributes{result_attr}, resolved)->fast_equals(*plan) &&
+        !make<Show>(session, plan->output(), empty)->fast_equals(*plan), "both PP case fields independently enter equality");
+    size_t pp_visits = 0;
+    auto mapped = access.cast<const Show>(plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr {
+        ++pp_visits; return result_attr->with_name("renamed_result");
+    }));
+    check(pp_visits == 2 && mapped->resolved_table() == resolved && mapped->output()[0]->name() == "renamed_result" &&
+        resolved->output_attributes() == fields, "PP expression rewriting does not descend into the independent logical metadata field");
+    check(make<Show>(session, e::SparkPlan::Attributes{}, empty)->output().empty(), "definition does not impose a runtime result-schema arity check");
+    const int before_run = plugin->calls;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        bool mock = false;
+        try { (void)role->execute_collect(); }
+        catch (const std::logic_error &error) { mock = std::string(error.what()) == "ShowColumnsExec execution is not implemented (definition-only translation)"; }
+        check(mock, "ShowColumns mock is explicit and failed run never becomes a cached success");
+    }
+    check(plugin->calls == before_run && table->schema_reads == 0 && table->property_reads == 0,
+        "run mock does not read provider columns/schema/properties or produce fake rows");
+    rejects<std::invalid_argument>([&] { make<Show>(session, plan->output(), Borrow<Resolved>{}); });
+    rejects<std::invalid_argument>([&] { make<Resolved>(catalog, ident, Borrow<c::Table>{}, fields); });
+    rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
+}
 void refresh_table_definition(Borrow<Session> session) {
     using Refresh = e::datasources::v2::RefreshTableExec;
     static_assert(std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Refresh>);
@@ -3146,6 +3242,7 @@ void contracts(){
     alter_namespace_set_properties_definition(session);
     create_namespace_definition(session);
     describe_namespace_definition(session);
+    show_columns_definition(session);
     refresh_table_definition(session);
     drop_table_definition(session);
     truncate_table_definition(session);
