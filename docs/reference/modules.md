@@ -1437,6 +1437,8 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 `execution/input_rdd_codegen.hpp/.cpp` 归 `lemo_spark_execution`，复用原 CodegenSupport/SparkPlan/规划堆及原生批次 PlanningRDD。CodegenSupport 的 private friend 只为固定源子 trait 的封闭构造，原 parent 字段/Trace/公开方法/布局不变；无新库、数据执行、codec 或状态权威。见[抽象 owner](spark-plan.md#input-rdd-codegen-definition)。
 
+`execution/input_adapter.hpp/.cpp` 同归 `lemo_spark_execution`，复用原 UnaryExecNode、InputRDDCodegen 与 TreeNode 展示覆盖点。child 和 codegen parent 沿原单根 Trace；SparkPlan 的确切 InputAdapter 友元只适配源 sql 包 raw broadcast 访问，没有新增公开 hook、载荷 qualification、RDD/Task 阶段、codec 或状态权威；见[节点 owner](spark-plan.md#input-adapter-definition)。
+
 
 `execution/blocking_operator_with_codegen.hpp` 是 `lemo_spark_execution` 的 header-only 描述抽象，沿既有 CodegenSupport 组合/Trace 与 private 固定子 trait 构造；无新源库、buffer、计算、Task codec 或状态权威。见[抽象 owner](spark-plan.md#blocking-codegen-definition)。
 

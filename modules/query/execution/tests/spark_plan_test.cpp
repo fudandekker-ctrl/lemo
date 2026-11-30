@@ -5,6 +5,8 @@
 #include "lemo/execution/joins/join_codegen_support.hpp"
 #include "lemo/execution/blocking_operator_with_codegen.hpp"
 #include "lemo/execution/input_rdd_codegen.hpp"
+#include "lemo/execution/input_adapter.hpp"
+#include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include <cmath>
 #include <limits>
@@ -1513,6 +1515,224 @@ void input_rdd_codegen_definition() {
     }
 }
 
+// Actual metadata + failure-only execution observer. No RDD or Broadcast
+// result is fabricated, and no callback/native pointer is persisted in a plan.
+class AdapterChildProbe final : public e::LeafExecNode {
+    using Metadata = std::tuple<Attributes, c::PartitioningPtr, c::SortOrder::Ordering,
+        std::optional<std::vector<std::string>>, bool, State::Ptr>;
+    using Stored = c::FieldCodec<Metadata>::Stored;
+    using Render = std::tuple<int32_t, int32_t, int32_t, bool, bool, bool, std::string>;
+    using Fields = c::PlanningFields<Stored, int, Render>;
+    struct GCArgs { GCBase base; Fields fields; };
+    friend struct c::NodeFactory<AdapterChildProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Attributes output, c::PartitioningPtr partitioning,
+            c::SortOrder::Ordering ordering, std::optional<std::vector<std::string>> vectors, bool columnar) {
+        auto state = make<State>();
+        return {e::LeafExecNode::prepare_base(access), Fields(std::make_tuple(
+            c::FieldCodec<Metadata>::store(access, Metadata(std::move(output), partitioning, std::move(ordering),
+                std::move(vectors), columnar, state)), 0, Render{}))};
+    }
+    Metadata metadata() const { auto access = c::CurrentAccess::get(); return c::FieldRead<Stored>::read(access, fields_.get<0>()); }
+public:
+    AdapterChildProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    Attributes output() const override { ++fields_.get<1>(); return std::get<0>(metadata()); }
+    c::PartitioningPtr output_partitioning() const override { ++fields_.get<1>(); return std::get<1>(metadata()); }
+    c::SortOrder::Ordering output_ordering() const override { ++fields_.get<1>(); return std::get<2>(metadata()); }
+    std::optional<std::vector<std::string>> vector_types() const override { ++fields_.get<1>(); return std::get<3>(metadata()); }
+    bool supports_columnar() const override { ++fields_.get<1>(); return std::get<4>(metadata()); }
+    bool supports_row_based() const override { return true; } // Deliberately supports both modes.
+    int metadata_reads() const { return fields_.get<1>(); }
+    State::Ptr state() const { return std::get<5>(metadata()); }
+    Render last_render() const { return fields_.get<2>(); }
+    e::metric::SQLMetricMap metrics() const override {
+        return {{"child-only", e::metric::SQLMetric::create_native("sum")}};
+    }
+    std::string node_name() const override { return "AdapterChild"; }
+    std::string arg_string(int32_t fields) const override { return std::to_string(fields); }
+    std::string verbose_string(int32_t fields) const override { return "child verbose " + std::to_string(fields); }
+    std::string verbose_string_with_suffix(int32_t fields) const override { return "child suffix " + std::to_string(fields); }
+    std::string simple_string_with_node_id() const override { return "child (id)"; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    using LeafExecNode::generate_tree_string;
+    void generate_tree_string(int32_t depth, LastChildren last, TreeStringAppend append,
+            bool verbose, std::string prefix, bool suffix, int32_t fields, bool print_id, int32_t indent = 0) const override {
+        fields_.get<2>() = Render(depth, fields, indent, verbose, suffix, print_id, prefix);
+        LeafExecNode::generate_tree_string(depth, std::move(last), std::move(append), verbose,
+            std::move(prefix), suffix, fields, print_id, indent);
+    }
+    void cleanup_resources() const override { ++state()->cleanups(); LeafExecNode::cleanup_resources(); }
+    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override {
+        if (!children.empty()) throw std::invalid_argument("AdapterChild is a leaf");
+        const auto m = metadata();
+        return make<AdapterChildProbe>(std::get<0>(m), std::get<1>(m), std::get<2>(m), std::get<3>(m), std::get<4>(m));
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        if (!expressions.empty()) throw std::invalid_argument("AdapterChild has no expression fields");
+        return copy_with_children({});
+    }
+    bool same_parameters(const e::SparkPlan &other) const override {
+        const auto a = metadata(), b = static_cast<const AdapterChildProbe &>(other).metadata();
+        if (std::get<3>(a) != std::get<3>(b) || std::get<4>(a) != std::get<4>(b) ||
+            std::get<0>(a).size() != std::get<0>(b).size() || std::get<2>(a).size() != std::get<2>(b).size() ||
+            !std::get<1>(a)->fast_equals(*std::get<1>(b))) return false;
+        for (size_t i = 0; i < std::get<0>(a).size(); ++i)
+            if (!std::get<0>(a)[i]->fast_equals(*std::get<0>(b)[i])) return false;
+        for (size_t i = 0; i < std::get<2>(a).size(); ++i)
+            if (!std::get<2>(a)[i]->fast_equals(*std::get<2>(b)[i])) return false;
+        return true;
+    }
+    size_t parameter_hash() const override { const auto m = metadata(); return std::get<0>(m).size() * 31 + size_t(std::get<4>(m)); }
+    void do_prepare() const override { ++state()->prepares(); }
+    e::PlanningRDD::Ptr do_execute() const override { ++state()->rows(); throw std::logic_error("adapter child row failure"); }
+    e::PlanningRDD::Ptr do_execute_columnar() const override { ++state()->columnar(); throw std::logic_error("adapter child columnar failure"); }
+    std::any do_execute_broadcast() const override { ++state()->broadcast(); throw std::logic_error("adapter child raw broadcast failure"); }
+private:
+    mutable Fields fields_;
+};
+template<class T, class = void> struct HasPublicUnsafeProjection : std::false_type {};
+template<class T> struct HasPublicUnsafeProjection<T, std::void_t<decltype(std::declval<const T &>().create_unsafe_projection())>> : std::true_type {};
+
+void input_adapter_definition() {
+    using Adapter = e::InputAdapter;
+    using Attrs = e::SparkPlan::Attributes;
+    using Order = c::SortOrder::Ordering;
+    using Vectors = std::optional<std::vector<std::string>>;
+    static_assert(std::is_base_of_v<e::UnaryExecNode, Adapter> && std::is_base_of_v<e::InputRDDCodegen, Adapter> &&
+        std::is_convertible_v<const Adapter *, const e::SparkPlan *> && std::is_convertible_v<const Adapter *, const e::CodegenSupport *> &&
+        std::is_convertible_v<const Adapter *, const e::PlanningHeapObject *> && !std::is_base_of_v<e::LeafExecNode, Adapter>);
+    static_assert(!std::is_abstract_v<Adapter> && !std::is_abstract_v<AdapterChildProbe>);
+    static_assert(!HasPublicUnsafeProjection<Adapter>::value && !std::is_base_of_v<e::CodegenSupport, AdapterChildProbe>);
+    static_assert(std::is_same_v<decltype(std::declval<const Adapter &>().do_execute()), e::PlanningRDD::Ptr> &&
+        std::is_same_v<decltype(std::declval<const Adapter &>().do_execute_columnar()), e::PlanningRDD::Ptr> &&
+        std::is_same_v<decltype(std::declval<const Adapter &>().do_execute_broadcast()), std::any> &&
+        std::is_same_v<decltype(std::declval<const Adapter &>().template do_execute_broadcast<int>()), std::shared_ptr<lemo::broadcast::Broadcast<int>>>);
+    auto access = e::CurrentAccess::get();
+    auto a = make<c::AttributeReference>("adapter_a", duckdb::LogicalType::INTEGER, false);
+    auto b = make<c::AttributeReference>("adapter_b", duckdb::LogicalType::BIGINT, true);
+    auto partitioning = make<c::HashPartitioning>(e::SparkPlan::Expressions{a}, 3);
+    const Attrs attrs{b, a, b};
+    const Order ordering{make<c::SortOrder>(b, c::SortDirection::descending()), make<c::SortOrder>(a, c::SortDirection::ascending())};
+    for (const Vectors &vectors : {Vectors{}, Vectors(std::vector<std::string>{}), Vectors(std::vector<std::string>{"V", "V", ""})}) {
+        for (bool columnar : {false, true}) {
+            auto child = make<AdapterChildProbe>(attrs, partitioning, ordering, vectors, columnar);
+            auto adapter = make<Adapter>(child);
+            check(child->metadata_reads() == 0, "InputAdapter construction stores only child and does not evaluate delegated properties");
+            auto role = access.cast<const e::InputRDDCodegen>(adapter);
+            check(role && access.same_identity(role, adapter) && adapter->children().size() == 1 && adapter->child() == child &&
+                adapter->output() == attrs && adapter->output_partitioning() == partitioning && adapter->output_ordering() == ordering &&
+                adapter->vector_types() == vectors && adapter->supports_columnar() == columnar && adapter->supports_row_based() == !columnar,
+                "InputAdapter preserves exact child references, attribute order/duplicates, properties, optional vectors and source mode default");
+            check(child->supports_row_based() && adapter->produced_attributes().empty() && adapter->references().empty() &&
+                adapter->metrics().empty() && !child->metrics().empty() && role->support_codegen() && !role->need_copy_result(),
+                "only source-specified properties delegate; row support, produced attributes, references and metrics retain wrapper defaults");
+            auto distribution = adapter->required_child_distribution();
+            check(distribution.size() == 1 && cast<c::UnspecifiedDistribution>(distribution[0]) &&
+                adapter->required_child_ordering() == std::vector<Order>{Order{}}, "source inherited unary child requirements stay unspecified");
+            bool leaf_checks = false;
+            try { role->limit_not_reached_cond(); }
+            catch (const std::logic_error &error) { leaf_checks = std::string(error.what()) == "CodegenSupport.parent is null"; }
+            check(leaf_checks, "source canCheckLimitNotReached=true reaches parent observation despite a real unary child");
+            auto clone = cast<Adapter>(adapter->clone());
+            check(clone && clone != adapter && clone->child() != child && clone->child()->fast_equals(*child) &&
+                clone->fast_equals(*adapter) && clone->hash_code() == adapter->hash_code() && clone->id() != adapter->id() &&
+                cast<e::InputRDDCodegen>(clone), "case child and source role survive fresh recursive clone, while plan id remains outside equality");
+            auto case_copy = adapter->copy();
+            check(case_copy != adapter && case_copy->child() == child && case_copy->fast_equals(*adapter),
+                "source case copy defaults to the same child without recursively cloning it");
+            check(adapter->with_new_children({child}) == adapter, "unchanged child returns original tree node");
+            auto replacement = make<AdapterChildProbe>(Attrs{}, make<c::UnknownPartitioning>(0), Order{}, Vectors{}, false);
+            auto changed = cast<Adapter>(adapter->with_new_children({replacement}));
+            check(adapter->copy(replacement)->child() == replacement, "typed source case copy accepts the replacement child");
+            check(changed && changed->child() == replacement && changed->output().empty() && changed->output_ordering().empty() &&
+                !changed->fast_equals(*adapter) && !changed->need_copy_result(), "case copy recomputes all delegated values for replacement child");
+            rejects([&] { adapter->with_new_children({}); });
+            rejects([&] { adapter->make_copy({}); });
+            rejects([&] { adapter->make_copy({child, child}); });
+            rejects([&] { make<Adapter>(e::SparkPlan::Ptr{}); });
+            check(adapter->simple_string() == "InputAdapter" && adapter->to_json().find("\"child\":0") != std::string::npos &&
+                adapter->node_numbered(0) == adapter && adapter->node_numbered(1) == child,
+                "rendering does not erase actual adapter identity, ordinary child, JSON field or numbered-node traversal");
+            check(adapter->tree_string(false, false, -7) == "AdapterChild -7\n", "public tree facade hides only InputAdapter and preserves signed fields");
+            auto last = std::make_shared<c::TreeStringLastChildren>(); last->add(true);
+            std::string text;
+            c::AnyTreeNode::TreeStringAppend append = [&](const std::string &part) {
+                text += part;
+                if (part == "   ") last->set(0, false);
+            };
+            e::SparkPlan::Ptr view = adapter;
+            view->generate_tree_string(1, last, append, true, "discard", true, INT32_MIN, true, 1);
+            check(text == "   :- child verbose -2147483648\n" && last->size() == 1 && last->get(0) == false &&
+                child->last_render() == std::make_tuple(int32_t{1}, int32_t{INT32_MIN}, int32_t{1}, true, false, true, std::string{}),
+                "source renderer forwards same depth/list/callback/flags and indent, forcing empty prefix and suffix false");
+            text.clear(); view->generate_tree_string(0, {}, [&](const std::string &part) { text += part; }, false, "discard", true, 7, true);
+            check(text == "child (id)\n", "InputAdapter preserves printNodeId and depth-zero leaf null-list behavior");
+            bool render_failure = false;
+            try { adapter->generate_tree_string(0, {}, [](const std::string &) { throw std::domain_error("render failure"); }, false, "", false, 1, false); }
+            catch (const std::domain_error &error) { render_failure = std::string(error.what()) == "render failure"; }
+            check(render_failure, "child render callback failure is not swallowed or wrapped");
+        }
+    }
+    auto child = make<AdapterChildProbe>(attrs, partitioning, ordering, Vectors{}, true);
+    auto adapter = make<Adapter>(child);
+    auto state = child->state();
+    auto fails = [&](auto action, const char *message) {
+        bool propagated = false;
+        try { action(); } catch (const std::logic_error &error) { propagated = std::string(error.what()) == message; }
+        check(propagated, "InputAdapter preserves actual child failure payload");
+    };
+    fails([&] { adapter->do_execute_broadcast(); }, "adapter child raw broadcast failure");
+    fails([&] { adapter->do_execute_broadcast<int>(); }, "adapter child raw broadcast failure");
+    check(state->broadcast() == 2 && state->prepares() == 0, "public raw broadcast bypasses child's prepare/query/cache");
+    fails([&] { child->execute_broadcast_value(); }, "adapter child raw broadcast failure");
+    fails([&] { child->execute_broadcast_value(); }, "adapter child raw broadcast failure");
+    check(state->broadcast() == 3 && state->prepares() == 1, "control observes child's real public broadcast failure cache");
+    fails([&] { adapter->do_execute_broadcast(); }, "adapter child raw broadcast failure");
+    check(state->broadcast() == 4, "adapter raw broadcast still calls child hook after its public cache is populated");
+    fails([&] { adapter->execute_broadcast_value(); }, "adapter child raw broadcast failure");
+    fails([&] { adapter->execute_broadcast_value(); }, "adapter child raw broadcast failure");
+    check(state->broadcast() == 5 && state->prepares() == 1, "wrapper public broadcast retains its own inherited source cache");
+    fails([&] { adapter->do_execute(); }, "adapter child row failure");
+    fails([&] { adapter->input_rdd(); }, "adapter child row failure");
+    fails([&] { adapter->input_rdds(); }, "adapter child row failure");
+    check(state->rows() == 1, "public row and inputRDD/default inputRDDs all use actual child.execute cache");
+    fails([&] { adapter->do_execute_columnar(); }, "adapter child columnar failure");
+    fails([&] { adapter->do_execute_columnar(); }, "adapter child columnar failure");
+    check(state->columnar() == 1 && state->rows() == 1, "columnar delegation is independent of row/inputRDD cache");
+    adapter->cleanup_resources();
+    check(state->cleanups() == 1, "source inherited cleanup visits the actual unary child");
+}
+
+void input_adapter_lifetimes() {
+    e::PlanningHeapHost heap;
+    auto root = heap.export_root([](e::PlanningOwnerAccess &access) {
+        auto value = make<c::AttributeReference>("retained_adapter_value", duckdb::LogicalType::INTEGER);
+        auto child = make<AdapterChildProbe>(e::SparkPlan::Attributes{value},
+            make<c::HashPartitioning>(e::SparkPlan::Expressions{value}, 2),
+            c::SortOrder::Ordering{make<c::SortOrder>(value, c::SortDirection::ascending())},
+            std::optional<std::vector<std::string>>(std::vector<std::string>{"retained"}), true);
+        return access.cast<const e::InputRDDCodegen>(make<e::InputAdapter>(child));
+    });
+    heap.collect();
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto role = access.borrow(root);
+        auto adapter = access.cast<const e::InputAdapter>(role);
+        auto child = access.cast<const AdapterChildProbe>(adapter->child());
+        check(adapter && child && adapter->output()[0]->name() == "retained_adapter_value" &&
+            adapter->vector_types() == std::optional<std::vector<std::string>>(std::vector<std::string>{"retained"}) &&
+            adapter->supports_columnar() && adapter->output_ordering().size() == 1 &&
+            cast<c::HashPartitioning>(adapter->output_partitioning())->num_partitions() == 2,
+            "exported source role retains the single root, actual child and its metadata across frames and GC");
+        adapter->cleanup_resources();
+        check(child->state()->cleanups() == 1, "retained adapter still reaches actual child's cleanup state");
+    });
+    root.reset(); heap.collect(); heap.close();
+}
+
 void sort_codegen_definition() {
     using Sort = e::SortExec;
     using Attributes = e::SparkPlan::Attributes;
@@ -2121,6 +2341,7 @@ void run() {
     serialize_from_object_definition();
     blocking_codegen_definition();
     input_rdd_codegen_definition();
+    input_adapter_definition();
     sample_definition();
     script_transformation_definition();
     hive_script_transformation_definition();
@@ -2205,4 +2426,4 @@ void concurrent_lifecycle() {
 }
 
 }
-int main() { try { lemo::test::physical::owner_run(run); lemo::test::physical::owner_run(codegen_support_definition); concurrent_lifecycle(); std::cout << "SparkPlan tree and execution lifecycle contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+int main() { try { lemo::test::initialize_planner_conf(); lemo::test::physical::owner_run(run); lemo::test::physical::owner_run(codegen_support_definition); input_adapter_lifetimes(); concurrent_lifecycle(); std::cout << "SparkPlan tree and execution lifecycle contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }

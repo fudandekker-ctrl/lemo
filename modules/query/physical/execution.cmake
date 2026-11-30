@@ -10,6 +10,7 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/codegen_support.cpp
   modules/query/execution/src/debug/debug_exec.cpp
   modules/query/execution/src/input_rdd_codegen.cpp
+  modules/query/execution/src/input_adapter.cpp
   modules/query/execution/src/sample_exec.cpp
   modules/query/execution/src/python/python_sql_metrics.cpp
   modules/query/execution/src/python/aggregate_in_pandas_exec.cpp

@@ -38,6 +38,7 @@ class ExecSubqueryExpression;
 class SparkPlanRDDBackend;
 class WriteFilesSpec;
 class QueryExecutionSession;
+class InputAdapter;
 // These are the upstream RDD/Broadcast/commit-message roles, not aliases to
 // an old PhysicalRDDGraph and not a new row codec. Concrete native RDD/backend,
 // writes and broadcast payload implementations remain separate dependencies.
@@ -94,6 +95,9 @@ protected:
         return std::forward<Function>(query)();
     }
     friend class ::lemo::NativeSourceReplanCompilation;
+    // Source InputAdapter is in the sql package and delegates the child's
+    // protected[sql] doExecuteBroadcast directly, bypassing its public cache.
+    friend class InputAdapter;
     PlanningBorrow<const SparkPlanRDDBackend> rdd_backend() const;
     virtual void prepare_subqueries() const;
     virtual void wait_for_subqueries() const;
