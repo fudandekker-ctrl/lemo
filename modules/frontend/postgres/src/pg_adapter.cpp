@@ -189,6 +189,7 @@ struct Adapter {
             for(uint32_t i=0;i<b.inputs;++i){const auto &input=b.input[i];auto schema=composition_schema(input.schema,input.fields,input.query!=0);native_schemas.push_back(schema);NativeQueryInput value{input.source,input.query,text(input.alias),std::move(schema)};
                 require(input.kind<=3 && input.rows<=10000 && (!input.rows || input.values) && input.infer_numeric_columns<=10000 && (!input.infer_numeric_columns || input.infer_numeric_column),"native input ABI dimensions");value.kind=static_cast<NativeQueryInputKind>(input.kind);
                 require(input.lateral<=1,"native input lateral ABI");value.lateral=input.lateral;value.loop=input.loop;
+                if(input.sample){require(input.sample->method==1 && input.sample->percentage,"native BERNOULLI sample ABI");value.sample=NativeQuerySample{native_expression(input.sample->percentage),input.sample->repeatable?native_expression(input.sample->repeatable):Expression{}};}
                 if(input.generator){value.generator=native_generator(*input.generator);result.native_query_version=22;}
                 require(uint64_t(input.rows)*input.fields<=10000,"native VALUES ABI cell budget");
                 if(input.kind || input.rows || input.infer_numeric_columns)result.native_query_version=std::max(result.native_query_version,18u);
@@ -249,7 +250,7 @@ struct Adapter {
             if(b.limit_expression)out.limit_expression=native_expression(b.limit_expression);if(b.offset_expression)out.offset_expression=native_expression(b.offset_expression);
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
         }
-        if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return block.with_ties;}))result.native_query_version=23;if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return std::any_of(block.inputs.begin(),block.inputs.end(),[](const auto &input){return input.lateral;});}))result.native_query_version=24;if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return bool(block.limit_expression) || bool(block.offset_expression);}))result.native_query_version=25;if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return block.recursive;}))result.native_query_version=26;if(analysis_only)validate_native_analysis({result});else validate_native_query(result);return result;
+        if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return block.with_ties;}))result.native_query_version=23;if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return std::any_of(block.inputs.begin(),block.inputs.end(),[](const auto &input){return input.lateral;});}))result.native_query_version=24;if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return bool(block.limit_expression) || bool(block.offset_expression);}))result.native_query_version=25;if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return block.recursive;}))result.native_query_version=26;if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return std::any_of(block.inputs.begin(),block.inputs.end(),[](const auto &input){return bool(input.sample);});}))result.native_query_version=27;if(analysis_only)validate_native_analysis({result});else validate_native_query(result);return result;
     }
 
 
@@ -389,6 +390,9 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
             lemo::require(x.source==y.source && x.query==y.query && x.alias==y.alias && x.schema==y.schema && x.lateral==y.lateral && x.loop==y.loop &&
                 x.kind==y.kind && bool(x.generator)==bool(y.generator) && (!x.generator || generator_signature(*x.generator,*y.generator)) && x.rows.size()==y.rows.size() && x.infer_numeric_columns==y.infer_numeric_columns,
                 "parameter binding changed native input signature");
+            lemo::require(bool(x.sample)==bool(y.sample) && (!x.sample ||
+                (range_signature(x.sample->percentage,y.sample->percentage) && range_signature(x.sample->repeatable,y.sample->repeatable))),
+                "parameter binding changed native sampling signature");
             for(size_t row=0;row<x.rows.size();++row){
                 lemo::require(x.rows[row].size()==y.rows[row].size(),"parameter binding changed native VALUES row width");
                 for(size_t column=0;column<x.rows[row].size();++column)

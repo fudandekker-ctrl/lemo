@@ -635,6 +635,37 @@ void expression_slice_counts(d::Connection &connection) {
         check(rows && rows->GetValue(0,0)==d::Value::BIGINT(item.second),"native count NULL/offset/subquery semantics retain the reference row domain");
     }
 }
+void sample_lp_ingress(d::Connection &connection) {
+    auto access=execution::CurrentAccess::get();
+    for(int64_t percent:{0,25,100}) {
+        auto query=test::sample_query_fixture(integer_expression(percent),integer_expression(0));
+        query.native_blocks[0].filter=comparison_expression("=",test::query_column(query,1,"v"),integer_expression(1));
+        const auto plan=build_readable_query(connection,decode_native_query(encode_native_query(query)));
+        execution::PlanningBorrow<const c::Sample> sample;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node){if(auto value=planning_cast<const c::Sample>(node))sample=value;});
+        check(sample && sample->lower_bound()==0 && sample->fraction()==double(percent)/100 && !sample->with_replacement() && sample->seed()==0,
+            "BERNOULLI has the standard row Sample bounds and preserves explicit zero seed");
+        check(!planning_cast<const c::Filter>(sample->child()) && sample->output()==sample->child()->output(),
+            "Sample stays below WHERE and retains its base occurrence output");
+        const auto copy=planning_cast<const c::Sample>(sample->with_new_children({sample->child()}));
+        check(copy && copy->seed()==sample->seed() && copy->fraction()==sample->fraction(),"Sample copies retain seed and fraction");
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);},"Sample");
+    }
+    BoundExpression division{ExpressionKind::Divide,{TypeKind::Integer},false};
+    division.children={integer_expression(1),integer_expression(2)}; // Original PG integer hint is not the native division domain.
+    const auto fractional=build_readable_query(connection,test::sample_query_fixture(std::make_shared<const BoundExpression>(division)));
+    fractional->foreach([&](const c::LogicalPlan::Ptr &node){if(auto sample=planning_cast<const c::Sample>(node))check(sample->fraction()==0.005,"sampling controls use native division rather than PG integer truncation");});
+    BoundExpression large_seed{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};large_seed.name="9223372036854775808";
+    const auto large=build_readable_query(connection,test::sample_query_fixture(integer_expression(25),cast_expression(std::make_shared<const BoundExpression>(large_seed),{TypeKind::Decimal,20,0})));
+    large->foreach([&](const c::LogicalPlan::Ptr &node){if(auto sample=planning_cast<const c::Sample>(node))check(sample->seed()==INT64_MIN,"unsigned native seed bits survive the standard signed seed field");});
+    for(const auto &control:{integer_expression(-1),integer_expression(101),null_expression({TypeKind::BigInt})})
+        rejects([&]{build_readable_query(connection,test::sample_query_fixture(control));},"sampling percentage");
+    rejects([&]{build_readable_query(connection,test::sample_query_fixture(integer_expression(25),null_expression({TypeKind::BigInt})));},"sampling seed");
+    rejects([&]{build_readable_query(connection,test::sample_query_fixture(integer_expression(25),integer_expression(-1)));},"");
+    const auto plan=build_readable_query(connection,test::sample_query_fixture(integer_expression(25),{}));
+    size_t samples=0;plan->foreach([&](const c::LogicalPlan::Ptr &node){if(auto sample=planning_cast<const c::Sample>(node)){++samples;check(sample->seed()>=0,"DuckDB default 32-bit seed belongs to the actual LP");}});
+    check(samples==1,"unseeded descriptor still produces one actual standard Sample");
+}
 void recursive_cte_lp_ingress(d::Connection &connection) {
     auto access=execution::CurrentAccess::get();
     for(bool distinct:{false,true})for(bool repeated:{false,true}) {
@@ -8137,7 +8168,7 @@ int main(int argc,char **argv) {
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
-                {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"recursive_cte_lp_ingress",recursive_cte_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"expression_slice_counts",expression_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
+                {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"recursive_cte_lp_ingress",recursive_cte_lp_ingress},{"sample_lp_ingress",sample_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"expression_slice_counts",expression_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"merged_join_columns",merged_join_columns},{"aggregates",aggregates},

@@ -22,6 +22,20 @@ int main(){
              "__cspark_slice_bounds", "__cspark_deferred_error"}) {
             rejects([&] { scalar_contract(name); });
         }
+        {
+            auto query=test::sample_query_fixture();const auto wire=encode_native_query(query);
+            const auto decoded=decode_native_query(wire);
+            check(decoded.native_query_version==27 && encode_native_query(decoded)==wire && decoded.native_blocks[0].inputs[0].sample->repeatable->integer==42);
+            auto analysis=query;analysis.native_analysis_only=true;
+            check(decode_native_analysis(encode_native_analysis({analysis})).query.native_blocks[0].inputs[0].sample.has_value());
+            auto old=query;old.native_query_version=26;rejects([&]{encode_native_query(old);});
+            auto absent=query;absent.native_blocks[0].inputs[0].sample.reset();rejects([&]{encode_native_query(absent);});
+            auto missing=query;missing.native_blocks[0].inputs[0].sample->percentage.reset();rejects([&]{encode_native_query(missing);});
+            auto column=query;column.native_blocks[0].inputs[0].sample->percentage=test::query_column(column,1,"v");rejects([&]{encode_native_query(column);});
+            auto unseeded=test::sample_query_fixture(integer_expression(25),{});
+            check(!decode_native_query(encode_native_query(unseeded)).native_blocks[0].inputs[0].sample->repeatable);
+            auto method=wire;auto at=method.find("sample_method 1");check(at!=std::string::npos);method.replace(at,15,"sample_method 2");rejects([&]{decode_native_query(method);});
+        }
         for(bool distinct:{false,true})for(bool repeated:{false,true}) {
             const auto query=test::recursive_query_fixture(distinct,repeated);const auto wire=encode_native_query(query);
             const auto decoded=decode_native_query(wire);check(decoded.native_query_version==26 && decoded.native_blocks[2].recursive &&

@@ -47,6 +47,10 @@ struct NativeQueryProjectSet {
     NativeQueryGenerator generator;
     NativeQueryProjectSetPhase phase = NativeQueryProjectSetPhase::AfterWindow;
 };
+struct NativeQuerySample {
+    Expression percentage;
+    Expression repeatable; // Absent seed is distinct from REPEATABLE(0). BERNOULLI only.
+};
 enum class NativeQueryInputKind { Existing, Values, IntegerSeries, RecursiveReference };
 struct NativeQueryInput {
     uint32_t source = 0, query = 0;
@@ -58,6 +62,7 @@ struct NativeQueryInput {
     std::optional<NativeQueryGenerator> generator;
     bool lateral = false; // v24: derived input may capture its legal left prefix.
     uint32_t loop = 0; // v26: symbolic recursive UNION owner, never a query edge.
+    std::optional<NativeQuerySample> sample; // v27: fixed row BERNOULLI over this base occurrence.
 };
 enum class NativeQuerySubqueryKind { Scalar, Exists, Any, All };
 struct NativeQuerySubquery {

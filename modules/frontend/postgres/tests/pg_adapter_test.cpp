@@ -699,6 +699,23 @@ int main(){
             blocks[2].recursive=2;Handle invalid(lemo_pg_adapt_native_query(&recursive,&error),lemo_pg_plan_free);check(!invalid,"recursive ABI accepted a bad marker");blocks[2].recursive=1;
             work.loop=4;Handle owner(lemo_pg_adapt_native_query(&recursive,&error),lemo_pg_plan_free);check(!owner,"recursive ABI accepted another owner");
         }
+        {
+            LemoPgExpr percentage{LEMO_PG_INTEGER,0,0,0,0,"25",nullptr},seed_value{LEMO_PG_INTEGER,0,0,0,0,"42",nullptr};
+            LemoPgNativeSample sample{1,&percentage,&seed_value};
+            LemoPgNativeInput input{};input.source=1;input.alias="s";input.fields=source_fields.size();input.schema=source_fields.data();input.sample=&sample;
+            LemoPgNativeJoin leaf{};leaf.source=1;
+            LemoPgField output{1,5,0,0,0,"id"};LemoPgOutput target{"id",&id};
+            LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=1;block.schema=&output;block.target=&target;
+            LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
+            const std::string wire=lemo_pg_plan_wire(adapted.get());const auto decoded=decode_native_query(wire);
+            check(decoded.native_query_version==27 && decoded.native_blocks[0].inputs[0].sample->repeatable->integer==42,"sample ABI retains explicit seed");
+            percentage.value="50";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);
+            check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),error.message);
+            sample.repeatable=nullptr;Handle unseeded(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);
+            check(bool(unseeded) && !lemo_pg_native_signature(wire.c_str(),unseeded.get(),&error),"seed presence must be part of cached signature");
+            sample.method=2;Handle invalid(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!invalid,"custom/SYSTEM sampling method accepted");
+        }
         LemoPgExpr count_reference{};count_reference.kind=LEMO_PG_NATIVE_AGGREGATE;count_reference.type=0;count_reference.slot=1;
         LemoPgNativeAggregate count{};count.function="count_star";count.type=0;
         LemoPgOutput grouped_output[]={{"n",&count_reference},{"id",&id}};

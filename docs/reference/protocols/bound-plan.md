@@ -14,7 +14,7 @@
 
 ## 查询编码
 
-NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v26。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
+NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v27。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
 
 结果 Schema 唯一由 `native_blocks[native_root - 1].output_schema` 拥有；全局来源描述不另存副本。现有校验继续要求根身份、块内投影、Schema 和类型相符。编译与 Statement 读取同一根签名，不提供旧顶层结果 Schema 回退；现有文本/Protobuf 载荷和版本不变，因为编码原本只保存块内 Schema。
 
@@ -23,6 +23,25 @@ NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询
 文本读写上限 4 MiB；RPC 与 PG C ABI 使用更窄的 512 KiB 预算。native 版本、内层版本、结果 Schema 和作用域必须相互一致；分析模板不能作为执行查询。旧 `LEMO_BOUND_PLAN`、native v1 的历史包装以及分析 magic 均不能通过生产查询解码入口。
 
 网络 `NativeQuery` 消息仅包含独立 native payload，不保留旧图/线性字段，也不能混入 SourceBinding。内部协议要求匹配构建的 frontend/master，不提供旧查询消息与新消息混用的滚动兼容保证。
+
+<a id="v27-bernoulli-sample"></a>
+### v27：来源 BERNOULLI 采样
+
+v27/composition 19 在每个 input 的 input_loop 后追加 input_sample 0|1；有采样
+时接 sample_method 1、percentage 表达式、sample_repeatable 0|1 与可选种子表达式。
+1 仅为固定 BERNOULLI，所有其它方法拒绝。至少一处采样才使用 v27；v9–v26
+不写新字段、原字节解释保留。v27 可组合既有递归/lateral/切片字段。
+
+采样仅准入 Existing base source occurrence，禁止 query/VALUES/generator/工作表。
+控制不能捕获行、子查询、聚合或窗口；描述校验保结构，实际原生常量绑定认证
+DOUBLE [0,100] 百分比与 idx_t 种子、NULL/非法/非恒定控制拒绝。缺省 REPEATABLE
+不能编码为 0：描述与 schema-only Binder 保缺省，实际标准 LP 构造才取得一次
+原生随机种子。缓存签名保控制结构、是否有种子，允许参数值变更。
+
+PG ABI input 增 sample 指针，sample 含 method/percentage/repeatable；需匹配的
+frontend/master 构建。PG 依赖还需同一 portal patch 的新解析回调，不承诺旧已构建
+依赖可使用新入口；所有后续准备仍走正式入口。本次源码接线与下游拒绝见
+[LP-BOUND-96](../planning-kernel.md#bound-sample-admission)，不扩 PP，运行未验。
 
 <a id="v26-recursive-cte"></a>
 ### v26：递归 UNION 与符号工作表

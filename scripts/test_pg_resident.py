@@ -6703,6 +6703,7 @@ print(json.dumps(result))
                 return
             udf_supported=supported
             if args.case=='extension-assessment':
+                query("CREATE FUNCTION public.sample_fake(internal) RETURNS tsm_handler LANGUAGE internal AS 'tsm_bernoulli_handler'")
                 probes=[
                     ('recursive_union_all',"WITH RECURSIVE t(v) AS (SELECT id FROM business.items WHERE id=0 UNION ALL SELECT v+1 FROM t WHERE v<3) SELECT v FROM t"),
                     ('recursive_union_distinct',"WITH RECURSIVE t(v) AS (SELECT id FROM business.items WHERE id=0 UNION SELECT v FROM t) SELECT v FROM t"),
@@ -6710,9 +6711,10 @@ print(json.dumps(result))
                     ('lateral_series',"SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v) WHERE a.id<4"),
                     ('rows_from_zip',"SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN ROWS FROM(generate_series(1,2),generate_series(1,3)) s(x,y) WHERE a.id=0"),
                     ('unnest',"SELECT a.id,u.v FROM business.items a CROSS JOIN unnest(ARRAY[1,NULL,2]) u(v) WHERE a.id=0"),
-                    # Fixed PG 17.4 transformFromClauseItem rejects TABLESAMPLE on
-                    # the foreign-table metadata shells made by lemo_source_ddl.
-                    # Verify that specific boundary, not just any unsupported error.
+                    # v27 admits mapped BERNOULLI at parse/descriptor level;
+                    # standard Sample remains explicitly unsupported downstream.
+                    # SYSTEM still fails before its TSM handler is invoked.
+                    ('sample_custom_handler',"SELECT id FROM business.items TABLESAMPLE public.sample_fake (50)"),
                     ('sample_bernoulli_zero',"SELECT id FROM business.items TABLESAMPLE BERNOULLI (0)"),
                     ('sample_system_full_seed',"SELECT id FROM business.items TABLESAMPLE SYSTEM (100) REPEATABLE (1+2)"),
                     ('sample_derived',"SELECT id FROM (SELECT id FROM business.items TABLESAMPLE BERNOULLI (50) REPEATABLE (0)) s"),
@@ -6726,13 +6728,30 @@ print(json.dumps(result))
                     ("SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN generate_series(1,3) WITH ORDINALITY s(v,n) WHERE a.id=0",[('0',str(i),str(i)) for i in range(1,4)]),
                 ]:
                     assert Counter(map(tuple,query(sql)))==Counter(wanted),sql;supported.append(sql)
+                for sql in [
+                    "SELECT id FROM business.items TABLESAMPLE BERNOULLI (0)",
+                    "SELECT id FROM business.items TABLESAMPLE pg_catalog.bernoulli (100) REPEATABLE (0)",
+                    "SELECT id FROM (SELECT id FROM business.items TABLESAMPLE BERNOULLI (12.3456789) REPEATABLE (42)) s",
+                    "WITH s AS MATERIALIZED (SELECT id FROM business.items TABLESAMPLE BERNOULLI (50)) SELECT id FROM s",
+                    "SELECT id FROM business.items TABLESAMPLE BERNOULLI (0) WHERE FALSE LIMIT 0",
+                ]:
+                    wire=query("SELECT lemo_compile("+literal(sql)+")")[0][0]
+                    assert wire.startswith('LEMO_NATIVE_QUERY 27 ') and 'input_sample 1' in wire and 'sample_method 1' in wire,(sql,wire)
+                    if '12.3456789' in sql:
+                        assert '12.3456789' in wire,(sql,wire)
+                # Parameterized Prepare/Describe must not execute its NULL placeholders.
+                query('PREPARE sample_describe(double precision,bigint) AS SELECT id FROM business.items TABLESAMPLE BERNOULLI ($1) REPEATABLE ($2)')
+                query('DEALLOCATE sample_describe')
                 extension_evidence=[]
                 for name,sql in probes:
                     rows,errors,_,_=client.query(sql)
                     assert not rows and errors and errors[0]['C']=='0A000',(name,sql,rows,errors)
-                    if name.startswith('sample_'):
-                        assert 'TABLESAMPLE clause can only be applied to tables and materialized views' in errors[0]['M'],(name,errors)
+                    if name in ('sample_system_full_seed','sample_materialized_cte','sample_custom_handler'):
+                        assert 'TABLESAMPLE method is not supported on this external relation' in errors[0]['M'],(name,errors)
+                    elif name.startswith('sample_'):
+                        assert 'Sample' in errors[0]['M'],(name,errors)
                     extension_evidence.append({'case':name,'sql':sql,'sqlstate':errors[0]['C'],'reason':errors[0]['M'],'no_rows':True})
+                query('DROP FUNCTION public.sample_fake(internal)')
                 assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='udf_calls'")==[[None]]
                 native_probes=[]
                 for sql,wanted in [

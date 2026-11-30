@@ -818,6 +818,8 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             require(node->children().empty() && node->output().empty(), "OneRowRelation must have its original empty layout");
             return;
         }
+        if (exact<c::Sample>(*node))
+            unsupported("native read analysis Sample has no qualified physical consumer");
         if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
             unsupported("native read analysis logical node family is not yet supported");
         if (const auto repartition = c::CurrentAccess::get().cast<const c::Repartition>(node)) {

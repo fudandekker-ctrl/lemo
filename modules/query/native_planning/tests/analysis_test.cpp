@@ -76,6 +76,13 @@ void expression_slice_analysis() {
     query.native_blocks[1].limit_expression=integer_expression(-1);
     fails([&]{(void)analyze_native_query(request,{});},"cannot be negative");
 }
+void sample_analysis() {
+    auto query=test::sample_query_fixture(null_expression({TypeKind::Double}),null_expression({TypeKind::BigInt}));
+    query.native_analysis_only=true;
+    const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis({query})),{});
+    require(result.fields.size()==1 && result.fields[0].type.kernel_type=="BIGINT",
+        "Describe keeps row schema without evaluating parameter NULL placeholders or drawing a seed");
+}
 void recursive_cte_analysis() {
     for(bool distinct:{false,true})for(bool repeated:{false,true}) {
         auto query=test::recursive_query_fixture(distinct,repeated);query.native_analysis_only=true;
@@ -824,4 +831,4 @@ void contracts() {
     fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
 }
 }
-int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();expression_slice_analysis();recursive_cte_analysis();lateral_analysis();text_length_analysis();concat_analysis();like_analysis();substring_analysis();nullif_analysis();least_analysis();greatest_analysis();ascii_analysis();chr_analysis();floor_analysis();ceil_analysis();sign_analysis();sqrt_analysis();cbrt_analysis();exp_analysis();round_analysis();round_control_analysis();ln_analysis();log10_analysis();logarithm_analysis();power_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();sample_analysis();expression_slice_analysis();recursive_cte_analysis();lateral_analysis();text_length_analysis();concat_analysis();like_analysis();substring_analysis();nullif_analysis();least_analysis();greatest_analysis();ascii_analysis();chr_analysis();floor_analysis();ceil_analysis();sign_analysis();sqrt_analysis();cbrt_analysis();exp_analysis();round_analysis();round_control_analysis();ln_analysis();log10_analysis();logarithm_analysis();power_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

@@ -4,6 +4,8 @@
 #include "lemo/common/query_trace.h"
 #include <time.h>
 #include <parser/parse_expr.h>
+#include <parser/parse_clause.h>
+#include <utils/fmgroids.h>
 PG_MODULE_MAGIC;
 PG_FUNCTION_INFO_V1(lemo_source_ddl);
 PG_FUNCTION_INFO_V1(lemo_write_receipt);
@@ -269,6 +271,9 @@ static PlannedStmt *plan_business(Query *query,const char *text,int options,Para
     if(lemo_pg_control_command)return old_planner?old_planner(query,text,options,params):standard_planner(query,text,options,params);
     return lemo_pg_plan_business(query,text,options,params,old_planner);
 }
+static bool admit_native_tablesample(Oid relation_id,Oid handler_id) {
+    return handler_id==F_BERNOULLI && lemo_pg_mapped(relation_id);
+}
 void _PG_init(void){
     /* Reject obsolete placeholders before they can silently fall back to defaults. */
     if (GetConfigOptionByName("cspark.master_endpoint",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.master_endpoint was renamed to lemo.frontend_pg_master_endpoint; update PostgreSQL configuration")));
@@ -297,6 +302,9 @@ void _PG_init(void){
     DefineCustomBoolVariable("trace","Trace subsequent queries in this session",NULL,
         &session_trace,false,PGC_USERSET,0,NULL,assign_session_trace,NULL);
     DefineCustomStringVariable("lemo.session_last_query_id","Last confirmed master query identity",NULL,&last_query_id,"",PGC_INTERNAL,0,NULL,NULL,NULL);
+    if(external_tablesample_hook && external_tablesample_hook!=admit_native_tablesample)
+        lemo_pg_unsupported("external TABLESAMPLE parser hook already owned");
+    external_tablesample_hook=admit_native_tablesample;
     external_preserve_explicit_casts=true;
     DefineCustomStringVariable("lemo.frontend_pg_master_endpoint","Trusted master endpoint",NULL,&lemo_master_endpoint,"",PGC_SUSET,0,NULL,NULL,NULL);
     DefineCustomStringVariable("lemo.query_write_operation_id","Client operation ID for managed Iceberg writes",

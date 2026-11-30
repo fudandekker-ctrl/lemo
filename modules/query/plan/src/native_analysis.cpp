@@ -7,7 +7,7 @@ namespace lemo {
 namespace {
 void require(bool value,const char *message){if(!value)throw std::invalid_argument(std::string("native analysis: ")+message);}
 void validate_analysis_purpose(const NativeAnalysisRequest &request) {
-    require(request.query.native_analysis_only && (request.query.native_query_version >= 18 && request.query.native_query_version <= 26),"expected analysis-only v18 through v26 template");
+    require(request.query.native_analysis_only && (request.query.native_query_version >= 18 && request.query.native_query_version <= 27),"expected analysis-only v18 through v27 template");
 }
 void text(const std::string &value,size_t limit,bool empty=false){
     require((empty || !value.empty()) && value.size()<=limit && value.find('\0')==std::string::npos,"invalid text");

@@ -19,6 +19,12 @@ inline NativeQuery scan_query_fixture(const std::string &name, const TableDefini
 
     query.native_blocks = {block}; validate_native_query(query); return query;
 }
+inline NativeQuery sample_query_fixture(Expression percentage=integer_expression(25),Expression seed=integer_expression(42)) {
+    auto query=scan_query_fixture("sample_source",TableDefinition({},{{1,"v",{TypeKind::BigInt},true}}));
+    query.native_query_version=27;
+    query.native_blocks[0].inputs[0].sample=NativeQuerySample{std::move(percentage),std::move(seed)};
+    return query;
+}
 // Typed query data only. All binding, validation and planning use production APIs.
 inline Expression query_column(const NativeQuery &query, uint32_t input, const std::string &name) {
     const auto &source=query.native_blocks.at(0).inputs.at(input-1);

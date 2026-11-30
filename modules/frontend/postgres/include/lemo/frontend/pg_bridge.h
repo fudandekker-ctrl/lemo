@@ -46,6 +46,10 @@ typedef struct LemoPgNativeProjectSet {
     LemoPgNativeGenerator generator;
     uint32_t phase; /* 0 before group, 1 before window, 2 after window, 3 after order/distinct. */
 } LemoPgNativeProjectSet;
+typedef struct LemoPgNativeSample {
+    uint32_t method; /* 1 = fixed BERNOULLI; all other methods rejected. */
+    const LemoPgExpr *percentage, *repeatable;
+} LemoPgNativeSample;
 typedef struct LemoPgNativeInput {
     uint32_t source,query,fields;
     const char *alias;
@@ -57,6 +61,7 @@ typedef struct LemoPgNativeInput {
     const LemoPgNativeGenerator *generator;
     uint32_t lateral; /* Derived subquery only; owned lexical references. */
     uint32_t loop; /* v26 symbolic recursive UNION block ID, input kind 3. */
+    const LemoPgNativeSample *sample; /* v27, base occurrence only. */
 } LemoPgNativeInput;
 typedef struct LemoPgCalendarOffset LemoPgCalendarOffset;
 typedef struct LemoPgNativeWindow {

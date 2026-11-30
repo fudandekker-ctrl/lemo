@@ -472,3 +472,100 @@
  				if (IsA(gvar, Var) &&
  					gvar->varno == var->varno &&
  					gvar->varattno == var->varattno &&
+--- a/src/include/parser/parse_clause.h
++++ b/src/include/parser/parse_clause.h
+@@ -15,6 +15,10 @@
+ #define PARSE_CLAUSE_H
+ 
+ #include "parser/parse_node.h"
++
++/* A foreign shell may retain native sampling controls only after method admission. */
++typedef bool (*external_tablesample_hook_type) (Oid relation_id, Oid handler_id);
++extern PGDLLIMPORT external_tablesample_hook_type external_tablesample_hook;
+ 
+ extern void transformFromClause(ParseState *pstate, List *frmList);
+ extern int	setTargetTable(ParseState *pstate, RangeVar *relation,
+--- a/src/backend/parser/parse_clause.c
++++ b/src/backend/parser/parse_clause.c
+@@ -67,8 +67,10 @@
+ 												  RangeFunction *r);
+ static ParseNamespaceItem *transformRangeTableFunc(ParseState *pstate,
+ 												   RangeTableFunc *rtf);
++external_tablesample_hook_type external_tablesample_hook = NULL;
++
+ static TableSampleClause *transformRangeTableSample(ParseState *pstate,
+-													RangeTableSample *rts);
++													RangeTableSample *rts, Oid external_relation);
+ static ParseNamespaceItem *getNSItemForSpecialRelationTypes(ParseState *pstate,
+ 															RangeVar *rv);
+ static Node *transformFromClauseItem(ParseState *pstate, Node *n,
+@@ -907,7 +909,7 @@
+  * the remaining fields and create a TableSampleClause node.
+  */
+ static TableSampleClause *
+-transformRangeTableSample(ParseState *pstate, RangeTableSample *rts)
++transformRangeTableSample(ParseState *pstate, RangeTableSample *rts, Oid external_relation)
+ {
+ 	TableSampleClause *tablesample;
+ 	Oid			handlerOid;
+@@ -942,6 +944,15 @@
+ 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+ 				 errmsg("function %s must return type %s",
+ 						NameListToString(rts->method), "tsm_handler"),
++				 parser_errposition(pstate, rts->location)));
++
++	/* Authenticate the external relation and fixed method before calling user code. */
++	if (OidIsValid(external_relation) &&
++		(!external_tablesample_hook ||
++		 !external_tablesample_hook(external_relation, handlerOid)))
++		ereport(ERROR,
++				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
++				 errmsg("TABLESAMPLE method is not supported on this external relation"),
+ 				 parser_errposition(pstate, rts->location)));
+ 
+ 	/* OK, run the handler to get TsmRoutine, for argument type info */
+@@ -974,7 +985,12 @@
+ 		Oid			argtype = lfirst_oid(ltyp);
+ 
+ 		arg = transformExpr(pstate, arg, EXPR_KIND_FROM_FUNCTION);
+-		arg = coerce_to_specific_type(pstate, arg, argtype, "TABLESAMPLE");
++		/* The admitted external engine owns numerical conversion. Preserve source
++		 * precision and explicit casts; do not execute PG's FLOAT4 conversion. */
++		if (!OidIsValid(external_relation))
++			arg = coerce_to_specific_type(pstate, arg, argtype, "TABLESAMPLE");
++		else if (exprType(arg) == UNKNOWNOID)
++			arg = coerce_to_specific_type(pstate, arg, FLOAT8OID, "TABLESAMPLE");
+ 		assign_expr_collations(pstate, arg);
+ 		fargs = lappend(fargs, arg);
+ 	}
+@@ -993,7 +1009,10 @@
+ 					 parser_errposition(pstate, rts->location)));
+ 
+ 		arg = transformExpr(pstate, rts->repeatable, EXPR_KIND_FROM_FUNCTION);
+-		arg = coerce_to_specific_type(pstate, arg, FLOAT8OID, "REPEATABLE");
++		if (!OidIsValid(external_relation))
++			arg = coerce_to_specific_type(pstate, arg, FLOAT8OID, "REPEATABLE");
++		else if (exprType(arg) == UNKNOWNOID)
++			arg = coerce_to_specific_type(pstate, arg, NUMERICOID, "REPEATABLE");
+ 		assign_expr_collations(pstate, arg);
+ 		tablesample->repeatable = (Expr *) arg;
+ 	}
+@@ -1138,14 +1157,16 @@
+ 		if (rte->rtekind != RTE_RELATION ||
+ 			(rte->relkind != RELKIND_RELATION &&
+ 			 rte->relkind != RELKIND_MATVIEW &&
+-			 rte->relkind != RELKIND_PARTITIONED_TABLE))
++			 rte->relkind != RELKIND_PARTITIONED_TABLE &&
++			 !(rte->relkind == RELKIND_FOREIGN_TABLE && external_tablesample_hook)))
+ 			ereport(ERROR,
+ 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+ 					 errmsg("TABLESAMPLE clause can only be applied to tables and materialized views"),
+ 					 parser_errposition(pstate, exprLocation(rts->relation))));
+ 
+ 		/* Transform TABLESAMPLE details and attach to the RTE */
+-		rte->tablesample = transformRangeTableSample(pstate, rts);
++		rte->tablesample = transformRangeTableSample(pstate, rts,
++													 rte->relkind == RELKIND_FOREIGN_TABLE ? rte->relid : InvalidOid);
+ 		return rel;
+ 	}
+ 	else if (IsA(n, JoinExpr))

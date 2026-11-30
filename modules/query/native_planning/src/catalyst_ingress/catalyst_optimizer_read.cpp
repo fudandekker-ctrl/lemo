@@ -917,6 +917,8 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         }
         if (exact<c::SubqueryAlias>(*node) && phase == c::OptimizerReadPhase::After)
             unsupported("native read optimizer left a SubqueryAlias after FinishAnalysis");
+        if (exact<c::Sample>(*node))
+            unsupported("native read optimizer Sample has no qualified physical consumer");
         if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
             unsupported("native read optimizer logical node family is not supported");
         if (const auto repartition = c::CurrentAccess::get().cast<const c::Repartition>(node)) {

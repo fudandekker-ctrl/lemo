@@ -240,7 +240,7 @@ typedef struct PlanContext {
     QueryScope *scope;
     ParamListInfo params;
     bool validating;
-    bool native_range_numeric,native_analysis,native_values_cells,native_lexical_analysis,native_generator_args;
+    bool native_range_numeric,native_analysis,native_values_cells,native_lexical_analysis,native_generator_args,native_sample_args;
     FuncExpr *native_series_node;
     QueryScope *native_test_scope;
     QueryScope *native_values_probe_scope;
@@ -312,7 +312,7 @@ static LemoPgExpr *owned_expr(Node *node,PlanContext *context,int depth){
     LemoPgExpr *value=owned_expr_impl(node,context,depth);
     const bool numeric_literal=node && IsA(node,Const) && exprType(node)==NUMERICOID;
     const bool structural=node && (IsA(node,OpExpr) || IsA(node,FuncExpr) || IsA(node,Aggref) || IsA(node,WindowFunc) || IsA(node,CoalesceExpr) || IsA(node,CaseExpr) || IsA(node,MinMaxExpr) || IsA(node,RelabelType));
-    if(!context->native_analysis || context->native_values_cells || context->native_generator_args || context->scope!=context->observation_scope || value->kind==LEMO_PG_NUMERIC_WIDEN || (!numeric_literal && !structural && !IsA(node,SubLink) && !context->native_lexical_analysis))return value;
+    if(!context->native_analysis || context->native_values_cells || context->native_generator_args || context->native_sample_args || context->scope!=context->observation_scope || value->kind==LEMO_PG_NUMERIC_WIDEN || (!numeric_literal && !structural && !IsA(node,SubLink) && !context->native_lexical_analysis))return value;
     uint32 id=0;ListCell *cell;foreach(cell,context->observations){NativeObservation *o=lfirst(cell);if(native_semantic_equal(o->semantic,value,0)){id=o->id;break;}}
     if(!id){if(context->next_observation>=100000)lemo_pg_unsupported("native observation budget");id=++context->next_observation;}
     NativeObservation *observation=palloc0(sizeof(*observation));observation->node=node;observation->semantic=value;observation->id=id;context->observations=lappend(context->observations,observation);
@@ -1551,6 +1551,18 @@ static uint32 native_aggregate_slots(Query *query){
     query_tree_walker(query,native_count_aggregate_slots,&count,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);
     return Max(count,1u);
 }
+static void native_sample_input(RangeTblEntry *r,PlanContext *context,LemoPgNativeInput *input) {
+    if(!r->tablesample)return;
+    TableSampleClause *sample=r->tablesample;
+    if(sample->tsmhandler!=F_BERNOULLI || list_length(sample->args)!=1 || !lemo_pg_mapped(r->relid))
+        native_unsupported("unsupported_sample","native sampling requires mapped BERNOULLI");
+    LemoPgNativeSample *value=palloc0(sizeof(*value));value->method=1;
+    bool saved=context->native_sample_args;context->native_sample_args=true;
+    value->percentage=owned_expr(linitial(sample->args),context,0);
+    if(sample->repeatable)value->repeatable=owned_expr((Node *)sample->repeatable,context,0);
+    context->native_sample_args=saved;
+    input->sample=value;
+}
 static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
     check_stack_depth();if(scope->native_id)return scope->native_id;
     Query *q=scope->query;ListCell *cell;PlanContext *context=build->context;
@@ -1598,7 +1610,7 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
         if(inputs>32)native_unsupported("unsupported_source_count","native scoped source limit");
         LemoPgNativeInput *in=palloc0(sizeof(*in)*inputs);index=0;uint32 slot=0;
         foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);++index;if(!context->relation_ids[index])continue;LemoPgNativeInput *a=&in[slot];a->alias=psprintf("s%u",slot+1);a->lateral=r->lateral;
-            if(r->rtekind==RTE_RELATION){a->source=scope->relation_ids[index];LemoPgError error;void *binding=lemo_pg_binding(context->bindings[a->source-1],&error);if(!binding)lemo_pg_abi_error(&error);a->fields=lemo_pg_field_count(binding);LemoPgField *fields=palloc0(sizeof(*fields)*a->fields);for(uint32 j=0;j<a->fields;++j){if(!lemo_pg_field(binding,j,&fields[j]))lemo_pg_unsupported("native source field");fields[j].name=pstrdup(fields[j].name);}lemo_pg_plan_free(binding);a->schema=fields;}
+            if(r->rtekind==RTE_RELATION){a->source=scope->relation_ids[index];LemoPgError error;void *binding=lemo_pg_binding(context->bindings[a->source-1],&error);if(!binding)lemo_pg_abi_error(&error);a->fields=lemo_pg_field_count(binding);LemoPgField *fields=palloc0(sizeof(*fields)*a->fields);for(uint32 j=0;j<a->fields;++j){if(!lemo_pg_field(binding,j,&fields[j]))lemo_pg_unsupported("native source field");fields[j].name=pstrdup(fields[j].name);}lemo_pg_plan_free(binding);a->schema=fields;native_sample_input(r,context,a);}
             else if(r->rtekind==RTE_VALUES)native_values_input(r,context,a);
             else if(r->rtekind==RTE_FUNCTION){if(list_length(r->functions)!=1)native_unsupported("unsupported_source","ROWS FROM zip unsupported");FuncExpr *function=integer_series_call(linitial_node(RangeTblFunction,r->functions));a->kind=2;a->generator=native_generator_value(function,context,r->funcordinality);a->fields=r->funcordinality?2:1;LemoPgField *fields=palloc0(sizeof(*fields)*a->fields);fields[0]=native_field(function->funcresulttype,-1,1,false);fields[0].nullable=0;if(r->funcordinality){fields[1]=native_field(INT8OID,-1,2,false);fields[1].nullable=0;}a->schema=fields;}
 

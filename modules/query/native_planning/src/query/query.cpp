@@ -5,6 +5,9 @@
 #include "lemo/common/floating_point.hpp"
 #include <duckdb/common/types/uuid.hpp>
 #include "query_internal.hpp"
+#include "../shared/native_sample.hpp"
+#include <duckdb/parser/parsed_data/sample_options.hpp>
+#include <cmath>
 #include "lemo/native_planning/detail/runtime_functions.hpp"
 #include "../shared/fixed_source.hpp"
 #include "lemo/plan/native_scalar.hpp"
@@ -677,6 +680,14 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     auto statement=d::make_uniq<d::SelectStatement>();statement->node=build(input.query);
                     ref=d::make_uniq<d::SubqueryRef>(std::move(statement));
                 }
+                if(input.sample && !query.native_analysis_only) {
+                    const auto controls=native_query_detail::bind_sample_controls(connection,*input.sample);
+                    auto options=d::make_uniq<d::SampleOptions>();
+                    options->sample_size=d::Value::DOUBLE(controls.percentage);
+                    options->is_percentage=true;options->method=d::SampleMethod::BERNOULLI_SAMPLE;
+                    if(controls.seed){options->SetSeed(*controls.seed);options->repeatable=true;}
+                    ref->sample=std::move(options);
+                }
                 ref->alias=d::Identifier(query.native_query_version>=20?alias(id,i+1):"s"+std::to_string(i+1));
                 for(const auto &field:input.schema)ref->column_name_alias.emplace_back(field.name);
                 inputs.push_back(std::move(ref));
@@ -910,6 +921,33 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
 }
 }
 namespace native_query_detail {
+BoundSampleControls bind_sample_controls(d::Connection &connection,const NativeQuerySample &sample) {
+    require(bool(sample.percentage),"native BERNOULLI percentage is missing");
+    BoundSampleControls result{};
+    connection.context->RunFunctionInTransaction([&] {
+        auto node=d::make_uniq<d::SelectNode>();node->from_table=d::make_uniq<d::EmptyTableRef>();
+        node->select_list.push_back(expression(sample.percentage,false,nullptr,nullptr,true));
+        if(sample.repeatable)node->select_list.push_back(expression(sample.repeatable,false,nullptr,nullptr,true));
+        auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
+        d::Planner planner(*connection.context);planner.CreatePlan(std::move(statement));
+        require(planner.plan && planner.plan->type==d::LogicalOperatorType::LOGICAL_PROJECTION &&
+            planner.plan->expressions.size()==(sample.repeatable?2u:1u),"native sampling control binding");
+        for(const auto &bound:planner.plan->expressions)
+            require(bound->IsFoldable(),"native sampling controls must be independent constants");
+        auto percentage=d::ExpressionExecutor::EvaluateScalar(*connection.context,*planner.plan->expressions[0]);
+        require(!percentage.IsNull(),"native sampling percentage cannot be NULL");
+        const auto value=percentage.GetValue<double>();
+        require(std::isfinite(value) && value>=0 && value<=100,"native sampling percentage must be between 0 and 100");
+        result.percentage=value;
+        if(sample.repeatable) {
+            auto seed=d::ExpressionExecutor::EvaluateScalar(*connection.context,*planner.plan->expressions[1]);
+            require(!seed.IsNull(),"native sampling seed cannot be NULL");
+            result.seed=seed.GetValue<d::idx_t>();
+            require(d::optional_idx(*result.seed).IsValid(),"native sampling seed uses the reserved absent index");
+        }
+    });
+    return result;
+}
 bool public_integer_sum_projection(const Expression &value, const NativeQueryBlock &block) {
     return is_public_integer_sum_projection(value, block);
 }

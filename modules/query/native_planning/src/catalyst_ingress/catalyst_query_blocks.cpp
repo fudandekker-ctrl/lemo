@@ -1,3 +1,7 @@
+#include "../shared/native_sample.hpp"
+#include <duckdb/common/random_engine.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <cstring>
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "catalyst_query_builder.hpp"
 #include "catalyst_integer_series.hpp"
@@ -105,6 +109,15 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
             const auto &relation=*found->second;require(input.schema==relation.definition.schema,"Catalyst ingress input schema disagrees with fixed source");
             auto table=c::NodeFactory<NativeQueryTable>::make(access, relation, read_builder_);
             child=c::DataSourceV2Relation::create(access, table);
+        }
+        if(input.sample) {
+            const auto controls=native_query_detail::bind_sample_controls(connection_,*input.sample);
+            // DuckDB owns the default seed. Store it once in this actual LP;
+            // descriptor/cache and schema-only binding never draw randomness.
+            uint64_t bits=controls.seed?*controls.seed:d::RandomEngine::Get(*connection_.context).NextRandomInteger();
+            int64_t seed;static_assert(sizeof(seed)==sizeof(bits));std::memcpy(&seed,&bits,sizeof(seed));
+            child=c::NodeFactory<c::Sample>::make(access,0.0,controls.percentage/100.0,false,seed,child);
+            consume_entries(1);
         }
         c::LogicalPlan::Ptr plan=c::NodeFactory<c::SubqueryAlias>::make(access, input.alias,child);
         const auto output=plan->output();require(output.size()==input.schema.size(),"Catalyst ingress input output size");
