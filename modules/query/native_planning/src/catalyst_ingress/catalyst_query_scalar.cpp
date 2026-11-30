@@ -288,24 +288,35 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             if(direct && (direct->name=="<" || direct->name=="<=" || direct->name==">" || direct->name==">="))
                 return quantified_extremum(direct,negate,plan,visible);
             // A direct MARK comparison normally evaluates its LHS in the
-            // owner. Only a total leaf in an unchanged comparison domain can
-            // move into the existing Boolean projection without changing
-            // empty/error/volatile behavior. Computations still need staging.
-            bool total_direct=false;
+            // owner. A native-proven total deterministic scalar in an unchanged
+            // comparison domain can move into the existing Boolean projection
+            // without changing empty/error/volatile behavior. Other computations
+            // still need owner staging.
+            bool total_direct=false;c::Expression::Ptr direct_left;
             if(direct && (direct->name=="=" || direct->name=="<>")) {
                 const auto left=scalar(direct->children[0],visible);
                 const auto right=plan->output().at(0);
                 const auto &type=left->data_type();
                 const bool leaf=bool(access.cast<const c::Literal>(left)) ||
                     bool(access.cast<const c::AttributeReference>(left));
-                if(leaf && type.IsComplete() && !type.HasAlias() && !type.IsNested() &&
+                if(type.IsComplete() && !type.HasAlias() && !type.IsNested() &&
                     type.EqualsIncludingCollation(right->data_type()) &&
                     !left->type_annotations() && !right->type_annotations() &&
                     (type.id()!=d::LogicalTypeId::VARCHAR || (d::StringType::GetCollation(type).empty() &&
                         d::Settings::Get<d::DefaultCollationSetting>(*connection_.context).empty()))) {
                     const auto target=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).find_subquery_comparison_type(
                         c::AnnotatedType(type),c::AnnotatedType(right->data_type()));
-                    total_direct=target && !target->annotations && target->native_type.EqualsIncludingCollation(type);
+                    const bool same_domain=target && !target->annotations && target->native_type.EqualsIncludingCollation(type);
+                    if(same_domain && leaf)total_direct=true;
+                    else if(same_domain && left->deterministic() && !left->exists([&](const c::Expression::Ptr &node) {
+                        return bool(access.cast<const c::SubqueryExpression<c::LogicalPlan>>(node)) ||
+                            bool(access.cast<const c::OuterReference>(node));
+                    })) {
+                        const auto native=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).compile(left);
+                        const auto facts=native_expression_properties(*native);
+                        total_direct=facts.consistent && !facts.volatile_expression && !facts.can_throw;
+                    }
+                    if(total_direct)direct_left=left;
                 }
             }
             require(!direct || total_direct,
@@ -326,7 +337,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
                     equality=inverted->child();
                 }
                 const auto comparison=access.cast<const c::EqualTo>(equality);
-                require(comparison && !access.cast<const c::Cast>(comparison->left()) &&
+                require(comparison && direct_left && comparison->left()->fast_equals(*direct_left) &&
                     !access.cast<const c::Cast>(comparison->right()),
                     "Catalyst ingress direct quantified comparison requires a standard lowering with owner evaluation");
             }

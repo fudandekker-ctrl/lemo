@@ -2872,11 +2872,16 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
         {"VALUES (2::BIGINT),(NULL::BIGINT)",{2,std::nullopt},-1,-1},
         {"VALUES (3::BIGINT),(NULL::BIGINT)",{3,std::nullopt},1,0},
         {"VALUES (2::BIGINT),(3::BIGINT),(2::BIGINT)",{2,3,2},1,0}};
-    for(bool all:{false,true})for(bool null_left:{false,true})for(bool owner:{false,true}) {
+    for(bool all:{false,true})for(bool null_left:{false,true})for(bool owner:{false,true})for(bool computed:{false,true}) {
         auto query=make_query(all,null_left?null_expression({TypeKind::BigInt}):integer_expression(2),owner);
         if(owner)query.native_blocks[1].subqueries[0].test=comparison_expression(all?"=":"<>",
             bind_column(1,query.native_blocks[1].inputs[0].alias,query.native_blocks[1].inputs[0].schema,"n"),
             query.native_blocks[1].subqueries[0].test->children[1]);
+        if(computed) {
+            auto test=std::make_shared<BoundExpression>(*query.native_blocks[1].subqueries[0].test);
+            BoundExpression total{ExpressionKind::Coalesce,{TypeKind::BigInt},false};total.children={test->children[0],integer_expression(2)};
+            test->children[0]=std::make_shared<const BoundExpression>(total);query.native_blocks[1].subqueries[0].test=test;
+        }
         const auto plan=admitted_scalar_query(connection,query);
         auto value=planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
         if(all){const auto inverted=planning_cast<const c::Not>(value);check(bool(inverted),"direct ALL keeps the external negation");value=inverted->child();}
@@ -2892,8 +2897,23 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
         check(in->query()->outer_attrs().size()==size_t(owner),"only an actual owner field becomes a capture");
         if(owner) {
             const auto field=planning_cast<const c::Project>(plan)->child()->output()[0];
-            const auto capture=planning_cast<const c::OuterReference>(equal->left());
-            check(capture && capture->to_attribute()->expr_id()==field->expr_id(),"direct owner leaf retains its lexical ExprId");
+            check(equal->left()->exists([&](const c::Expression::Ptr &node) {
+                const auto capture=planning_cast<const c::OuterReference>(node);
+                return capture && capture->to_attribute()->expr_id()==field->expr_id();
+            }),"direct owner scalar retains its lexical captured ExprId");
+        }
+        if(computed) {
+            const auto coalesce=planning_cast<const c::Coalesce>(equal->left());
+            check(coalesce && coalesce->children().size()==2,"native-proven total computation remains inside the standard row predicate");
+            auto original=coalesce->transform([](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr> {
+                if(const auto capture=planning_cast<const c::OuterReference>(node))return capture->to_attribute();
+                return {};
+            });
+            const auto fields=planning_cast<const c::Project>(plan)->child()->output();
+            const auto native=CatalystExpressionCompiler(connection,c::AttributeSeq(fields)).compile(original);
+            const auto proof=native_expression_properties(*native);
+            check(proof.consistent && !proof.volatile_expression && !proof.can_throw,
+                "accepted computed quantifier LHS has actual total deterministic native proof");
         }
         const auto rhs=projected->child()->output()[0];
         for(const auto &bag:bags) {
@@ -2909,10 +2929,12 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
             c::Expression::Ptr formula=compiler.bind_in(planning_node<c::In>(in->values()[0],candidates));
             if(all)formula=planning_node<c::Not>(formula);
             const auto actual=compiler.evaluate_constant(formula);
-            const auto expected=null_left && !bag.values.empty()?-1:(all?bag.all:bag.any);
+            const auto expected=null_left && !computed && !bag.values.empty()?-1:(all?bag.all:bag.any);
             check(expected<0?actual.IsNull():!actual.IsNull() && actual.GetValue<bool>()==bool(expected),
                 "direct formula retains independent NULL, duplicate and empty-bag truth values");
-            auto oracle=connection.Query(std::string("SELECT ")+(null_left?"NULL::BIGINT":"2::BIGINT")+(all?" = ALL(":" <> ANY(")+bag.sql+")");
+            const auto original=std::string(null_left?"NULL::BIGINT":"2::BIGINT");
+            const auto lhs=computed?"coalesce("+original+",2::BIGINT)":original;
+            auto oracle=connection.Query("SELECT "+lhs+(all?" = ALL(":" <> ANY(")+bag.sql+")");
             check(!oracle->HasError(),"independent native direct quantifier oracle binds");const auto reference=oracle->Fetch()->GetValue(0,0);
             check(actual.IsNull()==reference.IsNull() && (actual.IsNull() || actual.GetValue<bool>()==reference.GetValue<bool>()),
                 "constructed Boolean formula matches original native quantified comparison");
