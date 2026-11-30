@@ -654,6 +654,27 @@ int main(){
         Handle no_slice(lemo_pg_adapt_native_query(&ordered,&error),lemo_pg_plan_free);check(!no_slice,"slice without context accepted");
         ordered_block.has_slice=1;ordered_block.offset=UINT64_MAX;
         Handle oversized(lemo_pg_adapt_native_query(&ordered,&error),lemo_pg_plan_free);check(!oversized,"oversized slice accepted");
+        {
+            auto expression_block=single_block;expression_block.has_slice=1;
+            LemoPgExpr left{};left.kind=LEMO_PG_INTEGER;left.type=0;left.value="2";
+            LemoPgExpr right=left;right.value="3";const LemoPgExpr *children[]={&left,&right};
+            LemoPgExpr sum{};sum.kind=LEMO_PG_ARITHMETIC;sum.value="+";sum.type=0;sum.children=2;sum.args=children;
+            LemoPgExpr null_count{};null_count.kind=LEMO_PG_NULL;null_count.type=0;
+            expression_block.limit_expression=&sum;expression_block.offset_expression=&null_count;
+            auto expression_query=single;expression_query.native_block=&expression_block;
+            Handle adapted(lemo_pg_adapt_native_query(&expression_query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
+            const auto expression_wire=std::string(lemo_pg_plan_wire(adapted.get()));
+            const auto value=decode_native_query(expression_wire);check(value.native_query_version==25 && value.native_blocks[0].limit_expression->kind==ExpressionKind::Add &&
+                value.native_blocks[0].offset_expression->kind==ExpressionKind::Null,"v25 ABI lost count expression/NULL identity");
+            right.value="8";Handle rebound(lemo_pg_adapt_native_query(&expression_query,&error),lemo_pg_plan_free);check(bool(rebound),error.message);
+            check(lemo_pg_native_signature(expression_wire.c_str(),rebound.get(),&error),error.message);
+            sum.value="*";Handle changed(lemo_pg_adapt_native_query(&expression_query,&error),lemo_pg_plan_free);check(bool(changed),error.message);
+            check(!lemo_pg_native_signature(expression_wire.c_str(),changed.get(),&error),"cached count allowed a computation change");sum.kind=LEMO_PG_ARITHMETIC;sum.value="+";
+            expression_block.has_limit=1;expression_block.limit=1;Handle duplicate(lemo_pg_adapt_native_query(&expression_query,&error),lemo_pg_plan_free);
+            check(!duplicate,"count ABI accepted two authorities");expression_block.has_limit=0;
+            expression_block.offset=1;Handle duplicate_offset(lemo_pg_adapt_native_query(&expression_query,&error),lemo_pg_plan_free);check(!duplicate_offset,"offset ABI accepted two authorities");expression_block.offset=0;
+            expression_block.limit_expression=&id;Handle input_count(lemo_pg_adapt_native_query(&expression_query,&error),lemo_pg_plan_free);check(!input_count,"count ABI accepted owner-row dependence");
+        }
         LemoPgExpr count_reference{};count_reference.kind=LEMO_PG_NATIVE_AGGREGATE;count_reference.type=0;count_reference.slot=1;
         LemoPgNativeAggregate count{};count.function="count_star";count.type=0;
         LemoPgOutput grouped_output[]={{"n",&count_reference},{"id",&id}};

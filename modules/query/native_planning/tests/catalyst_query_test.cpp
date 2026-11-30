@@ -584,6 +584,57 @@ void frozen_slice_counts(d::Connection &connection) {
     check(c::NodeFactory<c::LimitPushDown>::make(access)->apply(mixed)->fast_equals(*mixed),
         "mixed limit/offset must not invoke int4 Add");
 }
+void expression_slice_counts(d::Connection &connection) {
+    auto access=execution::CurrentAccess::get();
+    const auto fixture=[] {
+        auto query=test::scan_query_fixture("expression_slice",TableDefinition({},{{1,"k",{TypeKind::BigInt},true}}));
+        query.native_query_version=25;query.native_blocks[0].has_slice=true;return query;
+    };
+    for(bool ordered:{false,true})for(unsigned profile=0;profile<4;++profile) {
+        auto query=fixture();auto &block=query.native_blocks[0];
+        block.limit_expression=profile==0?null_expression({TypeKind::BigInt}):
+            arithmetic_expression(ExpressionKind::Add,integer_expression(2),integer_expression(3));
+        if(profile==1)block.offset_expression=null_expression({TypeKind::BigInt});
+        else if(profile==2)block.offset_expression=arithmetic_expression(ExpressionKind::Multiply,integer_expression(2),integer_expression(2));
+        else block.offset=3;
+        if(ordered)block.order={{test::query_column(query,1,"k"),false,true}};
+        const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+        const auto global=planning_cast<const c::GlobalLimit>(plan);const auto local=global?planning_cast<const c::LocalLimit>(global->child()):execution::PlanningBorrow<const c::LocalLimit>{};
+        check(global && local && access.same_identity(global->limit_expr(),local->limit_expr()),"one count expression identity belongs to the standard Global/Local pair");
+        check(global->limit_expr()->data_type()==d::LogicalType::BIGINT && !global->max_rows() && !local->max_rows_per_partition(),"native expression counts retain BIGINT and unknown row statistics");
+        const auto offset=planning_cast<const c::Offset>(local->child());
+        check(offset && offset->offset_expr()->data_type()==d::LogicalType::BIGINT && bool(planning_cast<const c::Sort>(offset->child()))==ordered,
+            "expression slice retains Sort then Offset then Limit without synthesizing an upper count");
+        if(profile==0)check(planning_cast<const c::Literal>(global->limit_expr())->value().IsNull(),"NULL LIMIT remains NULL rather than a maximum literal");
+        else check(bool(planning_cast<const c::Add>(global->limit_expr())),"count arithmetic retains its actual native-bound expression");
+        if(profile==1)check(planning_cast<const c::Literal>(offset->offset_expr())->value().IsNull(),"NULL OFFSET retains its own initialization expression");
+        const auto clone=plan->with_new_children({plan->children().front()});check(clone->fast_equals(*plan),"count cloning preserves the standard expression field");
+        for(const auto &rule:std::vector<execution::PlanningBorrow<const c::Rule<c::LogicalPlan>>>{
+                c::NodeFactory<c::EliminateLimits>::make(access),c::NodeFactory<c::EliminateOffsets>::make(access),c::NodeFactory<c::LimitPushDown>::make(access)})
+            check(rule->apply(plan)->fast_equals(*plan),"optional INTEGER-only rules retain native counts without evaluating them");
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},profile<=1?"unprepared NULL slice count":"unprepared slice expression");
+    }
+    auto subquery=fixture();auto root=subquery.native_blocks[0];NativeQueryBlock rhs;rhs.parent=2;
+    rhs.projections={{"n",integer_expression(5)}};rhs.output_schema={{1,"n",{TypeKind::BigInt},false}};
+    root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__cspark_native_subquery";marker.integer=1;
+    root.limit_expression=std::make_shared<const BoundExpression>(marker);subquery.native_blocks={rhs,root};subquery.native_root=2;
+    const auto plan=admitted_scalar_query(connection,subquery);const auto global=planning_cast<const c::GlobalLimit>(plan);
+    const auto scalar=global?planning_cast<const c::ScalarSubquery>(global->limit_expr()):execution::PlanningBorrow<const c::ScalarSubquery>{};
+    check(scalar && scalar->outer_attrs().empty() && !scalar->foldable() && scalar->plan()->output().size()==1,
+        "independent count subquery retains its actual scoped plan without evaluation");
+    auto selected=fixture();selected.native_blocks[0].limit_expression=arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1));
+    selected.native_blocks[0].distinct_on={test::query_column(selected,1,"k")};selected.native_blocks[0].order={{test::query_column(selected,1,"k"),false,false}};
+    const auto selected_plan=admitted_scalar_query(connection,selected);
+    check(planning_cast<const c::GlobalLimit>(selected_plan) && selected_plan->exists([](const c::LogicalPlan::Ptr &node){return bool(planning_cast<const c::Window>(node));}),
+        "DISTINCT ON representative selection precedes expression slicing");
+    // Independent native SQL, not execution of the constructed LP.
+    for(const auto &item:std::vector<std::pair<std::string,int64_t>>{{"LIMIT (2+1)::BIGINT OFFSET (1+1)::BIGINT",3},{"LIMIT NULL::BIGINT OFFSET NULL::BIGINT",8},{"LIMIT (SELECT 2::BIGINT)",2}}) {
+        auto result=connection.Query("SELECT count(*) FROM (SELECT * FROM range(8) "+item.first+") q");
+        check(!result->HasError(),"independent native expression slice SQL binds");const auto rows=result->Fetch();
+        check(rows && rows->GetValue(0,0)==d::Value::BIGINT(item.second),"native count NULL/offset/subquery semantics retain the reference row domain");
+    }
+}
 void materialized_cte_lp_ingress(d::Connection &connection) {
     auto access=execution::CurrentAccess::get();
     auto query=test::scan_query_fixture("cte_lp",TableDefinition({},{{7,"k",{TypeKind::BigInt},true}}));
@@ -8028,7 +8079,7 @@ int main(int argc,char **argv) {
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
-                {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
+                {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"expression_slice_counts",expression_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"merged_join_columns",merged_join_columns},{"aggregates",aggregates},

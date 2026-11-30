@@ -192,6 +192,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
         // Only the terminal view is needed; do not copy input VALUES/blocks.
         NativeQueryBlock final_block;final_block.order=block.order;final_block.projections=block.projections;
         final_block.has_slice=block.has_slice;final_block.limit=block.limit;final_block.offset=block.offset;final_block.with_ties=block.with_ties;
+        final_block.limit_expression=block.limit_expression;final_block.offset_expression=block.offset_expression;
         result=terminal(final_block,project); // DISTINCT ON already selected seed rows.
     } else result=terminal(block,project);
     return wrap_ctes(check_block_output(block,result));
@@ -528,9 +529,42 @@ c::LogicalPlan::Ptr Builder::selection_terminal(const NativeQueryBlock &block,
     return c::NodeFactory<c::Project>::make(access,std::move(final),result);
 }
 
+c::LogicalPlan::Ptr Builder::expression_slice(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
+    auto access=execution::CurrentAccess::get();
+    require(!block.with_ties,"Catalyst ingress expression counts do not support WITH TIES");
+    const auto count=[&](const Expression &descriptor,uint64_t frozen)->c::Expression::Ptr {
+        if(!descriptor)return c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(int64_t(frozen)));
+        auto value=scalar(descriptor,{}); // Counts never bind against the input row.
+        require(value->references().empty() && !value->exists([&](const c::Expression::Ptr &part) {
+            if(access.cast<const c::OuterReference>(part) || access.cast<const c::AggregateExpression>(part) || access.cast<const c::WindowExpression>(part))return true;
+            const auto subquery=access.cast<const c::SubqueryExpression<c::LogicalPlan>>(part);
+            return subquery && !subquery->outer_attrs().empty();
+        }),"Catalyst ingress slice count cannot capture an input or outer field");
+        if(value->data_type()!=d::LogicalType::BIGINT || value->type_annotations())
+            value=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).bind_cast(
+                c::NodeFactory<c::Cast>::make(access,value,d::LogicalType::BIGINT));
+        require(value->data_type()==d::LogicalType::BIGINT && !value->type_annotations(),"Catalyst ingress slice count requires plain BIGINT");
+        return value;
+    };
+    c::LogicalPlan::Ptr result=child;
+    if(block.offset_expression || block.offset)result=c::NodeFactory<c::Offset>::make(access,count(block.offset_expression,block.offset),result);
+    if(block.limit_expression || block.limit) {
+        const auto expression=count(block.limit_expression,block.limit.value_or(0));
+        result=c::Limit::apply(expression,result); // One expression identity, two standard nodes.
+    }
+    consume_entries(3);return result;
+}
+
 c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project) {
     auto access = execution::CurrentAccess::get();
-    if(!block.distinct_on.empty() || block.with_ties)return selection_terminal(block,project);
+    const bool expression_counts=bool(block.limit_expression) || bool(block.offset_expression);
+    if(!block.distinct_on.empty() || block.with_ties) {
+        if(!expression_counts)return selection_terminal(block,project);
+        require(!block.with_ties,"Catalyst ingress expression counts do not support WITH TIES");
+        NativeQueryBlock selection;selection.distinct=block.distinct;selection.distinct_on=block.distinct_on;
+        selection.order=block.order;selection.projections=block.projections;
+        return expression_slice(block,selection_terminal(selection,project));
+    }
     c::LogicalPlan::Ptr result=project;
     if (block.distinct) result=c::NodeFactory<c::Distinct>::make(access,result);
     if(block.order.empty() && !block.has_slice)return result;
@@ -622,6 +656,7 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
             result=c::NodeFactory<c::Project>::make(access,c::Project::ProjectList(output.begin(),output.end()),result);
     }
     if(!block.has_slice)return result;
+    if(expression_counts)return expression_slice(block,result);
     // Spark AstBuilder.withQueryResultClauses: query Project, global Sort,
     // Offset, then Limit.apply (GlobalLimit(LocalLimit(...))). The original
     // strategy owns upper=limit+offset and its fallback threshold.

@@ -78,7 +78,8 @@ struct CheckAnalysisSettings {
     PlanningClosure<bool(const duckdb::LogicalType &, const duckdb::LogicalType &, bool is_union)> set_operation_types_compatible;
     ConstantEvaluator constant_evaluator;
     PlanningClosure<bool(const std::string &, const std::string &)> name_comparator;
-    // PG/DuckDB frozen row counts use signed BIGINT. Default Spark remains INTEGER.
+    // PG/DuckDB signed BIGINT initialization counts allow NULL and independent
+    // scalar subqueries. Default Spark remains foldable non-NULL INTEGER.
     bool native_bigint_slice_counts = false;
 };
 class CheckAnalysisSettingsStored {

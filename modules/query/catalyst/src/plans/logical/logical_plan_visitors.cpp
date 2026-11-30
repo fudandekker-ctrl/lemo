@@ -72,6 +72,7 @@ public:
         return limit_stats(plan.limit_expr(), plan);
     }
     Statistics visit_offset(const Offset &plan) const override {
+        if (unknown_native_count(plan.offset_expr())) return Statistics(plan.child()->stats(options_).size_in_bytes);
         const auto offset = evaluate_integer(plan.offset_expr());
         const auto child = plan.child()->stats(options_);
         // A wider native OFFSET is still only a slice, not proof of empty
@@ -117,6 +118,7 @@ public:
         return visit_default(join);
     }
     Statistics visit_local_limit(const LocalLimit &limit) const override {
+        if (unknown_native_count(limit.limit_expr())) return Statistics(limit.child()->stats(options_).size_in_bytes);
         const auto value = evaluate_integer(limit.limit_expr());
         const auto stats=limit.child()->stats(options_);
         if (value==0) return Statistics(1,BigInt(0));
@@ -156,6 +158,13 @@ public:
     Statistics visit_sort(const Sort &sort) const override { return sort.child()->stats(options_); }
     Statistics visit_with_cte(const WithCTE &plan) const override { return plan.plan()->stats(options_); }
 private:
+    bool unknown_native_count(const Expression::Ptr &expression) const {
+        if (expression->data_type()!=duckdb::LogicalType::BIGINT) return false;
+        const auto literal=CurrentAccess::get().cast<const Literal>(expression);
+        // Initialization expressions/NULL are not numeric cardinality facts.
+        // Statistics never execute a count, even if it is marked foldable.
+        return !literal || literal->value().IsNull();
+    }
     int64_t evaluate_integer(const Expression::Ptr &expression) const {
         if (const auto literal = CurrentAccess::get().cast<const Literal>(expression)) {
             if (!literal->value().IsNull() && literal->value().type() == duckdb::LogicalType::BIGINT)
@@ -174,6 +183,7 @@ private:
         return value->GetValue<int32_t>();
     }
     Statistics limit_stats(const Expression::Ptr &expression, const UnaryNode &plan) const {
+        if (unknown_native_count(expression)) return Statistics(plan.child()->stats(options_).size_in_bytes);
         const BigInt limit = evaluate_integer(expression);
         const auto stats = plan.child()->stats(options_);
         const BigInt rows = stats.row_count && *stats.row_count < limit ? *stats.row_count : limit;

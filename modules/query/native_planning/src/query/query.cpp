@@ -859,6 +859,22 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
         }
         if(ties_applied)ties_order(*result,tie_keys,block.order,ties_alias);
         else modifiers(*result,after_order?std::vector<NativeQueryOrder>{}:block.order,block.has_slice,block.limit,block.offset,block.kind!=NativeQueryKind::Select,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
+        if(block.limit_expression || block.offset_expression) {
+            NativeExpressionScope counts;
+            counts.special=[&](const Expression &value)->d::unique_ptr<d::ParsedExpression> {
+                if(value->kind!=ExpressionKind::Scalar || value->name!="__cspark_native_subquery")return nullptr;
+                const auto &subquery=block.subqueries.at(size_t(value->integer-1));
+                require(subquery.kind==NativeQuerySubqueryKind::Scalar,"native slice requires a scalar subquery");
+                auto statement=d::make_uniq<d::SelectStatement>();statement->node=build(subquery.query);
+                auto result=d::make_uniq<d::SubqueryExpression>();result->GetSubqueryTypeMutable()=d::SubqueryType::SCALAR;
+                result->SubqueryMutable()=std::move(statement);return result;
+            };
+            // The ordinary modifier already owns the single LimitModifier.
+            // Replace only its requested role, retaining the other frozen one.
+            auto &limit=result->modifiers.back()->Cast<d::LimitModifier>();
+            if(block.limit_expression)limit.limit=expression(block.limit_expression,false,nullptr,nullptr,true,&counts);
+            if(block.offset_expression)limit.offset=expression(block.offset_expression,false,nullptr,nullptr,true,&counts);
+        }
         if(query.native_query_version>=20)for(auto cte_id:reachable) {
             const auto &definition=query.native_blocks[cte_id-1];
             if(cte_id==id || !definition.materialized || definition.parent!=id)continue;

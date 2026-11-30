@@ -446,7 +446,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         if (!contains_planning_subquery(cast) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*cast)))
             compile_in_scope(cast);
-    } else if (limit_bound_scope && exact<c::Add>(*expression)) {
+    } else if (limit_bound_scope && exact<c::Add>(*expression) && expression->data_type()==duckdb::LogicalType::INTEGER) {
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
             "native Limit/Offset Add requires its bound INTEGER native definition");
@@ -976,6 +976,19 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             require(filter->condition()->data_type()==duckdb::LogicalType::BOOLEAN,
                 "native read Filter requires a BOOLEAN condition");
         for (const auto &expression : node->expressions()) {
+            const bool slice=exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node);
+            if(slice && expression->data_type()==duckdb::LogicalType::BIGINT) {
+                require(!expression->type_annotations() && expression->references().empty() && !expression->exists([](const Expr &part) {
+                    auto access=c::CurrentAccess::get();
+                    if(access.cast<const c::OuterReference>(part) || access.cast<const c::AggregateExpression>(part) || access.cast<const c::WindowExpression>(part))return true;
+                    const auto subquery=access.cast<const c::SubqueryExpression<c::LogicalPlan>>(part);
+                    return subquery && !subquery->outer_attrs().empty();
+                }),"native slice count cannot capture an input or outer field");
+                if(phase==c::OptimizerReadPhase::After && !exact<c::Literal>(*expression))
+                    unsupported("native read optimizer left an unprepared slice expression");
+                if(phase==c::OptimizerReadPhase::After && c::CurrentAccess::get().cast<const c::Literal>(expression)->value().IsNull())
+                    unsupported("native read optimizer left an unprepared NULL slice count");
+            }
             const auto alias=c::CurrentAccess::get().cast<const c::Alias>(expression);
             const bool projected_offset=exact<c::Project>(*node) && alias && c::is_bound_bigint_column_offset(*alias->child());
             check_expression(expression, visible, compiler,connection,bool(aggregate),

@@ -14,7 +14,7 @@
 
 ## 查询编码
 
-NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v24。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
+NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v25。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
 
 结果 Schema 唯一由 `native_blocks[native_root - 1].output_schema` 拥有；全局来源描述不另存副本。现有校验继续要求根身份、块内投影、Schema 和类型相符。编译与 Statement 读取同一根签名，不提供旧顶层结果 Schema 回退；现有文本/Protobuf 载荷和版本不变，因为编码原本只保存块内 Schema。
 
@@ -23,6 +23,23 @@ NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询
 文本读写上限 4 MiB；RPC 与 PG C ABI 使用更窄的 512 KiB 预算。native 版本、内层版本、结果 Schema 和作用域必须相互一致；分析模板不能作为执行查询。旧 `LEMO_BOUND_PLAN`、native v1 的历史包装以及分析 magic 均不能通过生产查询解码入口。
 
 网络 `NativeQuery` 消息仅包含独立 native payload，不保留旧图/线性字段，也不能混入 SourceBinding。内部协议要求匹配构建的 frontend/master，不提供旧查询消息与新消息混用的滚动兼容保证。
+
+<a id="v25-expression-slice"></a>
+### v25：一般 LIMIT/OFFSET 表达式
+
+v25（内层 composition 17）在每个 block 的 `slice` 数值行之后、`windows` 之前
+依次追加两个 `slice_expression 0|1`，分别是 limit 与 offset；为 1 时紧随既有
+owned expression 编码。至少一个 block 有表达式时才选 v25。每一角色只能有
+冻结数值或表达式一种权威；offset 的数值默认零，has_slice 必须成立。根表达式
+类型为 BIGINT，不在 codec 求值。v9–v24 不写字段且默认空，原字节解释保留。
+v25 继续编码 v24 input_lateral（可全 false），不因此授予 lateral 权限。
+
+计数禁止当前行/直接外引用及 aggregate/window；集合根的计数子查询按固定 Binder
+限制拒绝。SELECT scalar RHS 不得捕获其图外字段，
+可保其内部词法相关作用域。普通计数表达式、原始 NULL 与异常由原生准入/准备
+负责；动态 WITH TIES 明确拒绝。PG block ABI 追加同名两指针，frontend/master
+按现有匹配构建合同一起升级，不承诺跨新旧二进制 ABI 混用。LP、NULL 初始化
+与下游拒绝边界见 [LP-BOUND-94](../planning-kernel.md#bound-expression-slice)。
 
 <a id="v24-lateral-inputs"></a>
 ### v24：LATERAL 派生输入

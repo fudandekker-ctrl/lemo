@@ -149,12 +149,23 @@ void CheckAnalysis::check_limit_like_clause(const std::string &name, const Expr 
         extra.emplace("name", name); extra.emplace("expr", sql_expr(*e));
         fail("INVALID_LIMIT_LIKE_EXPRESSION." + suffix, "42K0E", std::move(extra), e->origin());
     };
-    if (!e->foldable()) reject("IS_UNFOLDABLE");
     const bool native_bigint = name != "tail" && checks_value().native_bigint_slice_counts &&
         e->data_type() == duckdb::LogicalType::BIGINT;
+    if (native_bigint) {
+        // Native LIMIT/OFFSET are initialization expressions, not row values.
+        // An uncorrelated ScalarSubquery owns its own inner scope; captures
+        // exposed by its outerAttrs remain forbidden at the count boundary.
+        if (!e->references().empty() || e->exists([](const Expr &part) {
+            auto access=CurrentAccess::get();
+            if (access.cast<const OuterReference>(part) || access.cast<const AggregateExpression>(part) || access.cast<const WindowExpression>(part)) return true;
+            const auto subquery=access.cast<const SubqueryExpression<LogicalPlan>>(part);
+            return subquery && !subquery->outer_attrs().empty();
+        })) reject("IS_UNFOLDABLE");
+        if (!e->foldable()) return;
+    } else if (!e->foldable()) reject("IS_UNFOLDABLE");
     if (e->data_type() != duckdb::LogicalType::INTEGER && !native_bigint) reject("DATA_TYPE", {{"dataType", sql_type(e->data_type())}});
     const auto value = evaluate_constant(e);
-    if (value.IsNull()) reject("IS_NULL");
+    if (value.IsNull()) {if(native_bigint)return;reject("IS_NULL");}
     if ((native_bigint ? value.GetValue<int64_t>() : value.GetValue<int32_t>()) < 0) reject("IS_NEGATIVE", {{"v", value.ToSQLString()}});
 }
 void CheckAnalysis::fail_type_check(const Expr &e, const TypeCheckResult &result) const {

@@ -78,7 +78,7 @@ std::set<uint32_t> requested_ids(const NativeQuery &query) {
         for(const auto &input:block.inputs)for(const auto &row:input.rows)for(const auto &value:row)visit(value);
         for(const auto &join:block.joins)visit(join.condition);
         for(const auto &projection:block.projections)visit(projection.expression);
-        visit(block.filter);visit(block.having);for(const auto &group:block.groups)visit(group);
+        visit(block.filter);visit(block.having);visit(block.limit_expression);visit(block.offset_expression);for(const auto &group:block.groups)visit(group);
         for(const auto &order:block.order)visit(order.expression);
         for(const auto &key:block.distinct_on)visit(key);
         for(const auto &subquery:block.subqueries)visit(subquery.test);

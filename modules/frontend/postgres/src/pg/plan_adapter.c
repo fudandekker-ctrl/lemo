@@ -1192,6 +1192,25 @@ static bool native_parameter(Node *node,void *opaque) {
 }
 /* PG binds LIMIT/OFFSET to int8; export only literals and current external
  * values, never evaluate a business expression through the PG Executor. */
+/* Preserve the established frozen/extern-parameter path. Other expressions
+ * cross the owned boundary; do not try PG constant evaluation to classify them. */
+static bool native_frozen_slice(Node *node) {
+    check_stack_depth();
+    if(!node)return true;
+    while(IsA(node,RelabelType))node=(Node *)((RelabelType *)node)->arg;
+    if(IsA(node,Const) || (IsA(node,Param) && ((Param *)node)->paramkind==PARAM_EXTERN))return true;
+    if(IsA(node,FuncExpr)) {
+        FuncExpr *cast=(FuncExpr *)node;
+        if(list_length(cast->args)==1 && (cast->funcid==F_INT8_INT4 || cast->funcid==F_INT8_INT2 || cast->funcid==F_INT4_INT2))
+            return native_frozen_slice(linitial(cast->args));
+    }
+    if(IsA(node,OpExpr)) {
+        OpExpr *op=(OpExpr *)node;Oid function=get_opcode(op->opno);
+        if(list_length(op->args)==1 && (function==F_INT8UM || function==F_INT4UM || function==F_INT2UM))
+            return native_frozen_slice(linitial(op->args));
+    }
+    return false;
+}
 static int64 native_slice_value(Node *node,PlanContext *context,bool *isnull) {
     check_stack_depth();
     while(IsA(node,RelabelType))node=(Node *)((RelabelType *)node)->arg;
@@ -1461,8 +1480,13 @@ static void native_block_terminal(Query *q,PlanContext *context,LemoPgNativeBloc
         if(!name || get_func_namespace(function)!=PG_CATALOG_NAMESPACE || (strcmp(name,"<") && strcmp(name,">")))native_unsupported("unsupported_order_operator","native ORDER BY requires built-in direction");
         orders[i].expression=owned_expr(get_sortgroupclause_expr(order,q->targetList),context,0);orders[i].descending=!strcmp(name,">");orders[i].nulls_first=order->nulls_first;++i;}
     b->order=orders;b->has_slice=q->limitOffset || q->limitCount;b->with_ties=q->limitOption==LIMIT_OPTION_WITH_TIES;
-    if(q->limitOffset){bool null=false;int64 value=native_slice_value(q->limitOffset,context,&null);if(!null && value<0)ereport(ERROR,(errcode(ERRCODE_INVALID_ROW_COUNT_IN_RESULT_OFFSET_CLAUSE),errmsg("OFFSET must not be negative")));b->offset=null?0:value;}
-    if(q->limitCount){bool null=false;int64 value=native_slice_value(q->limitCount,context,&null);if(!null && value<0)ereport(ERROR,(errcode(ERRCODE_INVALID_ROW_COUNT_IN_LIMIT_CLAUSE),errmsg("LIMIT must not be negative")));b->has_limit=!null;b->limit=null?0:value;}
+    const bool offset_expression=q->limitOffset && !native_frozen_slice(q->limitOffset);
+    const bool limit_expression=q->limitCount && !native_frozen_slice(q->limitCount);
+    if(b->with_ties && (offset_expression || limit_expression))native_unsupported("unsupported_slice_expression","dynamic WITH TIES boundary is not supported");
+    if(offset_expression)b->offset_expression=owned_expr(q->limitOffset,context,0);
+    else if(q->limitOffset){bool null=false;int64 value=native_slice_value(q->limitOffset,context,&null);if(!null && value<0)ereport(ERROR,(errcode(ERRCODE_INVALID_ROW_COUNT_IN_RESULT_OFFSET_CLAUSE),errmsg("OFFSET must not be negative")));b->offset=null?0:value;}
+    if(limit_expression)b->limit_expression=owned_expr(q->limitCount,context,0);
+    else if(q->limitCount){bool null=false;int64 value=native_slice_value(q->limitCount,context,&null);if(!null && value<0)ereport(ERROR,(errcode(ERRCODE_INVALID_ROW_COUNT_IN_LIMIT_CLAUSE),errmsg("LIMIT must not be negative")));b->has_limit=!null;b->limit=null?0:value;}
 }
 /* Bind a VALUES column in its real lexical graph without adding public
  * result columns. IS NULL / IS NOT NULL is an analysis-only tautology; the

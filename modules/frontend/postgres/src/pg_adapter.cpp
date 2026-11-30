@@ -246,9 +246,10 @@ struct Adapter {
             require(b.parent<=128 && b.subqueries<=10000 && (!b.subqueries || b.subquery),"native subquery ABI dimensions");out.parent=b.parent;
             for(uint32_t i=0;i<b.subqueries;++i){const auto &s=b.subquery[i];require(s.kind<=3,"native subquery ABI kind");native_subquery_rhs=s.query;out.subqueries.push_back({static_cast<NativeQuerySubqueryKind>(s.kind),s.query,s.test?native_expression(s.test):Expression{}});native_subquery_rhs=0;}
             if(b.parent || b.subqueries)result.native_query_version=std::max(result.native_query_version,20u);
+            if(b.limit_expression)out.limit_expression=native_expression(b.limit_expression);if(b.offset_expression)out.offset_expression=native_expression(b.offset_expression);
             out.has_slice=b.has_slice;if(b.has_limit)out.limit=b.limit;out.offset=b.offset;result.native_blocks.push_back(std::move(out));
         }
-        if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return block.with_ties;}))result.native_query_version=23;if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return std::any_of(block.inputs.begin(),block.inputs.end(),[](const auto &input){return input.lateral;});}))result.native_query_version=24;if(analysis_only)validate_native_analysis({result});else validate_native_query(result);return result;
+        if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return block.with_ties;}))result.native_query_version=23;if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return std::any_of(block.inputs.begin(),block.inputs.end(),[](const auto &input){return input.lateral;});}))result.native_query_version=24;if(std::any_of(result.native_blocks.begin(),result.native_blocks.end(),[](const auto &block){return bool(block.limit_expression) || bool(block.offset_expression);}))result.native_query_version=25;if(analysis_only)validate_native_analysis({result});else validate_native_query(result);return result;
     }
 
 
@@ -370,6 +371,7 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
     for(size_t i=0;i<expected.native_blocks.size();++i){const auto &a=expected.native_blocks[i],&b=actual.native_blocks[i];
         lemo::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.grouping_sets==b.grouping_sets && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
         lemo::require(a.with_ties==b.with_ties,"parameter binding changed native WITH TIES signature");
+        lemo::require(range_signature(a.limit_expression,b.limit_expression) && range_signature(a.offset_expression,b.offset_expression),"parameter binding changed native slice expression signature");
         lemo::require(bool(a.project_set)==bool(b.project_set) && (!a.project_set || (a.project_set->phase==b.project_set->phase && generator_signature(a.project_set->generator,b.project_set->generator))),"parameter binding changed native ProjectSet signature");
         lemo::require(a.parent==b.parent && a.subqueries.size()==b.subqueries.size(),"parameter binding changed native lexical subquery signature");
         for(size_t j=0;j<a.subqueries.size();++j){const auto &x=a.subqueries[j],&y=b.subqueries[j];lemo::require(x.kind==y.kind && x.query==y.query && range_signature(x.test,y.test),"parameter binding changed native subquery predicate signature");}

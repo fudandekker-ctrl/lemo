@@ -55,6 +55,27 @@ void floor_analysis() {
             result.expressions[0].id==48 && result.expressions[0].kernel_type==expected,"FLOOR metadata preserves actual native floating or scale-zero Decimal result");
     }
 }
+void expression_slice_analysis() {
+    for(bool null:{false,true}) {
+        auto request=scalar(integer_expression(7));auto &query=request.query;query.native_query_version=25;
+        auto &block=query.native_blocks[0];block.has_slice=true;
+        block.limit_expression=observe(61,null?null_expression({TypeKind::BigInt}):arithmetic_expression(ExpressionKind::Add,integer_expression(2),integer_expression(3)));
+        block.offset_expression=null_expression({TypeKind::BigInt});
+        const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis(request)),{});
+        require(result.fields.size()==1 && result.fields[0].type.kernel_type=="BIGINT" && result.expressions.size()==1 &&
+            result.expressions[0].id==61 && result.expressions[0].kernel_type=="BIGINT","v25 analysis retains count observers and public output separately");
+    }
+    auto request=scalar(integer_expression(7));auto &query=request.query;query.native_query_version=25;
+    auto root=query.native_blocks[0];root.has_slice=true;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__cspark_native_subquery";marker.integer=1;
+    root.limit_expression=std::make_shared<const BoundExpression>(marker);
+    NativeQueryBlock rhs;rhs.parent=2;rhs.projections={{"n",integer_expression(3)}};rhs.output_schema={{1,"n",{TypeKind::BigInt},false}};
+    query.native_blocks={rhs,root};query.native_root=2;
+    require(analyze_native_query(decode_native_analysis(encode_native_analysis(request)),{}).fields[0].type.kernel_type=="BIGINT",
+        "native Binder accepts an independent scalar count without exposing a hidden result column");
+    query.native_blocks[1].limit_expression=integer_expression(-1);
+    fails([&]{(void)analyze_native_query(request,{});},"cannot be negative");
+}
 void ceil_analysis() {
     for(const auto *alias:{"ceil","ceiling"})for(const auto type:std::vector<DataType>{{TypeKind::Double},{TypeKind::Decimal,9,2}}) {
         BoundExpression call{ExpressionKind::Scalar,type,true};call.name=alias;call.children={null_expression(type)};
@@ -781,4 +802,4 @@ void contracts() {
     fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
 }
 }
-int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();lateral_analysis();text_length_analysis();concat_analysis();like_analysis();substring_analysis();nullif_analysis();least_analysis();greatest_analysis();ascii_analysis();chr_analysis();floor_analysis();ceil_analysis();sign_analysis();sqrt_analysis();cbrt_analysis();exp_analysis();round_analysis();round_control_analysis();ln_analysis();log10_analysis();logarithm_analysis();power_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();expression_slice_analysis();lateral_analysis();text_length_analysis();concat_analysis();like_analysis();substring_analysis();nullif_analysis();least_analysis();greatest_analysis();ascii_analysis();chr_analysis();floor_analysis();ceil_analysis();sign_analysis();sqrt_analysis();cbrt_analysis();exp_analysis();round_analysis();round_control_analysis();ln_analysis();log10_analysis();logarithm_analysis();power_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

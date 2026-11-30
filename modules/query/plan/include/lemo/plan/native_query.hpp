@@ -87,6 +87,7 @@ struct NativeQueryBlock {
     std::vector<NativeQuerySubquery> subqueries;
     std::optional<NativeQueryProjectSet> project_set;
     bool with_ties = false; // Query23: FETCH boundary peers after complete ORDER domain.
+    Expression limit_expression, offset_expression; // v25: alternative to each frozen count, never a second authority.
 };
 // Owned query semantics handed to the fixed Binder.
 struct NativeQuery {

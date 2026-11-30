@@ -105,6 +105,7 @@ typedef struct LemoPgNativeBlock {
     const LemoPgNativeSubquery *subquery;
     const LemoPgNativeProjectSet *project_set;
     uint32_t with_ties;
+    const LemoPgExpr *limit_expression,*offset_expression; /* v25, alternative frozen count authority. */
 } LemoPgNativeBlock;
 typedef struct LemoPgQuery {
     uint32_t sources;

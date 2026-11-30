@@ -123,7 +123,7 @@ def make_checks(*, query, db, file, native_files, root, explain_native, literal)
     def assert_composition(wire):
         envelope=shlex.split(wire)
         assert len(envelope)==3 and envelope[0]=='LEMO_NATIVE_QUERY',wire[:100]
-        assert envelope[1] in {str(version) for version in range(9,25)},wire[:100]
+        assert envelope[1] in {str(version) for version in range(9,26)},wire[:100]
         version=int(envelope[1])
         lines=envelope[2].splitlines()
         assert lines and lines[0]=='LEMO_NATIVE_COMPOSITION '+str(version-8) and lines[-1]=='end',lines[:2]

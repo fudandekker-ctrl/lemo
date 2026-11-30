@@ -57,6 +57,38 @@ int main(){
             check(decode_native_analysis(encode_native_analysis({analysis})).query.native_blocks[0].inputs[0].rows.size()==4);
         }
         {
+            auto query=test::scan_query_fixture("expression_slice",TableDefinition({},{{1,"k",{TypeKind::BigInt},false}}));
+            query.native_query_version=25;auto &block=query.native_blocks[0];block.has_slice=true;
+            block.limit_expression=arithmetic_expression(ExpressionKind::Add,integer_expression(2),integer_expression(3));
+            block.offset_expression=null_expression({TypeKind::BigInt});
+            const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
+            check(decoded.native_query_version==25 && decoded.native_blocks[0].limit_expression->kind==ExpressionKind::Add &&
+                decoded.native_blocks[0].offset_expression->kind==ExpressionKind::Null && encode_native_query(decoded)==wire);
+            auto old=query;old.native_query_version=24;rejects([&]{encode_native_query(old);});
+            auto empty=query;empty.native_blocks[0].limit_expression={};empty.native_blocks[0].offset_expression={};rejects([&]{encode_native_query(empty);});
+            auto two=query;two.native_blocks[0].limit=3;rejects([&]{encode_native_query(two);});
+            two=query;two.native_blocks[0].offset=1;rejects([&]{encode_native_query(two);});
+            auto scope=query;scope.native_blocks[0].limit_expression=test::query_column(scope,1,"k");rejects([&]{encode_native_query(scope);});
+            auto type=query;type.native_blocks[0].limit_expression=null_expression({TypeKind::Integer});rejects([&]{encode_native_query(type);});
+            auto missing=query;missing.native_blocks[0].has_slice=false;rejects([&]{encode_native_query(missing);});
+            auto ties=query;ties.native_blocks[0].with_ties=true;ties.native_blocks[0].order={{integer_expression(1),false,false}};rejects([&]{encode_native_query(ties);});
+            auto template_query=query;template_query.native_analysis_only=true;
+            check(decode_native_analysis(encode_native_analysis({template_query})).query.native_query_version==25);
+            auto legacy=query;legacy.native_query_version=9;legacy.native_blocks[0].limit_expression={};legacy.native_blocks[0].offset_expression={};legacy.native_blocks[0].limit=5;
+            const auto legacy_wire=encode_native_query(legacy);check(legacy_wire.find("slice_expression")==std::string::npos && encode_native_query(decode_native_query(legacy_wire))==legacy_wire);
+            auto lateral=test::lateral_query_fixture(true);lateral.native_query_version=25;lateral.native_blocks.back().has_slice=true;
+            lateral.native_blocks.back().limit_expression=integer_expression(2);
+            check(decode_native_query(encode_native_query(lateral)).native_blocks.back().inputs[1].lateral);
+            NativeQueryBlock rhs;rhs.parent=2;rhs.projections={{"n",integer_expression(3)}};rhs.output_schema={{1,"n",{TypeKind::BigInt},false}};
+            auto root=query.native_blocks[0];root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+            BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__cspark_native_subquery";marker.integer=1;
+            root.limit_expression=std::make_shared<const BoundExpression>(marker);query.native_blocks={rhs,root};query.native_root=2;
+            check(encode_native_query(decode_native_query(encode_native_query(query)))==encode_native_query(query));
+            BoundExpression outer{ExpressionKind::Scalar,{TypeKind::BigInt},false};outer.name="__cspark_native_outer_ref";outer.integer=1;
+            outer.children={bind_column(1,"s1",root.inputs[0].schema,"k")};query.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(outer);
+            rejects([&]{encode_native_query(query);});
+        }
+        {
             const auto cardinality = [](int64_t start, int64_t end, int64_t step) {
                 return integer_series_cardinality(std::vector<Expression>{
                     integer_expression(start), integer_expression(end), integer_expression(step)});

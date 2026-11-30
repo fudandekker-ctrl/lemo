@@ -227,8 +227,11 @@ void limits(Fixture &f) {
         native->check_analysis0(plan(bigint(INT64_MAX)));
         error([&] { native->check_analysis0(plan(bigint(-1))); },
             "INVALID_LIMIT_LIKE_EXPRESSION.IS_NEGATIVE","42K0E");
-        error([&] { native->check_analysis0(plan(make_node<Literal>(duckdb::Value(duckdb::LogicalType::BIGINT)))); },
-            "INVALID_LIMIT_LIKE_EXPRESSION.IS_NULL","42K0E");
+        native->check_analysis0(plan(make_node<Literal>(duckdb::Value(duckdb::LogicalType::BIGINT))));
+        const auto rhs=make_node<Project>(Project::ProjectList{alias(bigint(2))},row());
+        const auto independent=make_node<ScalarSubquery>(rhs,Expression::Children{});
+        native->check_analysis0(plan(independent));
+        error([&] { checker->check_analysis0(plan(independent)); },"INVALID_LIMIT_LIKE_EXPRESSION.IS_UNFOLDABLE","42K0E");
         error([&] { native->check_analysis0(plan(make_node<Literal>(duckdb::Value::DOUBLE(1)))); },
             "INVALID_LIMIT_LIKE_EXPRESSION.DATA_TYPE","42K0E");
         error([&] { native->check_analysis0(plan(attribute("dynamic_count"))); },

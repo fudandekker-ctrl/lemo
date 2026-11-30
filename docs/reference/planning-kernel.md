@@ -535,6 +535,47 @@ PG 把只有 GROUP BY 的块也标为 aggregation；非空既有 INTEGER/BIGINT 
 
 实际核读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AstBuilder.withQueryResultClauses、basicLogicalOperators.Aggregate、limit.scala 的 CollectLimitExec/TakeOrderedAndProjectExec.doExecute 与 TakeOrderedAndProjectSuite 的空/非空分区片段；AstBuilder 仅作节点映射依据，不移植 parser。当前 PG native_scope_value/native_aggregate_slots/native_block_terminal、适配器、SpecialLimits、QueryExecution 准入、NativeTakeOrdered/CollectLimit binding/backend/NativeEmptyPlanningRDD 及对应测试源码均已核读。DuckDB 仍拥有计算，既有 Shuffle、RDD/Stage/Task 状态权威不变。**未编译、运行测试、新增/修改测试或独立 review；旧 ingress 拒绝零 LIMIT/offset-only/多输入 terminal 的断言尚未更新，下面历史报告不证明本包能力。**
 
+<a id="bound-expression-slice"></a>
+#### 一般 LIMIT/OFFSET 表达式（LP-BOUND-94，v25 已接 LP，运行未验）
+
+按本轮确认扩展 NativeQuery v25/composition 17 和 PG block ABI，追加可选
+limit_expression/offset_expression。仅在有一般表达式时选 v25；每一角色只保数值
+或表达式一种权威，旧 v9–v24 字节布局/解释和现有字面量/外参冻结路径不变。
+可与现有 lateral/ProjectSet/窗口字段组合，不新增关系节点、PP 或初始化执行阶段。
+PG 只导出 owned 表达式，不用 PG Executor 或常量折叠来识别一般计数。缓存签名
+保持表达式结构及角色，允许原参数值/NULL 变化，不允许替换计算或计数权威。
+
+LP 用既有 Sort→Offset→GlobalLimit(LocalLimit(...))，独立 BIGINT 计数不相加；
+Local/Global 共享同一真实表达式。DISTINCT ON 先选 seed 代表行；AfterOrder
+ProjectSet 先展开，再施加计数。native Binder/LP 按真实输入类型准备 BIGINT Cast，
+原显式 Cast、NULL 和可能抛错的表达式均保留，不把动态 NULL LIMIT 换成最大整数。
+当前行列、直接 aggregate/window、外引用及相关计数子查询明确拒绝；独立 scalar
+子查询保真实 RHS，内部自己的词法相关作用域不因此被当作外部捕获。
+
+CheckAnalysis 的既有 native_bigint_slice_counts profile 对普通 BIGINT 计数允许
+NULL 和非 foldable 初始化表达式，原生可折叠负数仍拒绝；NULL LIMIT 表示无上界、
+NULL OFFSET 表示零的执行求值责任归后继原生准备。默认 Spark 的 INTEGER/
+foldable/非 NULL 校验和 Tail 不变，单遍 LimitExpressionResolver 未因此扩域。
+两 read 独立验证实际作用域；Optimizer After 对残留非字面量或 NULL 计数明确拒绝，
+不允许逐行求计数。可能被现有合法规则折叠的非 NULL literal 仍需原 PP 资格。
+动态 WITH TIES 当前拒绝，原冻结边界路径保留。未知函数/类型和完整执行未开放。
+
+统计对 BIGINT 非字面量/NULL 仅保 child 大小，不求值、不伪造行数或列统计；原
+非 NULL 字面量及 Spark INTEGER 访问顺序保留。三条 int4 Limit/Offset 可选规则
+原本就保守跳过 BIGINT，本项不引入新的计数算术。原生分析桥使用独立 count scope，
+避免把计数错误复用成聚合/窗口/ProjectSet 的 carried 行字段，并保留类型 observer。
+
+依据固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的标准
+Limit/Offset、CheckAnalysis、三条规则及统计 visitor/相关 suites；DuckDB 2.0.0
+BindLimitValue、BoundLimitNode、physical_limit.cpp 和 test_limit.test 的 BIGINT、
+NULL、子查询与负数合同；PG REL_17_4 nodeLimit.c 只作前端时机对照，不导入
+其 Executor。与 Spark 的必要差异限显式 native count profile，计算仍归 DuckDB。
+
+断言源码覆盖 codec/旧版/analysis/ABI/缓存签名、双重权威/类型/作用域拒绝、NULL/
+算术/独立子查询、共享计数与克隆、排序/选行/切片、默认/native profile、未知统计/
+可选规则及 After 拒绝；独立原生 SQL 仅作语义参考。未编译、运行测试、SQL 或
+依赖准备，无运行报告；不把 LP 接线当作初始化、PP 或实际 PG Portal 执行认证。
+
 <a id="bound-frozen-slice-counts"></a>
 #### 普通 LIMIT/OFFSET 的冻结 BIGINT 计数（源码已写入，未运行）
 
@@ -558,7 +599,7 @@ NULL/零 OFFSET 不生成 Offset。本项不改变前端求值时机、不扩展
 
 现有 SpecialLimits/BasicOperators 的计数匹配仍只接受 INTEGER，本项不新增 PP；
 未被其它合法优化消除的宽计数交给现有 planner 的 `No plan for` 拒绝。
-单遍 Resolver、相关子查询完整组合和动态计数也没有因此开放，继续保留各自门禁。
+本冻结计数增量未扩单遍 Resolver/相关组合；一般计数后续见 [LP-BOUND-94](#bound-expression-slice)，执行仍有独立门禁。
 
 实际核读 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`**
 的 `basicLogicalOperators.scala`（Limit/GlobalLimit/LocalLimit/Offset）、
@@ -2205,7 +2246,7 @@ PG 17.4 / `REL_17_4` 的 `subselect.c::SS_process_ctes` 与 `regress/sql/subsele
 保留到过滤/切片之后，普通 DISTINCT 则先对其公开输出去重。辅助键/排名不泄漏公开输出。
 PG int8 常量计数由已有原生 BIGINT 排名比较表达，offset+count 超界时截止值饱和至
 INT64_MAX；不把 Spark Limit 的 int4 字面量合同扩成另一个协议。零 count 用标准 Limit(0)，
-无上界只保 offset。普通查询的 LIMIT/OFFSET 入口及一般计数表达式尚有 LP-BOUND-04 边界。
+无上界只保 offset。普通查询的一般计数表达式见 LP-BOUND-94，动态 WITH TIES 仍有 LP-BOUND-04 边界。
 
 源码依据：固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
 `windowExpressions.scala` RowNumber/Rank 与 `DataFrameWindowFunctionsSuite.scala` 的排名过滤、
@@ -3472,9 +3513,9 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 
 LP-BOUND-10 的共享 PG 描述断言 `pg_native_query_checks.py::assert_composition`
 原先仍锁定 `CSPARK_NATIVE_QUERY 19` / `CSPARK_NATIVE_COMPOSITION 11`，与当前
-`native_query.cpp` / `native_values.cpp` 的 LEMO 标识及 v9–v24 支持域不一致，
+`native_query.cpp` / `native_values.cpp` 的 LEMO 标识及 v9–v25 支持域不一致，
 会在结构检查前拒绝 CTE/LATERAL 等已接线描述。本项按实际 codec 校验 LEMO 标识、
-v9–v24 和 composition=version−8 的严格配对，不接受未知未来版本；原 relation/
+v9–v25 和 composition=version−8 的严格配对，不接受未知未来版本；原 relation/
 block/root、inputs/projections 数量断言保留。此 helper 仍是局部结构断言，
 不冒充完整 codec/语义验证，不改变生产协议或已有拒绝资格。
 
@@ -3564,7 +3605,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-01 | 未实现目标；adapter | 非直接 Boolean testexpr 已接 LP-BOUND-44；无相关单列有序直接比较已接 LP-BOUND-59（下游拒绝）；同类型 total 叶子的 =ALL / <>ANY 见 LP-BOUND-79，原生证明的计算左值见 LP-BOUND-86，相关有序 total 左值见 LP-BOUND-87，原生 total 混合比较转换见 LP-BOUND-88；其它直接量词及完整 owner/volatile/嵌套组合未闭合 | 先核标准 SubqueryExpression/Join 组合，再接完整 testexpr、量词、空集与 NULL 语义；不提前做 PP |
 | LP-BOUND-02 | 部分接线；多生成器描述+adapter 仍缺 | 单 ProjectSet 的内部 provider 和四阶段/marker/INTEGER Cast 见 LP-BOUND-92/93；PG 多函数仍明确拒绝，运行未验 | 多 SRF 另需 zip/NULL padding 与层级描述，不以多层笛卡尔 Generate 代替；不扩 PP |
 | LP-BOUND-03 | 部分接线；adapter/作用域 | v24 派生子查询/复合右树和嵌套捕获见 LP-BOUND-27，普通 lateral VALUES SQL 的内部相关行见 LP-BOUND-31；函数 lateral 仍拒绝，直接带标记 RTE_VALUES 不纳入普通 SELECT 缺口 | 继续补同一标准 LateralJoin 的函数域、完整表达式及降低证据，不把当前接线写成全域执行完成 |
-| LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
+| LP-BOUND-04 | 部分接线；动态 WITH TIES 与执行仍缺 | 冻结 BIGINT 见 LP-BOUND-24，一般表达式的 v25/标准 Limit/Offset 见 LP-BOUND-94 | 保留动态 peer/rank 边界与初始化/PP 门禁，单遍 Resolver 和完整表达式/类型域未扩 |
 | LP-BOUND-05 | 未实现目标；来源描述，入口拒绝已静态核对 | 标准 Sample 字段/输出/校验已承接；实际业务 foreign-table 在固定 PG parse analysis 即拒绝 TABLESAMPLE，非当前静默忽略缺陷；adapter/DTO 仍无 method/args/repeatable | [逐项证据与拒绝边界](#bound-sample-admission)；新增具体诊断/嵌套/空消费者断言源码未运行；实际接线需保方法/表达式/种子，SYSTEM 不冒充行采样 |
 | LP-BOUND-06 | 部分接线+未实现目标；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；真实递归缺描述且入口明确拒绝，无自引用 WITH RECURSIVE 复用普通 CTE（LP-BOUND-58）；SEARCH/CYCLE 与完整相关/易变组合未闭合 | 先按固定 PG CTE 和 Spark Def/Ref/Loop 合同明确递归描述/作用域扩展及必要确认，再补 adapter/LP 接线与结构断言；不把节点定义当入口完成 |
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80，原生 LP 的 INTERVAL 绑定见 LP-BOUND-91（PG 未接）；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
@@ -3572,6 +3613,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，原生 total 常量 ROWS/GROUPS 控制见 LP-BOUND-89、数值 RANGE 控制见 LP-BOUND-90，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
 | LP-BOUND-92 | 内部准备已接；标准 Generate 的整数 provider，运行未验 | 三个 traced BIGINT 孩子、固定原生 in-out 身份、分析/Before 准入与 After 拒绝；不扩公共描述/PP | traits/schema/身份/作用域/NULL与零步长/极值/换子/错误拒绝断言源码已补，未运行；ProjectSet 接线见 LP-BOUND-93，执行仍未接 |
 | LP-BOUND-93 | 已接线；单整数 ProjectSet，运行未验 | 四阶段标准 Generate、真实 INTEGER Cast、marker/分组 NULL 性与 AfterOrder 物化键；不扩协议/PP | 四阶段/排序/窗口/分组/切片/拒绝断言源码已补，未运行；多 SRF、函数 lateral、动态参数和执行仍未接 |
+| LP-BOUND-94 | 已接线；v25 一般 LIMIT/OFFSET，运行未验 | owned 表达式/ABI/codec/签名、原生 count profile、标准节点和未知统计；不扩 PP | NULL/算术/独立子查询/身份/作用域/旧版/拒绝断言源码已补，未运行；动态 WITH TIES 与执行未接 |
 | LP-BOUND-91 | 节点原生绑定已接；INTERVAL Extract，PG 未接，运行未验 | 固定 DatePart INTERVAL family、原 source 类型与 snapshot 身份，保整数秒/分数 epoch/原生分量；不扩描述/PG/PP | 上游值/负分量/25h/NULL/行槽/换子/规则/read 与原生 SQL 对照断言源码已补，未运行；PG 通用 INTERVAL 描述及完整执行仍未认证 |
 | LP-BOUND-90 | 已接线；数值 RANGE 的原生 total 常量控制，运行未验 | 原生纯度/非抛错证明后冻结精确类型，保双端、NULL 与原 ORDER 资格；不扩协议/PP | 五函数/三数值域/双端/方向/前读/SQL 对照及风险控制拒绝断言源码已补，未运行；一般初始化/日历树/特殊帧和执行仍未认证 |
 | LP-BOUND-89 | 已接线；ROWS/GROUPS 的原生 total 常量控制，运行未验 | 原生 foldable/consistent/非volatile/非抛错证明后冻结，保 ROWS NULL 拒绝与 GROUPS NULL peer；不扩协议/PP | 五类函数/两种单位/双端/身份/前读/独立 SQL 对照及错误拒绝断言源码已补，未运行；一般初始化/特殊帧及执行仍未认证 |

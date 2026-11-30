@@ -150,6 +150,13 @@ void keys_and_statistics(){
         check(!remaining.row_count && remaining.size_in_bytes==400,
             "BIGINT offset with unknown child cardinality cannot prove zero rows");
     }
+    for(bool cbo:{false,true})for(const Expr &count:{Expr(make<c::Literal>(d::Value(d::LogicalType::BIGINT))),Expr(make<c::Alias>(wide,"native_count"))}) {
+        for(const Ptr &plan:{Ptr(make<c::GlobalLimit>(count,rich_source)),Ptr(make<c::LocalLimit>(count,rich_source)),Ptr(make<c::Offset>(count,rich_source))}) {
+            const auto stats=plan->stats({cbo});
+            check(!stats.row_count && stats.size_in_bytes==400 && stats.attribute_stats.size()==0,
+                "native NULL/nonliteral counts retain size without evaluation, fabricated row counts or column facts");
+        }
+    }
     auto fresh=make<Source>(Attrs{a});
     check(make<c::LocalLimit>(integer(0),fresh)->stats({})==c::Statistics(1,c::BigInt(0))&&fresh->stats_calls()==1,"zero LocalLimit still reads child statistics before choosing source zero branch");
     auto alias=make<c::Alias>(integer(1),"n");
