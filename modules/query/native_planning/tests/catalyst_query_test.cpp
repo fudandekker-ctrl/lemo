@@ -160,7 +160,7 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
 }
 void grouping_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{7,"k",{TypeKind::BigInt},false},{31,"v",{TypeKind::BigInt},true},{63,"extra",{TypeKind::BigInt},true}});
-    auto query=test::scan_query_fixture("grouping_lp",source);query.native_query_version=20;
+    auto query=test::scan_query_fixture("grouping_lp",source);
     const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
     auto &block=query.native_blocks[0];block.aggregation=true;block.groups={key,value};
     block.grouping_sets={{1},{0,1},{1},{}};
@@ -225,7 +225,7 @@ void grouping_lp_ingress(d::Connection &connection) {
     rejects([&]{build_readable_query(connection,invalid);},"not its grouping key");
 }
 void values_lp_ingress(d::Connection &connection) {
-    NativeQuery query;query.native_query_version=19;query.native_root=1;query.relational=LogicalPlan{};
+    NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};
     NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";
     input.schema={{7,"k",{TypeKind::BigInt},false},{31,"n",{TypeKind::BigInt},true}};
     input.rows={{integer_expression(5),null_expression({TypeKind::BigInt})},
@@ -255,7 +255,7 @@ void values_lp_ingress(d::Connection &connection) {
     // PG permits a nonconstant scalar subquery in each VALUES row. Keep
     // each row in its own Project/OneRowRelation instead of extending the
     // source inline-table foldability contract or evaluating the subquery.
-    NativeQuery nested;nested.native_query_version=20;nested.native_root=2;nested.relational=LogicalPlan{};
+    NativeQuery nested;nested.native_root=2;nested.relational=LogicalPlan{};
     NativeQueryBlock sub;sub.parent=2;sub.projections={{"x",integer_expression(17)}};sub.output_schema={{1,"x",{TypeKind::BigInt},false}};
     BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__cspark_native_subquery";marker.integer=1;
     NativeQueryInput rows;rows.kind=NativeQueryInputKind::Values;rows.alias="r";rows.schema={{7,"x",{TypeKind::BigInt},true}};
@@ -275,7 +275,7 @@ void values_lp_ingress(d::Connection &connection) {
     }
 }
 void zero_column_project(d::Connection &connection) {
-    NativeQuery query;query.native_query_version=19;query.relational=LogicalPlan{};
+    NativeQuery query;query.relational=LogicalPlan{};
     query.native_root=1;query.native_blocks.emplace_back();
     const auto wire=encode_native_query(query);
     check(encode_native_query(decode_native_query(wire))==wire,"zero-column query roundtrip");
@@ -402,7 +402,7 @@ void terminal_clauses(d::Connection &connection) {
     check(build_catalyst_query(connection,complex)->resolved(),"BIGINT offset ordering retains its bound expression");
     auto wrong=query;auto unknown=std::make_shared<BoundExpression>(*key);unknown->column_id=999;wrong.native_blocks[0].order={{unknown,false,false}};
     rejects([&]{build_catalyst_query(connection,wrong);},"column");
-    auto ties=query;ties.native_query_version=23;ties.native_blocks[0].with_ties=true;
+    auto ties=query;ties.native_blocks[0].with_ties=true;
     check(build_catalyst_query(connection,ties)->resolved(),"WITH TIES reaches standard selection nodes");
     auto aggregate=query;aggregate.native_blocks[0].aggregation=true;
     aggregate.native_blocks[0].aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
@@ -421,7 +421,7 @@ NativeQuery ordinal_series_query(TypeKind type,int64_t start,int64_t end,int64_t
         BoundExpression literal{ExpressionKind::Integer,{type},false};literal.integer=value;
         return std::make_shared<const BoundExpression>(std::move(literal));
     };
-    NativeQuery query;query.native_query_version=22;query.native_root=1;query.relational=LogicalPlan{};
+    NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};
     NativeQueryInput input;input.kind=NativeQueryInputKind::IntegerSeries;input.alias="series";
     input.schema={{1,"v",{type},false},{2,"position",{TypeKind::BigInt},false}};
     input.generator=NativeQueryGenerator{{type},number(start),number(end),number(step),true};
@@ -588,7 +588,7 @@ void expression_slice_counts(d::Connection &connection) {
     auto access=execution::CurrentAccess::get();
     const auto fixture=[] {
         auto query=test::scan_query_fixture("expression_slice",TableDefinition({},{{1,"k",{TypeKind::BigInt},true}}));
-        query.native_query_version=25;query.native_blocks[0].has_slice=true;return query;
+        query.native_blocks[0].has_slice=true;return query;
     };
     for(bool ordered:{false,true})for(unsigned profile=0;profile<4;++profile) {
         auto query=fixture();auto &block=query.native_blocks[0];
@@ -727,7 +727,7 @@ void recursive_cte_lp_ingress(d::Connection &connection) {
 void materialized_cte_lp_ingress(d::Connection &connection) {
     auto access=execution::CurrentAccess::get();
     auto query=test::scan_query_fixture("cte_lp",TableDefinition({},{{7,"k",{TypeKind::BigInt},true}}));
-    query.native_query_version=20;
+
     auto body=query.native_blocks[0];body.materialized=true;body.parent=2;
     const auto use_twice=[&](uint32_t id,const Schema &schema) {
         NativeQueryBlock root;root.inputs={{0,id,"a",schema},{0,id,"b",schema}};
@@ -778,7 +778,7 @@ void materialized_cte_lp_ingress(d::Connection &connection) {
 }
 void selection_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}});
-    auto query=test::scan_query_fixture("selection_lp",source);query.native_query_version=19;
+    auto query=test::scan_query_fixture("selection_lp",source);
     const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
     const auto payload=arithmetic_expression(ExpressionKind::Add,value,integer_expression(1));
     auto &block=query.native_blocks[0];block.distinct_on={key};block.order={{key,false,false},{value,true,true}};
@@ -810,7 +810,7 @@ void selection_lp_ingress(d::Connection &connection) {
     const auto selected_alias=planning_cast<const c::Alias>(selected_plan->project_list()[0]);
     const auto selected_attribute=selected_alias?planning_cast<const c::AttributeReference>(selected_alias->child()):c::AttributePtr{};
     check(bool(selected_attribute),"selected DISTINCT ON key reuses the materialized key identity");
-    auto ties=query;ties.native_query_version=23;auto &tied=ties.native_blocks[0];
+    auto ties=query;auto &tied=ties.native_blocks[0];
     tied.distinct_on.clear();tied.with_ties=true;tied.has_slice=true;tied.offset=2;tied.limit=3;
     const auto tied_plan=build_catalyst_query(connection,ties);
     size_t ranks=0,rows=0;bool lower=false,upper=false;
@@ -845,7 +845,7 @@ void selection_lp_ingress(d::Connection &connection) {
     rejects([&]{build_catalyst_query(connection,hidden_distinct);},"selected expressions");
     auto zero_width=query;test::query_outputs(zero_width,{});
     check(build_catalyst_query(connection,zero_width)->output().empty(),"DISTINCT ON hidden keys do not escape a zero-column output");
-    NativeQuery nested;nested.native_query_version=23;nested.native_root=2;nested.relational=LogicalPlan{};
+    NativeQuery nested;nested.native_root=2;nested.relational=LogicalPlan{};
     NativeQueryBlock sub;sub.parent=2;sub.projections={{"x",integer_expression(17)}};sub.output_schema={{1,"x",{TypeKind::BigInt},false}};
     BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__cspark_native_subquery";marker.integer=1;
     const auto scalar_key=std::make_shared<const BoundExpression>(marker);
@@ -1277,7 +1277,7 @@ void merged_join_columns(d::Connection &connection) {
     const Schema right_schema{{17,"k",{TypeKind::BigInt},false},{29,"v",{TypeKind::BigInt},false}};
     const TableCatalog tables{{"left",TableDefinition({},left_schema)},{"right",TableDefinition({},right_schema)}};
     for(auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
-        auto query=test::join_query_fixture(tables,"left","right",kind);query.native_query_version=20;
+        auto query=test::join_query_fixture(tables,"left","right",kind);
         const auto column=[&](uint32_t input,const char *name) -> Expression {
             auto value=*test::query_column(query,input,name);
             value.nullable=input==1?(kind==NativeJoinKind::Right || kind==NativeJoinKind::Full):
@@ -1918,7 +1918,7 @@ void window_terminal_ingress(d::Connection &connection) {
 void controlled_value_window_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{7,"v",{TypeKind::BigInt},true},{31,"control",{TypeKind::Integer},true}});
     for(const auto &name:{"nth_value","lead","lag","ntile"})for(unsigned profile=0;profile<8;++profile) {
-        auto query=test::scan_query_fixture("controlled_window",source);query.native_query_version=19;
+        auto query=test::scan_query_fixture("controlled_window",source);
         const auto value=test::query_column(query,1,"v"),dynamic=test::query_column(query,1,"control");
         BoundExpression number{ExpressionKind::Integer,{TypeKind::Integer},false};number.integer=profile==5?-2:profile==6?INT32_MIN:profile==3?0:1;
         const Expression literal=std::make_shared<const BoundExpression>(number);
@@ -1966,14 +1966,14 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
         });
     }
     for(const auto &name:{"lead","lag"})for(bool null_offset:{false,true}) {
-        auto query=test::scan_query_fixture("navigation_frame_init",source);query.native_query_version=19;
+        auto query=test::scan_query_fixture("navigation_frame_init",source);
         NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};call.arguments={test::query_column(query,1,"v")};
         call.order={{test::query_column(query,1,"v"),false,false}};call.start=NativeWindowBoundary::Preceding;
         call.start_expression=null_offset?null_expression({TypeKind::BigInt}):integer_expression(-1);
         query.native_blocks[0].windows={call};test::query_outputs(query,{{"v",window_slot(1)}});
         rejects([&]{build_catalyst_query(connection,query);},"frame-offset initialization");
     }
-    auto mixed=test::scan_query_fixture("mixed_controls",source);mixed.native_query_version=19;
+    auto mixed=test::scan_query_fixture("mixed_controls",source);
     BoundExpression positive{ExpressionKind::Integer,{TypeKind::Integer},false};positive.integer=2;
     const auto count=std::make_shared<const BoundExpression>(positive),value=test::query_column(mixed,1,"v");
     NativeQueryWindow tile;tile.function="ntile";tile.type={TypeKind::Integer};tile.arguments={count};tile.order={{value,false,false}};
@@ -1993,7 +1993,7 @@ void first_last_value_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{7,"k",{TypeKind::BigInt},true},{31,"text",{TypeKind::Varchar},true},
         {63,"decimal",{TypeKind::Decimal,18,4},true}});
     for(const auto &name:{"first_value","last_value"})for(const auto &field:{"k","text","decimal"})for(unsigned mode=0;mode<5;++mode) {
-        auto query=test::scan_query_fixture("frame_value",source);query.native_query_version=19;
+        auto query=test::scan_query_fixture("frame_value",source);
         const auto argument=test::query_column(query,1,field);
         NativeQueryWindow call;call.function=name;call.type=argument->type;call.arguments={argument};
         call.frame_unit=mode==0 || mode==2?NativeWindowFrameUnit::Rows:NativeWindowFrameUnit::Range;
@@ -2022,7 +2022,7 @@ void first_last_value_lp_ingress(d::Connection &connection) {
         check(plan->resolved() && windows==1 && plan->output().size()==2 && plan->output()[0]->expr_id()!=plan->output()[1]->expr_id(),
             "repeated first/last slot consumers keep separate public aliases");
     }
-    auto expression=test::scan_query_fixture("frame_value_expression",source);expression.native_query_version=19;
+    auto expression=test::scan_query_fixture("frame_value_expression",source);
     NativeQueryWindow call;call.function="first_value";call.type={TypeKind::BigInt};
     call.arguments={arithmetic_expression(ExpressionKind::Add,test::query_column(expression,1,"k"),integer_expression(INT64_MAX))};
     call.frame_unit=NativeWindowFrameUnit::Range;expression.native_blocks[0].windows={call};
@@ -2035,7 +2035,7 @@ void first_last_value_lp_ingress(d::Connection &connection) {
         });
     });
     check(arguments==1 && plan->resolved(),"frame value keeps its argument occurrence inside the call");
-    auto bridge=test::scan_query_fixture("frame_value_bridge",source);bridge.native_query_version=19;
+    auto bridge=test::scan_query_fixture("frame_value_bridge",source);
     auto &block=bridge.native_blocks[0];block.aggregation=true;block.aggregates={{"sum",{TypeKind::Decimal,38,0},{test::query_column(bridge,1,"k")},false,{}}};
     call.type={TypeKind::Decimal,38,0};call.arguments={test::aggregate_reference(call.type,1)};block.windows={call};
     auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type=call.type;test::query_outputs(bridge,{{"value",marker}});
@@ -2053,7 +2053,7 @@ void window_function_lp_ingress(d::Connection &connection) {
         plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto window=planning_cast<const c::Window>(node))result=window;});return result;
     };
     for(const auto &name:{"percent_rank","cume_dist"})for(bool ordered:{false,true}) {
-        auto query=test::scan_query_fixture("fractional_window",source);query.native_query_version=19;
+        auto query=test::scan_query_fixture("fractional_window",source);
         NativeQueryWindow call;call.function=name;call.type={TypeKind::Double};
         if(ordered)call.order={{test::query_column(query,1,"k"),false,false}};
         query.native_blocks[0].windows={call};auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type={TypeKind::Double};
@@ -2073,7 +2073,7 @@ void window_function_lp_ingress(d::Connection &connection) {
     for(const auto &name:{"count_star","count","sum","avg","min","max","stddev_samp","stddev_pop","var_samp","var_pop",
             "bool_and","bool_or","covar_samp","covar_pop","corr","regr_count","regr_slope","regr_intercept","regr_r2",
             "regr_avgx","regr_avgy","regr_sxx","regr_syy","regr_sxy"})for(bool filtered:{false,true}) {
-        auto query=test::scan_query_fixture("aggregate_window",source);query.native_query_version=19;
+        auto query=test::scan_query_fixture("aggregate_window",source);
         NativeQueryWindow call;call.function=name;
         const bool count=call.function=="count" || call.function=="count_star" || call.function=="regr_count";
         const bool boolean=call.function=="bool_and" || call.function=="bool_or";
@@ -2093,7 +2093,7 @@ void window_function_lp_ingress(d::Connection &connection) {
             "canonical aggregate Window retains its full argument tuple and per-call FILTER");
         if(filtered)check((*aggregate->filter())->references().subset_of(window->child()->output_set()),"Window FILTER remains in its actual child scope");
     }
-    auto filtered=test::scan_query_fixture("fallible_window_argument",source);filtered.native_query_version=19;
+    auto filtered=test::scan_query_fixture("fallible_window_argument",source);
     NativeQueryWindow call;call.function="count";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
     call.arguments={arithmetic_expression(ExpressionKind::Add,test::query_column(filtered,1,"k"),integer_expression(INT64_MAX))};
     call.filter=test::query_column(filtered,1,"flag");filtered.native_blocks[0].windows={call};
@@ -2146,7 +2146,7 @@ void static_rows_window_lp_ingress(d::Connection &connection) {
     };
     for(const auto &frame:frames)for(bool ordered:{false,true})
             for(const auto &name:{"count_star","avg","first_value","last_value","nth_value"}) {
-        auto query=test::scan_query_fixture("static_rows",source);query.native_query_version=20;
+        auto query=test::scan_query_fixture("static_rows",source);
         NativeQueryWindow call;call.function=name;
         call.type={call.function=="avg"?TypeKind::Double:TypeKind::BigInt};
         if(call.function!="count_star")call.arguments={test::query_column(query,1,"k")};
@@ -2194,7 +2194,7 @@ void static_rows_window_lp_ingress(d::Connection &connection) {
 void typed_rows_window_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
     const auto make_query=[&](const Expression &lower,const Expression &upper,const std::string &name="count_star") {
-        auto query=test::scan_query_fixture("typed_rows",source);query.native_query_version=20;
+        auto query=test::scan_query_fixture("typed_rows",source);
         NativeQueryWindow call;call.function=name;call.type={name=="avg"?TypeKind::Double:TypeKind::BigInt};
         if(name!="count_star")call.arguments={test::query_column(query,1,"k")};
         if(name=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{TypeKind::Integer}));
@@ -2255,7 +2255,7 @@ void total_constant_frame_lp_ingress(d::Connection &connection) {
     const auto one=cast_expression(comparison_expression("<",integer_expression(1),integer_expression(2)),{TypeKind::BigInt});
     const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true},{2,"id",{TypeKind::BigInt},false}});
     const auto query_for=[&](NativeWindowFrameUnit unit,const std::string &name,Expression lower,Expression upper) {
-        auto query=test::scan_query_fixture("total_frame",source);query.native_query_version=20;
+        auto query=test::scan_query_fixture("total_frame",source);
         NativeQueryWindow call;call.function=name;call.type={name=="avg"?TypeKind::Double:TypeKind::BigInt};
         if(name!="count_star")call.arguments={test::query_column(query,1,"k")};
         if(name=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{TypeKind::Integer}));
@@ -2337,7 +2337,7 @@ void groups_window_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{1,"p",{TypeKind::BigInt},false},{2,"k",{TypeKind::BigInt},true},
         {3,"s",{TypeKind::Integer},true},{4,"v",{TypeKind::BigInt},true}});
     const auto fixture=[&]() {
-        auto query=test::scan_query_fixture("groups_frame",source);query.native_query_version=20;
+        auto query=test::scan_query_fixture("groups_frame",source);
         NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Groups;
         call.partitions={test::query_column(query,1,"p")};call.order={{test::query_column(query,1,"k"),true,true},{test::query_column(query,1,"s"),false,false}};
         call.start=B::Preceding;call.end=B::Following;call.start_offset=1;call.end_offset=1;
@@ -2423,7 +2423,7 @@ void groups_window_lp_ingress(d::Connection &connection) {
 void groups_null_offsets(d::Connection &connection) {
     const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
     const auto fixture=[&]() {
-        auto query=test::scan_query_fixture("null_group_frame",source);query.native_query_version=20;
+        auto query=test::scan_query_fixture("null_group_frame",source);
         NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Groups;
         call.order={{test::query_column(query,1,"k"),false,true}};call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
         call.start_offset=1;call.end_offset=1;query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});return query;
@@ -2508,7 +2508,7 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
     };
     for(const auto &frame:frames)for(bool descending:{false,true})
             for(const auto &name:{"count_star","avg","first_value","last_value","nth_value"}) {
-        auto query=test::scan_query_fixture("frozen_range",source);query.native_query_version=20;
+        auto query=test::scan_query_fixture("frozen_range",source);
         NativeQueryWindow call;call.function=name;call.frame_unit=NativeWindowFrameUnit::Range;
         call.type={call.function=="avg"?TypeKind::Double:TypeKind::BigInt};
         if(call.function!="count_star")call.arguments={test::query_column(query,1,"v")};
@@ -2549,7 +2549,7 @@ void frozen_range_window_lp_ingress(d::Connection &connection) {
         });
         check(windows==1,"frozen RANGE must not duplicate the standard Window");
     }
-    auto query=test::scan_query_fixture("invalid_range",source);query.native_query_version=20;
+    auto query=test::scan_query_fixture("invalid_range",source);
     NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
     call.start=B::Preceding;call.start_expression=integer_expression(1);call.order={{test::query_column(query,1,"k"),false,false}};
     query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});
@@ -2572,7 +2572,7 @@ void typed_range_window_lp_ingress(d::Connection &connection) {
         auto result=std::make_shared<BoundExpression>(*integer_expression(value));result->type={kind};return result;
     };
     const auto fixture=[](const Expression &offset,unsigned sides,bool descending) {
-        auto query=test::scan_query_fixture("typed_range",TableDefinition({},{{1,"k",{TypeKind::BigInt},true}}));query.native_query_version=20;
+        auto query=test::scan_query_fixture("typed_range",TableDefinition({},{{1,"k",{TypeKind::BigInt},true}}));
         NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
         call.order={{test::query_column(query,1,"k"),descending,true}};call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
         call.start_expression=sides&1?offset:integer_expression(1);call.end_expression=sides&2?offset:integer_expression(1);
@@ -2629,7 +2629,7 @@ void total_constant_range_lp_ingress(d::Connection &connection) {
         {cast_expression(integer_expression(2),{TypeKind::Double}),"CAST(2::BIGINT AS DOUBLE)","2",true}};
     const TableDefinition source({},{{1,"k",{TypeKind::Integer},true},{2,"v",{TypeKind::BigInt},true}});
     const auto query_for=[&](Expression control,bool upper,bool descending,const std::string &name) {
-        auto query=test::scan_query_fixture("total_range",source);query.native_query_version=20;
+        auto query=test::scan_query_fixture("total_range",source);
         NativeQueryWindow call;call.function=name;call.type={name=="avg"?TypeKind::Double:TypeKind::BigInt};
         if(name!="count_star")call.arguments={test::query_column(query,1,"v")};
         if(name=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{TypeKind::Integer}));
@@ -2697,7 +2697,7 @@ void total_constant_range_lp_ingress(d::Connection &connection) {
 }
 void calendar_range_window_lp_ingress(d::Connection &connection) {
     const auto fixture=[](const CalendarOffset &offset,unsigned sides,TypeKind type,bool descending) {
-        auto query=test::scan_query_fixture("calendar_range",TableDefinition({},{{1,"k",{type},true}}));query.native_query_version=20;
+        auto query=test::scan_query_fixture("calendar_range",TableDefinition({},{{1,"k",{type},true}}));
         NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
         call.order={{test::query_column(query,1,"k"),descending,true}};call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
         const CalendarOffset day{0,1,0};call.start_calendar=sides&1?offset:day;call.end_calendar=sides&2?offset:day;
@@ -2758,7 +2758,7 @@ void calendar_range_window_lp_ingress(d::Connection &connection) {
 void null_range_window_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
     const auto fixture=[&](const Expression &offset,unsigned sides) {
-        auto query=test::scan_query_fixture("null_range",source);query.native_query_version=20;
+        auto query=test::scan_query_fixture("null_range",source);
         NativeQueryWindow call;call.function="count_star";call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
         call.order={{test::query_column(query,1,"k"),false,true}};call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
         call.start_expression=sides&1?offset:integer_expression(1);call.end_expression=sides&2?offset:integer_expression(1);
@@ -2795,7 +2795,7 @@ void null_range_window_lp_ingress(d::Connection &connection) {
         c->GetValue(1,row).GetValue<int64_t>()==1,"NULL DOUBLE RANGE can promote ORDER and merge peers, so unconditional CURRENT ROW normalization is invalid");
 }
 void window_scope_lp_ingress(d::Connection &connection) {
-    NativeQuery source_free;source_free.native_query_version=19;source_free.native_root=1;source_free.relational=LogicalPlan{};
+    NativeQuery source_free;source_free.native_root=1;source_free.relational=LogicalPlan{};
     NativeQueryBlock block;
     for(const auto &name:{"row_number","rank","dense_rank"}) {
         NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};call.frame_unit=NativeWindowFrameUnit::Range;
@@ -2817,7 +2817,7 @@ void window_scope_lp_ingress(d::Connection &connection) {
         check(!planning_cast<const c::Sort>(node),"unordered Window does not invent public output ordering");
     });
     auto query=test::scan_query_fixture("computed_window",TableDefinition({},{{7,"k",{TypeKind::BigInt},true}}));
-    query.native_query_version=19;
+
     const auto key=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));
     NativeQueryWindow ranked;ranked.function="rank";ranked.type={TypeKind::BigInt};ranked.partitions={key,key};ranked.order={{key,true,true}};
     query.native_blocks[0].windows={ranked};test::query_outputs(query,{{"rank",window_slot(1)}});
@@ -2978,7 +2978,7 @@ void quantified_predicate_lp_ingress(d::Connection &connection) {
         root.subqueries={{all?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any,1,predicate}};
         BoundExpression result{ExpressionKind::Scalar,{TypeKind::Boolean},true};result.name="__cspark_native_subquery";result.integer=1;
         root.output_schema={{1,"result",{TypeKind::Boolean},true}};root.projections={{"result",std::make_shared<const BoundExpression>(result)}};
-        query.native_query_version=20;query.native_root=2;query.native_blocks={rhs,root};
+        query.native_root=2;query.native_blocks={rhs,root};
         return decode_native_query(encode_native_query(query));
     };
     const auto in_of=[](const c::LogicalPlan::Ptr &plan,bool all) {
@@ -3057,7 +3057,7 @@ void ordered_quantified_lp_ingress(d::Connection &connection) {
             comparison_expression(operation,left,std::make_shared<const BoundExpression>(slot))}};
         BoundExpression result{ExpressionKind::Scalar,{TypeKind::Boolean},true};result.name="__cspark_native_subquery";result.integer=1;
         root.output_schema={{1,"result",{TypeKind::Boolean},true}};root.projections={{"result",std::make_shared<const BoundExpression>(result)}};
-        query.native_query_version=20;query.native_root=2;query.native_blocks={rhs,root};
+        query.native_root=2;query.native_blocks={rhs,root};
         return decode_native_query(encode_native_query(query));
     };
     for(const auto &operation:std::vector<std::string>{"<","<=",">",">="})for(bool all:{false,true}) {
@@ -3246,7 +3246,7 @@ void total_leaf_quantified_lp_ingress(d::Connection &connection) {
             comparison_expression(all?"=":"<>",left,std::make_shared<const BoundExpression>(slot))}};
         BoundExpression result{ExpressionKind::Scalar,{TypeKind::Boolean},true};result.name="__cspark_native_subquery";result.integer=1;
         root.output_schema={{1,"result",{TypeKind::Boolean},true}};root.projections={{"result",std::make_shared<const BoundExpression>(result)}};
-        query.native_query_version=20;query.native_root=2;query.native_blocks={rhs,root};
+        query.native_root=2;query.native_blocks={rhs,root};
         return decode_native_query(encode_native_query(query));
     };
     struct Bag { const char *sql;std::vector<std::optional<int64_t>> values;int any,all; };
@@ -3407,7 +3407,7 @@ void duckdb_subquery_comparison_coercion(d::Connection &connection) {
     const auto make_query=[&](const std::vector<Expression> &left,const std::vector<Expression> &right,
             bool negate,bool empty=false) {
         auto query=test::scan_query_fixture("unused_in_source",TableDefinition({},{{1,"dummy",{TypeKind::BigInt},true}}));
-        query.relational->relations.clear();query.native_query_version=20;
+        query.relational->relations.clear();
         NativeQueryBlock rhs;rhs.parent=2;
         for(size_t i=0;i<right.size();++i) {
             const auto name="r"+std::to_string(i+1);
@@ -3534,7 +3534,7 @@ void expression_subquery_ingress(d::Connection &connection) {
     for(auto kind:{NativeQuerySubqueryKind::Scalar,NativeQuerySubqueryKind::Exists,
             NativeQuerySubqueryKind::Any,NativeQuerySubqueryKind::All}) {
         auto query=test::scan_query_fixture("subquery_source",TableDefinition({},schema));
-        query.native_query_version=20;
+
         const auto key=test::query_column(query,1,"key");
         auto outer=std::make_shared<BoundExpression>();outer->kind=ExpressionKind::Scalar;
         outer->type=key->type;outer->nullable=true;outer->name="__cspark_native_outer_ref";
@@ -3602,7 +3602,7 @@ void lateral_lp_ingress(d::Connection &connection) {
             c::NodeFactory<c::LateralSubquery>::make(access,join->right()->plan()),join->join_type(),join->condition());
         rejects([&]{validate_native_analyzer_read_plan(connection,forged);},"capture metadata differs");
     }
-    auto ordinary=test::lateral_query_fixture();ordinary.native_blocks[1].inputs[1].lateral=false;ordinary.native_query_version=20;
+    auto ordinary=test::lateral_query_fixture();ordinary.native_blocks[1].inputs[1].lateral=false;
     rejects([&]{build_readable_query(connection,ordinary);},"outer reference escapes");
     auto uncorrelated=test::lateral_query_fixture();uncorrelated.native_blocks[0].projections[0].expression=integer_expression(7);
     const auto independent=admitted_scalar_query(connection,uncorrelated);
@@ -3727,7 +3727,7 @@ void floor_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -3782,7 +3782,7 @@ void floor_lp_ingress(d::Connection &connection) {
     const DataType numeric{TypeKind::Decimal,38,0};
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
-    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",encode_duckdb_type(sum_reference->GetTypes()[0]),true}};
@@ -3805,7 +3805,7 @@ void ceil_lp_ingress(d::Connection &connection) {
             return std::make_shared<const BoundExpression>(std::move(value));
         };
         const auto query_for=[](Expression expression) {
-            NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+            NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
             test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
         };
         const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -3862,7 +3862,7 @@ void ceil_lp_ingress(d::Connection &connection) {
         const DataType numeric{TypeKind::Decimal,38,0};
         BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
         BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
-        NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+        NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
         NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
         child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
         NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",encode_duckdb_type(sum_reference->GetTypes()[0]),true}};
@@ -3892,7 +3892,7 @@ void round_control_lp_ingress(d::Connection &connection) {
         BoundExpression value{ExpressionKind::Scalar,type,true};value.name="round";value.children={input,precision};return std::make_shared<const BoundExpression>(value);
     };
     const auto query_for=[](Expression value) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",value}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();};
@@ -3982,7 +3982,7 @@ void round_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(value);
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -4044,7 +4044,7 @@ void round_lp_ingress(d::Connection &connection) {
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
     BoundExpression coalesce{ExpressionKind::Coalesce,numeric,true};coalesce.children={call({std::make_shared<const BoundExpression>(scalar),precision(-1)},numeric),integer_expression(7)};
-    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(125)},false,{}}};child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",numeric,true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
     subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -4072,7 +4072,7 @@ void exp_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(value);
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -4126,7 +4126,7 @@ void exp_lp_ingress(d::Connection &connection) {
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
     coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
-    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
@@ -4149,7 +4149,7 @@ void cbrt_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(value);
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -4199,7 +4199,7 @@ void cbrt_lp_ingress(d::Connection &connection) {
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
     coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
-    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
@@ -4224,7 +4224,7 @@ void power_lp_ingress(d::Connection &connection) {
             return std::make_shared<const BoundExpression>(value);
         };
         const auto query_for=[](Expression expression) {
-            NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+            NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
             test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
         };
         const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -4278,7 +4278,7 @@ void power_lp_ingress(d::Connection &connection) {
         const DataType numeric{TypeKind::Decimal,38,0};
         BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
         BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
-        NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+        NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
         NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(64)},false,{}}};
         child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
         NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};
@@ -4305,7 +4305,7 @@ void logarithm_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(value);
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -4358,7 +4358,7 @@ void logarithm_lp_ingress(d::Connection &connection) {
     const DataType numeric{TypeKind::Decimal,38,0};
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
-    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(64)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};
@@ -4382,7 +4382,7 @@ void log10_lp_ingress(d::Connection &connection) {
             return std::make_shared<const BoundExpression>(value);
         };
         const auto query_for=[](Expression expression) {
-            NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+            NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
             test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
         };
         const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -4441,7 +4441,7 @@ void log10_lp_ingress(d::Connection &connection) {
         BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
         BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
         coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
-        NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+        NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
         NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
         child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
         NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
@@ -4466,7 +4466,7 @@ void ln_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(value);
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -4525,7 +4525,7 @@ void ln_lp_ingress(d::Connection &connection) {
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
     coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
-    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
@@ -4548,7 +4548,7 @@ void sqrt_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(value);
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -4602,7 +4602,7 @@ void sqrt_lp_ingress(d::Connection &connection) {
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
     coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
-    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Double},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
@@ -4625,7 +4625,7 @@ void sign_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(value);
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -4680,7 +4680,7 @@ void sign_lp_ingress(d::Connection &connection) {
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
     BoundExpression scalar{ExpressionKind::Scalar,numeric,true};scalar.name="__cspark_native_subquery";scalar.integer=1;
     BoundExpression coalesce{ExpressionKind::Coalesce,{TypeKind::BigInt},true};coalesce.children={call({std::make_shared<const BoundExpression>(scalar)}),integer_expression(7)};
-    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     child.output_schema={{1,"s",numeric,true}};child.projections={{"s",std::make_shared<const BoundExpression>(aggregate)}};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::BigInt},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
@@ -4706,7 +4706,7 @@ void chr_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -4754,7 +4754,7 @@ void chr_lp_ingress(d::Connection &connection) {
     rejects([&]{(void)admitted_scalar_query(connection,query_for(std::make_shared<const BoundExpression>(mixed)));},"no native common result type");
     BoundExpression marker{ExpressionKind::Scalar,{TypeKind::Integer},true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression in{ExpressionKind::Scalar,{TypeKind::Boolean},true};in.name="in";in.children={call({std::make_shared<const BoundExpression>(marker)}),text("a")};
-    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",{TypeKind::Integer},false}};child.projections={{"n",number(97)}};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(in)}};
     subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -4772,7 +4772,7 @@ void ascii_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -4821,7 +4821,7 @@ void ascii_lp_ingress(d::Connection &connection) {
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression coalesce{ExpressionKind::Coalesce,{TypeKind::BigInt},true};
     coalesce.children={call({std::make_shared<const BoundExpression>(marker)}),cast_expression(integer_expression(7),{TypeKind::BigInt})};
-    NativeQuery subquery;subquery.native_query_version=20;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
     root.output_schema={{1,"v",{TypeKind::BigInt},true}};root.projections={{"v",std::make_shared<const BoundExpression>(coalesce)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("Ω")}};
@@ -4845,7 +4845,7 @@ void left_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -4938,7 +4938,7 @@ void left_lp_ingress(d::Connection &connection) {
     check(!unbound->resolved() && fallback && planning_cast<const c::Literal>(fallback->second())->value().GetValue<int32_t>()==1,"unbound LEFT keeps Spark's default Substring replacement without pretending native qualification");
     BoundExpression marker{ExpressionKind::Scalar,{TypeKind::Integer},true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({text("abc"),std::make_shared<const BoundExpression>(marker)}),text("ab")};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",{TypeKind::Integer},false}};child.projections={{"n",cast_expression(integer_expression(-1),{TypeKind::Integer})}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -4952,7 +4952,7 @@ void left_lp_ingress(d::Connection &connection) {
 void remainder_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &s)->Expression{BoundExpression e{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};e.name=s;return std::make_shared<const BoundExpression>(e);};
     const auto call=[](std::vector<Expression> args,DataType type)->Expression{BoundExpression e{ExpressionKind::Scalar,type,true};e.name="mod";e.children=std::move(args);return std::make_shared<const BoundExpression>(e);};
-    const auto query_for=[](Expression e){NativeQuery q;q.native_query_version=24;q.native_root=1;q.relational=LogicalPlan{};q.native_blocks.emplace_back();test::query_outputs(q,{{"v",e}});return decode_native_query(encode_native_query(q));};
+    const auto query_for=[](Expression e){NativeQuery q;q.native_root=1;q.relational=LogicalPlan{};q.native_blocks.emplace_back();test::query_outputs(q,{{"v",e}});return decode_native_query(encode_native_query(q));};
     const auto value_of=[](const c::LogicalPlan::Ptr &p){return planning_cast<const c::Alias>(planning_cast<const c::Project>(p)->project_list()[0])->child();};
     const auto set=[&](bool ieee,bool zero_error){auto a=connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));auto b=connection.Query(std::string("SET error_on_division_by_zero=")+(zero_error?"true":"false"));check(!a->HasError() && !b->HasError(),"remainder settings accepted");};
     struct Restore {d::Connection &connection;bool ieee,zero;~Restore(){connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));connection.Query(std::string("SET error_on_division_by_zero=")+(zero?"true":"false"));}} restore{connection,d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context),d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context)};
@@ -5030,7 +5030,7 @@ void remainder_lp_ingress(d::Connection &connection) {
     check(value_of(pg)->children()[0]->data_type()==d::LogicalType::DECIMAL(2,1),"PG provisional NUMERIC retains native remainder scale");
     BoundExpression marker{ExpressionKind::Scalar,bigint,true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({integer_expression(7),std::make_shared<const BoundExpression>(marker)},bigint),integer_expression(1)};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"y",bigint,false}};child.projections={{"y",integer_expression(3)}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -5041,7 +5041,7 @@ void remainder_lp_ingress(d::Connection &connection) {
 void trunc_lp_ingress(d::Connection &connection) {
     const auto text=[](const std::string &value) -> Expression {BoundExpression e{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};e.name=value;return std::make_shared<const BoundExpression>(e);};
     const auto call=[](std::vector<Expression> children,DataType type) -> Expression {BoundExpression e{ExpressionKind::Scalar,type,true};e.name="trunc";e.children=std::move(children);return std::make_shared<const BoundExpression>(e);};
-    const auto query_for=[](Expression e){NativeQuery q;q.native_query_version=24;q.native_root=1;q.relational=LogicalPlan{};q.native_blocks.emplace_back();test::query_outputs(q,{{"v",e}});return decode_native_query(encode_native_query(q));};
+    const auto query_for=[](Expression e){NativeQuery q;q.native_root=1;q.relational=LogicalPlan{};q.native_blocks.emplace_back();test::query_outputs(q,{{"v",e}});return decode_native_query(encode_native_query(q));};
     const auto value_of=[](const c::LogicalPlan::Ptr &p){return planning_cast<const c::Alias>(planning_cast<const c::Project>(p)->project_list()[0])->child();};
     struct Case {std::vector<Expression> args;DataType type;std::string sql;std::optional<double> expected;std::optional<int64_t> exact_integer={};};
     const DataType dbl{TypeKind::Double},integer{TypeKind::Integer};
@@ -5104,7 +5104,7 @@ void trunc_lp_ingress(d::Connection &connection) {
     rejects([&]{validate_native_optimizer_read_plan(connection,changed_plan,c::OptimizerReadPhase::After);},"frozen precision changed");
     BoundExpression marker{ExpressionKind::Scalar,integer,true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression in{ExpressionKind::Scalar,{TypeKind::Boolean},true};in.name="in";in.children={call({number("12.99"),std::make_shared<const BoundExpression>(marker)},dbl),null_expression(dbl)};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(in)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"p",integer,false}};child.projections={{"p",cast_expression(integer_expression(-1),integer)}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -5132,7 +5132,7 @@ void date_extract_lp_ingress(d::Connection &connection) {
         BoundExpression value{ExpressionKind::Scalar,result,true};value.name="date_extract";value.children={field,source};return std::make_shared<const BoundExpression>(value);
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();};
@@ -5206,7 +5206,7 @@ void date_extract_lp_ingress(d::Connection &connection) {
         BoundExpression marker{ExpressionKind::Scalar,source_type,true};marker.name="__cspark_native_subquery";marker.integer=1;
         BoundExpression member{ExpressionKind::Scalar,{TypeKind::Boolean},true};member.name="in";
         member.children={call(text("epoch"),std::make_shared<const BoundExpression>(marker),dbl),cast_expression(text("0.125"),dbl)};
-        NativeQuery nested;nested.native_query_version=24;nested.native_root=2;nested.relational=LogicalPlan{};
+        NativeQuery nested;nested.native_root=2;nested.relational=LogicalPlan{};
         NativeQueryBlock child;child.parent=2;child.output_schema={{1,"t",source_type,false}};
         child.projections={{"t",cast_expression(text(source_type==timestamp?"1970-01-01 00:00:00.125":"00:00:00.125"),source_type)}};
         NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
@@ -5224,7 +5224,7 @@ void date_extract_lp_ingress(d::Connection &connection) {
     check(changed_value.IsNull() && changed_value.type()==d::LogicalType::BIGINT,"rewriting an already bound unary source to NULL preserves its bound BIGINT type");
     BoundExpression marker{ExpressionKind::Scalar,date,true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call(text("year"),std::make_shared<const BoundExpression>(marker),bigint),integer_expression(2024)};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"d",date,false}};child.projections={{"d",source}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -5325,7 +5325,7 @@ void concat_ws_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -5388,7 +5388,7 @@ void concat_ws_lp_ingress(d::Connection &connection) {
         validate_native_optimizer_read_plan(connection,admitted_scalar_query(connection,decode_native_query(encode_native_query(combined_query))),c::OptimizerReadPhase::After);
     }
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({text(","),std::make_shared<const BoundExpression>(marker),null_expression(varchar)}),text("z")};
     root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
@@ -5418,7 +5418,7 @@ void reverse_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -5484,7 +5484,7 @@ void reverse_lp_ingress(d::Connection &connection) {
     }
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({std::make_shared<const BoundExpression>(marker)}),text("á")};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("́a")}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -5513,7 +5513,7 @@ void right_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -5612,7 +5612,7 @@ void right_lp_ingress(d::Connection &connection) {
     check(!unresolved->resolved(),"RIGHT construction does not demand an unresolved source datatype");
     BoundExpression marker{ExpressionKind::Scalar,{TypeKind::Integer},true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";membership.children={call({text("abc"),std::make_shared<const BoundExpression>(marker)}),text("bc")};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",{TypeKind::Integer},false}};child.projections={{"n",cast_expression(integer_expression(-1),{TypeKind::Integer})}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -5634,7 +5634,7 @@ void lpad_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -5714,7 +5714,7 @@ void lpad_lp_ingress(d::Connection &connection) {
     BoundExpression marker{ExpressionKind::Scalar,integer,true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
     membership.children={call({text("hi"),std::make_shared<const BoundExpression>(marker),text("x")}),text("xxxhi")};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",integer,false}};child.projections={{"n",cast_expression(integer_expression(5),integer)}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -5738,7 +5738,7 @@ void rpad_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -5818,7 +5818,7 @@ void rpad_lp_ingress(d::Connection &connection) {
     BoundExpression marker{ExpressionKind::Scalar,integer,true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
     membership.children={call({text("hi"),std::make_shared<const BoundExpression>(marker),text("x")}),text("hixxx")};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"n",integer,false}};child.projections={{"n",cast_expression(integer_expression(5),integer)}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -5845,7 +5845,7 @@ void trim_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -5929,7 +5929,7 @@ void trim_lp_ingress(d::Connection &connection) {
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
     membership.children={call({std::make_shared<const BoundExpression>(marker)}),text("x")};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text(" x ")}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -5955,7 +5955,7 @@ void ltrim_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -6041,7 +6041,7 @@ void ltrim_lp_ingress(d::Connection &connection) {
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
     membership.children={call({std::make_shared<const BoundExpression>(marker)}),text("x ")};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text(" x ")}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -6067,7 +6067,7 @@ void rtrim_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -6153,7 +6153,7 @@ void rtrim_lp_ingress(d::Connection &connection) {
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
     membership.children={call({std::make_shared<const BoundExpression>(marker)}),text(" x")};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text(" x ")}};subquery.native_blocks={child,root};
     const auto combined=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
@@ -6179,7 +6179,7 @@ void replace_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -6263,7 +6263,7 @@ void replace_lp_ingress(d::Connection &connection) {
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
     membership.children={call({std::make_shared<const BoundExpression>(marker),text("i"),text("o")}),text("ho")};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",{TypeKind::Boolean},true}};
     root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("hi")}};subquery.native_blocks={child,root};
@@ -6291,7 +6291,7 @@ void instr_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -6369,7 +6369,7 @@ void instr_lp_ingress(d::Connection &connection) {
     rejects([&]{validate_native_analyzer_read_plan(connection,forged_plan);},"qualified native definition");
     rejects([&]{validate_native_optimizer_read_plan(connection,forged_plan,c::OptimizerReadPhase::After);},"qualified native definition");
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};root.output_schema={{1,"v",integer,true}};
     root.projections={{"v",call({std::make_shared<const BoundExpression>(marker),text("i")})}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("hi")}};subquery.native_blocks={child,root};
@@ -6396,7 +6396,7 @@ void repeat_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -6458,7 +6458,7 @@ void repeat_lp_ingress(d::Connection &connection) {
     BoundExpression marker{ExpressionKind::Scalar,varchar,true};marker.name="__cspark_native_subquery";marker.integer=1;
     BoundExpression membership{ExpressionKind::Scalar,{TypeKind::Boolean},true};membership.name="in";
     membership.children={call({std::make_shared<const BoundExpression>(marker),integer_expression(2)}),text("hihi")};
-    NativeQuery subquery;subquery.native_query_version=24;subquery.native_root=2;subquery.relational=LogicalPlan{};
+    NativeQuery subquery;subquery.native_root=2;subquery.relational=LogicalPlan{};
     NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
     root.output_schema={{1,"v",{TypeKind::Boolean},true}};root.projections={{"v",std::make_shared<const BoundExpression>(membership)}};
     NativeQueryBlock child;child.parent=2;child.output_schema={{1,"s",varchar,false}};child.projections={{"s",text("hi")}};
@@ -6493,7 +6493,7 @@ void in_list_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=24;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -6555,7 +6555,7 @@ void least_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -6619,7 +6619,7 @@ void greatest_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -6683,7 +6683,7 @@ void nullif_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(expression));
     };
     const auto query_for=[](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -6762,7 +6762,7 @@ void substring_lp_ingress(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(expression));
     };
     const auto query_for=[&](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});return decode_native_query(encode_native_query(query));
     };
     const auto value_of=[](const c::LogicalPlan::Ptr &plan) {
@@ -6868,7 +6868,7 @@ void like_lp_ingress(d::Connection &connection) {
         {text("abc"),text("%"),text("é"),sql("abc"),sql("%"),sql("é"),false},
         {text("abc"),text("%"),text("**"),sql("abc"),sql("%"),sql("**"),false}};
     for(bool negate:{false,true})for(const auto &item:cases) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",call(negate,item.input,item.pattern,item.escape)}});query=decode_native_query(encode_native_query(query));
         const auto plan=admitted_scalar_query(connection,query);validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
         auto expression=value_of(plan);const auto core=negate?planning_cast<const c::Not>(expression)->child():expression;
@@ -6944,7 +6944,7 @@ void concat_lp_ingress(d::Connection &connection) {
         expression.children=std::move(children);return std::make_shared<const BoundExpression>(std::move(expression));
     };
     const auto build=[&](Expression expression) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
         test::query_outputs(query,{{"v",expression}});query=decode_native_query(encode_native_query(query));
         return admitted_scalar_query(connection,query);
     };
@@ -6996,7 +6996,7 @@ void concat_lp_ingress(d::Connection &connection) {
     }
     // Actual SUM type survives until the conversion required by concat.
     const DataType numeric{TypeKind::Decimal,38,0};
-    NativeQuery query;query.native_query_version=20;query.native_root=2;query.relational=LogicalPlan{};
+    NativeQuery query;query.native_root=2;query.relational=LogicalPlan{};
     NativeQueryBlock child;child.parent=2;child.aggregation=true;child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
     BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
     child.projections={{"n",std::make_shared<const BoundExpression>(aggregate)}};child.output_schema={{1,"n",numeric,true}};
@@ -7035,7 +7035,7 @@ void text_length_lp_ingress(d::Connection &connection) {
             inputs.emplace_back(null_expression(blob),"NULL::BLOB");
         }
         for(const auto &input:inputs) {
-            NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+            NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
             test::query_outputs(query,{{"n",call(name,input.first)}});query=decode_native_query(encode_native_query(query));
             const auto plan=admitted_scalar_query(connection,query);
             validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);
@@ -7096,7 +7096,7 @@ void text_length_lp_ingress(d::Connection &connection) {
     }
     // The aliases keep the pre-existing INTEGER ABI even if a descriptor
     // advertises a wider result. An explicit outer user Cast remains valid.
-    NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+    NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
     auto wrong=*call("length",text("abc"));wrong.type={TypeKind::BigInt};
     test::query_outputs(query,{{"bad",std::make_shared<const BoundExpression>(wrong)}});
     rejects([&]{build_catalyst_query(connection,query);},"scalar type disagrees with PG descriptor");
@@ -7123,7 +7123,7 @@ void case_conversion_lp_ingress(d::Connection &connection) {
     };
     for(const auto *name:{"upper","lower"}) {
         for(const auto &input:std::vector<Expression>{text(""),text("MotörHead"),text("ΑαΣσςω"),text("İıS̈"),null_expression(varchar)}) {
-            NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
+            NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};query.native_blocks.emplace_back();
             test::query_outputs(query,{{"converted",call(name,input)}});
             query=decode_native_query(encode_native_query(query));
             const auto plan=admitted_scalar_query(connection,query);const auto expression=value_of(plan);
@@ -7163,7 +7163,7 @@ void case_conversion_lp_ingress(d::Connection &connection) {
             "bound ingress retains both Unicode conversion occurrences for the existing optimizer to qualify");
         // Scalar subquery contents stay deferred, with the native provider
         // authenticated at both read boundaries before relational lowering.
-        NativeQuery scoped;scoped.native_query_version=20;scoped.native_root=2;scoped.relational=LogicalPlan{};
+        NativeQuery scoped;scoped.native_root=2;scoped.relational=LogicalPlan{};
         NativeQueryBlock child;child.parent=2;child.projections={{"s",text("MotörHead")}};child.output_schema={{1,"s",varchar,false}};
         NativeQueryBlock root;root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
         BoundExpression slot{ExpressionKind::Scalar,varchar,true};slot.name="__cspark_native_subquery";slot.integer=1;
@@ -7194,7 +7194,7 @@ void conditional_result_types(d::Connection &connection) {
         return std::make_shared<const BoundExpression>(std::move(result));
     };
     const auto build=[&](Expression value) {
-        NativeQuery query;query.native_query_version=20;query.native_root=1;query.relational=LogicalPlan{};
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};
         query.native_blocks.emplace_back();test::query_outputs(query,{{"result",value}});
         const auto project=planning_cast<const c::Project>(admitted_scalar_query(connection,query));
         return planning_cast<const c::Alias>(project->project_list()[0])->child();
@@ -7239,7 +7239,7 @@ void conditional_result_types(d::Connection &connection) {
     // to execute during binding. Preserve its actual type until final export.
     const DataType numeric{TypeKind::Decimal,38,0};
     for(bool is_case:{false,true}) {
-        NativeQuery query;query.native_query_version=20;query.native_root=2;query.relational=LogicalPlan{};
+        NativeQuery query;query.native_root=2;query.relational=LogicalPlan{};
         BoundExpression aggregate{ExpressionKind::Scalar,numeric,true};aggregate.name="__cspark_native_aggregate";aggregate.integer=1;
         NativeQueryBlock child;child.parent=2;child.aggregation=true;
         child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
@@ -7269,7 +7269,7 @@ void native_subquery_output_types(d::Connection &connection) {
     };
     const auto scalar_marker=slot("__cspark_native_subquery",numeric);
     const auto make_query=[&] {
-        NativeQuery query;query.native_query_version=20;query.native_root=2;query.relational=LogicalPlan{};
+        NativeQuery query;query.native_root=2;query.relational=LogicalPlan{};
         NativeQueryBlock child;child.parent=2;child.aggregation=true;
         child.aggregates={{"sum",numeric,{integer_expression(7)},false,{}}};
         output(child,"total",slot("__cspark_native_aggregate",numeric));
@@ -7376,7 +7376,7 @@ void native_subquery_output_types(d::Connection &connection) {
 }
 void nested_outer_scope_ingress(d::Connection &connection) {
     const Schema schema{{1,"key",{TypeKind::BigInt},true}};
-    auto query=test::scan_query_fixture("outer_source",TableDefinition({},schema));query.native_query_version=20;
+    auto query=test::scan_query_fixture("outer_source",TableDefinition({},schema));
     const auto key=test::query_column(query,1,"key");
     auto outer=std::make_shared<BoundExpression>();outer->kind=ExpressionKind::Scalar;outer->name="__cspark_native_outer_ref";
     outer->type=key->type;outer->nullable=true;outer->integer=2;outer->children={key};
@@ -7539,7 +7539,7 @@ void duckdb_set_common_types(d::Connection &connection) {
         auto query=test::scan_query_fixture("unused_set_source",
             TableDefinition({},{{1,"v",{TypeKind::BigInt},true}}));
         query.relational->relations.clear();
-        query.native_query_version=20;
+
         const auto branch = [](Expression value) {
             NativeQueryBlock block;
             block.parent=3;
@@ -8007,7 +8007,7 @@ void project_set_lp_ingress(d::Connection &connection) {
     };
     const auto fixture=[&](Phase phase,DataType type) {
         auto query=test::scan_query_fixture("project_set_input",TableDefinition({},{{1,"k",{TypeKind::BigInt},false}}));
-        query.native_query_version=22;auto &block=query.native_blocks[0];
+        auto &block=query.native_blocks[0];
         block.project_set=NativeQueryProjectSet{NativeQueryGenerator{type,typed(1,type),typed(2,type),typed(1,type),false},phase};
         const auto series=marker(type),key=test::query_column(query,1,"k");
         block.filter=comparison_expression(">",key,integer_expression(0));
@@ -8075,7 +8075,7 @@ void project_set_lp_ingress(d::Connection &connection) {
         check(build_readable_query(connection,null)->resolved(),"NULL ProjectSet arguments remain in the standard provider without eager row estimation");
     }
     const auto late=[&]() {
-        auto query=test::scan_query_fixture("late_project_set",TableDefinition({},{{1,"k",{TypeKind::BigInt},true}}));query.native_query_version=22;
+        auto query=test::scan_query_fixture("late_project_set",TableDefinition({},{{1,"k",{TypeKind::BigInt},true}}));
         auto &block=query.native_blocks[0];block.project_set=NativeQueryProjectSet{
             NativeQueryGenerator{{TypeKind::BigInt},integer_expression(1),integer_expression(2),integer_expression(1),false},Phase::AfterOrder};
         const auto key=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));
@@ -8084,7 +8084,7 @@ void project_set_lp_ingress(d::Connection &connection) {
     for(bool distinct_on:{false,true})for(bool ties:{false,true}) {
         auto query=late();auto &block=query.native_blocks[0];
         if(distinct_on)block.distinct_on={block.order[0].expression};
-        block.has_slice=true;block.offset=1;block.limit=2;block.with_ties=ties;query.native_query_version=ties?23:22;
+        block.has_slice=true;block.offset=1;block.limit=2;block.with_ties=ties;
         const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
         execution::PlanningBorrow<const c::Generate> generate;size_t adds=0,seed_ranks=0,expanded_ranks=0;
         plan->foreach([&](const c::LogicalPlan::Ptr &node) {
@@ -8118,7 +8118,7 @@ void project_set_lp_ingress(d::Connection &connection) {
     check(probes==1,"AfterOrder reuses the exact materialized scalar-subquery key instead of constructing another occurrence");
     auto distinct=fixture(Phase::AfterWindow,{TypeKind::BigInt});distinct.native_blocks[0].distinct=true;
     check(admitted_scalar_query(connection,distinct)->resolved(),"ordinary DISTINCT consumes projected generated values in its existing phase");
-    auto old=late();old.native_query_version=21;
+    auto old=late();
     rejects([&]{(void)build_catalyst_query(connection,old);},"ProjectSet");
     auto ordinal=late();ordinal.native_blocks[0].project_set->generator.ordinality=true;
     rejects([&]{(void)build_catalyst_query(connection,ordinal);},"ProjectSet");

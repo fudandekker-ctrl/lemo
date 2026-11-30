@@ -8,7 +8,7 @@ namespace lemo::test {
 // query values only; binding and optimization remain production APIs.
 inline NativeQuery resource_query_fixture(int64_t rows = 0, bool grouped = false) {
     if (rows < 0 || (grouped && !rows)) throw std::invalid_argument("invalid resource fixture workload");
-    NativeQuery query;query.native_query_version = rows ? 22 : 19;
+    NativeQuery query;
     query.native_root = 1;query.relational = LogicalPlan{};query.native_blocks = {NativeQueryBlock{}};
     if (!rows) {
         query_outputs(query,{{"value",integer_expression(42)}});
@@ -36,7 +36,7 @@ inline NativeQuery resource_query_fixture(int64_t rows = 0, bool grouped = false
 inline NativeQuery delayed_query_fixture(NativeQuery query, int64_t rows) {
     if (query.native_blocks.size()!=1 || query.native_root!=1 || rows<=0)
         throw std::invalid_argument("delay fixture requires one fixed query block");
-    query.native_query_version=22;
+
     const auto output=query.native_blocks.front().output_schema;
     query.native_blocks.push_back(resource_query_fixture(rows).native_blocks.front());
     NativeQueryBlock result;

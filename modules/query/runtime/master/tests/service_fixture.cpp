@@ -90,7 +90,7 @@ int main(int argc,char **argv) {
                     stage.tasks.push_back(std::move(task));
                 }
                 if(scenario=="slow" || scenario=="slow-many") {
-                    lemo::NativeQuery merged;merged.native_query_version=19;merged.relational=lemo::LogicalPlan{};
+                    lemo::NativeQuery merged;merged.relational=lemo::LogicalPlan{};
                     lemo::TableCatalog tables;lemo::PlanTask result;
                     std::vector<uint32_t> branches;
                     for(uint32_t i=0;i<count;++i) {

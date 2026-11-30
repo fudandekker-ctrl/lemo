@@ -15,7 +15,7 @@ void verify_window_group_limit(DuckDBExecutor &db,const fs::path &root,
     std::string scan="read_parquet([";
     for(size_t i=0;i<files.size();++i)scan+=(i?",":"")+sql_string(files[i].string());scan+="])";
     auto make_query=[&](const std::string &function,unsigned keys,bool nulls_first,bool mixed=false) {
-        auto query=test::scan_query_fixture("w",source);query.native_query_version=20;
+        auto query=test::scan_query_fixture("w",source);
         auto &inner=query.native_blocks.front();inner.parent=2;
         NativeQueryWindow window;window.function=function;window.type={};
         if(keys)window.partitions.push_back(test::query_column(query,1,"g"));

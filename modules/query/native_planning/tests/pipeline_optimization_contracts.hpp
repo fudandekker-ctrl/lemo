@@ -5,7 +5,7 @@ void verify_aggregate_consumer_hash_reuse(const TableCatalog &tables,const fs::p
     WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
     for(bool states:{false,true})for(bool computed:{false,true}) {
         auto query=test::join_query_fixture(tables,"l","r");
-        query.native_query_version=20;
+
         test::query_outputs(query,{{"key_alias",test::query_column(query,1,"k")}});
         query.native_blocks.front().parent=2;
         const auto inner_schema=query.native_blocks.front().output_schema;
@@ -258,7 +258,7 @@ void verify_window_hash_reuse(TableCatalog tables,const fs::path &root,
         unsigned positive_reuses=0;
         for(unsigned shape=0;shape<3;++shape)for(bool reverse:{false,true}) {
             if(reverse && !tuple)continue;
-            auto query=test::scan_query_fixture("l",tables.at("l"));query.native_query_version=20;
+            auto query=test::scan_query_fixture("l",tables.at("l"));
             const auto k=test::query_column(query,1,"k"),v=test::query_column(query,1,"v");
             NativeQueryWindow call;call.function="count_star";call.type={};call.partitions={k};
             if(tuple)call.partitions.push_back(v);
@@ -329,7 +329,7 @@ void verify_composite_aggregate_reuse(TableCatalog tables,const fs::path &root,
         size_t largest_gain=0;
         for(bool reverse_groups:{false,true})for(bool reverse_join:{false,true}) {
             auto query=from_join?test::join_query_fixture(tables,"l","r"):test::scan_query_fixture("l",tables.at("l"));
-            query.native_query_version=20;
+
             if(from_join) {
                 query.native_blocks.front().joins.back().condition=boolean_expression(ExpressionKind::And,{
                     test::join_key_fixture(test::query_column(query,1,"k"),test::query_column(query,2,"k"),null_safe),
@@ -399,7 +399,7 @@ void verify_dedup_hash_reuse(TableCatalog tables,const fs::path &root,
     for(unsigned mode=0;mode<5;++mode)for(bool candidates:{false,true}) {
         size_t largest_gain=0;
         for(bool reverse:{false,true}) {
-            auto query=test::scan_query_fixture("l",tables.at("l"));query.native_query_version=20;
+            auto query=test::scan_query_fixture("l",tables.at("l"));
             const std::string operation=mode==1?" INTERSECT ALL ":mode==2?" EXCEPT ALL ":mode==3?" INTERSECT ":" EXCEPT ";
             uint32_t producer=1,source=2;
             if(mode) {
@@ -471,7 +471,7 @@ void verify_composite_hash_reuse(TableCatalog tables,const fs::path &root,
             {NativeJoinKind::Right,true,false},{NativeJoinKind::Full,false,false},
             {NativeJoinKind::Inner,false,true},{NativeJoinKind::Left,false,false,true}}) {
         auto query=test::join_query_fixture(tables,"l","r",scenario.kind);
-        query.native_query_version=20;
+
         auto &inner=query.native_blocks.front();inner.parent=2;
         inner.joins.back().condition=boolean_expression(ExpressionKind::And,{
             comparison_expression("=",test::query_column(query,1,"k"),test::query_column(query,2,"k")),
@@ -595,7 +595,7 @@ void verify_hash_partition_reuse(TableCatalog tables, const fs::path &root,
             outer.joins.back().condition=test::join_key_fixture(key,other_key,null_safe);
             query.native_blocks.push_back(other);
         }
-        query.native_blocks.push_back(outer);query.native_root=scenario.both?3:2;query.native_query_version=20;
+        query.native_blocks.push_back(outer);query.native_root=scenario.both?3:2;
         size_t baseline[2]{};
         for(bool enabled:{false,true}) for(bool auto_broadcast:{false,true}) {
             NativePlanningOptions options; options.reuse_hash_partitioning=enabled;
@@ -1097,7 +1097,7 @@ void verify_variable_size_broadcast(const fs::path &root, WorkerServer &first,
     BoundExpression reference{ExpressionKind::Scalar,{TypeKind::Boolean},true};
     reference.name = "__cspark_native_subquery"; reference.integer = 1;
     owner.filter = std::make_shared<const BoundExpression>(reference);
-    query.native_blocks = {inner,owner}; query.native_root = 2; query.native_query_version = 20;
+    query.native_blocks = {inner,owner}; query.native_root = 2;
     PhysicalBuildOptions options;
     options.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
     options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
@@ -1299,7 +1299,7 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
             filtered.projections.push_back({field.name,bind_column(1,"w",filtered.output_schema,field.name)});
         filtered.filter = comparison_expression("<=",filtered.projections.back().expression,integer_expression(2));
         grouping.native_blocks.push_back(outer); grouping.native_blocks.push_back(filtered);
-        grouping.native_root = 3; grouping.native_query_version = 20;
+        grouping.native_root = 3;
         NativePlanningOptions grouping_options;
         grouping_options.optimizer.rules[NativeOptimizerRule::WindowGroupLimit] = true;
         const auto grouped_plan = compile_native_query(grouping, tables, 8, grouping_options);

@@ -43,7 +43,7 @@ NativeAnalysisRequest request_for_source(const Schema &schema, const SourceSnaps
     NativeAnalysisRequest request;
     auto &query = request.query;
 
-    query.native_query_version = 18; query.native_analysis_only = true; query.native_root = 1;
+     query.native_analysis_only = true; query.native_root = 1;
     query.relational = LogicalPlan{};
     TableDefinition definition({}, schema); definition.snapshot = snapshot;
     query.relational->relations = {{1, "orders", "s1", definition}};

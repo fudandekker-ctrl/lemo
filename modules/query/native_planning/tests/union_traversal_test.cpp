@@ -16,7 +16,7 @@ namespace p=physical;
 namespace walk=test::union_walk;
 void check(bool value,const char *message) {if(!value)throw std::runtime_error(message);}
 NativeQuery seeded_series(const TableDefinition &source) {
-    auto query=test::scan_query_fixture("seed",source);query.native_query_version=22;
+    auto query=test::scan_query_fixture("seed",source);
     auto &block=query.native_blocks.front();
     block.project_set=NativeQueryProjectSet{NativeQueryGenerator{{TypeKind::BigInt},integer_expression(1),
         integer_expression(3),integer_expression(1),false},NativeQueryProjectSetPhase::AfterWindow};

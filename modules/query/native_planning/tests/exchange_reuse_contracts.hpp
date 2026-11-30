@@ -288,7 +288,7 @@ inline void verify_exchange_reuse_contracts(const TableCatalog &tables) {
             outer.output_schema.push_back({static_cast<uint32_t>(outer.output_schema.size()+1),name,expression->type,expression->nullable});
         }
         projected.native_blocks.push_back(other);projected.native_blocks.push_back(outer);
-        projected.native_root=3;projected.native_query_version=20;
+        projected.native_root=3;
         auto projected_build=build_native_physical_query(projected,tables,options);
         auto projected_plan=p::prepare_physical_plan(std::move(projected_build.plan));
         const auto projected_parts=p::lower_physical_partitions(projected_plan);

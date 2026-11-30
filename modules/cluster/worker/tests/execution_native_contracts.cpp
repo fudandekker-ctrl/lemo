@@ -40,7 +40,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
             const Schema output_schema{{2,"cell",{},true}};
             const TableDefinition values_source({source},fields);
             const auto fragment_for=[&](bool constants) {
-                auto query=test::scan_query_fixture("input_values",values_source);query.native_query_version=21;
+                auto query=test::scan_query_fixture("input_values",values_source);
                 NativeQueryInput templates;templates.kind=NativeQueryInputKind::Values;templates.alias="template";
                 templates.schema={{1,"ordinal",{},false}};templates.rows={{integer_expression(0)},{integer_expression(1)}};
                 auto &block=query.native_blocks.front();block.inputs.push_back(std::move(templates));
@@ -79,7 +79,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 values.rows.push_back({i%11==0?null_expression():integer_expression(i%17),
                     i%13==0?null_expression(schema[1].type):cast_expression(decimal_expression("123456789012345678901234567890123456.78"),schema[1].type)});
             }
-            NativeQuery query;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
+            NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};
             NativeQueryBlock block;block.inputs={std::move(values)};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
             block.output_schema=schema;
             for(const auto &field:schema)block.projections.push_back({field.name,bind_column(1,"v",schema,field.name)});
@@ -103,7 +103,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
             executor.query("COPY (SELECT NULL::BIGINT v WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
             for(bool no_rows:{false,true})for(unsigned lhs=0;lhs<3;++lhs)for(const auto *op:{"=","<>","<","<=",">",">="}){
                 const TableDefinition left_source({source},schema),right_source({no_rows?empty:source},schema);
-                auto query=test::scan_query_fixture("mark_left",left_source);query.native_query_version=21;query.native_root=2;
+                auto query=test::scan_query_fixture("mark_left",left_source);query.native_root=2;
                 TableDefinition fixed_right({},schema);query.relational->relations.push_back({2,"mark_right","s",fixed_right});
                 auto rhs=test::scan_query_fixture("mark_right",right_source).native_blocks.front();rhs.inputs.front().source=2;rhs.parent=2;
                 auto owner=query.native_blocks.front();
@@ -211,7 +211,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
         {
             const Schema schema{{1,"k",{TypeKind::Integer},false},{2,"v",{TypeKind::Decimal,38,2},true},{3,"text",{TypeKind::Varchar},true}};
             const auto file=directory/"empty-native.parquet";
-            NativeQuery query;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
+            NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};
             NativeQueryInput seed;seed.kind=NativeQueryInputKind::Values;seed.alias="empty";seed.schema=schema;
             seed.rows={{cast_expression(integer_expression(0),{TypeKind::Integer}),null_expression(schema[1].type),null_expression({TypeKind::Varchar})}};
             NativeQueryBlock block;block.inputs={seed};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;
@@ -301,7 +301,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
             executor.query("COPY (SELECT i%3::BIGINT AS g,CASE WHEN i%7=0 THEN NULL ELSE i%5 END::BIGINT AS a,CASE WHEN i%11=0 THEN NULL ELSE 'v'||CAST(i%4 AS VARCHAR) END AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"g",{},false},{2,"a",{},true},{3,"b",{TypeKind::Varchar},true}};
             const TableDefinition fixed({source},schema);
-            auto query=test::scan_query_fixture("multi_count",fixed);query.native_query_version=21;
+            auto query=test::scan_query_fixture("multi_count",fixed);
             const auto g=test::query_column(query,1,"g"),a=test::query_column(query,1,"a"),b=test::query_column(query,1,"b");
             auto &block=query.native_blocks.front();block.aggregation=true;block.groups={g};
             block.aggregates={{"count",{}, {a,b}},{"count",{}, {a,b},true},{"count_star",{},{}},{"count",{}, {a}}};
@@ -329,7 +329,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
             const Schema schema{{1,"id",{},false},{2,"g",{},false},{3,"a",{TypeKind::SmallInt},true},{4,"b",{TypeKind::Varchar},true}};
             for(int mode=0;mode<6;++mode){
                 const TableDefinition fixed({source},schema);
-                auto query=test::scan_query_fixture("window_multi_count",fixed);query.native_query_version=21;
+                auto query=test::scan_query_fixture("window_multi_count",fixed);
                 const auto id=test::query_column(query,1,"id"),g=test::query_column(query,1,"g"),a=test::query_column(query,1,"a"),b=test::query_column(query,1,"b");
                 auto &block=query.native_blocks.front();
                 const std::vector<std::string> names{"n","zero","star","single"};
@@ -375,7 +375,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
             for(int mode=0;mode<6;++mode){
                 const auto output=directory/("regression-means-"+std::to_string(mode)+".parquet");
                 const TableDefinition fixed({source},schema);
-                auto query=test::scan_query_fixture("statistics_input",fixed);query.native_query_version=21;
+                auto query=test::scan_query_fixture("statistics_input",fixed);
                 auto &block=query.native_blocks.front();const bool moving=mode==3 || mode==5;block.aggregation=!moving;
                 const auto left=test::query_column(query,1,"y"),right=mode==2?null_expression({TypeKind::Double}):test::query_column(query,1,"x");
                 block.aggregates={{"regr_avgx",{TypeKind::Double},{left,right},mode==1},{"regr_avgy",{TypeKind::Double},{left,right},mode==1}};
@@ -422,7 +422,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
             for(int mode=0;mode<6;++mode){
                 const auto output=directory/("covariance-"+std::to_string(mode)+".parquet");
                 const TableDefinition fixed({source},schema);
-                auto query=test::scan_query_fixture("statistics_input",fixed);query.native_query_version=21;
+                auto query=test::scan_query_fixture("statistics_input",fixed);
                 auto &block=query.native_blocks.front();const bool moving=mode==3 || mode==5;block.aggregation=!moving;
                 const auto left=test::query_column(query,1,"a"),right=mode==2?null_expression({TypeKind::Double}):test::query_column(query,1,"b");
                 block.aggregates={{"covar_samp",{TypeKind::Double},{left,right},mode==1},{"covar_pop",{TypeKind::Double},{left,right},mode==1},
@@ -503,7 +503,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 const bool right=mode==1,semi=mode==2;
                 const auto left=right?build:probe,r=right?probe:build,output=directory/(std::string(semi?"semi-residual-":right?"anti-right-":"anti-left-")+std::to_string(copies)+".parquet");
                 const TableCatalog sources{{"anti_left",TableDefinition({left},schema)},{"anti_right",TableDefinition({r},schema)}};
-                auto query=test::scan_query_fixture("anti_left",sources.at("anti_left"));query.native_query_version=21;query.native_root=2;
+                auto query=test::scan_query_fixture("anti_left",sources.at("anti_left"));query.native_root=2;
                 query.relational->relations.push_back({2,"anti_right","s",TableDefinition({},schema)});
                 auto owner=query.native_blocks.front();owner.inputs.front().source=right?2:1;
                 auto inner=owner;inner.inputs.front().source=right?1:2;inner.parent=2;

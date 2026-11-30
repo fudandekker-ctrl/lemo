@@ -5,7 +5,7 @@
 
 namespace lemo::test {
 inline NativeQuery scan_query_fixture(const std::string &name, const TableDefinition &source) {
-    NativeQuery query;  query.native_query_version = 19;
+    NativeQuery query;
     query.native_root = 1; query.relational = LogicalPlan{};
     TableDefinition fixed({}, source.schema); fixed.snapshot = source.snapshot;
     query.relational->relations = {{1, name, "s", fixed}};
@@ -21,14 +21,14 @@ inline NativeQuery scan_query_fixture(const std::string &name, const TableDefini
 }
 inline NativeQuery sample_query_fixture(Expression percentage=integer_expression(25),Expression seed=integer_expression(42)) {
     auto query=scan_query_fixture("sample_source",TableDefinition({},{{1,"v",{TypeKind::BigInt},true}}));
-    query.native_query_version=27;
+
     query.native_blocks[0].inputs[0].sample=NativeQuerySample{std::move(percentage),std::move(seed)};
     return query;
 }
 inline NativeQuery row_project_set_query_fixture(NativeQueryProjectSetPhase phase=NativeQueryProjectSetPhase::AfterWindow,
         DataType type={TypeKind::BigInt}) {
     auto query=scan_query_fixture("row_series",TableDefinition({},{{1,"k",type,true}}));
-    query.native_query_version=28;
+
     const auto typed=[&](int64_t value){auto expression=std::make_shared<BoundExpression>(*integer_expression(value));expression->type=type;return Expression(expression);};
     auto &block=query.native_blocks[0];const auto key=bind_column(1,"s",block.inputs[0].schema,"k");
     block.project_set=NativeQueryProjectSet{{type,typed(1),key,typed(1),false},phase};
@@ -38,7 +38,7 @@ inline NativeQuery row_project_set_query_fixture(NativeQueryProjectSetPhase phas
     return query;
 }
 inline NativeQuery parallel_project_set_query_fixture(NativeQueryProjectSetPhase phase=NativeQueryProjectSetPhase::AfterWindow) {
-    auto query=row_project_set_query_fixture(phase,{TypeKind::Integer});query.native_query_version=30;
+    auto query=row_project_set_query_fixture(phase,{TypeKind::Integer});
     auto &block=query.native_blocks[0];
     block.project_set->additional_generators={
         {{TypeKind::BigInt},integer_expression(10),integer_expression(12),integer_expression(1),false},
@@ -51,7 +51,7 @@ inline NativeQuery parallel_project_set_query_fixture(NativeQueryProjectSetPhase
     return query;
 }
 inline NativeQuery ordinal_lateral_query_fixture(bool left=false,DataType type={TypeKind::BigInt}) {
-    auto query=scan_query_fixture("ordinal_source",TableDefinition({},{{1,"k",type,true}}));query.native_query_version=29;
+    auto query=scan_query_fixture("ordinal_source",TableDefinition({},{{1,"k",type,true}}));
     auto &block=query.native_blocks[0];const auto key=bind_column(1,"s",block.inputs[0].schema,"k");
     const auto typed=[&](int64_t value){auto expression=std::make_shared<BoundExpression>(*integer_expression(value));expression->type=type;return Expression(expression);};
     NativeQueryInput input;input.kind=NativeQueryInputKind::IntegerSeries;input.alias="g";input.lateral=true;
@@ -63,7 +63,7 @@ inline NativeQuery ordinal_lateral_query_fixture(bool left=false,DataType type={
     return query;
 }
 inline NativeQuery parallel_ordinal_input_query_fixture(bool left=false,bool lateral=true) {
-    auto query=ordinal_lateral_query_fixture(left,{TypeKind::Integer});query.native_query_version=31;
+    auto query=ordinal_lateral_query_fixture(left,{TypeKind::Integer});
     auto &block=query.native_blocks[0];auto &input=block.inputs[1];input.lateral=lateral;
     if(!lateral){auto end=std::make_shared<BoundExpression>(*integer_expression(2));end->type={TypeKind::Integer};input.generator->end=end;}
     input.additional_generators={{{TypeKind::BigInt},integer_expression(10),integer_expression(12),integer_expression(1),false},{{TypeKind::BigInt},integer_expression(100),integer_expression(103),integer_expression(1),false}};
@@ -85,7 +85,7 @@ inline void query_outputs(NativeQuery &query, const std::vector<BoundProjection>
 // Finite v26 descriptor: the work table is a symbol for block 3, not a
 // backwards/forwards query dependency. Used by codec, binding and LP assertions.
 inline NativeQuery recursive_query_fixture(bool distinct=false,bool repeated=false) {
-    NativeQuery query;query.native_query_version=26;query.relational=LogicalPlan{};query.native_root=4;
+    NativeQuery query;query.relational=LogicalPlan{};query.native_root=4;
     const Schema fields{{1,"n",{TypeKind::BigInt},true}};
     NativeQueryBlock anchor;anchor.parent=3;anchor.projections={{"n",integer_expression(1)}};anchor.output_schema=fields;
     NativeQueryInput working;working.kind=NativeQueryInputKind::RecursiveReference;working.loop=3;working.alias="work";working.schema=fields;
@@ -134,10 +134,10 @@ inline NativeQuery lateral_query_fixture(bool left_outer = false) {
     auto selected=*bind_column(2,"r",derived.schema,"copy");selected.nullable=left_outer;
     root.projections.push_back({"copy",std::make_shared<const BoundExpression>(selected)});
     root.output_schema.push_back({2,"copy",key->type,left_outer});
-    query.native_query_version=24;query.native_root=2;query.native_blocks={child,root};return query;
+    query.native_root=2;query.native_blocks={child,root};return query;
 }
 inline NativeQuery lateral_row_project_set_query_fixture(bool left_outer=false) {
-    auto query=lateral_query_fixture(left_outer);query.native_query_version=28;
+    auto query=lateral_query_fixture(left_outer);
     auto &child=query.native_blocks[0];const auto captured=child.projections[0].expression;
     child.project_set=NativeQueryProjectSet{{{TypeKind::BigInt},integer_expression(1),captured,integer_expression(1),false},NativeQueryProjectSetPhase::AfterWindow};
     BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},false};marker.name="__cspark_native_series_value";marker.integer=1;
@@ -159,7 +159,7 @@ inline NativeQuery lateral_values_query_fixture(bool left_outer=false) {
 }
 // Profile 0: whole partition; 1: ROWS prefix; 2: RANGE peer prefix.
 inline NativeQuery basic_aggregate_window_query(const TableDefinition &source,bool partitioned,unsigned profile) {
-    auto query=scan_query_fixture("window_source",source);query.native_query_version=20;
+    auto query=scan_query_fixture("window_source",source);
     auto &block=query.native_blocks[0];auto outputs=block.projections;
     const std::vector<std::string> names{"count_star","count","sum","avg","min","max"};
     for(size_t i=0;i<names.size();++i) {
@@ -241,7 +241,7 @@ inline Expression aggregate_reference(const DataType &type, uint32_t slot, bool 
 // 0 left Join, 1 grouped/HAVING, 2 aggregate-slot key, 3 aliased group key,
 // 4 global aggregate, 5 VALUES. All use one canonical ROW_NUMBER spec.
 inline NativeQuery window_child_query(const TableDefinition &source,unsigned shape) {
-    auto query=scan_query_fixture("window_child",source);query.native_query_version=20;
+    auto query=scan_query_fixture("window_child",source);
     auto &block=query.native_blocks[0];
     const auto key=query_column(query,1,source.schema[0].name);
     const auto value=query_column(query,1,source.schema[1].name);
@@ -284,7 +284,7 @@ inline NativeQuery window_child_query(const TableDefinition &source,unsigned sha
 // Terminal profiles: plain Sort, partitioned TopK, hidden rank TopK,
 // zero Limit, unordered slice, offset-only, offset past end, Sort fallback.
 inline NativeQuery window_terminal_query(const TableDefinition &source,unsigned profile) {
-    auto query=scan_query_fixture("window_terminal",source);query.native_query_version=20;
+    auto query=scan_query_fixture("window_terminal",source);
     auto &block=query.native_blocks[0];
     const auto key=query_column(query,1,source.schema[0].name);
     const auto value=query_column(query,1,source.schema[1].name);
@@ -312,7 +312,7 @@ inline NativeQuery window_terminal_query(const TableDefinition &source,unsigned 
 // 3 unrelated groups (new Hash), 4 global aggregate, 5 native SUM type bridge,
 // 6 HAVING removes every group, 7 hidden group keys, 8 empty input/global COUNT.
 inline NativeQuery window_aggregate_consumer_query(const TableDefinition &source,unsigned profile) {
-    auto query=scan_query_fixture("window_aggregate",source);query.native_query_version=20;
+    auto query=scan_query_fixture("window_aggregate",source);
     auto &inner=query.native_blocks[0];const auto input_outputs=inner.projections;
     NativeQueryWindow window;window.function=profile==5?"sum":"row_number";
     window.type=profile==5?DataType{TypeKind::Decimal,38,0}:DataType{TypeKind::BigInt};
@@ -347,7 +347,7 @@ inline NativeQuery window_aggregate_consumer_query(const TableDefinition &source
 // 0 inherited Hash subset; 1 reordered/aliased keys; 2 Single;
 // 3 hidden original route (real new Hash); 4 nullable MAX; 5 runtime empty.
 inline NativeQuery window_distinct_consumer_query(const TableDefinition &source,unsigned profile) {
-    auto query=scan_query_fixture("window_set",source);query.native_query_version=20;
+    auto query=scan_query_fixture("window_set",source);
     auto &block=query.native_blocks[0];
     NativeQueryWindow window;window.function=profile==4?"max":"count_star";window.type={TypeKind::BigInt};
     if(profile!=2)window.partitions={query_column(query,1,"grp")};
@@ -378,7 +378,7 @@ inline NativeQuery window_set_consumer_query(const TableDefinition &source,Nativ
 // columns and HUGEINT/public NUMERIC slots use the native set-type binder.
 // Profiles 4/5 keep internal nested consumers; 7 explicitly casts ordinary keys.
 inline NativeQuery union_native_bridge_query(const TableDefinition &source,unsigned profile) {
-    auto query=scan_query_fixture("union_bridge",source);query.native_query_version=20;
+    auto query=scan_query_fixture("union_bridge",source);
     auto &block=query.native_blocks[0];
     NativeQueryWindow sum;sum.function="sum";sum.type={TypeKind::Decimal,38,0};
     sum.arguments={query_column(query,1,"value")};
@@ -511,7 +511,7 @@ inline NativeQuery union_window_consumer_query(const TableDefinition &source,uns
 // 4 unrelated Join key (real new Exchange); 5/10 empty runtime side;
 // 6 alias/reorder; 7 SUM payload; 9 residual ON in candidate-pair domain.
 inline NativeQuery window_join_consumer_query(const TableDefinition &source,unsigned profile,NativeJoinKind kind) {
-    auto query=scan_query_fixture("window_join",source);query.native_query_version=20;
+    auto query=scan_query_fixture("window_join",source);
     auto inner=query.native_blocks[0];inner.parent=3;
     if(profile==6) {
         inner.projections={inner.projections[2],inner.projections[1],inner.projections[0]};
@@ -589,7 +589,7 @@ inline NativeQuery union_join_consumer_query(const TableDefinition &source,unsig
     };
     auto left=profile==2?raw():united(profile==3?1:profile==4?4:profile==8?9:0,profile==6);
     auto right=profile==1?raw():united(profile==5?3:profile==8?9:0,profile==7);
-    left.native_query_version=20;
+
     if(profile==10) {
         const auto child=left.native_root;auto schema=left.native_blocks[child-1].output_schema;
         NativeQueryBlock projected;projected.inputs={{0,child,"reordered",schema}};
@@ -636,7 +636,7 @@ inline NativeQuery union_join_consumer_query(const TableDefinition &source,unsig
 // SUM remains payload: only existing BIGINT keys qualify for ordering.
 // Hidden sort keys and the final public bridge retain their own scopes.
 inline NativeQuery window_terminal_bridge_query(const TableDefinition &source,unsigned mode) {
-    auto query=scan_query_fixture("window_terminal",source);query.native_query_version=20;
+    auto query=scan_query_fixture("window_terminal",source);
     auto &block=query.native_blocks[0];const auto key=query_column(query,1,source.schema[0].name);
     NativeQueryWindow sum;sum.function="sum";sum.type={TypeKind::Decimal,38,0};
     sum.arguments={query_column(query,1,source.schema[1].name)};sum.partitions={key};

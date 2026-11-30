@@ -22,7 +22,7 @@ inline NativeQuery grouped_sum_query_fixture(const std::string &name, const Tabl
 // Source identities dependency_0..N map to the caller's original parent order.
 inline NativeTaskFragment native_dependency_fragment(uint32_t inputs) {
     if (!inputs || inputs > 3) throw std::invalid_argument("invalid native dependency fixture arity");
-    NativeQuery merged; merged.native_query_version = 19; merged.relational = LogicalPlan{};
+    NativeQuery merged;  merged.relational = LogicalPlan{};
     const TableDefinition source({"/fixture/input.parquet"}, raw_schema());
     TableCatalog tables;
     for (uint32_t i = 0; i < inputs; ++i) {

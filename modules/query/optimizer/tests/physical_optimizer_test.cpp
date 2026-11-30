@@ -265,7 +265,7 @@ void join_order_selection_contract() {
     const auto conjunction = std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::And,
         {TypeKind::Boolean},true,0,0,{},{},0,{first_equal,second_equal}});
     NativeQuery query;
-    query.native_query_version = 19; query.native_root = 1; query.relational = LogicalPlan{};
+     query.native_root = 1; query.relational = LogicalPlan{};
     NativeQueryBlock block;
     for (uint32_t id : {1,2,3}) {
         const auto alias = "t" + std::to_string(id);

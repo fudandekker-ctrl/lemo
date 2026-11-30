@@ -563,7 +563,6 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
         struct ScopeGuard {decltype(lexical_columns) &scopes;~ScopeGuard(){scopes.pop_back();}} scope_guard{lexical_columns};
         NativeExpressionScope scope;
         scope.special=[&](const Expression &value)->d::unique_ptr<d::ParsedExpression> {
-            if(query.native_query_version<20)return nullptr;
             if(auto hidden=carried(value))return hidden;
             const auto column=[&](const Expression &column,uint32_t owner)->d::unique_ptr<d::ParsedExpression>{
                 for(auto entry=lexical_columns.rbegin();entry!=lexical_columns.rend();++entry)if(entry->first==owner)return entry->second(column);
@@ -712,9 +711,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     for(const auto &row:input.rows) {
                         d::vector<d::unique_ptr<d::ParsedExpression>> entries;
                         for(size_t column=0;column<row.size();++column) {
-                            auto value=expression(row[column],false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
-                            if(query.native_query_version<21 && std::find(input.infer_numeric_columns.begin(),input.infer_numeric_columns.end(),column)==input.infer_numeric_columns.end())
-                                value=d::make_uniq<d::CastExpression>(value_type(input.schema[column].type),std::move(value));
+                            auto value=expression(row[column],false,&block.windows,&block.aggregates,true,&scope);
                             entries.push_back(std::move(value));
                         }
                         values->values.push_back(std::move(entries));
@@ -735,7 +732,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     if(controls.seed){options->SetSeed(*controls.seed);options->repeatable=true;}
                     ref->sample=std::move(options);
                 }
-                ref->alias=d::Identifier(query.native_query_version>=20?alias(id,i+1):"s"+std::to_string(i+1));
+                ref->alias=d::Identifier(alias(id,i+1));
                 for(const auto &field:input.schema)ref->column_name_alias.emplace_back(field.name);
                 inputs.push_back(std::move(ref));
             }
@@ -745,12 +742,12 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 auto join=d::make_uniq<d::JoinRef>();
                 join->type=entry.kind==NativeJoinKind::Left?d::JoinType::LEFT:entry.kind==NativeJoinKind::Right?d::JoinType::RIGHT:
                     entry.kind==NativeJoinKind::Full?d::JoinType::OUTER:d::JoinType::INNER;
-                join->left=from(entry.left);join->right=from(entry.right);join->condition=expression(entry.condition,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);return std::move(join);
+                join->left=from(entry.left);join->right=from(entry.right);join->condition=expression(entry.condition,false,&block.windows,&block.aggregates,true,&scope);return std::move(join);
             };
             if(block.inputs.empty())select->from_table=d::make_uniq<d::EmptyTableRef>();
             else if(block.join_root)select->from_table=from(block.join_root);
             else select->from_table=std::move(inputs.at(0));
-            if(block.filter)select->where_clause=expression(block.filter,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
+            if(block.filter)select->where_clause=expression(block.filter,false,&block.windows,&block.aggregates,true,&scope);
             if(block.project_set && block.project_set->phase==NativeQueryProjectSetPhase::BeforeGroup){
                 std::vector<std::string> columns;
                 for(size_t input=0;input<block.inputs.size();++input)for(const auto &field:block.inputs[input].schema){
@@ -766,7 +763,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     raw_input_alias,"__cspark_project_"+std::to_string(id),[&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);});
                 raw_input_alias="__cspark_group_rows_"+std::to_string(id);select=d::make_uniq<d::SelectNode>();select->from_table=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(raw_input_alias));
             }
-            for(const auto &group:block.groups)select->groups.group_expressions.push_back(expression(group,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope));
+            for(const auto &group:block.groups)select->groups.group_expressions.push_back(expression(group,false,&block.windows,&block.aggregates,true,&scope));
             std::map<size_t,size_t> analysis_group_keys;
             if(query.native_analysis_only)for(size_t group_index=0;group_index<block.groups.size();++group_index) {
                 const auto &group=block.groups[group_index];
@@ -888,15 +885,15 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 }
                 phase_alias="__cspark_owner_final_"+std::to_string(id);select=layer(std::move(pipeline),phase_alias);
                 if(ties_applied)ties_alias=phase_alias;
-            } else if(block.having)select->having=expression(block.having,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
+            } else if(block.having)select->having=expression(block.having,false,&block.windows,&block.aggregates,true,&scope);
             for(size_t i=0;i<block.projections.size();++i) {
                 const auto bind = [&](const Expression &projection) {
                     return expression(projection, false, &block.windows, &block.aggregates,
-                                      query.native_query_version >= 18, &scope);
+                                      true, &scope);
                 };
-                auto value = query.native_query_version >= 18 && !staged &&
+                auto value = !staged &&
                     block.order.empty() && !block.distinct && block.distinct_on.empty() &&
-                    (query.native_query_version<26 || id==query.native_root)
+                    (id==query.native_root)
                     ? bind_public_sum_projection(block.projections[i].expression, block, bind)
                     : bind(block.projections[i].expression);
                 value->SetAlias(d::Identifier(block.output_schema[i].name));select->select_list.push_back(std::move(value));
@@ -905,7 +902,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
             if(!block.distinct_on.empty() && !distinct_on_done) {
                 auto distinct=d::make_uniq<d::DistinctModifier>();
                 for(const auto &key:block.distinct_on) {
-                    auto target=expression(key,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
+                    auto target=expression(key,false,&block.windows,&block.aggregates,true,&scope);
                     // OrderBinder treats bare integer constants as output ordinals.
                     // These owned keys are expressions; keep constant identity with a CAST.
                     if(key->kind==ExpressionKind::Integer)
@@ -932,7 +929,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
             auto filtered=ties_rows(std::move(keyed),names,tie_keys,block.order,block.offset,*block.limit,"__cspark_ties_"+std::to_string(id));ties_alias="__cspark_ties_final_"+std::to_string(id);auto source=d::make_uniq<d::SelectStatement>();source->node=std::move(filtered);auto projected=d::make_uniq<d::SelectNode>();projected->from_table=d::make_uniq<d::SubqueryRef>(std::move(source),d::Identifier(ties_alias));for(const auto &name:names){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(name),d::Identifier(ties_alias));value->SetAlias(d::Identifier(name));projected->select_list.push_back(std::move(value));}result=std::move(projected);ties_applied=true;
         }
         if(ties_applied)ties_order(*result,tie_keys,block.order,ties_alias);
-        else modifiers(*result,after_order?std::vector<NativeQueryOrder>{}:block.order,block.has_slice,block.limit,block.offset,block.kind!=NativeQueryKind::Select,&block.windows,&block.aggregates,query.native_query_version>=18,&scope);
+        else modifiers(*result,after_order?std::vector<NativeQueryOrder>{}:block.order,block.has_slice,block.limit,block.offset,block.kind!=NativeQueryKind::Select,&block.windows,&block.aggregates,true,&scope);
         if(block.limit_expression || block.offset_expression) {
             NativeExpressionScope counts;
             counts.special=[&](const Expression &value)->d::unique_ptr<d::ParsedExpression> {
@@ -949,7 +946,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
             if(block.limit_expression)limit.limit=expression(block.limit_expression,false,nullptr,nullptr,true,&counts);
             if(block.offset_expression)limit.offset=expression(block.offset_expression,false,nullptr,nullptr,true,&counts);
         }
-        if(query.native_query_version>=20)for(auto cte_id:reachable) {
+        for(auto cte_id:reachable) {
             const auto &definition=query.native_blocks[cte_id-1];
             if(cte_id==id || !definition.materialized || definition.parent!=id)continue;
             auto cte=d::make_uniq<d::CommonTableExpressionInfo>();cte->query_node=build(cte_id);
@@ -965,7 +962,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
         return result;
     };
     auto root=build(query.native_root);
-    for(auto id:reachable)if(id!=query.native_root && query.native_blocks[id-1].materialized && (query.native_query_version<20 || !query.native_blocks[id-1].parent)) {
+    for(auto id:reachable)if(id!=query.native_root && query.native_blocks[id-1].materialized && !query.native_blocks[id-1].parent) {
         auto cte=d::make_uniq<d::CommonTableExpressionInfo>();cte->query_node=build(id);
         cte->materialized=d::CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
         root->cte_map.map.insert(d::Identifier(cte_name(id)),std::move(cte));

@@ -1371,7 +1371,7 @@ DISTINCT ON/切片案例；DuckDB 2.0.0 table/range.cpp 的三 BIGINT in-out pro
 及既有 native query 分阶段分析桥。没有移植 PG 执行状态或 Spark eval/codegen。
 新增 project_set_lp_ingress 断言源码覆盖四阶段、INTEGER/BIGINT、重复字段、分组
 NULL 性、NULL/零步长不提前求值、隐藏排序键、标量子查询键复用、DISTINCT ON/
-WITH TIES/切片位置及旧版本/ordinality/非法作用域拒绝。独立原生 SQL 仅作阶段
+WITH TIES/切片位置及ordinality/非法作用域拒绝。独立原生 SQL 仅作阶段
 行域参考，不能证明构造的 LP 可执行。按用户要求未编译、未运行任何测试或 SQL。
 
 <a id="bound-projectset-row-arguments-proposal"></a>
@@ -2338,7 +2338,7 @@ DuckDB **2.0.0** 的 `bind_basetableref.cpp` 对已注册的递归或物化绑�
 按本轮确认扩展 NativeQuery v26/composition 18、PG ABI 和缓存签名：set block
 增加 recursive 标记，input 新增 RecursiveReference kind 与 loop 所属 block ID。
 left/right 保锚点/递归项，UnionAll/UnionDistinct 保重复策略；source/query 为零，
-loop 是符号而非依赖回边。旧 v9–v25 编解码和无自引用 WITH RECURSIVE 含义保留。
+loop 是符号而非依赖回边。无自引用 WITH RECURSIVE 含义保留。
 PG 先登记定义身份再处理其项，自引用不进入普通 children，完整导出后绑定符号 ID；
 每轮 metadata/probe 重建也重新绑定，保原权限、来源、子查询、词法 parent 与预算。
 SEARCH/CYCLE 在导出前拒绝，不丢掉其元数据。
@@ -2376,7 +2376,7 @@ ALL 用例（DISTINCT 另核主实现）；PG REL_17_4 parse_cte.c/with.sql 的�
 BaseTableRef 与 UNION ALL/DISTINCT 的递归 suites。采用标准节点与原生锚点类型，
 适配仅为有限 owned 描述、身份/NULL 性和前端绑定，不导入上游执行器。
 
-新增 codec/ABI/缓存签名、原生类型分析和 LP 断言源码：旧版兼容、重复 occurrence、
+新增 codec/ABI/缓存签名、原生类型分析和 LP 断言源码：当前布局、重复 occurrence、
 Loop/Def 同 ID、前轮/累计历史、NULL 性、锚点真实 DOUBLE、递归 DOUBLE 项 Cast 回
 INTEGER、克隆及版本/owner/schema/多引用/锚点/非法位置拒绝。实际 PG lemo_compile
 断言源码改为核 v26 描述，含未使用定义、嵌套查询和同层依赖；不执行递归 LP。
@@ -2393,7 +2393,7 @@ INTEGER、克隆及版本/owner/schema/多引用/锚点/非法位置拒绝。实
 lateral VALUES SQL 的解析形状。
 派生查询内部的相关 VALUES 行已接 [LP-BOUND-31](#bound-lateral-values)。
 有 lateral 的查询进入完整词法图导出/分析，按原 parent/depth 和 occurrence/field ID 保存引用。
-v9–v23 的编码与解释保持；不从一个普通外引用猜测 lateral 授权。
+不从一个普通外引用猜测 lateral 授权。
 
 LP builder 按实际 Join 树先构造左侧，再给右侧 lateral 派生输入提供真实可见前缀；
 非 lateral 输入仍只可见原祖先域。INNER/LEFT 的右子树含 lateral input 时用标准
@@ -2478,7 +2478,7 @@ Query 规范化；非 lateral 的固定 FROM series 仍走 v22 Range 路径。
 复用既有纯 CASE/COALESCE、比较及无损 Cast 语法。祖先捕获、其它参数语法、zip/
 多函数继续拒绝。validate_lateral_scopes 按实际 Join 树认证 occurrence/field 身份：
 仅 INNER/LEFT 将局部左子树加入右侧域，自身、后方和 RIGHT/FULL 非法依赖拒绝。
-保原函数 ACL、别名/列位置、缓存签名及 v9–v28 解释。
+保原函数 ACL、别名/列位置及缓存签名。
 
 Builder 将实际左字段包成标准 OuterReference，既有 lateral_captures 递归收集
 Generator 参数；RHS 使用标准 Generate + LateralJoin。内部 provider 的 ordinal
@@ -2511,7 +2511,7 @@ Bind/Describe。按用户要求未编译、运行测试/SQL 或准备依赖，�
 #### Generate：同层并行整数 ProjectSet（LP-BOUND-100，运行未验）
 
 PG 的同层同阶段 INTEGER/BIGINT target SRF 已沿 v30 描述接标准关系组合。
-原单项路径与 v9–v29 字节解释保留。不同调用按独立槽导出，长度 2、3 的序列
+单项仍使用同一当前布局。不同调用按独立槽导出，长度 2、3 的序列
 并行产生 3 行且短侧补 NULL，不用串行 Generate 的 6 行笛卡尔积代替。
 
 已读 PG REL_17_4 nodeProjectSet.c::ExecProjectSRF 与 tsrf.sql 的同长/异长、空集、
@@ -2525,7 +2525,7 @@ DuckDB 2.0.0 physical_unnest.cpp 亦以最长输入长度迭代并补 NULL；这
 v30/composition 22：在现有单 ProjectSet 后追加可选的额外整数
 generator 序列，保一个明确共享 phase；marker 复用现有整数槽扩成 1..N，
 类型逐槽校验，ABI 同步追加 count/pointer，签名逐槽保身份/参数结构。仅额外
-序列非空时选 v30，v9–v29 保原字节解释及单项准入。PG 按真实调用与 sortgroupref
+序列为空或非空均使用当前布局。PG 按真实调用与 sortgroupref
 登记实例：仅结构相同且 sortgroupref 相同或一方未标注时复用槽；冲突的非零
 sortgroupref 即使调用文本相同也保独立实例，不能仅按 SQL 文本去重。全组须属于同一已有阶段，PG 逐实例核对后才准入。
 
@@ -2580,7 +2580,7 @@ varnullingrels、函数和 Cast 身份。合成 Query 没有业务 FROM、聚合
 
 复用既有 v30 额外 generator/槽位、标准 Generate + ordinal FullOuter/Coalesce
 和 LateralJoin，不追加协议/ABI/LP 类或 PP。相同且可复用的调用仍按现有实例规则
-合并，公开列位置与别名分别保留；此时可继续使用旧单项版本，不强制制造 v30。
+合并，公开列位置与别名分别保留，使用单项描述。
 父层 LEFT 及 ON 语义仍归标准 Join/LateralJoin，短侧补 NULL 归并行 ProjectSet；
 全部函数为空时不生成 RHS 行。当前前缀及已有祖先捕获沿完整 query 图校验。
 多函数 WITH ORDINALITY 的后继见 LP-BOUND-102，不由此非 ordinal 规范化路径
@@ -2612,7 +2612,7 @@ LEFT/ON、祖先捕获及别名；另含 generic/custom 多次 Bind/Describe（�
 既有 generator 描述，C ABI input 同步追加 count/pointer。不增加 ProjectSet
 字段或生成槽 marker。数组只允许 IntegerSeries + 主 generator.ordinality=true，
 总函数数 2..32，额外项 ordinality=false；主项标记描述整个输入的公开统一序号。
-至少一处数组非空才选 v31，v9–v30 编码/解释与非 ordinal 派生路径保留。
+数组始终编码，非 ordinal 派生路径保留。
 
 PG 保原 RTE_FUNCTION/functions/funcordinality、位置、别名及权限身份，直接导出
 每个函数的真实类型和三参描述，末列为统一 BIGINT ordinal。函数继续限固定
@@ -2645,6 +2645,58 @@ native 元信息桥均已写入。新原生 AST 路仅供分析，固定非 late
 与逐函数 ACL 拒绝。结构断言核真实合并 Alias，无 Window/RowNumber 和假 non-NULL
 标记；这些均不能证明实际输出序号已运行验证。按用户要求未编译、运行测试/SQL
 或准备依赖，无运行报告。完整参数/函数域、嵌套/多阶段和执行仍未完成，父目标保留。
+
+<a id="bound-projectset-layers-proposal"></a>
+#### Generate 下一单元：嵌套和跨阶段整数 SRF（方案已确认，待实现）
+
+LP-BOUND-100/102 已覆盖单阶段并行与函数表统一 ordinal，但 block.project_set
+仍只有一层和一个 phase。native_collect_target_series 在检查参数时拒绝嵌套 SRF，
+native_target_series 对不同 phase 拒绝；Builder 也只允许一次 ProjectSet 展开。
+因此不能仅放开 grammar 或删除 shared-phase 检查，现有描述没有层间依赖事实。
+
+已完整核读 PG REL_17_4 tlist.c::split_pathtarget_at_srfs / split_pathtarget_walker /
+add_sp_item_to_pathtarget 的语义分层、input_target 可用表达式、sortgroupref 复用与
+跨层携带，及 planner.c 的分组/窗口/排序输入构造和四次 split 调用。固定
+regress/expected/tsrf.out 给出独立依据：generate_series(1,generate_series(1,3))
+为 6 行；它和 generate_series(2,4) 同时出现时，下层先并行内层与独立调用，
+上层只展开外层调用，并重复读取下层已生成的值。不能把所有 SRF 放进同一 zip，
+也不能把同层各项变成笛卡尔积。GROUP 前后的可见输出不同，排序引用任一 SRF 时
+也会改变是否可推迟，其它调用不能一律套用最早 phase。
+
+已确认方案：保现有首 project_set，追加 block 级
+additional_project_sets 数量及有序的既有 ProjectSet 记录；每层仍复用四个 phase、
+主 generator 和该层 additional_generators。C ABI block 同步追加 count/pointer。
+层次按 phase 非递减排列，总计最多 32 个函数实例、最多
+32 层；使用单一当前布局，不新增 phase 枚举。
+
+既有 series marker 的整数槽按层次和层内顺序编号，类型逐槽认证。参数只可用
+原 INTEGER/BIGINT 纯控制、合法行/祖先捕获及更早层已经产生且在当前阶段可见的
+生成槽；自身/未来/跨 owner 或被聚合边界丢弃的值拒绝。不开放其它函数/类型或
+一般参数语法。依赖为有限前向层图，不编码递归指针或执行状态。
+
+PG adapter 按语义输入 target 的可用集和 SRF 深度分层，保同层 sortgroupref
+身份及所需携带值；已经作为该输入输出的表达式停止递归，不再次展开。相同文本
+若需在不同阶段独立计算则登记不同实例，不能全局按文本去重或只取最大深度。
+此处采用纯语义分层部分；原 PG split 末尾还调用 set_pathtarget_cost_width，
+不直接调用需要 PlannerInfo/cost 的完整优化器入口，不引入 PG PP/Executor。
+
+另一替代是把现有 Query 改写成多层派生 Query；但跨 GROUP、
+Window、ORDER 时还需重写每层 Var/Aggref/Window/SubLink 的 owner 与公开目标，
+影响现有权限、捕获和分组身份。新增显式层描述保原词法 owner 和已有节点，是更小
+的职责适配；不是增加运行 Stage/Task 或新的 LP 节点。
+
+LP 每层复用标准 Generate，层内多项复用 FullOuter/Coalesce/LateralJoin，层间
+只传真实字段。原生分析桥依次携带真实槽，AfterOrder 键只物化/选行一次，切片仍在
+最终展开域之后；混合层不能靠提前计算或重复构造排序/子查询键凑齐输出。新多层
+native AST 仍限分析，即使各层仅一个函数也不取得执行资格；After 继续拒绝残留
+Generate/LateralJoin。不扩 PP、Task、计数内核、数据 codec 或本地执行算法。
+
+实现应成批覆盖描述/ABI/签名、PG 实例和阶段、所有层参数/捕获扫描、标准 LP、
+分析桥和 owner；断言源码覆盖 PG 固定 6 行及嵌套并行案例、异长 NULL/空/零步长、
+重复引用与跨阶段实例、GROUP/HAVING/Window/ORDER/DISTINCT ON/LIMIT、两类型、
+祖先/层/槽拒绝及 generic/custom Bind/Describe/ACL。只写源码与独立静态审查，
+按用户限制不编译、不运行测试/SQL，完整单元推送 main。此范围用户已确认，
+当前仍仅为方案；通用函数、完整参数域和实际运行资格仍保留为后续范围。
 
 <a id="bound-scalar-subquery-types"></a>
 #### ScalarSubquery / OuterReference 的实际 native 输出类型（源码已写入，未运行）
@@ -3055,7 +3107,7 @@ arity 及伪返回类型拒绝断言源码。依用户要求未编译或运行�
 LP-BOUND-31 沿现有 v24 派生输入补 `LATERAL (VALUES (left.k), (left.k), (NULL))`。
 未增加 wire 字段/版本或放宽 input_lateral 的 kind：只有 Existing 派生 query 可
 带该标记，内层 VALUES input 不带 lateral 标记；其单元通过原 `OuterReference`
-的 parent/depth 保存引用。旧 v9–v23 仍拒绝 VALUES 单元中的该引用。v24 完整
+的 parent/depth 保存引用。当前描述完整
 前缀校验继续扫描行表达式，拒绝当前 owner 的非 lateral 捕获、自身/未来字段
 及 RIGHT/FULL 的非法左侧依赖，局部 Column 仍不能充当空作用域行引用。
 
@@ -3750,7 +3802,7 @@ PG 补丁 SHA 已由原 bootstrap/component identity 纳入依赖身份；未来
 需要正式入口准备匹配的 PG，旧已构建依赖不具备新回调，本轮未准备或构建依赖。
 
 v27/composition 19 在来源 occurrence 保唯一 BERNOULLI 方法、percentage owned
-表达式和 optional repeatable。旧 v9–v26 字节解释保留，可与既有递归/lateral/
+表达式和 optional repeatable。可与既有递归/lateral/
 切片组合；ABI 与缓存签名核对控制结构及种子是否存在，参数值可变。描述只允许
 base source，不允许派生/VALUES/generator/工作表伪装采样输入；控制不能引用
 本地/外层行、子查询、聚合、窗口或内部输出 marker。未知函数沿已有准入拒绝。
@@ -3773,7 +3825,7 @@ seed,child)，因此采样位于 WHERE/Join/聚合之前并保 child 字段身�
 依据实际核读 Spark 固定节点、PG parse_clause/bernoulli/system/tablesample 回归、
 DuckDB 2.0.0 PEG/BoundFunctionExpression foldability/SampleOptions/plan_sample 和
 same_seed_same_sample.test；只采用行采样关系语义，不承诺随机序列与 Spark 或
-PG 的行集合一致。断言源码覆盖 v27/ABI/旧版本拒绝/缓存签名、0/25/100、缺省与
+PG 的行集合一致。断言源码覆盖 当前 codec/ABI/缓存签名、0/25/100、缺省与
 显式种子/复制、NULL/越界/行引用、分析占位、PG descriptor 与 SYSTEM/下游拒绝。
 按用户要求未编译、运行测试或 SQL；完整方法、类型和执行仍未认证，父目标未关闭。
 
@@ -3841,20 +3893,22 @@ BOOLEAN metadata 与 ABI 缓存签名、同名 generic factory 拒绝和环境�
 依用户要求未编译/运行测试或实际 PG/PP 执行；ILIKE/RLIKE、完整 collation/
 函数/类型及运行认证继续留 LP-BOUND-07/10，不据此关闭整个 regex 家族。
 
-#### LP 描述断言的协议边界（源码已修正，未运行）
+#### LP 描述的单一当前布局（源码已修正，未运行）
+
+NativeQuery 已删除查询版本字段、内层版本号、功能选版及历史解码分支。所有当前字段
+始终编码；可选值用存在标记或零长度表示。PG adapter、缓存签名和原生入口直接
+检查语义字段。下文历史单元的 vNN 名称只标识开发批次，不代表仍支持对应 wire。
+原生片段、Statement 和分析包装各自合同没有因此扩展。不扩 PP；只做源码自查和
+独立静态审查，未编译、运行测试或 SQL。
 
 LP-BOUND-10 的共享 PG 描述断言 `pg_native_query_checks.py::assert_composition`
-原先仍锁定 `CSPARK_NATIVE_QUERY 19` / `CSPARK_NATIVE_COMPOSITION 11`，与当前
-`native_query.cpp` / `native_values.cpp` 的 LEMO 标识及 v9–v26 支持域不一致，
-会在结构检查前拒绝 CTE/LATERAL 等已接线描述。本项按实际 codec 校验 LEMO 标识、
-v9–v26 和 composition=version−8 的严格配对，不接受未知未来版本；原 relation/
-block/root、inputs/projections 数量断言保留。此 helper 仍是局部结构断言，
-不冒充完整 codec/语义验证，不改变生产协议或已有拒绝资格。
+校验当前 LEMO 查询与 composition 标识、两项 envelope，以及 relation/block/root、
+inputs/projections 数量。查询描述不再携版本号或按功能选择布局；helper 不维护版本
+矩阵，仍只是局部结构断言，不冒充完整 codec/语义验证。
 
-`test_native_query_oracle.py` 补版本边界、CTE/LATERAL 版本、旧标识、错配版本、
-空 payload 和坏 root 的断言源码，使用仅覆盖 helper 合同的描述片段，不声称片段
-通过生产解码。未运行 tooling 或真实 PG 场景，也未编译；本项修复验证代码，
-不新增 LP/PP 能力。完整语义与组合证据继续归 LP-BOUND-10。
+`test_native_query_oracle.py` 补当前头、错误标识、额外载荷、空 payload 和坏 root
+断言源码。仅覆盖 helper 合同的描述片段不声称通过生产解码。未运行 tooling 或
+真实 PG 场景，也未编译；完整语义与组合证据继续归 LP-BOUND-10。
 
 <a id="bound-total-leaf-quantifier"></a>
 #### 直接 = ALL / <> ANY 的 total 叶子（LP-BOUND-79，运行未验）

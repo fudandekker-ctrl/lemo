@@ -579,7 +579,7 @@ NativeQuery aggregate_query(const TableDefinition &source, bool grouped, bool in
 }
 NativeQuery nested_topn_join_query(const TableCatalog &tables, NativeJoinKind kind) {
     auto query=test::join_query_fixture(tables,"l","r",kind);
-    query.native_query_version=21;
+
     auto first=test::scan_query_fixture("l",tables.at("l")).native_blocks.front();
     first.parent=3;first.has_slice=true;first.limit=2;
     first.order={{bind_column(1,"s",first.inputs[0].schema,"k"),false,false},
@@ -777,7 +777,7 @@ NativeQuery scalar_boundary_query(const TableCatalog &tables, const std::string 
     outer.projections = {{"k",key},{"total",test::aggregate_reference({TypeKind::Double},1)}};
     outer.output_schema = {{1,"k",{TypeKind::BigInt},true},{2,"total",{TypeKind::Double},true}};
     if (finite) { inner.has_slice = true; inner.limit = 1; }
-    query.native_blocks = {inner,outer}; query.native_root = 2; query.native_query_version = 20;
+    query.native_blocks = {inner,outer}; query.native_root = 2;
     return query;
 }
 void verify_native_evaluation_dependencies(const TableCatalog &tables) {
@@ -1584,7 +1584,7 @@ void verify_nested_grouping_states(const TableCatalog &tables) {
     outer.projections = {{"k",bind_column(1,"g",inner.output_schema,"k")},
         {"total",bind_column(1,"g",inner.output_schema,"total")}};
     outer.output_schema = inner.output_schema;
-    query.native_blocks.push_back(std::move(outer)); query.native_root = 2; query.native_query_version = 20;
+    query.native_blocks.push_back(std::move(outer)); query.native_root = 2;
     test::verify_private_state_contracts(query,tables);
     for (bool enabled : {false, true}) {
         NativePlanningOptions options;
@@ -1915,7 +1915,7 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
     outer.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
     BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},true};reference.name="__cspark_native_subquery";reference.integer=1;
     outer.projections={{"n",std::make_shared<const BoundExpression>(reference)}};outer.output_schema=inner.output_schema;
-    query.native_blocks={inner,outer};query.native_root=2;query.native_query_version=20;
+    query.native_blocks={inner,outer};query.native_root=2;
     auto build=build_native_physical_query(query,tables,conservative);
     bool join=false,closed=false;
     for(const auto &entry:build.plan.plan().nodes()) {
@@ -2258,7 +2258,7 @@ void verify_remaining_computation_contracts(const TableCatalog &tables) {
         [](auto &spec) { ++spec.template_rows; },"VALUES template row count");
     reject_changed_computation<p::ValuesNode>(values,{},p::PhysicalNodeKind::Values,
         [](auto &spec) { ++spec.expression.region.value; },"VALUES computation region",true);
-    auto generator = values; generator.native_query_version = 22; auto &series = generator.native_blocks[0].inputs[0];
+    auto generator = values;  auto &series = generator.native_blocks[0].inputs[0];
     series.kind = NativeQueryInputKind::IntegerSeries; series.rows.clear(); series.schema[0].nullable = false;
     test::query_outputs(generator,{{"n",bind_column(1,"v",series.schema,"n")}});
     generator.native_blocks[0].output_schema[0].nullable = true;
@@ -2593,7 +2593,7 @@ void verify_seed_contracts(const TableCatalog &tables) {
     for (const auto &stage:lowered.execution.stages)
         if(stage.native_fragment->sources.empty())
             check(stage.tasks.size()==1 && stage.tasks[0].input_ports.empty(),"source-free evaluation was replicated");
-    NativeQuery scalar;scalar.native_query_version=20;scalar.relational=LogicalPlan{};
+    NativeQuery scalar;scalar.relational=LogicalPlan{};
     Schema schema={{1,"n",{TypeKind::BigInt},true}};
     NativeQueryBlock inner;inner.parent=2;
     NativeQueryInput values;values.alias="v";values.schema=schema;values.kind=NativeQueryInputKind::Values;
@@ -3317,7 +3317,7 @@ void self_join_count_nonnull_contracts(TableCatalog tables,DuckDBExecutor &db,co
 
 }
 void empty_output_nonnull_contracts() {
-    NativeQuery query;query.native_query_version=21;query.native_root=1;query.relational=LogicalPlan{};
+    NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};
     NativeQueryInput seed;seed.kind=NativeQueryInputKind::Values;seed.alias="empty";
     seed.schema={{1,"k",{TypeKind::Integer},false},{2,"v",{TypeKind::Decimal,38,2},true},{3,"text",{TypeKind::Varchar},true}};
     seed.rows={{cast_expression(integer_expression(0),{TypeKind::Integer}),null_expression(seed.schema[1].type),null_expression(seed.schema[2].type)}};
@@ -3375,7 +3375,7 @@ void empty_output_nonnull_contracts() {
 
 void integer_series_nonnull_contracts(const TableCatalog &tables) {
     for(auto type:{TypeKind::Integer,TypeKind::BigInt})for(bool ordinal:{false,true}) {
-        NativeQuery query;query.native_query_version=22;query.native_root=1;query.relational=LogicalPlan{};
+        NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};
         NativeQueryInput input;input.kind=NativeQueryInputKind::IntegerSeries;input.alias="series";
         input.schema={{1,"v",{type},false}};if(ordinal)input.schema.push_back({2,"ordinality",{},false});
         auto number=[&](int64_t value){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{type},false,0,0,{},{},value,{}});};

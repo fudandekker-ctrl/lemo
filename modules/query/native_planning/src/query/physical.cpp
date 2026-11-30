@@ -521,8 +521,6 @@ NativeLogicalBuild bind_native_logical_query(const NativeQuery &query, const Tab
     const PhysicalBuildOptions &options, const NativeJoinConstruction &joins) {
     if (query.native_analysis_only) unavailable("analysis template cannot execute");
     validate_native_query(query);
-    if (query.native_query_version < 9)
-        unavailable("owned scoped native Query is required; no historical adapter");
     auto result = std::make_unique<NativeLogicalBuild::Impl>();
     result->session.reset(new NativePlanningSession(options, joins));
     auto logical_plan = result->session->state().build_logical_plan(query, fixed, options);

@@ -320,7 +320,7 @@ void default_pipeline_composition() {
     NativeReadPlanningApplication application(runtime,context);
     const Schema schema{{1,"key",{TypeKind::BigInt},true}};
     TableDefinition fixed({"default-source-must-not-open.parquet"},schema);
-    auto query=test::scan_query_fixture("default_source",fixed);query.native_query_version=20;
+    auto query=test::scan_query_fixture("default_source",fixed);
     test::query_outputs(query,{{"key",test::query_column(query,1,"key")}});
     query.native_blocks[0].parent=2;
     NativeQueryBlock outer;outer.parent=0;
@@ -355,7 +355,7 @@ void default_pipeline_composition() {
         for(auto kind:{NativeQuerySubqueryKind::Any,NativeQuerySubqueryKind::Exists})
         for(bool correlated:{false,true})for(bool value_position:{false,true})for(bool negate:{false,true}) {
             auto predicate_query=test::scan_query_fixture("default_source",fixed);
-            predicate_query.native_query_version=20;
+
             auto &blocks=predicate_query.native_blocks;
             auto root=blocks[0];blocks[0].parent=2;
             const auto key=test::query_column(predicate_query,1,"key");
@@ -1058,7 +1058,7 @@ void default_pipeline_composition() {
         {
             const TableDefinition source({"wgl-source-a-must-not-open.parquet","wgl-source-b-must-not-open.parquet","wgl-source-c-must-not-open.parquet"},
                 {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
-            auto window=test::scan_query_fixture("window_source",source);window.native_query_version=20;
+            auto window=test::scan_query_fixture("window_source",source);
             NativeQueryWindow call;call.function="row_number";call.type={TypeKind::BigInt};
             call.partitions={test::query_column(window,1,"grp")};
             call.order={{test::query_column(window,1,"key"),false,true},{test::query_column(window,1,"value"),false,false}};
@@ -1097,7 +1097,7 @@ void default_pipeline_composition() {
         }
         for (auto kind : {NativeQueryKind::IntersectAll, NativeQueryKind::ExceptAll}) {
             auto set = test::scan_query_fixture("default_source", fixed);
-            set.native_query_version = 20;
+
             auto left = set.native_blocks[0], right = left;
             right.filter = comparison_expression(">", test::query_column(set,1,"key"), integer_expression(1));
             NativeQueryBlock operation; operation.kind = kind; operation.left = 1; operation.right = 2;

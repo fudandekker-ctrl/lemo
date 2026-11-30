@@ -107,11 +107,10 @@ struct NativeQuery {
     std::optional<LogicalPlan> relational;
     // Query blocks are the sole executable query representation.
     bool native_analysis_only = false; // Metadata templates never enter executable readers or submission.
-    uint32_t native_query_version = 9;
     std::vector<NativeQueryBlock> native_blocks;
     uint32_t native_root = 0;
 };
-// Structural version selection only; scope/type admission remains in validation.
+// Detect row-dependent controls without evaluating them.
 bool native_generator_has_row_arguments(const NativeQueryGenerator &);
 void validate_native_query(const NativeQuery &);
 std::string encode_native_query(const NativeQuery &);

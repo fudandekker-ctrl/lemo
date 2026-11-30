@@ -373,7 +373,7 @@ AQE 编译上下文按三方职责交接：`native_planning/adaptive.cpp` 识别
 `task.cpp` 的 `restore_native_task_plan` 仅供规划桥接重建代理输入图，不解析物理来源。原生 payload 的固定 I/O 类型和图归同一桥接库；`state.cpp` 只适配输入输出批次及文件级原生类型签名，不注册计算函数。Task 内私有输入的文件读取源由 `task.cpp` 组装，`worker/fragment_execution.cpp` 在消费 DuckDB 输出后引用标量列或调用无损编码，并向既有 Parquet Writer 传入不透明 footer 元数据；executor/Writer 继续核验公开 wire Schema，不解析状态签名，不增加模块依赖。
 
 格式 5 / Task v11 显式保留状态 codec；不放宽 RowLocal/Single，也不增加调度状态权威。
-新普通构建只接受当前 owned scoped Query；v9 以前的旧模板编译分支已退出。query.cpp 保留 scoped Query→DuckDB 查询节点、来源布局和来源签名核对，unsupported 形状在新物理工厂明确拒绝。
+新普通构建只接受当前 owned scoped Query；历史模板编译分支已退出。query.cpp 保留 scoped Query→DuckDB 查询节点、来源布局和来源签名核对，unsupported 形状在新物理工厂明确拒绝。
 
 `plan/native_analysis.hpp` 与 `modules/query/plan/src/native_analysis.cpp` 归 `lemo_query_plan`，
 拥有 metadata-only request/result、Query18/Composition10 purpose 校验及独立 codec；
@@ -836,7 +836,7 @@ Describe、Explain 和 Fetch 使用 protobuf 错误字段及 `ResultFetchError`�
 
 ClusterQueryService 接收 NativeQuery 并分配服务端查询 ID，INSERT 使用 SourceBinding 目标和独立 operation ID。CLI 的 cluster-submit/cluster-sql 要求 `--native-query` 和 `--principal`；业务 SQL 的解析、权限及绑定由常驻 PG 完成。Query 持有有效原生计划，消费租约和结果 Schema 沿类型化路径处理。
 
-LogicalPlan 保存全局来源描述；查询结果 Schema 由根 NativeQueryBlock 拥有。查询载荷由 native_query_version 与 composition 版本校验；native_analysis_only 禁止分析模板进入执行，PlanHandle 直接读取其查询的分析标志。
+LogicalPlan 保存全局来源描述；查询结果 Schema 由根 NativeQueryBlock 拥有。查询载荷使用单一当前布局，始终校验全部字段且不读取旧布局；native_analysis_only 禁止分析模板进入执行，PlanHandle 直接读取其查询的分析标志。
 
 Coordinator 交付选中的末端结果；表写入通过 execute_table 返回选中集合交给 QueryService。WriteResult 的 operation ID 承担事务与幂等职责。查询不支持重启恢复；活查询的依赖修复归 DAGScheduler。表事务的历史日志恢复、提交和回收按其独立契约核对。
 

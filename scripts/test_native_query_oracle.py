@@ -99,7 +99,7 @@ class NativeNumericOracleTests(unittest.TestCase):
         self.assertEqual(query_calls, [])
         advanced(body, [7], [['1.000000000000000001']])
 
-    def test_composition_envelope_tracks_scoped_query_versions(self):
+    def test_composition_envelope_has_one_current_layout(self):
         class Database:
             def execute(self, body):
                 return self
@@ -109,21 +109,15 @@ class NativeNumericOracleTests(unittest.TestCase):
                           root=Path('/unused'),explain_native=None,literal=repr)[0]
         # Only the structural assertion's headers are under test here. This
         # fixture does not claim to be a semantically qualified native query.
-        payload=('LEMO_NATIVE_COMPOSITION 12\nrelations 0\nblocks 1 1\n'
+        payload=('LEMO_NATIVE_COMPOSITION\nrelations 0\nblocks 1 1\n'
                  'block 0 0 0 0 0 0\ninputs 0\nprojections 0\nend')
-        wire='LEMO_NATIVE_QUERY 20 '+shlex.quote(payload)
+        wire='LEMO_NATIVE_QUERY '+shlex.quote(payload)
         self.assertEqual(check(wire),payload.splitlines())
-        for version,composition in [(9,1),(18,10),(19,11),(21,13),(22,14),(23,15),(24,16),(25,17),(26,18)]:
-            with self.subTest(version=version):
-                updated=payload.replace('COMPOSITION 12','COMPOSITION '+str(composition))
-                self.assertEqual(check('LEMO_NATIVE_QUERY '+str(version)+' '+shlex.quote(updated)),updated.splitlines())
-        for invalid in [wire.replace('QUERY 20','QUERY 19'),
-                        wire.replace('QUERY 20','QUERY 27'),
-                        wire.replace('QUERY 20','QUERY 8'),
+        for invalid in [wire+' trailing',
                         wire.replace('LEMO_NATIVE_QUERY','CSPARK_NATIVE_QUERY'),
-                        'LEMO_NATIVE_QUERY 20 '+shlex.quote(payload.replace('LEMO_NATIVE_COMPOSITION','CSPARK_NATIVE_COMPOSITION')),
-                        'LEMO_NATIVE_QUERY 20 '+shlex.quote(''),
-                        'LEMO_NATIVE_QUERY 20 '+shlex.quote(payload.replace('blocks 1 1','blocks 1 2'))]:
+                        'LEMO_NATIVE_QUERY '+shlex.quote(payload.replace('LEMO_NATIVE_COMPOSITION','CSPARK_NATIVE_COMPOSITION')),
+                        'LEMO_NATIVE_QUERY '+shlex.quote(''),
+                        'LEMO_NATIVE_QUERY '+shlex.quote(payload.replace('blocks 1 1','blocks 1 2'))]:
             with self.subTest(invalid=invalid):
                 with self.assertRaises(AssertionError):
                     check(invalid)

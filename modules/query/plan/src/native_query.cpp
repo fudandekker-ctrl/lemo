@@ -10,8 +10,6 @@ namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::invalid_argument(message); }
 void validate_execution_purpose(const NativeQuery &query) {
     require(!query.native_analysis_only, "executable native query required");
-    require(query.native_query_version >= 9 && query.native_query_version <= 31,
-            "native query version");
 }
 }
 void validate_native_query(const NativeQuery &query) {
@@ -21,7 +19,7 @@ void validate_native_query(const NativeQuery &query) {
 std::string encode_native_query(const NativeQuery &query) {
     validate_execution_purpose(query);
     std::ostringstream out;
-    out << "LEMO_NATIVE_QUERY " << query.native_query_version << ' '
+    out << "LEMO_NATIVE_QUERY "
         << std::quoted(encode_native_composition(query));
     auto result = out.str();
     require(result.size() <= 4 * 1024 * 1024 && result.find('\0') == std::string::npos, "native query wire limit");
@@ -30,14 +28,11 @@ std::string encode_native_query(const NativeQuery &query) {
 NativeQuery decode_native_query(const std::string &wire) {
     require(wire.size() <= 4 * 1024 * 1024 && wire.find('\0') == std::string::npos, "native query wire limit");
     std::istringstream in(wire);
-    std::string magic, version;
-    require(bool(in >> magic >> version) && magic == "LEMO_NATIVE_QUERY", "native query envelope required");
-    const auto number = wire_text::integer(version, 31);
-    require(number >= 9, "retired native query version");
+    std::string magic;
+    require(bool(in >> magic) && magic == "LEMO_NATIVE_QUERY", "native query envelope required");
     const auto payload = wire_text::quoted(in);
     wire_text::finish(in);
     auto result = decode_native_composition(payload);
-    require(result.native_query_version == number, "native query envelope/version mismatch");
     validate_execution_purpose(result);
     return result;
 }

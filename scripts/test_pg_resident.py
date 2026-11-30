@@ -6737,7 +6737,7 @@ print(json.dumps(result))
                     "SELECT id FROM business.items TABLESAMPLE BERNOULLI (0) WHERE FALSE LIMIT 0",
                 ]:
                     wire=query("SELECT lemo_compile("+literal(sql)+")")[0][0]
-                    assert wire.startswith('LEMO_NATIVE_QUERY 27 ') and 'input_sample 1' in wire and 'sample_method 1' in wire,(sql,wire)
+                    assert wire.startswith('LEMO_NATIVE_QUERY ') and 'input_sample 1' in wire and 'sample_method 1' in wire,(sql,wire)
                     if '12.3456789' in sql:
                         assert '12.3456789' in wire,(sql,wire)
                 # Parameterized Prepare/Describe must not execute its NULL placeholders.
@@ -6755,29 +6755,29 @@ print(json.dumps(result))
                 ]
                 for sql in row_series_descriptors:
                     wire=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
-                    assert wire.startswith('LEMO_NATIVE_QUERY 28 ') and 'project_set 1' in wire,(sql,wire)
+                    assert wire.startswith('LEMO_NATIVE_QUERY ') and 'project_set 1' in wire,(sql,wire)
                 lateral_series_forms=[
                     ("SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v)",
-                     "SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,a.id) AS v) s",28),
+                     "SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,a.id) AS v) s"),
                     ("SELECT a.id,s.v FROM business.items a CROSS JOIN generate_series(1,a.id) s(v)",
-                     "SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,a.id) AS v) s",28),
+                     "SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,a.id) AS v) s"),
                     ("SELECT a.id,s.v FROM business.items a LEFT JOIN LATERAL generate_series(1,a.id) s(v) ON s.v=a.id",
-                     "SELECT a.id,s.v FROM business.items a LEFT JOIN LATERAL (SELECT generate_series(1,a.id) AS v) s ON s.v=a.id",28),
+                     "SELECT a.id,s.v FROM business.items a LEFT JOIN LATERAL (SELECT generate_series(1,a.id) AS v) s ON s.v=a.id"),
                     ("SELECT a.id,s.x FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id::bigint) s(x)",
-                     "SELECT a.id,s.x FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,a.id::bigint) AS x) s",28),
+                     "SELECT a.id,s.x FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,a.id::bigint) AS x) s"),
                     ("SELECT a.id,s.v FROM business.items a LEFT JOIN LATERAL generate_series(1,CASE WHEN a.id>0 THEN a.id ELSE NULL END) s(v) ON TRUE",
-                     "SELECT a.id,s.v FROM business.items a LEFT JOIN LATERAL (SELECT generate_series(1,CASE WHEN a.id>0 THEN a.id ELSE NULL END) AS v) s ON TRUE",28),
+                     "SELECT a.id,s.v FROM business.items a LEFT JOIN LATERAL (SELECT generate_series(1,CASE WHEN a.id>0 THEN a.id ELSE NULL END) AS v) s ON TRUE"),
                     ("SELECT a.id,s.v,t.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v) CROSS JOIN LATERAL generate_series(1,s.v) t(v)",
-                     "SELECT a.id,s.v,t.v FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,a.id) AS v) s CROSS JOIN LATERAL (SELECT generate_series(1,s.v) AS v) t",28),
+                     "SELECT a.id,s.v,t.v FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,a.id) AS v) s CROSS JOIN LATERAL (SELECT generate_series(1,s.v) AS v) t"),
                     ("SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL (SELECT x.v FROM LATERAL generate_series(1,a.id) x(v)) s",
-                     "SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL (SELECT x.v FROM LATERAL (SELECT generate_series(1,a.id) AS v) x) s",28),
+                     "SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL (SELECT x.v FROM LATERAL (SELECT generate_series(1,a.id) AS v) x) s"),
                     ("SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,3) s(v)",
-                     "SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,3) AS v) s",24),
+                     "SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,3) AS v) s"),
                 ]
-                for sql,derived,version in lateral_series_forms:
+                for sql,derived in lateral_series_forms:
                     actual=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
                     expected=query('SELECT pg_catalog.lemo_compile('+literal(derived)+')')[0][0]
-                    assert actual==expected and actual.startswith('LEMO_NATIVE_QUERY '+str(version)+' '),(sql,derived,actual,expected)
+                    assert actual==expected and actual.startswith('LEMO_NATIVE_QUERY '),(sql,derived,actual,expected)
                 for sql in [
                     "SELECT s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id+1) s(v)",
                 ]:
@@ -6785,28 +6785,28 @@ print(json.dumps(result))
                     assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
                 rows_from_forms=[
                     ("SELECT s.x,s.y FROM ROWS FROM(generate_series(1,2),generate_series(10,12)) s(x,y)",
-                     "SELECT s.x,s.y FROM (SELECT generate_series(1,2) AS x,generate_series(10,12) AS y) s",30),
+                     "SELECT s.x,s.y FROM (SELECT generate_series(1,2) AS x,generate_series(10,12) AS y) s"),
                     ("SELECT s.x,s.y,s.z FROM ROWS FROM(generate_series(1,2),generate_series(10::bigint,12),generate_series(NULL::bigint,20)) s(x,y,z)",
-                     "SELECT s.x,s.y,s.z FROM (SELECT generate_series(1,2) AS x,generate_series(10::bigint,12) AS y,generate_series(NULL::bigint,20) AS z) s",30),
+                     "SELECT s.x,s.y,s.z FROM (SELECT generate_series(1,2) AS x,generate_series(10::bigint,12) AS y,generate_series(NULL::bigint,20) AS z) s"),
                     ("SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL ROWS FROM(generate_series(1,a.id),generate_series(10,12)) s(x,y)",
-                     "SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) s",30),
+                     "SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) s"),
                     ("SELECT a.id,s.x,s.y FROM business.items a,ROWS FROM(generate_series(1,a.id),generate_series(10,12)) s(x,y)",
-                     "SELECT a.id,s.x,s.y FROM business.items a,LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) s",30),
+                     "SELECT a.id,s.x,s.y FROM business.items a,LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) s"),
                     ("SELECT a.id,s.x,s.y FROM business.items a LEFT JOIN LATERAL ROWS FROM(generate_series(1,a.id),generate_series(10,12)) s(x,y) ON s.x=a.id",
-                     "SELECT a.id,s.x,s.y FROM business.items a LEFT JOIN LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) s ON s.x=a.id",30),
+                     "SELECT a.id,s.x,s.y FROM business.items a LEFT JOIN LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) s ON s.x=a.id"),
                     ("SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL ROWS FROM(generate_series(1,CASE WHEN a.id>0 THEN a.id ELSE NULL END),generate_series(10,12)) s(x,y)",
-                     "SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,CASE WHEN a.id>0 THEN a.id ELSE NULL END) AS x,generate_series(10,12) AS y) s",30),
+                     "SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,CASE WHEN a.id>0 THEN a.id ELSE NULL END) AS x,generate_series(10,12) AS y) s"),
                     ("SELECT s.x,s.y FROM ROWS FROM(generate_series(1,3,0),generate_series(3,1)) s(x,y)",
-                     "SELECT s.x,s.y FROM (SELECT generate_series(1,3,0) AS x,generate_series(3,1) AS y) s",30),
+                     "SELECT s.x,s.y FROM (SELECT generate_series(1,3,0) AS x,generate_series(3,1) AS y) s"),
                     ("SELECT s.x,s.y FROM ROWS FROM(generate_series(1,2),generate_series(1,2)) s(x,y)",
-                     "SELECT s.x,s.y FROM (SELECT generate_series(1,2) AS x,generate_series(1,2) AS y) s",22),
+                     "SELECT s.x,s.y FROM (SELECT generate_series(1,2) AS x,generate_series(1,2) AS y) s"),
                     ("SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL (SELECT z.x,z.y FROM LATERAL ROWS FROM(generate_series(1,a.id),generate_series(10,12)) z(x,y)) s",
-                     "SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL (SELECT z.x,z.y FROM LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) z) s",30),
+                     "SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL (SELECT z.x,z.y FROM LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) z) s"),
                 ]
-                for sql,derived,version in rows_from_forms:
+                for sql,derived in rows_from_forms:
                     actual=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
                     expected=query('SELECT pg_catalog.lemo_compile('+literal(derived)+')')[0][0]
-                    assert actual==expected and actual.startswith('LEMO_NATIVE_QUERY '+str(version)+' '),(sql,derived,actual,expected)
+                    assert actual==expected and actual.startswith('LEMO_NATIVE_QUERY '),(sql,derived,actual,expected)
                 for sql in [
                     'SELECT s.x FROM business.items a CROSS JOIN LATERAL ROWS FROM(generate_series(1,a.id+1),generate_series(10,12)) s(x,y)',
                     'SELECT * FROM ROWS FROM(generate_series(1,2),unnest(ARRAY[1,2])) s(x,y)',
@@ -6839,7 +6839,7 @@ print(json.dumps(result))
                 ]
                 for sql,extra in rows_from_ordinal_forms:
                     wire=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
-                    assert wire.startswith('LEMO_NATIVE_QUERY 31 ') and 'input_additional_generators '+str(extra) in wire and '__cspark_native_series_value' not in wire,(sql,wire)
+                    assert wire.startswith('LEMO_NATIVE_QUERY ') and 'input_additional_generators '+str(extra) in wire and '__cspark_native_series_value' not in wire,(sql,wire)
                 for sql in [
                     'SELECT s.x FROM business.items a CROSS JOIN LATERAL (SELECT z.x FROM LATERAL ROWS FROM(generate_series(1,2),generate_series(1,a.id)) WITH ORDINALITY z(x,y,n)) s',
                     'SELECT * FROM ROWS FROM(generate_series(1,2),unnest(ARRAY[1,2])) WITH ORDINALITY s(x,y,n)',
@@ -6872,9 +6872,9 @@ print(json.dumps(result))
                 ]
                 for sql,extra,phase in parallel_target_forms:
                     wire=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
-                    assert wire.startswith('LEMO_NATIVE_QUERY 30 ') and 'additional_generators '+str(extra) in wire and 'phase '+str(phase) in wire,(sql,wire)
+                    assert wire.startswith('LEMO_NATIVE_QUERY ') and 'additional_generators '+str(extra) in wire and 'phase '+str(phase) in wire,(sql,wire)
                 repeated_target='SELECT generate_series(1,2) AS a,generate_series(1,2) AS b'
-                assert query('SELECT pg_catalog.lemo_compile('+literal(repeated_target)+')')[0][0].startswith('LEMO_NATIVE_QUERY 22 ')
+                assert query('SELECT pg_catalog.lemo_compile('+literal(repeated_target)+')')[0][0].startswith('LEMO_NATIVE_QUERY ')
                 for sql in [
                     'SELECT generate_series(1,2) AS a,generate_series(10,12) AS b FROM business.items GROUP BY a',
                     'SELECT generate_series(1,generate_series(1,2)),generate_series(10,12)',
@@ -6904,7 +6904,7 @@ print(json.dumps(result))
                 ]
                 for sql in ordinal_lateral_forms:
                     wire=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
-                    assert wire.startswith('LEMO_NATIVE_QUERY 29 ') and 'input_kind 2' in wire and 'input_lateral 1' in wire and 'input_generator 1' in wire,(sql,wire)
+                    assert wire.startswith('LEMO_NATIVE_QUERY ') and 'input_kind 2' in wire and 'input_lateral 1' in wire and 'input_generator 1' in wire,(sql,wire)
                 ancestor_ordinal="SELECT s.v FROM business.items a CROSS JOIN LATERAL (SELECT x.v FROM LATERAL generate_series(1,a.id) WITH ORDINALITY x(v,n)) s"
                 rows,errors,_,_=client.query('SELECT pg_catalog.lemo_compile('+literal(ancestor_ordinal)+')')
                 assert not rows and errors and errors[0]['C']=='0A000',(rows,errors)
@@ -6971,7 +6971,7 @@ print(json.dumps(result))
                 try:db.execute('SELECT * FROM generate_series(1,3,0)').fetchall()
                 except duckdb.Error as error:native_probes.append({'sql':'SELECT * FROM generate_series(1,3,0)','error':str(error).splitlines()[0]})
                 else:raise AssertionError('native table generator accepted zero step')
-                (root/'extension-assessment.json').write_text(json.dumps({'extension_rejections':extension_evidence,'integer_series_results':supported,'lateral_series_normal_forms':[{'sql':sql,'derived':derived,'version':version} for sql,derived,version in lateral_series_forms],'lateral_cached_describe_modes':['force_generic_plan','force_custom_plan'],'lateral_function_acl_checked':True,'rows_from_ordinal_descriptors':[{'sql':sql,'additional_generators':extra} for sql,extra in rows_from_ordinal_forms],'rows_from_normal_forms':[{'sql':sql,'derived':derived,'version':version} for sql,derived,version in rows_from_forms],'rows_from_cached_modes':['force_generic_plan','force_custom_plan'],'rows_from_function_acl_checked':['integer,integer','bigint,bigint'],'parallel_target_descriptors':[{'sql':sql,'additional_generators':extra,'phase':phase} for sql,extra,phase in parallel_target_forms],'ordinal_lateral_descriptors':ordinal_lateral_forms,'ordinal_lateral_acl_checked':True,'native_probes':native_probes,'udf_results':udf_supported,'udf_rejections':rejected,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'status':'bounded integer FROM/ordinality execution verified; other admission gaps retained'},indent=2)+'\n')
+                (root/'extension-assessment.json').write_text(json.dumps({'extension_rejections':extension_evidence,'integer_series_results':supported,'lateral_series_normal_forms':[{'sql':sql,'derived':derived} for sql,derived in lateral_series_forms],'lateral_cached_describe_modes':['force_generic_plan','force_custom_plan'],'lateral_function_acl_checked':True,'rows_from_ordinal_descriptors':[{'sql':sql,'additional_generators':extra} for sql,extra in rows_from_ordinal_forms],'rows_from_normal_forms':[{'sql':sql,'derived':derived} for sql,derived in rows_from_forms],'rows_from_cached_modes':['force_generic_plan','force_custom_plan'],'rows_from_function_acl_checked':['integer,integer','bigint,bigint'],'parallel_target_descriptors':[{'sql':sql,'additional_generators':extra,'phase':phase} for sql,extra,phase in parallel_target_forms],'ordinal_lateral_descriptors':ordinal_lateral_forms,'ordinal_lateral_acl_checked':True,'native_probes':native_probes,'udf_results':udf_supported,'udf_rejections':rejected,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'status':'bounded integer FROM/ordinality execution verified; other admission gaps retained'},indent=2)+'\n')
                 print('PASS recursive CTE/SRF/UDF assessment: '+str(len(extension_evidence)+len(rejected))+' rejected shapes, '+str(len(supported))+' integer-series results, no volatile side effect',flush=True)
             print('PASS immutable inlineable SQL UDF execution, cached replacement/ACL, no volatile side effect',flush=True)
             return

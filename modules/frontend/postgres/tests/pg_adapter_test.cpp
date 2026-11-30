@@ -6,6 +6,11 @@
 #include <iostream>
 #include <memory>
 using namespace lemo;
+bool current_layout_roundtrips(const NativeQuery &query) {
+    const auto wire=encode_native_composition(query);
+    return wire.rfind("LEMO_NATIVE_COMPOSITION\nrelations ",0)==0 &&
+        encode_native_composition(decode_native_composition(wire,query.native_analysis_only))==wire;
+}
 void check(bool ok,const char *m){if(!ok)throw std::runtime_error(m);}
 using Handle=std::unique_ptr<void,decltype(&lemo_pg_plan_free)>;
 int main(){
@@ -232,7 +237,7 @@ int main(){
             LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_blocks=query.native_root=2;query.native_block=blocks;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const std::string wire=lemo_pg_plan_wire(adapted.get());const auto decoded=decode_native_query(wire);
-            check(decoded.native_query_version==24 && decoded.native_blocks[1].inputs[1].lateral &&
+            check(decoded.native_blocks[1].inputs[1].lateral &&
                 lemo_pg_native_signature(wire.c_str(),adapted.get(),&error),"LATERAL ABI flag/version/signature lost");
             inputs[1].lateral=2;Handle forged(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!forged,"invalid lateral ABI flag accepted");
             inputs[1].lateral=1;blocks[0].parent=0;Handle owner(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!owner,"lateral input with a different lexical owner accepted");
@@ -243,7 +248,7 @@ int main(){
             blocks[0].inputs=1;blocks[0].input=&rows;blocks[0].joins=blocks[0].join_root=1;blocks[0].join=&leaf;blocks[0].target=&values_output;
             Handle values(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(values),error.message);
             const std::string values_wire=lemo_pg_plan_wire(values.get());const auto decoded_values=decode_native_query(values_wire);
-            check(decoded_values.native_query_version==24 && decoded_values.native_blocks[0].inputs[0].rows.size()==2 &&
+            check(decoded_values.native_blocks[0].inputs[0].rows.size()==2 &&
                 decoded_values.native_blocks[0].inputs[0].rows[0][0]->name=="__cspark_native_outer_ref" &&
                 lemo_pg_native_signature(values_wire.c_str(),values.get(),&error),"lateral VALUES ABI rows/captures/signature lost");
         }
@@ -256,7 +261,7 @@ int main(){
         q.native_blocks=q.native_root=1;q.native_block=&joined;q.native_binder_types=1;
         Handle native(lemo_pg_adapt_native_query(&q,&error),lemo_pg_plan_free);check(bool(native),error.message);
         const std::string native_wire=lemo_pg_plan_wire(native.get());const auto native_value=decode_native_query(native_wire);
-        check(native_value.native_query_version==19 && native_value.native_blocks[0].joins.size()==3 &&
+        check(native_value.native_blocks[0].joins.size()==3 &&
             native_value.relational->relations[0].table==native_value.relational->relations[1].table &&
             encode_native_query(native_value)==native_wire,"scoped self Join identity/roundtrip");
         check(lemo_pg_native_signature(native_wire.c_str(),native.get(),&error),"native signature rejected itself");
@@ -306,7 +311,7 @@ int main(){
         auto tree=q;tree.sources=3;tree.bindings=three_bindings;tree.native_block=&tree_block;
         Handle tree_plan(lemo_pg_adapt_native_query(&tree,&error),lemo_pg_plan_free);check(bool(tree_plan),error.message);
         const std::string tree_wire=lemo_pg_plan_wire(tree_plan.get());const auto tree_value=decode_native_query(tree_wire);
-        check(tree_value.native_query_version==19 && tree_value.native_blocks[0].join_root==5 && tree_value.native_blocks[0].joins[2].kind==NativeJoinKind::Left &&
+        check(tree_value.native_blocks[0].join_root==5 && tree_value.native_blocks[0].joins[2].kind==NativeJoinKind::Left &&
             tree_value.native_blocks[0].joins[4].kind==NativeJoinKind::Full && tree_value.native_blocks[0].projections[0].expression->nullable && encode_native_query(tree_value)==tree_wire,"native multi Join tree identity/roundtrip");
         check(lemo_pg_native_signature(tree_wire.c_str(),tree_plan.get(),&error),"multi Join signature rejected itself");
         tree_nodes[4].kind=0;
@@ -328,12 +333,12 @@ int main(){
             blocks[0].parent=2;
             Handle lexical(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(lexical),error.message);
             const auto scoped=decode_native_query(lemo_pg_plan_wire(lexical.get()));
-            check(scoped.native_query_version==20 && scoped.native_blocks[0].parent==2 && scoped.native_blocks[0].materialized,
+            check(scoped.native_blocks[0].parent==2 && scoped.native_blocks[0].materialized,
                 "materialized CTE lexical ownership survives ABI adaptation without expression subqueries");
             blocks[0].parent=0;
             auto binder_compose=compose;binder_compose.native_binder_types=1;
             Handle binder_value(lemo_pg_adapt_native_query(&binder_compose,&error),lemo_pg_plan_free);check(bool(binder_value),error.message);
-            check(decode_native_query(lemo_pg_plan_wire(binder_value.get())).native_query_version==19 && !lemo_pg_native_signature(wire.c_str(),binder_value.get(),&error),"source-only Binder type ABI did not preserve the old version boundary");
+            check(current_layout_roundtrips(decode_native_query(lemo_pg_plan_wire(binder_value.get()))) && lemo_pg_native_signature(wire.c_str(),binder_value.get(),&error),"source-only Binder type ABI changed its semantic signature");
             binder_compose.native_binder_types=2;Handle invalid_binder(lemo_pg_adapt_native_query(&binder_compose,&error),lemo_pg_plan_free);check(!invalid_binder,"invalid Binder type marker accepted");
             blocks[1].distinct=0;Handle changed(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(changed),error.message);check(!lemo_pg_native_signature(wire.c_str(),changed.get(),&error),"cached DISTINCT changed silently");
             LemoPgNativeBlock set_blocks[3]{blocks[0],blocks[1],{}};
@@ -342,7 +347,7 @@ int main(){
             for(uint32_t kind=3;kind<=6;++kind) {
                 set_blocks[2].kind=kind;Handle set_value(lemo_pg_adapt_native_query(&set_compose,&error),lemo_pg_plan_free);check(bool(set_value),error.message);
                 const std::string set_wire=lemo_pg_plan_wire(set_value.get());const auto set_plan=decode_native_query(set_wire);
-                check(set_plan.native_query_version==12 && unsigned(set_plan.native_blocks.back().kind)==kind && encode_native_query(set_plan)==set_wire,"native INTERSECT/EXCEPT ABI kind/version");
+                check(unsigned(set_plan.native_blocks.back().kind)==kind && encode_native_query(set_plan)==set_wire,"native INTERSECT/EXCEPT ABI kind");
                 set_blocks[2].kind=kind==6?3:kind+1;Handle changed_set(lemo_pg_adapt_native_query(&set_compose,&error),lemo_pg_plan_free);
                 check(bool(changed_set) && !lemo_pg_native_signature(set_wire.c_str(),changed_set.get(),&error),"cached set operation changed silently");
             }
@@ -358,12 +363,12 @@ int main(){
                 auto aggregate_query=compose;aggregate_query.native_blocks=aggregate_query.native_root=1;aggregate_query.native_block=&aggregate_block;
                 Handle aggregate_value(lemo_pg_adapt_native_query(&aggregate_query,&error),lemo_pg_plan_free);check(bool(aggregate_value),error.message);
                 const std::string aggregate_wire=lemo_pg_plan_wire(aggregate_value.get());const auto aggregate_plan=decode_native_query(aggregate_wire);
-                check(aggregate_plan.native_query_version==13 && aggregate_plan.native_blocks[0].aggregates.size()==1 &&
+                check(aggregate_plan.native_blocks[0].aggregates.size()==1 &&
                     aggregate_plan.native_blocks[0].aggregates[0].distinct && aggregate_plan.native_blocks[0].aggregates[0].filter &&
                     lemo_pg_native_signature(aggregate_wire.c_str(),aggregate_value.get(),&error),"native aggregate ABI/version/signature");
                 {
                     const LemoPgExpr *pair_args[]={&id,&id};aggregate.arguments=2;aggregate.argument=pair_args;
-                    for(const auto &name:{"count","regr_count"}){aggregate.function=name;Handle compatible(lemo_pg_adapt_native_query(&aggregate_query,&error),lemo_pg_plan_free);check(bool(compatible),error.message);check(decode_native_query(lemo_pg_plan_wire(compatible.get())).native_query_version==16,"native compatible count ABI version");}
+                    for(const auto &name:{"count","regr_count"}){aggregate.function=name;Handle compatible(lemo_pg_adapt_native_query(&aggregate_query,&error),lemo_pg_plan_free);check(bool(compatible),error.message);check(current_layout_roundtrips(decode_native_query(lemo_pg_plan_wire(compatible.get()))),"native compatible count ABI version");}
                     aggregate.function="count";aggregate.arguments=1;aggregate.argument=arguments;
                 }
                 aggregate.distinct=0;Handle changed_aggregate(lemo_pg_adapt_native_query(&aggregate_query,&error),lemo_pg_plan_free);
@@ -380,7 +385,7 @@ int main(){
                 uint32_t sizes[]={1,0,1},key[]={0};const uint32_t *sets[]={key,nullptr,key};grouping_block.grouping_sets=3;grouping_block.grouping_set_sizes=sizes;grouping_block.grouping_set=sets;
                 auto grouping_query=compose;grouping_query.native_blocks=grouping_query.native_root=1;grouping_query.native_block=&grouping_block;
                 Handle value(lemo_pg_adapt_native_query(&grouping_query,&error),lemo_pg_plan_free);check(bool(value),error.message);auto wire=std::string(lemo_pg_plan_wire(value.get()));auto plan=decode_native_query(wire);
-                check(plan.native_query_version==14 && plan.native_blocks[0].grouping_sets==std::vector<std::vector<uint32_t>>{{0},{},{0}},"native grouping sets ABI/version");
+                check(plan.native_blocks[0].grouping_sets==std::vector<std::vector<uint32_t>>{{0},{},{0}},"native grouping sets ABI/version");
                 grouping_block.grouping_sets=0;Handle ordinary(lemo_pg_adapt_native_query(&grouping_query,&error),lemo_pg_plan_free);check(bool(ordinary),error.message);
                 check(!lemo_pg_native_signature(wire.c_str(),ordinary.get(),&error),"cached grouping sets changed silently");
                 grouping_block.filter=&grouping;Handle invalid(lemo_pg_adapt_native_query(&grouping_query,&error),lemo_pg_plan_free);check(!invalid,"GROUPING accepted in WHERE");
@@ -389,7 +394,7 @@ int main(){
             LemoPgExpr reference{LEMO_PG_WINDOW,0,0,1,0,nullptr,nullptr};LemoPgOutput rank_target{"__pg_col_1",&reference};LemoPgField rank_output{1,0,0,0,0,"__pg_col_1"};
             blocks[1].windows=1;blocks[1].window=&rank;blocks[1].target=&rank_target;blocks[1].schema=&rank_output;
             Handle window_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(window_value),error.message);
-            const std::string window_wire=lemo_pg_plan_wire(window_value.get());check(decode_native_query(window_wire).native_query_version==10 && lemo_pg_native_signature(window_wire.c_str(),window_value.get(),&error),"native window ABI/signature");
+            const std::string window_wire=lemo_pg_plan_wire(window_value.get());check(current_layout_roundtrips(decode_native_query(window_wire)) && lemo_pg_native_signature(window_wire.c_str(),window_value.get(),&error),"native window ABI/signature");
             rank.function="dense_rank";Handle changed_window(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(changed_window),error.message);check(!lemo_pg_native_signature(window_wire.c_str(),changed_window.get(),&error),"cached window kind changed silently");
             rank.function="count_star";rank.start=1;rank.start_offset=2;Handle frame_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(frame_value),error.message);const std::string frame_wire=lemo_pg_plan_wire(frame_value.get());rank.start_offset=4;
             Handle changed_offset(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(changed_offset) && lemo_pg_native_signature(frame_wire.c_str(),changed_offset.get(),&error),"frame parameter value changed structural signature");
@@ -402,7 +407,7 @@ int main(){
                 Handle typed(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(typed),error.message);
                 const std::string typed_wire=lemo_pg_plan_wire(typed.get());const auto decoded=decode_native_query(typed_wire);
                 const auto &bound=decoded.native_blocks[1].windows[0];
-                check(decoded.native_query_version>=19 && !bound.start_offset && bound.start_expression &&
+                check(!bound.start_offset && bound.start_expression &&
                     bound.start_expression->kind==ExpressionKind::Cast && bound.start_expression->type==DataType{TypeKind::BigInt} &&
                     bound.start_expression->children[0]->integer==2,"PG ROWS ABI retains the typed literal Cast expression carrier");
                 literal.value="3";Handle changed(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);
@@ -435,27 +440,27 @@ int main(){
             }
             LemoPgOrder window_order{&id,0,0};rank.orders=1;rank.order=&window_order;rank.frame_unit=2;rank.exclusion=3;
             Handle groups_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(groups_value),error.message);
-            const std::string groups_wire=lemo_pg_plan_wire(groups_value.get());check(decode_native_query(groups_wire).native_query_version==11,"extended window ABI version");
+            const std::string groups_wire=lemo_pg_plan_wire(groups_value.get());check(current_layout_roundtrips(decode_native_query(groups_wire)),"extended window ABI version");
             rank.start_offset=8;Handle groups_rebound(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(groups_rebound) && lemo_pg_native_signature(groups_wire.c_str(),groups_rebound.get(),&error),"GROUPS parameter changed structural signature");
             rank.exclusion=2;Handle groups_exclusion(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(groups_exclusion) && !lemo_pg_native_signature(groups_wire.c_str(),groups_exclusion.get(),&error),"EXCLUDE changed cached signature silently");
             rank.frame_unit=1;rank.start=0;rank.start_offset=0;Handle range_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(range_value),error.message);
             rank.function="percent_rank";rank.type=6;reference.type=6;rank_output.type=6;rank.frame_unit=0;rank.exclusion=0;
-            Handle fractional_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(fractional_value),error.message);check(decode_native_query(lemo_pg_plan_wire(fractional_value.get())).native_query_version==11,"fractional ranking ABI version");
+            Handle fractional_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(fractional_value),error.message);check(current_layout_roundtrips(decode_native_query(lemo_pg_plan_wire(fractional_value.get()))),"fractional ranking ABI version");
             {
                 rank.function="lag";rank.type=0;reference.type=0;rank_output.type=0;const LemoPgExpr *args[]={&id,&id,&id};rank.arguments=3;rank.argument=args;
                 Handle lag_value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(lag_value),error.message);
-                const auto lag_wire=std::string(lemo_pg_plan_wire(lag_value.get()));check(decode_native_query(lag_wire).native_query_version==15,"value window ABI version");
+                const auto lag_wire=std::string(lemo_pg_plan_wire(lag_value.get()));check(current_layout_roundtrips(decode_native_query(lag_wire)),"value window ABI version");
                 rank.function="count";rank.arguments=1;const LemoPgExpr *condition_args[]={&id};LemoPgExpr condition{LEMO_PG_IS_NOT_NULL,2,0,0,1,nullptr,condition_args};rank.filter=&condition;
                 Handle filtered(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(filtered),error.message);const auto filter_wire=std::string(lemo_pg_plan_wire(filtered.get()));check(decode_native_query(filter_wire).native_blocks[1].windows[0].filter!=nullptr,"window FILTER missing");
                 rank.filter=nullptr;Handle unfiltered(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(unfiltered) && !lemo_pg_native_signature(filter_wire.c_str(),unfiltered.get(),&error),"window FILTER signature changed silently");
                 rank.arguments=2;rank.argument=args;rank.filter=&condition;
-                for(const auto &name:{"count","regr_count"}){rank.function=name;Handle compatible(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(compatible),error.message);check(decode_native_query(lemo_pg_plan_wire(compatible.get())).native_query_version==16,"native compatible window count ABI version");}
+                for(const auto &name:{"count","regr_count"}){rank.function=name;Handle compatible(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(compatible),error.message);check(current_layout_roundtrips(decode_native_query(lemo_pg_plan_wire(compatible.get()))),"native compatible window count ABI version");}
                 rank.function="row_number";rank.arguments=0;rank.filter=&condition;Handle invalid_filter(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(!invalid_filter,"ranking FILTER accepted");rank.filter=nullptr;
             }
             {
                 rank.function="count_star";rank.type=0;reference.type=0;rank_output.type=0;rank.arguments=0;rank.argument=nullptr;rank.frame_unit=1;rank.start=1;rank.end=2;rank.start_offset=0;
                 LemoPgExpr lexeme{LEMO_PG_TEXT,3,0,0,0,"",nullptr};const LemoPgExpr *lexeme_args[]={&lexeme};LemoPgExpr numeric{LEMO_PG_SCALAR,1,0,0,1,"__cspark_native_range_numeric",lexeme_args};numeric.precision=38;rank.start_expression=&numeric;
-                Handle range_template(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(range_template),error.message);const auto range_wire=std::string(lemo_pg_plan_wire(range_template.get()));check(decode_native_query(range_wire).native_query_version==17,"typed RANGE ABI version");
+                Handle range_template(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(range_template),error.message);const auto range_wire=std::string(lemo_pg_plan_wire(range_template.get()));check(current_layout_roundtrips(decode_native_query(range_wire)),"typed RANGE ABI version");
                 for(const auto &value:{"1.500","0.125",""}){lexeme.value=value;Handle bound(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(bound) && lemo_pg_native_signature(range_wire.c_str(),bound.get(),&error),"numeric RANGE scale/NULL changed signature");}
                 lexeme.value="100000000000000000000000000000000000000";Handle too_wide(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(!too_wide,"overwide numeric RANGE accepted");
                 lexeme.value="NaN";Handle nonfinite(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(!nonfinite,"nonfinite numeric RANGE accepted");lexeme.value="1";
@@ -482,7 +487,7 @@ int main(){
             check(!lemo_pg_native_signature(native_wire.c_str(),analysis.get(),&analysis_error) &&
                 !strcmp(analysis_error.sqlstate,"0A000"),"analysis handle accepted by executable signature check");
             query.native_binder_values=1;Handle binder_values(lemo_pg_adapt_native_analysis(&query,&analysis_error),lemo_pg_plan_free);
-            check(bool(binder_values) && decode_native_analysis(lemo_pg_plan_wire(binder_values.get())).query.native_query_version==21,"native Binder VALUES ABI/version");query.native_binder_values=0;
+            check(bool(binder_values) && current_layout_roundtrips(decode_native_analysis(lemo_pg_plan_wire(binder_values.get())).query),"native Binder VALUES ABI/version");query.native_binder_values=0;
             Handle executable(lemo_pg_adapt_native_query(&query,&analysis_error),lemo_pg_plan_free);check(!executable,"analysis observer accepted by executable adapter");Handle decoded(lemo_pg_decode_plan(wire.c_str(),&analysis_error),lemo_pg_plan_free);check(!decoded,"analysis request accepted by executable decoder");
             NativeAnalysisResult result{{{"v",{0,"DECIMAL(4,3)",DataType{TypeKind::Decimal,4,3}}}},{{7,"HUGEINT",{}}}};const auto response=encode_native_analysis_result(result);std::unique_ptr<void,decltype(&lemo_pg_native_analysis_result_free)> output(lemo_pg_native_analysis_result(response.c_str(),&analysis_error),lemo_pg_native_analysis_result_free);check(bool(output),analysis_error.message);
             const char *kernel=nullptr;int public_type=0;LemoPgField field{};check(lemo_pg_native_analysis_field(output.get(),0,&field,&kernel,&public_type) && public_type && field.precision==4 && field.scale==3 && std::string(kernel)=="DECIMAL(4,3)","analysis field ABI");check(lemo_pg_native_analysis_expression(output.get(),0,&field,&kernel,&public_type) && !public_type && field.id==7 && std::string(kernel)=="HUGEINT","analysis nonpublic expression ABI");
@@ -563,7 +568,7 @@ int main(){
             blocks[1].outputs=1;blocks[1].schema=&number;blocks[1].target=&target;blocks[1].subqueries=1;blocks[1].subquery=&subquery;
             LemoPgQuery query{};query.native_blocks=query.native_root=2;query.native_block=blocks;
             Handle scalar(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(scalar),error.message);
-            const auto plan=decode_native_query(lemo_pg_plan_wire(scalar.get()));check(plan.native_query_version==20 && plan.native_blocks[0].parent==2 && plan.native_blocks[1].subqueries.size()==1,"native lexical scalar ABI/codec");
+            const auto plan=decode_native_query(lemo_pg_plan_wire(scalar.get()));check(plan.native_blocks[0].parent==2 && plan.native_blocks[1].subqueries.size()==1,"native lexical scalar ABI/codec");
             TableDefinition scoped_target;scoped_target.schema=statement_query_schema(plan);scoped_target.snapshot=target_table.snapshot;
             const auto scoped_binding=encode_source_binding(source_binding("native_orders",scoped_target));
             Handle scoped_insert(lemo_pg_insert_plan(lemo_pg_plan_wire(scalar.get()),scoped_binding.c_str(),nullptr,&error),lemo_pg_plan_free);check(bool(scoped_insert),error.message);
@@ -605,14 +610,13 @@ int main(){
             LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=1;block.schema=&field;block.target=&output;
             LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle from(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(from),error.message);const std::string wire=lemo_pg_plan_wire(from.get());
-            const auto plan=decode_native_query(wire);check(plan.native_query_version==22 && plan.native_blocks[0].inputs[0].generator && encode_native_query(plan)==wire,"native generator ABI/codec lost bounds");
+            const auto plan=decode_native_query(wire);check(plan.native_blocks[0].inputs[0].generator && encode_native_query(plan)==wire,"native generator ABI/codec lost bounds");
             start.kind=LEMO_PG_NULL;start.value=nullptr;Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),"generator NULL parameter changed signature");start.kind=LEMO_PG_INTEGER;start.value="1";
             LemoPgField ordinal_fields[]={{1,5,0,0,0,"v"},{2,0,0,0,0,"n"}};generator.ordinality=1;input.fields=2;input.schema=ordinal_fields;
             Handle ordinality(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(ordinality),error.message);generator.ordinality=0;input.fields=1;input.schema=&field;
             generator.type=6;Handle bad_type(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!bad_type,"floating generator ABI accepted");generator.type=5;
             const LemoPgExpr *args[]={&start,&end};LemoPgExpr arithmetic{LEMO_PG_ARITHMETIC,5,0,0,2,"+",args};generator.start=&arithmetic;
             Handle bad_argument(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!bad_argument,"row/arithmetic generator domain widened silently");generator.start=&start;
-            auto old=plan;old.native_query_version=21;bool rejected=false;try{encode_native_query(old);}catch(const std::exception &){rejected=true;}check(rejected,"generator leaked into old Query layout");
             LemoPgNativeProjectSet set{generator,3};LemoPgExpr generated{LEMO_PG_SCALAR,5,0,1,0,"__cspark_native_series_value",nullptr};output.expression=&generated;block.inputs=0;block.input=nullptr;block.joins=block.join_root=0;block.join=nullptr;block.project_set=&set;
             Handle project(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(project),error.message);const auto project_wire=std::string(lemo_pg_plan_wire(project.get()));check(decode_native_query(project_wire).native_blocks[0].project_set->phase==NativeQueryProjectSetPhase::AfterOrder,"ProjectSet late phase lost");
             set.phase=2;Handle early(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(early) && !lemo_pg_native_signature(project_wire.c_str(),early.get(),&error),"ProjectSet phase changed cache signature silently");set.phase=4;Handle invalid_phase(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!invalid_phase,"invalid ProjectSet phase accepted");set.phase=3;
@@ -640,7 +644,7 @@ int main(){
         ordered_block.with_ties=1;
         Handle tied_plan(lemo_pg_adapt_native_query(&ordered,&error),lemo_pg_plan_free);check(bool(tied_plan),error.message);
         const auto tied_value=decode_native_query(lemo_pg_plan_wire(tied_plan.get()));
-        check(tied_value.native_query_version==23 && tied_value.native_blocks[0].with_ties,"WITH TIES block did not select its wire version");
+        check(tied_value.native_blocks[0].with_ties,"WITH TIES flag lost");
         ordered_block.with_ties=2;
         Handle invalid_ties(lemo_pg_adapt_native_query(&ordered,&error),lemo_pg_plan_free);check(!invalid_ties,"invalid block WITH TIES marker accepted");
         ordered_block.with_ties=0;
@@ -664,7 +668,7 @@ int main(){
             auto expression_query=single;expression_query.native_block=&expression_block;
             Handle adapted(lemo_pg_adapt_native_query(&expression_query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto expression_wire=std::string(lemo_pg_plan_wire(adapted.get()));
-            const auto value=decode_native_query(expression_wire);check(value.native_query_version==25 && value.native_blocks[0].limit_expression->kind==ExpressionKind::Add &&
+            const auto value=decode_native_query(expression_wire);check(value.native_blocks[0].limit_expression->kind==ExpressionKind::Add &&
                 value.native_blocks[0].offset_expression->kind==ExpressionKind::Null,"v25 ABI lost count expression/NULL identity");
             right.value="8";Handle rebound(lemo_pg_adapt_native_query(&expression_query,&error),lemo_pg_plan_free);check(bool(rebound),error.message);
             check(lemo_pg_native_signature(expression_wire.c_str(),rebound.get(),&error),error.message);
@@ -693,7 +697,7 @@ int main(){
             LemoPgQuery recursive{};recursive.native_blocks=recursive.native_root=4;recursive.native_block=blocks;recursive.native_binder_types=1;
             Handle adapted(lemo_pg_adapt_native_query(&recursive,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const auto wire=std::string(lemo_pg_plan_wire(adapted.get()));const auto decoded=decode_native_query(wire);
-            check(decoded.native_query_version==26 && decoded.native_blocks[2].recursive && decoded.native_blocks[1].inputs[0].loop==3,
+            check(decoded.native_blocks[2].recursive && decoded.native_blocks[1].inputs[0].loop==3,
                 "recursive ABI retains symbolic owner rather than a query cycle");
             one.value="2";Handle rebound(lemo_pg_adapt_native_query(&recursive,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),error.message);
             blocks[2].recursive=2;Handle invalid(lemo_pg_adapt_native_query(&recursive,&error),lemo_pg_plan_free);check(!invalid,"recursive ABI accepted a bad marker");blocks[2].recursive=1;
@@ -709,7 +713,7 @@ int main(){
             LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const std::string wire=lemo_pg_plan_wire(adapted.get());const auto decoded=decode_native_query(wire);
-            check(decoded.native_query_version==27 && decoded.native_blocks[0].inputs[0].sample->repeatable->integer==42,"sample ABI retains explicit seed");
+            check(decoded.native_blocks[0].inputs[0].sample->repeatable->integer==42,"sample ABI retains explicit seed");
             percentage.value="50";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);
             check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),error.message);
             sample.repeatable=nullptr;Handle unseeded(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);
@@ -725,9 +729,8 @@ int main(){
             LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle handle(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(handle),error.message);
             const std::string wire=lemo_pg_plan_wire(handle.get());auto decoded=decode_native_query(wire);
-            check(decoded.native_query_version==28 && decoded.native_blocks[0].project_set->generator.end->kind==ExpressionKind::Column,"row ProjectSet ABI selects v28 without dropping source identity");
+            check(decoded.native_blocks[0].project_set->generator.end->kind==ExpressionKind::Column,"row ProjectSet ABI retains source identity");
             one.value="2";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),error.message);
-            decoded.native_query_version=27;bool old=false;try{encode_native_query(decoded);}catch(const std::exception &){old=true;}check(old,"row ProjectSet accepted in v27");
             generator.end=&right;Handle escaped(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!escaped,"row generator accepted an unavailable input");
         }
         {
@@ -745,7 +748,7 @@ int main(){
             query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
             const std::string wire=lemo_pg_plan_wire(adapted.get());const auto decoded=decode_native_query(wire);
-            check(decoded.native_query_version==29 && decoded.native_blocks[0].inputs[1].generator->ordinality,
+            check(decoded.native_blocks[0].inputs[1].generator->ordinality,
                 "ordinal LATERAL ABI lost version or mode");
             one.value="2";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);
             check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),"ordinal LATERAL value rebind changed signature");
@@ -762,7 +765,7 @@ int main(){
             LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=2;block.schema=fields;block.target=outputs;block.project_set=&set;
             LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);const std::string wire=lemo_pg_plan_wire(adapted.get());
-            const auto decoded=decode_native_query(wire);check(decoded.native_query_version==30 && decoded.native_blocks[0].project_set->size()==2 && decoded.native_blocks[0].projections[1].expression->integer==2 && decoded.native_blocks[0].projections[1].expression->nullable,"parallel ABI retains slot identity, version and padding NULLs");
+            const auto decoded=decode_native_query(wire);check(decoded.native_blocks[0].project_set->size()==2 && decoded.native_blocks[0].projections[1].expression->integer==2 && decoded.native_blocks[0].projections[1].expression->nullable,"parallel ABI retains slot identity and padding NULLs");
             big.value="20";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),"parallel control value rebind changed signature");
             second.slot=3;Handle bad_slot(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!bad_slot,"out-of-range parallel marker accepted");second.slot=2;
             extra.ordinality=1;Handle ordinal(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!ordinal,"target parallel ordinal mode accepted");extra.ordinality=0;
@@ -779,7 +782,7 @@ int main(){
             LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=4;block.schema=fields;block.target=outputs;
             LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);const std::string wire=lemo_pg_plan_wire(adapted.get());
-            const auto decoded=decode_native_query(wire);check(decoded.native_query_version==31 && decoded.native_blocks[0].inputs[0].series_size()==3,"combined ordinal ABI lost its ordered function list");
+            const auto decoded=decode_native_query(wire);check(decoded.native_blocks[0].inputs[0].series_size()==3,"combined ordinal ABI lost its ordered function list");
             end.value="14";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),"combined ordinal literal rebind changed signature");
             const LemoPgExpr *cast_args[]={&end};LemoPgExpr cast{LEMO_PG_CAST,0,0,0,1,nullptr,cast_args};
             extra[1].end=&cast;Handle structure(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(structure) && !lemo_pg_native_signature(wire.c_str(),structure.get(),&error),"secondary ordinal input structure changed signature silently");extra[1].end=&end;

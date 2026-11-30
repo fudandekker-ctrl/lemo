@@ -8,6 +8,11 @@
 #include <iomanip>
 #include <sstream>
 using namespace lemo;
+bool current_layout_roundtrips(const NativeQuery &query) {
+    const auto wire=encode_native_composition(query);
+    return wire.rfind("LEMO_NATIVE_COMPOSITION\nrelations ",0)==0 &&
+        encode_native_composition(decode_native_composition(wire,query.native_analysis_only))==wire;
+}
 namespace {
 void checked(bool ok,int line){if(!ok)throw std::runtime_error("native query contract assertion at line "+std::to_string(line));}
 #define check(...) checked((__VA_ARGS__),__LINE__)
@@ -25,11 +30,10 @@ int main(){
         {
             auto query=test::sample_query_fixture();const auto wire=encode_native_query(query);
             const auto decoded=decode_native_query(wire);
-            check(decoded.native_query_version==27 && encode_native_query(decoded)==wire && decoded.native_blocks[0].inputs[0].sample->repeatable->integer==42);
+            check(encode_native_query(decoded)==wire && decoded.native_blocks[0].inputs[0].sample->repeatable->integer==42);
             auto analysis=query;analysis.native_analysis_only=true;
             check(decode_native_analysis(encode_native_analysis({analysis})).query.native_blocks[0].inputs[0].sample.has_value());
-            auto old=query;old.native_query_version=26;rejects([&]{encode_native_query(old);});
-            auto absent=query;absent.native_blocks[0].inputs[0].sample.reset();rejects([&]{encode_native_query(absent);});
+            auto absent=query;absent.native_blocks[0].inputs[0].sample.reset();check(!decode_native_query(encode_native_query(absent)).native_blocks[0].inputs[0].sample);
             auto missing=query;missing.native_blocks[0].inputs[0].sample->percentage.reset();rejects([&]{encode_native_query(missing);});
             auto column=query;column.native_blocks[0].inputs[0].sample->percentage=test::query_column(column,1,"v");rejects([&]{encode_native_query(column);});
             auto unseeded=test::sample_query_fixture(integer_expression(25),{});
@@ -38,66 +42,61 @@ int main(){
         }
         for(bool left:{false,true})for(bool lateral:{false,true}) {
             auto query=test::parallel_ordinal_input_query_fixture(left,lateral);const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
-            check(decoded.native_query_version==31 && decoded.native_blocks[0].inputs[1].series_size()==3 && encode_native_query(decoded)==wire);
-            auto old=query;old.native_query_version=30;rejects([&]{encode_native_query(old);});
+            check(decoded.native_blocks[0].inputs[1].series_size()==3 && encode_native_query(decoded)==wire);
             auto mode=query;mode.native_blocks[0].inputs[1].generator->ordinality=false;rejects([&]{encode_native_query(mode);});
             auto extra=query;extra.native_blocks[0].inputs[1].additional_generators[0].ordinality=true;rejects([&]{encode_native_query(extra);});
             auto schema=query;schema.native_blocks[0].inputs[1].schema.back().nullable=true;rejects([&]{encode_native_query(schema);});
             auto padding=query;padding.native_blocks[0].inputs[1].schema[1].nullable=false;rejects([&]{encode_native_query(padding);});
             auto self=query;self.native_blocks[0].inputs[1].additional_generators[1].end=bind_column(2,"g",self.native_blocks[0].inputs[1].schema,"w");rejects([&]{encode_native_query(self);});
-            auto analysis=query;analysis.native_analysis_only=true;check(decode_native_analysis(encode_native_analysis({analysis})).query.native_query_version==31);
+            auto analysis=query;analysis.native_analysis_only=true;check(current_layout_roundtrips(decode_native_analysis(encode_native_analysis({analysis})).query));
             if(lateral){auto forward=query;forward.native_blocks[0].joins[0].source=2;forward.native_blocks[0].joins[1].source=1;rejects([&]{encode_native_query(forward);});
                 for(auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}){auto bad=query;bad.native_blocks[0].joins.back().kind=kind;rejects([&]{encode_native_query(bad);});}}
         }
         for(auto phase:{NativeQueryProjectSetPhase::BeforeGroup,NativeQueryProjectSetPhase::BeforeWindow,NativeQueryProjectSetPhase::AfterWindow,NativeQueryProjectSetPhase::AfterOrder}) {
             auto query=test::row_project_set_query_fixture(phase);const auto wire=encode_native_query(query);
-            const auto decoded=decode_native_query(wire);check(decoded.native_query_version==28 && encode_native_query(decoded)==wire && native_generator_has_row_arguments(decoded.native_blocks[0].project_set->generator));
-            auto old=query;old.native_query_version=27;rejects([&]{encode_native_query(old);});
-            auto fixed=query;fixed.native_blocks[0].project_set->generator.end=integer_expression(2);rejects([&]{encode_native_query(fixed);});
+            const auto decoded=decode_native_query(wire);check(encode_native_query(decoded)==wire && native_generator_has_row_arguments(decoded.native_blocks[0].project_set->generator));
+            auto fixed=query;fixed.native_blocks[0].project_set->generator.end=integer_expression(2);check(decode_native_query(encode_native_query(fixed)).native_blocks[0].project_set->generator.end->integer==2);
             auto invalid=query;auto missing=std::make_shared<BoundExpression>(*invalid.native_blocks[0].project_set->generator.end);missing->relation_id=2;
             invalid.native_blocks[0].project_set->generator.end=missing;rejects([&]{encode_native_query(invalid);});
             auto arithmetic=query;arithmetic.native_blocks[0].project_set->generator.end=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));rejects([&]{encode_native_query(arithmetic);});
-            auto analysis=query;analysis.native_analysis_only=true;check(decode_native_analysis(encode_native_analysis({analysis})).query.native_query_version==28);
+            auto analysis=query;analysis.native_analysis_only=true;check(current_layout_roundtrips(decode_native_analysis(encode_native_analysis({analysis})).query));
             auto sampled=query;sampled.native_blocks[0].inputs[0].sample=NativeQuerySample{integer_expression(25),{}};check(decode_native_query(encode_native_query(sampled)).native_blocks[0].inputs[0].sample.has_value());
             auto from=query;from.native_blocks[0].inputs[0].source=0;from.native_blocks[0].inputs[0].kind=NativeQueryInputKind::IntegerSeries;
             from.native_blocks[0].inputs[0].generator=from.native_blocks[0].project_set->generator;
-            rejects([&]{encode_native_query(from);}); // v28 does not widen the separate FROM generator domain.
+            rejects([&]{encode_native_query(from);}); // Target SRF support does not widen the separate FROM generator domain.
         }
         for(auto phase:{NativeQueryProjectSetPhase::BeforeGroup,NativeQueryProjectSetPhase::BeforeWindow,NativeQueryProjectSetPhase::AfterWindow,NativeQueryProjectSetPhase::AfterOrder}) {
             auto query=test::parallel_project_set_query_fixture(phase);const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
-            check(decoded.native_query_version==30 && decoded.native_blocks[0].project_set->size()==3 && encode_native_query(decoded)==wire);
-            auto old=query;old.native_query_version=29;rejects([&]{encode_native_query(old);});
+            check(decoded.native_blocks[0].project_set->size()==3 && encode_native_query(decoded)==wire);
             auto absent=query;absent.native_blocks[0].project_set->additional_generators.clear();rejects([&]{encode_native_query(absent);});
             auto marker=query;auto bad=std::make_shared<BoundExpression>(*marker.native_blocks[0].projections[1].expression);bad->integer=4;marker.native_blocks[0].projections[1].expression=bad;rejects([&]{encode_native_query(marker);});
             auto type=query;auto wrong=std::make_shared<BoundExpression>(*type.native_blocks[0].projections[1].expression);wrong->type={TypeKind::Integer};type.native_blocks[0].projections[1].expression=wrong;type.native_blocks[0].output_schema[1].type=wrong->type;rejects([&]{encode_native_query(type);});
             auto ordinal=query;ordinal.native_blocks[0].project_set->additional_generators[0].ordinality=true;rejects([&]{encode_native_query(ordinal);});
-            auto analysis=query;analysis.native_analysis_only=true;check(decode_native_analysis(encode_native_analysis({analysis})).query.native_query_version==30);
+            auto analysis=query;analysis.native_analysis_only=true;check(current_layout_roundtrips(decode_native_analysis(encode_native_analysis({analysis})).query));
             auto forged=query;forged.native_blocks[0].project_set->additional_generators[0].end=bind_column(2,"bad",forged.native_blocks[0].inputs[0].schema,"k");rejects([&]{encode_native_query(forged);});
         }
         for(bool left:{false,true}) {
-            auto query=test::lateral_row_project_set_query_fixture(left);check(decode_native_query(encode_native_query(query)).native_query_version==28);
+            auto query=test::lateral_row_project_set_query_fixture(left);check(current_layout_roundtrips(decode_native_query(encode_native_query(query))));
             query.native_blocks[1].inputs[1].lateral=false;rejects([&]{encode_native_query(query);});
         }
         for(bool left:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}) {
             auto query=test::ordinal_lateral_query_fixture(left,type);const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
-            check(decoded.native_query_version==29 && decoded.native_blocks[0].inputs[1].lateral && decoded.native_blocks[0].inputs[1].generator->ordinality && encode_native_query(decoded)==wire);
-            auto old=query;old.native_query_version=28;rejects([&]{encode_native_query(old);});
+            check(decoded.native_blocks[0].inputs[1].lateral && decoded.native_blocks[0].inputs[1].generator->ordinality && encode_native_query(decoded)==wire);
             auto no_ordinal=query;no_ordinal.native_blocks[0].inputs[1].generator->ordinality=false;rejects([&]{encode_native_query(no_ordinal);});
             auto self=query;self.native_blocks[0].inputs[1].generator->end=bind_column(2,"g",self.native_blocks[0].inputs[1].schema,"v");rejects([&]{encode_native_query(self);});
             auto forward=query;forward.native_blocks[0].joins[0].source=2;forward.native_blocks[0].joins[1].source=1;rejects([&]{encode_native_query(forward);});
             for(auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}){auto bad=query;bad.native_blocks[0].joins.back().kind=kind;rejects([&]{encode_native_query(bad);});}
             auto ancestor=query;BoundExpression outer{ExpressionKind::Scalar,type,true};outer.name="__cspark_native_outer_ref";outer.integer=1;outer.children={ancestor.native_blocks[0].inputs[1].generator->end};ancestor.native_blocks[0].inputs[1].generator->end=std::make_shared<const BoundExpression>(outer);rejects([&]{encode_native_query(ancestor);});
-            auto analysis=query;analysis.native_analysis_only=true;check(decode_native_analysis(encode_native_analysis({analysis})).query.native_query_version==29);
-            auto fixed=query;auto number=std::make_shared<BoundExpression>(*integer_expression(3));number->type=type;fixed.native_blocks[0].inputs[1].generator->end=number;fixed.native_blocks[0].inputs[1].lateral=false;fixed.native_query_version=22;
-            check(decode_native_query(encode_native_query(fixed)).native_query_version==22); // Existing independent ordinal input remains legal.
+            auto analysis=query;analysis.native_analysis_only=true;check(current_layout_roundtrips(decode_native_analysis(encode_native_analysis({analysis})).query));
+            auto fixed=query;auto number=std::make_shared<BoundExpression>(*integer_expression(3));number->type=type;fixed.native_blocks[0].inputs[1].generator->end=number;fixed.native_blocks[0].inputs[1].lateral=false;
+            check(current_layout_roundtrips(decode_native_query(encode_native_query(fixed)))); // Existing independent ordinal input remains legal.
         }
         for(bool distinct:{false,true})for(bool repeated:{false,true}) {
             const auto query=test::recursive_query_fixture(distinct,repeated);const auto wire=encode_native_query(query);
-            const auto decoded=decode_native_query(wire);check(decoded.native_query_version==26 && decoded.native_blocks[2].recursive &&
+            const auto decoded=decode_native_query(wire);check(decoded.native_blocks[2].recursive &&
                 decoded.native_blocks[1].inputs[0].kind==NativeQueryInputKind::RecursiveReference && decoded.native_blocks[1].inputs[0].loop==3 &&
                 !decoded.native_blocks[1].inputs[0].query && encode_native_query(decoded)==wire);
             auto analysis=query;analysis.native_analysis_only=true;check(decode_native_analysis(encode_native_analysis({analysis})).query.native_blocks[2].recursive);
-            auto old=query;old.native_query_version=25;rejects([&]{encode_native_query(old);});
             auto unbound=query;unbound.native_blocks[1].inputs[0].loop=128;rejects([&]{encode_native_query(unbound);});
             auto owner=query;owner.native_blocks[1].inputs[0].loop=4;rejects([&]{encode_native_query(owner);});
             auto cycle=query;cycle.native_blocks[1].inputs[0].query=3;rejects([&]{encode_native_query(cycle);});
@@ -113,9 +112,8 @@ int main(){
         for(bool left:{false,true}) {
             auto lateral=test::lateral_query_fixture(left);
             const auto wire=encode_native_query(lateral);const auto decoded=decode_native_query(wire);
-            check(decoded.native_query_version==24 && decoded.native_blocks[1].inputs[1].lateral &&
+            check(decoded.native_blocks[1].inputs[1].lateral &&
                 !decoded.native_blocks[1].inputs[0].lateral && encode_native_query(decoded)==wire);
-            auto old=lateral;old.native_query_version=20;rejects([&]{encode_native_query(old);});
             auto missing=lateral;missing.native_blocks[1].inputs[1].lateral=false;rejects([&]{encode_native_query(missing);});
             auto self=lateral;auto marker=std::make_shared<BoundExpression>(*self.native_blocks[0].projections[0].expression);
             marker->children={bind_column(2,"r",self.native_blocks[1].inputs[1].schema,"copy")};
@@ -132,9 +130,9 @@ int main(){
         for(bool left:{false,true}) {
             const auto query=test::lateral_values_query_fixture(left);const auto wire=encode_native_query(query);
             const auto decoded=decode_native_query(wire);
-            check(decoded.native_query_version==24 && encode_native_query(decoded)==wire &&
+            check(encode_native_query(decoded)==wire &&
                 decoded.native_blocks[0].inputs[0].rows.size()==4 && !decoded.native_blocks[0].inputs[0].lateral);
-            auto old=query;old.native_query_version=23;old.native_blocks[1].inputs[1].lateral=false;
+            auto old=query;old.native_blocks[1].inputs[1].lateral=false;
             rejects([&]{encode_native_query(old);});
             auto self=query;auto marker=std::make_shared<BoundExpression>(*self.native_blocks[0].inputs[0].rows[0][0]);
             marker->children={bind_column(2,"r",self.native_blocks[1].inputs[1].schema,"copy")};
@@ -146,14 +144,13 @@ int main(){
         }
         {
             auto query=test::scan_query_fixture("expression_slice",TableDefinition({},{{1,"k",{TypeKind::BigInt},false}}));
-            query.native_query_version=25;auto &block=query.native_blocks[0];block.has_slice=true;
+            auto &block=query.native_blocks[0];block.has_slice=true;
             block.limit_expression=arithmetic_expression(ExpressionKind::Add,integer_expression(2),integer_expression(3));
             block.offset_expression=null_expression({TypeKind::BigInt});
             const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
-            check(decoded.native_query_version==25 && decoded.native_blocks[0].limit_expression->kind==ExpressionKind::Add &&
+            check(decoded.native_blocks[0].limit_expression->kind==ExpressionKind::Add &&
                 decoded.native_blocks[0].offset_expression->kind==ExpressionKind::Null && encode_native_query(decoded)==wire);
-            auto old=query;old.native_query_version=24;rejects([&]{encode_native_query(old);});
-            auto empty=query;empty.native_blocks[0].limit_expression={};empty.native_blocks[0].offset_expression={};rejects([&]{encode_native_query(empty);});
+            auto empty=query;empty.native_blocks[0].limit_expression={};empty.native_blocks[0].offset_expression={};check(!decode_native_query(encode_native_query(empty)).native_blocks[0].limit_expression);
             auto two=query;two.native_blocks[0].limit=3;rejects([&]{encode_native_query(two);});
             two=query;two.native_blocks[0].offset=1;rejects([&]{encode_native_query(two);});
             auto scope=query;scope.native_blocks[0].limit_expression=test::query_column(scope,1,"k");rejects([&]{encode_native_query(scope);});
@@ -161,10 +158,10 @@ int main(){
             auto missing=query;missing.native_blocks[0].has_slice=false;rejects([&]{encode_native_query(missing);});
             auto ties=query;ties.native_blocks[0].with_ties=true;ties.native_blocks[0].order={{integer_expression(1),false,false}};rejects([&]{encode_native_query(ties);});
             auto template_query=query;template_query.native_analysis_only=true;
-            check(decode_native_analysis(encode_native_analysis({template_query})).query.native_query_version==25);
-            auto legacy=query;legacy.native_query_version=9;legacy.native_blocks[0].limit_expression={};legacy.native_blocks[0].offset_expression={};legacy.native_blocks[0].limit=5;
-            const auto legacy_wire=encode_native_query(legacy);check(legacy_wire.find("slice_expression")==std::string::npos && encode_native_query(decode_native_query(legacy_wire))==legacy_wire);
-            auto lateral=test::lateral_query_fixture(true);lateral.native_query_version=25;lateral.native_blocks.back().has_slice=true;
+            check(current_layout_roundtrips(decode_native_analysis(encode_native_analysis({template_query})).query));
+            auto fixed_counts=query;fixed_counts.native_blocks[0].limit_expression={};fixed_counts.native_blocks[0].offset_expression={};fixed_counts.native_blocks[0].limit=5;
+            const auto fixed_counts_wire=encode_native_query(fixed_counts);check(fixed_counts_wire.find("slice_expression 0")!=std::string::npos && encode_native_query(decode_native_query(fixed_counts_wire))==fixed_counts_wire);
+            auto lateral=test::lateral_query_fixture(true);lateral.native_blocks.back().has_slice=true;
             lateral.native_blocks.back().limit_expression=integer_expression(2);
             check(decode_native_query(encode_native_query(lateral)).native_blocks.back().inputs[1].lateral);
             NativeQueryBlock rhs;rhs.parent=2;rhs.projections={{"n",integer_expression(3)}};rhs.output_schema={{1,"n",{TypeKind::BigInt},false}};
@@ -257,38 +254,20 @@ int main(){
             const auto wire=encode_native_query(extended);
             check(encode_native_query(decode_native_query(wire))==wire);
             rejects([&]{decode_native_query(wire+" trailing");});
-            // Pin the wire contract independently of the encoder/decoder pair.
-            for (const auto versions : {std::pair{9u, 1u}, std::pair{19u, 11u},
-                                       std::pair{20u, 12u}, std::pair{21u, 13u}}) {
-                auto query = extended;
-                query.native_query_version = versions.first;
-                const auto composition = encode_native_composition(query);
-                check(composition.rfind("LEMO_NATIVE_COMPOSITION " + std::to_string(versions.second) + "\n", 0) == 0);
-                check(decode_native_composition(composition).native_query_version == versions.first);
-            }
-            for (const auto version : {0u, 16u}) {
-                auto malformed = encode_native_composition(extended);
-                const std::string prefix = "LEMO_NATIVE_COMPOSITION ";
-                malformed.replace(prefix.size(), malformed.find('\n') - prefix.size(), std::to_string(version));
-                rejects([&] { decode_native_composition(malformed); });
-            }
-            auto unsupported=extended;unsupported.native_query_version=24;
-            rejects([&]{encode_native_query(unsupported);});
-            rejects([&]{decode_native_query("LEMO_NATIVE_QUERY 24 \"retired\"");});
-            auto mismatched=wire;const std::string prefix="LEMO_NATIVE_QUERY ";
-            mismatched.replace(prefix.size(),mismatched.find(' ',prefix.size())-prefix.size(),"9");
-            rejects([&]{decode_native_query(mismatched);});
+            // The description has one current layout, including every optional field.
+            const auto composition=encode_native_composition(extended);
+            check(composition.rfind("LEMO_NATIVE_COMPOSITION\nrelations ",0)==0);
+            check(wire.rfind("LEMO_NATIVE_QUERY \"",0)==0);
+            rejects([&]{decode_native_composition("bad_magic\n"+composition);});
+            rejects([&]{decode_native_composition(composition+" trailing");});
+            rejects([&]{decode_native_composition(composition.substr(0,composition.size()/2));});
+            rejects([&]{decode_native_query("bad_magic \"payload\"");});
             rejects([&]{encode_native_analysis({extended});});
             auto analysis_only=extended;analysis_only.native_analysis_only=true;
             check(decode_native_analysis(encode_native_analysis({analysis_only})).query.native_analysis_only);
             rejects([&]{encode_native_query(analysis_only);});
             rejects([&]{validate_statement({analysis_only,{}});});
 
-            for(unsigned version=1;version<=8;++version) {
-                auto old=extended;old.native_query_version=version;
-                rejects([&]{encode_native_query(old);});
-                rejects([&]{decode_native_query("LEMO_NATIVE_QUERY "+std::to_string(version)+" \"retired\"");});
-            }
             auto expression=arithmetic_expression(ExpressionKind::Add,left,integer_expression(1));
             auto computed=extended;test::query_outputs(computed,{{"k",expression}});
             check(encode_native_query(decode_native_query(encode_native_query(computed)))==encode_native_query(computed));
@@ -330,7 +309,7 @@ int main(){
             invalid_outer.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(nonnull);
             rejects([&]{encode_native_query(invalid_outer);});
             {
-                NativeQuery composed;composed.native_query_version=9;composed.relational=LogicalPlan{};
+                NativeQuery composed;composed.relational=LogicalPlan{};
                 composed.relational->relations={extended.relational->relations[0]};
                 NativeQueryBlock leaf;leaf.inputs={{1,0,"s1",fields}};leaf.joins={{1,0,0,NativeJoinKind::Inner,{}}};leaf.join_root=1;
                 leaf.output_schema={{1,"__pg_col_1",left->type,true}};leaf.projections={{"__pg_col_1",left}};leaf.materialized=true;
@@ -338,19 +317,17 @@ int main(){
                 derived.projections={{"__pg_col_1",bind_column(1,"s1",leaf.output_schema,"__pg_col_1")}};derived.distinct=true;
                 NativeQueryBlock set;set.kind=NativeQueryKind::UnionDistinct;set.left=1;set.right=2;set.output_schema=leaf.output_schema;
                 composed.native_blocks={leaf,derived,set};composed.native_root=3;
-                const auto wire=encode_native_query(composed);check(wire.rfind("LEMO_NATIVE_QUERY 9",0)==0 && encode_native_query(decode_native_query(wire))==wire);
-                // New frontend literal/parameter mappings use the existing v9
+                const auto wire=encode_native_query(composed);check(wire.rfind("LEMO_NATIVE_QUERY ",0)==0 && encode_native_query(decode_native_query(wire))==wire);
+                // Frontend literal/parameter mappings use the existing
                 // CAST(VARCHAR) representation, not a new wire expression kind.
                 for(const auto kind:{NativeQueryKind::IntersectDistinct,NativeQueryKind::IntersectAll,NativeQueryKind::ExceptDistinct,NativeQueryKind::ExceptAll}) {
-                    auto sets=composed;sets.native_query_version=12;sets.native_blocks.back().kind=kind;
+                    auto sets=composed;sets.native_blocks.back().kind=kind;
                     const auto set_wire=encode_native_query(sets);
-                    check(set_wire.rfind("LEMO_NATIVE_QUERY 12",0)==0 && set_wire.find("LEMO_NATIVE_COMPOSITION 4")!=std::string::npos &&
+                    check(set_wire.rfind("LEMO_NATIVE_QUERY ",0)==0 && set_wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos &&
                         encode_native_query(decode_native_query(set_wire))==set_wire);
-                    for(const auto version:{9u,10u,11u}) {auto old=sets;old.native_query_version=version;rejects([&]{encode_native_query(old);});}
                 }
-                auto unnecessary_v12=composed;unnecessary_v12.native_query_version=12;rejects([&]{encode_native_query(unnecessary_v12);});
                 {
-                    auto aggregated=composed;aggregated.native_query_version=13;aggregated.native_blocks={leaf};aggregated.native_root=1;
+                    auto aggregated=composed;aggregated.native_blocks={leaf};aggregated.native_root=1;
                     auto &block=aggregated.native_blocks[0];block.materialized=false;block.aggregation=true;
                     block.output_schema={{1,"__pg_col_1",{},true}};
                     BoundExpression reference{ExpressionKind::Scalar,{},true};reference.name="__cspark_native_aggregate";reference.integer=1;
@@ -359,9 +336,8 @@ int main(){
                     call.filter=comparison_expression(">",left,integer_expression(0));block.aggregates={call};
 
                     const auto aggregate_wire=encode_native_query(aggregated);
-                    check(aggregate_wire.rfind("LEMO_NATIVE_QUERY 13",0)==0 && aggregate_wire.find("LEMO_NATIVE_COMPOSITION 5")!=std::string::npos &&
+                    check(aggregate_wire.rfind("LEMO_NATIVE_QUERY ",0)==0 && aggregate_wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos &&
                         encode_native_query(decode_native_query(aggregate_wire))==aggregate_wire);
-                    for(const auto version:{9u,10u,11u,12u}){auto old=aggregated;old.native_query_version=version;rejects([&]{encode_native_query(old);});}
                     auto misplaced=aggregated;misplaced.native_blocks[0].filter=block.projections[0].expression;rejects([&]{encode_native_query(misplaced);});
                     auto nested=aggregated;nested.native_blocks[0].aggregates[0].arguments={block.projections[0].expression};rejects([&]{encode_native_query(nested);});
                     auto window_arg=aggregated;auto win=reference;win.name="__cspark_native_window";
@@ -372,9 +348,8 @@ int main(){
                     auto mixed=aggregated;auto other=block;other.aggregates[0].distinct=false;mixed.native_blocks.push_back(other);
                     auto difference=set;difference.kind=NativeQueryKind::ExceptAll;difference.output_schema=block.output_schema;mixed.native_blocks.push_back(difference);mixed.native_root=3;
                     check(encode_native_query(decode_native_query(encode_native_query(mixed)))==encode_native_query(mixed));
-                    auto grouping=aggregated;grouping.native_query_version=14;auto &gb=grouping.native_blocks[0];gb.groups={left};gb.grouping_sets={{0},{},{0}};
-                    const auto grouping_wire=encode_native_query(grouping);check(grouping_wire.find("LEMO_NATIVE_COMPOSITION 6")!=std::string::npos && encode_native_query(decode_native_query(grouping_wire))==grouping_wire);
-                    auto old_grouping=grouping;old_grouping.native_query_version=13;rejects([&]{encode_native_query(old_grouping);});
+                    auto grouping=aggregated;auto &gb=grouping.native_blocks[0];gb.groups={left};gb.grouping_sets={{0},{},{0}};
+                    const auto grouping_wire=encode_native_query(grouping);check(grouping_wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos && encode_native_query(decode_native_query(grouping_wire))==grouping_wire);
                     auto invalid_group=grouping;invalid_group.native_blocks[0].grouping_sets={{1}};rejects([&]{encode_native_query(invalid_group);});
                     invalid_group=grouping;invalid_group.native_blocks[0].grouping_sets={{0,0}};rejects([&]{encode_native_query(invalid_group);});
                     BoundExpression grouping_call{ExpressionKind::Scalar,{TypeKind::Integer},false};grouping_call.name="__cspark_native_grouping";grouping_call.children={left};
@@ -383,13 +358,11 @@ int main(){
                     auto misplaced_group=grouping;misplaced_group.native_blocks[0].filter=gb.projections[0].expression;rejects([&]{encode_native_query(misplaced_group);});
                     misplaced_group=grouping;misplaced_group.native_blocks[0].groups={gb.projections[0].expression};rejects([&]{encode_native_query(misplaced_group);});
                     for(const auto &name:{"count","regr_count"}){
-                        auto compatible=aggregated;compatible.native_query_version=16;auto &call=compatible.native_blocks[0].aggregates[0];call.function=name;call.arguments={left,left};
-                        const auto wire=encode_native_query(compatible);check(wire.find("LEMO_NATIVE_COMPOSITION 8")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
-                        auto old=compatible;old.native_query_version=15;rejects([&]{encode_native_query(old);});
+                        auto compatible=aggregated;auto &call=compatible.native_blocks[0].aggregates[0];call.function=name;call.arguments={left,left};
+                        const auto wire=encode_native_query(compatible);check(wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
                         if(call.function=="count"){call.arguments.assign(100,left);check(encode_native_query(decode_native_query(encode_native_query(compatible)))==encode_native_query(compatible));call.arguments.push_back(left);rejects([&]{encode_native_query(compatible);});}
                         else {call.arguments.pop_back();rejects([&]{encode_native_query(compatible);});}
                     }
-                    auto unnecessary_v13=composed;unnecessary_v13.native_query_version=13;rejects([&]{encode_native_query(unnecessary_v13);});
                 }
                 auto typed=composed;typed.native_blocks={leaf};typed.native_root=1;
                 auto &typed_block=typed.native_blocks[0];typed_block.materialized=false;
@@ -415,46 +388,42 @@ int main(){
                 }
 
                 const auto typed_wire=encode_native_query(typed);const auto restored_typed=decode_native_query(typed_wire);
-                check(typed_wire.rfind("LEMO_NATIVE_QUERY 9",0)==0 && encode_native_query(restored_typed)==typed_wire &&
+                check(typed_wire.rfind("LEMO_NATIVE_QUERY ",0)==0 && encode_native_query(restored_typed)==typed_wire &&
                     restored_typed.native_blocks[0].output_schema==typed_block.output_schema);
                 auto bad=composed;bad.native_blocks[1].inputs[0].query=2;rejects([&]{encode_native_query(bad);});
                 bad=composed;bad.native_blocks[2].left=3;rejects([&]{encode_native_query(bad);});
                 bad=composed;bad.native_blocks[1].inputs[0].schema[0].name="wrong";rejects([&]{encode_native_query(bad);});
                 bad=composed;bad.native_blocks[1].projections[0].expression=bind_column(2,"s2",fields,"k");rejects([&]{encode_native_query(bad);});
-                bad=composed;bad.native_query_version=8;rejects([&]{encode_native_query(bad);});
                 bad=composed;bad.native_root=1;rejects([&]{encode_native_query(bad);});
-                auto windowed=composed;windowed.native_query_version=10;windowed.native_blocks={leaf};windowed.native_root=1;
+                auto windowed=composed;windowed.native_blocks={leaf};windowed.native_root=1;
                 auto &block=windowed.native_blocks[0];block.materialized=false;
                 NativeQueryWindow rank;rank.function="row_number";rank.type={TypeKind::BigInt};rank.partitions={left};rank.order={{left,false,true}};
                 block.windows.push_back(rank);BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},false};reference.name="__cspark_native_window";reference.integer=1;
                 auto ref=std::make_shared<const BoundExpression>(reference);block.projections.push_back({"rn",ref});block.output_schema.push_back({2,"rn",{TypeKind::BigInt},false});
-                const auto window_wire=encode_native_query(windowed);check(window_wire.rfind("LEMO_NATIVE_QUERY 10",0)==0 && encode_native_query(decode_native_query(window_wire))==window_wire);
+                const auto window_wire=encode_native_query(windowed);check(window_wire.rfind("LEMO_NATIVE_QUERY ",0)==0 && encode_native_query(decode_native_query(window_wire))==window_wire);
                 {
                     for(const auto &name:{"lag","lead","first_value","last_value","nth_value","ntile","stddev_samp","var_pop","covar_pop","corr","regr_avgx","regr_avgy","bool_and","bool_or"}){
-                        auto newer=windowed;newer.native_query_version=15;auto &w=newer.native_blocks[0].windows[0];w.function=name;w.arguments={left};
+                        auto newer=windowed;auto &w=newer.native_blocks[0].windows[0];w.function=name;w.arguments={left};
                         if(w.function=="nth_value" || w.function=="covar_pop" || w.function=="corr" || w.function=="regr_avgx" || w.function=="regr_avgy")w.arguments.push_back(integer_expression(2));
                         if(w.function=="ntile")w.type={TypeKind::Integer};else if(w.function=="bool_and" || w.function=="bool_or")w.type={TypeKind::Boolean};
                         auto r=reference;r.type=w.type;newer.native_blocks[0].projections.back().expression=std::make_shared<const BoundExpression>(r);newer.native_blocks[0].output_schema.back().type=w.type;
-                        const auto wire=encode_native_query(newer);check(wire.find("LEMO_NATIVE_COMPOSITION 7")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
-                        auto old=newer;old.native_query_version=14;rejects([&]{encode_native_query(old);});
+                        const auto wire=encode_native_query(newer);check(wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
                         w.arguments.clear();rejects([&]{encode_native_query(newer);});
                     }
-                    auto filtered=windowed;filtered.native_query_version=15;auto &w=filtered.native_blocks[0].windows[0];w.function="count_star";w.filter=comparison_expression(">",left,integer_expression(0));
+                    auto filtered=windowed;auto &w=filtered.native_blocks[0].windows[0];w.function="count_star";w.filter=comparison_expression(">",left,integer_expression(0));
                     check(encode_native_query(decode_native_query(encode_native_query(filtered)))==encode_native_query(filtered));
                     w.filter=ref;rejects([&]{encode_native_query(filtered);});w.filter=integer_expression(1);rejects([&]{encode_native_query(filtered);});
                     w.filter={};rejects([&]{encode_native_query(filtered);});
-                    auto bad_rank=windowed;bad_rank.native_query_version=15;bad_rank.native_blocks[0].windows[0].filter=comparison_expression(">",left,integer_expression(0));rejects([&]{encode_native_query(bad_rank);});
+                    auto bad_rank=windowed;bad_rank.native_blocks[0].windows[0].filter=comparison_expression(">",left,integer_expression(0));rejects([&]{encode_native_query(bad_rank);});
                 }
                 for(const auto &name:{"count","regr_count"}){
-                    auto compatible=windowed;compatible.native_query_version=16;auto &w=compatible.native_blocks[0].windows[0];w.function=name;w.arguments={left,left};w.filter=comparison_expression(">",left,integer_expression(0));
+                    auto compatible=windowed;auto &w=compatible.native_blocks[0].windows[0];w.function=name;w.arguments={left,left};w.filter=comparison_expression(">",left,integer_expression(0));
                     const auto wire=encode_native_query(compatible);check(encode_native_query(decode_native_query(wire))==wire);
-                    auto old=compatible;old.native_query_version=15;rejects([&]{encode_native_query(old);});
                     w.arguments.assign(101,left);rejects([&]{encode_native_query(compatible);});
                 }
                 {
-                    auto ranged=windowed;ranged.native_query_version=17;auto &w=ranged.native_blocks[0].windows[0];w.function="count_star";w.frame_unit=NativeWindowFrameUnit::Range;w.start=NativeWindowBoundary::Preceding;w.start_expression=integer_expression(2);
-                    const auto wire=encode_native_query(ranged);check(wire.find("LEMO_NATIVE_COMPOSITION 9")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
-                    auto old=ranged;old.native_query_version=16;rejects([&]{encode_native_query(old);});
+                    auto ranged=windowed;auto &w=ranged.native_blocks[0].windows[0];w.function="count_star";w.frame_unit=NativeWindowFrameUnit::Range;w.start=NativeWindowBoundary::Preceding;w.start_expression=integer_expression(2);
+                    const auto wire=encode_native_query(ranged);check(wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
                     auto bad=ranged;bad.native_blocks[0].windows[0].start_offset=1;rejects([&]{encode_native_query(bad);});
                     bad=ranged;bad.native_blocks[0].windows[0].start_expression=left;rejects([&]{encode_native_query(bad);});
                     bad=ranged;bad.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Rows;rejects([&]{encode_native_query(bad);});
@@ -471,12 +440,12 @@ int main(){
                     lexeme.name="NaN";numeric.children={std::make_shared<const BoundExpression>(lexeme)};w.start_expression=std::make_shared<const BoundExpression>(numeric);rejects([&]{encode_native_query(ranged);});
                 }
                 {
-                    NativeAnalysisRequest request;auto &q=request.query;q.native_query_version=18;q.native_analysis_only=true;q.relational=LogicalPlan{};q.native_root=1;
+                    NativeAnalysisRequest request;auto &q=request.query;q.native_analysis_only=true;q.relational=LogicalPlan{};q.native_root=1;
                     NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";input.schema={{1,"v",{TypeKind::Decimal,38,0},true}};input.infer_numeric_columns={0};
                     BoundExpression numeric{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};numeric.name="__cspark_native_analysis_numeric";numeric.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"1.250",0,{}})};input.rows={{std::make_shared<const BoundExpression>(numeric)}};
                     NativeQueryBlock b;b.inputs={input};b.joins={{1,0,0,NativeJoinKind::Inner,{}}};b.join_root=1;b.output_schema={{1,"v",{TypeKind::Decimal,38,0},true}};
                     auto c=bind_column(1,"v",input.schema,"v");BoundExpression observer{ExpressionKind::Scalar,c->type,true};observer.name="__cspark_native_analysis_expression";observer.integer=1;observer.children={c};auto observed=std::make_shared<const BoundExpression>(observer);b.projections={{"v",observed}};b.aggregation=true;b.groups={observed};q.native_blocks={b};
-                    const auto wire=encode_native_analysis(request);check(encode_native_analysis(decode_native_analysis(wire))==wire && wire.find("LEMO_NATIVE_COMPOSITION 10")!=std::string::npos);
+                    const auto wire=encode_native_analysis(request);check(encode_native_analysis(decode_native_analysis(wire))==wire && wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos);
                     rejects([&]{encode_native_query(q);});rejects([&]{validate_statement({q,{}});});rejects([&]{decode_native_query(wire);});rejects([&]{decode_statement(wire);});rejects([&]{decode_native_analysis(wire+" trailing");});
                     auto invalid_structure = request;
                     invalid_structure.query.native_root = 0;
@@ -495,35 +464,33 @@ int main(){
                     const auto resolved_wire=encode_native_query(resolved);check(encode_native_query(decode_native_query(resolved_wire))==resolved_wire);
                     result.expressions[1].id=1;rejects([&]{encode_native_analysis_result(result);});
                 }
-                auto invalid_window=windowed;invalid_window.native_query_version=9;rejects([&]{encode_native_query(invalid_window);});
+                auto invalid_window=windowed;
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].function="lag";rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].filter=ref;rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].partitions={ref};rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].start=NativeWindowBoundary::Following;rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].start_offset=1;rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].type={TypeKind::Double};rejects([&]{encode_native_query(invalid_window);});
-                auto downgraded_window=window_wire;downgraded_window.replace(0,std::string("LEMO_NATIVE_QUERY 10").size(),"LEMO_NATIVE_QUERY 9");rejects([&]{decode_native_query(downgraded_window);});
                 auto framed=windowed;auto &aggregate_window=framed.native_blocks[0].windows[0];aggregate_window.function="count";aggregate_window.arguments={left};aggregate_window.start=NativeWindowBoundary::Preceding;aggregate_window.end=NativeWindowBoundary::Following;aggregate_window.start_offset=3;aggregate_window.end_offset=2;
                 const auto framed_wire=encode_native_query(framed);check(encode_native_query(decode_native_query(framed_wire))==framed_wire);
                 invalid_window=framed;invalid_window.native_blocks[0].windows[0].end_offset=UINT64_MAX;rejects([&]{encode_native_query(invalid_window);});
                 for(const auto unit:{NativeWindowFrameUnit::Rows,NativeWindowFrameUnit::Groups}) {
-                    auto dynamic=framed;dynamic.native_query_version=19;
+                    auto dynamic=framed;
                     auto &w=dynamic.native_blocks[0].windows[0];w.frame_unit=unit;
                     w.start_offset=w.end_offset=0;w.start_expression=left;w.end_expression=left;
                     const auto wire=encode_native_query(dynamic);
                     check(encode_native_query(decode_native_query(wire))==wire);
-                    auto bad=dynamic;bad.native_query_version=18;rejects([&]{encode_native_query(bad);});
+                    auto bad=dynamic;
                     bad=dynamic;auto outside=*left;outside.relation_id=99;
                     bad.native_blocks[0].windows[0].start_expression=std::make_shared<const BoundExpression>(outside);
                     rejects([&]{encode_native_query(bad);});
                     bad=dynamic;bad.native_blocks[0].windows[0].start_expression=ref;
                     rejects([&]{encode_native_query(bad);});
                 }
-                auto extended=framed;extended.native_query_version=11;
+                auto extended=framed;
                 auto &extended_window=extended.native_blocks[0].windows[0];
                 extended_window.frame_unit=NativeWindowFrameUnit::Groups;extended_window.exclusion=NativeWindowExclusion::Ties;
-                const auto groups_wire=encode_native_query(extended);check(groups_wire.rfind("LEMO_NATIVE_QUERY 11",0)==0 && encode_native_query(decode_native_query(groups_wire))==groups_wire);
-                invalid_window=extended;invalid_window.native_query_version=10;rejects([&]{encode_native_query(invalid_window);});
+                const auto groups_wire=encode_native_query(extended);check(groups_wire.rfind("LEMO_NATIVE_QUERY ",0)==0 && encode_native_query(decode_native_query(groups_wire))==groups_wire);
                 invalid_window=extended;invalid_window.native_blocks[0].windows[0].order.clear();rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=extended;invalid_window.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Range;rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=extended;invalid_window.native_blocks[0].windows[0].exclusion=static_cast<NativeWindowExclusion>(4);rejects([&]{encode_native_query(invalid_window);});
@@ -531,7 +498,7 @@ int main(){
                 for(const auto exclusion:{NativeWindowExclusion::NoOthers,NativeWindowExclusion::CurrentRow,NativeWindowExclusion::Group,NativeWindowExclusion::Ties}){
                     extended_window.exclusion=exclusion;const auto encoded=encode_native_query(extended);check(encode_native_query(decode_native_query(encoded))==encoded);
                 }
-                auto mixed_sets=extended;mixed_sets.native_query_version=12;
+                auto mixed_sets=extended;
                 NativeQueryBlock intersect;intersect.kind=NativeQueryKind::IntersectAll;intersect.left=1;intersect.right=1;
                 intersect.output_schema=mixed_sets.native_blocks[0].output_schema;mixed_sets.native_blocks.push_back(intersect);
                 mixed_sets.native_root=2;
@@ -540,16 +507,15 @@ int main(){
                 check(encode_native_query(mixed_set_value)==mixed_set_wire && mixed_set_value.native_blocks[0].windows[0].frame_unit==NativeWindowFrameUnit::Range &&
                     mixed_set_value.native_blocks[0].windows[0].exclusion==NativeWindowExclusion::Ties);
                 for(const auto function:{"percent_rank","cume_dist"}){
-                    auto fractional=windowed;fractional.native_query_version=11;auto &fractional_block=fractional.native_blocks[0];fractional_block.windows[0].function=function;fractional_block.windows[0].type={TypeKind::Double};
+                    auto fractional=windowed;auto &fractional_block=fractional.native_blocks[0];fractional_block.windows[0].function=function;fractional_block.windows[0].type={TypeKind::Double};
                     auto fraction_reference=reference;fraction_reference.type={TypeKind::Double};fractional_block.projections.back().expression=std::make_shared<const BoundExpression>(fraction_reference);fractional_block.output_schema.back().type={TypeKind::Double};
                     const auto encoded=encode_native_query(fractional);check(encode_native_query(decode_native_query(encoded))==encoded);
-                    invalid_window=fractional;invalid_window.native_query_version=10;rejects([&]{encode_native_query(invalid_window);});
                 }
 
 
             }
 
         }
-        std::cout<<"PASS native query codecs, version boundaries, invalid descriptors and analysis isolation\n";
+        std::cout<<"PASS native query codecs, current layout, invalid descriptors and analysis isolation\n";
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }
