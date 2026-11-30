@@ -6,6 +6,7 @@ lemo_module(lemo_spark_execution
   modules/query/execution/src/command/v2/create_variable_exec.cpp
   modules/query/execution/src/script_transformation_io_schema.cpp
   modules/query/execution/src/spark_script_transformation_exec.cpp
+  modules/query/execution/src/hive/hive_script_transformation_exec.cpp
   modules/query/execution/src/codegen_support.cpp
   modules/query/execution/src/input_rdd_codegen.cpp
   modules/query/execution/src/sample_exec.cpp

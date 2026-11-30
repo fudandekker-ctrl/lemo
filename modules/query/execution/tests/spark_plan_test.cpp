@@ -8,6 +8,7 @@
 #include "lemo/catalyst/plans/expression_fields.hpp"
 #include "lemo/execution/script_transformation_io_schema.hpp"
 #include "lemo/execution/spark_script_transformation_exec.hpp"
+#include "lemo/execution/hive/hive_script_transformation_exec.hpp"
 #include "lemo/execution/objects.hpp"
 #include "lemo/execution/append_columns_exec.hpp"
 #include "lemo/execution/append_columns_with_object_exec.hpp"
@@ -1797,12 +1798,86 @@ void script_transformation_definition() {
     for (int attempt = 0; attempt < 2; ++attempt) {
         bool execution_mock = false;
         try { mock->execute(); } catch (const std::logic_error &error) {
-            execution_mock = std::string(error.what()) == "SparkScriptTransformationExec execution is not implemented (definition-only translation)";
+            execution_mock = std::string(error.what()) == "BaseScriptTransformationExec execution is not implemented (definition-only translation)";
         }
         check(execution_mock && state->rows() == 0, "execution rejects before child execution, configuration/iterator/process creation or row serde");
         bool iterator_mock = false;
         try { mock->process_iterator({}, {}); } catch (const std::logic_error &error) {
             iterator_mock = std::string(error.what()) == "SparkScriptTransformationExec processIterator is not implemented (definition-only translation)";
+        }
+        check(iterator_mock, "public override rejects without constructing fake runtime domains or returning a successful empty iterator");
+    }
+}
+void hive_script_transformation_definition() {
+    using Script = lemo::hive::execution::HiveScriptTransformationExec;
+    using Base = e::BaseScriptTransformationExec;
+    using Attributes = e::SparkPlan::Attributes;
+    static_assert(std::is_abstract_v<Base> && std::is_final_v<Script> && std::is_base_of_v<e::UnaryExecNode, Base>);
+    static_assert(std::is_base_of_v<Base, Script> && std::is_convertible_v<const Script *, const e::SparkPlan *>);
+    static_assert(std::is_same_v<decltype(std::declval<const ScriptHelperSignatureProbe &>().input_expressions_without_serde()), e::SparkPlan::Expressions>);
+    static_assert(std::is_same_v<decltype(std::declval<const ScriptHelperSignatureProbe &>().init_proc()), Base::ProcessStreams>);
+    static_assert(std::is_same_v<decltype(std::declval<const Script &>().process_iterator({}, {})), Base::RowIterator>);
+    static_assert(std::is_same_v<decltype(std::declval<const Base &>().do_execute()), e::PlanningRDD::Ptr>);
+    auto input = make<c::AttributeReference>("input", duckdb::LogicalType::INTEGER, false);
+    auto added = make<c::AttributeReference>("added", duckdb::LogicalType::VARCHAR, true);
+    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(Attributes{input}));
+    auto grouped = make<e::CoalesceExec>(1, leaf);
+    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(input, c::SortDirection::ascending())}, false, grouped);
+    const auto schema = e::ScriptTransformationIOSchema::default_io_schema();
+    auto hive_schema_fields = c::ScriptInputOutputSchema{};
+    hive_schema_fields.input_serde_class = "missing.hive.InputSerDe";
+    hive_schema_fields.output_serde_class = "missing.hive.OutputSerDe";
+    hive_schema_fields.record_reader_class = "missing.hive.Reader";
+    hive_schema_fields.record_writer_class = "missing.hive.Writer";
+    hive_schema_fields.input_serde_props = {{"k", "first"}, {"k", "last"}};
+    const auto hive_schema = e::ScriptTransformationIOSchema::apply(hive_schema_fields);
+    auto metadata_only = make<Script>("", Attributes{}, leaf, hive_schema);
+    check(metadata_only->ioschema() == hive_schema && metadata_only->ioschema().input_serde_props().size() == 2,
+        "Hive constructor retains SerDe/reader/writer names and raw duplicate properties without loading or validating runtime classes");
+    auto native_script = make<e::SparkScriptTransformationExec>("", Attributes{}, leaf, hive_schema);
+    check(!metadata_only->fast_equals(*native_script), "Hive and Spark script nodes remain distinct concrete PP types with identical fields");
+    const Attributes output{added, input, added};
+    const std::string script("raw\0script", 10);
+    auto plan = make<Script>(script, output, ordered, schema);
+    check(plan->script() == script && plan->output() == output && plan->child() == ordered && plan->ioschema() == schema,
+        "Hive script retains four source fields, raw script bytes and duplicate output identities without eager parsing or execution");
+    check(plan->expressions().size() == 3 && plan->expressions()[0] == added && plan->expressions()[1] == input && plan->expressions()[2] == added &&
+        plan->produced_attributes() == c::AttributeSet(added) && plan->references() == c::AttributeSet(input),
+        "output attributes are expression fields; producedAttributes subtracts child input by ExprId and references retain overlap");
+    check(bool(cast<c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering().empty() &&
+        bool(cast<c::UnspecifiedDistribution>(plan->required_child_distribution()[0])) && plan->required_child_ordering()[0].empty() && plan->metrics().empty(),
+        "source forwards partitioning only, with default ordering, requirements and metrics");
+    auto copy = cast<Script>(plan->clone());
+    check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->ioschema() == schema,
+        "clone retains concrete type and four-field structural identity");
+    auto changed_logical_schema = c::ScriptInputOutputSchema{}; changed_logical_schema.schema_less = true;
+    check(!make<Script>("other", output, ordered, schema)->fast_equals(*plan) &&
+        !make<Script>(script, Attributes{input, added, added}, ordered, schema)->fast_equals(*plan) &&
+        !make<Script>(script, output, leaf, schema)->fast_equals(*plan) &&
+        !make<Script>(script, output, ordered, e::ScriptTransformationIOSchema::apply(changed_logical_schema))->fast_equals(*plan),
+        "each of script/output/child/ioschema independently participates in equality");
+    auto replaced = cast<Script>(plan->with_new_children({leaf}));
+    check(replaced && replaced->child() == leaf && replaced->script() == script && replaced->output() == output && replaced->ioschema() == schema &&
+        bool(cast<c::UnknownPartitioning>(replaced->output_partitioning())), "child replacement rebuilds inherited properties and retains other fields");
+    auto mapped = cast<Script>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        return expression == added ? c::Expression::Ptr(input) : expression;
+    }));
+    check(mapped && mapped->output() == Attributes{input, input, input} && mapped->produced_attributes().empty() && mapped->script() == script,
+        "attribute expression rewriting preserves slot order and rebuilds produced attributes");
+    rejects([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return c::Literal::true_literal(); }); });
+    auto empty = make<Script>("", Attributes{}, leaf, schema);
+    check(empty->script().empty() && empty->output().empty() && empty->expressions().empty(), "empty script and output remain valid definition values");
+    auto state = make<State>(); auto probe = make<Probe>("script child", e::SparkPlan::Children{}, e::SparkPlan::Expressions{}, state);
+    auto mock = make<Script>("must not launch", Attributes{}, probe, schema);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        bool execution_mock = false;
+        try { mock->execute(); } catch (const std::logic_error &error) {
+            execution_mock = std::string(error.what()) == "BaseScriptTransformationExec execution is not implemented (definition-only translation)";
+        }
+        check(execution_mock && state->rows() == 0, "execution rejects before child execution, configuration/iterator/process creation or row serde");
+        bool iterator_mock = false;
+        try { mock->process_iterator({}, {}); } catch (const std::logic_error &error) {
+            iterator_mock = std::string(error.what()) == "HiveScriptTransformationExec processIterator is not implemented (definition-only translation)";
         }
         check(iterator_mock, "public override rejects without constructing fake runtime domains or returning a successful empty iterator");
     }
@@ -1877,6 +1952,7 @@ void run() {
     input_rdd_codegen_definition();
     sample_definition();
     script_transformation_definition();
+    hive_script_transformation_definition();
     script_io_schema_definition();
     multi_result_definition();
     explain_only_definition();

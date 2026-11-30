@@ -236,7 +236,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | StreamingLocalLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/streamingLimits.scala:124 | LimitExec | **范围外：用户明确streaming不翻译**；保留固定源身份与原核查，不计活动、未完成或验收分母；OPERATOR-StreamingLocalLimitExec |
 | WindowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala:87 | WindowExecBase | 永久 Window/分区排序合同、native Window binding、Single/完整 Hash 分区域的 ranking RDD/EP/Worker 已接通；具名网络及 PG ranking 场景通过。 普通聚合窗口的六函数/完整与前缀frame消费者源码现已接入，范围及未编译/未运行状态见[收口owner](catalyst-rules.md#optimizer-basic-sql-closure)；lag、混合frame和其他窗口域仍拒绝。 待核：完整窗口函数/frame、任意上层算子及取消恢复未核实；WindowGroupLimit 的拒绝不等于普通 Window 未实现。；OPERATOR-WindowExec |
 | WindowGroupLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowGroupLimitExec.scala:44 | UnaryExecNode | Partial/Final 节点、required distribution/ordering、WindowGroupLimit 策略及冗余阶段清理消费者已有实现。 源码新增单键直接列 ROW_NUMBER 的 typed backend、真实 Partial/Final RDD 和有序候选资格；未编译或运行。Rank/DenseRank、其它输入域及真实 Worker/恢复验收不在本批已验证范围。；OPERATOR-WindowGroupLimitExec |
-| HiveScriptTransformationExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveScriptTransformationExec.scala:50 | BaseScriptTransformationExec | **已有底座，算子主链未接**；已有ScriptTransformation逻辑节点和身份去重消费者；没有把逻辑描述算成脚本进程执行。 确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；OPERATOR-HiveScriptTransformationExec |
+| HiveScriptTransformationExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveScriptTransformationExec.scala:50 | BaseScriptTransformationExec | **四字段定义及接口已翻译，执行/helper mock**；独立于 SparkScriptTransformationExec，复用物理 IOSchema 和基类，SerDe/进程不透明瞬态签名；未安装生产策略或 Hive/JVM 运行依赖，见[定义边界](#hive-script-transformation-definition)。；OPERATOR-HiveScriptTransformationExec |
 | HiveTableScanExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveTableScanExec.scala:55 | LeafExecNode, CastSupport | **已有底座，算子主链未接**；项目有固定文件与Iceberg/Hudi目录适配；Parquet读取可承接实际文件计算子集。 确认缺口：当前BoundCatalogManager不提供Hive catalog/relation，固定Scan仅接受已绑定来源；native parquet输入显式hive_partitioning=false。未建立metastore分区/SerDe身份的等价消费者。 待核：区分Hive目录/SerDe与已支持Parquet文件；依据实际连接器接口核首域，不自动引入JVM Hive生产链。；OPERATOR-HiveTableScanExec |
 
 <details><summary>53个抽象基础类/trait（不计具体算子）</summary>
@@ -2452,7 +2452,7 @@ defaultIOSchema 保留四个空序列、四个 None 和 schemaLess=false；两�
 
 该 final 类型只含自有字符串、属性序列、Option、bool 及派生字符串 map，经独立 NativeQualification 进入规划元数据；没有外部共享控制块、规划指针、回调、加载的 SerDe/reader/writer 类或数据对象。这里只保存描述如何处理输入/输出的**配置文字**，不实现逐行 serde、值转换、脚本进程、writer thread、Hadoop/Hive 或 Task/wire 协议。
 
-本增量只完成两个脚本 PP 所需的物理 I/O schema；BaseScriptTransformationExec、SparkScriptTransformationExec、HiveScriptTransformationExec 和实际脚本执行仍未迁移，不新增执行路径或将 PP 状态改为已实现。已补 C++ 定义断言覆盖九字段/相等与复制、默认字符、重复键右偏、raw 序列与派生 map 身份区别、apply/get/contains/entries 默认语义、未知键/空值和逻辑输入快照隔离。断言未编译、未运行；脚本级文档/模块边界检查及独立静态审查报告单独交付，不外推实际文本读写或失败清理。
+本 IOSchema 增量仅描述物理元数据；后续 [Base/Spark 脚本 PP](#script-transformation-definition)及 [Hive 脚本 PP](#hive-script-transformation-definition)已分别补定义，实际脚本执行仍未迁移，不新增执行路径或据定义标注运行支持。已补 C++ 定义断言覆盖九字段/相等与复制、默认字符、重复键右偏、raw 序列与派生 map 身份区别、apply/get/contains/entries 默认语义、未知键/空值和逻辑输入快照隔离。断言未编译、未运行；脚本级文档/模块边界检查及独立静态审查报告单独交付，不外推实际文本读写或失败清理。
 
 <a id="create-variable-definition"></a>
 
@@ -2761,3 +2761,18 @@ MapElementsExec 仍待定义：其 func 源字段是 AnyRef，运行时再区分
 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增 A/B 配置相反的合法列式 child：makeCopy 原 A 允许时成功、原 A 拒绝时失败，clone/换 child 按 B 判断；验证成功/异常后恢复 B、原 Session 为空、两类复制在作用域退出后真实指标注册的归属，以及表达式变换在 B/重建在 A。[aggregate_exec_test.cpp](../../modules/query/execution/tests/aggregate_exec_test.cpp)分别覆盖四个 aggregate/Pandas PP 和 Python 指标 helper 的公开 makeCopy/clone A/B 注册；无 Session 下 eager child 替换明确拒绝，不用原 Session 指针掩盖。MergeRows 的实际大小写 resolver 用相反 A/B 配置观察三入口差异，写在 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)。旧“clone 保留 A”用例改为公开 makeCopy，另立 clone 捕获 B 的反例，不通过更改 expected 隐藏源入口差异。
 
 C++ 定义断言尚未编译/运行，资源恢复/多线程执行、非空列转行数据、所有 PP 的完整根 Session/conf 及四个自定义 PP 替换不在本修正认证范围。静态脚本检查与独立源码 review 只证明其覆盖范围，交付报告分别列出。Sort sorter/cleanup、InputAdapter 渲染与 V2 组合继续保留各自待决身份。
+
+<a id="hive-script-transformation-definition"></a>
+### HiveScriptTransformationExec（定义；执行与 SerDe helper mock）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` HiveScriptTransformationExec.scala:50–193 具体 PP 全文已核读，并核对同文件的 writer thread/IOSchema 调用边界；源测试 HiveScriptTransformationSuite 的工厂、LazySimpleSerDe cat、上游异常传播、非法脚本退出与等待进程终止、schema-less 场景已核读，未运行。原 Scala `private[hive]` 通过内部 C++ namespace/header 的可见范围适配，不引入新的 planner/外部服务调用入口；C++ 不能完全表达 Scala 包级访问控制。
+
+[节点定义](../../modules/query/execution/include/lemo/execution/hive/hive_script_transformation_exec.hpp)位于 lemo::hive::execution，真实继承现有 BaseScriptTransformationExec（UnaryExecNode），与 SparkScriptTransformationExec 保持独立类型。四个源 case 字段按顺序为 script、output、child、ioschema，无默认参数；script 字节、output 槽顺序/重复与属性身份、完整九字段物理 IOSchema 均保留，SerDe/recordReader/recordWriter 名称只作元数据，构造不加载/解析/验证运行类。output 作为普通表达式字段参与重写，必须保持 Attribute 类型；四字段均参与结构 key，clone/孩子改写/表达式改写保持原具体类型。
+
+沿基类 producedAttributes=outputSet-inputSet、outputPartitioning=child.outputPartitioning；outputOrdering、child distribution/ordering requirements 与 metrics 都保留源默认，不能顺带继承 child 的排序。所有持久字段只存受管属性 Member、string 与已有封闭 IOSchema 资格；唯一 Unary/SparkPlan 根 Trace，没有 SerDe、流、线程、JVM 对象或任意 shared_ptr 持久字段。
+
+[实现](../../modules/query/execution/src/hive/hive_script_transformation_exec.cpp)保留 source public processIterator 和 private createOutputIteratorWithSerde 的参数顺序/完整名义签名。后者的 AbstractSerDe/StructObjectInspector 仅为 shared_ptr 指向的不透明瞬态域，沿已有 Base 的 WriterThread/InputStream/Process/CircularBuffer/Configuration/RowIterator 引用域，未定义对象内容。两者均明确 mock，在 initProc、SerDe 初始化/反射、投影、迭代、writerThread.start 与任何 I/O 之前拒绝；无 serde、input-only、output-only、双 serde 分支都未实现。继承的 public doExecute 沿基类明确拒绝；其诊断名称统一为 BaseScriptTransformationExec，以正确覆盖 Spark 与 Hive 两个子类，未改变任一执行结果或新增 override。Spark 既有断言同步该基类诊断。
+
+HiveScriptTransformationWriterThread、HiveScriptIOSchema/HiveInspectors 的运行类与辅助方法未迁移。源 EOF/NoSuchElement、进程退出等待、NonFatal 错误重抛、RecordReader/Writable 复用、Thread/TaskContext 绑定、取消/资源清理尚无 native 等价实现或运行证据，不能由完整 PP 定义推定完成。没有安装 Hive strategies/Planner/Worker 路径或 JVM/Hadoop/Hive 依赖；本轮不改变[单机执行边界](../design/README.md#single-engine-execution-boundary)。
+
+[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)增加四字段独立键、真实继承/唯一根、Spark/Hive 不同类型、raw script/NUL、重复输出与 produced/references、物理属性默认、typed 表达式重写、clone/换 child、空定义值、未加载 SerDe 名称/原属性序列，以及重复执行/iterator mock 在孩子执行前拒绝的定义断言。C++ 未编译/未运行；必要的静态检查和独立源码审查单列交付，不能认证源 runtime 测试。四个自定义 PP、Sort Task 资源与 V2 组合未处理。

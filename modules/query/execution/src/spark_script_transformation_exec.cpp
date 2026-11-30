@@ -68,7 +68,7 @@ void BaseScriptTransformationExec::check_failure_and_propagate(WriterThread, std
     throw std::logic_error("BaseScriptTransformationExec checkFailureAndPropagate is not implemented (definition-only translation)");
 }
 PlanningRDD::Ptr BaseScriptTransformationExec::do_execute() const {
-    throw std::logic_error("SparkScriptTransformationExec execution is not implemented (definition-only translation)");
+    throw std::logic_error("BaseScriptTransformationExec execution is not implemented (definition-only translation)");
 }
 BaseScriptTransformationExec::RowIterator SparkScriptTransformationExec::process_iterator(RowIterator, Configuration) const {
     throw std::logic_error("SparkScriptTransformationExec processIterator is not implemented (definition-only translation)");
