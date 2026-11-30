@@ -46,6 +46,9 @@ enum class NativeQueryProjectSetPhase { BeforeGroup, BeforeWindow, AfterWindow, 
 struct NativeQueryProjectSet {
     NativeQueryGenerator generator;
     NativeQueryProjectSetPhase phase = NativeQueryProjectSetPhase::AfterWindow;
+    std::vector<NativeQueryGenerator> additional_generators; // v30: parallel, same phase; no ordinality output.
+    size_t size() const {return 1+additional_generators.size();}
+    const NativeQueryGenerator &at(size_t index) const {return index?additional_generators.at(index-1):generator;}
 };
 struct NativeQuerySample {
     Expression percentage;

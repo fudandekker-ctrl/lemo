@@ -14,7 +14,7 @@
 
 ## 查询编码
 
-NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v29。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
+NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v30。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
 
 结果 Schema 唯一由 `native_blocks[native_root - 1].output_schema` 拥有；全局来源描述不另存副本。现有校验继续要求根身份、块内投影、Schema 和类型相符。编译与 Statement 读取同一根签名，不提供旧顶层结果 Schema 回退；现有文本/Protobuf 载荷和版本不变，因为编码原本只保存块内 Schema。
 
@@ -23,6 +23,27 @@ NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询
 文本读写上限 4 MiB；RPC 与 PG C ABI 使用更窄的 512 KiB 预算。native 版本、内层版本、结果 Schema 和作用域必须相互一致；分析模板不能作为执行查询。旧 `LEMO_BOUND_PLAN`、native v1 的历史包装以及分析 magic 均不能通过生产查询解码入口。
 
 网络 `NativeQuery` 消息仅包含独立 native payload，不保留旧图/线性字段，也不能混入 SourceBinding。内部协议要求匹配构建的 frontend/master，不提供旧查询消息与新消息混用的滚动兼容保证。
+
+<a id="v30-parallel-projectset"></a>
+### v30：同层同阶段并行整数 target SRF
+
+v30/composition 22 在每个 block 的既有 project_set（含主 generator）之后、
+with_ties 之前追加 `additional_generators N`，随后顺序携 N 个既有 generator
+描述；N 为 0..31，没有 project_set 时必须为 0。至少一个 block 的 N>0 才用
+v30。原主项加额外项最多 32 个，全部共用同一 phase，不允许 target 项输出
+ordinality。v9–v29 不写新字段，原解释保留；v30 可组合既有各项已准入功能。
+
+既有 `__cspark_native_series_value` marker 的 integer/ABI slot 扩为 1..N+1，
+逐槽匹配类型；多项输出保 NULL padding 的可空性。每项参数仍沿现有受限纯
+INTEGER/BIGINT grammar、实际阶段和词法 scope 校验，不能引用另一生成槽。
+PG C ABI ProjectSet 追加 additional_generators count / additional_generator pointer，
+双方需匹配构建；缓存签名比较宽度、顺序、逐槽类型和参数结构，值重绑保原规则。
+
+PG 保同层/同阶段及 sortgroupref 实例，混合阶段、嵌套 SRF、ROWS FROM zip
+和其它函数拒绝。标准 LP 用 Generate 内部 ordinal + FullOuter Join/Coalesce
+并行合并，并由 LateralJoin 关联所属阶段输入。native AST 新路仅供分析，
+未资格执行继续拒绝，不新增 PP。机制和未运行边界见
+[LP-BOUND-100](../planning-kernel.md#bound-parallel-projectset)。
 
 <a id="v29-lateral-ordinality"></a>
 ### v29：函数 LATERAL WITH ORDINALITY

@@ -6783,6 +6783,39 @@ print(json.dumps(result))
                 ]:
                     rows,errors,_,_=client.query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')
                     assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+                parallel_target_forms=[
+                    ("SELECT generate_series(1,2) AS a,generate_series(10,12) AS b,generate_series(NULL::bigint,20) AS c",2,3),
+                    ("SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y FROM business.items a ORDER BY a.id LIMIT 3 OFFSET 1",1,3),
+                    ("SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y FROM business.items a ORDER BY x",1,2),
+                    ("SELECT generate_series(1,2) AS x,generate_series(10,12) AS y,count(*) FROM business.items GROUP BY x,y",1,0),
+                    ("SELECT generate_series(1,2) AS x,generate_series(10,12) AS y,row_number() OVER(PARTITION BY generate_series(1,2),generate_series(10,12)) FROM business.items",1,1),
+                    ("SELECT generate_series(1,2) AS x,generate_series(1,2) AS y ORDER BY 1,2",1,2),
+                    ("SELECT generate_series(1,3,0) AS x,generate_series(3,1) AS y",1,3),
+                    ("SELECT s.x,s.y FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) s",1,3),
+                ]
+                for sql,extra,phase in parallel_target_forms:
+                    wire=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
+                    assert wire.startswith('LEMO_NATIVE_QUERY 30 ') and 'additional_generators '+str(extra) in wire and 'phase '+str(phase) in wire,(sql,wire)
+                repeated_target='SELECT generate_series(1,2) AS a,generate_series(1,2) AS b'
+                assert query('SELECT pg_catalog.lemo_compile('+literal(repeated_target)+')')[0][0].startswith('LEMO_NATIVE_QUERY 22 ')
+                for sql in [
+                    'SELECT generate_series(1,2) AS a,generate_series(10,12) AS b FROM business.items GROUP BY a',
+                    'SELECT generate_series(1,generate_series(1,2)),generate_series(10,12)',
+                ]:
+                    rows,errors,_,_=client.query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')
+                    assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+                for mode in ['force_generic_plan','force_custom_plan']:
+                    query('SET plan_cache_mode='+mode);statement=('parallel_series_'+mode).encode()
+                    sql='SELECT generate_series($1::integer,a.id) AS x,generate_series(10,12) AS y FROM business.items a'
+                    client.socket.sendall(packet(b'P',statement+b'\0'+sql.encode()+b'\0'+struct.pack('!H',1)+struct.pack('!I',23))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+                    _,errors,description,_=client.read_until(b'Z');assert not errors and description,(mode,errors,description)
+                    for i,value in enumerate([1,2,None]):
+                        portal=statement+str(i).encode();raw=None if value is None else str(value).encode();encoded=struct.pack('!i',-1) if raw is None else struct.pack('!i',len(raw))+raw
+                        client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HH',0,1)+encoded+struct.pack('!H',0))+packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
+                        rows,errors,bound_description,_=client.read_until(b'Z');assert not rows and not errors and bound_description==description,(mode,value,rows,errors,bound_description,description)
+                        client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+                    query('DEALLOCATE '+statement.decode())
+                query('SET plan_cache_mode=auto')
                 ordinal_lateral_forms=[
                     "SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) WITH ORDINALITY s(v,n)",
                     "SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN generate_series(1,a.id) WITH ORDINALITY s(v,n)",
@@ -6853,7 +6886,7 @@ print(json.dumps(result))
                 try:db.execute('SELECT * FROM generate_series(1,3,0)').fetchall()
                 except duckdb.Error as error:native_probes.append({'sql':'SELECT * FROM generate_series(1,3,0)','error':str(error).splitlines()[0]})
                 else:raise AssertionError('native table generator accepted zero step')
-                (root/'extension-assessment.json').write_text(json.dumps({'extension_rejections':extension_evidence,'integer_series_results':supported,'lateral_series_normal_forms':[{'sql':sql,'derived':derived,'version':version} for sql,derived,version in lateral_series_forms],'lateral_cached_describe_modes':['force_generic_plan','force_custom_plan'],'lateral_function_acl_checked':True,'ordinal_lateral_descriptors':ordinal_lateral_forms,'ordinal_lateral_acl_checked':True,'native_probes':native_probes,'udf_results':udf_supported,'udf_rejections':rejected,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'status':'bounded integer FROM/ordinality execution verified; other admission gaps retained'},indent=2)+'\n')
+                (root/'extension-assessment.json').write_text(json.dumps({'extension_rejections':extension_evidence,'integer_series_results':supported,'lateral_series_normal_forms':[{'sql':sql,'derived':derived,'version':version} for sql,derived,version in lateral_series_forms],'lateral_cached_describe_modes':['force_generic_plan','force_custom_plan'],'lateral_function_acl_checked':True,'parallel_target_descriptors':[{'sql':sql,'additional_generators':extra,'phase':phase} for sql,extra,phase in parallel_target_forms],'ordinal_lateral_descriptors':ordinal_lateral_forms,'ordinal_lateral_acl_checked':True,'native_probes':native_probes,'udf_results':udf_supported,'udf_rejections':rejected,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'status':'bounded integer FROM/ordinality execution verified; other admission gaps retained'},indent=2)+'\n')
                 print('PASS recursive CTE/SRF/UDF assessment: '+str(len(extension_evidence)+len(rejected))+' rejected shapes, '+str(len(supported))+' integer-series results, no volatile side effect',flush=True)
             print('PASS immutable inlineable SQL UDF execution, cached replacement/ACL, no volatile side effect',flush=True)
             return

@@ -37,6 +37,19 @@ inline NativeQuery row_project_set_query_fixture(NativeQueryProjectSetPhase phas
     block.projections={{"v",series}};block.output_schema={{1,"v",type,false}};
     return query;
 }
+inline NativeQuery parallel_project_set_query_fixture(NativeQueryProjectSetPhase phase=NativeQueryProjectSetPhase::AfterWindow) {
+    auto query=row_project_set_query_fixture(phase,{TypeKind::Integer});query.native_query_version=30;
+    auto &block=query.native_blocks[0];
+    block.project_set->additional_generators={
+        {{TypeKind::BigInt},integer_expression(10),integer_expression(12),integer_expression(1),false},
+        {{TypeKind::BigInt},null_expression({TypeKind::BigInt}),integer_expression(20),integer_expression(1),false}};
+    block.projections.clear();block.output_schema.clear();
+    for(size_t slot=0;slot<block.project_set->size();++slot){const auto type=block.project_set->at(slot).type;
+        BoundExpression marker{ExpressionKind::Scalar,type,true};marker.name="__cspark_native_series_value";marker.integer=int64_t(slot+1);
+        const auto name="v"+std::to_string(slot+1);block.projections.push_back({name,std::make_shared<const BoundExpression>(marker)});block.output_schema.push_back({uint32_t(slot+1),name,type,true});
+    }
+    return query;
+}
 inline NativeQuery ordinal_lateral_query_fixture(bool left=false,DataType type={TypeKind::BigInt}) {
     auto query=scan_query_fixture("ordinal_source",TableDefinition({},{{1,"k",type,true}}));query.native_query_version=29;
     auto &block=query.native_blocks[0];const auto key=bind_column(1,"s",block.inputs[0].schema,"k");

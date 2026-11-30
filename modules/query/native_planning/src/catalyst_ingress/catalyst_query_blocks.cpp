@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/coalesce.hpp"
 #include "../shared/native_sample.hpp"
 #include <duckdb/common/random_engine.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -217,7 +218,8 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
 
 c::LogicalPlan::Ptr Builder::project_set(const NativeQueryProjectSet &set,const c::LogicalPlan::Ptr &child) {
     auto access=execution::CurrentAccess::get();
-    require(!series_slot_ && !set.generator.ordinality,"Catalyst ingress ProjectSet requires one non-ordinal series per owner");
+    if(!set.additional_generators.empty())return parallel_project_set(set,child);
+    require(series_slots_.empty() && !set.generator.ordinality,"Catalyst ingress ProjectSet requires one non-ordinal series per owner");
     const auto input=child->output();CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
     c::Expression::Children arguments;
     for(const auto &descriptor:{set.generator.start,set.generator.end,set.generator.step}) {
@@ -234,15 +236,69 @@ c::LogicalPlan::Ptr Builder::project_set(const NativeQueryProjectSet &set,const 
     consume_entries(3);
     c::LogicalPlan::Ptr result=c::NodeFactory<c::Generate>::make(access,generator,std::vector<int32_t>{},false,
         std::optional<std::string>{},c::LogicalPlan::Attributes{generated},child);
-    series_slot_=generated;
+    series_slots_={generated};
     if(set.generator.type==DataType{TypeKind::Integer}) {
         const auto converted=CatalystExpressionCompiler(connection_,c::AttributeSeq(result->output())).bind_cast(
             c::NodeFactory<c::Cast>::make(access,generated,d::LogicalType::INTEGER));
         const auto alias=c::NodeFactory<c::Alias>::make(access,converted,"__native_series_integer");
         c::Project::ProjectList outputs(input.begin(),input.end());outputs.push_back(alias);
-        consume_entries(3);result=c::NodeFactory<c::Project>::make(access,std::move(outputs),result);series_slot_=alias->to_attribute();
+        consume_entries(3);result=c::NodeFactory<c::Project>::make(access,std::move(outputs),result);series_slots_={alias->to_attribute()};
     } else require(set.generator.type==DataType{TypeKind::BigInt},"Catalyst ingress ProjectSet result domain");
     return result;
+}
+
+c::LogicalPlan::Ptr Builder::parallel_project_set(const NativeQueryProjectSet &set,const c::LogicalPlan::Ptr &child) {
+    auto access=execution::CurrentAccess::get();
+    require(series_slots_.empty() && set.size()>1 && set.size()<=32,"Catalyst parallel ProjectSet dimensions");
+    const auto input=child->output();CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
+    c::LogicalPlan::Ptr zipped;c::Expression::Ptr ordinal;
+    c::LogicalPlan::Attributes values;
+    for(size_t slot=0;slot<set.size();++slot) {
+        const auto &description=set.at(slot);require(!description.ordinality,"target SRF cannot expose ordinality");
+        c::Expression::Children arguments;
+        for(const auto &descriptor:{description.start,description.end,description.step}) {
+            auto argument=scalar(descriptor,input);
+            require(!argument->type_annotations() && (argument->data_type()==d::LogicalType::INTEGER || argument->data_type()==d::LogicalType::BIGINT),"parallel ProjectSet arguments require actual INTEGER/BIGINT");
+            if(argument->data_type()!=d::LogicalType::BIGINT)argument=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,argument,d::LogicalType::BIGINT));
+            argument=argument->transform_down([&](const c::Expression::Ptr &value)->std::optional<c::Expression::Ptr>{
+                if(const auto field=access.cast<const c::Attribute>(value)){
+                    require(std::any_of(input.begin(),input.end(),[&](const auto &visible){return visible->expr_id()==field->expr_id();}),"parallel ProjectSet escapes actual phase input");
+                    return c::NodeFactory<c::OuterReference>::make(access,field);
+                }
+                return {};
+            });
+            arguments.push_back(argument);consume_entries(3);
+        }
+        const auto generator=bind_integer_series_generator(connection_,std::move(arguments),true);
+        const auto value=c::NodeFactory<c::AttributeReference>::make(access,"__native_parallel_value_"+std::to_string(slot),d::LogicalType::BIGINT,false);
+        const auto position=c::NodeFactory<c::AttributeReference>::make(access,"__native_parallel_ordinal_"+std::to_string(slot),d::LogicalType::BIGINT,false);
+        c::LogicalPlan::Ptr branch=c::NodeFactory<c::Generate>::make(access,generator,std::vector<int32_t>{},false,std::optional<std::string>{},c::LogicalPlan::Attributes{value,position},c::NodeFactory<c::OneRowRelation>::make(access));
+        if(!zipped){zipped=branch;ordinal=position;values.push_back(value);}
+        else{
+            auto visible=zipped->output();const auto right=branch->output();visible.insert(visible.end(),right.begin(),right.end());
+            const auto condition=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_comparison(c::NodeFactory<c::EqualTo>::make(access,ordinal,position));
+            zipped=c::NodeFactory<c::Join>::make(access,zipped,branch,c::JoinType::parse("full"),condition);
+            const auto joined=zipped->output();
+            const auto field=[&](const c::AttributePtr &original){for(const auto &candidate:joined)if(candidate->expr_id()==original->expr_id())return candidate;throw std::invalid_argument("parallel ProjectSet lost join field");};
+            c::Project::ProjectList outputs;
+            for(auto &old:values){old=field(old);outputs.push_back(old);}values.push_back(field(value));outputs.push_back(values.back());
+            const auto prior=access.cast<const c::Attribute>(ordinal);require(bool(prior),"parallel ordinal must be materialized");
+            const auto merged=c::NodeFactory<c::Alias>::make(access,c::NodeFactory<c::Coalesce>::make(access,c::Expression::Children{field(prior),field(position)}),"__native_parallel_position");
+            outputs.push_back(merged);ordinal=merged->to_attribute();zipped=c::NodeFactory<c::Project>::make(access,std::move(outputs),zipped);
+        }
+        consume_entries(12);
+    }
+    // FullOuter owns NULL padding. Public INTEGER conversions occur afterwards.
+    c::Project::ProjectList outputs;
+    for(size_t slot=0;slot<values.size();++slot){c::Expression::Ptr value=values[slot];
+        if(set.at(slot).type==DataType{TypeKind::Integer})value=CatalystExpressionCompiler(connection_,c::AttributeSeq(zipped->output())).bind_cast(c::NodeFactory<c::Cast>::make(access,value,d::LogicalType::INTEGER));
+        const auto alias=c::NodeFactory<c::Alias>::make(access,value,"__native_parallel_result_"+std::to_string(slot));outputs.push_back(alias);series_slots_.push_back(alias->to_attribute());consume_entries(3);
+    }
+    zipped=c::NodeFactory<c::Project>::make(access,std::move(outputs),zipped);
+    auto eligible=input;for(const auto &scope:outer_)eligible.insert(eligible.end(),scope.visible.begin(),scope.visible.end());
+    const auto captures=native_read_detail::lateral_captures(zipped,eligible,input);
+    consume_entries(3);
+    return c::NodeFactory<c::LateralJoin>::make(access,child,c::NodeFactory<c::LateralSubquery>::make(access,zipped,captures),c::JoinType::parse("inner"),std::optional<c::Expression::Ptr>{});
 }
 
 c::LogicalPlan::Ptr Builder::ordered_project_set(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {

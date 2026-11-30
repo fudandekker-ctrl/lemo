@@ -753,6 +753,21 @@ int main(){
             generator.ordinality=0;Handle mode(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!mode,"nonordinal raw lateral generator accepted");generator.ordinality=1;
             fields[1].type=5;Handle bad_schema(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!bad_schema,"non-BIGINT ordinal ABI schema accepted");
         }
+        {
+            LemoPgExpr one{LEMO_PG_INTEGER,5,0,0,0,"1",nullptr},big{LEMO_PG_INTEGER,0,0,0,0,"10",nullptr};
+            LemoPgNativeGenerator generator{5,&one,&id,&one,0},extra{0,&big,&big,&big,0};LemoPgNativeProjectSet set{generator,2,1,&extra};
+            LemoPgExpr first{LEMO_PG_SCALAR,5,0,1,0,"__cspark_native_series_value",nullptr},second{LEMO_PG_SCALAR,0,0,2,0,"__cspark_native_series_value",nullptr};
+            LemoPgNativeInput input{};input.source=1;input.alias="s";input.fields=source_fields.size();input.schema=source_fields.data();LemoPgNativeJoin leaf{};leaf.source=1;
+            LemoPgField fields[]={{1,5,0,0,1,"v"},{2,0,0,0,1,"w"}};LemoPgOutput outputs[]={{"v",&first},{"w",&second}};
+            LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=2;block.schema=fields;block.target=outputs;block.project_set=&set;
+            LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);const std::string wire=lemo_pg_plan_wire(adapted.get());
+            const auto decoded=decode_native_query(wire);check(decoded.native_query_version==30 && decoded.native_blocks[0].project_set->size()==2 && decoded.native_blocks[0].projections[1].expression->integer==2 && decoded.native_blocks[0].projections[1].expression->nullable,"parallel ABI retains slot identity, version and padding NULLs");
+            big.value="20";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),"parallel control value rebind changed signature");
+            second.slot=3;Handle bad_slot(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!bad_slot,"out-of-range parallel marker accepted");second.slot=2;
+            extra.ordinality=1;Handle ordinal(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!ordinal,"target parallel ordinal mode accepted");extra.ordinality=0;
+            set.additional_generator=nullptr;Handle missing(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!missing,"parallel ABI missing array accepted");
+        }
         LemoPgExpr count_reference{};count_reference.kind=LEMO_PG_NATIVE_AGGREGATE;count_reference.type=0;count_reference.slot=1;
         LemoPgNativeAggregate count{};count.function="count_star";count.type=0;
         LemoPgOutput grouped_output[]={{"n",&count_reference},{"id",&id}};

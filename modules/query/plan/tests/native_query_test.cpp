@@ -50,6 +50,17 @@ int main(){
             from.native_blocks[0].inputs[0].generator=from.native_blocks[0].project_set->generator;
             rejects([&]{encode_native_query(from);}); // v28 does not widen the separate FROM generator domain.
         }
+        for(auto phase:{NativeQueryProjectSetPhase::BeforeGroup,NativeQueryProjectSetPhase::BeforeWindow,NativeQueryProjectSetPhase::AfterWindow,NativeQueryProjectSetPhase::AfterOrder}) {
+            auto query=test::parallel_project_set_query_fixture(phase);const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
+            check(decoded.native_query_version==30 && decoded.native_blocks[0].project_set->size()==3 && encode_native_query(decoded)==wire);
+            auto old=query;old.native_query_version=29;rejects([&]{encode_native_query(old);});
+            auto absent=query;absent.native_blocks[0].project_set->additional_generators.clear();rejects([&]{encode_native_query(absent);});
+            auto marker=query;auto bad=std::make_shared<BoundExpression>(*marker.native_blocks[0].projections[1].expression);bad->integer=4;marker.native_blocks[0].projections[1].expression=bad;rejects([&]{encode_native_query(marker);});
+            auto type=query;auto wrong=std::make_shared<BoundExpression>(*type.native_blocks[0].projections[1].expression);wrong->type={TypeKind::Integer};type.native_blocks[0].projections[1].expression=wrong;type.native_blocks[0].output_schema[1].type=wrong->type;rejects([&]{encode_native_query(type);});
+            auto ordinal=query;ordinal.native_blocks[0].project_set->additional_generators[0].ordinality=true;rejects([&]{encode_native_query(ordinal);});
+            auto analysis=query;analysis.native_analysis_only=true;check(decode_native_analysis(encode_native_analysis({analysis})).query.native_query_version==30);
+            auto forged=query;forged.native_blocks[0].project_set->additional_generators[0].end=bind_column(2,"bad",forged.native_blocks[0].inputs[0].schema,"k");rejects([&]{encode_native_query(forged);});
+        }
         for(bool left:{false,true}) {
             auto query=test::lateral_row_project_set_query_fixture(left);check(decode_native_query(encode_native_query(query)).native_query_version==28);
             query.native_blocks[1].inputs[1].lateral=false;rejects([&]{encode_native_query(query);});

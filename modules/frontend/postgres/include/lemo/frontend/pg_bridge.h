@@ -45,6 +45,8 @@ typedef struct LemoPgNativeGenerator {
 typedef struct LemoPgNativeProjectSet {
     LemoPgNativeGenerator generator;
     uint32_t phase; /* 0 before group, 1 before window, 2 after window, 3 after order/distinct. */
+    uint32_t additional_generators; /* v30: remaining parallel calls, same phase. */
+    const LemoPgNativeGenerator *additional_generator;
 } LemoPgNativeProjectSet;
 typedef struct LemoPgNativeSample {
     uint32_t method; /* 1 = fixed BERNOULLI; all other methods rejected. */

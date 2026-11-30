@@ -241,13 +241,14 @@ typedef struct QueryScope {
 
 typedef struct NativeSubLinkScope {SubLink *link;QueryScope *scope;} NativeSubLinkScope;
 typedef struct NativeObservation {Node *node;const LemoPgExpr *semantic;uint32 id;LemoPgField field;bool public_type;const char *kernel_type;} NativeObservation;
+typedef struct NativeSeriesItem {FuncExpr *series;Index sortgroupref;List *occurrences;} NativeSeriesItem;
 typedef struct PlanContext {
     int relation_ids[257],sources,entries;
     QueryScope *scope;
     ParamListInfo params;
     bool validating;
     bool native_range_numeric,native_analysis,native_values_cells,native_lexical_analysis,native_generator_args,native_sample_args;
-    FuncExpr *native_series_node;
+    List *native_series_nodes;
     QueryScope *native_test_scope;
     QueryScope *native_values_probe_scope;
     QueryScope *native_set_probe_scope;
@@ -358,8 +359,11 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
     if(lemo_pg_integer_series(node)){
         RangeTblFunction descriptor={0};descriptor.funcexpr=node;descriptor.funccolcount=1;(void)integer_series_call_mode(&descriptor,true);
         out=palloc0(sizeof(*out));out->type=owned_type(exprType(node));
-        if(!context->native_series_node || !equal(node,context->native_series_node))lemo_pg_unsupported("native target generator identity");
-        out->kind=LEMO_PG_SCALAR;out->slot=1;out->value="__cspark_native_series_value";return out;
+        uint32 slot=0,index=0;ListCell *cell;
+        foreach(cell,context->native_series_nodes){++index;NativeSeriesItem *item=lfirst(cell);if(list_member_ptr(item->occurrences,node)){slot=index;break;}}
+        if(!slot){index=0;foreach(cell,context->native_series_nodes){++index;NativeSeriesItem *item=lfirst(cell);if(equal(node,item->series)){if(slot)lemo_pg_unsupported("ambiguous target generator identity");slot=index;}}}
+        if(!slot)lemo_pg_unsupported("native target generator identity");
+        out->kind=LEMO_PG_SCALAR;out->slot=slot;out->value="__cspark_native_series_value";return out;
     }
     if(IsA(node,SubPlan))native_unsupported("retired_planned_expression","native Query expressions cannot contain PG SubPlans");
     if(IsA(node,SubLink)){
@@ -1481,28 +1485,50 @@ static void native_values_input(RangeTblEntry *r,PlanContext *context,LemoPgNati
 static bool native_series_reference(List *clauses,List *targets){
     ListCell *cell;foreach(cell,clauses)if(expression_returns_set(get_sortgroupclause_expr(lfirst_node(SortGroupClause,cell),targets)))return true;return false;
 }
-typedef struct NativeTargetSeries {FuncExpr *series;Index sortgroupref,current_ref;} NativeTargetSeries;
+typedef struct NativeTargetSeries {List *items;Index current_ref;} NativeTargetSeries;
 static bool native_collect_target_series(Node *node,void *opaque){
     NativeTargetSeries *context=opaque;if(!node || IsA(node,Query))return false;check_stack_depth();
     if(lemo_pg_integer_series(node)){
-        RangeTblFunction entry={0};entry.funcexpr=node;entry.funccolcount=1;FuncExpr *series=integer_series_call_mode(&entry,true);
-        /* PG split_pathtarget_at_srfs interns equal SRFs only when their
-         * sortgrouprefs agree or at least one side has no annotation. */
-        if(context->series && (!equal(context->series,series) || (context->sortgroupref && context->current_ref && context->sortgroupref!=context->current_ref)))native_unsupported("unsupported_set_function","multiple target generators unsupported");
-        context->series=series;if(context->current_ref)context->sortgroupref=context->current_ref;return false;
+        RangeTblFunction entry={0};entry.funcexpr=node;entry.funccolcount=1;FuncExpr *series=integer_series_call_mode(&entry,true);ListCell *cell;
+        foreach(cell,context->items){NativeSeriesItem *item=lfirst(cell);
+            if(equal(item->series,series) && (!item->sortgroupref || !context->current_ref || item->sortgroupref==context->current_ref)){
+                if(context->current_ref)item->sortgroupref=context->current_ref;item->occurrences=lappend(item->occurrences,node);return false;
+            }
+        }
+        if(list_length(context->items)>=32)native_unsupported("unsupported_set_function","too many parallel target generators");
+        NativeSeriesItem *item=palloc0(sizeof(*item));item->series=series;item->sortgroupref=context->current_ref;item->occurrences=list_make1(node);context->items=lappend(context->items,item);return false;
     }
     if(IsA(node,FuncExpr) && ((FuncExpr *)node)->funcretset)native_unsupported("unsupported_set_function","target generator requires integer series");
     Index saved=context->current_ref;context->current_ref=0;bool result=expression_tree_walker(node,native_collect_target_series,opaque);context->current_ref=saved;return result;
 }
-static FuncExpr *native_target_series(Query *query,uint32 *phase){
+static bool native_contains_series(Node *node,void *opaque){
+    if(!node || IsA(node,Query))return false;check_stack_depth();
+    if(equal(node,((NativeSeriesItem *)opaque)->series))return true;
+    return expression_tree_walker(node,native_contains_series,opaque);
+}
+static bool native_series_in_clauses(List *clauses,List *targets,NativeSeriesItem *item){
+    ListCell *cell;foreach(cell,clauses){SortGroupClause *clause=lfirst_node(SortGroupClause,cell);
+        if(item->sortgroupref && clause->tleSortGroupRef!=item->sortgroupref)continue;
+        if(native_contains_series(get_sortgroupclause_expr(clause,targets),item))return true;
+    }return false;
+}
+static List *native_target_series(Query *query,uint32 *phase){
     NativeTargetSeries collected={0};ListCell *cell;*phase=3;
-    foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);collected.current_ref=target->ressortgroupref;native_collect_target_series((Node *)target->expr,&collected);}
-    FuncExpr *series=collected.series;
-    if(!series){if(query->hasTargetSRFs)native_unsupported("unsupported_set_function","target generator requires a single integer series");return NULL;}
-    if(native_series_reference(query->groupClause,query->targetList)){*phase=0;return series;}
-    foreach(cell,query->windowClause){WindowClause *window=lfirst(cell);if(native_series_reference(window->partitionClause,query->targetList) || native_series_reference(window->orderClause,query->targetList)){*phase=1;return series;}}
-    if((query->distinctClause && (!query->hasDistinctOn || !query->sortClause)) || native_series_reference(query->distinctClause,query->targetList) || native_series_reference(query->sortClause,query->targetList))*phase=2;
-    return series;
+    foreach(cell,query->targetList){TargetEntry *target=lfirst_node(TargetEntry,cell);collected.current_ref=target->ressortgroupref;native_collect_target_series((Node *)target->expr,&collected);}
+    if(!collected.items){if(query->hasTargetSRFs)native_unsupported("unsupported_set_function","target generator requires integer series");return NIL;}
+    bool first=true;
+    foreach(cell,collected.items){NativeSeriesItem *item=lfirst(cell);uint32 actual=3;ListCell *windowcell;
+        if(native_series_in_clauses(query->groupClause,query->targetList,item))actual=0;
+        else{
+            foreach(windowcell,query->windowClause){WindowClause *window=lfirst(windowcell);
+                if(native_series_in_clauses(window->partitionClause,query->targetList,item) || native_series_in_clauses(window->orderClause,query->targetList,item)){actual=1;break;}
+            }
+            if(actual==3 && ((query->distinctClause && (!query->hasDistinctOn || !query->sortClause)) || native_series_reference(query->distinctClause,query->targetList) || native_series_reference(query->sortClause,query->targetList)))actual=2;
+        }
+        if(!first && actual!=*phase)native_unsupported("unsupported_set_function","parallel target generators require one shared phase");
+        *phase=actual;first=false;
+    }
+    return collected.items;
 }
 static LemoPgNativeGenerator *native_generator_value(FuncExpr *function,PlanContext *context,bool ordinality){
     LemoPgNativeGenerator *value=palloc0(sizeof(*value));value->type=owned_type(function->funcresulttype);value->ordinality=ordinality;
@@ -1611,7 +1637,7 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
     foreach(cell,scope->native_sublinks)native_scope_value(((NativeSubLinkScope *)lfirst(cell))->scope,build);
     for(int i=1;i<=list_length(q->rtable);++i)if(scope->children[i])native_scope_value(scope->children[i],build);
     LemoPgNativeBlock block;memset(&block,0,sizeof(block));
-    FuncExpr *saved_series=context->native_series_node;uint32 series_phase=3;context->native_series_node=native_target_series(q,&series_phase);
+    List *saved_series=context->native_series_nodes;uint32 series_phase=3;context->native_series_nodes=native_target_series(q,&series_phase);
     int saved[257];memcpy(saved,context->relation_ids,sizeof(saved));QueryScope *saved_scope=context->scope;context->scope=scope;memset(context->relation_ids,0,sizeof(context->relation_ids));
     LemoPgNativeWindow *saved_windows=context->native_windows;List *saved_window_nodes=context->native_window_nodes;uint32 saved_window_count=context->native_window_count;
     LemoPgNativeAggregate *saved_aggregates=context->native_aggregates;List *saved_aggregate_nodes=context->native_aggregate_nodes;uint32 saved_aggregate_count=context->native_aggregate_count,saved_aggregate_capacity=context->native_aggregate_capacity;
@@ -1661,7 +1687,10 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
             }
             else {a->query=scope->children[index]->native_id;a->fields=build->blocks[a->query-1].outputs;a->schema=build->blocks[a->query-1].schema;}++slot;}
         block.inputs=inputs;block.input=in;block.schema=native_target_fields(q,&block.outputs,context->native_analysis);block.aggregation=q->hasAggs || q->groupClause || q->groupingSets || q->havingQual;block.distinct=q->distinctClause!=NIL && !q->hasDistinctOn;block.materialized=scope->native_materialized;
-        if(context->native_series_node){LemoPgNativeProjectSet *set=palloc0(sizeof(*set));set->generator=*native_generator_value(context->native_series_node,context,false);set->phase=series_phase;block.project_set=set;}
+        if(context->native_series_nodes){LemoPgNativeProjectSet *set=palloc0(sizeof(*set));ListCell *seriescell;uint32 index=0;
+            set->additional_generators=list_length(context->native_series_nodes)-1;LemoPgNativeGenerator *extra=palloc0(sizeof(*extra)*set->additional_generators);set->additional_generator=extra;
+            foreach(seriescell,context->native_series_nodes){NativeSeriesItem *item=lfirst(seriescell);LemoPgNativeGenerator value=*native_generator_value(item->series,context,false);if(!index)set->generator=value;else extra[index-1]=value;++index;}
+            set->phase=series_phase;block.project_set=set;}
         LemoPgOutput *targets=palloc0(sizeof(*targets)*block.outputs);slot=0;
         foreach(cell,q->targetList){TargetEntry *entry=lfirst_node(TargetEntry,cell);if(entry->resjunk)continue;targets[slot].name=psprintf("__pg_col_%u",slot+1);targets[slot++].expression=owned_expr((Node *)entry->expr,context,0);}block.target=targets;
         if(inputs){unsigned leaves=0;foreach(cell,q->jointree->fromlist)leaves+=native_from_count(lfirst(cell),0);if(leaves!=inputs)native_unsupported("unsupported_from","native scoped Join leaf coverage");LemoPgNativeJoin *joins=palloc0(sizeof(*joins)*(2*inputs-1));block.join_root=native_from_list(q->jointree,context,joins,&block.joins);block.join=joins;}
@@ -1687,7 +1716,7 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
     context->native_windows=saved_windows;context->native_window_nodes=saved_window_nodes;context->native_window_count=saved_window_count;
     lemo_pg_startup_phase("frontend.aggregate_used",lemo_pg_startup_clock_ns(),context->native_aggregate_count,sizeof(LemoPgNativeAggregate));
     context->native_aggregates=saved_aggregates;context->native_aggregate_nodes=saved_aggregate_nodes;context->native_aggregate_count=saved_aggregate_count;context->native_aggregate_capacity=saved_aggregate_capacity;
-    context->native_series_node=saved_series;context->scope=saved_scope;memcpy(context->relation_ids,saved,sizeof(saved));return scope->native_id;
+    context->native_series_nodes=saved_series;context->scope=saved_scope;memcpy(context->relation_ids,saved,sizeof(saved));return scope->native_id;
 }
 static bool native_needs_lexical_graph(QueryScope *scope,List **seen){
     if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);if(scope->native_sublinks || scope->native_materialized || scope->native_recursive)return true;ListCell *cell;

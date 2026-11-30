@@ -44,6 +44,7 @@ private:
     c::LogicalPlan::Ptr lateral_ordinal_series(const NativeQueryInput &,const c::LogicalPlan::Attributes &);
     c::LogicalPlan::Ptr project_set(const NativeQueryProjectSet &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr expression_slice(const NativeQueryBlock &,const c::LogicalPlan::Ptr &);
+    c::LogicalPlan::Ptr parallel_project_set(const NativeQueryProjectSet &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr ordered_project_set(const NativeQueryBlock &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const;
     c::LogicalPlan::Ptr align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan);
@@ -95,7 +96,7 @@ private:
     // Construction-local identities of AfterOrder keys materialized before
     // expansion. These are real Project fields, never cached values or names.
     std::vector<std::pair<Expression,c::AttributePtr>> materialized_terminal_keys_;
-    c::AttributePtr series_slot_;
+    c::LogicalPlan::Attributes series_slots_;
     c::LogicalPlan::Attributes window_slots_;
     std::set<size_t> aggregate_window_slots_;
 };
