@@ -6,6 +6,14 @@ from test_pg_custom_scan import packet
 
 def run_window_values(*, assert_composition, client, db, distributed_explain, execute_native,
                       explain_native, literal, native_advanced_check, native_files, query, root, window_source_file):
+    # Descriptor-only: safe user-frame controls do not replace the native
+    # offset-only Lead/Lag frame or create another initialization stage.
+    for unit in ('ROWS', 'GROUPS'):
+        for function in ('LEAD', 'LAG'):
+            for start, end in [('2', '9223372036854775807'), ('COALESCE(2::bigint,0)', '3::bigint')]:
+                body=('SELECT '+function+'(amount) OVER (ORDER BY user_id '+unit+
+                      ' BETWEEN '+start+' PRECEDING AND '+end+' FOLLOWING) FROM business.native_values')
+                assert_composition(query('SELECT lemo_compile('+literal(body)+')')[0][0])
     single_source = 'SELECT user_id,amount,0 AS branch FROM business.native_values'
     two_sources = single_source + ' UNION ALL SELECT user_id,amount,1 AS branch FROM business.native_values'
     constant_branch = ' UNION ALL SELECT 42::BIGINT,0::BIGINT,2'

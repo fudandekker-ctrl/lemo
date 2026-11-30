@@ -714,7 +714,7 @@ HAVING 沿 Aggregate 输出绑定；key-only 分组、未公开引用的聚合�
 | PG 调用 | 直接标准映射及输出 | 必须保留的 PG 控制合同 |
 |---|---|---|
 | nth_value(value, offset) | 正 int4 Literal 用已有 NthValue 原生绑定；结果继承 value 类型/注释 | offset 按当前行求值，NULL 结果为 NULL，非正值是运行错误；value 取目标 frame 行；仍需特殊帧后续接入 |
-| lead/lag(value [, offset [, default]]) | 可表示 int4 Literal（省略为 1）用已有 Lead/Lag；default 省略为同类型 NULL，保原生 offset 专用 frame | offset 可逐行/NULL；default 仅目标越界才求值；取值不受用户 frame 影响，但 PG 帧偏移初始化/NULL/负值检查不能删；该初始化域仍待接，Lag INT_MIN 不强做 int4 取反 |
+| lead/lag(value [, offset [, default]]) | 可表示 int4 Literal（省略为 1）用已有 Lead/Lag；default 省略为同类型 NULL，保原生 offset 专用 frame | offset 可逐行/NULL；default 仅目标越界才求值；取值不受用户 frame 影响，但 PG 帧偏移初始化/NULL/负值检查不能删；安全常量 ROWS/GROUPS 后继见 LP-BOUND-108，一般初始化仍待接，Lag INT_MIN 不强做 int4 取反 |
 | ntile(buckets) | 正 int4 Literal 用已有 NTile，native BIGINT 结果经标准 Project/Cast 导出 PG INTEGER | buckets 在 PG 分区状态尚未初始化时读取，NULL 当行返回 NULL且后续仍可尝试初始化，非正值是运行错误；不受用户 frame 影响 |
 
 实读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
@@ -835,7 +835,7 @@ C++ 转换替代真实 kernel。随后复用[静态 ROWS](#bound-static-rows-win
 正/负 BIGINT Literal 与原生空帧标记，两个边界按 lower/upper 顺序准备。
 本项初始只处理上述字面量/Cast，未接一般控制；原生 total 常量函数/计算后继见
 [LP-BOUND-89](#bound-total-constant-frame)。ROWS NULL、未证明安全的 Cast、非整数域、
-动态/可抛错控制继续拒绝，导航的帧偏移初始化拒绝保持原样。
+动态/可抛错控制继续拒绝，导航安全常量控制后继见 [LP-BOUND-108](#bound-navigation-constant-frame)，一般初始化仍拒绝。
 
 核读固定 Spark 4.0.1 windowExpressions.scala 的 foldable frame/RowFrame 合同；
 BIGINT 和逆序空帧仍为 LP-BOUND-21 已记录的原生差异。PG window.sql 的 ROWS
@@ -4046,6 +4046,32 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 复杂 owner/volatile/多列、完整类型与优化执行仍未闭合，不据此关闭父问题。
 
 <a id="bound-pg-lp-gaps"></a>
+<a id="bound-navigation-constant-frame"></a>
+#### Lead/Lag 的无可观察效果帧控制（LP-BOUND-108，源码已接，运行未验）
+
+原入口一概拒绝 navigation 的帧偏移。现复用 LP-BOUND-89 的原生常量证明，
+准入 ROWS/GROUPS 的非负、非 NULL 固定计数、范围安全整数 Cast 与原生证明为
+foldable/consistent/非 volatile/不抛错的常量树；两端各自检查，保 signed BIGINT 域。
+GROUPS 偏移须有 ORDER，原帧边界结构也校验。不具这些证明的动态、NULL、负值、
+可抛错控制以及 RANGE/calendar 初始化继续拒绝，不能删掉其求值或错误事实。
+
+控制通过同一真实 native Binder/evaluator 认证后没有剩余可观察初始化效果。
+仅 Lead/Lag 取值可忽略用户 frame，LP 保其标准 offset-only required frame；不附加
+无用途的 Window/DenseRank、不新增初始化节点、协议/版本、阶段或 PP。
+
+已核读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
+Lead/Lag/FrameLessOffsetWindowFunction 合同及现有 native 适配；其专用帧保留。
+PG 17.4 nodeWindowAgg.c 在首轮 WindowAgg 中计算 start/endOffset，检查 NULL 和负值，
+因此不能因函数忽略帧而抹去一般控制的初始化。固定 DuckDB 2.0.0
+bind_window_expression.cpp 绑定真实边界，window_executor.cpp 注册 StartExpr/EndExpr
+求值；本项仅采用共同无错误、无副作用的常量域，不移植任何执行器或状态机。
+采用的是已有常量资格服务，未核读全部导航/窗口执行路径，运行语义未认证。
+
+新增两函数×两单位×空/非空输入×两控制载体的 codec→LP 与单 Window/required-frame
+断言源码，动态字段与 abs(INT64_MIN) 拒绝；既有 NULL/负数拒绝断言改为实际资格
+错误位置。PG 描述加入固定/COALESCE/显式 Cast 及 BIGINT 极值。依用户要求未编译、
+准备依赖、运行测试或 SQL；一般初始化、剩余帧/类型/组合及执行仍留 LP-BOUND-09/10。
+
 <a id="bound-ordinal-ancestor"></a>
 #### Ordinal LATERAL 的祖先字段（LP-BOUND-107，源码已接，运行未验）
 
@@ -4121,10 +4147,11 @@ PG 描述断言源码已补；原拒绝断言改为对应属性接线断言。�
 | LP-BOUND-06 | 部分接线；完整递归域与执行仍缺 | 物化定义见 LP-BOUND-16，无自引用关键字见 LP-BOUND-58，v26 单自引用 ALL/DISTINCT 标准 Loop 接线见 LP-BOUND-95 | 保 SEARCH/CYCLE、多工作表/互递归、相关/类型与执行门禁，不把节点和单域接线当成全域完成 |
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80，原生 LP 的 INTERVAL 绑定见 LP-BOUND-91（PG 未接）；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
-| LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，原生 total 常量 ROWS/GROUPS 控制见 LP-BOUND-89、数值 RANGE 控制见 LP-BOUND-90，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接；现已准入帧的 EXCLUDE 后继见 LP-BOUND-106 | 保留初始化求值/错误、剩余 GROUPS/日历等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航安全常量控制见 LP-BOUND-108，一般帧偏移初始化仍未承接；固定 GROUPS 标准组合见 LP-BOUND-55，原生 total 常量 ROWS/GROUPS 控制见 LP-BOUND-89、数值 RANGE 控制见 LP-BOUND-90，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接；现已准入帧的 EXCLUDE 后继见 LP-BOUND-106 | 保留初始化求值/错误、剩余 GROUPS/日历等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
 | LP-BOUND-92 | 内部准备已接；标准 Generate 的整数 provider，运行未验 | 三个 traced BIGINT 孩子、固定原生 in-out 身份、分析/Before 准入与 After 拒绝；不扩公共描述/PP | traits/schema/身份/作用域/NULL与零步长/极值/换子/错误拒绝断言源码已补，未运行；ProjectSet 接线见 LP-BOUND-93，执行仍未接 |
 | LP-BOUND-93 | 已接线；单整数 ProjectSet，运行未验 | 四阶段标准 Generate、真实 INTEGER Cast、marker/分组 NULL 性与 AfterOrder 物化键；不扩协议/PP | 四阶段/排序/窗口/分组/切片/拒绝断言源码已补，未运行；行参数后续见 LP-BOUND-97；单整数函数后继见 LP-BOUND-98；多 SRF/其它函数与执行仍未接 |
 | LP-BOUND-94 | 已接线；v25 一般 LIMIT/OFFSET，运行未验 | owned 表达式/ABI/codec/签名、原生 count profile、标准节点和未知统计；不扩 PP | NULL/算术/独立子查询/身份/作用域/旧版/拒绝断言源码已补，未运行；动态 WITH TIES 与执行未接 |
+| LP-BOUND-108 | 源码已接；Lead/Lag 的安全常量 ROWS/GROUPS 帧控制，运行未验 | 复用非负非 NULL/原生 total 常量证明，保 offset-only required frame，无新协议/阶段/PP | 双函数/单位/空域/载体/极值/错误资格和 PG 描述断言源码已补，未运行；一般初始化与执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-107 | 源码已接；ordinal LATERAL 祖先捕获，运行未验 | 复用现有 parent/OuterReference/完整词法图校验，标准 Generate/LateralJoin 保局部与祖先真实身份，无新 wire/PP | 单/多函数/双整数/LEFT/同名字段/codec/分析/LP/PG 描述和拒绝断言源码已补，未运行；一般函数及执行仍留父目标 |
 | LP-BOUND-106 | 源码已接；Window EXCLUDE，运行未验 | 默认标准帧追加排除属性，既有 ROWS/GROUPS/冻结 RANGE 保 peer/空帧，原生绑定及复制/规则/read 守卫同步，无新 wire/PP | 三单位/四模式/五函数、帧身份/复制/规则与 PG 描述断言源码已补，未运行；一般初始化及执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-105 | 源码已接；Generate 复用普通标量参数，运行未验 | PG 只守额外纯度/作用域，owned/实际绑定复用既有标量/类型/Cast 合同；固定/行/更早层与前缀守卫保留，无新协议/PP/内核 | codec/ABI/分析/LP/PG 描述、八类参数及拒绝断言源码已补，未运行；普通标量自身未准入域与执行仍保留 |

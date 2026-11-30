@@ -1934,6 +1934,39 @@ void window_terminal_ingress(d::Connection &connection) {
     foreign->integer=2;bad.native_blocks[0].order[0].expression=foreign;
     rejects([&]{build_readable_query(connection,bad);},"native window reference scope/signature");
 }
+// Safe navigation-frame controls have no observable initialization left to
+// preserve. Lead/Lag keeps its own offset-only source frame, not this frame.
+void navigation_constant_frame_lp_ingress(d::Connection &connection) {
+    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
+    for(const auto unit:{NativeWindowFrameUnit::Rows,NativeWindowFrameUnit::Groups})
+    for(const auto &name:{"lead","lag"})for(bool empty:{false,true})for(bool expression:{false,true}) {
+        auto query=test::scan_query_fixture("navigation_constant_frame",source);
+        NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};call.frame_unit=unit;
+        call.arguments={test::query_column(query,1,"k")};call.order={{test::query_column(query,1,"k"),false,true}};
+        call.start=NativeWindowBoundary::Preceding;call.end=NativeWindowBoundary::Following;
+        if(expression){BoundExpression control{ExpressionKind::Coalesce,{TypeKind::BigInt},true};control.children={integer_expression(2),integer_expression(0)};call.start_expression=std::make_shared<const BoundExpression>(control);call.end_expression=cast_expression(integer_expression(3),{TypeKind::BigInt});}
+        else {call.start_offset=2;call.end_offset=uint64_t(INT64_MAX);}
+        query.native_blocks[0].windows={call};test::query_outputs(query,{{"v",window_slot(1)}});
+        if(empty)query.native_blocks[0].filter=comparison_expression("=",integer_expression(0),integer_expression(1));
+        const auto plan=build_catalyst_query(connection,decode_native_query(encode_native_query(query)));
+        size_t found=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node){
+            const auto window=planning_cast<const c::Window>(node);if(!window)return;
+            for(const auto &named:window->window_expressions()) {
+                const auto value=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(named)->child());
+                const auto function=planning_cast<const c::LeadLag>(value->window_function());
+                const auto frame=planning_cast<const c::SpecifiedWindowFrame>(value->window_spec()->frame_specification());
+                check(function && frame && function->accepts_frame(*frame),"navigation keeps its actual offset-only required frame");++found;
+            }
+        });
+        check(plan->resolved() && found==1,"constant navigation controls add no helper Window or initialization stage");
+        auto dynamic=query;dynamic.native_blocks[0].windows[0].start_offset=0;dynamic.native_blocks[0].windows[0].start_expression=test::query_column(dynamic,1,"k");
+        rejects([&]{(void)build_catalyst_query(connection,dynamic);},"frozen integral literal");
+        auto unsafe=query;BoundExpression abs{ExpressionKind::Scalar,{TypeKind::BigInt},true};abs.name="abs";abs.children={integer_expression(INT64_MIN)};
+        unsafe.native_blocks[0].windows[0].start_offset=0;unsafe.native_blocks[0].windows[0].start_expression=std::make_shared<const BoundExpression>(abs);
+        rejects([&]{(void)build_catalyst_query(connection,unsafe);},"frozen integral literal");
+    }
+}
 void controlled_value_window_lp_ingress(d::Connection &connection) {
     const TableDefinition source({},{{7,"v",{TypeKind::BigInt},true},{31,"control",{TypeKind::Integer},true}});
     for(const auto &name:{"nth_value","lead","lag","ntile"})for(unsigned profile=0;profile<8;++profile) {
@@ -1990,7 +2023,7 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
         call.order={{test::query_column(query,1,"v"),false,false}};call.start=NativeWindowBoundary::Preceding;
         call.start_expression=null_offset?null_expression({TypeKind::BigInt}):integer_expression(-1);
         query.native_blocks[0].windows={call};test::query_outputs(query,{{"v",window_slot(1)}});
-        rejects([&]{build_catalyst_query(connection,query);},"frame-offset initialization");
+        rejects([&]{build_catalyst_query(connection,query);},null_offset?"frozen integral literal":"offset must be nonnegative");
     }
     auto mixed=test::scan_query_fixture("mixed_controls",source);
     BoundExpression positive{ExpressionKind::Integer,{TypeKind::Integer},false};positive.integer=2;
@@ -8413,7 +8446,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"merged_join_columns",merged_join_columns},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"excluded_window_lp_ingress",excluded_window_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"total_constant_frame_lp_ingress",total_constant_frame_lp_ingress},{"groups_window_lp_ingress",groups_window_lp_ingress},{"groups_null_offsets",groups_null_offsets},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"typed_range_window_lp_ingress",typed_range_window_lp_ingress},{"total_constant_range_lp_ingress",total_constant_range_lp_ingress},{"calendar_range_window_lp_ingress",calendar_range_window_lp_ingress},{"null_range_window_lp_ingress",null_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"navigation_constant_frame_lp_ingress",navigation_constant_frame_lp_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"excluded_window_lp_ingress",excluded_window_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"total_constant_frame_lp_ingress",total_constant_frame_lp_ingress},{"groups_window_lp_ingress",groups_window_lp_ingress},{"groups_null_offsets",groups_null_offsets},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"typed_range_window_lp_ingress",typed_range_window_lp_ingress},{"total_constant_range_lp_ingress",total_constant_range_lp_ingress},{"calendar_range_window_lp_ingress",calendar_range_window_lp_ingress},{"null_range_window_lp_ingress",null_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"lateral_lp_ingress",lateral_lp_ingress},{"lateral_values_lp_ingress",lateral_values_lp_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;

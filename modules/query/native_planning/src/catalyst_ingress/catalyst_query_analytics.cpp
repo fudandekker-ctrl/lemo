@@ -240,11 +240,25 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         const bool tile=call.function=="ntile";
         const bool controlled=call.function=="nth_value" || navigation || tile;
         const bool ignores_frame=ranking || navigation || tile;
-        // Lead/Lag value selection ignores the frame, but PG still evaluates
-        // its frame offsets. Keep this unimplemented initialization domain
-        // explicit instead of silently discarding NULL/error/evaluation facts.
-        if(navigation)require(!call.start_offset && !call.end_offset && !call.start_expression && !call.end_expression &&
-            !call.start_calendar && !call.end_calendar,"Catalyst ingress navigation frame-offset initialization is not yet represented");
+        // Navigation ignores the user frame for value selection. Discard only
+        // controls proved constant, deterministic, non-throwing, non-NULL and
+        // nonnegative by the same owner as ordinary ROWS/GROUPS boundaries.
+        // General initialization and RANGE/calendar arithmetic remain explicit
+        // refusals; do not add an unused Window or move an observable effect.
+        if(navigation && (call.start_offset || call.end_offset || call.start_expression || call.end_expression ||
+                call.start_calendar || call.end_calendar)) {
+            require((call.frame_unit==NativeWindowFrameUnit::Rows || call.frame_unit==NativeWindowFrameUnit::Groups) &&
+                !call.start_calendar && !call.end_calendar,
+                "Catalyst ingress navigation frame-offset initialization requires frozen ROWS/GROUPS controls");
+            require(call.start_offset<=uint64_t(INT64_MAX) && call.end_offset<=uint64_t(INT64_MAX),
+                "Catalyst ingress navigation frame offset exceeds BIGINT bounds");
+            require(unsigned(call.start)<=3 && unsigned(call.end)>=1 && unsigned(call.start)<=unsigned(call.end),
+                "Catalyst ingress invalid navigation frame boundary order");
+            require(call.frame_unit!=NativeWindowFrameUnit::Groups || !call.order.empty(),
+                "Catalyst ingress navigation GROUPS controls require ORDER BY");
+            (void)frozen_count(call.start,call.start_offset,call.start_expression);
+            (void)frozen_count(call.end,call.end_offset,call.end_expression);
+        }
         const bool first_last=call.function=="first_value" || call.function=="last_value";
         require(aggregate || (controlled && !call.filter) || (first_last && call.arguments.size()==1 && !call.filter) ||
             (ranking && call.arguments.empty() && !call.filter),
