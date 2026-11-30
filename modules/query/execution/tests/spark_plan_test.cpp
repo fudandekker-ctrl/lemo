@@ -1,5 +1,6 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/codegen_support.hpp"
+#include "lemo/execution/generate_predicate_helper.hpp"
 #include "lemo/execution/joins/join_codegen_support.hpp"
 #include "lemo/execution/blocking_operator_with_codegen.hpp"
 #include "lemo/execution/input_rdd_codegen.hpp"
@@ -2029,7 +2030,38 @@ void join_codegen_support_definition() {
         std::declval<Context &>(), std::declval<const std::string &>(), std::declval<Plan>(), bool{})), Codes>);
 }
 
+// Source GeneratePredicateHelper has a self type, not CodegenSupport inheritance.
+// These checks expose only protected signatures; no codegen context/rows exist.
+class PredicateCodegenDefinitionProbe : public e::GeneratePredicateHelperNode<e::CodegenSupportNode<e::UnaryExecNode>> {
+public:
+    using GeneratePredicateHelper::generate_predicate_code;
+};
+void generate_predicate_helper_definition() {
+    using Role = e::GeneratePredicateHelper;
+    using Node = e::GeneratePredicateHelperNode<e::CodegenSupportNode<e::UnaryExecNode>>;
+    using Probe = PredicateCodegenDefinitionProbe;
+    using Context = e::CodegenSupport::Context;
+    using Codes = e::CodegenSupport::ExprCodes;
+    using Attrs = e::SparkPlan::Attributes;
+    using Exprs = e::SparkPlan::Expressions;
+    using Ids = std::vector<c::ExprId>;
+    static_assert(std::is_base_of_v<c::PredicateHelper, Role> && !std::is_base_of_v<e::CodegenSupport, Role>);
+    static_assert(!std::is_base_of_v<e::SparkPlan, Role> && !std::is_copy_constructible_v<Role> && !std::is_constructible_v<Role>);
+    static_assert(std::is_abstract_v<Node> && std::is_convertible_v<const Node *, const e::SparkPlan *> &&
+        std::is_convertible_v<const Node *, const e::PlanningHeapObject *> &&
+        std::is_convertible_v<const Node *, const e::CodegenSupport *> &&
+        std::is_convertible_v<const Node *, const c::PredicateHelper *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Probe &>().generate_predicate_code(
+        std::declval<Context &>(), std::declval<c::Expression::Ptr>(), std::declval<const Attrs &>(),
+        std::declval<const Codes &>())), std::string>);
+    static_assert(std::is_same_v<decltype(std::declval<const Probe &>().generate_predicate_code(
+        std::declval<Context &>(), std::declval<const Attrs &>(), std::declval<const Codes &>(),
+        std::declval<const Attrs &>(), std::declval<const Exprs &>(), std::declval<const Exprs &>(),
+        std::declval<const Ids &>())), std::string>);
+}
+
 void run() {
+    generate_predicate_helper_definition();
     join_codegen_support_definition();
     sort_codegen_definition();
     deserialize_codegen_definition();

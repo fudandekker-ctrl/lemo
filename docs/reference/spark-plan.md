@@ -2990,3 +2990,16 @@ getTableDetails 的源顺序为 Catalog/Namespace/Table、按 external **键存�
 待实现的源顺序：getJoinCondition 先选择 buildRow/新名字，再以 setDefaultValue=false 生成 buildVars；streamVars 每项 ExprCode.copy 后才评估，避免污染调用者外层作用域；仅 condition 已定义时评估引用变量、设置拼接 currentVars、绑定表达式并生成 NULL/false 跳过条件。genOneSideJoinVars 先清 currentVars 并设 INPUT_ROW，再按 plan.output 顺序生成 BoundReference；setDefaultValue=true 时生成可空行的变量初值及保护分支。这里核读并记录语义，未实现/验证 Context、ExprCode.copy、JVM 文本或执行，不把静态签名完成说成算法移植。
 
 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)增加准确角色/唯一根/不可直接构造与复制、两个 helper 完整返回/参数类型及 buildRow 可省略/显式 Option 的定义断言。未构造假 Context、ExprCode 或行实例，不以 null reference 调用 mock。C++ 未编译/运行；模板实例化、GC/parent 及实际 codegen 行为尚未认证。HashJoin、ShuffledJoin、SortMergeJoin/BroadcastNestedLoopJoin 等现有类型未批量改继承或执行，相关角色组合/具体 doProduce 等仍为后续工作，四个自定义 PP 不变。
+
+<a id="generate-predicate-helper-definition"></a>
+## GeneratePredicateHelper：Filter/聚合 codegen 的谓词辅助（定义完成，函数体 mock）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` basicPhysicalOperators.scala 中 GeneratePredicateHelper 全文：`extends PredicateHelper`，另有 `self: CodegenSupport =>`，不是再次继承 CodegenSupport/SparkPlan。它被源 FilterExec 与 AggregateCodegenSupport 使用，是必要辅助抽象，不计为新增 PP。已核读 AggregateCodegenSupport 全文和 native PredicateHelper/AliasHelper、CodegenSupport 组合；固定 WholeStageCodegenSuite 的 range/filter、HashAggregate 纳入及 SPARK-19512 结构体比较用例仅作 consumer 取证，未运行，也不是两个方法签名的直接单测。
+
+[定义](../../modules/query/execution/include/lemo/execution/generate_predicate_helper.hpp)保留真实 PredicateHelper 继承链与两个 protected 非 final generate_predicate_code 重载：`(ctx, condition, inputAttrs, inputExprCode): String`、`(ctx, inputAttrs, inputExprCode, outputAttrs, notNullPreds, otherPreds, nonNullAttrExprIds): String`，均无默认参数。Expression/Attribute/ExprId 序列保持类型、顺序和重复域，不改为集合；Context 与 nullable Seq[可变 ExprCode] 的 transient 名义引用沿 CodegenSupport，未创建额外行/值表示或 NativeQualification。
+
+native 以构造封闭的无状态角色和 GeneratePredicateHelperNode<Base> 实现 self-type 约束：Base 必须已有唯一 SparkPlan/CodegenSupport 角色，不含另一 PredicateHelper 链；helper 只增加该无状态角色，不创建第二 parent Member、GC 根或代码生成对象。它不把 source 自类型错误翻译为继承一个新的 CodegenSupport。角色单独不可构造/复制，析构保护在组合宿主内；没有字段或新的 Trace。C++ 的封闭组合约束与 Scala 编译器 self type/反射、ABI 不宣称完全相同。
+
+两个函数体均在拆分谓词、查询 ExprId/属性、改写 nullability、绑定/规范化表达式、修改 Context 或产生代码之前明确抛 definition-only。源第一个重载按 null-intolerant IsNotNull 且 references 属于输入进行分组、收集 distinct ExprId、生成输出 nullability 后调第二重载；第二重载在每个普通谓词前按需要生成非空检查，避免重复，最后补剩余 IsNotNull，再按 nullable 生成 NULL/false 的 continue 条件。该顺序/短路及 evaluateRequiredVariables/ExpressionCanonicalizer 仅核读，未实现或验证，不能用空代码或普通布尔过滤代替源生成合同。
+
+[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)补真实 PredicateHelper 继承与 CodegenSupport 非继承、自类型宿主唯一根、不可独立构造/复制和两个完整重载类型的定义断言。未制造 Context/ExprCode/行实例或以 null 引用调用 mock。C++ 未编译/运行；FilterExec 的 source CodegenSupport/GeneratePredicateHelper 组合、AggregateCodegenSupport 的 modes/bufVars/完整方法及实际代码生成仍未迁移，原生 Filter 执行能力独立计账，四处自定义 PP 不变。
