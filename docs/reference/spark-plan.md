@@ -2474,7 +2474,7 @@ run 在任何变量初始化或 manager 查找前明确抛出 definition-only �
 
 固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` `command/v2/SetVariableExec.scala` 全文、VariableReference 全文和 QuotingUtils 的条件引用规则；另读 SqlScriptingExecutionSuite 的 session SET、local qualified SET、local/session 分离和重复赋值用例。测试源码只用于边界取证，不代表运行变量赋值或脚本。
 
-[SetVariableExec](../../modules/query/execution/include/lemo/execution/command/v2/set_variable_exec.hpp)直接组合 `UnaryLike<V2CommandExec>`，对应源 V2CommandExec with UnaryLike[SparkPlan]；没有替成 UnaryExecNode 或 LeafV2CommandExec。两个字段为有序 variables: Seq[VariableReference] 和 query: SparkPlan，query 同时是唯一 child，仅存一份并 Trace。原始目标序列保留类型、顺序、重复、空列表及每个 canFold 值，不在构造时去重或替换为属性/标识符列表；重复赋值、匹配列数等合法性归分析/执行阶段，保留原始字段不证明相应 SQL 合法。output 为空，producedAttributes 沿 V2 outputSet；目标表达式本身为非 Attribute 叶，references 为空，未把 query.output 强行加入引用。outputPartitioning/outputOrdering 沿 SparkPlan 的 UnknownPartitioning(0)/空默认值，不透传 query 属性。
+[SetVariableExec](../../modules/query/execution/include/lemo/execution/command/v2/set_variable_exec.hpp)通过 `V2CommandExecNode<UnaryLike<SparkPlan>>` 组合 V2 角色与实际 UnaryLike 根（见[公共组合合同](#v2-command-composition)），对应源 V2CommandExec with UnaryLike[SparkPlan]；没有替成 UnaryExecNode 或 LeafV2CommandExec。两个字段为有序 variables: Seq[VariableReference] 和 query: SparkPlan，query 同时是唯一 child，仅存一份并 Trace。原始目标序列保留类型、顺序、重复、空列表及每个 canFold 值，不在构造时去重或替换为属性/标识符列表；重复赋值、匹配列数等合法性归分析/执行阶段，保留原始字段不证明相应 SQL 合法。output 为空，producedAttributes 沿 V2 outputSet；目标表达式本身为非 Attribute 叶，references 为空，未把 query.output 强行加入引用。outputPartitioning/outputOrdering 沿 SparkPlan 的 UnknownPartitioning(0)/空默认值，不透传 query 属性。
 
 clone 保留实际 Session 与完整序列，Session 不进入源 key；序列/各目标结构参与 key，query 由真实树 child 纳入。withNewChild(query) 只替换 query；表达式改写必须保持 VariableReference 类型，不能改成 Literal 或普通 Attribute。所需[VariableReference 定义](catalyst-expressions.md#variable-reference-definition)另归表达式 owner，定义中保留 varDef/currentValue 的快照而非自动查询 manager。
 
@@ -2611,7 +2611,7 @@ catalog/回调按引用身份，其他字段沿既有 identifier/Transform 值�
 
 源 doExecute 捕获实际 Hadoop 配置、执行 child，并仅在分区 iterator 非空时启动进程；source initProc 使用 bash、SparkFiles 目录与 PATH、2048 字节 stderr 环缓冲/消费线程，writer 失败销毁进程并在 finally 关闭/等待。这里只核读这些正常/失败约束，native execute 在 child 执行与所有上述动作前拒绝，不伪造空 RDD/iterator 或 shell 运行。未来运行适配仍须遵守原生计算及独立外部进程职责合同，不能从本定义推导 SQL TRANSFORM、逐行 serde、取消或失败清理已支持。
 
-[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增四字段独立键、真实继承/接口、重复与重叠输出、属性/表达式重写、clone/子替换、空值域及执行/公开 iterator mock 的定义断言，未编译/未运行。生产 SparkPlanner/Analyzer/native Worker 未接本节点，四个自定义 PP 偏差未替换，待决 V2 公共继承未实施。
+[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增四字段独立键、真实继承/接口、重复与重叠输出、属性/表达式重写、clone/子替换、空值域及执行/公开 iterator mock 的定义断言，未编译/未运行。生产 SparkPlanner/Analyzer/native Worker 未接本节点，四个自定义 PP 偏差未替换；V2 公共组合适配见[对应合同](#v2-command-composition)。
 
 
 <a id="codegen-support-definition"></a>
@@ -2619,7 +2619,7 @@ catalog/回调按引用身份，其他字段沿既有 identifier/Transform 值�
 
 固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` WholeStageCodegenExec.scala:48–421 的 CodegenSupport 全文；核读 WholeStageCodegenSuite 的 split-consume 开关/JVM 参数上限、Stream/LazyList/SPARK-25767/26680/45685、非确定表达式/SPARK-26572 用例。Utils 继承的 SparkEnvUtils.isTesting 按固定 common/utils/SparkEnvUtils.scala 全文核对。未运行上游用例，也不宣称 codegen 引擎已迁入。
 
-[CodegenSupport](../../modules/query/execution/include/lemo/execution/codegen_support.hpp)保留单独 source trait 身份；以既有 ObjectProducer 的封闭组合方式适配 SparkPlan 超类型约束，新增 `CodegenSupportNode<Base>` 只是 native 辅助，不算额外 PP。Base 必须唯一可转成 SparkPlan 且未含另一个 CodegenSupport；角色构造封闭，保留一个 cppgc mixin 和一个计划/GC 根。parent 为默认 null 的受管角色引用，可由 protected getter/setter 修改，Trace 纳入原树根；不计入 case key，copy 重新构造角色时保持冷态 null。这个新增 trait 不改变现有 V2CommandExec 的公开继承，后者仍待确认。
+[CodegenSupport](../../modules/query/execution/include/lemo/execution/codegen_support.hpp)保留单独 source trait 身份；以既有 ObjectProducer 的封闭组合方式适配 SparkPlan 超类型约束，新增 `CodegenSupportNode<Base>` 只是 native 辅助，不算额外 PP。Base 必须唯一可转成 SparkPlan 且未含另一个 CodegenSupport；角色构造封闭，保留一个 cppgc mixin 和一个计划/GC 根。parent 为默认 null 的受管角色引用，可由 protected getter/setter 修改，Trace 纳入原树根；不计入 case key，copy 重新构造角色时保持冷态 null。V2CommandExec 的独立公共组合适配见[对应合同](#v2-command-composition)。
 
 完整保留 metricTerm、supportCodegen=true、inputRDDs 抽象、final produce/consume、protected doProduce、usedInputs=实际 references、doConsume 默认拒绝、三种 protected evaluateVariables helper、needCopyResult、needStopCheck、shouldStopCheckCode、limitNotReachedChecks、protected canCheckLimitNotReached 和 final limitNotReachedCond。source nullable Seq[ExprCode] 以 optional 序列及不透明 ExprCode 引用区分 null/Nil，并保留可变 ExprCode 身份；CodegenContext/ExprCode 只有临时名义域，不构造实例或 SQL 值。inputRDDs 继续使用 SparkPlan 既有 InternalRow→原生批次 PlanningRDD 交接域，不将它扩张为 ExternalRDDScan 的任意泛型 RDD[T]；后者对象域仍待单独确定。
 
@@ -2645,7 +2645,7 @@ numOutputRows 为 lazy map，首次成功读取通过实际 SQLMetrics.createMet
 
 源 doExecute 的放回分支建立 PartitionwiseSampledRDD/PoissonSampler（禁 gap sampling、preservesPartitioning=true），无放回调用 randomSampleWithRange；codegen 分支按源每 partition 选择 Poisson/BernoulliCellSampler 的 seed。当前 doExecute 在 child.execute、指标、RNG/sampler/分区与 RDD 创建前明确拒绝，两种分支均不返回伪成功。没有新增抽样内核、BasicOperators/SparkPlanner 生产分派、Worker 接线、取消/重试或样本等价支持，Range 边界采样仍是独立职责。
 
-[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增五字段独立键、真实双角色/唯一根、属性/复制、Double 边界及空表达式域、实际 child 委托/失败次序、两种执行 mock 的断言；[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)使用现有实际 NativeSparkContext/Session 夹具补 lazy 指标、冷 copy/原 owner、null copy 的 active 捕获与 Context 失败重试断言。所有 C++ 断言均未编译/未运行；四个自定义 PP 偏差未替换，待决 V2 公共继承未实施。
+[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增五字段独立键、真实双角色/唯一根、属性/复制、Double 边界及空表达式域、实际 child 委托/失败次序、两种执行 mock 的断言；[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)使用现有实际 NativeSparkContext/Session 夹具补 lazy 指标、冷 copy/原 owner、null copy 的 active 捕获与 Context 失败重试断言。所有 C++ 断言均未编译/未运行；四个自定义 PP 偏差未替换；V2 公共组合适配见[对应合同](#v2-command-composition)。
 
 
 <a id="input-rdd-codegen-definition"></a>
@@ -2730,7 +2730,7 @@ MapElementsExec 仍待定义：其 func 源字段是 AnyRef，运行时再区分
 
 **本节点仍未完整定义对齐**：public createSorter/private[sql] rowSorter 以及相应 codegen sorterVariable/cleanup 合同，尚未由当前 native 类完整承接。它们不能从新增 blocking marker 推导为完成；涉及 JVM sorter 与 DuckDB Task 本地资源的适配需沿既有单机边界取证，禁止为补字段引入第二套排序/内存/spill 权威。后续保持 Sort 这一节点的未完成身份，不以本次角色补齐关闭 Sort 定义目标。
 
-[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增真实角色/唯一根、原四键及负 spill-frequency/空排序定义、blocking 默认值、实际 child 输入委托、复制/typed 排序改写保持角色和 explicit non-codegen child 失败断言。相邻 Deserialize/Serialize 反例改用明确无 codegen 的对象 producer 夹具，避免将“既有 Sort 尚未移植角色”当作永远成立的反例；不改变这些 PP 实现。C++ 未编译/未运行，四个自定义 PP 与 V2/InputAdapter/AnyRef 待决未处理。
+[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增真实角色/唯一根、原四键及负 spill-frequency/空排序定义、blocking 默认值、实际 child 输入委托、复制/typed 排序改写保持角色和 explicit non-codegen child 失败断言。相邻 Deserialize/Serialize 反例改用明确无 codegen 的对象 producer 夹具，避免将“既有 Sort 尚未移植角色”当作永远成立的反例；不改变这些 PP 实现。C++ 未编译/未运行，四个自定义 PP 与 InputAdapter/AnyRef 待决未处理；V2 公共组合见[独立合同](#v2-command-composition)。
 
 <a id="columnar-to-row-definition"></a>
 ### ColumnarToRowExec 与 ColumnarToRowTransition（定义；执行 mock）
@@ -2752,7 +2752,7 @@ MapElementsExec 仍待定义：其 func 源字段是 AnyRef，运行时再区分
 
 当前 [TreeNode](../../modules/query/catalyst/include/lemo/catalyst/trees/tree_node.hpp)的公开 make_copy 通过同步、瞬态 with_make_copy_context hook 构造；clone 先在调用者环境复制各自孩子，再直接重建父，with_new_children 在孩子相同时仍返回 self，否则直接重建。二者均绕过公开 makeCopy 的上下文 hook，保留 origin、null/arity 校验与标签复制路径。[QueryPlan](../../modules/query/catalyst/include/lemo/catalyst/plans/query_plan.hpp)先在调用者环境变换表达式，仅实际重建时进入同一 hook，保留原 origin/标签。普通 Catalyst 节点 hook 默认直接调用，不引入 execution 依赖或持久回调。
 
-[SparkPlan](../../modules/query/execution/include/lemo/execution/spark_plan.hpp)提供 protected copy_context_session 读取 hook；[实现](../../modules/query/execution/src/spark_plan.cpp)只在该 Session 非空时使用既有 activate_query 词法作用域，成功/异常均恢复外部实际 Session 与 SQLConf。没有新增 Session 栈、持久闭包、GC 根、Task 资源、执行阶段或 Worker 协议。此修正不全局迁移 SparkPlan.session/conf：尚未持有真实构造 Session 的其他节点默认无上下文，不据此宣称所有 PP 根合同已齐全；V2 继承/状态另待讨论。
+[SparkPlan](../../modules/query/execution/include/lemo/execution/spark_plan.hpp)提供 protected copy_context_session 读取 hook；[实现](../../modules/query/execution/src/spark_plan.cpp)只在该 Session 非空时使用既有 activate_query 词法作用域，成功/异常均恢复外部实际 Session 与 SQLConf。没有新增 Session 栈、持久闭包、GC 根、Task 资源、执行阶段或 Worker 协议。此修正不全局迁移 SparkPlan.session/conf：尚未持有真实构造 Session 的其他节点默认无上下文，不据此宣称所有 PP 根合同已齐全；V2 继承/状态采用[已确认的公共组合适配](#v2-command-composition)。
 
 本轮完成以下已经持有真实 Session 的节点接入：已发布 SampleExec、SortExec、ObjectHashAggregateExec、MergingSessionsExec、MergeRowsExec、WindowInPandasExec、AggregateInPandasExec，以及本轮 ColumnarToRowExec。前三类局部强制保留旧 Session 的 helper 已移除调用；所有普通构造在实际当前环境捕获 Session。PythonSQLMetricsNode 的 prepare_python_metrics_for_copy 同样从当前环境构造六个新指标，其实际消费者为 WindowInPandas/AggregateInPandas（另有测试 leaf）。Session 仍由原 Member Trace，metric lease 沿原封闭资格；copy_context_session 只读取该字段，源 case key 不变。UpdatingSessionsExec 没有对应 helper，不在该修正集合。
 
@@ -2760,7 +2760,7 @@ MapElementsExec 仍待定义：其 func 源字段是 AnyRef，运行时再区分
 
 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增 A/B 配置相反的合法列式 child：makeCopy 原 A 允许时成功、原 A 拒绝时失败，clone/换 child 按 B 判断；验证成功/异常后恢复 B、原 Session 为空、两类复制在作用域退出后真实指标注册的归属，以及表达式变换在 B/重建在 A。[aggregate_exec_test.cpp](../../modules/query/execution/tests/aggregate_exec_test.cpp)分别覆盖四个 aggregate/Pandas PP 和 Python 指标 helper 的公开 makeCopy/clone A/B 注册；无 Session 下 eager child 替换明确拒绝，不用原 Session 指针掩盖。MergeRows 的实际大小写 resolver 用相反 A/B 配置观察三入口差异，写在 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)。旧“clone 保留 A”用例改为公开 makeCopy，另立 clone 捕获 B 的反例，不通过更改 expected 隐藏源入口差异。
 
-C++ 定义断言尚未编译/运行，资源恢复/多线程执行、非空列转行数据、所有 PP 的完整根 Session/conf 及四个自定义 PP 替换不在本修正认证范围。静态脚本检查与独立源码 review 只证明其覆盖范围，交付报告分别列出。Sort sorter/cleanup、InputAdapter 渲染与 V2 组合继续保留各自待决身份。
+C++ 定义断言尚未编译/运行，资源恢复/多线程执行、非空列转行数据、所有 PP 的完整根 Session/conf 及四个自定义 PP 替换不在本修正认证范围。静态脚本检查与独立源码 review 只证明其覆盖范围，交付报告分别列出。Sort sorter/cleanup 和 InputAdapter 渲染继续保留待决身份；V2 组合已按[独立合同](#v2-command-composition)适配。
 
 <a id="hive-script-transformation-definition"></a>
 ### HiveScriptTransformationExec（定义；执行与 SerDe helper mock）
@@ -2820,7 +2820,7 @@ DebugColumnStatsArray 仅为 ColumnMetrics 的 fixed-length managed 引用数组
 
 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)的实际 Session/Context 夹具覆盖：同 Session 不同 outer 身份、同 outer 不同对象/计数器但 case 值相等、zero product、A/B 活动 Session 下 copy 的原 scope 注册与新空 cell、fill 多次 eager 初始化、空/负 fill 不求值、数组身份/浅克隆/live cell/槽替换/null/bounds、缺 Session/失败 copy 保留原值。断言来源为上述 Spark/Scala/JLS，C++ 未编译/未运行；不把源码断言或静态检查说成 oracle 通过。
 
-这些具体类型已由 [DebugExec](#debug-exec-definition) 的原嵌套类型 alias/派生字段使用；节点复制新建 scope/数组/cells。运行 evaluator、类型收集、Task transport、错误/取消/恢复和 debug 用户入口仍未支持，四个自定义 PP 与 Sort/V2/渲染待决均未关闭。
+这些具体类型已由 [DebugExec](#debug-exec-definition) 的原嵌套类型 alias/派生字段使用；节点复制新建 scope/数组/cells。运行 evaluator、类型收集、Task transport、错误/取消/恢复和 debug 用户入口仍未支持，四个自定义 PP 与 Sort/渲染待决均未关闭。
 
 <a id="debug-exec-definition"></a>
 ### DebugExec（自身定义完成；行执行/dumpStats mock）
@@ -2839,4 +2839,25 @@ protected doExecute 与 public dumpStats 都在 evaluator、配置、child 行�
 
 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增真实 Session/Context 与 metadata-only codegen child 夹具：在两次 output getter 中观察 tuple 已注册且尚无列指标，返回不同大小验证时序；检查唯一根/角色/可见性、字段/默认合同、ordinary counters 与 SQL metrics 隔离、outer 关系、fresh tree copy、A/B 注册归属、无 Session、相同/不同 child、数组身份/派生状态不入 key、非 codegen cast 失败，以及精确行/dump mock 与实际列式/广播子入口失败传播。夹具对全部数据模式抛异常，不返回伪 RDD/行/广播，不实例化 codegen Context。C++ 未编译/未运行；只将静态脚本/独立源码审查的实际范围作为证据，不认证整体调用链运行。
 
-原生表示保留前置类型所声明的差异：未机械复制 JVM 完整隐式父对象强引用图、Scala path-dependent 静态类型/反射或逐位 hash，array 只由同一 planning owner 的 Member/Trace 保存与变更；GC 回收/并发 interleaving 仍无运行证据。SparkPlan 全局 Session/conf 与 tree-rendering 根合同也不因此宣称完成。四个自定义 PP 以及 Sort 资源/V2 等待决未替换或关闭。
+原生表示保留前置类型所声明的差异：未机械复制 JVM 完整隐式父对象强引用图、Scala path-dependent 静态类型/反射或逐位 hash，array 只由同一 planning owner 的 Member/Trace 保存与变更；GC 回收/并发 interleaving 仍无运行证据。SparkPlan 全局 Session/conf 与 tree-rendering 根合同也不因此宣称完成。四个自定义 PP 以及 Sort 资源等尚未确认的事项未替换或关闭。
+
+
+<a id="v2-command-composition-decision"></a>
+<a id="v2-command-composition"></a>
+## V2CommandExec 的单根组合（已确认并适配，未编译/运行）
+
+用户已明确接受可组合角色方案，要求先单独完成公共适配，再逐个翻译命令。固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 V2CommandExec.scala 全文、SparkPlan.scala 的 LeafExecNode/UnaryExecNode、SetVariableExec.scala:35–36 和 InsertAdaptiveSparkPlan.scala:50–58。源 V2CommandExec 是 SparkPlan 抽象类，LeafV2CommandExec 仅组合 LeafLike[SparkPlan]；需要 LeafExecNode/UnaryExecNode 的其他节点不能用 LeafV2 代替。
+
+[定义](../../modules/query/execution/include/lemo/execution/datasources/v2/v2_command_exec.hpp)将 native V2CommandExec 表示为构造封闭的 cppgc mixin；只有 `V2CommandExecNode<Base>` 可构造该角色。Base 必须唯一可隐式转成 SparkPlan，且不含另一个 V2 角色。辅助模板保留 Base 的真实节点家族，只添加一份 V2 Session、成功结果缓存和 recursive mutex；由最终 Trace 同时访问唯一 Base 根与角色字段。不存在第二计划对象、包装节点、额外分配或第二 Session/result 状态。模板自身不计为额外 Spark PP。
+
+**保留的语言差异**：V2 角色类型自身不再隐式转换为 SparkPlan；通过 public final `spark_plan()` 取得同一受管对象的计划视图，视图按当前 owner/frame 访问。具体 PP 仍可唯一隐式转成 SparkPlan/PlanningHeapObject，角色与实际 LeafExecNode/UnaryExecNode 可相互 cast。这个显式视图是本次已批准的 C++ 适配，不声称与 Scala/JVM 继承/反射或 ABI 完全相同。
+
+LeafV2CommandExec 现在组合 `V2CommandExecNode<LeafLike<SparkPlan>>`，保留源的 LeafLike 身份而不增加 LeafExecNode；其既有 protected 构造参数顺序不变，因此原所有直接和间接命令的字段准备、Session、Trace 和复制入口继续沿用。SetVariableExec 改为 `V2CommandExecNode<UnaryLike<SparkPlan>>`，仍不是 UnaryExecNode。后续源要求真正 LeafExecNode/UnaryExecNode 的类可采用相应 Base，本轮只提供公共组合，不批量新增命令。模板 do_execute 保留可覆写性，与源 protected doExecute 一致，不将 source 后续子类封死。
+
+[结果实现](../../modules/query/execution/src/datasources/v2/v2_command_exec.cpp)仍在原 recursive mutex 下按实际 Session 的 activate_query 作用域执行 run，完整 schema 校验成功后才发布 result；run、激活或校验失败均不发布成功缓存，作用域按既有 RAII 恢复。collect/take/tail/iterator 从角色和 SparkPlan 两个视图进入时都使用这一份结果。默认 do_execute 沿原 native 次序先取得结果，再读取已绑定 backend，交给既有 completed_result_rdd，固定一个分区；没有另造 RDD/数据行或编码。to_catalyst_row 继续校验单个不可变原生完成行，既有 DuckDB 结果适配不变，并非新移植 JVM encoder。
+
+[InsertAdaptiveSparkPlan](../../modules/query/execution/src/adaptive/insert_adaptive_spark_plan.cpp)按实际 V2 角色识别命令，再经同一 spark_plan 视图对子节点递归 apply 和 with_new_children；保留源命令本身不包 AQE、子树可继续准备的分支，不借角色更改策略、目录或提交状态权威。源 QueryExecutionSuite 的 SPARK-35378、SPARK-44145 及完成命令 execute 方法用例仅用于边界取证；上游测试未执行。
+
+[定义与生命周期断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖实际 LeafExecNode/UnaryExecNode 组合、LeafV2/SetVariable 的准确家族、唯一根/显式同对象视图、受约束构造、角色/计划单份缓存、失败重试、schema 失败不缓存、实际 A/B Session/SQLConf 恢复、重建后的冷缓存和相等/不同 child 替换。使用真实 DuckDB 完成结果和原 backend 检查单分区 RDD；AQE 断言设 forceApply 和真实 logical link，若错过命令分支则进入明确抛错的 factory，而不返回伪 controller。另以角色视图持有唯一导出根，跨 owner frame/GC 检查 Session、子树、缓存结果与最后释放。以上 C++ 断言均未编译/未运行；静态脚本文档/模块检查与独立 review 单独报告，不将源码断言作为实际 GC、ABI、并发或 AQE 运行认证。
+
+原各命令的 run mock、CTAS/V1 fallback、目录/表 provider 和真实生产命令接线缺口均保持原 owner 范围；不因公共抽象适配而宣称新命令已翻译或可运行。四个自定义 PP、Sort Task sorter 资源、InputAdapter 渲染、generic object RDD/AnyRef 等尚未解决。本轮没有编译、安装或更改 Worker/metadata 提交协议。

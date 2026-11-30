@@ -96,10 +96,11 @@ InsertAdaptiveSparkPlan::Ptr InsertAdaptiveSparkPlan::apply_internal(Ptr plan, b
     if (!conf->adaptive_execution_enabled()) return plan;
     auto access = c::CurrentAccess::get();
     if (access.cast<const command::ExecutedCommandExec>(plan) || access.cast<const CommandResultExec>(plan)) return plan;
-    if (access.cast<const datasources::v2::V2CommandExec>(plan)) {
+    if (const auto command = access.cast<const datasources::v2::V2CommandExec>(plan)) {
+        const auto command_plan = command->spark_plan();
         SparkPlan::Children children;
-        for (auto child : plan->children()) children.push_back(apply(child));
-        return plan->with_new_children(std::move(children));
+        for (auto child : command_plan->children()) children.push_back(apply(child));
+        return command_plan->with_new_children(std::move(children));
     }
     if (auto writing = access.cast<const command::DataWritingCommandExec>(plan);
             writing && (!access.cast<const datasources::V1WriteCommand>(writing->cmd()) || !conf->planned_write_enabled()))

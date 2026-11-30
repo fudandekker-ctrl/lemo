@@ -26,7 +26,7 @@ CollectedPlanResult::Ptr V2CommandExec::result() const {
         auto active = session()->activate_query();
         if (!active) throw UnsupportedQueryExecutionPath("V2 command Session activation unavailable");
         const auto rows = run();
-        command::validate_command_result(output(), rows);
+        command::validate_command_result(spark_plan()->output(), rows);
         result_ = access.member(rows);
     }
     return access.local(result_);
@@ -35,14 +35,13 @@ CollectedPlanResult::Ptr V2CommandExec::execute_collect() const { return result(
 CollectedPlanResult::Ptr V2CommandExec::execute_take(int32_t limit) const { return result()->take(limit); }
 CollectedPlanResult::Ptr V2CommandExec::execute_tail(int32_t limit) const { return result()->tail(limit); }
 CollectedPlanResult::IteratorPtr V2CommandExec::execute_to_iterator() const { return result()->to_iterator(); }
-PlanningRDD::Ptr V2CommandExec::do_execute() const {
-    const auto rows = result();
-    auto result = rdd_backend()->completed_result_rdd(local_self<SparkPlan>(), rows, 1);
+PlanningRDD::Ptr V2CommandExec::command_rdd(PlanningBorrow<const SparkPlanRDDBackend> backend, CollectedPlanResult::Ptr rows) const {
+    auto result = backend->completed_result_rdd(spark_plan(), rows, 1);
     if (!result) throw std::logic_error("completed V2 command backend returned no single-partition RDD");
     return result;
 }
 CollectedPlanResult::Ptr V2CommandExec::to_catalyst_row(CollectedPlanResult::Ptr row) const {
-    command::validate_command_result(output(), row);
+    command::validate_command_result(spark_plan()->output(), row);
     if (row->row_count() != 1) throw std::invalid_argument("V2 toCatalystRow requires one completed native row");
     return row; // Immutable native row is safe to retain without encoder.copy().
 }

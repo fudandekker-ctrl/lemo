@@ -9,6 +9,7 @@
 #include "lemo/catalyst/analysis/parameters.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/execution/datasources/v2/v2_command_exec.hpp"
+#include "lemo/execution/adaptive/insert_adaptive_spark_plan.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/columnar.hpp"
@@ -334,6 +335,153 @@ void shared_entry_points(e::SparkPlan::Ptr plan,Borrow<State> state,Borrow<e::Sp
     uint64_t count=0;auto iterator=rdd->iterator(*rdd->partitions()->at(0),*context);
     while(iterator->has_next())count+=iterator->next()->size();context->mark_task_completed();
     check(count==3&&state->calls==2,"single-partition native RDD consumes exact command rows without rerunning side effects");
+}
+// Metadata and real completed DuckDB results exercise the public composition
+// boundary. These are test fixtures, not additional production PP nodes.
+template<class Base> class ComposedV2 final : public e::datasources::v2::V2CommandExecNode<Base> {
+    using Shape = e::datasources::v2::V2CommandExecNode<Base>;
+    using BaseGC = typename Base::GCBase;
+    using PreparedSession = typename Shape::PreparedSession;
+    struct GCArgs { BaseGC base; PreparedSession session; cppgc::Member<const State> state; };
+    friend struct c::NodeFactory<ComposedV2<Base>>;
+public:
+    using Ptr = e::SparkPlan::Ptr;
+    using Children = e::SparkPlan::Children;
+    using Attributes = e::SparkPlan::Attributes;
+    using Expressions = e::SparkPlan::Expressions;
+    using JsonFields = e::SparkPlan::JsonFields;
+private:
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<State> state,
+            e::QueryExecutionSession::Ptr session, Children children) {
+        auto prepared_session = Shape::prepare_session(access, session);
+        if constexpr (std::is_same_v<Base, e::LeafExecNode>) {
+            if (!children.empty()) throw std::invalid_argument("composed leaf arity");
+            return {Base::prepare_base(access), prepared_session, access.member(state)};
+        } else {
+            if (children.size() != 1) throw std::invalid_argument("composed unary arity");
+            return {Base::prepare_base(access, children[0]), prepared_session, access.member(state)};
+        }
+    }
+public:
+    ComposedV2(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, args.session, std::move(args.base)), state_(args.state) {}
+    Borrow<State> state() const { return e::CurrentAccess::get().local(state_); }
+    Attributes output() const override { return state()->output(); }
+    std::string node_name() const override { return "ComposedV2Fixture"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); visitor->Trace(state_); }
+protected:
+    e::CollectedPlanResult::Ptr run() const override {
+        return state()->run(this->session(), this->children().empty() ? Ptr{} : this->children()[0]);
+    }
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override {
+        return make<ComposedV2<Base>>(state(), this->session(), std::move(children));
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        if (!expressions.empty()) throw std::invalid_argument("composed V2 has no expressions");
+        Children children;
+        for (auto child : this->children()) children.push_back(child);
+        return copy_with_children(std::move(children));
+    }
+    bool same_parameters(const e::SparkPlan &other) const override {
+        return state() == static_cast<const ComposedV2<Base> &>(other).state();
+    }
+    size_t parameter_hash() const override { return e::CurrentAccess::get().identity_hash(state()); }
+private:
+    cppgc::Member<const State> state_;
+};
+void v2_composition_definition(Borrow<Session> session, e::CollectedPlanResult::Ptr rows,
+        Borrow<e::SparkPlanRDDBackend> backend) {
+    using Role = e::datasources::v2::V2CommandExec;
+    using Leaf = ComposedV2<e::LeafExecNode>;
+    using Unary = ComposedV2<e::UnaryExecNode>;
+    using SourceLeaf = e::datasources::v2::LeafV2CommandExec;
+    static_assert(!std::is_base_of_v<e::SparkPlan, Role> && !std::is_convertible_v<const Role *, const e::SparkPlan *>);
+    static_assert(!std::is_base_of_v<e::PlanningHeapObject, Role> && std::is_abstract_v<Role>);
+    static_assert(!std::is_copy_constructible_v<Role>);
+    static_assert(std::is_base_of_v<e::LeafExecNode, Leaf> && std::is_base_of_v<Role, Leaf>);
+    static_assert(std::is_base_of_v<e::UnaryExecNode, Unary> && std::is_base_of_v<Role, Unary>);
+    static_assert(std::is_convertible_v<const Leaf *, const e::SparkPlan *> && std::is_convertible_v<const Unary *, const e::SparkPlan *>);
+    static_assert(std::is_convertible_v<const Leaf *, const e::PlanningHeapObject *> && std::is_convertible_v<const Unary *, const e::PlanningHeapObject *>);
+    static_assert(std::is_base_of_v<c::LeafLike<e::SparkPlan>, SourceLeaf> && !std::is_base_of_v<e::LeafExecNode, SourceLeaf>);
+    auto access = e::CurrentAccess::get();
+    auto leaf_state = make<State>(rows);
+    auto leaf = make<Leaf>(leaf_state, session, e::SparkPlan::Children{});
+    auto leaf_role = access.cast<const Role>(leaf);
+    check(leaf_role && leaf_role->spark_plan() == leaf && access.cast<const e::LeafExecNode>(leaf_role) == leaf,
+        "V2 leaf role has the same actual plan and tree family, not another root/wrapper");
+    check(leaf->produced_attributes() == leaf->output_set() && leaf_role->produced_attributes() == leaf->output_set(),
+        "role and SparkPlan dispatch share source produced attributes");
+    shared_entry_points(leaf, leaf_state, backend);
+    check(leaf_role->execute_collect() == leaf->execute_collect() && leaf_state->calls == 2,
+        "direct role and plan collection share one lazy success cache");
+    auto unary_state = make<State>(rows);
+    auto unary = make<Unary>(unary_state, session, e::SparkPlan::Children{leaf});
+    auto unary_role = access.cast<const Role>(unary);
+    check(unary_role && unary_role->spark_plan() == unary && access.cast<const e::UnaryExecNode>(unary_role)->child() == leaf,
+        "V2 unary retains its exact executable family, actual child and unique root");
+    shared_entry_points(unary, unary_state, backend);
+    check(unary_state->observed_child() == leaf && unary_role->execute_collect() == unary->execute_collect(),
+        "unary run observes the exact child and direct role reuses the same result");
+    auto unbound_state = make<State>(rows);
+    auto unbound = make<Leaf>(unbound_state, session, e::SparkPlan::Children{});
+    rejects<std::logic_error>([&] { unbound->execute(); });
+    check(unbound_state->calls == 1 && unbound->execute_collect() == rows,
+        "default V2 doExecute preserves native result-before-backend order and does not lose successful command effects");
+    auto other = make<Session>(backend);
+    {
+        auto active = other->activate_query();
+        const auto previous_conf = lemo::sql::internal::SQLConf::get();
+        auto clone = access.cast<const Unary>(unary->clone());
+        check(clone && clone != unary && clone->session() == session && clone->fast_equals(*unary) &&
+            clone->hash_code() == unary->hash_code(), "composition copy preserves source fields and existing explicit Session attachment");
+        check(clone->execute_collect() == rows && unary_state->calls == 3,
+            "a reconstructed command has a cold result cache, rather than copying completed state");
+        check(unary->with_new_children({leaf->clone()}) == unary, "structurally equal child retains source withNewChildren identity");
+        auto changed_leaf = make<Leaf>(make<State>(rows), session, e::SparkPlan::Children{});
+        auto replacement = access.cast<const Unary>(unary->with_new_children({changed_leaf}));
+        check(replacement && replacement != unary && access.cast<const Role>(replacement)->spark_plan() == replacement &&
+            replacement->session() == session, "child replacement retains command role and Session on its one new plan");
+        check(e::QueryExecutionSession::active_session() == other && lemo::sql::internal::SQLConf::get() == previous_conf,
+            "successful command result scope restores the actual caller Session and SQLConf");
+        auto failing_state = make<State>(rows);
+        auto failing = make<Leaf>(failing_state, session, e::SparkPlan::Children{});
+        failing_state->failures = 1;
+        rejects<std::runtime_error>([&] { access.cast<const Role>(failing)->execute_collect(); });
+        check(e::QueryExecutionSession::active_session() == other && lemo::sql::internal::SQLConf::get() == previous_conf,
+            "failed command role result scope restores caller context without publishing success");
+        check(failing->execute_collect() == rows && failing_state->calls == 2, "role failure remains retryable through actual plan dispatch");
+    }
+    {
+        // forceApply plus valid logical links makes a missed command role enter
+        // the controller factory; throwing there is a counterexample, not a fake
+        // successful AQE plan. Both commands must take the source command branch.
+        auto aqe_session = make<Session>(backend);
+        auto active = aqe_session->activate_query();
+        auto conf = lemo::sql::internal::SQLConf::get();
+        conf->set_conf_string("spark.sql.adaptive.enabled", "true");
+        conf->set_conf_string("spark.sql.adaptive.forceApply", "true");
+        auto logical = make<c::LocalRelation>(leaf->output());
+        leaf->set_logical_link(logical);
+        unary->set_logical_link(logical);
+        using Insert = e::adaptive::InsertAdaptiveSparkPlan;
+        auto context = make<e::adaptive::AdaptiveExecutionContext>(aqe_session, make<e::QueryExecution>(aqe_session, logical));
+        auto factory = Insert::Factory::make(access, std::tuple<>{},
+            [](e::PlanningOwnerAccess &, const std::tuple<> &, e::SparkPlan::Ptr,
+                    e::adaptive::AdaptiveExecutionContext::Ptr, Insert::Rules, bool)
+                    -> Borrow<e::adaptive::AdaptiveSparkPlanExec> {
+                throw std::logic_error("V2 command must not enter the adaptive controller factory");
+            });
+        auto rule = make<Insert>(context, factory);
+        check(rule->apply(leaf) == leaf && rule->apply(unary) == unary,
+            "actual AQE insertion recognizes executable V2 leaf/unary roles and recurses via the same plan view");
+    }
+    rejects<std::invalid_argument>([&] { make<Leaf>(leaf_state, e::QueryExecutionSession::Ptr{}, e::SparkPlan::Children{}); });
+    rejects<std::invalid_argument>([&] { make<Leaf>(leaf_state, session, e::SparkPlan::Children{leaf}); });
+    rejects<std::invalid_argument>([&] { make<Unary>(unary_state, session, e::SparkPlan::Children{}); });
 }
 class DefinitionTable final : public c::Table {
     using GCArgs = std::tuple<std::string>;
@@ -1700,7 +1848,7 @@ void set_variable_definition(Borrow<Session> session) {
     using Set = e::command::v2::SetVariableExec;
     static_assert(std::is_base_of_v<c::LeafExpression, Ref> && !std::is_base_of_v<c::Attribute, Ref>);
     static_assert(std::is_base_of_v<e::datasources::v2::V2CommandExec, Set> && !std::is_base_of_v<e::UnaryExecNode, Set>);
-    static_assert(std::is_base_of_v<c::UnaryLike<e::datasources::v2::V2CommandExec>, Set> && std::is_convertible_v<const Set *, const e::SparkPlan *>);
+    static_assert(std::is_base_of_v<c::UnaryLike<e::SparkPlan>, Set> && std::is_convertible_v<const Set *, const e::SparkPlan *>);
     auto catalog = make<DefinitionCatalog>("catalog");
     auto ident = c::Identifier::of({"", "a.b", "ti`ck"}, "target");
     auto value = make<c::Literal>(d::Value::INTEGER(42));
@@ -3032,8 +3180,14 @@ void contracts(){
     shared_entry_points(writing,write_state,backend);check(write_state->observed_child()==physical,"writing command receives the exact planned physical child");
     auto v2_state=make<State>(rows);auto v2=make<V2>(v2_state,session);check(v2->produced_attributes()==v2->output_set(),"V2 produces its declared output");
     shared_entry_points(v2,v2_state,backend);
+    v2_composition_definition(session,rows,backend);
     auto one=rows->take(1);check(v2->adapt_row(one)==one,"immutable native row safely supplies V2 encoder role");
     rejects<std::invalid_argument>([&]{v2->adapt_row(rows);});
+    auto v2_invalid_state=make<State>(rows);auto v2_invalid=make<V2>(v2_invalid_state,session);
+    v2_invalid_state->result(collect(connection,"SELECT 1::DOUBLE"));
+    rejects<std::invalid_argument>([&]{e::CurrentAccess::get().cast<const e::datasources::v2::V2CommandExec>(v2_invalid)->execute_collect();});
+    v2_invalid_state->result(rows);check(v2_invalid->execute_collect()==rows&&v2_invalid_state->calls==2,
+        "V2 schema conversion failure does not publish the role cache");
     auto invalid_state=make<State>(rows);auto invalid=make<cmd::ExecutedCommandExec>(make<Run>(invalid_state),session);
     invalid_state->result(collect(connection,"SELECT 1::DOUBLE"));rejects<std::invalid_argument>([&]{invalid->execute_collect();});
     invalid_state->result(rows);check(invalid->execute_collect()==rows&&invalid_state->calls==2,"failed native schema conversion is not cached as command success");
@@ -3063,6 +3217,42 @@ void retained_result(){
     });
     root.reset();host.collect();check(connection.expired(),"last command root releases native completed data/connection");host.close();
 }
+void retained_v2_role_result() {
+    e::PlanningHeapHost host;
+    std::weak_ptr<d::Connection> connection;
+    using Role = e::datasources::v2::V2CommandExec;
+    using Unary = ComposedV2<e::UnaryExecNode>;
+    auto root = host.export_root([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        auto runtime = lemo::NativePlanningRuntime::create_native_safe();
+        auto context = lemo::NativeSparkContext::create_native_safe(&command_call_site);
+        auto backend = make<lemo::NativeSparkPlanRDDBackend>(lemo::NativePlanningServicesAttachment::create_runtime(runtime, context));
+        auto lease = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
+        connection = lease.get();
+        auto state = make<State>(collect(lease, "SELECT i::INTEGER FROM range(3)t(i)"));
+        auto child = make<e::EmptyRelationExec>(make<c::LocalRelation>(state->output()));
+        auto plan = make<Unary>(state, make<Session>(backend), e::SparkPlan::Children{child});
+        auto role = access.cast<const Role>(plan);
+        check(role->execute_collect()->row_count() == 3, "V2 role retains one actual completed native result");
+        return role; // Persist the mixin view only, not an additional plan root.
+    });
+    host.collect();
+    check(!connection.expired(), "V2 role root traces its actual plan, Session and completed native result");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
+        auto role = access.borrow(root);
+        auto plan = access.cast<const Unary>(role->spark_plan());
+        check(plan && plan->child()->output().size() == 1 && role->session() &&
+            role->execute_tail(1)->row_count() == 1 && plan->execute_collect()->row_count() == 3 && plan->state()->calls == 1,
+            "V2 mixin root survives GC/frame changes with one plan cache and its real child");
+    });
+    root.reset();
+    host.collect();
+    check(connection.expired(), "last V2 role root releases completed native ownership");
+    host.close();
+}
 struct Directory{fs::path path;Directory(){auto pattern=(fs::temp_directory_path()/"lemo-command-XXXXXX").string();check(mkdtemp(pattern.data()),"create command fixture directory");path=pattern;}~Directory(){std::error_code ignored;fs::remove_all(path,ignored);}};
 void path_guard(){
     Directory dir;cmd::LocalCommandRootPathInspector files;
@@ -3080,4 +3270,4 @@ void path_guard(){
     rejects<std::invalid_argument>([&]{files.exists("hdfs://authority/path");});
 }
 }
-int main(){try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){auto root=lemo::util::ThreadContext::bind_root();lemo::test::initialize_planner_conf();contracts();path_guard();});retained_result();}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){auto root=lemo::util::ThreadContext::bind_root();lemo::test::initialize_planner_conf();contracts();path_guard();});retained_result();retained_v2_role_result();}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

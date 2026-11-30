@@ -19,8 +19,8 @@
 #include "lemo/execution/datasources/v2/v2_command_exec.hpp"
 #include "lemo/catalyst/expressions/variable_reference.hpp"
 namespace lemo::execution::command::v2 {
-class SetVariableExec final : public catalyst::UnaryLike<datasources::v2::V2CommandExec> {
-    using Shape = catalyst::UnaryLike<datasources::v2::V2CommandExec>;
+class SetVariableExec final : public datasources::v2::V2CommandExecNode<catalyst::UnaryLike<SparkPlan>> {
+    using Shape = datasources::v2::V2CommandExecNode<catalyst::UnaryLike<SparkPlan>>;
     using StoredVariables = std::vector<cppgc::Member<const catalyst::VariableReference>>;
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; PreparedSession session; StoredVariables variables; };
     friend struct catalyst::NodeFactory<SetVariableExec>;
@@ -29,7 +29,7 @@ class SetVariableExec final : public catalyst::UnaryLike<datasources::v2::V2Comm
 public:
     using Variables = std::vector<PlanningBorrow<const catalyst::VariableReference>>;
     SetVariableExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Shape(access, std::move(args.children), std::move(args.origin), args.session), fields_(std::make_tuple(std::move(args.variables))) {}
+        : Shape(access, args.session, std::move(args.children), std::move(args.origin)), fields_(std::make_tuple(std::move(args.variables))) {}
     Variables variables() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<StoredVariables>::read(access, fields_.get<0>()); }
     Ptr query() const { return child(); }
     Attributes output() const override { return {}; }
