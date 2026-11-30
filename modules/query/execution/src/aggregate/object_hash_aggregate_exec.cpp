@@ -74,7 +74,7 @@ SparkPlan::Ptr ObjectHashAggregateExec::copy_with_children(Children children) co
     auto access = catalyst::CurrentAccess::get();
     if (children.size() != 1) throw std::invalid_argument("ObjectHashAggregateExec requires one child");
     return catalyst::NodeFactory<ObjectHashAggregateExec>::make(access, required_child_distribution_expressions(), is_streaming(), num_shuffle_partitions(), grouping_expressions(), aggregate_expressions(), aggregate_attributes(), initial_input_buffer_offset(), result_expressions(),
-        children[0], alias_projection_options(), require_all_cluster_keys_for_distribution(), session_for_copy());
+        children[0], alias_projection_options(), require_all_cluster_keys_for_distribution());
 }
 SparkPlan::Ptr ObjectHashAggregateExec::copy_with_expressions(Expressions expressions) const {
     auto access = catalyst::CurrentAccess::get();
@@ -86,7 +86,7 @@ SparkPlan::Ptr ObjectHashAggregateExec::copy_with_expressions(Expressions expres
     auto results = rewrite.rewrite(result_expressions());
     rewrite.require_consumed();
     return catalyst::NodeFactory<ObjectHashAggregateExec>::make(access, required, is_streaming(), num_shuffle_partitions(), groups, aggregates, attributes, initial_input_buffer_offset(), results,
-        child(), alias_projection_options(), require_all_cluster_keys_for_distribution(), session_for_copy());
+        child(), alias_projection_options(), require_all_cluster_keys_for_distribution());
 }
 bool ObjectHashAggregateExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const ObjectHashAggregateExec &>(plan);

@@ -26,6 +26,7 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/columnar.hpp"
+#include "lemo/rdd/task_context.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/subquery.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -287,6 +288,54 @@ void attach_distributed_sequence_definition() {
     }
     check(unsupported && cleanup_child->state()->rows() == 0, "mock sequence execution does not execute a child or fabricate IDs");
 }
+void columnar_to_row_definition() {
+    using Convert = e::ColumnarToRowExec;
+    static_assert(std::is_abstract_v<e::ColumnarToRowTransition>);
+    static_assert(std::is_base_of_v<e::UnaryExecNode, e::ColumnarToRowTransition>);
+    static_assert(!std::is_base_of_v<e::CodegenSupport, e::ColumnarToRowTransition>);
+    static_assert(std::is_base_of_v<e::ColumnarToRowTransition, Convert> && std::is_base_of_v<e::CodegenSupport, Convert>);
+    static_assert(std::is_convertible_v<const Convert *, const e::SparkPlan *>);
+    check(!lemo::TaskContext::get(), "ColumnarToRow driver fixture has no current Task");
+    auto row = make<Probe>("columnar-to-row-input");
+    rejects([&] { make<Convert>(row); });
+    auto attribute = make<c::AttributeReference>("columnar_to_row_value", duckdb::LogicalType::BIGINT, false);
+    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{attribute, attribute}));
+    auto ordered = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(attribute, c::SortDirection::ascending())}, false, make<e::CoalesceExec>(1, leaf));
+    auto columns = make<e::RowToColumnarExec>(ordered);
+    auto plan = make<Convert>(columns);
+    check(plan->supports_row_based() && !plan->supports_columnar() && cast<e::CodegenSupport>(plan)->support_codegen(),
+        "ColumnarToRow preserves row output defaults and actual CodegenSupport role");
+    const auto output = plan->output();
+    check(output.size() == 2 && output[0]->expr_id() == attribute->expr_id() && output[1]->expr_id() == attribute->expr_id() &&
+        !output[0]->nullable() && output[0]->data_type() == duckdb::LogicalType::BIGINT &&
+        bool(cast<c::SinglePartition>(plan->output_partitioning())) && plan->output_ordering()[0]->fast_equals(*ordered->output_ordering()[0]),
+        "ColumnarToRow delegates duplicate output slots, identities, partitioning and ordering");
+    check(plan->expressions().empty() && plan->produced_attributes().empty() && plan->used_inputs().empty() &&
+        plan->children().size() == 1 && plan->child() == columns, "ColumnarToRow has exactly the child case field and default expression contracts");
+    auto copy = cast<Convert>(plan->clone());
+    check(copy != plan && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code(), "ColumnarToRow child-key copy retains both roles");
+    rejects([&] { plan->do_execute(); });
+    rejects([&] { plan->execute(); });
+    // A real TaskContext permits the source driver-only guard to short circuit.
+    // Probe has no CodegenSupport and returns null only as a lifecycle fixture.
+    struct TaskScope {
+        lemo::TaskContext *previous;
+        explicit TaskScope(lemo::TaskContext *value) : previous(lemo::TaskContext::get()) { lemo::TaskContext::set_task_context(value); }
+        ~TaskScope() { lemo::TaskContext::set_task_context(previous); }
+    };
+    lemo::TaskContextImpl context(1, 0, 0, 1, 0, 1, {}, std::make_shared<lemo::LocalProperties>(), {}, {}, 1);
+    e::PlanningBorrow<const Convert> task_plan;
+    {
+        TaskScope scope(&context);
+        task_plan = make<Convert>(row);
+        check(bool(cast<e::CodegenSupport>(task_plan)), "Task construction accepts a non-columnar non-codegen child as source guard requires");
+    }
+    auto inputs = task_plan->input_rdds();
+    check(inputs.size() == 1 && !inputs[0] && row->state()->columnar() == 1 && row->state()->rows() == 0,
+        "inputRDDs invokes actual child executeColumnar once and retains the singleton reference, with no codegen cast or row conversion");
+    rejects([&] { task_plan->clone(); });
+}
+
 void row_to_columnar_definition() {
     static_assert(std::is_base_of_v<e::UnaryExecNode, e::RowToColumnarTransition>);
     static_assert(std::is_abstract_v<e::RowToColumnarTransition>);
@@ -706,13 +755,18 @@ void merge_rows_definition() {
     auto without_session = make<Merge>(source, target, Instructions{}, Instructions{}, Instructions{}, true, Attributes{}, leaf);
     {
         auto active = other_session->activate_query();
-        check(captured->references().contains(*row_upper) && captured->clone()->references().contains(*row_upper),
-            "construction Session owns resolver choice and survives copies under another active Session");
+        check(captured->references().contains(*row_upper) && captured->make_copy({leaf})->references().contains(*row_upper),
+            "public makeCopy activates the original construction Session");
+        check(captured->clone()->references().contains(*row_lower),
+            "clone bypasses the public makeCopy override and captures current Session");
+        auto different_child = make<e::CoalesceExec>(1, leaf);
+        check(captured->with_new_children({different_child})->references().contains(*row_lower),
+            "case-class child replacement captures current Session");
         adopted = cast<Merge>(without_session->clone());
     }
     check(adopted->references().contains(*row_lower), "copy of a null-Session source captures the current Session as source makeCopy does");
     original_session->case_sensitive(true);
-    check(captured->clone()->references().contains(*row_lower), "captured Session SQLConf is read lazily, not frozen as a constructor Boolean");
+    check(captured->make_copy({leaf})->references().contains(*row_lower), "public makeCopy reads original Session SQLConf live, not as a frozen constructor Boolean");
     auto empty = make<Merge>(c::Literal::true_literal(), c::Literal::true_literal(), Instructions{}, Instructions{}, Instructions{}, false, Attributes{}, no_row);
     check(empty->simple_string() == "MergeRowsExec[]" && empty->references().empty() && empty->produced_attributes().empty(),
         "empty groups and output are valid and source simpleString preserves the explicit Exec suffix");
@@ -1827,6 +1881,7 @@ void run() {
     multi_result_definition();
     explain_only_definition();
     attach_distributed_sequence_definition();
+    columnar_to_row_definition();
     row_to_columnar_definition();
     object_producer_definition();
     object_consumer_definition();

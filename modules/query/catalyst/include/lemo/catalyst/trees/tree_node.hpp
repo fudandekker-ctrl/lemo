@@ -211,21 +211,18 @@ public:
         bool same = true;
         for (size_t index = 0; index < children().size(); ++index) same &= children()[index]->fast_equals(*replacement[index]);
         if (same) return self();
-        return make_copy(std::move(replacement));
+        return copy_children_without_context(std::move(replacement));
     }
     Ptr make_copy(Children replacement) const {
         validate_children(replacement);
-        return CurrentOrigin::with_origin(origin(), [&] {
-            auto result = copy_with_children(std::move(replacement));
-            require_node(result);
-            result->copy_tags_from(*this);
-            return result;
-        });
+        return with_make_copy_context([&] { return copy_children_without_context(std::move(replacement)); });
     }
     virtual Ptr clone() const {
         Children copies;
         for (const auto &child : children()) copies.push_back(child->clone());
-        return make_copy(std::move(copies));
+        // Source clone calls TreeNode's private two-argument makeCopy,
+        // bypassing SparkPlan's public single-argument Session override.
+        return copy_children_without_context(std::move(copies));
     }
     virtual Ptr map_children(const std::function<Ptr(const Ptr &)> &function) const {
         Children output;
@@ -353,6 +350,9 @@ protected:
     // Concrete nodes copy every non-child parameter unchanged. Only declared
     // children are replaced or deep-cloned; inner/non-child references stay shared.
     virtual Ptr copy_with_children(Children) const = 0;
+    // Transient lexical hook for the source public makeCopy only. No callback
+    // is retained. clone/withNewChildren deliberately bypass this context.
+    virtual Ptr with_make_copy_context(const std::function<Ptr()> &copy) const { return copy(); }
     virtual std::vector<TreePattern> node_patterns() const { return {}; }
     virtual TreePatternBits compute_pattern_bits() const {
         TreePatternBits result;
@@ -361,6 +361,14 @@ protected:
         return result;
     }
 private:
+    Ptr copy_children_without_context(Children replacement) const {
+        return CurrentOrigin::with_origin(origin(), [&] {
+            auto result = copy_with_children(std::move(replacement));
+            require_node(result);
+            result->copy_tags_from(*this);
+            return result;
+        });
+    }
     static void require_node(const Ptr &node) { if (!node) throw std::invalid_argument("Catalyst tree rule/copy returned a null node"); }
     static void validate_children(const Children &children) { for (const auto &child : children) require_node(child); }
     Ptr apply_rule(const Rule &rule, const Ptr &input) const {

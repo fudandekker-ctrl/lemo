@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/spark_plan.hpp"
+#include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include <algorithm>
 #include <functional>
@@ -30,6 +31,13 @@
 
 namespace lemo::execution {
 namespace c = catalyst;
+SparkPlan::Ptr SparkPlan::with_make_copy_context(const std::function<Ptr()> &copy) const {
+    auto session = copy_context_session();
+    if (!session) return copy();
+    auto active = session->activate_query();
+    return copy();
+}
+
 namespace {
 std::atomic<uint32_t> next_plan_id{0};
 int32_t new_plan_id() noexcept {

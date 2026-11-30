@@ -70,6 +70,9 @@ public:
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
+    PlanningBorrow<const QueryExecutionSession> copy_context_session() const override {
+        return catalyst::CurrentAccess::get().local(session_);
+    }
     Expressions expression_arguments() const override;
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
@@ -77,10 +80,6 @@ protected:
     size_t parameter_hash() const override;
     PlanningRDD::Ptr do_execute() const override;
 private:
-    SessionCapture session_for_copy() const {
-        auto original = catalyst::CurrentAccess::get().local(session_);
-        return {original ? original : QueryExecutionSession::active_session()};
-    }
     catalyst::PlanningFields<Stored> fields_;
     cppgc::Member<const QueryExecutionSession> session_;
     mutable catalyst::PlanningFields<std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>> metrics_{

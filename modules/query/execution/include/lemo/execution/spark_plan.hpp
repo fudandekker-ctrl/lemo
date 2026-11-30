@@ -37,6 +37,7 @@ namespace adaptive { class AdaptiveSparkPlanExec; }
 class ExecSubqueryExpression;
 class SparkPlanRDDBackend;
 class WriteFilesSpec;
+class QueryExecutionSession;
 // These are the upstream RDD/Broadcast/commit-message roles, not aliases to
 // an old PhysicalRDDGraph and not a new row codec. Concrete native RDD/backend,
 // writes and broadcast payload implementations remain separate dependencies.
@@ -81,6 +82,10 @@ public:
     metric::SQLMetric::Ptr long_metric(const std::string &name) const { return metrics().at(name); }
 protected:
     SparkPlan(PlanningOwnerAccess &, PreparedOrigin &&) noexcept;
+    // Existing nodes that capture the source construction Session expose it
+    // here. This hook does not add a second Session field or activation stack.
+    virtual PlanningBorrow<const QueryExecutionSession> copy_context_session() const { return {}; }
+    Ptr with_make_copy_context(const std::function<Ptr()> &) const override;
     template<class Function> decltype(auto) execute_query(Function &&query) const {
         // RDDOperationScope/session propagation is not yet wired; preserve
         // the source prepare -> wait -> query ordering independently of it.

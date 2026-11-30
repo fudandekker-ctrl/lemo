@@ -122,7 +122,7 @@ SparkPlan::Ptr MergeRowsExec::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("MergeRowsExec requires one child");
     auto access = catalyst::CurrentAccess::get();
     return catalyst::NodeFactory<MergeRowsExec>::make(access, is_source_row_present(), is_target_row_present(), matched_instructions(),
-        not_matched_instructions(), not_matched_by_source_instructions(), check_cardinality(), output(), children[0], session_for_copy());
+        not_matched_instructions(), not_matched_by_source_instructions(), check_cardinality(), output(), children[0]);
 }
 SparkPlan::Ptr MergeRowsExec::copy_with_expressions(Expressions expressions) const {
     catalyst::ExpressionFieldRewriter rewrite(expressions);
@@ -135,7 +135,7 @@ SparkPlan::Ptr MergeRowsExec::copy_with_expressions(Expressions expressions) con
     rewrite.require_consumed();
     auto access = catalyst::CurrentAccess::get();
     return catalyst::NodeFactory<MergeRowsExec>::make(access, source, target, matched, not_matched, by_source,
-        check_cardinality(), attributes, child(), session_for_copy());
+        check_cardinality(), attributes, child());
 }
 bool MergeRowsExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const MergeRowsExec &>(plan);

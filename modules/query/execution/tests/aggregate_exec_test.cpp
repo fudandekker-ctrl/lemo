@@ -178,6 +178,22 @@ public:
 private:
     c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>, c::QualifiedNative<lemo::object_aggregate_definition_test::ContextLease>> fields_;
 };
+void verify_aggregate_copy_context(e::SparkPlan::Ptr plan, e::PlanningBorrow<const ObjectAggregateSession> original) {
+    auto other = make<ObjectAggregateSession>();
+    e::SparkPlan::Children children(plan->children().begin(), plan->children().end());
+    const auto a = original->context_calls;
+    e::SparkPlan::Ptr public_copy, cloned;
+    { auto active = other->activate_query(); public_copy = plan->make_copy(children); }
+    public_copy->metrics();
+    check(original->context_calls > a && other->context_calls == 0,
+        "public makeCopy eager and lazy metric factories use A, not caller B");
+    const auto after_public = original->context_calls;
+    { auto active = other->activate_query(); cloned = plan->clone(); }
+    cloned->metrics();
+    check(original->context_calls == after_public && other->context_calls > 0 && cloned->fast_equals(*public_copy),
+        "source clone private overload captures B for eager and lazy metrics; case key stays equal");
+}
+
 // Trait-only leaf fixture: no Python or additional physical operator.
 class PythonMetricsProbe final : public e::python::PythonSQLMetricsNode<e::LeafExecNode> {
     using Shape = e::python::PythonSQLMetricsNode<e::LeafExecNode>;
@@ -244,13 +260,14 @@ void python_metrics_definition() {
     values.erase("pythonDataSent");
     check(plan->metrics().size() == 6, "native returned map copy cannot remove a retained source entry");
     e::PlanningBorrow<const PythonMetricsProbe> copied;
-    { auto active = other->activate_query(); copied = cast<PythonMetricsProbe>(plan->clone()); }
+    { auto active = other->activate_query(); copied = cast<PythonMetricsProbe>(plan->make_copy({})); }
     check(first->context_calls == 3 && other->context_calls == 0 && copied->fast_equals(*plan) && copied->hash_code() == hash &&
         copied->metrics().at("pythonDataSent") != plan->metrics().at("pythonDataSent") && copied->metrics().at("pythonDataSent")->value() == 0,
         "makeCopy uses original construction Session and eagerly creates independent metric cells");
     plan->reset_metrics();
     check(plan->metrics().at("pythonDataSent")->is_zero() && plan->metrics().at("pythonDataSent")->value() == 0 &&
         std::any_cast<int64_t>(*plan->metrics().at("pythonDataSent")->to_info_update().update) == -1, "SparkPlan reset delegates to the actual retained metric cells");
+    verify_aggregate_copy_context(plan, first);
 }
 
 class PythonAggregateDefinition final : public c::NativeFunctionDefinition {
@@ -336,7 +353,7 @@ void aggregate_in_pandas_definition() {
     auto metrics = plan->metrics();
     check(metrics.size() == 6 && metrics == plan->metrics() && metrics.count("pythonNumRowsReceived") && !metrics.count("spillSize"), "uses source PythonSQLMetrics six eager stable cells without window spill metric");
     e::PlanningBorrow<const Pandas> copied;
-    { auto active = other->activate_query(); copied = cast<Pandas>(plan->clone()); }
+    { auto active = other->activate_query(); copied = cast<Pandas>(plan->make_copy({plan->child()})); }
     check(copied && copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code() && first->context_calls == 2 && other->context_calls == 0 &&
         copied->metrics().at("pythonDataSent") != metrics.at("pythonDataSent"), "copy recaptures fresh metric cells in original Session");
     auto changed = cast<Pandas>(plan->map_expressions([&](const Expr &expression) -> Expr { return expression == result ? Expr(value) : expression; }));
@@ -352,10 +369,13 @@ void aggregate_in_pandas_definition() {
       rejects([&] { make<Pandas>(Names{}, AExprs{ordinary}, Names{}, input); }, "aggregateFunction must be PythonUDAF");
     }
     auto replacement = make<Input>(Attrs{key, value}, make<c::UnknownPartitioning>(5));
-    auto replaced = cast<Pandas>(plan->with_new_children({replacement}));
+    rejects([&] { plan->with_new_children({replacement}); }, "construction requires its actual Session");
+    e::PlanningBorrow<const Pandas> replaced;
+    { auto active = other->activate_query(); replaced = cast<Pandas>(plan->with_new_children({replacement})); }
     check(replaced && replaced->child() == replacement && replaced->grouping_expressions() == plan->grouping_expressions() &&
         replaced->output_partitioning() == replacement->output_partitioning() && replaced->output().size() == 2, "child replacement retains four-field contract and derives new partitioning");
     for (int attempt = 0; attempt < 2; ++attempt) rejects([&] { plan->execute(); }, "AggregateInPandasExec execution is not implemented (definition-only translation)");
+    verify_aggregate_copy_context(plan, first);
 }
 
 void window_in_pandas_definition() {
@@ -404,7 +424,7 @@ void window_in_pandas_definition() {
         "spill metric is lazy, retries provider failure and uses original actual Session alongside six Python metrics");
     check(plan->metrics() == metrics && first->context_calls == 3 && plan->hash_code() == hash, "seven-cell lazy map is stable and outside structural identity");
     e::PlanningBorrow<const Window> copied;
-    { auto active = other->activate_query(); copied = cast<Window>(plan->clone()); }
+    { auto active = other->activate_query(); copied = cast<Window>(plan->make_copy({plan->child()})); }
     check(copied && copied->fast_equals(*plan) && copied->hash_code() == hash && first->context_calls == 4 && other->context_calls == 0,
         "copy eagerly makes six new Python metrics in the original Session and leaves spill cold");
     auto copy_metrics = copied->metrics();
@@ -413,7 +433,9 @@ void window_in_pandas_definition() {
     auto regrouped = cast<Window>(plan->with_new_children({input}));
     check(regrouped && regrouped->window_expressions() == plan->window_expressions(), "child-preserving traversal keeps window definitions");
     auto replacement = make<Input>(Attrs{key}, make<c::UnknownPartitioning>(3));
-    auto replaced = cast<Window>(plan->with_new_children({replacement}));
+    rejects([&] { plan->with_new_children({replacement}); }, "construction requires its actual Session");
+    e::PlanningBorrow<const Window> replaced;
+    { auto active = other->activate_query(); replaced = cast<Window>(plan->with_new_children({replacement})); }
     check(replaced && replaced->child() == replacement && replaced->output().size() == 3 && replaced->output_ordering().empty() &&
         bool(cast<c::UnknownPartitioning>(replaced->output_partitioning())), "child replacement preserves raw fields and delegates new child properties");
     auto changed = cast<Window>(plan->map_expressions([&](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
@@ -432,6 +454,7 @@ void window_in_pandas_definition() {
     check(bool(cast<c::AllTuples>(global->required_child_distribution()[0])) && global->required_child_ordering()[0].empty() && global->output() == input->output(),
         "empty partition spec requires AllTuples while empty window/output lists remain legal source fields");
     rejects([&] { global->execute(); }, "WindowInPandasExec execution is not implemented (definition-only translation)");
+    verify_aggregate_copy_context(plan, first);
 }
 void object_hash_definition() {
     using Object = agg::ObjectHashAggregateExec;
@@ -470,7 +493,7 @@ void object_hash_definition() {
     first_session->fail_context = false;
     e::metric::SQLMetricMap values;
     e::PlanningBorrow<const Object> copied;
-    { auto active = other_session->activate_query(); values = plan->metrics(); copied = cast<Object>(plan->clone()); }
+    { auto active = other_session->activate_query(); values = plan->metrics(); copied = cast<Object>(plan->make_copy({plan->child()})); }
     check(values.size() == 4 && values.at("numOutputRows")->metric_type() == "sum" && values.at("aggTime")->metric_type() == "timing" &&
         values.at("spillSize")->metric_type() == "size" && values.at("numTasksFallBacked")->metric_type() == "sum" &&
         values.at("aggTime")->name() == std::optional<std::string>("time in aggregation build") && values.at("spillSize")->is_registered() &&
@@ -480,7 +503,7 @@ void object_hash_definition() {
         "metrics are cached outside source structural identity and clone preserves all source keys");
     auto copy_metrics = copied->metrics();
     check(copy_metrics.at("numOutputRows") != values.at("numOutputRows") && first_session->context_calls == 3 && other_session->context_calls == 0,
-        "clone gets a cold metric cache and retains the original actual Session");
+        "public makeCopy gets a cold metric cache and retains the original actual Session");
     { auto active = other_session->activate_query(); rejects([&] { without_session->metrics(); }, "construction Session"); }
     { auto active = other_session->activate_query();
       auto recaptured = cast<Object>(without_session->clone());
@@ -501,6 +524,7 @@ void object_hash_definition() {
         rewritten->aggregate_expressions()[0]->result_id() == complete->result_id(), "expression rewriting retains field types and non-expression keys");
     rejects([&] { plan->execute(); }, "ObjectHashAggregateExec execution is not implemented");
     rejects([&] { global->execute(); }, "ObjectHashAggregateExec execution is not implemented");
+    verify_aggregate_copy_context(plan, first_session);
 }
 void merging_sessions_definition() {
     using Merge = agg::MergingSessionsExec;
@@ -549,7 +573,7 @@ void merging_sessions_definition() {
     session->fail_context = true;
     rejects([&] { plan->metrics(); }, "fixture context failure");
     session->fail_context = false;
-    { auto active = other_session->activate_query(); metrics = plan->metrics(); copy = cast<Merge>(plan->clone()); }
+    { auto active = other_session->activate_query(); metrics = plan->metrics(); copy = cast<Merge>(plan->make_copy({plan->child()})); }
     check(metrics.size() == 1 && metrics.at("numOutputRows")->is_registered() && metrics.at("numOutputRows")->metric_type() == "sum" &&
         metrics.at("numOutputRows")->name() == std::optional<std::string>("number of output rows") &&
         session->context_calls == 2 && other_session->context_calls == 0 && plan->metrics().at("numOutputRows") == metrics.at("numOutputRows"),
@@ -571,6 +595,7 @@ void merging_sessions_definition() {
         replaced->required_child_ordering()[0].size() == 3, "child replacement recomputes pass-through output/order without changing required source keys");
     rejects([&] { plan->execute(); }, "MergingSessionsExec execution is not implemented");
     rejects([&] { no_groups->execute(); }, "MergingSessionsExec execution is not implemented");
+    verify_aggregate_copy_context(plan, session);
 }
 void updating_sessions_definition() {
     using Update = agg::UpdatingSessionsExec;

@@ -49,6 +49,7 @@ public:
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); metrics_.Trace(visitor); }
 protected:
+    QueryExecutionSession::Ptr copy_context_session() const override { return metric_session(); }
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
@@ -59,7 +60,7 @@ protected:
 private:
     CodegenSupport::Ptr child_codegen() const;
     QueryExecutionSession::Ptr metric_session() const { return catalyst::CurrentAccess::get().local(fields_.get<4>()); }
-    CopySession copy_session() const;
+
     Fields fields_;
     mutable catalyst::PlanningFields<std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>> metrics_;
 };

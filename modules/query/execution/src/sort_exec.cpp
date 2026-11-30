@@ -40,10 +40,7 @@ SortExec::Prepared SortExec::prepare(PlanningOwnerAccess &access,
 SortExec::SortExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : Shape(access, std::move(args.base)), fields_(std::move(args.fields)),
       metrics_(std::make_tuple(std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>{})) {}
-SortExec::CopySession SortExec::copy_session() const {
-    auto captured = metric_session();
-    return {captured ? captured : QueryExecutionSession::active_session()};
-}
+
 metric::SQLMetricMap SortExec::metrics() const {
     auto &cached = metrics_.get<0>();
     if (cached) return cached->get().get();
@@ -81,7 +78,7 @@ SparkPlan::JsonFields SortExec::json_fields() const {
 SparkPlan::Ptr SortExec::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("Sort requires one child");
     auto access = catalyst::CurrentAccess::get();
-    return catalyst::NodeFactory<SortExec>::make(access, sort_order(), global(), children[0], test_spill_frequency(), copy_session());
+    return catalyst::NodeFactory<SortExec>::make(access, sort_order(), global(), children[0], test_spill_frequency());
 }
 SparkPlan::Ptr SortExec::copy_with_expressions(Expressions expressions) const {
     auto access = catalyst::CurrentAccess::get();
@@ -91,7 +88,7 @@ SparkPlan::Ptr SortExec::copy_with_expressions(Expressions expressions) const {
         if (!key) throw std::invalid_argument("Sort requires SortOrder expressions");
         order.push_back(key);
     }
-    return catalyst::NodeFactory<SortExec>::make(access, std::move(order), global(), child(), test_spill_frequency(), copy_session());
+    return catalyst::NodeFactory<SortExec>::make(access, std::move(order), global(), child(), test_spill_frequency());
 }
 bool SortExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const SortExec &>(plan);

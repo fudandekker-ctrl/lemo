@@ -118,11 +118,14 @@ public:
             else { changed = true; replacement.push_back(std::move(after)); }
         }
         if (!changed) return this->self();
-        return CurrentOrigin::with_origin(this->origin(), [&] {
-            auto copy = copy_with_expressions(std::move(replacement));
-            require_plan(copy);
-            copy->copy_tags_from(*this);
-            return copy;
+        // QueryPlan.mapExpressions invokes the public makeCopy in Spark.
+        return this->with_make_copy_context([&] {
+            return CurrentOrigin::with_origin(this->origin(), [&] {
+                auto copy = copy_with_expressions(std::move(replacement));
+                require_plan(copy);
+                copy->copy_tags_from(*this);
+                return copy;
+            });
         });
     }
     Ptr transform_expressions(const Expression::Rule &rule) const { return transform_expressions_down(rule); }

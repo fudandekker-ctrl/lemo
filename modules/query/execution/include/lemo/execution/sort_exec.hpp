@@ -50,6 +50,7 @@ public:
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
+    QueryExecutionSession::Ptr copy_context_session() const override { return metric_session(); }
     Expressions expression_arguments() const override {
         const auto order = sort_order();
         return {order.begin(), order.end()};
@@ -62,7 +63,7 @@ protected:
     std::string do_produce(Context &) const override;
 private:
     QueryExecutionSession::Ptr metric_session() const { return catalyst::CurrentAccess::get().local(fields_.get<4>()); }
-    CopySession copy_session() const;
+
     // Source private eager val, outside the case-class key.
     bool enable_radix_sort() const { return fields_.get<3>(); }
     catalyst::PlanningFields<StoredOrder, bool, int32_t, bool, cppgc::Member<const QueryExecutionSession>> fields_;

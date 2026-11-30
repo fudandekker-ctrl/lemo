@@ -59,7 +59,12 @@ protected:
         return catalyst::CurrentAccess::get().local(python_metrics_.template get<0>());
     }
     PreparedPythonMetrics prepare_python_metrics_for_copy(PlanningOwnerAccess &access) const {
-        return prepare_python_metrics(access, python_metrics_session());
+        // Public makeCopy already activates the original owner; clone and
+        // case-class child replacement use the actual current Session.
+        return prepare_python_metrics(access);
+    }
+    PlanningBorrow<const QueryExecutionSession> copy_context_session() const override {
+        return python_metrics_session();
     }
     metric::SQLMetricMap python_metrics() const override { return python_metrics_.template get<1>().get().get(); }
 private:

@@ -11,6 +11,7 @@
 #include "lemo/execution/datasources/v2/v2_command_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/columnar.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
@@ -2409,6 +2410,115 @@ void drop_variable_definition(Borrow<Session> session) {
     check(errors.get_query_context(context).size() == 1, "query context result is a fresh container");
 }
 
+// Source contract: public makeCopy activates A; clone captures current B.
+// Both calls below run their metrics outside either scope after construction.
+void verify_metric_copy_context(e::SparkPlan::Ptr plan, Borrow<Session> original) {
+    auto other = make<Session>(original->native_rdd_backend());
+    e::SparkPlan::Children children(plan->children().begin(), plan->children().end());
+    e::SparkPlan::Ptr public_copy, cloned;
+    const auto a = original->spark_context_calls;
+    {
+        auto active = other->activate_query();
+        public_copy = plan->make_copy(children);
+        cloned = plan->clone();
+        check(e::QueryExecutionSession::active_session() == other, "public copy restores the enclosing Session");
+    }
+    public_copy->metrics();
+    check(original->spark_context_calls > a && other->spark_context_calls == 0,
+        "public makeCopy constructs and registers in original Session A");
+    const auto after_public = original->spark_context_calls;
+    cloned->metrics();
+    check(original->spark_context_calls == after_public && other->spark_context_calls > 0 && cloned->fast_equals(*public_copy),
+        "clone constructs and registers in current Session B, outside structural key");
+}
+
+class ColumnarPolicyProbe final : public e::LeafExecNode {
+    struct GCArgs { GCBase base; std::tuple<int32_t> fields; };
+    friend struct c::NodeFactory<ColumnarPolicyProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, int32_t key) { return {prepare_base(access), {key}}; }
+public:
+    ColumnarPolicyProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    Attributes output() const override { return {}; }
+    bool supports_columnar() const override { return lemo::sql::internal::SQLConf::get()->enable_radix_sort(); }
+    std::string node_name() const override { return "SessionSensitiveColumnarDefinitionFixture"; }
+    std::string arg_string(size_t) const override { return std::to_string(fields_.get<0>()); }
+    std::string code_arguments() const override { return arg_string(25); }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override {
+        check(children.empty(), "columnar policy probe is leaf");
+        return make<ColumnarPolicyProbe>(fields_.get<0>());
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        check(expressions.empty(), "columnar policy probe has no expressions"); return copy_with_children({});
+    }
+    bool same_parameters(const e::SparkPlan &plan) const override {
+        return fields_.get<0>() == static_cast<const ColumnarPolicyProbe &>(plan).fields_.get<0>();
+    }
+    size_t parameter_hash() const override { return std::hash<int32_t>{}(fields_.get<0>()); }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("metadata-only columnar fixture"); }
+private:
+    c::PlanningFields<int32_t> fields_;
+};
+void copy_context_guard_definition(Borrow<Session> first) {
+    using Convert = e::ColumnarToRowExec;
+    using Conf = lemo::sql::internal::SQLConf;
+    auto access = e::CurrentAccess::get();
+    auto other = make<Session>(first->native_rdd_backend());
+    auto child = make<ColumnarPolicyProbe>(1), changed = make<ColumnarPolicyProbe>(2);
+    auto no_session = make<Convert>(child);
+    Borrow<Convert> plan;
+    { auto active = first->activate_query(); plan = make<Convert>(child); }
+    {
+        auto active = other->activate_query();
+        Conf::get()->set_conf_string("spark.sql.sort.enableRadixSort", "false");
+        check(bool(access.cast<const Convert>(plan->make_copy({child}))), "public makeCopy guard runs in original allowing A");
+        check(e::QueryExecutionSession::active_session() == other && !Conf::get()->enable_radix_sort(), "successful copy restores B and its config");
+        rejects<std::logic_error>([&] { plan->clone(); });
+        rejects<std::logic_error>([&] { plan->with_new_children({changed}); });
+        rejects<std::logic_error>([&] { no_session->make_copy({child}); });
+        check(e::QueryExecutionSession::active_session() == other, "clone/child failure leaves B active");
+        Conf::get()->unset_conf("spark.sql.sort.enableRadixSort");
+    }
+    { auto active = first->activate_query(); Conf::get()->set_conf_string("spark.sql.sort.enableRadixSort", "false"); }
+    Borrow<Convert> cloned, replaced;
+    const auto a = first->spark_context_calls, b = other->spark_context_calls;
+    {
+        auto active = other->activate_query();
+        cloned = access.cast<const Convert>(plan->clone());
+        replaced = access.cast<const Convert>(plan->with_new_children({changed}));
+        rejects<std::logic_error>([&] { plan->make_copy({child}); });
+        check(e::QueryExecutionSession::active_session() == other && Conf::get()->enable_radix_sort(), "failed public copy restores B after rejecting in original A");
+        auto null_origin = no_session->make_copy({child});
+        check(null_origin->metrics().size() == 2, "null original Session public copy captures current B");
+    }
+    check(cloned->metrics().size() == 2 && replaced->metrics().size() == 2 && first->spark_context_calls == a && other->spark_context_calls == b + 6,
+        "clone and changed child capture B for their metrics; no original A registration");
+    { auto active = first->activate_query(); Conf::get()->unset_conf("spark.sql.sort.enableRadixSort"); }
+    // QueryPlan.mapExpressions goes through public makeCopy, after expression
+    // transformation has run under B. Sort stores eager radix privately; the
+    // captured metric Context independently observes the selected owner.
+    auto attribute = make<c::AttributeReference>("copy_context_key", duckdb::LogicalType::BIGINT);
+    auto order = make<c::SortOrder>(attribute, c::SortDirection::ascending());
+    Borrow<e::SortExec> sort;
+    { auto active = first->activate_query(); sort = make<e::SortExec>(c::SortOrder::Ordering{order}, false, child); }
+    e::SparkPlan::Ptr rewritten;
+    {
+        auto active = other->activate_query();
+        rewritten = sort->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr {
+            check(e::QueryExecutionSession::active_session() == other, "expression transformation stays in caller B");
+            return make<c::SortOrder>(attribute, c::SortDirection::descending());
+        });
+        check(e::QueryExecutionSession::active_session() == other, "expression reconstruction restores B");
+    }
+    const auto before = first->spark_context_calls, other_before = other->spark_context_calls;
+    check(rewritten->metrics().size() == 3 && first->spark_context_calls == before + 3 && other->spark_context_calls == other_before,
+        "expression makeCopy constructs in A and captures its actual Context");
+}
+
 void sample_metrics_definition(Borrow<Session> session) {
     using Sample = e::SampleExec;
     auto access = e::CurrentAccess::get();
@@ -2434,7 +2544,7 @@ void sample_metrics_definition(Borrow<Session> session) {
     const auto before_copy = session->spark_context_calls;
     {
         auto active = other->activate_query();
-        copy = access.cast<const Sample>(plan->clone());
+        copy = access.cast<const Sample>(plan->make_copy({child}));
         captured_from_null = access.cast<const Sample>(no_session->clone());
         rejects<std::logic_error>([&] { no_session->metrics(); });
         check(session->spark_context_calls == before_copy && other->spark_context_calls == 0,
@@ -2453,6 +2563,54 @@ void sample_metrics_definition(Borrow<Session> session) {
     { auto active = session->activate_query(); mock = make<Sample>(0.0, 0.5, true, int64_t(4), child); }
     rejects<std::logic_error>([&] { mock->execute(); });
     check(session->spark_context_calls == calls, "execution mock does not force lazy metric registration");
+    verify_metric_copy_context(plan, session);
+}
+
+void columnar_to_row_metrics_definition(Borrow<Session> session) {
+    using Convert = e::ColumnarToRowExec;
+    auto access = e::CurrentAccess::get();
+    auto leaf = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{}));
+    auto child = make<e::RowToColumnarExec>(leaf);
+    auto no_session = make<Convert>(child);
+    for (int attempt = 0; attempt < 2; ++attempt) rejects<std::logic_error>([&] { no_session->metrics(); });
+    const auto baseline = session->spark_context_calls;
+    Borrow<Convert> plan;
+    { auto active = session->activate_query(); plan = make<Convert>(child); }
+    check(session->spark_context_calls == baseline, "ColumnarToRow construction does not register metrics");
+    auto metrics = plan->metrics();
+    check(metrics.size() == 2 && session->spark_context_calls == baseline + 2 &&
+        metrics.at("numOutputRows")->metric_type() == "sum" && metrics.at("numInputBatches")->metric_type() == "sum",
+        "ColumnarToRow creates two source count metrics through actual captured Session");
+    for (const auto &entry : metrics) check(entry.second->value() == 0 && entry.second->is_zero(), "ColumnarToRow counts start at zero");
+    metrics.at("numOutputRows")->add(5);
+    check(plan->metrics().at("numOutputRows") == metrics.at("numOutputRows") && session->spark_context_calls == baseline + 2,
+        "ColumnarToRow successful lazy access reuses the actual accumulators");
+    auto other = make<Session>(session->native_rdd_backend());
+    Borrow<Convert> copy, captured_from_null;
+    const auto before_copy = session->spark_context_calls;
+    {
+        auto active = other->activate_query();
+        copy = access.cast<const Convert>(plan->make_copy({child}));
+        captured_from_null = access.cast<const Convert>(no_session->clone());
+        rejects<std::logic_error>([&] { no_session->metrics(); });
+    }
+    check(session->spark_context_calls == before_copy && other->spark_context_calls == 0, "ColumnarToRow copies start cold");
+    session->fail_context = true;
+    rejects<std::runtime_error>([&] { copy->metrics(); });
+    session->fail_context = false;
+    auto copied = copy->metrics();
+    check(session->spark_context_calls == before_copy + 3 && other->spark_context_calls == 0,
+        "ColumnarToRow metric retry preserves original Session");
+    for (const auto &entry : metrics) check(copied.at(entry.first) != entry.second && copied.at(entry.first)->value() == 0,
+        "ColumnarToRow copy has independent cold metrics");
+    check(captured_from_null->metrics().size() == 2 && other->spark_context_calls == 2 && plan->fast_equals(*copy) &&
+        no_session->fast_equals(*captured_from_null), "Session/cache are excluded from child-only source key");
+    const auto before_mock = session->spark_context_calls;
+    Borrow<Convert> mock;
+    { auto active = session->activate_query(); mock = make<Convert>(child); }
+    rejects<std::logic_error>([&] { mock->do_execute(); });
+    check(session->spark_context_calls == before_mock, "ColumnarToRow execution mock precedes metrics and child execution");
+    verify_metric_copy_context(plan, session);
 }
 
 // SortExec.scala: eager conf val, lazy timing/size cells; SparkPlan.makeCopy
@@ -2494,7 +2652,7 @@ void sort_metrics_definition(Borrow<Session> session) {
     {
         auto active = other->activate_query();
         Conf::get()->set_conf_string("spark.sql.sort.enableRadixSort", "false");
-        copy = access.cast<const Sort>(plan->clone());
+        copy = access.cast<const Sort>(plan->make_copy({child}));
         captured_from_null = access.cast<const Sort>(no_session->clone());
         Conf::get()->unset_conf("spark.sql.sort.enableRadixSort");
         rejects<std::logic_error>([&] { no_session->metrics(); });
@@ -2511,6 +2669,7 @@ void sort_metrics_definition(Borrow<Session> session) {
         "Sort clone has independent metric cells");
     check(captured_from_null->metrics().size() == 3 && other->spark_context_calls == 3 && plan->fast_equals(*copy) &&
         no_session->fast_equals(*captured_from_null), "null-origin copy captures active Session; lazy state stays outside case key");
+    verify_metric_copy_context(plan, session);
 }
 
 // PhysicalWriteInfo.java has only numPartitions(): Int. The source case class
@@ -2546,6 +2705,8 @@ void contracts(){
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
     sample_metrics_definition(session);
     sort_metrics_definition(session);
+    columnar_to_row_metrics_definition(session);
+    copy_context_guard_definition(session);
     atomic_replace_table_as_select_definition(session);
     replace_table_as_select_definition(session);
     atomic_create_table_as_select_definition(session);

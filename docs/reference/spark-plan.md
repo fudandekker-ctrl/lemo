@@ -82,7 +82,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | 具体节点 | 固定源码:行 | 父类/合同 | 已有范围与待办 |
 |---|---|---|---|
 | CollectMetricsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/CollectMetricsExec.scala:33 | UnaryExecNode | 源节点、AggregatingAccumulator、BasicOperators/native-ready/Region 与 Task103 完成交接已写入；真实聚合须有 DuckDB 状态资格。成功重算与 ResultTask 计数按固定源区分，详细合同及未运行断言见[指标包](spark-aqe.md#collect-metrics-translation-design)。指标代码提交 `5193b3868`，未编译/测试；OPERATOR-CollectMetricsExec |
-| ColumnarToRowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:68 | ColumnarToRowTransition, CodegenSupport | **等价映射仍需裁定**；本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 确认缺口：SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。 待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。；OPERATOR-ColumnarToRowExec |
+| ColumnarToRowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:68 | ColumnarToRowTransition, CodegenSupport | [单 child 的源定义与 codegen/输入/指标合同已补](#columnar-to-row-definition)，执行/生成代码明确 mock；未接入策略或 Worker。Task 仍用 DuckDB DataChunk，源行/列转换的运行等价与列式入口适配尚未裁定，不新增 C++ 行内核；OPERATOR-ColumnarToRowExec |
 | RowToColumnarExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:445 | RowToColumnarTransition | **定义已翻译，执行/指标 mock**；源标记 trait 与具体类分别保留，output/partitioning/ordering 透传 child，supportsColumnar=true；row/columnar/broadcast 入口及 lazy metrics 保留但明确拒绝尚未接入的运行部分。未新增行转换内核或插入准备规则，见[定义边界](#row-to-columnar-definition)。；OPERATOR-RowToColumnarExec |
 | CommandResultExec | sql/core/src/main/scala/org/apache/spark/sql/execution/CommandResultExec.scala:34 | LeafExecNode, InputRDDCodegen | **源码主链已接，未编译/未运行**；QueryExecution eager → CommandResult → BasicOperators → CommandResultExec 保存实际 LP/PP provenance、完成结果及指标；collect/take/tail 消费已有原生结果，不重跑副作用。通用runJob收集、默认生产Session与监听器安装仍缺，见[命令执行与结果](#sql-command-execution)。；OPERATOR-CommandResultExec |
 | RowDataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:110 | DataSourceScanExec, InputRDDCodegen | **限定等价基础已确认**；已有NativeFixedScan/Batch.plan_input_partitions→BatchScanExec→NativeDataSourcePlanningRDD→native scan boundary→Worker固定文件/rowgroup读取；并非只建同名描述。 确认缺口：此为固定来源/已绑定类型的等价首域；V1插件RDD、bucket合并、完整分区裁剪与列式接口未由该首域承接。 待核：需逐域核V1专属能力和列式/运行时filter的适配，既有PG/file扫描报告只认证其原范围。；OPERATOR-RowDataSourceScanExec |
@@ -246,7 +246,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | PartitioningPreservingUnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala:29 | UnaryExecNode, AliasAwareOutputExpression |
 | OrderPreservingUnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala:73 | UnaryExecNode, AliasAwareQueryOutputOrdering |
 | BaseScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/BaseScriptTransformationExec.scala:44 | UnaryExecNode；[物理 I/O schema](#script-io-schema-definition)及[基类/具体 PP 定义](#script-transformation-definition)已翻译，执行/helper mock |
-| ColumnarToRowTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:58 | UnaryExecNode, CodegenSupport |
+| ColumnarToRowTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:58 | UnaryExecNode |
 | RowToColumnarTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:426 | UnaryExecNode  [定义已翻译](#row-to-columnar-definition) |
 | DataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:50 | LeafExecNode, StreamSourceAwareSparkPlan |
 | FileSourceScanLike | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:220 | DataSourceScanExec |
@@ -2240,7 +2240,7 @@ C++ [节点定义](../../modules/query/execution/include/lemo/execution/datasour
 
 allAttributes 严格按 `child.output ++ aggregateBufferAttributes ++ aggregateAttributes ++ 所有 aggregateFunction.inputAggBufferAttributes` 顺序组成，最后一项不按 mode 过滤；与 BaseAggregate 的 Final/PartialMerge 输入绑定算法分开。输出、produced、alias-aware 分布及 toSortAggregate 继续走已有 Base 的批处理合同；requiredChildOrdering/outputOrdering 不增加 SortAggregate 的排序保证。isStreaming 字段原样保留；继承 Base 对 stateful streaming 分布的明确拒绝不表示流处理合同已移植。
 
-metrics 保留 numOutputRows(sum)、aggTime(timing)、spillSize(size)、numTasksFallBacked(sum) 四项源 key 和描述，首次读取才通过**构造时实际 Session 的 SparkContext**注册 SQLMetrics，使用既有 sealed metric-map lease 保存稳定句柄，失败不发布缓存。源 SparkPlan 的隐含 Session 在本节点用 Member 捕获、Trace 追踪，不另造应用 Context；无捕获 Session 的节点仍可查看定义，但 metrics 明确拒绝，不能借后来活动 Session 补造原节点环境。makeCopy 路径保留已捕获 Session；原本为 null 时按固定源再取当前活动 Session。复制得到独立冷 metrics 缓存；缓存值不改变结构相等/hash。该适配仅补本节点所需 Session 环境，不宣称 SparkPlan 根类的全部 Session/Context 生命周期已经完成。
+metrics 保留 numOutputRows(sum)、aggTime(timing)、spillSize(size)、numTasksFallBacked(sum) 四项源 key 和描述，首次读取才通过**构造时实际 Session 的 SparkContext**注册 SQLMetrics，使用既有 sealed metric-map lease 保存稳定句柄，失败不发布缓存。源 SparkPlan 的隐含 Session 在本节点用 Member 捕获、Trace 追踪，不另造应用 Context；无捕获 Session 的节点仍可查看定义，但 metrics 明确拒绝，不能借后来活动 Session 补造原节点环境。复制已改用[公共入口分派](#spark-plan-copy-context-decision)：公开 makeCopy 在原非空 Session 激活期间构造，clone/换 child 在当前环境重新捕获，原为空时公开 makeCopy 也沿当前环境。复制得到独立冷 metrics 缓存；缓存值不改变结构相等/hash。该适配仅补本节点所需 Session 环境，不宣称 SparkPlan 根类的全部 Session/Context 生命周期已经完成。
 
 simpleString 保留 keys/functions，verboseString 另含 output，分别按 maxFields 截断；内部表达式文本和 JSON 为 native 诊断，不承诺 JVM 数字 hash 或导出文本逐字相同。doExecute 明确抛 definition-only 错误，没有执行孩子、建立对象状态、按 entry count fallback、spill 或生成空分组结果。源 ObjectAggregationIterator 运行机制未移植；没有改 SparkPlanner/AggUtils/ReplaceHashWithSortAgg 的生产选择，也没有把现有 Hash/Sort backend 当成对象状态等价证明。本项未替换四个自定义 PP。
 
@@ -2257,7 +2257,7 @@ private `keyWithoutSessionExpressions` 按源 `groupingExpressions.diff(Seq(sess
 
 output **直接保持孩子完整输出**，不是 Base 的 resultExpressions 输出；outputOrdering 直接保持孩子排序，不改成 requiredChildOrdering。allAttributes 沿 QueryPlan 的孩子输出默认值，没有套用 ObjectHash 的缓冲属性扩展。其余 produced、分布投影、toSortAggregate 等继承源 Base 的既有批处理合同；None distribution 可做本地合并而仍要求排序。isStreaming 原样保存，Base 对 stateful streaming 的明确拒绝边界仍在，不据此声明流处理完成。
 
-metrics 仅含源 numOutputRows(sum, "number of output rows")，首次访问才在构造 Session 的实际 Context 注册，失败不发布，成功句柄保存在既有 sealed lease 中。makeCopy 保留已有 Session、未捕获时再取当前活动 Session，复制得到冷 metrics 缓存；实现方式和[上一项的运行环境适配](#object-hash-aggregate-definition)一致。没有新增执行 Context、私有对象状态、行复制或 codec。doExecute 明确抛 definition-only 错误；MergingSessionsIterator 的 session interval 合并、实际聚合、空输入单行生成和未排序输入失败状态均未移植，AggUtils 的 session-window 拒绝及生产选择保持现状。未替换四个自定义 PP。
+metrics 仅含源 numOutputRows(sum, "number of output rows")，首次访问才在构造 Session 的实际 Context 注册，失败不发布，成功句柄保存在既有 sealed lease 中。复制沿[源入口分派](#spark-plan-copy-context-decision)选择构造环境，得到独立冷 metrics 缓存；实现方式和[上一项的运行环境适配](#object-hash-aggregate-definition)一致。没有新增执行 Context、私有对象状态、行复制或 codec。doExecute 明确抛 definition-only 错误；MergingSessionsIterator 的 session interval 合并、实际聚合、空输入单行生成和未排序输入失败状态均未移植，AggUtils 的 session-window 拒绝及生产选择保持现状。未替换四个自定义 PP。
 
 已读 DataFrameSessionWindowingSuite 的 session 排序/groupBy、多键和 alias 案例，以及共享 MergingSessionsIteratorSuite 的空输入、单行、相交 session 合并、排序错误后重复访问仍失败的案例；其所在 streaming 目录不将本批共享 session 节点排除，也不表示迁入流式状态机制。上游测试未运行。[定义断言](../../modules/query/execution/tests/aggregate_exec_test.cpp)覆盖十字段、重复孩子输出/排序透传、与 Base result 输出的区别、allAttributes 默认值、Seq.diff 单次结构移除、缺失/空 grouping 的原始形状、分布三分支、独立 session 字段 key、表达式/孩子复制与派生字段重建、单 metric 惰性注册/重试/捕获和冷复制、mock 拒绝。C++ 断言按用户要求**未编译、未运行**；文档/模块边界脚本与独立静态 review 单独记录，不作为真实 session 计算支持证据。
 
@@ -2292,7 +2292,7 @@ output 与 outputPartitioning 直接透传孩子，保留重复输出槽；outpu
 
 `producedAttributes` 惰性取 output 中不属于 inputSet 的属性，按 ExprId 集合处理；`references` 在 checkCardinality 为 true 时从 child.output 中取第一个 resolver 匹配 `__row_id` 的属性，加入所有字段表达式的 references，再扣除 producedAttributes。缺少 ROW_ID 只在首次请求 references 时抛出源消息 `Cannot find row ID attr`，不提前拒绝构造或 output 读取；失败不发布部分缓存。两份缓存均由 owner 管理并 Trace，clone、孩子/表达式替换后重新计算。没有覆写分布、排序要求、输出分区/排序或 metrics；例如孩子为 SinglePartition 也不自动成为本节点的保证。simpleString 沿源保留显式 `MergeRowsExec` 前缀，原生参数/JSON 展示不承诺 JVM 逐字节格式。
 
-按 SparkPlan 的 Session/conf 合同，节点捕获构造时的实际 active Session，references 首次读取该 Session 的 SQLConf；构造时无 Session 则沿 SQLConf.get。复制保留非空的原 Session，无原 Session 的副本可以捕获复制时的 active Session；SQLConf 没有被冻结为一个额外 case Boolean。ROW_ID 是固定 ASCII 标识，其忽略大小写匹配保留 Java 的 ASCII 大小写及 `i` 的 U+0130/U+0131 等价；核读 OpenJDK 17 GA `jdk-17+35` 的 String.equalsIgnoreCase、StringUTF16.compareCodePointCI 与 UnicodeData，逐项确认该常量没有其他非 ASCII 等价字符。这只是固定 ROW_ID 的查询，不对外提供通用 Unicode 名称 resolver。
+按 SparkPlan 的 Session/conf 合同，节点捕获构造时的实际 active Session，references 首次读取该 Session 的 SQLConf；构造时无 Session 则沿 SQLConf.get。复制已按[公共入口](#spark-plan-copy-context-decision)区分原 Session 激活与当前环境构造，不再通过局部 helper 强制传旧指针。SQLConf 没有被冻结为一个额外 case Boolean。ROW_ID 是固定 ASCII 标识，其忽略大小写匹配保留 Java 的 ASCII 大小写及 `i` 的 U+0130/U+0131 等价；核读 OpenJDK 17 GA `jdk-17+35` 的 String.equalsIgnoreCase、StringUTF16.compareCodePointCI 与 UnicodeData，逐项确认该常量没有其他非 ASCII 等价字符。这只是固定 ROW_ID 的查询，不对外提供通用 Unicode 名称 resolver。
 
 执行体在进入 child/partition 处理之前明确抛出 definition-only 未实现错误。源 processPartition、InstructionExec/Projection、MergeRowIterator、Bitmap/NoopCardinalityValidator 等执行辅助实现未迁移；没有引入逐行计算/bitmap 状态或 writer。已核读 MergeIntoTableSuiteBase 的 conditional MATCHED 重复目标报错、unconditional DELETE 特例和仅 NOT MATCHED 案例，以及 DeltaBasedMergeIntoTableSuite 的元数据列/三路指令案例；相关基数校验在源依赖目标不广播/复制及同目标匹配共分区，不能从本次定义推断该运行保障或 MERGE 写入已实现。生产 SparkPlanner、原生封闭 Task 域及 COMMAND 写链仍未接本节点，四个自定义 PP 尚未替换。
 
@@ -2412,7 +2412,7 @@ protected pythonMetrics 是**构造期 eager val**，不是在 metrics 第一次
 
 public lazy metrics 的源初始化只返回已经建立的 pythonMetrics，无额外副作用；原生 getter 返回 map 视图的值副本，所有访问共享同一组 canonical SQLMetric 对象，不再注册或更换指标。protected val 以稳定 getter 表达；修改返回 map 不改变保留集合，修改其 metric cell 对两个访问入口都可见。字段经现有 SQLMetricMapLease 去除外部 shared_ptr 控制块并 qualification，只有已密封的原生 accumulator 被持久保存；没有新 graph-free 豁免、数据值层、Task payload 或查询回调。
 
-组合 helper 保留并 Trace 实际构造 Session Member；它不是 case-class 字段，不进入结构 key。具体节点复制须用 prepare_python_metrics_for_copy 在原构造 Session 中建立独立 eager metric cells，对应 SparkPlan.makeCopy 的 session.withActive，不因外部 active Session 改变而换注册权威；不跨 clone 共享同一 metric map。真实已组合节点必须调用并维护这个准备/复制合同，本增量仅用封闭测试叶夹具说明它，不另建生产 PP 或执行路径。
+组合 helper 保留并 Trace 实际构造 Session Member；它不是 case-class 字段，不进入结构 key。prepare_python_metrics_for_copy 现读取实际当前构造 Session：公开 makeCopy 由公共入口先激活原非空 Session，clone/换孩子则保持调用者环境，详见[复制合同](#spark-plan-copy-context-decision)。不跨 clone 共享同一 metric map，注册归属与入口分别由定义断言核对。真实已组合节点必须调用并维护这个准备/复制合同，本增量仅用封闭测试叶夹具说明它，不另建生产 PP 或执行路径。
 
 已补 C++ 定义断言覆盖 self-type/单根约束、六个 key/描述/工厂/初值/注册、构造期失败、稳定 cell 身份、map 副本与 cell 更新、结构 key、原 Session 复制与 reset。断言依据为上述固定源码，遵守用户要求未编译、未运行；脚本级文档/模块边界检查和独立静态审查另报。实际 Python 运行、指标填充、Task 合并、UI 与取消/失败生命周期均未由本抽象验证；这不授权迁移纯 streaming 状态算子或相邻执行机制。
 
@@ -2426,7 +2426,7 @@ public lazy metrics 的源初始化只返回已经建立的 pythonMetrics，无�
 
 output 沿 WindowExecBase，为 child.output 后接窗口 NamedExpression.toAttribute，保留重复槽和 ExprId；outputPartitioning 与 outputOrdering 都委托 child，producedAttributes 沿源默认空集合，references 从三个原表达式字段推导。空 partitionSpec 请求 AllTuples；非空请求 ClusteredDistribution，不固定分区数，并按当前 SQLConf.requireAllClusterKeysForDistribution 读取源默认参数，不增加原生 WindowExec 的额外 bool case 字段。requiredChildOrdering 是 partitionSpec 的 ASC/NULLS FIRST 前缀，再接原 orderSpec，保留重复。既有 native WindowExecBase 尚未发出源空分组的 logWarning，保留此诊断差异；不将日志省略写成完整观测兼容。
 
-构造期通过 PythonSQLMetrics 注册六个原指标，缺真实 Session/Context 或注册失败即构造失败。protected Session 只由既有 helper 保留，本节点使用新增只读 python_metrics_session getter 建立源 lazy metrics 的 `spillSize -> createSizeMetric(sparkContext, "spill size")`，不重复注册六个 Python 指标。第一次访问成功后缓存七个相同 metric cells，spill 的原始初值 -1；失败不缓存、下次重试。外部 active Session 改变不改变该注册上下文。复制在原构造 Session 中创建六个新指标，spill 缓存保持冷态；首次访问复制节点 metrics 时再创建独立 spill cell。所有持久 map 沿现有 sealed SQLMetricMapLease，Session/字段/缓存均 Trace，不加入执行数据或新的 native qualification。
+构造期通过 PythonSQLMetrics 注册六个原指标，缺真实 Session/Context 或注册失败即构造失败。protected Session 只由既有 helper 保留，本节点使用新增只读 python_metrics_session getter 建立源 lazy metrics 的 `spillSize -> createSizeMetric(sparkContext, "spill size")`，不重复注册六个 Python 指标。第一次访问成功后缓存七个相同 metric cells，spill 的原始初值 -1；失败不缓存、下次重试。外部 active Session 改变不改变该注册上下文。复制按[公共入口分派](#spark-plan-copy-context-decision)选择 Session 创建六个新指标，spill 缓存保持冷态；首次访问复制节点 metrics 时再创建独立 spill cell。所有持久 map 沿现有 sealed SQLMetricMapLease，Session/字段/缓存均 Trace，不加入执行数据或新的 native qualification。
 
 执行体在 doExecute 明确抛出 definition-only 未实现错误，不执行孩子、不创建 WindowInPandasEvaluatorFactory、不计算帧上下界、不启动 Python 或触碰 spill 数据。既有 SparkStrategies.Window 仍只承接原生 SQL window，不由本次节点定义自动开放 Python window 入口；生产分类/策略、Python evaluator/runner、实际指标填充及 Task/Worker 生命周期仍未迁移，四处自定义 PP 尚未替换。没有从字段和指标推导 bounded/unbounded pandas window 已支持。
 
@@ -2639,9 +2639,9 @@ metricTerm、produce、consume 和三种 evaluate helper 明确 mock，在上下
 
 物理 case class 不含概率范围/差值/finite 校验，故构造保留反向、负数、超界、无穷、NaN、signed zero 与 Long 两端值，不把 LP 或 sampler 的校验提前搬入。对比 Scala 2.13.16 SyntheticMethods.equalsCore/equalsCaseClassMethod、Statics.doubleHash：原生 double 字段按 primitive == 比较，同对象仍可 fast-equal；不同 NaN 副本不等，正负零相等且 hash 一致。native hash 数值不承诺等于 JVM MurmurHash3，字段和孩子均独立参与结构键，复制/子替换/表达式重写保留具体类型和五字段。
 
-[实现](../../modules/query/execution/src/sample_exec.cpp)沿 source inputRDDs 委托实际 child CodegenSupport，doProduce 转发 child.produce(ctx, this)，needCopyResult 先读 child.needCopyResult 再 OR withReplacement；即使放回为 true，也不能省掉 child cast/失败。未给既有 Sort/EmptyRelation 等节点顺带安装 trait，调用这些 native 未组合的孩子时明确 cast 失败；不能由 Sample 定义推导全部 codegen 组合已闭合。doConsume 在 metricTerm、context 状态、sampler/seed 和生成循环前明确 mock；CodegenSupport.produce/consume 本身也仍 mock，不生成假代码。
+[实现](../../modules/query/execution/src/sample_exec.cpp)沿 source inputRDDs 委托实际 child CodegenSupport，doProduce 转发 child.produce(ctx, this)，needCopyResult 先读 child.needCopyResult 再 OR withReplacement；即使放回为 true，也不能省掉 child cast/失败。EmptyRelation 等尚未组合角色的孩子仍明确 cast 失败；Sort 已在[后续角色增量](#sort-codegen-definition)组合 CodegenSupport；不能由 Sample 定义推导全部 codegen 组合已闭合。doConsume 在 metricTerm、context 状态、sampler/seed 和生成循环前明确 mock；CodegenSupport.produce/consume 本身也仍 mock，不生成假代码。
 
-numOutputRows 为 lazy map，首次成功读取通过实际 SQLMetrics.createMetric 注册“number of output rows”的 sum/初值0指标，并沿既有 sealed SQLMetricMapLease 稳定持有；成功后重复读取/longMetric 共享同一 accumulator，失败不缓存。只为本节点所需的 source SparkPlan.session/makeCopy 合同捕获原实际 Session（允许构造时为 null），不在构造读取 SparkContext、注册指标或增加源 case 字段。原 Session 非空的 copy 保留该 owner、指标冷态；原 Session 为空时按 source super.makeCopy 捕获当时 active Session。原 null 节点本身不会因后来出现 active Session 而被修复；缺原 Session/Context 明确失败，不创建默认环境。源 NPE 在 native 适配为 logic_error，Context provider 异常原样传播。本次未扩大 SparkPlan 基类的通用 session/conf 迁移。
+numOutputRows 为 lazy map，首次成功读取通过实际 SQLMetrics.createMetric 注册“number of output rows”的 sum/初值0指标，并沿既有 sealed SQLMetricMapLease 稳定持有；成功后重复读取/longMetric 共享同一 accumulator，失败不缓存。只为本节点所需的 source SparkPlan.session/makeCopy 合同捕获原实际 Session（允许构造时为 null），不在构造读取 SparkContext、注册指标或增加源 case 字段。复制已沿[公共入口分派](#spark-plan-copy-context-decision)：公开 makeCopy 激活原非空 Session，clone/换 child 从当前环境重新捕获；原为空时沿当前 Session，指标缓存均为冷态。原 null 节点本身不会因后来出现 active Session 而被修复；缺原 Session/Context 明确失败，不创建默认环境。源 NPE 在 native 适配为 logic_error，Context provider 异常原样传播。本次未扩大 SparkPlan 基类的通用 session/conf 迁移。
 
 源 doExecute 的放回分支建立 PartitionwiseSampledRDD/PoissonSampler（禁 gap sampling、preservesPartitioning=true），无放回调用 randomSampleWithRange；codegen 分支按源每 partition 选择 Poisson/BernoulliCellSampler 的 seed。当前 doExecute 在 child.execute、指标、RNG/sampler/分区与 RDD 创建前明确拒绝，两种分支均不返回伪成功。没有新增抽样内核、BasicOperators/SparkPlanner 生产分派、Worker 接线、取消/重试或样本等价支持，Range 边界采样仍是独立职责。
 
@@ -2724,10 +2724,40 @@ MapElementsExec 仍待定义：其 func 源字段是 AnyRef，运行时再区分
 
 原 do_execute 函数尾部逐字节不变，仍沿既有 child.execute→native RDD backend.sort→非空结果校验；真实单机排序/内存/spill 的原 DuckDB 职责保留，未新增 buffer、row/value codec、执行阶段或 Worker 路径。本轮没有运行执行测试，不认证旧/新排序执行或恢复。
 
-源 private val enableRadixSort 现于构造期读取实际 Session 的 const SQLConf，未捕获 Session 时读取 SQLConf.get；沿固定 SQLConf.scala:676–683/6114 注册 internal boolean `spark.sql.sort.enableRadixSort`（2.0.0、默认 true）与 enable_radix_sort getter。字段保持 private，不在四个 case 字段、相等性/hash/JSON 中；不将配置接入另一套 native radix 实现。复制按 SparkPlan.makeCopy 保留原非空 Session，原为空时捕获当前活动 Session，并重新读取配置。
+源 private val enableRadixSort 现于构造期读取实际 Session 的 const SQLConf，未捕获 Session 时读取 SQLConf.get；沿固定 SQLConf.scala:676–683/6114 注册 internal boolean `spark.sql.sort.enableRadixSort`（2.0.0、默认 true）与 enable_radix_sort getter。字段保持 private，不在四个 case 字段、相等性/hash/JSON 中；不将配置接入另一套 native radix 实现。复制按[源入口分派](#spark-plan-copy-context-decision)选择实际构造环境，再从该环境重新读取配置，不复制旧 eager 值；公开 makeCopy 的原 Session 激活与 clone/换 child 的当前 Session 捕获分别保留。
 
 三个 lazy metrics 现使用已捕获 Session 的实际 SparkContext 与既有 SQLMetrics 工厂：sortTime=timing("sort time")、peakMemory=size("peak memory")、spillSize=size("spill size")，内部初值均 -1，沿 SQLMetric 合同 isZero=true、value()=0，toInfoUpdate 保留 raw -1。构造/复制不注册指标；成功后复用原实际 accumulator，失败不缓存，复制为独立冷缓存。Session Member 与 sealed graph-free SQLMetricMapLease 均由同一根 Trace；native 缺 Session/Context 明确抛 logic_error，代替 JVM null failure，不伪造上下文。配置/指标的 [定义断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖配置默认/显式 false、四键不受派生状态影响、注册时机、三类初值、冷复制、失败重试及 Session 归属；private eager bool 的保存由源码静态核对，尚无 sorter 消费路径运行证据。C++ 断言未编译/未运行。
 
 **本节点仍未完整定义对齐**：public createSorter/private[sql] rowSorter 以及相应 codegen sorterVariable/cleanup 合同，尚未由当前 native 类完整承接。它们不能从新增 blocking marker 推导为完成；涉及 JVM sorter 与 DuckDB Task 本地资源的适配需沿既有单机边界取证，禁止为补字段引入第二套排序/内存/spill 权威。后续保持 Sort 这一节点的未完成身份，不以本次角色补齐关闭 Sort 定义目标。
 
 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增真实角色/唯一根、原四键及负 spill-frequency/空排序定义、blocking 默认值、实际 child 输入委托、复制/typed 排序改写保持角色和 explicit non-codegen child 失败断言。相邻 Deserialize/Serialize 反例改用明确无 codegen 的对象 producer 夹具，避免将“既有 Sort 尚未移植角色”当作永远成立的反例；不改变这些 PP 实现。C++ 未编译/未运行，四个自定义 PP 与 V2/InputAdapter/AnyRef 待决未处理。
+
+<a id="columnar-to-row-definition"></a>
+### ColumnarToRowExec 与 ColumnarToRowTransition（定义；执行 mock）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` Columnar.scala:53–214 全文、Utils.scala 的 isInRunningSparkTask 精确定义，以及 ColumnarRulesSuite 中转换节点组合/幂等结构断言已核读；未运行。源 marker 仅 extends UnaryExecNode；具体 case class 才组合 CodegenSupport。[columnar.hpp](../../modules/query/execution/include/lemo/execution/columnar.hpp)保留这两个独立类型与同一 SparkPlan/Unary/GC 根，不将 marker 当列式支持开关。复制上下文随[公共合同修正](#spark-plan-copy-context-decision)一并接入；源唯一字段是 child；无普通表达式字段，输出属性（含重复槽）、partitioning/order 均委托 child；supportsColumnar=false、supportsRowBased=true、usedInputs/producedAttributes/needCopy 等继承默认合同，protected canCheckLimitNotReached 覆写 true。
+
+[实现](../../modules/query/execution/src/columnar.cpp)在构造期按源 `TaskContext.get()!=null || child.supportsColumnar` 短路判断：Task 内不查询 driver-only 能力，driver 侧不支持列式的 child 拒绝；native 明确 logic_error 对应 Scala assertion failure。inputRDDs 直接返回单元素 child.execute_columnar 结果，不强转 child 为 CodegenSupport、不滤空、不注册指标或转换数据。源在此对 RDD[ColumnarBatch] 做类型擦除；现有 PlanningRDD 的 DuckDB 批次引用只承接接口，不证明源行/列转换已实现。
+
+两个 lazy sum 指标为 numOutputRows("number of output rows") 和 numInputBatches("number of input batches")，初值0。构造不取 SparkContext，成功缓存实际注册 accumulator，失败可重试，clone 独立冷缓存；这些派生状态不入 child-only key/hash/JSON。复制 Session 已沿[公共入口合同](#spark-plan-copy-context-decision)选择：公开 makeCopy 激活原非空 Session，clone/换 child 在当前 Session 重建；旧统一保留原指针的断言已改正。GC Trace 覆盖 Session Member、sealed graph-free metric lease 和唯一 CodegenSupport parent。
+
+源 public doExecute、protected doProduce、private genCodeColumnVector 完整名义签名均保留；后三者实现明确 mock，在指标/child 列式执行、evaluator、批次/向量提取、代码生成、批次 close 之前拒绝。genCodeColumnVector 的源 DataType 使用既有 duckdb::LogicalType 映射；CodegenContext/ExprCode 仍为已有不透明瞬态域。源未覆写 doConsume，保留 CodegenSupport 默认 unsupported。没有实例化 JVM 行/列向量、通用逐行 codec、额外执行阶段、转换 buffer 或新的资源释放权威。执行等价、usePartitionEvaluator、真实批次资源释放/取消与策略安装均未实现，不能从 PP 定义推导支持运行。
+
+[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增真实角色/唯一根、marker不含Codegen、driver拒绝与实际 TaskContext 短路、重复输出/物理属性、四默认派生属性、child-key clone、公开执行 mock 和输入单元素委托断言。其 Probe 只返回 null 作为生命周期观察，不伪造 RDD 执行；非空数据交接未认证。[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)使用原真实 Session/backend/SparkContext 夹具，覆盖两个计数器、构造/复制冷态、实际注册重用、失败重试、Session归属及执行mock无指标副作用。C++ 断言未编译/未运行；源运行测试仅作依据。Sort 资源合同及 V2 公共组合仍为独立待决，四个自定义 PP 未替换。
+
+<a id="spark-plan-copy-context-decision"></a>
+### 复制入口与 Session 环境的分派（已授权修正；未运行验证）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 SparkPlan.scala:98–104 只覆写单参 makeCopy；TreeNode.scala:338–350 的 withNewChildren 经具体 case-class copy 重建，789–828 的 clone 调用私有双参 makeCopy(newArgs, allowEmptyArgs=true)，绕过 SparkPlan 单参 override。QueryPlan.scala:251 的 mapExpressions 则调用公开 makeCopy。已核读 TreeNodeSuite 的 clone/普通孩子深复制/inner child 共享、withNewChildren/标签用例，以及 QueryPlanSuite 的 mapExpressions origin 保持用例；未运行源测试。此前“所有复制都保留非空原 Session”的解释不准确，已有 static 通过不作为该断言依据；用户已确认本轮公共合同与受影响节点修正范围。
+
+当前 [TreeNode](../../modules/query/catalyst/include/lemo/catalyst/trees/tree_node.hpp)的公开 make_copy 通过同步、瞬态 with_make_copy_context hook 构造；clone 先在调用者环境复制各自孩子，再直接重建父，with_new_children 在孩子相同时仍返回 self，否则直接重建。二者均绕过公开 makeCopy 的上下文 hook，保留 origin、null/arity 校验与标签复制路径。[QueryPlan](../../modules/query/catalyst/include/lemo/catalyst/plans/query_plan.hpp)先在调用者环境变换表达式，仅实际重建时进入同一 hook，保留原 origin/标签。普通 Catalyst 节点 hook 默认直接调用，不引入 execution 依赖或持久回调。
+
+[SparkPlan](../../modules/query/execution/include/lemo/execution/spark_plan.hpp)提供 protected copy_context_session 读取 hook；[实现](../../modules/query/execution/src/spark_plan.cpp)只在该 Session 非空时使用既有 activate_query 词法作用域，成功/异常均恢复外部实际 Session 与 SQLConf。没有新增 Session 栈、持久闭包、GC 根、Task 资源、执行阶段或 Worker 协议。此修正不全局迁移 SparkPlan.session/conf：尚未持有真实构造 Session 的其他节点默认无上下文，不据此宣称所有 PP 根合同已齐全；V2 继承/状态另待讨论。
+
+本轮完成以下已经持有真实 Session 的节点接入：已发布 SampleExec、SortExec、ObjectHashAggregateExec、MergingSessionsExec、MergeRowsExec、WindowInPandasExec、AggregateInPandasExec，以及本轮 ColumnarToRowExec。前三类局部强制保留旧 Session 的 helper 已移除调用；所有普通构造在实际当前环境捕获 Session。PythonSQLMetricsNode 的 prepare_python_metrics_for_copy 同样从当前环境构造六个新指标，其实际消费者为 WindowInPandas/AggregateInPandas（另有测试 leaf）。Session 仍由原 Member Trace，metric lease 沿原封闭资格；copy_context_session 只读取该字段，源 case key 不变。UpdatingSessionsExec 没有对应 helper，不在该修正集合。
+
+设节点构造 Session 为 A、调用者为 B：公开 makeCopy 在 A 的活动环境读取 child 能力/配置、保存 A；clone/换 child 在 B 求值并保存 B。若原 A 为空，公开 makeCopy 不激活默认 Session，继续从 B 构造；原节点本身不会因此被修补。对 eager Python 指标，构造期按所选 Context 注册独立 cells，缺 Session 则沿既有规则拒绝；对 lazy 指标，复制保持冷态，首次访问使用新节点捕获的实际 Session，失败重试合同不变。Sort eager radix 同样在选定构造环境重新读取，尚无 sorter 运行消费验证。
+
+[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增 A/B 配置相反的合法列式 child：makeCopy 原 A 允许时成功、原 A 拒绝时失败，clone/换 child 按 B 判断；验证成功/异常后恢复 B、原 Session 为空、两类复制在作用域退出后真实指标注册的归属，以及表达式变换在 B/重建在 A。[aggregate_exec_test.cpp](../../modules/query/execution/tests/aggregate_exec_test.cpp)分别覆盖四个 aggregate/Pandas PP 和 Python 指标 helper 的公开 makeCopy/clone A/B 注册；无 Session 下 eager child 替换明确拒绝，不用原 Session 指针掩盖。MergeRows 的实际大小写 resolver 用相反 A/B 配置观察三入口差异，写在 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)。旧“clone 保留 A”用例改为公开 makeCopy，另立 clone 捕获 B 的反例，不通过更改 expected 隐藏源入口差异。
+
+C++ 定义断言尚未编译/运行，资源恢复/多线程执行、非空列转行数据、所有 PP 的完整根 Session/conf 及四个自定义 PP 替换不在本修正认证范围。静态脚本检查与独立源码 review 只证明其覆盖范围，交付报告分别列出。Sort sorter/cleanup、InputAdapter 渲染与 V2 组合继续保留各自待决身份。

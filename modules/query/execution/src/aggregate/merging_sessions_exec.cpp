@@ -93,7 +93,7 @@ SparkPlan::Ptr MergingSessionsExec::copy_with_children(Children children) const 
     return catalyst::NodeFactory<MergingSessionsExec>::make(access, required_child_distribution_expressions(), is_streaming(),
         num_shuffle_partitions(), grouping_expressions(), session_expression(), aggregate_expressions(), aggregate_attributes(),
         initial_input_buffer_offset(), result_expressions(), children[0], alias_projection_options(),
-        require_all_cluster_keys_for_distribution(), session_for_copy());
+        require_all_cluster_keys_for_distribution());
 }
 SparkPlan::Ptr MergingSessionsExec::copy_with_expressions(Expressions expressions) const {
     catalyst::ExpressionFieldRewriter rewrite(expressions);
@@ -107,7 +107,7 @@ SparkPlan::Ptr MergingSessionsExec::copy_with_expressions(Expressions expression
     auto access = catalyst::CurrentAccess::get();
     return catalyst::NodeFactory<MergingSessionsExec>::make(access, required, is_streaming(), num_shuffle_partitions(),
         groups, window, aggregates, attributes, initial_input_buffer_offset(), results, child(), alias_projection_options(),
-        require_all_cluster_keys_for_distribution(), session_for_copy());
+        require_all_cluster_keys_for_distribution());
 }
 bool MergingSessionsExec::same_parameters(const SparkPlan &other) const {
     const auto &plan = static_cast<const MergingSessionsExec &>(other);

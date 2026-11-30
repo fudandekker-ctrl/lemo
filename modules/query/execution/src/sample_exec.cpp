@@ -40,12 +40,7 @@ SampleExec::GCArgs SampleExec::prepare(PlanningOwnerAccess &access, double lower
     // SparkPlan Session capture is lazy with respect to SparkContext/metrics.
     return {UnaryExecNode::prepare_base(access, child), Fields(std::make_tuple(lower, upper, replacement, seed, access.member(captured.session)))};
 }
-SampleExec::CopySession SampleExec::copy_session() const {
-    auto captured = metric_session();
-    // SparkPlan.makeCopy activates a non-null original Session; for a null
-    // Session it delegates without activation and captures the current one.
-    return {captured ? captured : QueryExecutionSession::active_session()};
-}
+
 CodegenSupport::Ptr SampleExec::child_codegen() const {
     auto access = catalyst::CurrentAccess::get();
     auto role = access.cast<const CodegenSupport>(child());
@@ -72,7 +67,7 @@ metric::SQLMetricMap SampleExec::metrics() const {
 SparkPlan::Ptr SampleExec::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("SampleExec requires one child");
     auto access = catalyst::CurrentAccess::get();
-    return catalyst::NodeFactory<SampleExec>::make(access, lower_bound(), upper_bound(), with_replacement(), seed(), children[0], copy_session());
+    return catalyst::NodeFactory<SampleExec>::make(access, lower_bound(), upper_bound(), with_replacement(), seed(), children[0]);
 }
 SparkPlan::Ptr SampleExec::copy_with_expressions(Expressions replacement) const {
     if (!replacement.empty()) throw std::invalid_argument("SampleExec has no ordinary expression fields");
