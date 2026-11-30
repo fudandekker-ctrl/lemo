@@ -400,11 +400,12 @@ void register_streaming_series(d::Connection &connection) {
 // RangeFunctionBindData (which estimates cardinality eagerly).
 d::unique_ptr<d::QueryNode> streaming_series(d::Connection &connection,d::unique_ptr<d::QueryNode> input,const std::vector<std::string> &columns,
     const NativeQueryGenerator &generator,const std::string &input_alias,const std::string &prefix,
-    const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &argument) {
+    const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &argument,bool fixed_arguments=true) {
     // Apply the shared signed-row admission without constructing a saved plan.
     // The fixed argument grammar has no sources or volatile operations. Let
     // the kernel bind/fold it; NULL and zero step remain native demand rules.
-    connection.context->RunFunctionInTransaction([&]{
+    // Row arguments belong to the real TABLE input; never bind/fold them in an empty scope.
+    if(fixed_arguments)connection.context->RunFunctionInTransaction([&]{
         auto node=d::make_uniq<d::SelectNode>();node->from_table=d::make_uniq<d::EmptyTableRef>();
         for(const auto &value:{generator.start,generator.end,generator.step})node->select_list.push_back(d::make_uniq<d::CastExpression>(d::LogicalType::BIGINT,argument(value)));
         auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(node);
@@ -712,8 +713,11 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     raw_input_columns.emplace(std::make_pair(uint32_t(input+1),field.id),name);columns.push_back(name);
                 }
                 if(columns.empty()){auto unit=d::ConstantExpression::Integer(1);unit->SetAlias(d::Identifier("__cspark_row_unit"));select->select_list.push_back(std::move(unit));columns.push_back("__cspark_row_unit");}
+                // Generator arguments bind above this projection, where original
+                // input aliases have become the carried raw column identities.
+                raw_input_alias="__cspark_group_seed_"+std::to_string(id);
                 auto statement=d::make_uniq<d::SelectStatement>();statement->node=streaming_series(connection,std::move(select),columns,block.project_set->generator,
-                    "__cspark_group_seed_"+std::to_string(id),"__cspark_project_"+std::to_string(id),[&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);});
+                    raw_input_alias,"__cspark_project_"+std::to_string(id),[&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);},!native_generator_has_row_arguments(block.project_set->generator));
                 raw_input_alias="__cspark_group_rows_"+std::to_string(id);select=d::make_uniq<d::SelectNode>();select->from_table=d::make_uniq<d::SubqueryRef>(std::move(statement),d::Identifier(raw_input_alias));
             }
             for(const auto &group:block.groups)select->groups.group_expressions.push_back(expression(group,false,&block.windows,&block.aggregates,query.native_query_version>=18,&scope));
@@ -786,8 +790,11 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     for(const auto &join:definition.joins)collect(join.condition,owner);collect(definition.filter,owner);collect(definition.having,owner);
                     for(const auto &group:definition.groups)collect(group,owner);for(const auto &output:definition.projections)collect(output.expression,owner);
                     for(const auto &order:definition.order)collect(order.expression,owner);for(const auto &key:definition.distinct_on)collect(key,owner);
+                    if(definition.project_set)for(const auto &argument:{definition.project_set->generator.start,definition.project_set->generator.end,definition.project_set->generator.step})collect(argument,owner);
                 };
                 collect(block.having,id);for(const auto &output:block.projections)collect(output.expression,id);
+                if(block.project_set && block.project_set->phase!=NativeQueryProjectSetPhase::BeforeGroup)
+                    for(const auto &argument:{block.project_set->generator.start,block.project_set->generator.end,block.project_set->generator.step})collect(argument,id);
                 for(const auto &order:block.order)collect(order.expression,id);for(const auto &key:block.distinct_on)collect(key,id);
                 // Only values that SQL already computes at these phases are
                 // materialized. CASE, CAST and other scalar consumers stay late.
@@ -804,7 +811,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     std::vector<std::string> names;if(base_values.empty())names.push_back("__cspark_owner_unit");for(const auto &slot:base_values)names.push_back(slot.name);
                     if(windows)for(const auto &slot:window_values)names.push_back(slot.name);
                     phase_alias="__cspark_project_seed_"+std::to_string(id);
-                    pipeline=streaming_series(connection,std::move(pipeline),names,block.project_set->generator,phase_alias,"__cspark_project_"+std::to_string(id),[&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);});
+                    pipeline=streaming_series(connection,std::move(pipeline),names,block.project_set->generator,phase_alias,"__cspark_project_"+std::to_string(id),[&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);},!native_generator_has_row_arguments(block.project_set->generator));
                     series_available=true;
                 };
                 phase=1;

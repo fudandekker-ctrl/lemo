@@ -135,54 +135,61 @@ bool lemo_pg_integer_series(Node *node) {
     return function->funcid==F_GENERATE_SERIES_INT4_INT4 || function->funcid==F_GENERATE_SERIES_INT4_INT4_INT4 ||
         function->funcid==F_GENERATE_SERIES_INT8_INT8 || function->funcid==F_GENERATE_SERIES_INT8_INT8_INT8;
 }
-static bool integer_series_fixed_argument(Node *node) {
+static bool integer_series_argument(Node *node,bool row_arguments) {
     ListCell *cell;if(!node)return false;check_stack_depth();
+    if(row_arguments && IsA(node,Var)) {
+        Var *column=(Var *)node;Oid type=column->vartype;
+        return column->varattno>0 && (type==INT2OID || type==INT4OID || type==INT8OID || type==BOOLOID);
+    }
+    if(row_arguments && IsA(node,RelabelType) && exprType(node)==exprType((Node *)((RelabelType *)node)->arg))
+        return integer_series_argument((Node *)((RelabelType *)node)->arg,true);
     if(IsA(node,MinMaxExpr)){foreach(cell,((MinMaxExpr *)node)->args){Node *argument=lfirst(cell);Oid type=exprType(argument);
-            if((type!=INT2OID && type!=INT4OID && type!=INT8OID) || !integer_series_fixed_argument(argument))return false;
+            if((type!=INT2OID && type!=INT4OID && type!=INT8OID) || !integer_series_argument(argument,row_arguments))return false;
         }return true;
     }
     if(IsA(node,NullIfExpr)){OpExpr *op=(OpExpr *)node;
         if(get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE || list_length(op->args)!=2)return false;
         foreach(cell,op->args){Node *argument=lfirst(cell);Oid type=exprType(argument);
-            if((type!=INT2OID && type!=INT4OID && type!=INT8OID) || !integer_series_fixed_argument(argument))return false;
+            if((type!=INT2OID && type!=INT4OID && type!=INT8OID) || !integer_series_argument(argument,row_arguments))return false;
         }return true;
     }
-    if(IsA(node,CoalesceExpr)){foreach(cell,((CoalesceExpr *)node)->args)if(!integer_series_fixed_argument(lfirst(cell)))return false;return true;}
-    if(IsA(node,NullTest))return integer_series_fixed_argument((Node *)((NullTest *)node)->arg);
-    if(IsA(node,BooleanTest))return integer_series_fixed_argument((Node *)((BooleanTest *)node)->arg);
+    if(IsA(node,CoalesceExpr)){foreach(cell,((CoalesceExpr *)node)->args)if(!integer_series_argument(lfirst(cell),row_arguments))return false;return true;}
+    if(IsA(node,NullTest))return integer_series_argument((Node *)((NullTest *)node)->arg,row_arguments);
+    if(IsA(node,BooleanTest))return integer_series_argument((Node *)((BooleanTest *)node)->arg,row_arguments);
     if(IsA(node,CaseTestExpr))return true;
-    if(IsA(node,BoolExpr)){foreach(cell,((BoolExpr *)node)->args)if(!integer_series_fixed_argument(lfirst(cell)))return false;return true;}
+    if(IsA(node,BoolExpr)){foreach(cell,((BoolExpr *)node)->args)if(!integer_series_argument(lfirst(cell),row_arguments))return false;return true;}
     if(IsA(node,OpExpr)){OpExpr *op=(OpExpr *)node;char *name=get_opname(op->opno);
         if(!name || get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE || list_length(op->args)!=2 ||
            (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=")))return false;
         foreach(cell,op->args){Node *argument=lfirst(cell);Oid type=exprType(argument);
-            if((type!=INT2OID && type!=INT4OID && type!=INT8OID && type!=BOOLOID) || !integer_series_fixed_argument(argument))return false;
+            if((type!=INT2OID && type!=INT4OID && type!=INT8OID && type!=BOOLOID) || !integer_series_argument(argument,row_arguments))return false;
         }return true;
     }
 
-    if(IsA(node,CaseExpr)){CaseExpr *value=(CaseExpr *)node;if(value->arg && !integer_series_fixed_argument((Node *)value->arg))return false;
-        foreach(cell,value->args){CaseWhen *arm=lfirst(cell);if(!integer_series_fixed_argument((Node *)arm->expr) || !integer_series_fixed_argument((Node *)arm->result))return false;}
-        return integer_series_fixed_argument((Node *)value->defresult);
+    if(IsA(node,CaseExpr)){CaseExpr *value=(CaseExpr *)node;if(value->arg && !integer_series_argument((Node *)value->arg,row_arguments))return false;
+        foreach(cell,value->args){CaseWhen *arm=lfirst(cell);if(!integer_series_argument((Node *)arm->expr,row_arguments) || !integer_series_argument((Node *)arm->result,row_arguments))return false;}
+        return integer_series_argument((Node *)value->defresult,row_arguments);
     }
     if(IsA(node,FuncExpr)){
         FuncExpr *cast=(FuncExpr *)node;
         if((cast->funcid==F_INT8_INT4 || cast->funcid==F_INT8_INT2 || cast->funcid==F_INT4_INT2) && list_length(cast->args)==1)
-            return integer_series_fixed_argument(linitial(cast->args));
+            return integer_series_argument(linitial(cast->args),row_arguments);
         return false;
     }
     return IsA(node,Const) || (IsA(node,Param) && ((Param *)node)->paramkind==PARAM_EXTERN);
 }
-static FuncExpr *integer_series_call(RangeTblFunction *entry) {
+static FuncExpr *integer_series_call_mode(RangeTblFunction *entry,bool row_arguments) {
     if(!lemo_pg_integer_series(entry->funcexpr) || entry->funccolcount!=1 || entry->funccolnames || entry->funccoltypes)
         lemo_pg_unsupported("only integer generate_series without column definitions is supported");
     FuncExpr *function=(FuncExpr *)entry->funcexpr;ListCell *cell;
     if(!function->funcretset || list_length(function->args)<2 || list_length(function->args)>3)lemo_pg_unsupported("integer generate_series arity");
     foreach(cell,function->args){Node *argument=lfirst(cell);
-        if(!integer_series_fixed_argument(argument) || exprType(argument)!=function->funcresulttype)
-            lemo_pg_unsupported("integer generate_series arguments require fixed literals/parameters or pure CASE/COALESCE");
+        if(!integer_series_argument(argument,row_arguments) || exprType(argument)!=function->funcresulttype)
+            lemo_pg_unsupported(row_arguments?"ProjectSet arguments require admitted row columns or pure fixed controls":"integer generate_series arguments require fixed literals/parameters or pure CASE/COALESCE");
     }
     return function;
 }
+static FuncExpr *integer_series_call(RangeTblFunction *entry) {return integer_series_call_mode(entry,false);}
 static bool pair_statistical_name(const char *name) {
     return name && (!strcmp(name,"covar_samp") || !strcmp(name,"covar_pop") || !strcmp(name,"corr") || !strcmp(name,"regr_avgx") || !strcmp(name,"regr_avgy"));
 }
@@ -350,7 +357,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         LemoPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=LEMO_PG_TEXT;lexeme->type=3;lexeme->value=null?"":DatumGetCString(DirectFunctionCall1(numeric_out,datum));out->args[0]=lexeme;return out;
     }
     if(lemo_pg_integer_series(node)){
-        RangeTblFunction descriptor={0};descriptor.funcexpr=node;descriptor.funccolcount=1;(void)integer_series_call(&descriptor);
+        RangeTblFunction descriptor={0};descriptor.funcexpr=node;descriptor.funccolcount=1;(void)integer_series_call_mode(&descriptor,true);
         out=palloc0(sizeof(*out));out->type=owned_type(exprType(node));
         if(!context->native_series_node || !equal(node,context->native_series_node))lemo_pg_unsupported("native target generator identity");
         out->kind=LEMO_PG_SCALAR;out->slot=1;out->value="__cspark_native_series_value";return out;
@@ -1445,7 +1452,7 @@ typedef struct NativeTargetSeries {FuncExpr *series;Index sortgroupref,current_r
 static bool native_collect_target_series(Node *node,void *opaque){
     NativeTargetSeries *context=opaque;if(!node || IsA(node,Query))return false;check_stack_depth();
     if(lemo_pg_integer_series(node)){
-        RangeTblFunction entry={0};entry.funcexpr=node;entry.funccolcount=1;FuncExpr *series=integer_series_call(&entry);
+        RangeTblFunction entry={0};entry.funcexpr=node;entry.funccolcount=1;FuncExpr *series=integer_series_call_mode(&entry,true);
         /* PG split_pathtarget_at_srfs interns equal SRFs only when their
          * sortgrouprefs agree or at least one side has no annotation. */
         if(context->series && (!equal(context->series,series) || (context->sortgroupref && context->current_ref && context->sortgroupref!=context->current_ref)))native_unsupported("unsupported_set_function","multiple target generators unsupported");

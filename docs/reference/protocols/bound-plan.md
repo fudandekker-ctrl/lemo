@@ -14,7 +14,7 @@
 
 ## 查询编码
 
-NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v27。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
+NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v28。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
 
 结果 Schema 唯一由 `native_blocks[native_root - 1].output_schema` 拥有；全局来源描述不另存副本。现有校验继续要求根身份、块内投影、Schema 和类型相符。编译与 Statement 读取同一根签名，不提供旧顶层结果 Schema 回退；现有文本/Protobuf 载荷和版本不变，因为编码原本只保存块内 Schema。
 
@@ -23,6 +23,22 @@ NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询
 文本读写上限 4 MiB；RPC 与 PG C ABI 使用更窄的 512 KiB 预算。native 版本、内层版本、结果 Schema 和作用域必须相互一致；分析模板不能作为执行查询。旧 `LEMO_BOUND_PLAN`、native v1 的历史包装以及分析 magic 均不能通过生产查询解码入口。
 
 网络 `NativeQuery` 消息仅包含独立 native payload，不保留旧图/线性字段，也不能混入 SourceBinding。内部协议要求匹配构建的 frontend/master，不提供旧查询消息与新消息混用的滚动兼容保证。
+
+<a id="v28-row-projectset"></a>
+### v28：单 ProjectSet 行参数
+
+v28/composition 20 复用 v27 字段顺序，无新增字段。ProjectSet 的 start/end/step
+中有行 Column 或合法 outer-reference 时才选 v28；v9–v27 固定参数准入与旧字节
+解释保留。根参数仍须匹配 INTEGER/BIGINT，内部复用既有纯条件/比较/无损 Cast
+语法。范围与列身份校验沿当前 query、lexical owner 和实际 LP 阶段可见字段；
+aggregate/window/subquery/嵌套 SRF 及未认证算术不能进入参数。
+
+只有 ProjectSet 进入行模式，FROM IntegerSeries 参数仍固定；缓存签名沿已有
+完整 generator 参数结构，不能把列来源/字段/捕获/phase 改变当参数值更新。
+v28 可组合既有 v27 Sample、递归、lateral 和切片字段；不增加 ABI 字段。
+分析桥把行控制绑定到真实 TABLE input，不在独立空行作用域求常量；标准 LP
+复用 Generate/provider。实际资格、下游拒绝与未运行边界见
+[LP-BOUND-97](../planning-kernel.md#bound-projectset-row-arguments)，不扩 PP。
 
 <a id="v27-bernoulli-sample"></a>
 ### v27：来源 BERNOULLI 采样

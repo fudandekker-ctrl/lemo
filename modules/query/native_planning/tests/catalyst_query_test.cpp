@@ -7889,6 +7889,40 @@ void union_join_consumers(d::Connection &connection) {
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
     }
 }
+void row_project_set_lp_ingress(d::Connection &connection) {
+    using Phase=NativeQueryProjectSetPhase;
+    const auto has_generator=[](const c::LogicalPlan::Ptr &plan) {
+        bool found=false;plan->foreach([&](const c::LogicalPlan::Ptr &node){found=found || bool(planning_cast<const c::Generate>(node));});return found;
+    };
+    for(auto phase:{Phase::BeforeGroup,Phase::BeforeWindow,Phase::AfterWindow,Phase::AfterOrder})
+        for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}})for(bool grouped:{false,true}) {
+            auto query=test::row_project_set_query_fixture(phase,type);auto &block=query.native_blocks[0];
+            const auto key=test::query_column(query,1,"k"),series=block.projections[0].expression;
+            if(grouped){block.aggregation=true;block.groups={phase==Phase::BeforeGroup?series:key};}
+            NativeQueryWindow spec;spec.function="count_star";spec.type={TypeKind::BigInt};spec.frame_unit=NativeWindowFrameUnit::Rows;spec.end=NativeWindowBoundary::UnboundedFollowing;block.windows={spec};
+            if(phase==Phase::AfterOrder)block.order={{key,false,true}};
+            // A late generator after grouping must order by the actual grouped key.
+            block.has_slice=true;block.limit=3;
+            const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+            execution::PlanningBorrow<const c::Generate> generate;execution::PlanningBorrow<const c::Aggregate> aggregate;execution::PlanningBorrow<const c::Window> window;
+            plan->foreach([&](const c::LogicalPlan::Ptr &node){if(auto value=planning_cast<const c::Generate>(node))generate=value;if(auto value=planning_cast<const c::Aggregate>(node))aggregate=value;if(auto value=planning_cast<const c::Window>(node))window=value;});
+            check(plan->resolved() && generate && window && generate->generator()->references().size()==1,"row generator retains a real scoped input reference");
+            check(has_generator(window->child())==(phase==Phase::BeforeGroup || phase==Phase::BeforeWindow),"row arguments retain the requested Window insertion point");
+            if(grouped)check(has_generator(aggregate->child())==(phase==Phase::BeforeGroup),"row arguments retain the requested Aggregate insertion point");
+            check(plan->output()[0]->data_type()==decode_duckdb_type(type),"row generator preserves its public INTEGER/BIGINT domain");
+            rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered integer series Generate");
+        }
+    for(bool left:{false,true}) {
+        const auto plan=build_readable_query(connection,test::lateral_row_project_set_query_fixture(left));
+        size_t captures=0;plan->foreach([&](const c::LogicalPlan::Ptr &node){if(auto generate=planning_cast<const c::Generate>(node))
+            generate->generator()->foreach([&](const c::Expression::Ptr &value){captures+=bool(planning_cast<const c::OuterReference>(value));});});
+        check(plan->resolved() && captures==1,"row generator keeps the real legal derived-LATERAL capture");
+    }
+    auto invalid=test::row_project_set_query_fixture();invalid.native_blocks[0].aggregation=true;invalid.native_blocks[0].groups={integer_expression(1)};
+    rejects([&]{build_readable_query(connection,invalid);},"escapes its input scope");
+    auto zero=test::row_project_set_query_fixture();zero.native_blocks[0].project_set->generator.step=integer_expression(0);zero.native_blocks[0].filter=comparison_expression("=",integer_expression(0),integer_expression(1));
+    check(build_readable_query(connection,zero)->resolved(),"row generator zero-step demand is not evaluated during LP construction");
+}
 void project_set_lp_ingress(d::Connection &connection) {
     using Phase=NativeQueryProjectSetPhase;
     const auto typed=[](int64_t value,DataType type) -> Expression {
@@ -8167,7 +8201,7 @@ int main(int argc,char **argv) {
             range_expression_lp_construction(connection);duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);total_leaf_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);interval_extract_lp_binding(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
-                {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
+                {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"row_project_set_lp_ingress",row_project_set_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
                 {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"recursive_cte_lp_ingress",recursive_cte_lp_ingress},{"sample_lp_ingress",sample_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"expression_slice_counts",expression_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},

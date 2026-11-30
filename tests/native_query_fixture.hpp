@@ -25,6 +25,18 @@ inline NativeQuery sample_query_fixture(Expression percentage=integer_expression
     query.native_blocks[0].inputs[0].sample=NativeQuerySample{std::move(percentage),std::move(seed)};
     return query;
 }
+inline NativeQuery row_project_set_query_fixture(NativeQueryProjectSetPhase phase=NativeQueryProjectSetPhase::AfterWindow,
+        DataType type={TypeKind::BigInt}) {
+    auto query=scan_query_fixture("row_series",TableDefinition({},{{1,"k",type,true}}));
+    query.native_query_version=28;
+    const auto typed=[&](int64_t value){auto expression=std::make_shared<BoundExpression>(*integer_expression(value));expression->type=type;return Expression(expression);};
+    auto &block=query.native_blocks[0];const auto key=bind_column(1,"s",block.inputs[0].schema,"k");
+    block.project_set=NativeQueryProjectSet{{type,typed(1),key,typed(1),false},phase};
+    BoundExpression marker{ExpressionKind::Scalar,type,false};marker.name="__cspark_native_series_value";marker.integer=1;
+    const auto series=std::make_shared<const BoundExpression>(marker);
+    block.projections={{"v",series}};block.output_schema={{1,"v",type,false}};
+    return query;
+}
 // Typed query data only. All binding, validation and planning use production APIs.
 inline Expression query_column(const NativeQuery &query, uint32_t input, const std::string &name) {
     const auto &source=query.native_blocks.at(0).inputs.at(input-1);
@@ -88,6 +100,13 @@ inline NativeQuery lateral_query_fixture(bool left_outer = false) {
     root.projections.push_back({"copy",std::make_shared<const BoundExpression>(selected)});
     root.output_schema.push_back({2,"copy",key->type,left_outer});
     query.native_query_version=24;query.native_root=2;query.native_blocks={child,root};return query;
+}
+inline NativeQuery lateral_row_project_set_query_fixture(bool left_outer=false) {
+    auto query=lateral_query_fixture(left_outer);query.native_query_version=28;
+    auto &child=query.native_blocks[0];const auto captured=child.projections[0].expression;
+    child.project_set=NativeQueryProjectSet{{{TypeKind::BigInt},integer_expression(1),captured,integer_expression(1),false},NativeQueryProjectSetPhase::AfterWindow};
+    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},false};marker.name="__cspark_native_series_value";marker.integer=1;
+    child.projections[0].expression=std::make_shared<const BoundExpression>(marker);return query;
 }
 // PG LATERAL (VALUES ...) has a lateral derived Query, whose inner VALUES
 // RTE holds outer Vars rather than current-level references or a lateral flag.

@@ -36,6 +36,24 @@ int main(){
             check(!decode_native_query(encode_native_query(unseeded)).native_blocks[0].inputs[0].sample->repeatable);
             auto method=wire;auto at=method.find("sample_method 1");check(at!=std::string::npos);method.replace(at,15,"sample_method 2");rejects([&]{decode_native_query(method);});
         }
+        for(auto phase:{NativeQueryProjectSetPhase::BeforeGroup,NativeQueryProjectSetPhase::BeforeWindow,NativeQueryProjectSetPhase::AfterWindow,NativeQueryProjectSetPhase::AfterOrder}) {
+            auto query=test::row_project_set_query_fixture(phase);const auto wire=encode_native_query(query);
+            const auto decoded=decode_native_query(wire);check(decoded.native_query_version==28 && encode_native_query(decoded)==wire && native_generator_has_row_arguments(decoded.native_blocks[0].project_set->generator));
+            auto old=query;old.native_query_version=27;rejects([&]{encode_native_query(old);});
+            auto fixed=query;fixed.native_blocks[0].project_set->generator.end=integer_expression(2);rejects([&]{encode_native_query(fixed);});
+            auto invalid=query;auto missing=std::make_shared<BoundExpression>(*invalid.native_blocks[0].project_set->generator.end);missing->relation_id=2;
+            invalid.native_blocks[0].project_set->generator.end=missing;rejects([&]{encode_native_query(invalid);});
+            auto arithmetic=query;arithmetic.native_blocks[0].project_set->generator.end=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));rejects([&]{encode_native_query(arithmetic);});
+            auto analysis=query;analysis.native_analysis_only=true;check(decode_native_analysis(encode_native_analysis({analysis})).query.native_query_version==28);
+            auto sampled=query;sampled.native_blocks[0].inputs[0].sample=NativeQuerySample{integer_expression(25),{}};check(decode_native_query(encode_native_query(sampled)).native_blocks[0].inputs[0].sample.has_value());
+            auto from=query;from.native_blocks[0].inputs[0].source=0;from.native_blocks[0].inputs[0].kind=NativeQueryInputKind::IntegerSeries;
+            from.native_blocks[0].inputs[0].generator=from.native_blocks[0].project_set->generator;
+            rejects([&]{encode_native_query(from);}); // v28 does not widen the separate FROM generator domain.
+        }
+        for(bool left:{false,true}) {
+            auto query=test::lateral_row_project_set_query_fixture(left);check(decode_native_query(encode_native_query(query)).native_query_version==28);
+            query.native_blocks[1].inputs[1].lateral=false;rejects([&]{encode_native_query(query);});
+        }
         for(bool distinct:{false,true})for(bool repeated:{false,true}) {
             const auto query=test::recursive_query_fixture(distinct,repeated);const auto wire=encode_native_query(query);
             const auto decoded=decode_native_query(wire);check(decoded.native_query_version==26 && decoded.native_blocks[2].recursive &&

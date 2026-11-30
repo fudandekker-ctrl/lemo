@@ -716,6 +716,20 @@ int main(){
             check(bool(unseeded) && !lemo_pg_native_signature(wire.c_str(),unseeded.get(),&error),"seed presence must be part of cached signature");
             sample.method=2;Handle invalid(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!invalid,"custom/SYSTEM sampling method accepted");
         }
+        {
+            LemoPgExpr one{LEMO_PG_INTEGER,5,0,0,0,"1",nullptr},generated{LEMO_PG_SCALAR,5,0,1,0,"__cspark_native_series_value",nullptr};
+            LemoPgNativeGenerator generator{5,&one,&id,&one,0};LemoPgNativeProjectSet set{generator,2};
+            LemoPgNativeInput input{};input.source=1;input.alias="s";input.fields=source_fields.size();input.schema=source_fields.data();
+            LemoPgNativeJoin leaf{};leaf.source=1;LemoPgField output{1,5,0,0,0,"v"};LemoPgOutput target{"v",&generated};
+            LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=1;block.schema=&output;block.target=&target;block.project_set=&set;
+            LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle handle(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(handle),error.message);
+            const std::string wire=lemo_pg_plan_wire(handle.get());auto decoded=decode_native_query(wire);
+            check(decoded.native_query_version==28 && decoded.native_blocks[0].project_set->generator.end->kind==ExpressionKind::Column,"row ProjectSet ABI selects v28 without dropping source identity");
+            one.value="2";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),error.message);
+            decoded.native_query_version=27;bool old=false;try{encode_native_query(decoded);}catch(const std::exception &){old=true;}check(old,"row ProjectSet accepted in v27");
+            generator.end=&right;Handle escaped(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!escaped,"row generator accepted an unavailable input");
+        }
         LemoPgExpr count_reference{};count_reference.kind=LEMO_PG_NATIVE_AGGREGATE;count_reference.type=0;count_reference.slot=1;
         LemoPgNativeAggregate count{};count.function="count_star";count.type=0;
         LemoPgOutput grouped_output[]={{"n",&count_reference},{"id",&id}};

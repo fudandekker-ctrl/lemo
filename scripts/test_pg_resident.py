@@ -6742,6 +6742,19 @@ print(json.dumps(result))
                 # Parameterized Prepare/Describe must not execute its NULL placeholders.
                 query('PREPARE sample_describe(double precision,bigint) AS SELECT id FROM business.items TABLESAMPLE BERNOULLI ($1) REPEATABLE ($2)')
                 query('DEALLOCATE sample_describe')
+                row_series_descriptors=[
+                    "SELECT generate_series(1,id) FROM business.items",
+                    "SELECT generate_series(1,id::bigint) FROM business.items",
+                    "SELECT generate_series(1,COALESCE(id,0)) FROM business.items",
+                    "SELECT generate_series(1,CASE WHEN id>0 THEN id ELSE 0 END) FROM business.items",
+                    "SELECT generate_series(1,id) FROM business.items GROUP BY id",
+                    "SELECT generate_series(1,id) FROM business.items ORDER BY id LIMIT 3 OFFSET 1",
+                    "SELECT id FROM business.items GROUP BY id,generate_series(1,id)",
+                    "SELECT count(*) OVER (PARTITION BY generate_series(1,id)) FROM business.items",
+                ]
+                for sql in row_series_descriptors:
+                    wire=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
+                    assert wire.startswith('LEMO_NATIVE_QUERY 28 ') and 'project_set 1' in wire,(sql,wire)
                 extension_evidence=[]
                 for name,sql in probes:
                     rows,errors,_,_=client.query(sql)

@@ -105,6 +105,8 @@ struct NativeQuery {
     std::vector<NativeQueryBlock> native_blocks;
     uint32_t native_root = 0;
 };
+// Structural version selection only; scope/type admission remains in validation.
+bool native_generator_has_row_arguments(const NativeQueryGenerator &);
 void validate_native_query(const NativeQuery &);
 std::string encode_native_query(const NativeQuery &);
 NativeQuery decode_native_query(const std::string &);
