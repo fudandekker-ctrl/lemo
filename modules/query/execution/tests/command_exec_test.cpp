@@ -40,6 +40,7 @@
 #include "lemo/execution/datasources/v2/show_functions_exec.hpp"
 #include "lemo/execution/datasources/v2/show_namespaces_exec.hpp"
 #include "lemo/execution/datasources/v2/show_tables_exec.hpp"
+#include "lemo/execution/datasources/v2/show_tables_extended_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_column_exec.hpp"
 #include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
@@ -1265,6 +1266,68 @@ void show_tables_definition(Borrow<Session> session) {
     }
     check(plugin->calls == 0, "construction/copy/rewrite do not list/load/name the table catalog");
     rejects<std::invalid_argument>([&] { make<Show>(session, output, Borrow<c::TableCatalog>{}, ns, std::nullopt); });
+    rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
+}
+void show_tables_extended_definition(Borrow<Session> session) {
+    using Show = e::datasources::v2::ShowTablesExtendedExec;
+    using Plain = e::datasources::v2::ShowTablesExec;
+    using Role = e::datasources::v2::V2CommandExec;
+    static_assert(std::is_final_v<Show> && std::is_base_of_v<Role, Show> && std::is_base_of_v<e::LeafExecNode, Show>);
+    static_assert(!std::is_base_of_v<Plain, Show> && !std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Show>);
+    static_assert(std::is_convertible_v<const Show *, const e::SparkPlan *> && std::is_convertible_v<const Show *, const e::PlanningHeapObject *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Show &>().pattern()), const std::string &>);
+    auto access = e::CurrentAccess::get();
+    auto plugin = make<DefinitionTableCatalog>("extended");
+    auto catalog = access.cast<const c::TableCatalog>(plugin);
+    auto ns_attr = make<c::AttributeReference>("namespace", d::LogicalType::VARCHAR, false);
+    auto name_attr = make<c::AttributeReference>("tableName", d::LogicalType::VARCHAR, false);
+    auto temp_attr = make<c::AttributeReference>("isTemporary", d::LogicalType::BOOLEAN, false);
+    auto info_attr = make<c::AttributeReference>("information", d::LogicalType::VARCHAR, false);
+    const e::SparkPlan::Attributes output{ns_attr, name_attr, temp_attr, info_attr};
+    const std::vector<std::string> ns{"MiXed", "", "a.b", "MiXed"};
+    const std::string pattern = " a*|B ";
+    auto plan = make<Show>(session, output, catalog, ns, pattern);
+    auto role = access.cast<const Role>(plan);
+    check(plugin->calls == 0 && plan->output() == output && plan->catalog() == catalog && plan->name_space() == ns && plan->pattern() == pattern,
+        "extended listing retains four raw source fields and mandatory unnormalized String pattern without provider access");
+    check(role && role->spark_plan() == plan && plan->children().empty() && plan->expressions().size() == 4 &&
+        plan->references().empty() && plan->produced_attributes() == plan->output_set(), "extended table listing is a distinct actual V2 executable leaf with output-only expressions");
+    check(plan->output_ordering().empty() && plan->required_child_distribution().empty() && plan->required_child_ordering().empty() &&
+        plan->metrics().empty() && !plan->supports_columnar() && access.cast<const c::UnknownPartitioning>(plan->output_partitioning())->num_partitions() == 0,
+        "ShowTablesExtended preserves source inherited SparkPlan/leaf properties");
+    auto clone = access.cast<const Show>(plan->clone());
+    auto same = make<Show>(session, output, catalog, ns, pattern);
+    check(clone && clone != plan && clone->session() == session && clone->catalog() == catalog && clone->name_space() == ns && clone->pattern() == pattern &&
+        clone->fast_equals(*plan) && same->fast_equals(*plan) && same->hash_code() == plan->hash_code(), "clone retains concrete type, four source fields and inherited Session");
+    check(!make<Show>(session, e::SparkPlan::Attributes{name_attr, ns_attr, temp_attr, info_attr}, catalog, ns, pattern)->fast_equals(*plan) &&
+        !make<Show>(session, output, access.cast<const c::TableCatalog>(make<DefinitionTableCatalog>("extended")), ns, pattern)->fast_equals(*plan) &&
+        !make<Show>(session, output, catalog, std::vector<std::string>{"MiXed", "a.b", "", "MiXed"}, pattern)->fast_equals(*plan) &&
+        !make<Show>(session, output, catalog, ns, std::string{})->fast_equals(*plan), "all four source case fields independently contribute to equality");
+    auto empty = make<Show>(session, e::SparkPlan::Attributes{}, catalog, std::vector<std::string>{}, std::string{});
+    auto star = make<Show>(session, e::SparkPlan::Attributes{}, catalog, std::vector<std::string>{}, std::string("*"));
+    check(empty->pattern().empty() && !empty->fast_equals(*star) && empty->output().empty() && empty->name_space().empty(),
+        "empty String pattern/root namespace/output remain literal source definitions, not optional/default values");
+    size_t visits = 0;
+    auto mapped = access.cast<const Show>(plan->map_expressions([&](const c::Expression::Ptr &expr) -> c::Expression::Ptr {
+        ++visits; auto attribute = access.cast<const c::Attribute>(expr); return attribute->with_name(attribute->name() + "_mapped");
+    }));
+    check(visits == 4 && mapped && mapped->output()[2]->data_type() == d::LogicalType::BOOLEAN && mapped->output()[3]->name() == "information_mapped" &&
+        mapped->catalog() == catalog && mapped->name_space() == ns && mapped->pattern() == pattern, "typed expression reconstruction changes only the four output descriptions");
+    rejects<std::invalid_argument>([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return make<c::Literal>(d::Value::INTEGER(1)); }); });
+    auto other = make<Session>(session->native_rdd_backend());
+    check(make<Show>(other, output, catalog, ns, pattern)->fast_equals(*plan), "actual inherited Session does not become an extended-listing case field");
+    check(make<Show>(session, e::SparkPlan::Attributes{info_attr, info_attr}, catalog, ns, pattern)->output().size() == 2,
+        "definition preserves duplicate output slots without imposing runtime four-column width");
+    for (const auto &candidate : std::vector<Borrow<Show>>{plan, empty, star}) {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            bool mock = false;
+            try { (void)candidate->execute_collect(); }
+            catch (const std::logic_error &error) { mock = std::string(error.what()) == "ShowTablesExtendedExec execution is not implemented (definition-only translation)"; }
+            check(mock, "extended run explicitly rejects before details/temp views and never caches fake empty success");
+        }
+    }
+    check(plugin->calls == 0, "constructor/copy/map/mock do not list/load/name the provider or format table details");
+    rejects<std::invalid_argument>([&] { make<Show>(session, output, Borrow<c::TableCatalog>{}, ns, pattern); });
     rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
 }
 void refresh_table_definition(Borrow<Session> session) {
@@ -3512,6 +3575,7 @@ void contracts(){
     show_functions_definition(session);
     show_namespaces_definition(session);
     show_tables_definition(session);
+    show_tables_extended_definition(session);
     refresh_table_definition(session);
     drop_table_definition(session);
     truncate_table_definition(session);

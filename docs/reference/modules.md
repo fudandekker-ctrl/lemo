@@ -1476,3 +1476,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 `execution/datasources/v2/show_tables_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，沿原 TableCatalog/CatalogPlugin 与 V2/LeafExecNode 组合持有四字段；private helper 的 Identifier 仅为现有 connector 类型的瞬态参数，不新增模块、目录/临时视图状态、provider、RPC 或 JVM 依赖。接口、复制/default 与 run/isTempView mock 边界见 [ShowTables owner](spark-plan.md#show-tables-definition)。
+
+
+`execution/datasources/v2/show_tables_extended_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，消费原 TableCatalog/CatalogPlugin 与 V2/LeafExecNode，四字段中 pattern 为 String；private helper 的 catalogName/connector Identifier/Table 只为临时参数，不新增详情存储、分区/临时视图状态、模块、provider 或 JVM 依赖。定义与 run/getTableDetails mock 见 [ShowTablesExtended owner](spark-plan.md#show-tables-extended-definition)，源同文件分区 PP 不合并入此实现。
