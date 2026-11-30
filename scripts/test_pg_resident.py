@@ -6880,6 +6880,8 @@ print(json.dumps(result))
                     ('SELECT generate_series(generate_series(1,3),generate_series(2,4))',1),
                     ('SELECT generate_series(1,generate_series(1,3)),generate_series(2,4)',1),
                     ('SELECT generate_series(1::bigint,generate_series(1::bigint,3))',1),
+                    ('SELECT generate_series(1::bigint,generate_series(1,3)::bigint)',1),
+                    ('SELECT 42 LIMIT (SELECT generate_series(1::bigint,generate_series(1::bigint,1)))',1),
                     ('SELECT generate_series(1,generate_series(1,2)) AS x,generate_series(10,12) FROM business.items a ORDER BY a.id LIMIT 3 OFFSET 1',1),
                     ('SELECT generate_series(1,generate_series(1,a.id)) AS x FROM business.items a ORDER BY x',1),
                     ('SELECT generate_series(1,2) AS a,generate_series(10,12) AS b FROM business.items GROUP BY a',1),
@@ -6962,6 +6964,7 @@ print(json.dumps(result))
                     for prepared,sql in [
                         ('lateral_acl','SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v)'),
                         ('lateral_ordinal_acl','SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) WITH ORDINALITY s(v,n)'),
+                        ('layered_series_acl','SELECT generate_series(1::bigint,generate_series(1,a.id)::bigint) FROM business.items a'),
                         ('rows_from_acl','SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL ROWS FROM(generate_series(1,a.id),generate_series(10::bigint,12)) s(x,y)'),
                         ('rows_from_ordinal_acl','SELECT a.id,s.x,s.y,s.n FROM business.items a CROSS JOIN LATERAL ROWS FROM(generate_series(1,a.id),generate_series(10::bigint,12)) WITH ORDINALITY s(x,y,n)'),
                     ]:
@@ -6971,7 +6974,7 @@ print(json.dumps(result))
                         rows,errors,_,_=client.query('EXECUTE '+prepared)
                         assert not rows and errors and errors[0]['C']=='42501',(prepared,rows,errors)
                     query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) TO PUBLIC; REVOKE EXECUTE ON FUNCTION pg_catalog.generate_series(bigint,bigint) FROM PUBLIC; SET ROLE lemo_lateral_reader')
-                    for prepared in ['rows_from_acl','rows_from_ordinal_acl']:
+                    for prepared in ['rows_from_acl','rows_from_ordinal_acl','layered_series_acl']:
                         rows,errors,_,_=client.query('EXECUTE '+prepared)
                         assert not rows and errors and errors[0]['C']=='42501',(prepared,rows,errors)
                 finally:

@@ -32,6 +32,15 @@ int main(){
             auto wrong=query;auto cast=std::make_shared<BoundExpression>(*wrong.native_blocks[0].additional_project_sets[0].generator.end);cast->type={TypeKind::Boolean};wrong.native_blocks[0].additional_project_sets[0].generator.end=cast;rejects([&]{encode_native_query(wrong);});
             auto analysis=query;analysis.native_analysis_only=true;check(current_layout_roundtrips(decode_native_analysis(encode_native_analysis({analysis})).query));
         }
+        {
+            auto query=test::layered_project_set_query_fixture();auto child=query.native_blocks[0];child.parent=2;
+            NativeQueryBlock owner;owner.projections={{"value",integer_expression(42)}};owner.output_schema={{1,"value",{TypeKind::BigInt},false}};
+            owner.has_slice=true;owner.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+            BoundExpression count{ExpressionKind::Scalar,{TypeKind::BigInt},true};count.name="__cspark_native_subquery";count.integer=1;
+            owner.limit_expression=std::make_shared<const BoundExpression>(count);query.native_blocks={child,owner};query.native_root=2;
+            const auto wire=encode_native_query(query);
+            check(encode_native_query(decode_native_query(wire))==wire); // Local SRF slots are not lexical capture depths.
+        }
         for (const char *name : {"__cspark_bound_subquery", "__cspark_bound_exists",
              "__cspark_bound_mark", "__cspark_bound_mark_true", "__cspark_bound_mark_output",
              "__cspark_bound_series_value", "__cspark_bound_parameter", "__cspark_regr_pair",

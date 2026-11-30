@@ -104,6 +104,13 @@ void layered_project_set_analysis() {
         const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis({query})),{});
         require(result.fields.size()==size_t(parallel?2:1) && result.fields[0].type.kernel_type==(type.kind==TypeKind::Integer?"INTEGER":"BIGINT"),"layered TABLE analysis lost its per-stage output type");
     }
+    auto mixed=test::layered_project_set_query_fixture(false,{TypeKind::Integer});
+    auto &later=mixed.native_blocks[0].additional_project_sets[0].generator;
+    later.type={TypeKind::BigInt};later.start=integer_expression(1);later.step=integer_expression(1);later.end=cast_expression(later.end,{TypeKind::BigInt});
+    auto output=std::make_shared<BoundExpression>(*mixed.native_blocks[0].projections[0].expression);output->type={TypeKind::BigInt};
+    mixed.native_blocks[0].projections[0].expression=output;mixed.native_blocks[0].output_schema[0].type={TypeKind::BigInt};mixed.native_analysis_only=true;
+    require(analyze_native_query({mixed},{}).fields[0].type.kernel_type=="BIGINT","later layer uses an explicit widening of the earlier INTEGER value");
+
 }
 void parallel_project_set_analysis() {
     for(auto phase:{NativeQueryProjectSetPhase::BeforeGroup,NativeQueryProjectSetPhase::BeforeWindow,NativeQueryProjectSetPhase::AfterWindow,NativeQueryProjectSetPhase::AfterOrder}) {

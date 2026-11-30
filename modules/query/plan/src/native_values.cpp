@@ -103,7 +103,7 @@ void validate_slice_subqueries(const NativeQuery &query) {
                 for(auto id:owned) {
                     std::function<void(const Expression &)> inspect=[&](const Expression &value) {
                         if(!value)return;
-                        if(value->kind==ExpressionKind::Scalar && (value->name=="__cspark_native_outer_ref" || value->name=="__cspark_native_series_value")) {
+                        if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_outer_ref") {
                             auto target=id;for(int64_t depth=0;depth<value->integer;++depth)target=query.native_blocks.at(target-1).parent;
                             require(owned.count(target),"native slice subquery cannot capture an external field");
                         }
