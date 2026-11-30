@@ -815,7 +815,7 @@ COUNT/普通聚合、first/last_value 与 NthValue 复用同一帧转换；排�
 固定 GROUPS 见 [LP-BOUND-55](#bound-groups-window)；EXCLUDE 后继见 [LP-BOUND-106](#bound-window-exclusion)；动态 ROWS/GROUPS 控制、非字面量 RANGE 偏移/日历语义仍属 LP-BOUND-09，不记作本项完成。
 
 `static_rows_window_lp_ingress` 已补 12 类边界、五类函数、有/无 ORDER、DESC/NULL 策略、
-重复公开槽、BIGINT 极值、超过 int4 的偏移及非法无界/EXCLUDE 拒绝的结构断言源码。
+重复公开槽、BIGINT 极值、超过 int4 的偏移及非法无界拒绝的结构断言源码；原 EXCLUDE 拒绝断言由 LP-BOUND-106 更新。
 该入口不编译任务窗口，不以现有 PP 资格替代 LP 构造；按用户要求未编译、未运行测试，
 未宣称正式 PG 或 Window 执行验收通过。
 
@@ -844,7 +844,7 @@ test_window_rows.test/test_empty_frames.test 的 ROWS/空帧例已核读。
 新增 ABI/参数签名、codec、整数和 Cast 链、int4 外/INT64_MAX、五类函数、
 逆序帧及 NULL/负数/算术/越界 Cast/行引用拒绝断言源码；仍沿 LP 构造路径，
 不能据此推断 PP 已支持宽偏移。按用户要求未编译、未运行测试、实际 PG 或 Window
-执行。固定 GROUPS 的后继组合见 [LP-BOUND-55](#bound-groups-window)；一般控制、EXCLUDE/日历与完整组合继续归 LP-BOUND-09/10。
+执行。固定 GROUPS 的后继组合见 [LP-BOUND-55](#bound-groups-window)；EXCLUDE 后继见 [LP-BOUND-106](#bound-window-exclusion)；一般控制、日历与完整组合继续归 LP-BOUND-09/10。
 
 <a id="bound-groups-window"></a>
 ### 固定 GROUPS 帧的标准组合（LP-BOUND-55，部分接线，运行未验）
@@ -900,7 +900,7 @@ foldable/deterministic 与实际结果为 NULL，变为非 NULL 的 Cast 拒绝�
 ROWS 不放宽的结构断言，以及保留原 NULL payload 的 ABI/既有参数签名断言源码。
 原生 GROUPS NULL 与零距序号 RANGE 的对照只核公式，另写 ROWS NULL 错误对照；
 都未执行，更不构成 Catalyst LP/PG/PP 运行认证。依用户要求未编译、未运行测试；
-其余不具 total 证明的 NULL 控制、EXCLUDE 后继见 [LP-BOUND-106](#bound-window-exclusion)；一般日历及完整组合仍归 LP-BOUND-09/10。
+其余不具 total 证明的 NULL 控制仍拒绝。EXCLUDE 后继见 [LP-BOUND-106](#bound-window-exclusion)；一般日历及完整组合仍归 LP-BOUND-09/10。
 
 <a id="bound-null-range"></a>
 ### 带类型的 NULL 数值 RANGE（LP-BOUND-57，LP 字段已接，下游拒绝，运行未验）
@@ -1030,7 +1030,7 @@ DECIMAL 精度/scale、小数与两侧实际类型独立保留。纯 NULL 结果
 不归零或改 CURRENT ROW；原下游拒绝保持。ORDER 字段身份、方向/NULL 策略及
 WindowSpec 对原 ORDER±offset 的逐端资格仍独立检查；不替换实际 ORDER 类型，
 不移植 Spark ORDER Cast 或 PG in_range。动态、可抛错/volatile/不一致树、非数值、
-非有限浮点及负值继续拒绝。日历树、导航初始化、EXCLUDE 沿原边界。
+非有限浮点及负值继续拒绝。日历树、导航初始化沿原边界；EXCLUDE 后继见 [LP-BOUND-106](#bound-window-exclusion)。
 
 核读固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的
 SpecifiedWindowFrame::checkBoundary 与 Window/TypeCoercionSuite；固定 PG
@@ -2136,7 +2136,7 @@ LP 字段接线，不宣称已可执行。RANGE 与数值端点混合仍须各�
 检查方向。当前签名只存 signed Literal，PRECEDING(I) 与 FOLLOWING(-I) 可产生同一
 原生值，不能独立恢复原方向；native_range_window_preceding 也明确拒绝 mixed-sign。
 放开需保原方向的合同或经证明的标准组合，不能只删除各分量准入检查。非 RANGE、
-EXCLUDE、导航帧初始化及 ROWS/GROUPS 的原边界保持；通用日历求值仍归 LP-BOUND-09。
+EXCLUDE 后继见 [LP-BOUND-106](#bound-window-exclusion)；导航帧初始化及 ROWS/GROUPS 的原边界保持；通用日历求值仍归 LP-BOUND-09。
 固定叶子无需另造 BoundCalendarOffset 或新帧类；不据此证明其余草稿都不需要。
 
 核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的
@@ -2186,7 +2186,7 @@ native Cast/算术，不移植 PG in_range 执行，不新增初始化协议、w
 原矩阵的溢出中间层、一般算术和坏 ORDER 拒绝保持；安全浮点 Cast 后继见
 [LP-BOUND-90](#bound-total-constant-range)。PG ABI 保留原 Cast 树，
 NULL/整数参数沿既有签名匹配，改变 Cast 目标类型须使签名不同。未编译、未运行
-测试或实际 PG/LP/PP；一般控制的初始化、日历/EXCLUDE 与完整类型仍归 LP-BOUND-09/10。
+测试或实际 PG/LP/PP；EXCLUDE 后继见 [LP-BOUND-106](#bound-window-exclusion)；一般控制的初始化、日历与完整类型仍归 LP-BOUND-09/10。
 
 <a id="bound-frozen-range-window"></a>
 ### 冻结数值 RANGE 到标准 Window
@@ -3076,7 +3076,7 @@ INTERVAL 类型已经支持。类型声明与 native 返回值桥接的差异应
 | CTERelationDef.materialized | Spark 原节点无 mandatory fence；PG 共享/强制物化语义仍用 WithCTE/Def/Ref，仅需保 fence，不能由 adapter 选执行阶段 | 必要差异已按固定源码核对；fence 与两个重写保护已接线 LP-BOUND-16，运行及完整共享表达式组合未验 |
 | BoundIntegerSeries | 标准 Range 终点排除、PG inclusive；参数 NULL、零步长/溢出及 ordinality 也不能靠 Range 名称推定等价；标准 Generate 可承载 provider Generator | 有具体差异依据；仅定义+接线，仍须对账标准组合可覆盖的范围，未证明此扩展对任意表函数成立 |
 | BoundValueWindow | 标准 Window 已存在；First/Last 可按固定 registry 别名直接绑定；NthValue/LeadLag/NTile 的固定控制合同与 PG 动态/NULL 控制不同 | LP-BOUND-19 已让 first/last_value 走标准 AggregateExpression，不需统一 provider；其余四函数按 LP-BOUND-20 分为标准冻结控制与 PG 运行控制描述；特殊帧/类型组合仍不视为闭合 |
-| BoundWindowFrame / BoundCalendarOffset | 标准 SpecifiedWindowFrame 有 ROWS/RANGE；PG GROUPS/EXCLUDE、动态偏移不同；月份/天/微秒不等同固定时长；普通帧/算术已有标准表达式 | 本轮保留完整描述；尚未证明所有新类/所有分支都是最小扩展，固定 GROUPS 已用标准 DenseRank/RANGE 组合接 LP-BOUND-55，固定 interval 叶子用标准 Literal/RangeFrame 接 LP-BOUND-61；其余动态/EXCLUDE/interval 树差异仍需划界 |
+| BoundWindowFrame / BoundCalendarOffset | 标准 SpecifiedWindowFrame 有 ROWS/RANGE；PG GROUPS/EXCLUDE、动态偏移不同；月份/天/微秒不等同固定时长；普通帧/算术已有标准表达式 | 本轮保留完整描述；尚未证明所有新类/所有分支都是最小扩展，固定 GROUPS 已用标准 DenseRank/RANGE 组合接 LP-BOUND-55，固定 interval 叶子用标准 Literal/RangeFrame 接 LP-BOUND-61；EXCLUDE 后继见 LP-BOUND-106；其余动态/interval 树差异仍需划界 |
 | Window 的 aggregate FILTER | AggregateExpression 已有 FILTER 字段；Spark ExtractWindowExpressions 拒绝该形状，PG 支持且不能先过滤 Window 输入行 | 属 PG 表达式准入差异，无需新关系节点；LP-BOUND-18 用标准字段保 FILTER 与参数作用域，运行/全部表达式等价未验 |
 | PG int8 LIMIT/OFFSET | 标准三个关系节点均已有表达式字段；默认 Spark Analyzer int4，不等于 LP 只能容纳 int4 | 本轮 native Analyzer profile 是准入适配；不授权本次连带修改后继 EliminateLimits/PP，不把那些未接当成本目标缺口 |
 
@@ -4060,7 +4060,7 @@ RANGE 类型转换；不把排除实现成聚合后减值，避免 NULL、空帧
 现已准入的固定 ROWS、GROUPS 和冻结 RANGE（含既有合格日历叶子）保留排除模式。
 GROUPS 继续用 DenseRank→HUGEINT RANGE；同序 rank 相等当且仅当原 ORDER 是 peer，
 所以 GROUP/TIES 使用同一 peer 域，辅助 DenseRank 自身不带排除。
-排名/NTILE 沿 PG prosupport 归一化，Lead/Lag 沿原 offset-only fake frame，不把用户
+排名/NTILE 沿 PG prosupport 归一化，通用 Analyzer 必需帧比较也包含排除属性；Lead/Lag 沿原 offset-only fake frame，不把用户
 排除属性附到这些不消费帧的函数上；手工伪造的排除排名/offset 帧明确拒绝。
 InferWindowGroupLimit、LimitPushDownThroughWindow、OptimizeWindowFunctions 及 read/既有执行入口
 候选拒绝检查保守限定 NoOthers，未证明的优化不应用，原始 Window 仍可保留。
@@ -4075,7 +4075,7 @@ InferWindowGroupLimit、LimitPushDownThroughWindow、OptimizeWindowFunctions 及
 
 帧身份/复制/比较绑定、规则守卫、三单位×四模式×五函数的 codec→LP→原生绑定及
 PG 描述断言源码已补；原拒绝断言改为对应属性接线断言。依用户要求未编译、运行
-测试或 SQL。未具资格的既有下游仍拒绝，动态初始化、复杂日历/类型/组合及实际
+测试或 SQL。既有 fragment_shape 将 EXCLUDE 标记为 window_frames，native RDD consumer 当前仍明确拒绝该类；本项不放开该 PP/执行门禁。动态初始化、复杂日历/类型/组合及实际
 执行验收继续归 LP-BOUND-09/10；父问题未关闭。
 
 #### 真实缺口与下一交付单元

@@ -24,8 +24,8 @@ bool same_required_frame(const PlanningBorrow<const WindowFrame> &left, const Pl
     const auto a = CurrentAccess::get().cast<const SpecifiedWindowFrame>(left);
     const auto b = CurrentAccess::get().cast<const SpecifiedWindowFrame>(right);
     if (a && b) {
-        // Native comparison facts have no Spark field; frame identity is its type and boundaries.
-        return a->frame_type() == b->frame_type() && a->lower()->fast_equals(*b->lower()) && a->upper()->fast_equals(*b->upper());
+        // Native comparison facts are preparation evidence; exclusion is frame semantics.
+        return a->exclusion() == b->exclusion() && a->frame_type() == b->frame_type() && a->lower()->fast_equals(*b->lower()) && a->upper()->fast_equals(*b->upper());
     }
     return left->fast_equals(*right);
 }

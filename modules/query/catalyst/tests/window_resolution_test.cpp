@@ -161,6 +161,11 @@ void required_and_order() {
     auto rank = make<Rank>();
     auto missing = f.plan(rank, f.spec());
     error([&] { f.order->apply(missing); }, "_LEGACY_ERROR_TEMP_1037");
+    for(const auto exclusion:{WindowFrameExclusion::CurrentRow,WindowFrameExclusion::Group,WindowFrameExclusion::Ties}) {
+        auto excluded=rows()->with_exclusion(exclusion);
+        auto invalid=f.plan(rank,f.spec(f.ordered(),excluded));
+        error([&] { f.frame->apply(invalid); }, "_LEGACY_ERROR_TEMP_1036");
+    }
     auto wrong = f.plan(rank, f.spec(f.ordered(), whole()));
     auto mismatch = error([&] { f.frame->apply(wrong); }, "_LEGACY_ERROR_TEMP_1036");
     check(mismatch.parameters.count("wf") && mismatch.parameters.count("required"), "frame mismatch source parameters");
