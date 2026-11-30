@@ -87,7 +87,7 @@ void qualify_substring_template(const duckdb::Expression &expression) {
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
         !(function->Function().GetCallbacks()==expected->GetCallbacks()) ||
         !(function->Function().GetProperties()==expected->GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected->GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected->GetSignature()))
         throw std::invalid_argument("Substring callable differs from the fixed native builtin");
     for(size_t i=0;i<3;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -110,8 +110,8 @@ duckdb::unique_ptr<duckdb::Expression> substring_template(duckdb::Connection &co
         auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
             duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("substring")));
         const auto expected=duckdb::SubstringFun::GetFunctions();
-        if(!entry.internal || entry.functions.Size()!=expected.Size())throw std::invalid_argument("Substring callable builtin family changed");
-        for(size_t i=0;i<expected.Size();++i) {
+        if(!entry.internal || entry.functions.Size()!=expected.functions.size())throw std::invalid_argument("Substring callable builtin family changed");
+        for(size_t i=0;i<expected.functions.size();++i) {
             const auto &actual=entry.functions.GetFunctionByOffset(i);const auto &fixed=expected.GetFunctionByOffset(i);
             if(!(actual->GetCallbacks()==fixed->GetCallbacks()) || !(actual->GetProperties()==fixed->GetProperties()) ||
                 !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
@@ -131,7 +131,7 @@ void qualify_repeat_template(const duckdb::Expression &expression) {
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
         !(function->Function().GetCallbacks()==expected->GetCallbacks()) ||
         !(function->Function().GetProperties()==expected->GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected->GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected->GetSignature()))
         throw std::invalid_argument("Repeat callable differs from the fixed native builtin");
     for(size_t i=0;i<2;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -147,8 +147,8 @@ duckdb::unique_ptr<duckdb::Expression> bind_repeat_arguments(duckdb::Connection 
         auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
             duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("repeat")));
         const auto expected=duckdb::RepeatFun::GetFunctions();
-        if(!entry.internal || entry.functions.Size()!=expected.Size())throw std::invalid_argument("REPEAT callable builtin family changed");
-        for(size_t i=0;i<expected.Size();++i) {
+        if(!entry.internal || entry.functions.Size()!=expected.functions.size())throw std::invalid_argument("REPEAT callable builtin family changed");
+        for(size_t i=0;i<expected.functions.size();++i) {
             const auto &actual=entry.functions.GetFunctionByOffset(i);const auto &fixed=expected.GetFunctionByOffset(i);
             if(!(actual->GetCallbacks()==fixed->GetCallbacks()) || !(actual->GetProperties()==fixed->GetProperties()) ||
                 !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
@@ -180,7 +180,7 @@ void qualify_instr_template(const duckdb::Expression &expression) {
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::BIGINT) ||
         !(function->Function().GetCallbacks()==expected.GetCallbacks()) ||
         !(function->Function().GetProperties()==expected.GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected.GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected.GetSignature()))
         throw std::invalid_argument("Instr callable differs from the fixed native builtin");
     for(size_t i=0;i<2;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -229,7 +229,7 @@ void qualify_replace_template(const duckdb::Expression &expression) {
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
         !(function->Function().GetCallbacks()==expected.GetCallbacks()) ||
         !(function->Function().GetProperties()==expected.GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected.GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected.GetSignature()))
         throw std::invalid_argument("Replace callable differs from the fixed native builtin");
     for(size_t i=0;i<3;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -276,7 +276,7 @@ void qualify_trim_template(const duckdb::Expression &expression,size_t arity) {
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
         !(function->Function().GetCallbacks()==expected->GetCallbacks()) ||
         !(function->Function().GetProperties()==expected->GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected->GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected->GetSignature()))
         throw std::invalid_argument("Trim callable differs from the fixed native builtin");
     for(size_t i=0;i<arity;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -292,8 +292,8 @@ duckdb::unique_ptr<duckdb::Expression> bind_trim_arguments(duckdb::Connection &c
         auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
             duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("trim")));
         const auto expected=duckdb::TrimFun::GetFunctions();
-        if(!entry.internal || entry.functions.Size()!=expected.Size())throw std::invalid_argument("TRIM callable builtin family changed");
-        for(size_t i=0;i<expected.Size();++i) {
+        if(!entry.internal || entry.functions.Size()!=expected.functions.size())throw std::invalid_argument("TRIM callable builtin family changed");
+        for(size_t i=0;i<expected.functions.size();++i) {
             const auto &actual=entry.functions.GetFunctionByOffset(i);const auto &fixed=expected.GetFunctionByOffset(i);
             if(!(actual->GetCallbacks()==fixed->GetCallbacks()) || !(actual->GetProperties()==fixed->GetProperties()) ||
                     !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
@@ -325,7 +325,7 @@ void qualify_ltrim_template(const duckdb::Expression &expression,size_t arity) {
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
         !(function->Function().GetCallbacks()==expected->GetCallbacks()) ||
         !(function->Function().GetProperties()==expected->GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected->GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected->GetSignature()))
         throw std::invalid_argument("Ltrim callable differs from the fixed native builtin");
     for(size_t i=0;i<arity;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -341,8 +341,8 @@ duckdb::unique_ptr<duckdb::Expression> bind_ltrim_arguments(duckdb::Connection &
         auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
             duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("ltrim")));
         const auto expected=duckdb::LtrimFun::GetFunctions();
-        if(!entry.internal || entry.functions.Size()!=expected.Size())throw std::invalid_argument("LTRIM callable builtin family changed");
-        for(size_t i=0;i<expected.Size();++i) {
+        if(!entry.internal || entry.functions.Size()!=expected.functions.size())throw std::invalid_argument("LTRIM callable builtin family changed");
+        for(size_t i=0;i<expected.functions.size();++i) {
             const auto &actual=entry.functions.GetFunctionByOffset(i);const auto &fixed=expected.GetFunctionByOffset(i);
             if(!(actual->GetCallbacks()==fixed->GetCallbacks()) || !(actual->GetProperties()==fixed->GetProperties()) ||
                     !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
@@ -374,7 +374,7 @@ void qualify_rtrim_template(const duckdb::Expression &expression,size_t arity) {
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
         !(function->Function().GetCallbacks()==expected->GetCallbacks()) ||
         !(function->Function().GetProperties()==expected->GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected->GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected->GetSignature()))
         throw std::invalid_argument("Rtrim callable differs from the fixed native builtin");
     for(size_t i=0;i<arity;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -390,8 +390,8 @@ duckdb::unique_ptr<duckdb::Expression> bind_rtrim_arguments(duckdb::Connection &
         auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
             duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("rtrim")));
         const auto expected=duckdb::RtrimFun::GetFunctions();
-        if(!entry.internal || entry.functions.Size()!=expected.Size())throw std::invalid_argument("RTRIM callable builtin family changed");
-        for(size_t i=0;i<expected.Size();++i) {
+        if(!entry.internal || entry.functions.Size()!=expected.functions.size())throw std::invalid_argument("RTRIM callable builtin family changed");
+        for(size_t i=0;i<expected.functions.size();++i) {
             const auto &actual=entry.functions.GetFunctionByOffset(i);const auto &fixed=expected.GetFunctionByOffset(i);
             if(!(actual->GetCallbacks()==fixed->GetCallbacks()) || !(actual->GetProperties()==fixed->GetProperties()) ||
                     !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
@@ -423,7 +423,7 @@ void qualify_lpad_template(const duckdb::Expression &expression) {
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
         !(function->Function().GetCallbacks()==expected.GetCallbacks()) ||
         !(function->Function().GetProperties()==expected.GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected.GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected.GetSignature()))
         throw std::invalid_argument("Lpad callable differs from the fixed native builtin");
     for(size_t i=0;i<3;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -470,7 +470,7 @@ void qualify_rpad_template(const duckdb::Expression &expression) {
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
         !(function->Function().GetCallbacks()==expected.GetCallbacks()) ||
         !(function->Function().GetProperties()==expected.GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected.GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected.GetSignature()))
         throw std::invalid_argument("Rpad callable differs from the fixed native builtin");
     for(size_t i=0;i<3;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -517,7 +517,7 @@ void qualify_left_template(const duckdb::Expression &expression) {
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
         !(function->Function().GetCallbacks()==expected.GetCallbacks()) ||
         !(function->Function().GetProperties()==expected.GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected.GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected.GetSignature()))
         throw std::invalid_argument("Left callable differs from the fixed native builtin");
     for(size_t i=0;i<2;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -564,7 +564,7 @@ void qualify_right_template(const duckdb::Expression &expression) {
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
         !(function->Function().GetCallbacks()==expected.GetCallbacks()) ||
         !(function->Function().GetProperties()==expected.GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected.GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected.GetSignature()))
         throw std::invalid_argument("Right callable differs from the fixed native builtin");
     for(size_t i=0;i<2;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -611,7 +611,7 @@ void qualify_reverse_template(const duckdb::Expression &expression) {
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
         !(function->Function().GetCallbacks()==expected.GetCallbacks()) ||
         !(function->Function().GetProperties()==expected.GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected.GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected.GetSignature()))
         throw std::invalid_argument("Reverse callable differs from the fixed native builtin");
     for(size_t i=0;i<1;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -658,7 +658,7 @@ void qualify_concat_ws_template(const duckdb::Expression &expression, size_t ari
         !expression.GetReturnType().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) ||
         !(function->Function().GetCallbacks()==expected.GetCallbacks()) ||
         !(function->Function().GetProperties()==expected.GetProperties()) ||
-        !function->Function().GetSignature().IsSameOverload(expected.GetSignature()))
+        !function->Function().GetDefinition()->GetSignature().IsSameOverload(expected.GetSignature()))
         throw std::invalid_argument("ConcatWs callable differs from the fixed native builtin");
     for(size_t i=0;i<arity;++i) {
         const auto *slot=dynamic_cast<const duckdb::BoundReferenceExpression *>(function->GetChildren()[i].get());
@@ -789,11 +789,11 @@ bool round_value_type(const duckdb::LogicalType &type) {
 void qualify_round_template(const duckdb::Expression &expression,const std::vector<catalyst::AnnotatedType> &arguments) {
     const auto *function=dynamic_cast<const duckdb::BoundFunctionExpression *>(&expression);
     const auto expected=duckdb::RoundFun::GetFunctions();bool matched=false;
-    if(function)for(size_t i=0;i<expected.Size();++i) {
+    if(function)for(size_t i=0;i<expected.functions.size();++i) {
         const auto &fixed=expected.GetFunctionByOffset(i);
         matched|=function->Function().GetCallbacks()==fixed->GetCallbacks() &&
             function->Function().GetProperties()==fixed->GetProperties() &&
-            function->Function().GetSignature().IsSameOverload(fixed->GetSignature());
+            function->Function().GetDefinition()->GetSignature().IsSameOverload(fixed->GetSignature());
     }
     if(!function || !matched || function->BindInfo() || function->GetChildren().size()!=2 ||
             !expression.GetReturnType().EqualsIncludingCollation(arguments[0].native_type))
@@ -811,8 +811,8 @@ duckdb::unique_ptr<duckdb::Expression> bind_round_arguments(duckdb::Connection &
         auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
             duckdb::QualifiedName(duckdb::Identifier("system"),duckdb::Identifier("main"),duckdb::Identifier("round")));
         const auto expected=duckdb::RoundFun::GetFunctions();
-        if(!entry.internal || entry.functions.Size()!=expected.Size())throw std::invalid_argument("ROUND callable builtin family changed");
-        for(size_t i=0;i<expected.Size();++i) {
+        if(!entry.internal || entry.functions.Size()!=expected.functions.size())throw std::invalid_argument("ROUND callable builtin family changed");
+        for(size_t i=0;i<expected.functions.size();++i) {
             const auto &actual=entry.functions.GetFunctionByOffset(i);const auto &fixed=expected.GetFunctionByOffset(i);
             if(!(actual->GetCallbacks()==fixed->GetCallbacks()) || !(actual->GetProperties()==fixed->GetProperties()) ||
                 !actual->GetSignature().IsSameOverload(fixed->GetSignature()))
@@ -1069,7 +1069,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_round_function(duckdb::Con
         if(!expected || actual->BindInfo() || actual->GetChildren().size()!=2 ||
                 !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
                 !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("ROUND callable compiled kernel changed");
     } else if(!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("ROUND callable compiled root changed");
@@ -1107,7 +1107,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_repeat_function(duckdb::Co
         if(!expected || actual->BindInfo() || actual->GetChildren().size()!=2 ||
                 !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
                 !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("REPEAT callable compiled kernel changed");
     } else if(!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("REPEAT callable compiled root changed");
@@ -1145,7 +1145,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_instr_function(duckdb::Con
         if(!expected || actual->BindInfo() || actual->GetChildren().size()!=2 ||
                 !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
                 !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("INSTR callable compiled kernel changed");
     } else if(!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("INSTR callable compiled root changed");
@@ -1183,7 +1183,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_replace_function(duckdb::C
         if(!expected || actual->BindInfo() || actual->GetChildren().size()!=3 ||
                 !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
                 !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("REPLACE callable compiled kernel changed");
     } else if(!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("REPLACE callable compiled root changed");
@@ -1221,7 +1221,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_trim_function(duckdb::Conn
         if(!expected || actual->BindInfo() || actual->GetChildren().size()!=inputs.size() ||
                 !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
                 !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("TRIM callable compiled kernel changed");
     } else if(!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("TRIM callable compiled root changed");
@@ -1259,7 +1259,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_ltrim_function(duckdb::Con
         if(!expected || actual->BindInfo() || actual->GetChildren().size()!=inputs.size() ||
                 !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
                 !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("LTRIM callable compiled kernel changed");
     } else if(!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("LTRIM callable compiled root changed");
@@ -1297,7 +1297,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_rtrim_function(duckdb::Con
         if(!expected || actual->BindInfo() || actual->GetChildren().size()!=inputs.size() ||
                 !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
                 !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("RTRIM callable compiled kernel changed");
     } else if(!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("RTRIM callable compiled root changed");
@@ -1335,7 +1335,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_lpad_function(duckdb::Conn
         if(!expected || actual->BindInfo() || actual->GetChildren().size()!=3 ||
                 !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
                 !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("LPAD callable compiled kernel changed");
     } else if(!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("LPAD callable compiled root changed");
@@ -1373,7 +1373,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_rpad_function(duckdb::Conn
         if(!expected || actual->BindInfo() || actual->GetChildren().size()!=3 ||
                 !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
                 !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("RPAD callable compiled kernel changed");
     } else if(!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("RPAD callable compiled root changed");
@@ -1411,7 +1411,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_left_function(duckdb::Conn
         if(!expected || actual->BindInfo() || actual->GetChildren().size()!=2 ||
                 !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
                 !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("LEFT callable compiled kernel changed");
     } else if(!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("LEFT callable compiled root changed");
@@ -1462,7 +1462,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_trunc_function(duckdb::Con
     const auto *b=dynamic_cast<const duckdb::BoundFunctionExpression *>(expected.get());
     if(!a || !b || !(a->Function().GetCallbacks()==b->Function().GetCallbacks()) ||
             !(a->Function().GetProperties()==b->Function().GetProperties()) ||
-            !a->Function().GetSignature().IsSameOverload(b->Function().GetSignature()) ||
+            !a->Function().GetDefinition()->GetSignature().IsSameOverload(b->Function().GetDefinition()->GetSignature()) ||
             !duckdb::FunctionData::Equals(a->BindInfo().get(),b->BindInfo().get()))
         throw std::invalid_argument("TRUNC compiled kernel/bind data changed");
     return actual;
@@ -1541,7 +1541,7 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_right_function(duckdb::Con
         if(!expected || actual->BindInfo() || actual->GetChildren().size()!=2 ||
                 !(actual->Function().GetCallbacks()==expected->Function().GetCallbacks()) ||
                 !(actual->Function().GetProperties()==expected->Function().GetProperties()) ||
-                !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+                !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("RIGHT callable compiled kernel changed");
     } else if(!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("RIGHT callable compiled root changed");

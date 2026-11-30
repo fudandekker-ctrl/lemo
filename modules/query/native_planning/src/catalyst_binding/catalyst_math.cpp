@@ -486,7 +486,7 @@ d::unique_ptr<d::Expression> compile_native_binary_math(d::Connection &connectio
         if (!expected || actual->BindInfo() || actual->GetChildren().size() != 2 ||
             !(actual->Function().GetCallbacks() == expected->Function().GetCallbacks()) ||
             !(actual->Function().GetProperties() == expected->Function().GetProperties()) ||
-            !actual->Function().GetSignature().IsSameOverload(expected->Function().GetSignature()))
+            !actual->Function().GetDefinition()->GetSignature().IsSameOverload(expected->Function().GetDefinition()->GetSignature()))
             throw std::invalid_argument("binary math compiled kernel changed");
     } else if (!constant || !constant->GetValue().IsNull()) {
         throw std::invalid_argument("binary math compiled root changed");

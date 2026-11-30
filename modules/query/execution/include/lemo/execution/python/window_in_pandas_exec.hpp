@@ -61,6 +61,7 @@ protected:
     PlanningRDD::Ptr do_execute() const override;
 private:
     catalyst::PlanningFields<Stored> fields_;
-    mutable catalyst::PlanningFields<std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>> metrics_;
+    mutable catalyst::PlanningFields<std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>> metrics_{
+        std::tuple<std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>>{}};
 };
 } // namespace lemo::execution::python

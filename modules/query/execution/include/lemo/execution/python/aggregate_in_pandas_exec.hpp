@@ -52,7 +52,10 @@ public:
     NamedList grouping_without_session_expressions() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<StoredNamed>::read(access, fields_.get<5>()); }
     Functions udf_expressions() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<StoredFunctions>::read(access, fields_.get<6>()); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
-    catalyst::AttributeSet produced_attributes() const override { return catalyst::AttributeSet(output()); }
+    catalyst::AttributeSet produced_attributes() const override {
+        const auto attributes = output();
+        return catalyst::AttributeSet::from_expressions({attributes.begin(), attributes.end()});
+    }
     Distributions required_child_distribution() const override;
     Orderings required_child_ordering() const override;
     std::string node_name() const override { return "AggregateInPandas"; }

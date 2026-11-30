@@ -113,7 +113,7 @@ void validate_lateral_scopes(const NativeQuery &query) {
             };
             const auto generator=[&](const NativeQueryGenerator &g){inspect(g.start);inspect(g.end);inspect(g.step);};
             std::function<void(const CalendarOffset &)> calendar=[&](const CalendarOffset &offset) {
-                inspect(offset.factor);for(const auto &child:offset.arguments)calendar(child);
+                if(offset.factor)inspect(*offset.factor);for(const auto &child:offset.arguments)calendar(child);
             };
             for(const auto &source:block.inputs) {
                 if(source.query)descend(source.query);

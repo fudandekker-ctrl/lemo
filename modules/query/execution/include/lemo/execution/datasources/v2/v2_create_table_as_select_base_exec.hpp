@@ -20,6 +20,7 @@
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/catalog/column_array.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
+#include "lemo/catalyst/plans/logical/planning_native_relations.hpp"
 namespace lemo::execution::datasources::v2 {
 class V2CreateTableAsSelectBaseExec : public LeafV2CommandExec {
 public:
