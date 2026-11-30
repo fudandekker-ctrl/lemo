@@ -1,4 +1,5 @@
 #include "lemo/execution/spark_plan.hpp"
+#include "lemo/catalyst/expressions/codegen/code_and_comment.hpp"
 #include "lemo/execution/codegen_support.hpp"
 #include "lemo/execution/generate_predicate_helper.hpp"
 #include "lemo/execution/joins/join_codegen_support.hpp"
@@ -2060,7 +2061,55 @@ void generate_predicate_helper_definition() {
         std::declval<const Ids &>())), std::string>);
 }
 
+// Source CodeAndComment is not a case class: comments are retained by reference
+// but deliberately excluded from equality/hash. Hash literals use Java 17's
+// documented polynomial, including UTF-16 and 32-bit overflow boundaries.
+void code_and_comment_definition() {
+    using Code = c::codegen::CodeAndComment;
+    using Text = Code::Text;
+    static_assert(!std::is_final_v<Code> && !std::is_base_of_v<e::PlanningHeapObject, Code>);
+    static_assert(std::is_same_v<decltype(std::declval<const Code &>().hash_code()), int32_t>);
+    auto comments = std::make_shared<Code::CommentMap>();
+    (*comments)[Text(u"key")] = Text(u"one");
+    Code first(Text(u"abc"), comments), equal(Text(u"abc"), std::make_shared<Code::CommentMap>()),
+        different(Text(u"abd"), comments), no_comments(Text(u"abc"), nullptr);
+    check(first.equals(equal) && equal.equals(first) && first.equals(no_comments) && !first.equals(different) &&
+        first.hash_code() == 96354 && first.hash_code() == equal.hash_code(), "code equality/hash use body alone, not comment identity or values");
+    auto view = first.comment();
+    (*comments)[Text(u"key")] = Text(u"two"); (*comments)[std::nullopt] = std::nullopt;
+    check(view == comments && view->at(Text(u"key")) == Text(u"two") && !view->at(std::nullopt) &&
+        !no_comments.comment() && first.equals(equal) && first.hash_code() == 96354,
+        "readonly map view preserves live alias, nullable entries and null-map versus empty distinction");
+    check(!first.equals(nullptr) && !first.equals(42) && !first.equals(u"abc"), "source default rejects null/non-code observations");
+    struct View { virtual ~View() = default; };
+    struct Derived final : Code, View { using Code::CodeAndComment; };
+    auto derived = std::make_shared<Derived>(Text(u"abc"), nullptr);
+    std::shared_ptr<View> observed = derived;
+    check(first.equals(*derived) && first.equals(derived) && first.equals(observed) && first.equals(std::cref(*derived)),
+        "source type-test default recognizes derived code through typed/polymorphic observations");
+    const std::vector<std::pair<std::u16string, int32_t>> hashes{
+        {u"", 0}, {u"a", 97}, {u"abc", 96354}, {u"Aa", 2112}, {u"BB", 2112},
+        {u"zzzzzz", -685785664}, {u"\U0001F600", 1772899}, {std::u16string{char16_t(0xd800)}, 55296},
+        {std::u16string{char16_t(0), u'a'}, 97}};
+    for (const auto &entry : hashes) {
+        Code code(Text(entry.first), nullptr);
+        check(code.hash_code() == entry.second, "Java hash literal covers empty/ASCII/collision/overflow/surrogate/NUL code-unit cases");
+    }
+    Code null_body(std::nullopt, nullptr), another_null(std::nullopt, comments), empty_body(Text(u""), nullptr);
+    check(null_body.equals(another_null) && !null_body.equals(empty_body), "null body is preserved and compared null-safely");
+    rejects([&] { null_body.hash_code(); });
+    // The source non-final val getter can be overridden by a subtype.
+    struct OverrideBody final : Code {
+        OverrideBody() : Code(Text(u"base"), nullptr) {}
+        const Text &body() const override { return visible; }
+        const Text visible = Text(u"abc");
+    } override_body;
+    check(first.equals(override_body) && override_body.hash_code() == 96354,
+        "default equality/hash observe the source virtual body property");
+}
+
 void run() {
+    code_and_comment_definition();
     generate_predicate_helper_definition();
     join_codegen_support_definition();
     sort_codegen_definition();

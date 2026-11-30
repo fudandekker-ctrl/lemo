@@ -3031,3 +3031,16 @@ simple_string、verbose_string_with_operator_id 和 protected redact 的函数�
 这些字节仅为 opaque 函数/包元信息，容许 0、负值及所有 Byte 位值，不解析或执行代码，不将其用于 SQL ARRAY、InternalRow、通用 SQL 值或传输 codec，也不新增 NativeQualification、任务资源或协议。原 MetadataArray 的字符串/受管描述对象路径保持不变。
 
 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增准确类型、null/空与新对象、零初始化、signed 边界、别名更新/身份 hash 不变、clone/相同内容异身份、initializer 独立拷入、负长度及两端索引的定义断言，预期来自上述独立规格与源字段。C++ 未编译/运行，GC/运行行为尚未认证。Array[Broadcast[Object]]、R/Arrow 具体 PP、PythonFunction/AnyRef 等引用域及 runner/真正代码/包内容处理仍未完成；四处自定义 PP 和其他待决不变。
+
+<a id="code-and-comment-definition"></a>
+## CodeAndComment：WholeStage codegen 的代码元信息（定义完成，运行未接）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` CodeGenerator.scala:1376–1384 全文是非 final 普通 class（不是 case class），两个 val 为 body: String、comment: collection.Map[String,String]；extends Serializable，equals 仅判断目标属于 CodeAndComment 且 body 相等，hashCode 仅为 body.hashCode。核读 WholeStageCodegenExec.doCodeGen/tryBroadcastCleanedSource 的使用、CodeFormatterSuite.testCase/overlapping-comments 示例；未运行上游测试，未将格式化测试当作 equality/null 的直接覆盖。CodeGenerationSuite 仅核看上下文，未声称全套核查。
+
+[定义](../../modules/query/catalyst/include/lemo/catalyst/expressions/codegen/code_and_comment.hpp)是普通 native 代码描述对象，不继承 SparkPlan/PlanningHeapObject，不计作 PP。两个字段无构造默认值；body 为 nullable UTF-16 code-unit 字符串，包含 NUL、补充平面代理对或孤立代理，不先按 UTF-8/代码点规范化。comment 保留传入 map 的 shared 引用，getter 返回同一 map 的 readonly 视图；原 mutable map 的更改仍可观察，null map 与新空 map 不合并，nullable String 键/值不丢弃。没有复制成不可变快照，也不能因字段是 val 就假设原 collection.Map 必然不可变。native 支持给定 std::map 视图，不声称整套 Scala collection 类型及迭代实现已经迁移。
+
+默认 equals/hash 完全忽略 comment，非 CodeAndComment 类型的 typed 观察返回 false；派生代码对象及多态接口视图通过 C++ 类型/RTTI 识别，实际 body getter 保留可覆写性。这个观察入口不是通用 Any/AnyRef 承载：不能把 std::any/void* 封装当作已解包的 JVM 对象，调用方须提供实际 typed/polymorphic 视图；MapElements 的任意对象运行域仍未解决。没有为未知 CodeAndComment/map 子类注册 NativeQualification 或开放计划字段持久化。
+
+hash_code 保留 signed Int32，按 [Java 17 String.hashCode 公式及 UTF-16 字符合同](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/String.html#hashCode())计算 32-bit wrap；另核读 OpenJDK `jdk-17+35` StringUTF16.hashCode:414–420，公式按公开 API 实现，不移入 JDK 的内部缓存/布局。构造允许 null body，equals 对两个 null body 可为真；hash null body 显式抛 native logic_error 对应源空接收者失败，不伪造零 hash。JVM Serializable、类加载、字节码编译、反射/任意 AnyRef/JVM ABI、代码格式化/清理及 source broadcast 均未提供。
+
+[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增 body-only equality/hash、不同/null comment、live map 别名/nullable 元素、非代码/派生/多态观察、null/空 body、虚 body 属性及固定 Java hash 字面期望（ASCII、碰撞、负溢出、代理对/孤立代理/NUL）的定义断言，未从 native actual 值反推 expected。C++ 未编译/运行；类型/模板及运行行为仍未认证。WholeStageCodegenExec/InputAdapter 的 TreeNode 展示 override 等前置公共合同、Aggregate 的 ExprCode 状态以及代码生成/执行仍在剩余范围，四处自定义 PP 未替换。

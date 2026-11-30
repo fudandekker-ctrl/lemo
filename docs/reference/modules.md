@@ -1493,3 +1493,5 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `execution/data_source_scan_exec.hpp/.cpp` 归 `lemo_spark_execution`，消费现有 BaseRelation、TableIdentifier、StreamSourceAwareSparkPlan、Session/SQLConf 及 PlanningRDD 视图，无新增依赖、协议或扫描 provider。TableIdentifier 的空段 unquoted 拼接修正仍归 Catalyst 元信息类型；见 [DataSourceScanExec owner](spark-plan.md#data-source-scan-definition)。
 
 `catalyst/catalog/byte_array.hpp` 是既有 MetadataArray<int8_t> 的代码/包字节描述别名；`table_change_arrays.hpp` 只增加该 exact 标量 store 分支，沿原 Catalyst 元信息/受管字段依赖，不新增 SQL 值类型、计算或传输依赖。Source 字段域、身份与剩余 R/Arrow 范围见 [Array[Byte] owner](spark-plan.md#code-byte-array-definition)。
+
+`catalyst/expressions/codegen/code_and_comment.hpp` 是 Catalyst codegen 的普通 runtime 元信息定义，仅含 nullable UTF-16 文本与共享 map 观察，不引入新的 GC 字段资格、模块依赖、代码编译器或 SQL 值/codec。默认相等/hash、map 别名及语言适配见 [CodeAndComment owner](spark-plan.md#code-and-comment-definition)。
