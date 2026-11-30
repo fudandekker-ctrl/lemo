@@ -133,6 +133,17 @@ Statistics Range::compute_stats(const StatisticsOptions &options) const {
     }
     return Statistics(BigInt(8) * num_elements(), num_elements(), AttributeMap<ColumnStat>({{this->output().at(0), column}}));
 }
+std::string Range::to_sql() const {
+    // Source Range.toSQL is reconstruction text in Spark SQL dialect. Keep
+    // its first-output-name contract; it is never parsed for execution here.
+    return "SELECT id AS `"+output().at(0)->name()+"` FROM range("+
+        std::to_string(start())+", "+std::to_string(end())+", "+std::to_string(step())+
+        (num_slices()?", "+std::to_string(*num_slices()):"")+")";
+}
+std::string Range::simple_string(size_t) const {
+    return "Range ("+std::to_string(start())+", "+std::to_string(end())+", step="+std::to_string(step())+
+        (num_slices()?", splits=Some("+std::to_string(*num_slices())+")":"")+")";
+}
 std::string Range::arg_string(size_t) const {
     return std::to_string(start()) + ", " + std::to_string(end()) + ", step=" + std::to_string(step()) +
         (num_slices() ? ", splits=" + std::to_string(*num_slices()) : "");

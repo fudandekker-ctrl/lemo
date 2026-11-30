@@ -1394,7 +1394,7 @@ DuckDB实际核读`LogicalEmptyResult`、`plan_empty_result.cpp`和`PhysicalEmpt
 
 ### Range LP/PP本批实现与证据范围
 
-[逻辑实现](../../modules/query/catalyst/src/plans/logical/range.cpp)采用原六字段及BigInt公式，保留方向不符时可能为负的numElements、long可表示性判断和每片ceil上界。min/max统计使用BigInt中间结果及明确64-bit wrap，避免C++有符号溢出；只计算规划统计，不产生数据行。输出默认为新ExprId的非空BIGINT id；newInstance刷新输出，copy/canonical沿正式树机制。源表达式构造的原生适配见 [LP-BOUND-84](planning-kernel.md#bound-range-expression)，registry/PG接线、toSQL/源simpleString格式仍待补，不能将构造适配写成前端参数绑定完成。
+[逻辑实现](../../modules/query/catalyst/src/plans/logical/range.cpp)采用原六字段及BigInt公式，保留方向不符时可能为负的numElements、long可表示性判断和每片ceil上界。min/max统计使用BigInt中间结果及明确64-bit wrap，避免C++有符号溢出；只计算规划统计，不产生数据行。输出默认为新ExprId的非空BIGINT id；newInstance刷新输出，copy/canonical沿正式树机制。源表达式构造的原生适配见 [LP-BOUND-84](planning-kernel.md#bound-range-expression)，toSQL/源simpleString 后继见 [LP-BOUND-85](planning-kernel.md#bound-range-rendering)；registry/PG接线仍待补，不能将构造适配写成前端参数绑定完成。
 
 [物理实现](../../modules/query/execution/src/range_exec.cpp)保留range为源Product身份，查询默认值快照仅供derived numSlices与复制使用，不额外进入该身份。BasicOperators无默认快照且LP无显式numSlices时抛错，显式值可独立规划；无猜测1或200。非空整体范围按源保留所有切片，包括空片；partition_bounds使用BigInt ordinal式及safe margin，检查Task索引与正分片数，全局空范围拒绝生成不存在的Task边界。RangeExec::execute现交真实typed backend；默认分片、多分片和空范围的真实接入与验证状态归[RDD/EP owner](rdd-core.md#native-range-rdd)；显式分片原生生成接口见下节。
 

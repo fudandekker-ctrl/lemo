@@ -92,6 +92,37 @@ void logical_contracts() {
     auto zero = make_node<c::Range>(1,1)->compute_stats(histograms);
     check(zero.size_in_bytes == 0 && zero.row_count == c::BigInt(0) && zero.attribute_stats.size() == 0, "zero count retains early empty statistics even when histogram is enabled");
 }
+void rendering_contracts() {
+    const auto implicit=make_node<c::Range>(0,10);
+    check(implicit->to_sql()=="SELECT id AS `id` FROM range(0, 10, 1)" && implicit->simple_string()=="Range (0, 10, step=1)",
+        "source SQL reconstruction and simpleString omit absent numSlices");
+    const auto explicit_range=make_node<c::Range>(3,15,3,2);
+    check(explicit_range->to_sql()=="SELECT id AS `id` FROM range(3, 15, 3, 2)" &&
+        explicit_range->simple_string(0)=="Range (3, 15, step=3, splits=Some(2))" &&
+        explicit_range->simple_string(100)==explicit_range->simple_string(0),
+        "source rendering keeps raw SQL slice count and Option representation in simpleString, independent of maxFields");
+    const auto first=make_node<c::AttributeReference>("renamed.col",d::LogicalType::BIGINT,false);
+    const auto ignored=make_node<c::AttributeReference>("ignored",d::LogicalType::BIGINT,false);
+    const auto renamed=make_node<c::Range>(-3,-8,-2,-1,c::LogicalPlan::Attributes{first,ignored});
+    check(renamed->to_sql()=="SELECT id AS `renamed.col` FROM range(-3, -8, -2, -1)" &&
+        renamed->simple_string()=="Range (-3, -8, step=-2, splits=Some(-1))",
+        "SQL reconstruction follows source output.head rather than enumerating or qualifying output columns");
+    const auto fresh=c::CurrentAccess::get().cast<const c::Range>(renamed->new_instance());
+    const auto copied=c::CurrentAccess::get().cast<const c::Range>(renamed->clone());
+    check(fresh->to_sql()==renamed->to_sql() && copied->to_sql()==renamed->to_sql() &&
+        fresh->simple_string()==renamed->simple_string(),"rendering does not expose fresh ExprIds or alter clone identity");
+    const auto quoted=make_node<c::AttributeReference>("a`b",d::LogicalType::BIGINT,false);
+    check(make_node<c::Range>(0,1,1,std::optional<int32_t>{},c::LogicalPlan::Attributes{quoted})->to_sql()==
+        "SELECT id AS `a`b` FROM range(0, 1, 1)","source raw head-name interpolation remains reconstruction text, not an executable quoting API");
+    const auto empty=make_node<c::Range>(0,0,1,std::optional<int32_t>{},c::LogicalPlan::Attributes{});
+    check(empty->simple_string()=="Range (0, 0, step=1)","simpleString does not read output.head even for a zero-column descriptor");
+    bool missing_output=false;
+    try { (void)empty->to_sql(); } catch(const std::out_of_range &) { missing_output=true; }
+    check(missing_output,"SQL reconstruction requires a first output, matching the source head boundary");
+    const auto extreme=make_node<c::Range>(low,high,low,INT32_MAX);
+    check(extreme->to_sql()=="SELECT id AS `id` FROM range(-9223372036854775808, 9223372036854775807, -9223372036854775808, 2147483647)",
+        "reconstruction preserves signed endpoint, step and INTEGER slice boundaries");
+}
 void histogram_contracts() {
     // BasicStatsEstimationSuite.scala:45-179 provides these independent bins.
     struct Case {int64_t start,end,step;double rows;std::vector<c::HistogramBin> bins;};
@@ -221,6 +252,6 @@ void planning() {
 }
 } // namespace
 int main() {
-    try { e::PlanningHeapHost host; host.invoke([](e::PlanningOwnerAccess &) { logical_contracts(); histogram_contracts(); physical_contracts(); planning(); }); host.collect(); host.close(); std::cout << "Range permanent planning/BigInt bounds contracts passed\n";return 0; }
+    try { e::PlanningHeapHost host; host.invoke([](e::PlanningOwnerAccess &) { logical_contracts(); rendering_contracts(); histogram_contracts(); physical_contracts(); planning(); }); host.collect(); host.close(); std::cout << "Range permanent planning/BigInt bounds contracts passed\n";return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n';return 1; }
 }

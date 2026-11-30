@@ -969,6 +969,30 @@ function.cpp/.hpp、function_binder.cpp 与 cast_rules.cpp 提供类型/NULL/错
 子查询探针、generic read 拒绝及输入/arity/转换错误。未编译、未执行测试，完整输入/
 环境/组合与运行仍归 LP-BOUND-07/10，不能据有限接线关闭整个 SQL 表达式域。
 
+<a id="bound-range-rendering"></a>
+### Range SQL 重建与显示（LP-BOUND-85，源码已接，运行未验）
+
+本项补固定 Spark basicLogicalOperators.scala::Range.toSQL/simpleString。
+to_sql 取首个输出字段名，生成 Spark dialect 的 SELECT id AS `name` FROM
+range(start,end,step[,numSlices]) 重建文本；缺省 slices 不输出，显式零/负值
+和极值原样保留，不在显示接口做下游资格检查。simple_string 使用 Range (...)
+及 splits=Some(n) 格式，按源忽略 max_fields，不读取输出字段、不暴露 ExprId。
+既有 arg_string/as_code/JSON 字段描述保持原用途。
+
+源 toSQL 对 output.head.name 是直接插值，并没有标识符转义；本接口保留该行为，
+包含反引号的名字可能产生不能重解析的文本。这里不是安全 SQL 引用工具，也不是
+业务执行入口；不把文本交 DuckDB/PG parser，不以它代替 owned LP。零列 Range
+的 simple_string 可显示，to_sql 因缺少首列明确抛出 out_of_range，对应源 head
+前提；不因此改变 Range 的构造、输出合法性、参数求值或 PP。
+
+实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`
+basicLogicalOperators.scala:1006–1021 与既有 DataFrameRangeSuite 的重命名/数值
+范围用例；这是节点文本合同，不宣称上游有完整 SQL roundtrip 保证。
+rendering_contracts 断言源码接既有 range_planning_test main，覆盖缺省/显式 slices、
+max_fields、首字段名及多输出、原始反引号插值、newInstance/clone、零输出异常、
+signed 极值。依用户要求未编译、未运行测试；registry/PG、完整表达式域与真实
+序列/PP 执行仍未认证，父目标继续推进。
+
 <a id="bound-range-expression"></a>
 ### Range 的表达式构造（LP-BOUND-84，源码已接，运行未验）
 
@@ -3266,6 +3290,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-85 | 节点文本合同已接；Range toSQL/simpleString，运行未验 | 源首输出名/optional slices/Some(n) 与显式缺首列边界；不解析或执行重建文本，不扩 PP | 默认/显式/重命名/复制/极值/零列及原始插值断言源码已补，未运行；registry/PG和完整执行仍未认证 |
 | LP-BOUND-84 | 构造适配已接；Range 1–4 Expression 参数，运行未验 | 源 foldable/default/顺序/NULL 合同接固定 native 隐式转换和常量求值，输出标准数值 Range；不扩协议/PG/PP | arity/default/算术/Cast/极值/身份/错误及求值顺序断言源码已补，未运行；registry/PG通用函数与完整执行仍未认证 |
 | LP-BOUND-83 | 节点合同已接；Range histogram 元数据，运行未验 | 固定 Spark 分位 bins/反向值、JVM INTEGER 饱和及 LONG 回绕，复用现有统计选项，不扩 PP | 上游四组 bins/真实双 visitor/稀疏与极值/开关/坏配置断言源码已补，未运行；表达式构造与完整执行仍未认证 |
 | LP-BOUND-82 | 节点合同已接；普通 V2 Column JSON/default 注释，运行未验 | 共用 catalog JSON helper、comment/default 覆盖顺序、current SQL 与冻结 existence literal 保源区分；不求值、不扩 PG/scan/PP | factory/newInstance/JSON/typed NULL/默认文本不求值与错误边界断言源码已补，未运行；生产 provider、DML/default 回填和完整组合执行仍未认证 |

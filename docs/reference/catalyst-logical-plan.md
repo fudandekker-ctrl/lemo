@@ -836,7 +836,7 @@ DataSourceV2RelationBase/DataSourceV2Relation 已有 catalog 依赖的 batch 关
 
 ## Range元信息节点
 
-[Range LP与PP合同](spark-plan.md#range-port-map)采用固定basicLogicalOperators的六字段Leaf/MultiInstance结构和BigInt元信息；代码为[Range](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/range.hpp)。Numeric构造、newInstance、属性、复制与统计已有；直方图开启域已按 [LP-BOUND-83](planning-kernel.md#bound-range-histogram) 补源码、未运行；表达式构造/原生转换后继见 [LP-BOUND-84](planning-kernel.md#bound-range-expression)，registry/PG 与序列生成的完整范围未完成，不以规划元信息等同行计算。
+[Range LP与PP合同](spark-plan.md#range-port-map)采用固定basicLogicalOperators的六字段Leaf/MultiInstance结构和BigInt元信息；代码为[Range](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/range.hpp)。Numeric构造、newInstance、属性、复制与统计已有；直方图开启域已按 [LP-BOUND-83](planning-kernel.md#bound-range-histogram) 补源码、未运行；表达式构造/原生转换后继见 [LP-BOUND-84](planning-kernel.md#bound-range-expression)，节点 SQL 重建/simpleString 见 [LP-BOUND-85](planning-kernel.md#bound-range-rendering)；registry/PG 与序列生成的完整范围未完成，不以规划元信息等同行计算。
 
 
 <a id="event-time-watermark"></a>
