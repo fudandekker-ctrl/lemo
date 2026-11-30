@@ -7917,6 +7917,10 @@ void row_project_set_lp_ingress(d::Connection &connection) {
         size_t captures=0;plan->foreach([&](const c::LogicalPlan::Ptr &node){if(auto generate=planning_cast<const c::Generate>(node))
             generate->generator()->foreach([&](const c::Expression::Ptr &value){captures+=bool(planning_cast<const c::OuterReference>(value));});});
         check(plan->resolved() && captures==1,"row generator keeps the real legal derived-LATERAL capture");
+        size_t lateral_nodes=0,generators=0;plan->foreach([&](const c::LogicalPlan::Ptr &node){lateral_nodes+=bool(planning_cast<const c::LateralJoin>(node));generators+=bool(planning_cast<const c::Generate>(node));});
+        check(lateral_nodes==1 && generators==1 && plan->output()[1]->nullable()==left,
+            "function-LATERAL normal form uses standard LateralJoin/Generate and LEFT extends the output NULL domain");
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered LateralJoin");
     }
     auto invalid=test::row_project_set_query_fixture();invalid.native_blocks[0].aggregation=true;invalid.native_blocks[0].groups={integer_expression(1)};
     rejects([&]{build_readable_query(connection,invalid);},"escapes its input scope");

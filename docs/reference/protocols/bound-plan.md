@@ -139,3 +139,7 @@ NativeQuery block 的 output Schema 以及引用它的派生 input Schema 可以
 NativeAnalysisResult 也允许零个公开字段。来源/存储 Schema、VALUES 列定义和生成器
 Schema 继续遵守各自非空校验；不全局放宽 validate_schema。类型准备的私有行标记
 不会进入协议公开字段或 Catalyst LP，见[零列 Project 对账](../planning-kernel.md#bound-pg-lp-gaps)。
+
+PG 标记 lateral 的单个整数 generate_series 先规范化为一列派生 ProjectSet，
+保持该 v24 输入合同；参数有实际行捕获时沿 v28。此适配不增字段或版本，权限、
+增层/别名、拒绝与未运行边界见 [LP-BOUND-98](../planning-kernel.md#bound-lateral-series)。

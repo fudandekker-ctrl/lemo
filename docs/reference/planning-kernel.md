@@ -2387,7 +2387,9 @@ INTEGER、克隆及版本/owner/schema/多引用/锚点/非法位置拒绝。实
 
 现有 [NativeQuery v24 输入标记](protocols/bound-plan.md#v24-lateral-inputs)和 PG input ABI
 现在携带 lateral 权限。PG `native_scope_permissions` 仅放行 RTE_SUBQUERY 的该标记，
-仍执行权限检查并拒绝 RLS、security qualifiers/barrier；直接带标记的 RTE_VALUES 与函数输入仍拒绝；前者不是普通 lateral VALUES SQL 的解析形状。
+仍执行权限检查并拒绝 RLS、security qualifiers/barrier；单整数函数先经 LP-BOUND-98
+规范化为派生 Query；直接带标记的 RTE_VALUES 与其它函数输入仍拒绝，前者不是普通
+lateral VALUES SQL 的解析形状。
 派生查询内部的相关 VALUES 行已接 [LP-BOUND-31](#bound-lateral-values)。
 有 lateral 的查询进入完整词法图导出/分析，按原 parent/depth 和 occurrence/field ID 保存引用。
 v9–v23 的编码与解释保持；不从一个普通外引用猜测 lateral 授权。
@@ -2421,6 +2423,44 @@ Spark Resolver 对某些 outer-outer lateral 名称解析的限制，也不宣�
 RIGHT/FULL、坏标记/版本/owner/自身与前向引用、复合右树、嵌套捕获、过滤关系和零列。
 **未编译、未运行测试，无运行报告**；PG 实际 parser/Portal、完整降低、优化关闭、
 PP/Worker 行为及更广 RHS 表达式域均未认证。
+
+<a id="bound-lateral-series-proposal"></a>
+<a id="bound-lateral-series"></a>
+#### LateralJoin：单整数函数输入规范化（LP-BOUND-98，运行未验）
+
+PG 标记 lateral 的单个 INTEGER/BIGINT generate_series 已沿现有 QueryScope
+入口规范化为一列派生 SELECT ProjectSet。parse_clause 对显式 LATERAL 或当前层
+交叉引用设置同一标记；两者复用现有 v24/v28 及标准 Generate/LateralJoin，不增
+协议字段、版本、ABI 或 PP。固定参数显式 LATERAL 用既有 v24，实际行捕获选 v28；
+非 lateral 的固定 FROM series 保原 Range 路径，不能据此开放其它 FROM 行参数。
+
+先用固定 builtin OID 和既有受限参数 grammar 认证，拒绝 ordinality、多个函数/
+zip、未知类型、算术、aggregate/window/subquery 或嵌套 SRF 参数。成功后复制原
+FuncExpr，以 IncrementVarSublevelsUp(...,1,0) 增加一层 Query，保原 varno/attno/
+varnullingrels。子 Query 没有业务 FROM，hasTargetSRFs=true，保原输出列名/位置；
+只清 functions/funcordinality 并切 RTE_SUBQUERY，原 RTE 序号、alias/eref、lateral、
+权限与安全字段不移动/清空。重新建 scope 或缓存重绑遇到已规范化 RTE，不重复增层。
+
+原函数 OID 在 lemo_pg_prepare_native_query 建 scope 前已保存并检查，后继依赖、
+PlannedStmt 和 Portal 重绑继续使用这份原 ACL 身份；合成子 Query 也保存真实调用
+身份，不以合成节点代替原权限权威。类型刷新走原 refresh_derived_var；父子
+owner/字段实例、左前缀授权和祖先捕获走已有完整词法图，没有按名重绑或随机/数据缓存。
+INNER/CROSS/LEFT 沿原节点构造，LEFT 空 RHS 的 NULL 扩展归标准 LateralJoin。
+
+采用固定 PG REL_17_4 prepjointree.c::preprocess_function_rtes 的函数 RTE→
+子 Query 表示及 rewriteManip.c 的增层合同，并核 parse_clause 与 rangefuncs.sql
+的隐式/嵌套 lateral。差异是只包装固定整数 builtin，保安全字段，不运行 PG
+常量求值、SQL SRF 内联或 Executor。LP 复用固定 Spark 4.0.1 LateralJoin/Generate
+合同，行输入依赖与 NULL/零步长计算归固定 DuckDB 2.0.0 provider；不改本地计算。
+
+断言源码将函数写法与显式派生 SELECT ProjectSet 的完整描述逐字比较，包含
+显式/隐式、INTEGER/BIGINT、别名、LEFT/ON/NULL 控制、连续函数和祖先捕获，
+另核固定 LATERAL 的 v24。补 generic/custom 两模式的多次 Bind/Describe（不 Execute）
+保参数变化/NULL 与缓存幂等、原函数 EXECUTE ACL 撤销拒绝，以及 ordinality/zip/
+算术入口拒绝。现有 LP fixture 加强标准 LateralJoin/Generate、捕获、LEFT 可空性
+及 After 残留拒绝断言；原有非 lateral FROM 执行断言保留。
+按用户要求未编译、运行测试/SQL 或准备依赖，没有运行报告；真实入口/ACL/缓存、
+完整类型/相关组合与执行仍未验，下游未资格仍明确拒绝，父目标不关闭。
 
 <a id="bound-scalar-subquery-types"></a>
 #### ScalarSubquery / OuterReference 的实际 native 输出类型（源码已写入，未运行）
@@ -2555,7 +2595,7 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | Filter | condition/child；BOOLEAN 条件，输出为 child；谓词约束归 Filter | 已承接；WHERE/HAVING 分别放置 |
 | SubqueryAlias | identifier/child；更新 qualifier，保输出 ExprId 与顺序 | 已承接；各 FROM occurrence 独立 |
 | Join | left/right/type/condition/hint；普通 Join 拼接输出，outer 侧置 nullable；semi/anti 输出左侧；duplicateResolved 校验身份不交叉 | 已承接；PG DTO 只导出 Inner/Left/Right/Full，Cross 用 Inner+TRUE |
-| LateralJoin | left、LateralSubquery、type、condition；Inner/Left/Cross；Left 右侧 nullable，独立输出身份 | v24 派生/复合/嵌套 RHS 已接 LP-BOUND-27，内部相关 VALUES 见 LP-BOUND-31；普通 lateral VALUES SQL 复用该派生路径；函数输入仍拒绝，运行未验 |
+| LateralJoin | left、LateralSubquery、type、condition；Inner/Left/Cross；Left 右侧 nullable，独立输出身份 | v24 派生/复合/嵌套 RHS 已接 LP-BOUND-27，内部相关 VALUES 见 LP-BOUND-31；普通 lateral VALUES SQL 复用该派生路径；单整数函数规范化见 LP-BOUND-98，其余函数输入仍拒绝，运行未验 |
 | Union | children/byName/allowMissingCol；对应列对齐并合并 NULL 性，位置语义与按名语义分开 | 已承接；PG 只接按位置 Union，ALL 不去重 |
 | Intersect | left/right/isAll；等宽同类型且身份独立；左字段身份，NULL 性为左右 AND | 已承接；ALL/DISTINCT 均有接线 |
 | Except | left/right/isAll；等宽同类型且身份独立；输出与约束归左侧 | 已承接；ALL/DISTINCT 均有接线 |
@@ -2635,7 +2675,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | quals / HAVING | 分别在 Aggregate 前后 Filter | 已接；组后只能引用组/聚合实际输出 |
 | JoinExpr / USING / NATURAL / comma FROM | 标准 Join；PG 已绑定等值条件/合并列应落到条件和 Project；comma 用 Inner+TRUE | 四类 Join 有接线；[绑定后合并列的结构断言](#bound-merged-join-columns)已补，未运行；PG parser/alias 展开、全部 USING/NATURAL 组合与执行仍未全证 |
 | RTE_SUBQUERY | 子 Builder 独立身份，再按父输入位置映射 | 已接；深层 scope/类型注释是剩余核对项 |
-| LATERAL subquery | LateralSubquery/OuterReference + LateralJoin | v24 派生输入及复合/嵌套 RHS 已接 LP（LP-BOUND-27），内部相关 VALUES 见 LP-BOUND-31；普通 lateral VALUES SQL 复用该派生路径；函数 lateral 仍拒绝，运行未验，完整降低与执行另行资格核验 |
+| LATERAL subquery | LateralSubquery/OuterReference + LateralJoin | v24 派生输入及复合/嵌套 RHS 已接 LP（LP-BOUND-27），内部相关 VALUES 见 LP-BOUND-31；普通 lateral VALUES SQL 复用该派生路径；单整数函数 lateral 见 LP-BOUND-98，其余函数仍拒绝，运行未验，完整降低与执行另行资格核验 |
 | UNION/INTERSECT/EXCEPT、ALL | 按位置 Project 对齐后用标准集合节点；UNION DISTINCT 为 Distinct(Union) | 六种集合 kind 均使用标准节点；全部列的 DuckDB 共同类型绑定覆盖六种 kind（LP-BOUND-14），公开不兼容明确拒绝；运行未验 |
 | GROUP BY / Aggref | Aggregate + AggregateExpression；保 DISTINCT、FILTER、全参数元组 | 已登记函数接线；有有限函数/类型门禁，不是所有 PG aggregate |
 | ROLLUP/CUBE/GROUPING SETS / GROUPING | 有序 grouping-set 描述 → GroupingSets 表达式 → 标准 Expand/Aggregate 降低；Grouping 位组合 | 本轮多键、重复/空集合、HAVING、多参数接入；共享求值和所有表达式组合尚未证明 |
@@ -3712,7 +3752,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 |---|---|---|---|
 | LP-BOUND-01 | 未实现目标；adapter | 非直接 Boolean testexpr 已接 LP-BOUND-44；无相关单列有序直接比较已接 LP-BOUND-59（下游拒绝）；同类型 total 叶子的 =ALL / <>ANY 见 LP-BOUND-79，原生证明的计算左值见 LP-BOUND-86，相关有序 total 左值见 LP-BOUND-87，原生 total 混合比较转换见 LP-BOUND-88；其它直接量词及完整 owner/volatile/嵌套组合未闭合 | 先核标准 SubqueryExpression/Join 组合，再接完整 testexpr、量词、空集与 NULL 语义；不提前做 PP |
 | LP-BOUND-02 | 部分接线；多生成器描述+adapter 仍缺 | 单 ProjectSet 的内部 provider 和四阶段/marker/INTEGER Cast 见 LP-BOUND-92/93，行参数见 LP-BOUND-97；PG 多函数仍明确拒绝，运行未验 | 多 SRF 另需 zip/NULL padding 与层级描述，不以多层笛卡尔 Generate 代替；不扩 PP |
-| LP-BOUND-03 | 部分接线；adapter/作用域 | v24 派生子查询/复合右树和嵌套捕获见 LP-BOUND-27，普通 lateral VALUES SQL 的内部相关行见 LP-BOUND-31；函数 lateral 仍拒绝，直接带标记 RTE_VALUES 不纳入普通 SELECT 缺口 | 继续补同一标准 LateralJoin 的函数域、完整表达式及降低证据，不把当前接线写成全域执行完成 |
+| LP-BOUND-03 | 部分接线；adapter/作用域 | v24 派生子查询/复合右树和嵌套捕获见 LP-BOUND-27，普通 lateral VALUES SQL 的内部相关行见 LP-BOUND-31；单整数函数见 LP-BOUND-98，其余函数仍拒绝，直接带标记 RTE_VALUES 不纳入普通 SELECT 缺口 | 继续补同一标准 LateralJoin 的函数域、完整表达式及降低证据，不把当前接线写成全域执行完成 |
 | LP-BOUND-04 | 部分接线；动态 WITH TIES 与执行仍缺 | 冻结 BIGINT 见 LP-BOUND-24，一般表达式的 v25/标准 Limit/Offset 见 LP-BOUND-94 | 保留动态 peer/rank 边界与初始化/PP 门禁，单遍 Resolver 和完整表达式/类型域未扩 |
 | LP-BOUND-05 | BERNOULLI LP 已接；其它方法与执行未接 | v27/pinned PG 解析回调/标准 Sample 见 LP-BOUND-96；SYSTEM 不冒充行采样 | [来源控制与拒绝边界](#bound-sample-admission)；不扩 PP，运行未验 |
 | LP-BOUND-06 | 部分接线；完整递归域与执行仍缺 | 物化定义见 LP-BOUND-16，无自引用关键字见 LP-BOUND-58，v26 单自引用 ALL/DISTINCT 标准 Loop 接线见 LP-BOUND-95 | 保 SEARCH/CYCLE、多工作表/互递归、相关/类型与执行门禁，不把节点和单域接线当成全域完成 |
@@ -3720,9 +3760,10 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，原生 total 常量 ROWS/GROUPS 控制见 LP-BOUND-89、数值 RANGE 控制见 LP-BOUND-90，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
 | LP-BOUND-92 | 内部准备已接；标准 Generate 的整数 provider，运行未验 | 三个 traced BIGINT 孩子、固定原生 in-out 身份、分析/Before 准入与 After 拒绝；不扩公共描述/PP | traits/schema/身份/作用域/NULL与零步长/极值/换子/错误拒绝断言源码已补，未运行；ProjectSet 接线见 LP-BOUND-93，执行仍未接 |
-| LP-BOUND-93 | 已接线；单整数 ProjectSet，运行未验 | 四阶段标准 Generate、真实 INTEGER Cast、marker/分组 NULL 性与 AfterOrder 物化键；不扩协议/PP | 四阶段/排序/窗口/分组/切片/拒绝断言源码已补，未运行；行参数后续见 LP-BOUND-97；多 SRF、函数 lateral 和执行仍未接 |
+| LP-BOUND-93 | 已接线；单整数 ProjectSet，运行未验 | 四阶段标准 Generate、真实 INTEGER Cast、marker/分组 NULL 性与 AfterOrder 物化键；不扩协议/PP | 四阶段/排序/窗口/分组/切片/拒绝断言源码已补，未运行；行参数后续见 LP-BOUND-97；单整数函数后继见 LP-BOUND-98；多 SRF/其它函数与执行仍未接 |
 | LP-BOUND-94 | 已接线；v25 一般 LIMIT/OFFSET，运行未验 | owned 表达式/ABI/codec/签名、原生 count profile、标准节点和未知统计；不扩 PP | NULL/算术/独立子查询/身份/作用域/旧版/拒绝断言源码已补，未运行；动态 WITH TIES 与执行未接 |
-| LP-BOUND-97 | 已接线；v28 单 ProjectSet 行参数，运行未验 | 复用标准 Generate/原生三参数孩子，保四阶段字段与真实类型；不追加字段/PP | codec/ABI/cache/分析/LP/PG 描述断言源码已补；多 SRF、函数 lateral 和执行仍未接 |
+| LP-BOUND-98 | 已接线；单 INTEGER/BIGINT 函数 LATERAL，运行未验 | PG 函数 RTE 规范化为既有派生 ProjectSet/Generate/LateralJoin，复用 v24/v28；保 ACL/别名/增层，无新协议/PP | 完整描述等价、generic/custom Bind/Describe、ACL/拒绝及标准 LP 断言源码已补；ordinality/zip/其它参数与执行仍未接 |
+| LP-BOUND-97 | 已接线；v28 单 ProjectSet 行参数，运行未验 | 复用标准 Generate/原生三参数孩子，保四阶段字段与真实类型；不追加字段/PP | codec/ABI/cache/分析/LP/PG 描述断言源码已补；单整数函数后继见 LP-BOUND-98；多 SRF/其它函数与执行仍未接 |
 | LP-BOUND-96 | 已接线；v27 mapped BERNOULLI，运行未验 | PG 窄解析回调、描述/ABI/codec/签名、独立原生常量控制与标准 Sample；不扩 PP | 断言源码已补；SYSTEM/自定义方法、未知控制及未资格消费者拒绝，未构建新 PG 依赖 |
 | LP-BOUND-95 | 已接线；v26 真实递归 CTE，运行未验 | 有限符号工作表、原生锚点域、共享 Def/Loop、前轮/累计 Ref 和 Distinct/Except；不扩 PP | codec/ABI/签名/类型/字段/拒绝/PG 描述断言源码已补，未运行；完整域与执行仍未接 |
 | LP-BOUND-91 | 节点原生绑定已接；INTERVAL Extract，PG 未接，运行未验 | 固定 DatePart INTERVAL family、原 source 类型与 snapshot 身份，保整数秒/分数 epoch/原生分量；不扩描述/PG/PP | 上游值/负分量/25h/NULL/行槽/换子/规则/read 与原生 SQL 对照断言源码已补，未运行；PG 通用 INTERVAL 描述及完整执行仍未认证 |

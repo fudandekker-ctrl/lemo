@@ -749,6 +749,28 @@ static QueryScope *cte_scope(QueryScope *scope,RangeTblEntry *r) {
     foreach(cell,scope->ctes){QueryScope *body=lfirst(cell);if(!strcmp(body->cte_name,r->ctename)){if(r->self_reference && !body->native_recursive)lemo_pg_unsupported("invalid recursive CTE owner");return body;}}
     lemo_pg_unsupported(psprintf("unbound CTE scope: %s at level %u",r->ctename,r->ctelevelsup));return NULL;
 }
+/* Reuse the ordinary derived-Query ingress. PG's preprocess_function_rtes
+ * performs the same RTE kind normalization for inlineable SQL SRFs; here only
+ * the fixed integer builtin is wrapped, without PG evaluation or execution. */
+static void native_lateral_series_query(RangeTblEntry *r) {
+    if(r->rtekind!=RTE_FUNCTION || !r->lateral)return;
+    if(r->funcordinality || list_length(r->functions)!=1)
+        native_unsupported("unsupported_lateral_source","integer function LATERAL requires one non-ordinal generator");
+    FuncExpr *function=integer_series_call_mode(linitial_node(RangeTblFunction,r->functions),true);
+    if(!r->eref || list_length(r->eref->colnames)!=1)
+        native_unsupported("unsupported_lateral_source","integer function LATERAL requires one output column");
+    function=copyObject(function);
+    // Every original variable now lives one Query deeper. Preserve its varno,
+    // attno, nulling relation and original function/cast permission identities.
+    IncrementVarSublevelsUp((Node *)function,1,0);
+    Query *subquery=makeNode(Query);subquery->commandType=CMD_SELECT;
+    subquery->hasTargetSRFs=true;subquery->jointree=makeFromExpr(NIL,NULL);
+    subquery->targetList=list_make1(makeTargetEntry((Expr *)function,1,pstrdup(strVal(linitial(r->eref->colnames))),false));
+    List *checks=NIL;function_checks((Node *)subquery,&checks);
+    // Keep the parent RTE index, alias/eref, lateral and all security fields.
+    // Kind transition makes repeated scope construction/Portal rebind idempotent.
+    r->subquery=subquery;r->functions=NIL;r->funcordinality=false;r->rtekind=RTE_SUBQUERY;
+}
 static QueryScope *query_scope(Query *query,QueryScope *parent,int depth) {
     QueryScope *scope;ListCell *cell;int index=0;
     if(depth>=64 || list_length(query->rtable)>256 || list_length(query->cteList)>256)lemo_pg_unsupported("query scope limits");
@@ -769,6 +791,7 @@ static QueryScope *query_scope(Query *query,QueryScope *parent,int depth) {
         (void)query_scope((Query *)cte->ctequery,scope,depth+1);
     }
     foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);++index;
+        native_lateral_series_query(r);
         if(r->rtekind==RTE_SUBQUERY)scope->children[index]=query_scope(r->subquery,scope,depth+1);
         else if(r->rtekind==RTE_CTE){QueryScope *owner=cte_scope(scope,r);if(r->self_reference)scope->recursive_input[index]=owner;else scope->children[index]=owner;}
         else if(r->rtekind==RTE_FUNCTION){
