@@ -639,3 +639,12 @@ createFactory 失败时源不提交 Spark job；callback 失败视为整个写 j
 源说明 writer 接收的行对象可被复用，provider 若缓存必须按需 defensive copy；本轮不将这些行改成 owned vector 或另造 C++ 逐行执行器。固定 SimpleWritableDataSource.scala 的 MyBatchWrite.createBatchWriterFactory、CSVDataWriterFactory.createWriter 与 CSVDataWriter 生命周期已核读，参数用于区分文件中的 job/partition/task 身份；DataSourceV2Suite 的 writer onDataWriterCommit 计数用例仅取证，未运行，未核读全套失败/重试测试。
 
 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)检查准确抽象返回类型、非规划根、两个 signed 参数完整位宽/顺序和真实虚分派的 provider 异常传播。负值/边界仅断言接口不擅自窄化或规范化原 Int/Long，不宣称它们是合法调度 id。fixture 始终在创建 writer 前明确抛错，不返回 null 充当成功 writer，也不构造行或尝试实际写入。C++ 未编译/运行；DataWriter 的方法/default、实际工厂/provider、传输、Task/retry/协调及 V2 写 PP 仍待迁移，见 [PP 前置范围](spark-plan.md#batch-write-prerequisite)。
+
+<a id="writer-commit-message-observation"></a>
+### WriterCommitMessage 的消息对象观察（适配完成，未编译/运行）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WriterCommitMessage.java 是仅 extends Serializable 的 marker，消息由 provider 定义；并未规定所有消息都是结构相等或都是身份相等。源 Java 实现类继承 [Object 的 equals/hashCode](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/Object.html)，默认按对象身份，provider 可成对覆写以保持相等/hash 合同。
+
+[现有 runtime marker](../../modules/query/catalyst/include/lemo/catalyst/connector/write/writer_commit_message.hpp)增补 public virtual equals(typed nullable message pointer) 和 hash_code 观察，缺省为原对象身份，null 比较为 false；这两个是 inherited Object 合同的 native 适配，不是声称 Spark marker 定义了新的方法。已有实现类无须新增 pure override，不改变已有写回调、提交选择、对象存储或 wire 数据。typed 比较仅覆盖消息域、hash 数字沿 native size_t；未提供任意 Java Object、JVM Serializable、反射/ABI 或未知 provider 的自动字段等价。provider 选择值比较时仍应同时覆写 hash，并自行保证其相等合同；本适配不反推 FileFormat WriteTaskResult 等现有 provider 的所有 case-class 合同已经迁移。
+
+首个消费者为 [DataWritingSparkTaskResult](spark-plan.md#data-writing-spark-task-result-definition) 的 message 字段相等/hash；数组仍采用[原身份合同](#batch-write-definition)。[定义断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖默认身份/null、独立消息的 provider 值相等及哈希、可变别名/浅复制、异常和引用寿命；C++ 未编译/运行。无新 NativeQualification、规划根/Task 资源权威或传输层。

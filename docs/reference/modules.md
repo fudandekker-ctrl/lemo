@@ -1499,3 +1499,5 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `catalyst/catalog/byte_array.hpp` 是既有 MetadataArray<int8_t> 的代码/包字节描述别名；`table_change_arrays.hpp` 只增加该 exact 标量 store 分支，沿原 Catalyst 元信息/受管字段依赖，不新增 SQL 值类型、计算或传输依赖。Source 字段域、身份与剩余 R/Arrow 范围见 [Array[Byte] owner](spark-plan.md#code-byte-array-definition)。
 
 `catalyst/expressions/codegen/code_and_comment.hpp` 是 Catalyst codegen 的普通 runtime 元信息定义，仅含 nullable UTF-16 文本与共享 map 观察，不引入新的 GC 字段资格、模块依赖、代码编译器或 SQL 值/codec。默认相等/hash、map 别名及语言适配见 [CodeAndComment owner](spark-plan.md#code-and-comment-definition)。
+
+`execution/datasources/v2/data_writing_spark_task_result.hpp` 归现有 `lemo_spark_execution` 的 V2 写结果定义；仅消费既有 Catalyst connector/write runtime 消息，不新增模块依赖、规划根、NativeQualification、行编码或 Task/提交协议。`connector/write/writer_commit_message.hpp` 的虚对象观察仍归 Catalyst connector/write，保留 provider 决定消息相等/hash 的职责；结果与限制见 [结果 owner](spark-plan.md#data-writing-spark-task-result-definition) 和 [消息 observer owner](catalyst-catalog.md#writer-commit-message-observation)。

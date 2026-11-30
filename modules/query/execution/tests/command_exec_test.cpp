@@ -30,6 +30,7 @@
 #include "lemo/catalyst/catalog/byte_array.hpp"
 #include "lemo/catalyst/connector/write/data_writer_factory.hpp"
 #include "lemo/execution/datasources/v2/stream_writer_commit_progress.hpp"
+#include "lemo/execution/datasources/v2/data_writing_spark_task_result.hpp"
 #include "lemo/execution/whole_stage_codegen_exec.hpp"
 #include <limits>
 #include "lemo/cli/native_subquery_result.hpp"
@@ -3690,6 +3691,85 @@ void batch_write_definition() {
     rejects<std::runtime_error>([&] { override_role->on_data_writer_commit(message); });
 }
 
+// Spark WriteToDataSourceV2Exec.scala:706-708; Scala2.13.16
+// SyntheticMethods.equalsCore/equalsCaseClassMethod; Java17 Object defaults.
+void data_writing_spark_task_result_definition() {
+    using Result = e::datasources::v2::DataWritingSparkTaskResult;
+    using Message = lemo::connector::WriterCommitMessage;
+    static_assert(!std::is_base_of_v<e::PlanningHeapObject, Result> &&
+        !std::is_base_of_v<e::SparkPlan, Result> && !std::is_final_v<Result>);
+    static_assert(!std::is_default_constructible_v<Result> && !std::is_constructible_v<Result, int64_t>);
+    struct ValueMessage final : Message {
+        explicit ValueMessage(int value) : value(value) {}
+        bool equals(const Message *other) const override {
+            const auto value_message = dynamic_cast<const ValueMessage *>(other);
+            return value_message && value == value_message->value;
+        }
+        size_t hash_code() const override { ++hash_calls; return std::hash<int>{}(value); }
+        int value;
+        mutable int hash_calls = 0;
+    };
+    struct RejectingResult final : Result {
+        using Result::Result;
+        bool can_equal(const Result *) const override { return false; }
+    };
+    struct FailingMessage final : Message {
+        bool equals(const Message *) const override { throw std::domain_error("message equality failure"); }
+        size_t hash_code() const override { throw std::domain_error("message hash failure"); }
+    };
+    auto message = std::make_shared<ValueMessage>(7);
+    auto equal_message = std::make_shared<ValueMessage>(7);
+    auto different_message = std::make_shared<ValueMessage>(8);
+    Result first(4, message), equal(4, equal_message), different_rows(5, equal_message), different_value(4, different_message);
+    check(first == equal && first.hash_code() == equal.hash_code() && first != different_rows && first != different_value,
+        "both source fields participate in result equality and provider hash, including distinct value-equal messages");
+    check(message->hash_calls == 1 && equal_message->hash_calls == 1 && different_message->hash_calls == 0,
+        "result hash observes its actual provider instead of substituting pointer identity");
+    auto identity_a = std::make_shared<Message>(), identity_b = std::make_shared<Message>();
+    check(identity_a->equals(identity_a.get()) && !identity_a->equals(identity_b.get()) && !identity_a->equals(nullptr),
+        "message providers without overrides retain Object identity equality and null rejection");
+    check(Result(1, identity_a) == Result(1, identity_a) && Result(1, identity_a) != Result(1, identity_b),
+        "result equality respects actual identity-only providers");
+    for (int64_t rows : {std::numeric_limits<int64_t>::min(), int64_t(-1), int64_t(0), int64_t(2147483648LL), std::numeric_limits<int64_t>::max()}) {
+        Result null_result(rows, nullptr), same(rows, nullptr);
+        check(null_result.num_rows() == rows && !null_result.writer_commit_message() && null_result == same &&
+              null_result.hash_code() == same.hash_code() && null_result != Result(rows, message),
+            "full signed Long domain and nullable message field survive without normalization");
+    }
+    auto copy = first.copy();
+    auto cleared = first.copy(int64_t(0), Result::Message{});
+    auto replaced = first.copy(std::nullopt, different_message);
+    check(copy.get() != &first && *copy == first && copy->writer_commit_message() == message &&
+          cleared->num_rows() == 0 && !cleared->writer_commit_message() &&
+          replaced->num_rows() == 4 && replaced->writer_commit_message() == different_message,
+        "copy defaults retain source references; explicit null replacement differs from omitted message");
+    message->value = 9;
+    check(copy->writer_commit_message() == message && first == *copy && first != equal,
+        "copy is shallow and does not snapshot provider values or cache equality/hash");
+    RejectingResult rejecting(4, message);
+    check(!first.equals(&rejecting) && rejecting.equals(&rejecting) && !first.equals(nullptr) && !first.can_equal(nullptr),
+        "non-final case class retains other.canEqual and identity shortcut");
+    auto failing_message = std::make_shared<FailingMessage>();
+    Result failing(4, failing_message), failing_other(4, std::make_shared<FailingMessage>());
+    check(failing.equals(&failing) && failing != Result(5, equal_message),
+        "result identity and primitive comparisons precede provider equality");
+    Result aliased_message(4, failing_message), null_message(4, nullptr);
+    rejects<std::domain_error>([&] { failing.equals(&failing_other); });
+    rejects<std::domain_error>([&] { failing.equals(&aliased_message); });
+    rejects<std::domain_error>([&] { failing.equals(&null_message); });
+    check(null_message != failing, "null left message rejects before calling the non-null right provider");
+    rejects<std::domain_error>([&] { failing.hash_code(); });
+    std::weak_ptr<Message> lifetime;
+    Result::Ptr retained;
+    {
+        auto owned = std::make_shared<ValueMessage>(11); lifetime = owned;
+        auto result = std::make_shared<Result>(12, owned); retained = result->copy();
+    }
+    check(!lifetime.expired() && retained->num_rows() == 12, "runtime result copy retains its actual message");
+    retained.reset();
+    check(lifetime.expired(), "last runtime result releases message; no planning root or native qualification is introduced");
+}
+
 // The fixed case class has one Long field and no validation. Commit success
 // ordering is owned by writeWithV2, not by this description object's constructor.
 void stream_writer_commit_progress_definition() {
@@ -3908,6 +3988,7 @@ void contracts(){
     code_byte_array_definition();
     data_writer_factory_definition();
     stream_writer_commit_progress_definition();
+    data_writing_spark_task_result_definition();
     physical_write_info_definition();
     batch_write_definition();
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();

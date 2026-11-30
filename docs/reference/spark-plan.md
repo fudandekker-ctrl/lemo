@@ -3103,3 +3103,16 @@ hash_code 保留 signed Int32，按 [Java 17 String.hashCode 公式及 UTF-16 �
 [定义断言](../../modules/query/execution/tests/reuse_exchange_and_subquery_test.cpp)通过实际普通节点、真实 canonicalized 节点及 clone 的 SparkPlan 虚入口，核对零/正/负/Int 边界及方法专属错误类别/文本；未绑定 backend 的新副本同样先拒绝，已绑定 backend 的提交/收集计数保持零，具体 public 入口也拒绝。期望来自固定源的无条件覆盖而非当前 native 基类行为。新增 C++ 断言未编译/运行；文档/模块脚本检查与固定快照独立静态审查单列，不证明真实收集运行或本算子定义已完整迁移。
 
 其余 BaseSubquery 组合、SubqueryExec 的构造参数域、JSON/stringArgs、metrics/future、Session 与非阻塞 native 收集适配继续保留未完成身份；本项未删四处自定义 PP。公共组合适配仍待讨论，未纳入本实现/发布。
+
+<a id="data-writing-spark-task-result-definition"></a>
+## DataWritingSparkTaskResult（必要结果定义完成，未编译/运行）
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WriteToDataSourceV2Exec.scala:706–708 双字段 private[v2] case class，以及同文件 writeWithV2 的 result callback（取消息、累计行数、onDataWriterCommit）和 WritingSparkTask.run 的成功返回位置。实读 DataSourceV2Suite:480–498 分区 callback 计数用例；这是消费链取证，未发现或运行直接测试这个 case class 相等/复制的上游用例。case-class 生成合同另依据 Scala 2.13.16 SyntheticMethods.scala 的 canEqualMethod/equalsCore/equalsCaseClassMethod/specializedHashcode；实读同版 BCodeBodyBuilder.genEqEqPrimitive 和 JavaPlatform.isMaybeBoxed，WriterCommitMessage 静态类型走 null-safe Object.equals 而非 boxed-number comparator；copy 默认参数依据 [Scala 2.13 case-class 规范](https://scala-lang.org/files/archive/spec/2.13/05-classes-and-objects.html#case-classes)。消息默认 observer 依据 [Java 17 Object equals/hashCode](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/Object.html#equals(java.lang.Object)) 及固定 WriterCommitMessage.java 全文。
+
+[定义](../../modules/query/execution/include/lemo/execution/datasources/v2/data_writing_spark_task_result.hpp)保留两个必填字段：numRows 为完整 signed Long/int64_t，writerCommitMessage 为现有 runtime WriterCommitMessage 的 nullable 引用。无非负行数、非 null 消息或提交资格检查，不添加默认构造参数、分区/Attempt/commit 状态。它是普通 runtime 结果元信息，不继承 SparkPlan/PlanningHeapObject，不注册 NativeQualification，不持有受管计划图，不计作新增 PP；作用域用现有 C++ 内部 namespace/header，未实现 Scala 包编译器访问控制。
+
+保留源非 final 类、虚只读字段观察、typed equals/canEqual/hash 和浅 copy。equals 先处理自身身份及 null，再比较 primitive 行数、nullable 消息，最后调用对方 canEqual；message 左侧为 null 时只检查右侧是否 null，左侧非 null 时调用其 provider equals（即使消息是同一引用或右侧为 null）；不能自行按消息身份短路或跳过 provider 失败。hash 按原顺序读取两个字段，null 消息贡献零、非 null 使用 provider hash；没有缓存 provider 的可变观察或吞异常。copy 默认保留原字段，明确 null message 替换区别于省略参数，新外层结果浅共享消息。native hash 采用既有 size_t/field-combine 惯例，不承诺 Scala 数字 hash、Product/反射/toString、任意 Any/JVM ABI、Serializable 或传输格式；只提供该双字段结果所需的 typed 对象观察，不创建通用 Java Object 层。
+
+[消息观察适配](catalyst-catalog.md#writer-commit-message-observation)把源实现类继承自 Object 的可覆写 equals/hashCode 合同显式提供给现有 native marker，默认身份语义；没有为任意 provider 推断字段相等，也不声明已有各 provider 的 Scala case-class 值合同已逐一迁移。现有 BatchWrite 数组继续按数组身份相等/hash，未改成逐消息比较。写入、消息选择、callback、commit/abort/重试/恢复及传输仍由原 owner 负责，本类不驱动任何执行。
+
+[定义断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖完整 Long 域、必填字段/非 PP/非 final 身份、null、两个独立 key、provider 值相等和默认身份相等、hash 等价关系、浅 copy/显式清空、可变 provider 观察、canEqual、结果自身/primitive 的短路优先次序、同一消息/右侧 null 仍分派 provider、provider 异常透传和最后引用释放。期望取自上述固定 case-class/Java 合同，未从运行 actual 反推；C++ 均未编译/运行。DataWriter 完整接口仍受 CustomTaskMetric runtime 角色待决影响，WritingSparkTask 和 V2 写 PP 未完成；此辅助结果不改变整体 PP 数量，也未替换四处自定义节点。
