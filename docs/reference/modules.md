@@ -1464,3 +1464,6 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 `catalyst/plans/logical/v2_resolution_plans.hpp/.cpp` 的 ResolvedTable 继续归 `lemo_catalyst_plans`，只消费既有 TableCatalog/CatalogPlugin/Table/Identifier 和受管 Attribute 描述；create schema 工厂明确 mock，不链接 analysis 实现或查询执行。`execution/datasources/v2/show_columns_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，组合已确认 V2 角色和实际 LeafExecNode，持有 ResolvedTable 非 child 元信息，没有新增模块或运行 provider。[元信息 owner](catalyst-catalog.md#resolved-table-definition)和 [PP owner](spark-plan.md#show-columns-definition)分别记录字段、接口与未运行边界。
+
+
+`execution/datasources/v2/show_create_table_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，消费原 V2 角色、LeafExecNode 与 ResolvedTable；ddl_runtime 的 StringBuilder/Iterable[String] 只用于 private helper 的不透明临时引用签名，不实例化或留存于规划图，不新增模块、运行 API 或 JVM/serde 依赖。字段、十个 helper 及 mock 边界见 [ShowCreateTable owner](spark-plan.md#show-create-table-definition)。

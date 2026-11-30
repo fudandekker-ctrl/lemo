@@ -36,6 +36,7 @@
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/datasources/v2/describe_table_exec.hpp"
 #include "lemo/execution/datasources/v2/show_columns_exec.hpp"
+#include "lemo/execution/datasources/v2/show_create_table_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_column_exec.hpp"
 #include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
@@ -1000,6 +1001,67 @@ void show_columns_definition(Borrow<Session> session) {
         "run mock does not read provider columns/schema/properties or produce fake rows");
     rejects<std::invalid_argument>([&] { make<Show>(session, plan->output(), Borrow<Resolved>{}); });
     rejects<std::invalid_argument>([&] { make<Resolved>(catalog, ident, Borrow<c::Table>{}, fields); });
+    rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
+}
+void show_create_table_definition(Borrow<Session> session) {
+    using Show = e::datasources::v2::ShowCreateTableExec;
+    using Columns = e::datasources::v2::ShowColumnsExec;
+    using Role = e::datasources::v2::V2CommandExec;
+    static_assert(std::is_final_v<Show> && std::is_base_of_v<e::LeafExecNode, Show> && std::is_base_of_v<Role, Show>);
+    static_assert(!std::is_base_of_v<Columns, Show> && !std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Show>);
+    static_assert(std::is_convertible_v<const Show *, const e::SparkPlan *> && std::is_convertible_v<const Show *, const e::PlanningHeapObject *>);
+    auto access = e::CurrentAccess::get();
+    auto plugin = make<DefinitionTableCatalog>("catalog");
+    auto catalog = access.cast<const c::TableCatalog>(plugin);
+    auto table = make<DefinitionTable>("provider identity");
+    auto raw = make<c::AttributeReference>("real_table_column", d::LogicalType::INTEGER, false);
+    auto ident = c::Identifier::of({"ns.with.dot"}, "table`name");
+    auto resolved = make<c::ResolvedTable>(catalog, ident, table, e::SparkPlan::Attributes{raw});
+    auto result_attr = make<c::AttributeReference>("createtab_stmt", d::LogicalType::VARCHAR, true);
+    auto plan = make<Show>(session, e::SparkPlan::Attributes{result_attr, result_attr}, resolved);
+    auto role = access.cast<const Role>(plan);
+    check(plugin->calls == 0 && table->schema_reads == 0 && table->property_reads == 0,
+        "ShowCreateTable constructor stores source fields without formatting/provider/schema access");
+    check(role && role->spark_plan() == plan && plan->children().empty() && plan->resolved_table() == resolved &&
+        plan->output() == e::SparkPlan::Attributes({result_attr, result_attr}) && plan->expressions().size() == 2 &&
+        plan->references().empty() && plan->produced_attributes() == plan->output_set(),
+        "independent result output and nonchild ResolvedTable retain exact source roles and expression boundary");
+    check(plan->required_child_distribution().empty() && plan->required_child_ordering().empty() && plan->output_ordering().empty() &&
+        !plan->supports_columnar() && plan->metrics().empty() && access.cast<const c::UnknownPartitioning>(plan->output_partitioning())->num_partitions() == 0,
+        "ShowCreateTable inherits leaf requirements and SparkPlan defaults");
+    auto clone = access.cast<const Show>(plan->clone());
+    auto same_table = access.cast<const c::ResolvedTable>(resolved->clone());
+    auto equivalent = make<Show>(session, plan->output(), same_table);
+    check(clone && clone != plan && clone->resolved_table() == resolved && clone->session() == session &&
+        clone->fast_equals(*plan) && equivalent->fast_equals(*plan) && equivalent->hash_code() == plan->hash_code(),
+        "source two-field copy retains nonchild metadata and compares it by structure");
+    auto changed_table = make<c::ResolvedTable>(catalog, c::Identifier::of({}, "changed"), table, e::SparkPlan::Attributes{raw});
+    check(!make<Show>(session, e::SparkPlan::Attributes{result_attr}, resolved)->fast_equals(*plan) &&
+        !make<Show>(session, plan->output(), changed_table)->fast_equals(*plan) &&
+        !make<Columns>(session, plan->output(), resolved)->fast_equals(*plan),
+        "both fields and concrete PP identity are independent, even when sibling node fields match");
+    size_t visits = 0;
+    auto renamed = access.cast<const Show>(plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr {
+        ++visits; return result_attr->with_name("renamed_statement");
+    }));
+    check(visits == 2 && renamed && renamed->output()[0]->name() == "renamed_statement" && renamed->resolved_table() == resolved &&
+        resolved->output_attributes()[0] == raw, "typed result expression rewrite leaves logical metadata attributes unchanged");
+    rejects<std::invalid_argument>([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return make<c::Literal>(d::Value::INTEGER(1)); }); });
+    check(make<Show>(session, e::SparkPlan::Attributes{}, resolved)->output().empty(),
+        "definition does not coerce empty/duplicate output into a guessed one-column schema");
+    auto other = make<Session>(session->native_rdd_backend());
+    check(make<Show>(other, plan->output(), resolved)->fast_equals(*plan), "inherited Session is not a source case field");
+    const int names_before = plugin->calls;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        bool mock = false;
+        try { (void)role->execute_collect(); }
+        catch (const std::logic_error &error) { mock = std::string(error.what()) == "ShowCreateTableExec execution is not implemented (definition-only translation)"; }
+        check(mock, "ShowCreateTable rejects before building DDL and never caches a fake success");
+    }
+    check(plugin->calls == names_before && table->schema_reads == 0 && table->property_reads == 0,
+        "run mock does not read provider fields, columns, options or generate a fake CREATE string");
+    rejects<std::invalid_argument>([&] { make<Show>(session, plan->output(), Borrow<c::ResolvedTable>{}); });
+    rejects<std::invalid_argument>([&] { make<Show>(e::QueryExecutionSession::Ptr{}, plan->output(), resolved); });
     rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
 }
 void refresh_table_definition(Borrow<Session> session) {
@@ -3243,6 +3305,7 @@ void contracts(){
     create_namespace_definition(session);
     describe_namespace_definition(session);
     show_columns_definition(session);
+    show_create_table_definition(session);
     refresh_table_definition(session);
     drop_table_definition(session);
     truncate_table_definition(session);
