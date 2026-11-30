@@ -8118,14 +8118,12 @@ void project_set_lp_ingress(d::Connection &connection) {
     check(probes==1,"AfterOrder reuses the exact materialized scalar-subquery key instead of constructing another occurrence");
     auto distinct=fixture(Phase::AfterWindow,{TypeKind::BigInt});distinct.native_blocks[0].distinct=true;
     check(admitted_scalar_query(connection,distinct)->resolved(),"ordinary DISTINCT consumes projected generated values in its existing phase");
-    auto old=late();
-    rejects([&]{(void)build_catalyst_query(connection,old);},"ProjectSet");
     auto ordinal=late();ordinal.native_blocks[0].project_set->generator.ordinality=true;
     rejects([&]{(void)build_catalyst_query(connection,ordinal);},"ProjectSet");
     auto invalid=late();invalid.native_blocks[0].order={{marker({TypeKind::BigInt}),false,false}};
     rejects([&]{(void)build_catalyst_query(connection,invalid);},"ProjectSet output marker");
     auto argument=late();argument.native_blocks[0].project_set->generator.end=test::query_column(argument,1,"k");
-    rejects([&]{(void)build_catalyst_query(connection,argument);},"fixed arguments");
+    check(admitted_scalar_query(connection,argument)->resolved(),"AfterOrder admits a legal row argument in the current description");
     // Independent fixed table-function SQL illustrates each stage's row domain;
     // it does not execute the newly constructed Catalyst LP or PP.
     const std::string seed="WITH seed(k) AS (VALUES (1),(1),(2)),g AS (SELECT * FROM generate_series(1::BIGINT,2::BIGINT)) ";

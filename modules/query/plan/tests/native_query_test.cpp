@@ -413,7 +413,7 @@ int main(){
                     auto filtered=windowed;auto &w=filtered.native_blocks[0].windows[0];w.function="count_star";w.filter=comparison_expression(">",left,integer_expression(0));
                     check(encode_native_query(decode_native_query(encode_native_query(filtered)))==encode_native_query(filtered));
                     w.filter=ref;rejects([&]{encode_native_query(filtered);});w.filter=integer_expression(1);rejects([&]{encode_native_query(filtered);});
-                    w.filter={};rejects([&]{encode_native_query(filtered);});
+                    w.filter={};check(encode_native_query(decode_native_query(encode_native_query(filtered)))==encode_native_query(filtered));
                     auto bad_rank=windowed;bad_rank.native_blocks[0].windows[0].filter=comparison_expression(">",left,integer_expression(0));rejects([&]{encode_native_query(bad_rank);});
                 }
                 for(const auto &name:{"count","regr_count"}){

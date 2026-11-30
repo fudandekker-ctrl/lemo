@@ -376,7 +376,7 @@ AQE 编译上下文按三方职责交接：`native_planning/adaptive.cpp` 识别
 新普通构建只接受当前 owned scoped Query；历史模板编译分支已退出。query.cpp 保留 scoped Query→DuckDB 查询节点、来源布局和来源签名核对，unsupported 形状在新物理工厂明确拒绝。
 
 `plan/native_analysis.hpp` 与 `modules/query/plan/src/native_analysis.cpp` 归 `lemo_query_plan`，
-拥有 metadata-only request/result、Query18/Composition10 purpose 校验及独立 codec；
+拥有 metadata-only request/result、analysis-only purpose 校验及独立 codec；
 opaque kernel type 和可选 public DataType 都是值，不链接 DuckDB 或角色实现。
 `native_planning/semantic.hpp` 仅兼容 include；表达式定义快照/恢复、[原生 lambda 槽位/捕获/索引适配](catalyst-expressions.md#array-transform-native)、局部函数/聚合/转换绑定及[LocalRelation 原生列数据](planning-kernel.md#native-local-relation-data)归独立 lemo_duckdb_semantics，不依赖 Catalyst。早期小型 LP 原型已退役，当前入口见[规划内核](planning-kernel.md#自有-lp-的首条执行链)。
 `native_planning/analysis.hpp` / `analysis.cpp` 归 `lemo_duckdb_planning`，
