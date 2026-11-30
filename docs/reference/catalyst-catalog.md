@@ -269,6 +269,8 @@ Streaming 在入口明确拒绝；实际存在的临时View也明确拒绝尚未
 
 TreeNode 展示默认上限使用同一 SQLConf 注册的 `spark.sql.maxPlanStringLength`：BYTE 单位 Long entry，合法范围 0..2147483632，默认字符串 2147483632；getter 在配置校验后返回 Int，不另造环境变量或默认值权威。字段数仍由既有 maxToStringFields 控制。公开展示覆盖点与保留的 UTF-8 字节差异归[TreeNode owner](catalyst-trees.md#tree-rendering-contract-decision)，本次未编译/运行。
 
+WholeStageCodegenExec 的定义读取同一模块注册的三个 source internal 配置：useIdInClassName Boolean=true、maxFields Int=100、broadcastCleanedSourceThreshold Int=-1，未增加源没有的范围限制；完整键名、方法/类型桥及执行 mock 范围归[节点 owner](spark-plan.md#whole-stage-codegen-definition)。
+
 **2026-11-23：SQLConf注册表与实例读写核心已实施并有真实配置夹具；ReadOnlySQLConf、get/线程作用域与SQLConfHelper已按限定宿主合同接入；SqlApiConf/DefaultSqlApiConf/Helper与17项typed声明/getter已接入SQLConf；真实会话/调度宿主仍未接入；SQLExecutionRDD限定配置交接见物理执行owner。** 本节是query-context配置合同的正文owner，不另建进度台账。[总表](../development/roadmap.md#spark-module-progress)仍为移植中，现有各Analyzer/Optimizer Options只表示显式输入的配置快照，不表示已完成动态会话配置权威。
 
 固定Spark 4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；实际核读下表范围、对应getter/Task测试及SQLExecutionRDD全文。SqlApiConf及其Helper全文也已核读：Helper隔离互相初始化的getter，不能令C++静态初始化重入或锁内调用外部getter。源码副本、精确路径、SHA256及与完整Git tree匹配的blob。未运行JVM suites，未将数千行typed声明全部语义审读或移植。

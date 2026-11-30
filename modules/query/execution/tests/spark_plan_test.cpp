@@ -6,6 +6,7 @@
 #include "lemo/execution/blocking_operator_with_codegen.hpp"
 #include "lemo/execution/input_rdd_codegen.hpp"
 #include "lemo/execution/input_adapter.hpp"
+#include "lemo/execution/whole_stage_codegen_exec.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include <cmath>
@@ -1733,6 +1734,148 @@ void input_adapter_lifetimes() {
     root.reset(); heap.collect(); heap.close();
 }
 
+void whole_stage_codegen_definition() {
+    using Stage = e::WholeStageCodegenExec;
+    using Attrs = e::SparkPlan::Attributes;
+    using Order = c::SortOrder::Ordering;
+    using Code = Stage::Code;
+    static_assert(!std::is_abstract_v<Stage> && std::is_base_of_v<e::UnaryExecNode, Stage> &&
+        std::is_base_of_v<e::CodegenSupport, Stage> && !std::is_base_of_v<e::InputRDDCodegen, Stage> &&
+        std::is_convertible_v<const Stage *, const e::SparkPlan *> && std::is_convertible_v<const Stage *, const e::PlanningHeapObject *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Stage &>().do_code_gen()), Stage::CodegenResult> &&
+        std::is_same_v<decltype(std::declval<const Stage &>().do_produce(std::declval<Stage::Context &>())), std::string> &&
+        std::is_same_v<decltype(std::declval<const Stage &>().do_consume(std::declval<Stage::Context &>(),
+            std::declval<const Stage::ExprCodes &>(), std::declval<Stage::ExprCode>())), std::string> &&
+        std::is_same_v<decltype(std::declval<const Stage &>().do_execute_columnar()), e::PlanningRDD::Ptr>);
+    auto conf = lemo::sql::internal::SQLConf::create_native_safe();
+    lemo::sql::internal::SQLConf::with_existing_conf(conf, [&] {
+        check(!e::QueryExecutionSession::active_session(), "stage field fixture constructs without an active Session");
+        check(conf->whole_stage_use_id_in_class_name() && conf->whole_stage_max_num_fields() == 100 &&
+            conf->broadcast_cleaned_source_threshold() == -1, "fixed source defaults are true/100/-1, without eager plan snapshots");
+        auto attribute = make<c::AttributeReference>("stage_value", duckdb::LogicalType::BIGINT);
+        auto partitioning = make<c::HashPartitioning>(e::SparkPlan::Expressions{attribute}, 2);
+        const Attrs attrs{attribute, attribute};
+        const Order order{make<c::SortOrder>(attribute, c::SortDirection::ascending())};
+        auto child = make<AdapterChildProbe>(attrs, partitioning, order,
+            std::optional<std::vector<std::string>>(std::vector<std::string>{"child-vector"}), true);
+        auto reference = make<Stage>(child, int32_t{0});
+        check(child->metadata_reads() == 0, "stage construction stores child/ID/environment without reading delegated properties");
+        for (int32_t id : {INT32_MIN, -1, 0, 19, INT32_MAX}) {
+            auto stage = make<Stage>(child, id);
+            check(stage->codegen_stage_id() == id && stage->child() == child && stage->children().size() == 1 &&
+                stage->fast_equals(*reference) && stage->hash_code() == reference->hash_code(),
+                "second-list stage ID preserves full Int domain but is excluded from case equality/hash");
+            check(stage->to_json().find("\"codegenStageId\":" + std::to_string(id)) != std::string::npos &&
+                ((stage->to_json() == reference->to_json()) == (id == 0)),
+                "TreeNode JSON includes second-list ID through source productIterator ++ otherCopyArgs, independently of case equality");
+            check(stage->node_name() == "WholeStageCodegen (" + std::to_string(id) + ")" && stage->arg_string(0).empty() &&
+                stage->code_arguments() == child->as_code() && stage->output() == attrs && stage->output_partitioning() == partitioning &&
+                stage->output_ordering() == order && stage->supports_columnar() && !stage->supports_row_based() && !stage->vector_types(),
+                "source output/properties/columnar delegate, vectorTypes and row-mode stay inherited, and ID only formats nodeName");
+            check(stage->generated_class_name() == "GeneratedIteratorForCodegenStage" + std::to_string(id) &&
+                stage->need_stop_check() && stage->limit_not_reached_checks().empty(), "source class-name/stop/default checks need no parent");
+            auto clone = cast<Stage>(stage->clone());
+            check(clone && clone->codegen_stage_id() == id && clone->child() != child && clone->fast_equals(*stage),
+                "tree clone preserves otherCopyArgs stage ID and recursively copies child");
+            auto same_child_copy = stage->copy(id);
+            check(same_child_copy != stage && same_child_copy->child() == child && same_child_copy->codegen_stage_id() == id,
+                "case copy defaults only child and still requires explicit second-list ID");
+            check(stage->copy(child, 27)->codegen_stage_id() == 27 && stage->copy(child, 27)->fast_equals(*stage),
+                "explicit case copy may change non-case stage ID without changing equality");
+            auto replacement = make<Probe>("replacement-stage-child");
+            auto changed = cast<Stage>(stage->with_new_children({replacement}));
+            check(changed && changed->child() == replacement && changed->codegen_stage_id() == id && !changed->fast_equals(*stage),
+                "withNewChild keeps the second-list ID while replacing the sole actual child");
+            rejects([&] { stage->make_copy({}); });
+            rejects([&] { stage->make_copy({child, child}); });
+            check(stage->tree_string(false, false, -3) == "*(" + std::to_string(id) + ") AdapterChild -3\n" &&
+                stage->tree_string(false, true, 3, true) == "* child (id)\n", "source renderer replaces prefix and clears suffix with correct ID/printNodeId alternatives");
+            auto last = std::make_shared<c::TreeStringLastChildren>(); last->add(true);
+            std::string text;
+            stage->generate_tree_string(1, last, [&](const std::string &part) { text += part; }, true, "discard", true, -9, false, 1);
+            check(text == "   +- *(" + std::to_string(id) + ") child verbose -9\n" && last->size() == 1 && last->get(0) == true,
+                "stage renderer delegates at original depth/indent without inventing a wrapper tree level");
+            rejects([&] { stage->metrics(); });
+            rejects([&] { stage->metrics(); });
+            bool unsupported = false;
+            try { stage->input_rdds(); } catch (const std::logic_error &error) { unsupported = std::string(error.what()) == "WholeStageCodegenExec.inputRDDs is unsupported by source"; }
+            check(unsupported, "inputRDDs is source unsupported, rather than empty input or a child fallback");
+            bool mock = false;
+            try { stage->do_execute(); } catch (const std::logic_error &error) { mock = std::string(error.what()) == "WholeStageCodegenExec.doCodeGen is definition-only"; }
+            check(mock && child->state()->rows() == 0, "row execution starts at explicit generation mock and never silently falls back to child rows");
+        }
+        check(reference->vector_types() == std::nullopt && reference->produced_attributes().empty(), "source unmodified wrapper defaults remain empty");
+        bool inherited_copy_cast = false;
+        try { reference->need_copy_result(); } catch (const std::bad_cast &) { inherited_copy_cast = true; }
+        check(inherited_copy_cast, "WholeStage retains the source CodegenSupport child cast for needCopyResult");
+        for (int i = 0; i < 2; ++i) {
+            bool columnar_error = false;
+            try { reference->do_execute_columnar(); } catch (const std::logic_error &error) {
+                columnar_error = std::string(error.what()) == "adapter child columnar failure";
+            }
+            check(columnar_error, "source interpreted columnar entry propagates actual child's execution failure");
+        }
+        check(child->state()->columnar() == 1 && child->state()->rows() == 0,
+            "columnar delegation uses the child's real independent cache without row/codegen fallback");
+        conf->set_conf_string("spark.sql.codegen.useIdInClassName", "false");
+        check(reference->generated_class_name() == "GeneratedIterator", "class-name flag is read at call time");
+        conf->set_conf_string("spark.sql.codegen.useIdInClassName", "true");
+        auto comments = std::make_shared<Code::CommentMap>();
+        (*comments)[u"k"] = u"v";
+        auto code = std::make_shared<Code>(Code::Text(u"ab"), comments); // Source UTF16 total = 4.
+        check(std::get<Stage::CodePtr>(reference->try_broadcast_cleaned_source(code)) == code &&
+            !std::get<Stage::CodePtr>(reference->try_broadcast_cleaned_source({})), "disabled default returns identical Right code/null without dereferencing it");
+        conf->set_conf_string("spark.sql.codegen.broadcastCleanedSourceThreshold", "4");
+        check(std::get<Stage::CodePtr>(reference->try_broadcast_cleaned_source(code)) == code,
+            "source strict greater-than threshold retains direct code at equality");
+        conf->set_conf_string("spark.sql.codegen.broadcastCleanedSourceThreshold", "3");
+        bool broadcast_mock = false;
+        try { reference->try_broadcast_cleaned_source(code); } catch (const std::logic_error &error) {
+            broadcast_mock = std::string(error.what()) == "WholeStageCodegenExec cleaned-source broadcast is definition-only";
+        }
+        check(broadcast_mock, "above-threshold left branch rejects before creating a fake broadcast");
+        conf->set_conf_string("spark.sql.codegen.broadcastCleanedSourceThreshold", "0");
+        auto empty = std::make_shared<Code>(Code::Text(u""), std::make_shared<Code::CommentMap>());
+        check(std::get<Stage::CodePtr>(reference->try_broadcast_cleaned_source(empty)) == empty, "zero-size code at zero threshold remains Right");
+        rejects([&] { reference->try_broadcast_cleaned_source({}); });
+        rejects([&] { reference->try_broadcast_cleaned_source(std::make_shared<Code>(Code::Text{}, comments)); });
+        rejects([&] { reference->try_broadcast_cleaned_source(std::make_shared<Code>(Code::Text(u"x"), Code::Comments{})); });
+        auto null_text = std::make_shared<Code::CommentMap>(); (*null_text)[std::nullopt] = u"x";
+        rejects([&] { reference->try_broadcast_cleaned_source(std::make_shared<Code>(Code::Text(u"x"), null_text)); });
+        null_text->clear(); (*null_text)[u"k"] = std::nullopt;
+        rejects([&] { reference->try_broadcast_cleaned_source(std::make_shared<Code>(Code::Text(u"x"), null_text)); });
+        auto surrogate = std::make_shared<Code>(Code::Text(u"\U0001f600"), std::make_shared<Code::CommentMap>());
+        conf->set_conf_string("spark.sql.codegen.broadcastCleanedSourceThreshold", "2");
+        check(std::get<Stage::CodePtr>(reference->try_broadcast_cleaned_source(surrogate)) == surrogate,
+            "threshold counts source UTF16 code units rather than UTF8 bytes");
+        (*comments)[u"k"] = u"changed";
+        conf->set_conf_string("spark.sql.codegen.broadcastCleanedSourceThreshold", "4");
+        rejects([&] { reference->try_broadcast_cleaned_source(code); });
+        conf->set_conf_string("spark.sql.codegen.broadcastCleanedSourceThreshold", "-2147483648");
+        check(std::get<Stage::CodePtr>(reference->try_broadcast_cleaned_source(code)) == code, "all negative thresholds disable the branch without clamping");
+        const auto primitive = duckdb::LogicalType::INTEGER;
+        const auto nested = duckdb::LogicalType::STRUCT({{"x", primitive}, {"xs", duckdb::LogicalType::LIST(primitive)},
+            {"m", duckdb::LogicalType::MAP(primitive, duckdb::LogicalType::STRUCT({{"a", primitive}, {"b", primitive}}))}}); // 1 + 1 + 1 + 2 = 5.
+        conf->set_conf_string("spark.sql.codegen.maxFields", "5");
+        check(!Stage::is_too_many_fields(*conf, nested), "nested field count matches struct/list/map source recurrence at equality");
+        conf->set_conf_string("spark.sql.codegen.maxFields", "4");
+        check(Stage::is_too_many_fields(*conf, nested) && !Stage::is_too_many_fields(*conf, duckdb::LogicalType::ARRAY(primitive, 12)),
+            "source field count ignores collection cardinality and uses strict threshold comparison");
+        conf->set_conf_string("spark.sql.codegen.maxFields", "-1");
+        check(Stage::is_too_many_fields(*conf, duckdb::LogicalType::STRUCT({})), "empty struct has zero fields even at negative threshold");
+    });
+    using StageTime = Stage;
+    StageTime::reset_code_gen_time();
+    StageTime::increase_code_gen_time(INT64_MAX); StageTime::increase_code_gen_time(1);
+    check(StageTime::code_gen_time() == INT64_MIN, "AtomicLong diagnostic counter has source signed wrap");
+    StageTime::reset_code_gen_time();
+    std::vector<std::thread> increments;
+    for (int i = 0; i < 8; ++i) increments.emplace_back([] { for (int j = 0; j < 100; ++j) StageTime::increase_code_gen_time(1); });
+    for (auto &thread : increments) thread.join();
+    check(StageTime::code_gen_time() == 800, "source companion accumulation is atomic and independent of plan owner frames");
+    StageTime::reset_code_gen_time();
+}
+
 void sort_codegen_definition() {
     using Sort = e::SortExec;
     using Attributes = e::SparkPlan::Attributes;
@@ -2342,6 +2485,7 @@ void run() {
     blocking_codegen_definition();
     input_rdd_codegen_definition();
     input_adapter_definition();
+    whole_stage_codegen_definition();
     sample_definition();
     script_transformation_definition();
     hive_script_transformation_definition();

@@ -30,6 +30,7 @@
 #include "lemo/catalyst/catalog/byte_array.hpp"
 #include "lemo/catalyst/connector/write/data_writer_factory.hpp"
 #include "lemo/execution/datasources/v2/stream_writer_commit_progress.hpp"
+#include "lemo/execution/whole_stage_codegen_exec.hpp"
 #include <limits>
 #include "lemo/cli/native_subquery_result.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -3415,6 +3416,61 @@ void sample_metrics_definition(Borrow<Session> session) {
     verify_metric_copy_context(plan, session);
 }
 
+void whole_stage_metrics_definition(Borrow<Session> session) {
+    using Stage = e::WholeStageCodegenExec;
+    auto access = e::CurrentAccess::get();
+    check(!e::QueryExecutionSession::active_session(), "whole-stage metric fixture starts without an active Session");
+    auto child = make<e::EmptyRelationExec>(make<c::LocalRelation>(e::SparkPlan::Attributes{}));
+    auto no_session = make<Stage>(child, int32_t{7});
+    rejects<std::logic_error>([&] { no_session->metrics(); });
+    rejects<std::logic_error>([&] { no_session->metrics(); });
+    const auto baseline = session->spark_context_calls;
+    Borrow<Stage> plan;
+    {
+        auto active = session->activate_query();
+        plan = make<Stage>(child, int32_t{7});
+        check(session->spark_context_calls == baseline, "stage construction captures Session without eagerly creating pipeline metrics");
+    }
+    auto metric = plan->metrics().at("pipelineTime");
+    check(plan->metrics().size() == 1 && metric->metric_type() == "timing" && metric->name() == std::optional<std::string>("duration") &&
+        metric->value() == 0 && session->spark_context_calls == baseline + 1,
+        "source pipelineTime lazily registers one real timing accumulator named duration");
+    metric->add(19);
+    check(plan->metrics().at("pipelineTime") == metric && plan->long_metric("pipelineTime")->value() == 19 &&
+        session->spark_context_calls == baseline + 1, "successful pipeline map reuses the same registered native metric");
+    auto other = make<Session>(session->native_rdd_backend());
+    auto other_conf = std::const_pointer_cast<lemo::sql::internal::SQLConf>(other->sql_conf());
+    other_conf->set_conf_string("spark.sql.codegen.useIdInClassName", "false");
+    Borrow<Stage> copied, from_null;
+    const auto before_copy = session->spark_context_calls;
+    {
+        auto active = other->activate_query();
+        copied = access.cast<const Stage>(plan->make_copy({child}));
+        from_null = access.cast<const Stage>(no_session->make_copy({child}));
+        check(plan->generated_class_name() == "GeneratedIteratorForCodegenStage7" && copied->generated_class_name() == "GeneratedIteratorForCodegenStage7" &&
+            from_null->generated_class_name() == "GeneratedIterator", "source class-name conf belongs to the captured Session across copy activation");
+        check(session->spark_context_calls == before_copy && other->spark_context_calls == 0, "metadata/copy/conf access never forces pipeline registration");
+        rejects<std::logic_error>([&] { no_session->metrics(); });
+    }
+    session->fail_context = true;
+    rejects<std::runtime_error>([&] { copied->metrics(); });
+    session->fail_context = false;
+    auto copied_metric = copied->metrics().at("pipelineTime");
+    check(copied_metric != metric && copied_metric->value() == 0 && session->spark_context_calls == before_copy + 2 &&
+        other->spark_context_calls == 0 && copied->codegen_stage_id() == 7 && copied->fast_equals(*plan),
+        "copied lazy pipeline map is cold, retains second-list ID/non-null original Session and retries after failed Context");
+    check(from_null->metrics().at("pipelineTime")->value() == 0 && other->spark_context_calls == 1 &&
+        from_null->fast_equals(*plan), "source null-session copy captures current Session without adding it to the case key");
+    plan->reset_metrics();
+    check(metric->value() == 0 && plan->metrics().at("pipelineTime") == metric, "source metric reset keeps the actual registered accumulator");
+    const auto calls = session->spark_context_calls;
+    Borrow<Stage> mock;
+    { auto active = session->activate_query(); mock = make<Stage>(child, int32_t{-9}); }
+    rejects<std::logic_error>([&] { mock->execute(); });
+    check(session->spark_context_calls == calls, "generation mock does not force lazy pipeline metric initialization");
+    verify_metric_copy_context(plan, session);
+}
+
 void columnar_to_row_metrics_definition(Borrow<Session> session) {
     using Convert = e::ColumnarToRowExec;
     auto access = e::CurrentAccess::get();
@@ -3860,6 +3916,7 @@ void contracts(){
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
     data_source_scan_definition(session);
     sample_metrics_definition(session);
+    whole_stage_metrics_definition(session);
     sort_metrics_definition(session);
     columnar_to_row_metrics_definition(session);
     copy_context_guard_definition(session);
