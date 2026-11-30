@@ -44,7 +44,7 @@ def site_config(path=None):
     for key in ('spark_baseline_allow_build_image_difference', 'spark_baseline_allow_cpu_affinity_difference'):
         if type(site.get(key, False)) is not bool:
             raise ValueError(key + ' must be boolean')
-    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle','downloads_dir','dependency_cache','cppgc_dependency_cache') if k in site]):
+    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle','downloads_dir','dependency_cache','cppgc_dependency_cache','metadata_dependency_cache') if k in site]):
         value = site[key]
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+',value) or '..' in Path(value).parts:
             raise ValueError('unsafe site path: '+key)
@@ -99,6 +99,33 @@ def compiler_cache_settings(site):
     return {'root': root, 'mount': (root, '/compiler-cache', False),
             'environment': {'CCACHE_DIR': '/compiler-cache',
                             'CCACHE_STATSLOG': '/work/ccache-stats.log'}}
+
+
+def build_cache_options(site):
+    """One cache layout for every remote preparation caller; no resource changes."""
+    parent = site.get('remote_parent', '/mnt/disk1')
+    mounts, arguments = [], ['--dependency-reuse', 'auto']
+    for key, target, default, option in (
+            ('dependency_cache', '/native-cache', 'cspark-native-packages-v1', '--dependency-cache'),
+            ('cppgc_dependency_cache', '/cppgc-cache', 'cspark-cppgc-packages-v1', '--cppgc-dependency-cache'),
+            ('metadata_dependency_cache', '/metadata-cache', 'cspark-metadata-packages-v1', '--metadata-dependency-cache')):
+        mounts.append((site.get(key, parent + '/' + default), target, False))
+        arguments += [option, target]
+    settings = compiler_cache_settings(dict(site, remote_parent=parent))
+    if settings:
+        mounts.append(settings['mount'])
+        arguments += ['--compiler-cache', 'ccache']
+    return {'mounts': mounts, 'arguments': arguments,
+            'environment': settings['environment'] if settings else {}}
+
+
+def cache_container_arguments(options):
+    arguments = []
+    for source, target, readonly in options['mounts']:
+        arguments += ['--mount', 'type=bind,src=' + source + ',dst=' + target + (',readonly' if readonly else '')]
+    for key, value in options['environment'].items():
+        arguments += ['-e', key + '=' + value]
+    return arguments
 
 
 class Remote:
@@ -306,6 +333,25 @@ def sync_build_source(snapshot, workspace, delta=False):
     previous.write_text(json.dumps(manifest, sort_keys=True))
 
 
+def build_workspace_path(root, site):
+    return (site['remote_parent'] + '/cspark-nightly-build-' + site['images']['build'].split(':')[1]
+            + '-' + hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()[:16])
+
+
+def snapshot_build_source(root, directory, remote, site):
+    """Both packaged SQL runs and registered native tests use this delta contract."""
+    workspace = build_workspace_path(root, site)
+    previous = remote.run(['sh', '-c', 'if test -f "$1"; then cat "$1"; fi',
+                           'manifest', workspace + '/source-manifest.json']).strip()
+    previous = json.loads(previous) if previous else None
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+    remote_head = remote.run(['git', '-C', workspace + '/source', 'rev-parse', 'HEAD'], check=False).strip()
+    bundle = head != remote_head
+    source = snapshot(root, directory, previous=previous, include_bundle=bundle)
+    write(directory / 'source-transfer.json', {'delta': previous is not None, 'bundle': bundle})
+    return source
+
+
 def snapshot(root,directory,previous=None,include_bundle=True):
     from run_tests import source_fingerprint
     files=subprocess.check_output(['git','ls-files','-co','--exclude-standard','-z'],cwd=root).decode().split('\0')
@@ -509,13 +555,14 @@ class Deployment:
                         digest(root / 'downloads/manifest.json') + '  ' + self.site['downloads_dir'] + '/manifest.json\n')
         self.remote.run(['mkdir',base])  # refuse collisions, including stale directories
         self.remote.run(['mkdir',base+'/source',base+'/release',base+'/logs',base+'/results',base+'/spark-results',base+'/oracle',base+'/classes',base+'/events',base+'/conf',base+'/worker',base+'/results/telemetry',base+'/spark-local',base+'/spark-work'])
-        for file in ('source.tar.gz','source.bundle','source-manifest.json'):
+        transfer = read(self.directory / 'source-transfer.json')
+        files = ['source.tar.gz', 'source-manifest.json'] + (['source.bundle'] if transfer['bundle'] else [])
+        for file in files:
             self.remote.upload(self.directory/file,base+'/'+file)
         self.remote.run(['tar','-xzf',base+'/source.tar.gz','-C',base+'/source'],timeout=300)
         # Resource admission serializes preparation for this checkout identity.
         # Image identity separates compiler/toolchain caches; runner still verifies pins.
-        workspace = (self.site['remote_parent']+'/cspark-nightly-build-'+self.site['images']['build'].split(':')[1]
-                     + '-' + hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()[:16])
+        workspace = build_workspace_path(root, self.site)
         sync_script = inspect.getsource(sync_build_source)+chr(10)+'sync_build_source(*__import__("sys").argv[1:])'+chr(10)
         marker = json.dumps({'owner':'cspark-nightly-build','version':1})
         setup = ('if mkdir '+shlex.quote(workspace)+'; then printf %s '+shlex.quote(marker)+
@@ -541,19 +588,16 @@ class Deployment:
         ]).splitlines())
         # Check all configured inputs in the container even if a host bind source
         # is absent. Docker would otherwise stop at the first missing mount.
-        dependency_cache = self.site.get('dependency_cache', self.site['remote_parent'] + '/cspark-native-packages-v1')
-        cppgc_cache = self.site.get('cppgc_dependency_cache', self.site['remote_parent'] + '/cspark-cppgc-packages-v1')
+        shared = build_cache_options(self.site)
+        self.remote.run(['mkdir', '-p', *(path for path, _, _ in shared['mounts'])])
         duckdb_cache = self.site['remote_parent'] + '/cspark-duckdb-packages-v1'
-        self.remote.run(['mkdir', '-p', dependency_cache, cppgc_cache, duckdb_cache])
+        self.remote.run(['mkdir', '-p', duckdb_cache])
         mounts = [(self.site['downloads_dir'], '/downloads', True),
-                  (dependency_cache, '/native-cache', False), (cppgc_cache, '/cppgc-cache', False),
                   (duckdb_cache, '/duckdb-cache', True), (base,'/work',False), (base,'/snapshot',True),
                   (workspace+'/source','/work/source',False), (workspace,'/build-cache',False),
-                  (self.site['pg_archive'],'/pg-source.tar.bz2',True), (self.site['spark'],'/spark',True)]
+                  (self.site['pg_archive'],'/pg-source.tar.bz2',True), (self.site['spark'],'/spark',True),
+                  *shared['mounts']]
         cache_settings = compiler_cache_settings(self.site)
-        if cache_settings:
-            self.remote.run(['mkdir', '-p', cache_settings['root']])
-            mounts.append(cache_settings['mount'])
         mounts += [mount for mount in configured if mount[0] in available]
         if self.site.get('hdfs_writer_git_bundle'):
             mounts.append((self.site['hdfs_writer_git_bundle'], '/hdfs-native.bundle', True))
@@ -563,13 +607,15 @@ class Deployment:
                           self.site['build_memory'],mounts+java_mounts(self.site),
                           env={**(cache_settings['environment'] if cache_settings else {}),
                                'CSPARK_DOWNLOADS_DIR': '/downloads'}, network='host')
-        self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',timeout=300)
-        self.docker('exec','-w','/work/source',build,'sh','-c',
-                    'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
+        self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',
+                    *(['1'] if transfer['delta'] else []),timeout=300)
+        if transfer['bundle']:
+            self.docker('exec','-w','/work/source',build,'sh','-c',
+                        'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
         command=['python3','scripts/prepare_dev.py',
                  '--downloads-dir','/downloads',
-                 '--pg-source-archive','/pg-source.tar.bz2','--dependency-reuse',config.get('dependency_reuse', 'auto'),
-                 '--dependency-cache','/native-cache','--cppgc-dependency-cache','/cppgc-cache',
+                 '--pg-source-archive','/pg-source.tar.bz2', *shared['arguments'],
+                 '--dependency-reuse', config.get('dependency_reuse', 'auto'),
                  '--cache-from','/duckdb-cache',
                  '--cache-from','/grpc-cache','--cache-from','/deps',
                  '--build-type',config.get('build_type', 'Release'),

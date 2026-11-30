@@ -35,8 +35,8 @@ def component_ready(environment, name):
             raise RuntimeError('Explicit ' + name + ' installation failed verification')
         return str(explicit)
     # Preserve explicit aggregate archives and the established optional modes.
-    package_mode = (args.dependency_reuse == 'auto' and not (args.duckdb_root or args.pg_deps or args.grpc_prefix or
-            args.duckdb_dependency_cache or args.duckdb_parquet_diagnostics) and args.grpc_build == 'cached')
+    package_mode = (args.dependency_reuse == 'auto' and args.grpc_build == 'cached'
+                    and not (name == 'duckdb' and (args.duckdb_dependency_cache or args.duckdb_parquet_diagnostics)))
     if package_mode:
         if args.dependency_archive or args.native_package_only:
             try:
@@ -188,6 +188,11 @@ def inspect(environment, features):
     def boost():
         import bootstrap_boost as pin
         if pin.verified(environment.root, environment.boost): return 'reuse', str(environment.boost)
+        if environment.args.dependency_reuse == 'auto':
+            from sdk_package import lookup
+            existing = lookup(environment, 'boost')
+            if existing:
+                return 'reuse', str(existing)
         caches = [p for source in (environment.args.cache_from or []) for p in (Path(source), Path(source) / 'boost-downloads')]
         pin.source_objects(environment.root, environment.deps / 'boost-downloads', caches)
         return 'prepare-headers', 'verified local Boost objects or repository release archive'
@@ -195,10 +200,16 @@ def inspect(environment, features):
         import bootstrap_hdfspp as pin
         directory = environment.hdfspp
         grpc = ready.get('grpc')
-        if grpc and Path(grpc).is_dir() and pin.verified(environment.root, directory, grpc):
+        if ((environment.args.hdfspp_root or environment.args.dependency_reuse == 'off')
+                and grpc and Path(grpc).is_dir() and pin.verified(environment.root, directory, grpc)):
             return 'reuse', str(directory)
         if environment.args.hdfspp_root:
             raise RuntimeError('Explicit libhdfspp SDK failed verification with the selected gRPC installation')
+        if environment.args.dependency_reuse == 'auto' and grpc and Path(grpc).is_dir():
+            from sdk_package import lookup
+            existing = lookup(environment, 'hdfspp', grpc)
+            if existing:
+                return 'reuse', str(existing)
         cache = environment.args.hdfspp_archive_cache
         aliases = {'hadoop.tar.gz': 'hadoop-release-3.4.2.tar.gz',
                    'googletest.zip': 'googletest-703bd9ca.zip',

@@ -11,7 +11,17 @@ from build_cache import sha
 def signature(root, command):
     inputs = [name for name in ('CMakeLists.txt', 'cmake', 'modules', 'modules/catalog/service/CMakeLists.txt',
                                 'modules/catalog/service/arrow-package') if (Path(root) / name).exists()]
-    value = {'command': list(map(str, command)), 'cmake_sources': fingerprint(root, inputs),
+    # Source names affect globbed target membership; their contents are Ninja's
+    # responsibility. Configuration scripts/templates and other data still hash
+    # by content (including configure_file inputs).
+    source_suffixes = {'.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx',
+                       '.java', '.scala', '.rs', '.m', '.mm'}
+    files = sorted({p for name in inputs for p in
+                    ((Path(root) / name).rglob('*') if (Path(root) / name).is_dir() else [Path(root) / name])
+                    if p.is_file() and '__pycache__' not in p.parts})
+    configuration = [str(p.relative_to(root)) for p in files if p.suffix not in source_suffixes]
+    value = {'command': list(map(str, command)), 'cmake_sources': fingerprint(root, configuration),
+             'source_files': [str(p.relative_to(root)) for p in files],
              'environment': {key: os.environ.get(key, '') for key in (
                  'CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'SDKROOT', 'MACOSX_DEPLOYMENT_TARGET',
                  'CMAKE_PREFIX_PATH', 'PKG_CONFIG_PATH')}}

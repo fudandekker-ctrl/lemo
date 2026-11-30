@@ -15,7 +15,8 @@ import time
 import uuid
 
 from nightly_remote import (Deployment, Progress, Remote, ResourceLease,
-                            compiler_cache_settings, snapshot, sync_build_source,
+                            compiler_cache_settings, snapshot_build_source, sync_build_source,
+                            build_workspace_path, build_cache_options,
                             site_config)
 from nightly_report import read, write
 from nightly_readiness import metadata, require_unchanged, relative_file
@@ -23,8 +24,7 @@ from run_tests import source_fingerprint
 
 
 def workspace_path(root, site):
-    return (site['remote_parent'] + '/cspark-nightly-build-' + site['images']['build'].split(':')[1]
-            + '-' + hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()[:16])
+    return build_workspace_path(root, site)
 
 
 def signature(root, args, site):
@@ -34,7 +34,8 @@ def signature(root, args, site):
             'options': {key: getattr(args, key) for key in ('debug_link_mode', 'compiler_cache', 'with_hdfspp', 'with_cppgc')},
             'site_inputs': {k: site.get(k) for k in ('downloads_dir', 'dependencies', 'grpc_archives',
                 'pg_archive', 'duckdb_root', 'grpc_prefix', 'grpc_install', 'hdfspp_root',
-                'hdfspp_archive_cache', 'dependency_cache', 'cppgc_dependency_cache', 'compiler_cache')}}
+                'hdfspp_archive_cache', 'dependency_cache', 'cppgc_dependency_cache',
+                'metadata_dependency_cache', 'compiler_cache')}}
 
 
 def require_ready(saved, expected, names):
@@ -82,11 +83,9 @@ class NativeTests(Deployment):
         mounts = [(self.base, '/work', False), (self.base, '/snapshot', True), (workspace, '/build-cache', False),
                   (workspace + '/source', '/work/source', False),
                   (site['downloads_dir'], '/downloads', True), (site['pg_archive'], '/pg-source.tar.bz2', True)]
-        for key, target, default in [('dependency_cache', '/native-cache', '/cspark-native-packages-v1'),
-                                     ('cppgc_dependency_cache', '/cppgc-cache', '/cspark-cppgc-packages-v1')]:
-            path = site.get(key, site['remote_parent'] + default)
-            self.remote.run(['mkdir', '-p', path])
-            mounts.append((path, target, False))
+        shared = build_cache_options(site)
+        self.remote.run(['mkdir', '-p', *(path for path, _, _ in shared['mounts'])])
+        mounts += shared['mounts']
         configured = [(site.get(k), target, True) for k, target in (
             ('dependencies', '/deps'), ('grpc_archives', '/grpc-cache'), ('duckdb_root', '/duckdb-install'),
             ('hdfspp_root', '/hdfspp-install'), ('hdfspp_archive_cache', '/hdfspp-archives'))]
@@ -97,32 +96,28 @@ class NativeTests(Deployment):
             'native-tests', *(m[0] for m in configured)]).splitlines())
         mounts += [m for m in configured if m[0] in available]
         cache = compiler_cache_settings(site)
-        if cache:
-            self.remote.run(['mkdir', '-p', cache['root']]); mounts.append(cache['mount'])
         build = self.launch('native-tests', site['images']['build'], ['sleep', 'infinity'],
                             site['_build_cpu_affinity'], site['build_memory'], mounts,
                             env={**(cache['environment'] if cache else {}), 'CSPARK_DOWNLOADS_DIR': '/downloads'})
         if preparing:
-            previous = remote_json(self.remote, workspace + '/source-manifest.json')
-            head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
-            remote_head = self.remote.run(['git', '-C', workspace + '/source', 'rev-parse', 'HEAD'], check=False).strip()
             self.remote.run(['rm', '-f', workspace + '/native-tests-ready.json'])
-            source_sha = snapshot(root, directory, previous=previous, include_bundle=head != remote_head)
+            source_sha = snapshot_build_source(root, directory, self.remote, site)
+            transfer = read(directory / 'source-transfer.json')
             self.remote.run(['mkdir', '-p', self.base + '/source'])
             for name in ['source.tar.gz', 'source-manifest.json']:
                 self.remote.upload(directory / name, self.base + '/' + name)
             self.remote.run(['tar', '-xzf', self.base + '/source.tar.gz', '-C', self.base + '/source'])
             sync = inspect.getsource(sync_build_source) + '\nsync_build_source(*__import__("sys").argv[1:])\n'
-            self.docker('exec', build, 'python3', '-c', sync, '/snapshot', '/build-cache', '1', timeout=300)
-            if head != remote_head:
+            self.docker('exec', build, 'python3', '-c', sync, '/snapshot', '/build-cache',
+                        *(['1'] if transfer['delta'] else []), timeout=300)
+            if transfer['bundle']:
                 self.remote.upload(directory / 'source.bundle', self.base + '/source.bundle')
                 self.docker('exec', '-w', '/work/source', build, 'sh', '-c',
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD', timeout=300)
             if source_sha != signature(root, args, site)['source_sha256']:
                 raise ValueError('Checkout changed during native test preparation')
         command = ['python3', 'scripts/run_tests.py', '--tests', *names,
-                   '--downloads-dir', '/downloads', '--dependency-cache', '/native-cache',
-                   '--cppgc-dependency-cache', '/cppgc-cache', '--dependency-reuse', 'auto',
+                   '--downloads-dir', '/downloads', *shared['arguments'],
                    '--pg-source-archive', '/pg-source.tar.bz2', '--build-type', args.build_type,
                    '--build-jobs', str(args.build_jobs), '--jobs', str(args.jobs),
                    '--prepare-timeout', str(args.prepare_timeout), '--debug-link-mode', args.debug_link_mode,

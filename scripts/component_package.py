@@ -181,14 +181,19 @@ def producer(environment, name, expected):
     return source
 
 
-def acquire(environment, cache, name, prepare):
-    started = time.monotonic()
-    root, args = environment.root, environment.args
-    expected = identity(root, name, args.build_type)
+def package_directory(cache, name, expected):
     directory = cache / 'components-v1' / name / kit.key_for(expected)
     if ((cache / 'components-v1').is_symlink() or directory.parent.is_symlink() or
             not directory.resolve().is_relative_to(cache.resolve())):
         raise kit.PackageError('Native component path escapes cache or uses symlink')
+    return directory
+
+
+def acquire(environment, cache, name, prepare, recipe=None):
+    started = time.monotonic()
+    root, args = environment.root, environment.args
+    expected = recipe.identity() if recipe else identity(root, name, args.build_type)
+    directory = package_directory(cache, name, expected)
 
     def reusable():
         if not directory.exists() and not directory.is_symlink():
@@ -206,21 +211,25 @@ def acquire(environment, cache, name, prepare):
             fcntl.flock(lock, fcntl.LOCK_EX)
             if not reusable():
                 source = None
-                for manifest in sorted(cache.glob('*/package.json')):
+                for manifest in ([] if recipe else sorted(cache.glob('*/package.json'))):
                     if old_component_matches(root, manifest.parent, name, expected):
                         source = manifest.parent / name
                         break
-                kit.preflight()
+                if not recipe:
+                    kit.preflight()
                 if source is None:
-                    source = producer(environment, name, expected)
+                    source = recipe.produce() if recipe else producer(environment, name, expected)
                     status = 'built'
                 else:
                     status = 'imported'
                 with tempfile.TemporaryDirectory(prefix=directory.name + '-preparing-', dir=directory.parent) as staging:
                     target = Path(staging) / 'install'
                     target.mkdir()
-                    copy_component(environment, source, target, name)
-                    if identity(root, name, args.build_type) != expected:
+                    if recipe:
+                        recipe.stage(source, target)
+                    else:
+                        copy_component(environment, source, target, name)
+                    if (recipe.identity() if recipe else identity(root, name, args.build_type)) != expected:
                         raise kit.PackageError('Native component inputs changed during preparation')
                     kit.seal(target, expected)
                     if not kit.verify(target, expected):
@@ -230,16 +239,23 @@ def acquire(environment, cache, name, prepare):
                 status = 'hit'
     info = {'key': directory.name, 'root': str(directory), 'status': status,
             'seconds': round(time.monotonic() - started, 3)}
+    if not hasattr(environment, 'component_package_info'):
+        environment.component_package_info = {}
     environment.component_package_info[name] = info
     print('Native component %s %s: %s' % (name, status, directory), flush=True)
     return directory
 
 
-def acquire_all(environment, prepare):
+def cache_root(environment):
     args = environment.args
     cache = Path(getattr(args, 'dependency_cache', None) or
         os.environ.get('CSPARK_DEPENDENCY_CACHE', Path.home() / '.cache/cspark/native-v1')).expanduser().resolve()
     if any(cache.is_relative_to(checkout) for checkout in checkouts(environment.root)):
         raise kit.PackageError('Native component cache must be outside all worktrees')
+    return cache
+
+
+def acquire_all(environment, prepare):
+    cache = cache_root(environment)
     environment.component_package_info = {}
     return {name: acquire(environment, cache, name, prepare) for name in ('duckdb', 'pg', 'grpc')}

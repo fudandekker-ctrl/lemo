@@ -321,6 +321,7 @@ class Contracts(unittest.TestCase):
             deployment.site = nightly_remote.site_config()
             deployment.base = '/fixture/run'
             deployment.directory = Path(tmp)
+            (deployment.directory / 'source-transfer.json').write_text(json.dumps({'delta': False, 'bundle': True}))
             deployment.remote = SimpleNamespace(run=lambda *a, **k: '', upload=lambda *a, **k: None)
             deployment.launch = lambda *a, **k: 'fixture-build'
             deployment.docker = lambda *args, **kwargs: ''

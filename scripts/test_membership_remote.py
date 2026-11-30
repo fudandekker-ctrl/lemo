@@ -13,6 +13,8 @@ import tarfile
 import time
 import unittest
 
+from nightly_remote import build_cache_options, cache_container_arguments
+
 ROOT = Path(__file__).resolve().parents[1]
 from grpc_transport import _messages
 from rpc_fixture import channel, call
@@ -117,13 +119,16 @@ class RemoteMembership(unittest.TestCase):
                      load,['sh','-c','mkdir '+remote+'/deps/duckdb && tar -xf - -C '+remote+'/deps/duckdb'])
             transfer(config,master,['tar','-cf','-','-C',pg,'portal-build.json','install'],
                      load,['sh','-c','mkdir '+remote+'/deps/pg && tar -xf - -C '+remote+'/deps/pg'])
+            cache_site = dict(config, images={'build': config['build_image']})
+            caches = build_cache_options(cache_site)
+            ssh(config, load, ['mkdir', '-p', *(path for path, _, _ in caches['mounts'])])
             log('PREPARE isolated Linux build: 1 CPU, 2 GiB, one build job; dependencies read-only')
             docker(load,['run','-d','--name',names['build'],'--label','lemo.membership-test='+config['name'],
                          '--cpus','1','--memory','2g','--memory-swap','2g','--pids-limit','128','--network','none',
                          '--mount','type=bind,src='+remote+'/source,dst=/work','--mount','type=bind,src='+remote+'/deps,dst=/deps,readonly',
-                         '-w','/work',config['build_image'],'sleep','infinity']);started.append((load,'build'))
+                         *cache_container_arguments(caches), '-w','/work',config['build_image'],'sleep','infinity']);started.append((load,'build'))
             build_args=['python3','scripts/run_tests.py','--tests','cluster_registry','--prepare-only','--prepare-target','cluster_membership_server_fixture',
-                        '--duckdb-root','/deps/duckdb','--pg-deps','/deps/pg','--cache-from','/deps/grpc-downloads','--build-jobs','1','--jobs','1','--build-type','Release']
+                        '--duckdb-root','/deps/duckdb','--pg-deps','/deps/pg','--cache-from','/deps/grpc-downloads',*caches['arguments'],'--build-jobs','1','--jobs','1','--build-type','Release']
             for extra in (['--list'],[]):
                 with (out/('prepare-list.log' if extra else 'prepare.log')).open('w') as stream:
                     ssh(config,load,['docker','exec',names['build'],'nice','-n','15',*[arg for arg in build_args if not extra or arg!='--prepare-only'],*extra],stdout=stream,stderr=subprocess.STDOUT,timeout=1800)

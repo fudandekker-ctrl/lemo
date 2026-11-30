@@ -2,7 +2,7 @@
 
 远端打包测试按本文的编译打包、安装部署、执行测试三个脚本运行；各阶段内部完成其检查，不另跑独立预检。日常开发构建用 `prepare_dev.py`，本地测试与工程检查用 `run_tests.py`。调用已有 bootstrap、CMake、CTest 和 Python 辅助检查的逻辑只在该入口内部维护；新增依赖或测试类别先扩展入口，不能由调用者临时拼装环境。部署用途仍可按部署指南操作。不得通过借用其他活动 checkout 的依赖或构建、绕过依赖来源校验作为准备捷径；编译等级、缓存策略和规模可用正式参数选择；特殊依赖/工具链工作须先说明默认流程不能满足任务的原因。
 
-HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。固定来源、锁定的 Rust 依赖及工作区内工具链由 `bootstrap_hdfs_extension.py` 准备，不使用系统包管理器。归档的连接错误、短传输和固定 SHA256 不匹配均使用同一有界重试；摘要通过后才发布缓存，持续失败保留 `.download` 现场。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
+HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。默认从统一独立组件缓存消费只读安装；首次缺包时，固定来源、锁定的 Rust 依赖及工具链由 `bootstrap_hdfs_extension.py` 在当前工作区准备，不使用系统包管理器。归档的连接错误、短传输和固定 SHA256 不匹配均使用同一有界重试；摘要通过后才发布缓存，持续失败保留 `.download` 现场。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
 
 生产 NativeRead 与 AQE observer 共享正式 HeapHost，完整 native 主工程配置自动选择 standalone cppgc，日常 `prepare_dev.py` 无需再指定 `--with-cppgc`（兼容参数保留）。主工程内的聚焦测试也配置同一链接图；独立 `LEMO_FRONTEND_ONLY`、script-only、metadata 和辅助 SDK 合同不因此准备 cppgc。`bootstrap_cppgc.py` 固定 V8/GN 来源，以独立 C++17 配方构建完整 collector，不安装 JavaScript runtime；主工程仍为 C++17。默认独立缓存为 `~/.cache/cspark/cppgc-v1`，可用 `--cppgc-dependency-cache` 指定；`--dependency-reuse off` 使用 checkout 内安装。`--cppgc-root` 只读消费带完整包回执的安装，来源、工具链、SDK、配置或实际文件不匹配即拒绝，不能借另一个 checkout 的 build。CMake 仅消费包导出的 `lemo_cppgc` 目标、公共头及固定 ABI 配置；正常准备沿现 immutable cache 的来源/工具链/官方 RTTI 回执核验复用，不改配方或关闭缓存。完整 native 配置缺失该包即拒绝，`lemo_spark_read_application` 公开链接 `lemo_planning_heap`，不退回第二 executor。环境准备、构建和执行仍按下述正式阶段分开；依赖合同测试不证明 LP/PP 全图已迁移，也不解除 AQE 回链保护。
 
@@ -64,7 +64,7 @@ metadata 单独选择只准备自己的依赖，不准备 DuckDB/PG，也不配�
 
 native 准备包含 Boost 1.84.0 standalone Multiprecision/Config 头文件快照，用于 Catalyst 规划统计计数；不改变现有 DuckDB/PG/gRPC 封存依赖包的身份。固定模块提交及 183 个源对象的 Git blob/大小见 [boost-headers.json](../../scripts/boost-headers.json)，许可证见[来源说明](../../third_party/boost/README.md)。该依赖不用于 frontend-only 或 metadata 单独构建。
 
-`prepare_dev.py` 和 runner 自动调用固定配方，按配方/清单摘要安装到本 checkout `.deps/test-runner/boost-1.84.0-*`，以 `LEMO_BOOST_ROOT` 传给 CMake。每个源对象先核对大小和 Git blob，安装原子发布后保存源/输出 SHA256 回执；复用逐字节核验，额外文件、符号链接或损坏目的目录拒绝并保留。`boost_headers` 是离线来源/安装合同测试。
+`prepare_dev.py` 和 runner 自动调用固定配方，默认通过统一组件发布器取得只读 Boost 包，以 `LEMO_BOOST_ROOT` 传给 CMake；缺包时才在本 checkout `.deps/test-runner/` 准备并发布。`--dependency-reuse off` 保留 checkout 内安装。每个源对象先核对大小和 Git blob，安装原子发布后保存源/输出 SHA256 回执；复用逐字节核验，额外文件、符号链接或损坏目的目录拒绝并保留。`boost_headers` 是离线来源/安装合同测试。
 
 默认从统一材料目录中逻辑项 `boost.tar.bz2`（固定 Boost 1.84.0 完整源归档）提取所需头文件和许可证，并对全部 183 个对象继续核对 Git blob/大小；不编译完整 Boost SDK、不修改原归档。也可通过 `--cache-from` 只读导入已有固定源对象；显式 `--downloads-dir` 不回退其它下载目录。默认安装不逐文件访问 raw GitHub/API；缺项、错误对象或损坏归档在构建前失败。`boost_headers` 及 `native_preflight` 覆盖离线安装、冷输入、缺项和拒绝边界。
 
@@ -92,7 +92,7 @@ python3 scripts/run_tests.py --tests pg_resident --case trace-contract
 
 只有依赖、源码及构建回执已匹配时才使用 `--execute-only`；源码改变后使用正常组合模式增量构建，不能跳过回执校验。构建参数保持与已有制品一致。
 
-内置远端 nightly 准备已有固定 workspace，按构建镜像与当前 checkout 身份选择，通过 `sync_build_source` 更新变化文件并保留依赖、build 与 Ninja 状态。每次创建运行证据目录不等于重新创建编译目录；源码快照上传仍与远端增量同步是两个不同步骤。正式远端编译打包使用 `python3 scripts/build_package.py`，它包含构建输入检查与发布打包，不能承诺只有 diff 传输。
+内置远端 nightly 准备已有固定 workspace，按构建镜像与当前 checkout 身份选择，通过 `sync_build_source` 更新变化文件并保留依赖、build 与 Ninja 状态。编译打包和远端原生测试共用 `snapshot_build_source`：按旧 manifest 仅传变化文件，HEAD 相同时不传 Git bundle，完整 manifest 继续校验未传文件；无旧 manifest 时使用完整快照。每次创建运行证据目录不等于重新创建编译目录；快照生成/传输仍与远端增量同步是两个步骤。正式远端编译打包使用 `python3 scripts/build_package.py`，它包含构建输入检查与发布打包，不能承诺只有 diff 传输。
 
 当前没有通用的远端 `--tests ... --case ...` 容器执行入口；上述本地命令不自动转为远端执行。需要这一模式时在原 runner/远端模块中补齐，复用现有 workspace、用户与权限、挂载、资源锁和清理；不得临时拼接 SSH/Docker 脚本。选定 TPC-DS SQL 的远端 trace 使用本文现有专项入口。
 
@@ -360,9 +360,9 @@ runner 显式打印编译缓存启用、主动关闭或 PATH 中缺少 ccache，
 
 默认 `--grpc-build cached` 将固定 gRPC 及其子依赖独立安装到当前工作区 `.deps/test-runner/grpc-builds/<identity>/install`。身份包含固定来源清单、`cmake/GrpcSource.cmake`、实际执行的 `scripts/grpc-build-recipe.json`，以及编译器路径/内容/版本、CMake、系统/架构、SDK、构建类型及相关环境参数；下载目录、下载/校验/缓存 helper 的整个脚本不再作为 gRPC 编译输入。构建入口直接消费该 JSON 中的项目模板和 configure/build 参数，改实际配方必然改变身份。主工程使用同一编译器，并以导入目标链接已验证安装；切换测试集合或当前工作区的 `--build-dir` 不再重复编译这套依赖。每次复用核对安装回执及文件实际 SHA-256；损坏安装拒绝复用，不以存在目录当作成功。旧 gRPC 回执仅对 `build_cache.py` 中登记且核对过的固定脚本摘要组合进行只读等价判断：当前 JSON 必须仍为初始等价配方，源码清单、CMake 配置、工具链和其他身份字段全部相同，并继续校验每个产物摘要；不改写旧回执，未知旧配方或新配方变化不兼容。兼容依据是 `b115a500` 的原始 CMake 项目模板和调用参数，与固定 gRPC 1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 CMake install 配置；未更改上游源码、安装开关或编译标准。该兼容仅用于 gRPC 单库回执，不放宽整个 native/metadata 组合包或 DuckDB 的独立身份校验。首次准备仍需完成一次依赖构建。成功安装并校验后删除这份依赖的专用构建暂存目录，只保留可复用安装和 ccache，避免同时长期保存对象文件和安装副本；失败准备不清理其诊断现场。
 
-默认 `--dependency-reuse auto` 分别取得 DuckDB、PostgreSQL 和 gRPC 的不可变组件包，保存在既有 `--dependency-cache`（默认 `~/.cache/cspark/native-v1`）下的 `components-v1/<component>/<identity>/`。各组件只跟踪自己的源码、补丁、实际配方、工具链和包布局版本；DuckDB 的额外原生头文件导出也进入其身份。gRPC 配方改变不使 DuckDB/PG 失效，PG 补丁改变不使另两项失效。共用缓存协调代码不作为三个组件的统一编译输入；修改组件导出或重定位语义时必须更新该组件的 layout 版本。命中逐文件核对实际 SHA-256、完整文件集合及权限，不解压、重定位或重新复制安装。损坏组件拒绝复用并保留现场，不原地修复；其它组件保留原身份。
+默认 `--dependency-reuse auto` 分别取得 DuckDB、PostgreSQL、gRPC，以及所选 Boost 头文件、libhdfspp、原生 HDFS writer 的不可变组件包，保存在既有 `--dependency-cache`（默认 `~/.cache/cspark/native-v1`）下的 `components-v1/<component>/<identity>/`。各组件只跟踪自己的源码、补丁、实际配方、工具链和包布局版本；DuckDB 的额外原生头文件导出也进入其身份。gRPC 配方改变不使 DuckDB/PG 失效，PG 补丁改变不使另两项失效。共用缓存协调代码不作为三个组件的统一编译输入；修改组件导出或重定位语义时必须更新该组件的 layout 版本。命中逐文件核对实际 SHA-256、完整文件集合及权限，不解压、重定位或重新复制安装。显式 `--duckdb-root`、`--pg-deps`、`--grpc-prefix` 只覆盖对应组件，其余未指定组件继续使用同一自动缓存；显式安装仍只读核验。损坏组件拒绝复用并保留现场，不原地修复；其它组件保留原身份。
 
-首次缺包按组件身份加锁，在当前 checkout 构建并校验来源，再复制到私有暂存目录、重定位、封存只读权限并原子发布；构建目录不共享。只在新副本中临时恢复重定位所需写权限，旧安装和旧包保持只读。每项发布前再次核对构建输入；并发只发布一次，失败不发布半成品。同一个新 worktree 可直接消费各组件的不同缓存路径。cppgc 继续使用原独立缓存；nightly 注入固定缓存路径并使用相同组件实现，显式依赖覆盖仍保持严格校验。
+首次缺包按组件身份加锁，在当前 checkout 构建并校验来源，再复制到私有暂存目录、重定位、封存只读权限并原子发布；构建目录不共享。只在新副本中临时恢复重定位所需写权限，旧安装和旧包保持只读。每项发布前再次核对构建输入；并发只发布一次，失败不发布半成品。同一个新 worktree 可直接消费各组件的不同缓存路径。Boost/libhdfspp/HDFS writer 沿用同一个组件发布器、锁及密封校验：Boost 身份包含固定头文件配方；SDK 还核对平台、实际工具链，libhdfspp 另绑定 gRPC 安装回执及显式 C++23 编译器。metadata 的 libhdfspp 走同一配方但使用独立身份，不混用 ABI。SDK 发布只携带安装、必要 Boost 文件及来源回执，不携带源码、对象树、Cargo 缓存或 Rust 工具链；缺乏完整工具链身份的旧 SDK 不直接追认为新包。Boost 的完整旧来源/输出回执可供只读迁入。cppgc 继续使用原独立缓存；nightly 注入固定缓存路径并使用相同组件实现，显式依赖覆盖仍保持严格校验。
 
 旧 native 组合包仍支持归档导入/导出：显式 `--dependency-archive` 或 runner 的 `--native-package-only` 沿用原整包合同。普通组件缺包时可从缓存中旧组合包逐项迁入：核对该组件已记录的工具链/源码与实际文件，另一组件改变或损坏不使合格组件失效。旧 gRPC 仍受原配方等价白名单约束；DuckDB 必须有自身工具链回执。旧 PG 若只有版本和 Portal 补丁回执、没有 PG 自身的完整构建身份，不借用组合包内 gRPC 的编译器身份；首次在新身份目录构建并记录，之后独立复用。未知来源不补写成“已验证”。组件包不自动复制为整包或生成压缩归档，也不自动清理历史缓存。
 
@@ -370,7 +370,7 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 可复制归档与 SHA-256 到另一环境，再执行 `python3 scripts/prepare_dev.py --dependencies-only --dependency-archive /artifacts/IDENTITY.tar.gz`。配方/工具链不匹配会拒绝导入。显式 `--pg-deps`、`--duckdb-root` 或 `--grpc-prefix` 是特殊部署/诊断路径，会关闭默认组件包选择；调用者仍须保留这些显式路径，不能将其当作独立包保证。
 
-准备耗时分三类：包命中只做身份/文件校验和库加载；首次制包或归档导入涉及复制、重定位、压缩/解压；项目源码变化后按 Ninja 的依赖图编译/链接。只保证命中路径不重复下载/编译依赖，不承诺任意新 worktree、源码改动、磁盘或整机负载下均在固定秒数完成。ccache 不缓存链接，跨 worktree 的路径/调试信息也可能降低编译命中率；默认不放宽其正确性检查。报告中的 `native_components` 按组件记录 key、路径、hit/imported/built 状态及耗时；准备失败也保留已完成组件的记录。显式整包流程仍记录 `native_package`，各 `commands[].seconds` 记录实际命令耗时。
+准备耗时分三类：包命中只做身份/文件校验和库加载；首次制包或归档导入涉及复制、重定位、压缩/解压；项目源码变化后按 Ninja 的依赖图编译/链接。只保证命中路径不重复下载/编译依赖，不承诺任意新 worktree、源码改动、磁盘或整机负载下均在固定秒数完成。CMake 配置缓存记录源码文件集合及配置脚本/数据的内容：普通 C++/头文件内容变化交 Ninja 处理，源码增删、构建声明和配置模板变化仍重新配置；不以配置命中代替目标构建。ccache 不缓存链接，跨 worktree 的路径/调试信息也可能降低编译命中率；默认不放宽其正确性检查。报告中的 `native_components` 按组件记录 key、路径、hit/imported/built 状态及耗时；准备失败也保留已完成组件的记录。显式整包流程仍记录 `native_package`，各 `commands[].seconds` 记录实际命令耗时。
 
 `--grpc-build embedded` 可显式使用原嵌入构建方式；切换模式会改变主工程依赖身份，须重新准备。已有主构建目录不自动删除。编译器切换若使 CMake 重置并丢失命令行选项，runner 在构建前至多重放一次完整配置并核对 launcher/依赖前缀，避免静默回退为嵌入构建。`--cache-from` 仍仅按原规则只读复用归档。
 
@@ -504,9 +504,11 @@ trace 优先使用专项站点的 `object_source`，其次使用站点的 `hdfs_
 
 当前用例比较同一制品的 `LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND=webhdfs/native`，固定同一输入和 SQL、100/10万/100万行三档结果；各档各模式 R0 预热，正式 R1–R5 交替配对，保留全部36次结果及独立摘要校验。正式计时、预热输出探测与资源边界见[性能计量](benchmarking.md#hdfs-select-结果写出对比)。源码或相关制品不匹配时先走已有准备入口，不能借用其他 checkout 的 build 或以不同引擎制品混比。
 
+Java Hudi/metadata oracle 仍按 checkout 内来源与输出回执复用；其启动器、classpath 及 Maven 输出包含绝对路径，未直接作为可搬移只读包发布。nightly 的 Scala runner 仍随基础包编译。它们与已密封的 native/SDK 安装分开报告，不声称所有辅助制品已跨 worktree 复用。
+
 ### 可选原生 HDFS 客户端
 
-`python3 scripts/prepare_dev.py --with-hdfspp` 准备并构建固定 Hadoop 3.4.2 C++ SDK；非 HDFS 开发构建可不带该 SDK；使用默认 HDFS 读取的制品必须包含它，缺失时不会自动回退 WebHDFS。只读覆盖使用 `--hdfspp-root`，下载归档复用使用 `--hdfspp-archive-cache`，两者均校验来源。配置和传输边界见 [HDFS 指南](../guides/storage/hdfs.md#libhdfspp-默认读取后端)。
+`python3 scripts/prepare_dev.py --with-hdfspp` 默认取得固定 Hadoop 3.4.2 C++ SDK 组件包，缺包时才在当前 checkout 构建并密封发布；非 HDFS 开发构建可不带该 SDK；使用默认 HDFS 读取的制品必须包含它，缺失时不会自动回退 WebHDFS。只读覆盖使用 `--hdfspp-root`，下载归档复用使用 `--hdfspp-archive-cache`，两者均校验来源。配置和传输边界见 [HDFS 指南](../guides/storage/hdfs.md#libhdfspp-默认读取后端)。
 
 先预览 `python3 scripts/run_tests.py --tests hdfspp_contract hdfs_native --with-hdfspp --list`，再用相同选择执行。两项是显式 opt-in，不因默认 all/it 选择而安装原生 SDK。`hdfspp_contract` 运行固定上游 RPC/块读取夹具及项目新增的待连接取消断言；`hdfs_native` 使用该 SDK 生成的固定 Hadoop protobuf，验证真实 TCP 的跨块成功读取、持有读者销毁会话、持续停顿下的状态/打开/读取取消、Task 隔离及 Worker 槽位和关闭边界。SDK 构建失败属于准备失败；夹具或产品断言失败保留独立日志。真实 SF10 对比单独授权、使用独立实例，不属于普通回归的隐式负载。
 
@@ -536,7 +538,7 @@ HDFS 选定 SQL trace 的 `object_source.environment` 未指定或留空 `LEMO_S
 
 远端编译打包内部调用 `prepare_dev.py → run_tests.py`，复用组件缓存和构建实现，不单独调用 `--preflight-only`。依赖检查属于正式构建内部，`build-dependencies.json` 保存该次统一构建的依赖结果；安装部署及执行测试不重复编译。失败保留对应 runner 报告和日志。
 
-站点的 `dependency_cache` 与 `cppgc_dependency_cache` 注入固定远端缓存根目录（默认分别为 `remote_parent/cspark-native-packages-v1` 和 `remote_parent/cspark-cppgc-packages-v1`，容器内 `/native-cache`、`/cppgc-cache`），传入 `--dependency-reuse auto --dependency-cache /native-cache --cppgc-dependency-cache /cppgc-cache`。各依赖是否复用、缺包构建、来源/工具链/摘要核验均归统一入口；仅修改 `src/`、`include/` 中的 cspark 代码不改变依赖组件身份。主工程继续保留当前 workspace 的 Ninja 状态，按实际输入增量编译；独立安装可跨 worktree 复用，不共享可写对象目录。
+站点的 `dependency_cache` 与 `cppgc_dependency_cache` 注入固定远端缓存根目录（默认分别为 `remote_parent/cspark-native-packages-v1` 和 `remote_parent/cspark-cppgc-packages-v1`，容器内 `/native-cache`、`/cppgc-cache`），传入 `--dependency-reuse auto --dependency-cache /native-cache --cppgc-dependency-cache /cppgc-cache`。编译打包、远端原生测试及 membership/scheduler 专项共用 `build_cache_options` 生成组件、cppgc、metadata 和可选 ccache 的挂载及参数；专项保留原有镜像、显式输入、资源预算、隔离目录和运行方式。各依赖是否复用、缺包构建、来源/工具链/摘要核验均归统一入口；仅修改 `src/`、`include/` 中的 cspark 代码不改变依赖组件身份。主工程继续保留当前 workspace 的 Ninja 状态，按实际输入增量编译；独立安装可跨 worktree 复用，不共享可写对象目录。
 
 已有 `remote_parent/cspark-duckdb-packages-v1` 作为只读 `--cache-from /duckdb-cache` 传入；统一组件生产者可核验并导入其中匹配的 DuckDB 安装，损坏包仍拒绝使用。显式 `duckdb_root`、`grpc_prefix` / `grpc_install`、`hdfspp_root` 以及 `hdfspp_archive_cache` 只转换为统一入口对应参数，保持其严格只读校验语义。HDFS SDK 的匹配 gRPC 与固定归档校验也由统一预检负责；缺料或显式安装不合格时在编译前报错。默认构建镜像及固定来源不因缓存未命中而自动更换。
 

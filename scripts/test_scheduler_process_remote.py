@@ -8,7 +8,7 @@ import tarfile
 import time
 import unittest
 import uuid
-from nightly_remote import Remote, site_config
+from nightly_remote import Remote, site_config, build_cache_options, cache_container_arguments
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,6 +17,8 @@ class ProcessScheduler(unittest.TestCase):
         self.assertEqual(os.environ.get('LEMO_SCHEDULER_PROCESS_REMOTE'), '1', 'explicit remote opt-in required')
         site = site_config()
         remote = Remote(site)
+        caches = build_cache_options(site)
+        remote.run(['mkdir', '-p', *(path for path, _, _ in caches['mounts'])])
         tag = 'lemo-scheduler-process-'+time.strftime('%Y%m%dT%H%M%S', time.gmtime())+'-'+uuid.uuid4().hex[:6]
         out = ROOT/'runs'/tag
         out.mkdir(parents=True)
@@ -62,7 +64,7 @@ class ProcessScheduler(unittest.TestCase):
                     '-e','LEMO_SCHEDULER_ROUNDS='+os.environ.get('LEMO_SCHEDULER_ROUNDS','3'),
                     '--mount','type=bind,src='+site['dependencies']+',dst=/deps,readonly',
                     '--mount','type=bind,src='+site['grpc_archives']+',dst=/grpc-cache,readonly',
-                    '-w','/work',site['images']['build'],'sleep','infinity'])
+                    *cache_container_arguments(caches), '-w','/work',site['images']['build'],'sleep','infinity'])
             started = True
             checks=['cluster_registry','master_control','master_result_progress','master_batch_finalization',
                     'master_busy_admission','master_offer_alignment','master_result_prepublication',
@@ -70,7 +72,7 @@ class ProcessScheduler(unittest.TestCase):
             command = ['python3','scripts/run_tests.py','--tests',*checks,
                        '--prepare-target','lemo','--prepare-target','cluster_service_fixture',
                        '--duckdb-root','/deps/duckdb','--pg-deps','/deps/pg',
-                       '--cache-from','/grpc-cache','--build-jobs','8','--jobs','1','--prepare-timeout','3600']
+                       '--cache-from','/grpc-cache', *caches['arguments'], '--build-jobs','8','--jobs','1','--prepare-timeout','3600']
             for label, mode in [('list','--list'),('prepare','--prepare-only')]:
                 print('REMOTE', label, base, flush=True)
                 try:

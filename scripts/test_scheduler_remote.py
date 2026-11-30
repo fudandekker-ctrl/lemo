@@ -16,6 +16,8 @@ import unittest
 
 from test_membership_remote import ssh, output, transfer
 
+from nightly_remote import build_cache_options, cache_container_arguments
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -249,10 +251,14 @@ class RemoteScheduler(unittest.TestCase):
                 with grpc_bundle.open('rb') as stream:
                     ssh(config,build,['sh','-c','mkdir -p '+remote+'/source/.deps/grpc-downloads && tar -xf - -C '+
                         remote+'/source/.deps/grpc-downloads'],stdin=stream,timeout=300)
+                cache_site = dict(config, images={'build': config['images'][build]})
+                caches = build_cache_options(cache_site)
+                ssh(config, build, ['mkdir', '-p', *(path for path, _, _ in caches['mounts'])])
                 start(build, names['build'], config['images'][build], ['sleep', 'infinity'], 1, '2g',
-                      [(remote+'/source','/work',False),(config['dependencies'],'/deps',True)], network='none')
+                      [(remote+'/source','/work',False),(config['dependencies'],'/deps',True), *caches['mounts']],
+                      env=[key + '=' + value for key, value in caches['environment'].items()], network='none')
                 native = ['python3','scripts/run_tests.py','--tests','master_control','cluster_registry','scheduler_retry','network_cluster',
-                          '--duckdb-root','/deps/duckdb','--pg-deps','/deps/pg','--build-jobs','1','--jobs','1','--build-type','Release']
+                          '--duckdb-root','/deps/duckdb','--pg-deps','/deps/pg',*caches['arguments'],'--build-jobs','1','--jobs','1','--build-type','Release']
                 for label, extra in [('list',['--list']), ('prepare',['--prepare-only','--prepare-target','lemo','--prepare-target','cluster_service_fixture']), ('native',[])]:
                     log('REMOTE ' + label + ': isolated build/test, 1 CPU / 2 GiB')
                     with (out / (label + '.log')).open('w') as stream:

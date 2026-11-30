@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -30,11 +31,13 @@ class PreparationContracts(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         (self.root / 'scripts').mkdir()
+        for name in ('bootstrap_boost.py', 'bootstrap_provenance.py'):
+            shutil.copy2(Path(__file__).parent / name, self.root / 'scripts' / name)
         self.materials = self.root / 'downloads'; self.materials.mkdir()
         self.records = []
         env = patch.dict(os.environ, {'LEMO_DOWNLOADS_DIR': '', 'CSPARK_DOWNLOADS_DIR': ''})
         env.start(); self.addCleanup(env.stop)
-        args = runner.parser().parse_args(['--dependency-cache', str(self.root / 'cache')])
+        args = runner.parser().parse_args(['--dependency-cache', str(self.root.parent / (self.root.name + '-cache'))])
         self.environment = SimpleNamespace(root=self.root, args=args, deps=self.root / '.deps',
             base=self.root / '.deps/test-runner', boost=self.root / '.deps/boost',
             duckdb=self.root / '.deps/duckdb', pg=self.root / '.deps/pg')

@@ -101,6 +101,7 @@ class NightlyReport(unittest.TestCase):
             with self.subTest(explicit=explicit), tempfile.TemporaryDirectory() as temp:
                 deployment = object.__new__(Deployment)
                 deployment.directory = Path(temp)
+                write(deployment.directory / 'source-transfer.json', {'delta': False, 'bundle': True})
                 deployment.base = '/remote/run'
                 deployment.site = {
                     'remote_parent': '/remote', 'downloads_dir': '/materials', 'images': {'build': 'sha256:build'},
@@ -146,6 +147,7 @@ class NightlyReport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             deployment = object.__new__(Deployment)
             deployment.directory, deployment.base = Path(temp), '/remote/run'
+            write(deployment.directory / 'source-transfer.json', {'delta': False, 'bundle': True})
             deployment.site = {
                 'remote_parent': '/remote', 'downloads_dir': '/materials', 'images': {'build': 'sha256:build'},
                 'resources': {'control_cpus': '1'}, 'build_memory': '1g',
@@ -1407,7 +1409,7 @@ class PreparedExecution(unittest.TestCase):
             deployment = object.__new__(NativeTests)
             deployment.site = site; deployment.base = '/owned/run'; deployment.remote = Mock()
             deployment.remote.run.return_value = ''; deployment.launch = Mock(return_value='container')
-            with patch('nightly_native_tests.snapshot') as sync, patch('nightly_native_tests.compiler_cache_settings', return_value=None):
+            with patch('nightly_native_tests.snapshot_build_source') as sync, patch('nightly_native_tests.compiler_cache_settings', return_value=None):
                 _, command = deployment.setup(Path(tmp), args, site, ['fixture'], False, Path(tmp))
             sync.assert_not_called(); deployment.remote.upload.assert_not_called()
             self.assertNotIn('--prepare-only', command)

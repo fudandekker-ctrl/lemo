@@ -62,6 +62,7 @@ AUXILIARY = {
     'native_preflight': ('tooling', 'test_native_preflight.py'),
     'cppgc_package': ('tooling', 'test_cppgc_package.py'),
     'build_cache': ('tooling', 'test_build_cache.py'),
+    'sdk_packages': ('tooling', 'test_sdk_package.py'),
     'trace_context': ('tooling', 'test_trace_context.py'),
     'repository_downloads': ('tooling', 'test_repository_downloads.py'),
     'repository_downloads_python': ('tooling', 'test_repository_downloads_python.py'),

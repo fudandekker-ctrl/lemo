@@ -12,7 +12,7 @@ import shutil
 import uuid
 
 from nightly_remote import (Deployment, Progress, ResourceLease, build_parallelism,
-                            make_config, prepared_input, read, site_config, snapshot, write)
+                            make_config, prepared_input, read, site_config, snapshot_build_source, write)
 
 
 def options(args):
@@ -30,7 +30,7 @@ def options(args):
             site['ports'][f'worker{i}'] = 31000 + i
     if args.compiler_cache != 'auto':
         site['compiler_cache'] = args.compiler_cache == 'ccache'
-    for key in ('dependency_cache', 'cppgc_dependency_cache'):
+    for key in ('dependency_cache', 'cppgc_dependency_cache', 'metadata_dependency_cache'):
         value = getattr(args, key)
         if value:
             if not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(value)) or '..' in value.parts:
@@ -61,7 +61,7 @@ def build_package(root, args):
             progress.update('编译打包：申请构建资源')
             deployment.site = lease.acquire(progress)
             write(directory / 'resource-allocation.json', deployment.site['_allocation'])
-            config = {'phase': 'package', 'source_sha256': snapshot(root, directory),
+            config = {'phase': 'package', 'source_sha256': snapshot_build_source(root, directory, deployment.remote, deployment.site),
                       'build_type': args.build_type,
                       'optimization': args.optimization,
                       'dependency_reuse': args.dependency_reuse, 'prepare_timeout': args.prepare_timeout,

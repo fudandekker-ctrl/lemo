@@ -44,7 +44,7 @@ class StageContracts(unittest.TestCase):
             with patch.object(stages, 'options', return_value={'host': 'fixture'}), \
                  patch.object(stages, 'Deployment', return_value=deployment), \
                  patch.object(stages, 'ResourceLease', return_value=lease), \
-                 patch.object(stages, 'snapshot', return_value='source'), \
+                 patch.object(stages, 'snapshot_build_source', return_value='source'), \
                  patch('nightly_remote.preflight', side_effect=AssertionError('environment belongs to stage 2')):
                 result = stages.build_package(root, args)
             deployment.install.assert_not_called()

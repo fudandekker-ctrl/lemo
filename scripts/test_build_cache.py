@@ -826,7 +826,8 @@ class Contracts(unittest.TestCase):
     def test_builtin_header_exports_cover_cmake_and_producer_receipt(self):
         import re
         import bootstrap_duckdb_cancel as adapter
-        cmake = (Path(__file__).resolve().parents[1] / 'CMakeLists.txt').read_text()
+        root = Path(__file__).resolve().parents[1]
+        cmake = (root / 'CMakeLists.txt').read_text() + (root / 'modules/query/duckdb_binding.cmake').read_text()
         explicit = set(re.findall(r'\$\{DUCKDB_ROOT\}/source/([^"$]+\.h(?:pp)?)', cmake))
         json_headers = re.search(r'foreach\(JSON_NATIVE_HEADER\s+([^)]*)\)', cmake)
         self.assertIsNotNone(json_headers)
@@ -1167,6 +1168,7 @@ class MetadataPackages(unittest.TestCase):
                  patch.object(metadata_package, 'pinned_wheel', return_value={'platform': 'fixture'}), \
                  patch.object(metadata_package.subprocess, 'check_output', return_value='fixture compiler'):
                 before = metadata_package.identity(env)
+                (root / 'modules/catalog/service/src').mkdir(parents=True, exist_ok=True)
                 (root / 'modules/catalog/service/src/main.cpp').write_text('changed service')
                 self.assertEqual(before, metadata_package.identity(env))
                 (root / 'cmake/MetadataDependencies.cmake').write_text('changed dependency recipe')

@@ -402,10 +402,22 @@ class Environment:
                 native_verified = {'duckdb_root', 'pg_deps'}
                 self.reused = {'duckdb_root': str(self.duckdb), 'pg_deps': str(self.pg)}
             elif self.args.grpc_build == 'cached':
-                prefix = grpc_install(self.root, [self.root], self.args.build_type, explicit_grpc)
+                if self.args.dependency_reuse == 'auto' and not explicit_grpc:
+                    from component_package import acquire, cache_root
+                    prefix = acquire(self, cache_root(self), 'grpc', prepare)
+                else:
+                    prefix = grpc_install(self.root, [self.root], self.args.build_type, explicit_grpc)
                 self.grpc_prefix = str(prefix) if prefix else ''
                 if self.grpc_prefix:
                     print('Reusing verified read-only gRPC: ' + str(self.grpc_prefix), flush=True)
+            if self.args.dependency_reuse == 'auto' and not package_mode:
+                from component_package import acquire, cache_root
+                if not self.args.duckdb_root and not self.diagnostic_source and not duckdb_cache:
+                    self.duckdb = acquire(self, cache_root(self), 'duckdb', prepare)
+                    native_verified.add('duckdb_root')
+                if not self.args.pg_deps:
+                    self.pg = acquire(self, cache_root(self), 'pg', prepare)
+                    native_verified.add('pg_deps')
             if duckdb_cache:
                 from duckdb_package import acquire
                 self.duckdb = acquire(self, duckdb_cache, prepare)
@@ -424,8 +436,12 @@ class Environment:
                         lambda: self.provision('duckdb_root', 'bootstrap_duckdb.py', ['--cpp', '--request-cancellation', '--jobs', str(self.args.build_jobs), '--destination', self.duckdb]))
             require(lambda: 'pg_deps' in native_verified or verify_pg(self.root, self.pg), 'PG version/patch provenance mismatch',
                     lambda: self.provision('pg_deps', 'bootstrap_pg.py', ['--deps', self.pg, '--jobs', str(self.args.build_jobs)]))
-            require(lambda: verify_boost(self.root, self.boost), 'Boost header archive/provenance mismatch',
-                    lambda: self.bootstrap('bootstrap_boost.py', ['--destination', self.boost]))
+            if self.args.dependency_reuse == 'auto' and (prepare or not verify_boost(self.root, self.boost)):
+                from sdk_package import acquire
+                self.boost = acquire(self, 'boost', prepare)
+            else:
+                require(lambda: verify_boost(self.root, self.boost), 'Boost header archive/provenance mismatch',
+                        lambda: self.bootstrap('bootstrap_boost.py', ['--destination', self.boost]))
         if 'cppgc' in features:
             from cppgc_package import acquire
             self.cppgc = acquire(self, prepare)
@@ -433,8 +449,12 @@ class Environment:
             sdk = load_module(self.root, 'bootstrap_hdfs_extension')
             writer_arguments = ['--destination', self.hdfs_writer, '--jobs', str(self.args.build_jobs)]
             if getattr(self.args, 'hdfs_writer_git_bundle', None):writer_arguments += ['--git-bundle', self.args.hdfs_writer_git_bundle]
-            require(lambda: sdk.verified(self.root, self.hdfs_writer), 'native HDFS writer provenance mismatch',
-                    lambda: self.provision('hdfs_writer_root', 'bootstrap_hdfs_extension.py', writer_arguments))
+            if self.args.dependency_reuse == 'auto' and not self.args.hdfs_writer_root:
+                from sdk_package import acquire
+                self.hdfs_writer = acquire(self, 'hdfs_writer', prepare)
+            else:
+                require(lambda: sdk.verified(self.root, self.hdfs_writer), 'native HDFS writer provenance mismatch',
+                        lambda: self.provision('hdfs_writer_root', 'bootstrap_hdfs_extension.py', writer_arguments))
         if 'hdfspp' in features:
             sdk = load_module(self.root, 'bootstrap_hdfspp')
             if not getattr(self, 'grpc_prefix', ''):
@@ -453,8 +473,12 @@ class Environment:
             arguments = ['--destination', self.hdfspp, '--grpc-prefix', self.grpc_prefix, '--jobs', str(self.args.build_jobs)]
             cache = getattr(self.args, 'hdfspp_archive_cache', None)
             if cache: arguments += ['--archive-cache', cache]
-            require(lambda: sdk.verified(self.root, self.hdfspp, self.grpc_prefix), 'native HDFS SDK provenance mismatch',
-                    lambda: self.provision('hdfspp_root', 'bootstrap_hdfspp.py', arguments))
+            if self.args.dependency_reuse == 'auto' and not self.args.hdfspp_root:
+                from sdk_package import acquire
+                self.hdfspp = acquire(self, 'hdfspp', prepare, self.grpc_prefix)
+            else:
+                require(lambda: sdk.verified(self.root, self.hdfspp, self.grpc_prefix), 'native HDFS SDK provenance mismatch',
+                        lambda: self.provision('hdfspp_root', 'bootstrap_hdfspp.py', arguments))
         if 'python' in features:
             def prepare_python():
                 if self.args.test_python:
@@ -507,9 +531,13 @@ class Environment:
                          '--compiler', compiler, '--jobs', str(self.args.build_jobs)]
             if self.args.hdfspp_archive_cache:
                 arguments += ['--archive-cache', self.args.hdfspp_archive_cache]
-            require(lambda: sdk.verified(self.root, self.metadata_hdfspp, self.metadata_prefix, compiler),
-                    'metadata libhdfspp SDK provenance mismatch',
-                    lambda: self.bootstrap('bootstrap_hdfspp.py', arguments))
+            if self.args.dependency_reuse == 'auto':
+                from sdk_package import acquire
+                self.metadata_hdfspp = acquire(self, 'hdfspp', prepare, self.metadata_prefix, compiler)
+            else:
+                require(lambda: sdk.verified(self.root, self.metadata_hdfspp, self.metadata_prefix, compiler),
+                        'metadata libhdfspp SDK provenance mismatch',
+                        lambda: self.bootstrap('bootstrap_hdfspp.py', arguments))
         if 'fixture' in features:
             def prepare_fixture():
                 from bootstrap_provenance import write_receipt
