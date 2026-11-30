@@ -1,3 +1,4 @@
+#include "catalyst_integer_series.hpp"
 #include "catalyst_lateral_read.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/native_planning/catalyst_normalize_floating.hpp"
@@ -704,6 +705,18 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                 if(!contains_planning_subquery(*lateral->condition()))(void)compiler.compile(*lateral->condition());
             }
             return;
+        }
+        if (const auto generate=c::CurrentAccess::get().cast<const c::Generate>(node);
+                generate && catalyst_ingress_detail::is_integer_series_generator(*generate->generator())) {
+            catalyst_ingress_detail::qualify_integer_series_generate(connection,*generate);
+            visit(generate->child());
+            const auto visible=generate->child()->output();
+            CatalystExpressionCompiler compiler(connection,c::AttributeSeq(visible));
+            for(const auto &argument:generate->generator()->children()) {
+                check_expression(argument,visible,compiler,connection,false,false,false,&subqueries);
+                if(!contains_planning_subquery(argument))(void)compiler.compile(argument);
+            }
+            return; // Generator output is produced here, never an input reference.
         }
         if (const auto expand = c::CurrentAccess::get().cast<const c::Expand>(node)) {
             if (expand->projections().empty())

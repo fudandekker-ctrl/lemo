@@ -1,3 +1,6 @@
+#include "../src/catalyst_ingress/catalyst_integer_series.hpp"
+#include "lemo/duckdb/builtin_identity.hpp"
+#include "lemo/catalyst/expressions/replicate_rows.hpp"
 #include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
@@ -7746,6 +7749,74 @@ void union_join_consumers(d::Connection &connection) {
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
     }
 }
+void integer_series_generator_lp_contract(d::Connection &connection) {
+    namespace series=catalyst_ingress_detail;
+    const auto literal=[](int64_t value)->c::Expression::Ptr{return planning_node<c::Literal>(d::Value::BIGINT(value));};
+    const auto output=[](){return planning_node<c::AttributeReference>("series",d::LogicalType::BIGINT,false);};
+    const auto unit=planning_node<c::OneRowRelation>();
+    for(const auto &arguments:std::vector<c::Expression::Children>{
+            {literal(1),literal(3),literal(1)},{literal(3),literal(1),literal(-1)},
+            {literal(1),literal(3),literal(0)},
+            {planning_node<c::Literal>(d::Value(d::LogicalType::BIGINT)),literal(3),literal(0)},
+            {literal(INT64_MIN),literal(INT64_MAX),literal(1)}}) {
+        const auto generator=series::bind_integer_series_generator(connection,arguments);
+        const auto schema=generator->element_schema();
+        check(series::is_integer_series_generator(*generator) && generator->resolved() && !generator->foldable() &&
+            !generator->nullable() && generator->throwable() && !generator->stateful() && generator->children().size()==3,
+            "private series provider retains Generator traits and demand errors without evaluating any arguments");
+        check(d::StructType::GetChildCount(schema)==1 && d::StructType::GetChildType(schema,0)==d::LogicalType::BIGINT &&
+            !generator->element_schema_annotations()->fields()[0].nullable,"series provider owns a non-NULL native BIGINT element schema");
+        for(size_t i=0;i<3;++i)check(generator->children()[i]==arguments[i],"series provider preserves the exact argument occurrences");
+        const auto generated=output();
+        const auto plan=planning_node<c::Generate>(generator,std::vector<int32_t>{},false,std::optional<std::string>{},c::LogicalPlan::Attributes{generated},unit);
+        check(plan->resolved() && plan->output()[0]->expr_id()==generated->expr_id() && !plan->max_rows(),
+            "standard Generate allocates no replacement output identity or guessed row count");
+        validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered integer series Generate");
+        const auto changed=generator->with_new_children({arguments[0],arguments[1],literal(2)});
+        const auto other=planning_cast<const c::Generator>(changed);
+        check(other && series::is_integer_series_generator(*other) && other->resolved() &&
+            other->children()[2]!=arguments[2],"standard child replacement retains the private provider family");
+    }
+    const auto seed=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(literal(7),"seed")},unit);
+    const auto input=seed->output()[0];
+    const auto generator=series::bind_integer_series_generator(connection,{input,literal(10),literal(1)});
+    const auto value=output();
+    const auto make=[&](c::AttributePtr result,bool outer=false) {
+        return planning_node<c::Generate>(generator,std::vector<int32_t>{0},outer,std::optional<std::string>{"g"},c::LogicalPlan::Attributes{result},seed);
+    };
+    const auto plan=make(value);
+    check(plan->required_child_output().empty() && plan->generator()->references().contains(*input) &&
+        plan->output().size()==1 && plan->output()[0]->expr_id()==value->expr_id() && plan->output()[0]->qualifier()==std::vector<std::string>{"g"},
+        "Generate retains real seed arguments while pruning passthrough columns and qualifying its own output");
+    validate_native_analyzer_read_plan(connection,plan);
+    validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+    rejects([&]{validate_native_analyzer_read_plan(connection,make(input));},"output identity overlaps");
+    rejects([&]{validate_native_analyzer_read_plan(connection,make(value,true));},"inner single-column provider");
+    rejects([&]{validate_native_analyzer_read_plan(connection,make(planning_node<c::AttributeReference>("bad",d::LogicalType::INTEGER,false)));},"BIGINT output");
+    rejects([&]{validate_native_analyzer_read_plan(connection,make(planning_node<c::AttributeReference>("bad",d::LogicalType::BIGINT,true)));},"non-NULL BIGINT output");
+    const auto escape=planning_node<c::Generate>(generator,std::vector<int32_t>{},false,std::optional<std::string>{},c::LogicalPlan::Attributes{output()},unit);
+    rejects([&]{validate_native_analyzer_read_plan(connection,escape);},"escapes its input scope");
+    rejects([&]{(void)series::bind_integer_series_generator(connection,{});},"three BIGINT arguments");
+    rejects([&]{(void)series::bind_integer_series_generator(connection,{literal(1),literal(2),c::Expression::Ptr{}});},"null integer series");
+    rejects([&]{(void)series::bind_integer_series_generator(connection,{literal(1),literal(2),planning_node<c::Literal>(d::Value::INTEGER(1))});},"plain BIGINT arguments");
+    const auto wrong=generator->with_new_children({input,literal(10),planning_node<c::Literal>(d::Value::INTEGER(1))});
+    check(!wrong->resolved() && wrong->check_input_data_types().is_failure(),"wrong-type rewrites remain representable but cannot pass qualification");
+    const auto ordinary=planning_node<c::ReplicateRows>(c::Expression::Children{literal(2),literal(3)});
+    check(!series::is_integer_series_generator(*ordinary),"another standard Generator cannot impersonate the private native series provider");
+    // These independent kernel queries describe inclusive/NULL/demand behavior;
+    // they do not execute the newly constructed Generate LP or its arguments.
+    for(const auto *sql:{"SELECT * FROM generate_series(1::BIGINT,3::BIGINT,1::BIGINT)",
+            "SELECT * FROM generate_series(3::BIGINT,1::BIGINT,-1::BIGINT)"}) {
+        auto result=connection.Query(sql);check(!result->HasError(),"native series oracle binds");
+        const auto rows=result->Fetch();check(rows && rows->size()==3 && rows->GetValue(0,1)==d::Value::BIGINT(2),"fixed native table series retains inclusive endpoints and negative steps");
+    }
+    auto null=connection.Query("SELECT * FROM generate_series(NULL::BIGINT,3::BIGINT,0::BIGINT)");
+    check(!null->HasError() && null->RowCount()==0,"fixed native NULL arguments suppress rows before checking zero step");
+    auto zero=connection.Query("SELECT * FROM generate_series(1::BIGINT,3::BIGINT,0::BIGINT)");
+    check(zero->HasError(),"native table query reports zero-step failure while LP metadata construction remains unevaluated");
+}
 void range_expression_lp_construction(d::Connection &connection) {
     const auto literal=[](int64_t value){return planning_node<c::Literal>(d::Value::BIGINT(value));};
     const auto range=[&](c::Expression::Children arguments) {
@@ -7810,12 +7881,12 @@ int main(int argc,char **argv) {
     try { const bool types_only=argc==2 && std::string(argv[1])=="--type-coercion";
         const bool grouping_only=argc==2 && std::string(argv[1])=="--grouping";
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
-        d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
+        d::DuckDB database(nullptr);d::Connection connection(database); lemo::initialize_builtin_identities(connection); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
             range_expression_lp_construction(connection);duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);total_leaf_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);interval_extract_lp_binding(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
-                {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
+                {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
                 {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},

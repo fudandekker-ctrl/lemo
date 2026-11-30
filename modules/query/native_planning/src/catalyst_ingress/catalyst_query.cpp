@@ -1,4 +1,9 @@
 #include "catalyst_query_builder.hpp"
+#include "catalyst_integer_series.hpp"
+#include "lemo/duckdb/builtin_identity.hpp"
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
+#include <duckdb/function/table_function.hpp>
 #include <duckdb/main/connection.hpp>
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
@@ -34,6 +39,60 @@
 #include <map>
 #include <limits>
 #include <set>
+namespace lemo::catalyst {
+namespace {
+// An internal provider of the existing Spark Generator contract. Only the
+// three traced expression children enter the graph, never a native function,
+// Connection, bind data, evaluator, iterator, callback or generated row.
+class NativeIntegerSeriesGenerator final : public Generator {
+    using Fields=PlanningFields<std::vector<cppgc::Member<const Expression>>>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    friend struct NodeFactory<NativeIntegerSeriesGenerator>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Children arguments) {
+        if(arguments.size()!=3)throw std::invalid_argument("integer series Generator requires three BIGINT arguments");
+        auto origin=capture_origin();std::vector<cppgc::Member<const Expression>> stored;
+        for(const auto &argument:arguments) {
+            if(!argument)throw std::invalid_argument("null integer series Generator argument");
+            stored.push_back(access.member(argument));
+        }
+        return {std::move(origin),Fields(std::make_tuple(std::move(stored)))};
+    }
+public:
+    NativeIntegerSeriesGenerator(PlanningOwnerAccess &access,GCArgs &&args) noexcept
+        : Generator(access,std::move(args.origin)),fields_(std::move(args.fields)) {}
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { Generator::Trace(visitor);fields_.Trace(visitor); }
+    TypeCheckResult check_input_data_types() const override {
+        for(const auto &argument:children())if(!argument->resolved() || argument->data_type()!=duckdb::LogicalType::BIGINT ||
+                argument->type_annotations() || argument->data_type().HasAlias() || argument->data_type().HasExtensionInfo())
+            return {TypeCheckResult::Kind::DataTypeMismatch,"integer series Generator requires resolved plain BIGINT arguments",{}};
+        return {};
+    }
+    duckdb::LogicalType element_schema() const override { return duckdb::LogicalType::STRUCT({{"value",duckdb::LogicalType::BIGINT}}); }
+    TypeAnnotationsPtr element_schema_annotations() const override {
+        return TypeAnnotations::struct_type(element_schema(),{{"value",duckdb::LogicalType::BIGINT,false,{},{}}});
+    }
+    bool throwable() const override { return true; } // Zero step/row-domain errors remain demand-driven.
+    std::string node_name() const override { return "NativeIntegerSeries"; }
+    std::string arg_string(size_t max_fields) const override {
+        std::string result;
+        for(size_t i=0;i<children().size() && i<max_fields;++i){if(i)result+=",";result+=children()[i]->simple_string(max_fields);}
+        return result;
+    }
+    std::string code_arguments() const override { return arg_string(3); }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    Ptr copy_with_children(Children arguments) const override {
+        auto access=CurrentAccess::get();return NodeFactory<NativeIntegerSeriesGenerator>::make(access,std::move(arguments));
+    }
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+private:
+    const Fields fields_;
+};
+} // namespace
+} // namespace lemo::catalyst
+
 namespace lemo {
 namespace c=catalyst;
 namespace d=duckdb;
@@ -116,3 +175,40 @@ c::LogicalPlan::Ptr build_catalyst_query(NativePlanningConnection connection, co
 }
 
 }
+
+namespace lemo::catalyst_ingress_detail {
+namespace {
+void qualify_integer_series_builtin(d::Connection &connection) {
+    const auto &expected=fixed_integer_series_identity();
+    connection.context->RunFunctionInTransaction([&] {
+        auto &entry=d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection.context,"system","main","generate_series");
+        const auto actual=entry.functions.GetFunctionByArguments(*connection.context,d::vector<d::LogicalType>(3,d::LogicalType::BIGINT));
+        // Native equality covers the complete callback/signature/flag domain;
+        // parallelism is deliberately compared too (not included by native ==).
+        require(entry.internal && *actual==expected && actual->parallelism==expected.parallelism &&
+            actual->in_out_function && actual->init_local,
+            "integer series Generator requires its fixed native in-out builtin identity");
+    });
+}
+}
+c::PlanningBorrow<const c::Generator> bind_integer_series_generator(d::Connection &connection,c::Expression::Children arguments) {
+    qualify_integer_series_builtin(connection);
+    auto access=execution::CurrentAccess::get();
+    const auto result=c::NodeFactory<c::NativeIntegerSeriesGenerator>::make(access,std::move(arguments));
+    require(result->resolved(),"integer series Generator requires resolved plain BIGINT arguments");
+    return result;
+}
+bool is_integer_series_generator(const c::Generator &generator) {
+    return dynamic_cast<const c::NativeIntegerSeriesGenerator *>(&generator)!=nullptr;
+}
+void qualify_integer_series_generate(d::Connection &connection,const c::Generate &generate) {
+    require(is_integer_series_generator(*generate.generator()) && generate.resolved() && !generate.outer() &&
+        generate.generator_output().size()==1,"integer series Generate requires its resolved inner single-column provider");
+    const auto output=generate.generator_output()[0];
+    require(output->data_type()==d::LogicalType::BIGINT && !output->type_annotations() && !output->nullable(),
+        "integer series Generate requires its native non-NULL BIGINT output");
+    for(const auto &input:generate.child()->output())require(input->expr_id()!=output->expr_id(),
+        "integer series Generate output identity overlaps its input");
+    qualify_integer_series_builtin(connection);
+}
+} // namespace lemo::catalyst_ingress_detail

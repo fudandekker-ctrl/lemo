@@ -1,3 +1,4 @@
+#include "catalyst_integer_series.hpp"
 #include "catalyst_lateral_read.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/native_planning/catalyst_normalize_floating.hpp"
@@ -786,6 +787,20 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                 }
             }
             return; // Declared output attributes are not references to seed columns.
+        }
+        if (const auto generate=c::CurrentAccess::get().cast<const c::Generate>(node);
+                generate && catalyst_ingress_detail::is_integer_series_generator(*generate->generator())) {
+            require(phase==c::OptimizerReadPhase::Before,
+                "native read optimizer left an unlowered integer series Generate");
+            catalyst_ingress_detail::qualify_integer_series_generate(connection,*generate);
+            visit(generate->child());
+            const auto visible=generate->child()->output();
+            CatalystExpressionCompiler compiler(connection,c::AttributeSeq(visible));
+            for(const auto &argument:generate->generator()->children()) {
+                check_expression(argument,visible,compiler,connection,false,false,false,&subqueries);
+                if(!contains_planning_subquery(argument))(void)compiler.compile(argument);
+            }
+            return;
         }
         if (const auto generate = c::CurrentAccess::get().cast<const c::Generate>(node)) {
             const auto replicate = c::CurrentAccess::get().cast<const c::ReplicateRows>(generate->generator());
