@@ -2127,6 +2127,47 @@ void window_function_lp_ingress(d::Connection &connection) {
     });
     check(plan->resolved() && arguments==1,"filtered argument retains one call occurrence");
 }
+// DuckDB 2.0.0 test_window_exclude/test_value_exclude: exclusion is
+// applied inside the frame, preserving GROUP/TIES peer identity and empty frames.
+void excluded_window_lp_ingress(d::Connection &connection) {
+    const TableDefinition source({},{{1,"k",{TypeKind::BigInt},true}});
+    for (const auto unit : {NativeWindowFrameUnit::Rows, NativeWindowFrameUnit::Range, NativeWindowFrameUnit::Groups})
+    for (const auto exclusion : {NativeWindowExclusion::NoOthers, NativeWindowExclusion::CurrentRow,
+            NativeWindowExclusion::Group, NativeWindowExclusion::Ties})
+    for (const auto &name : {"count_star", "avg", "first_value", "last_value", "nth_value"}) {
+        auto query=test::scan_query_fixture("excluded_frame",source);
+        NativeQueryWindow call;call.function=name;call.type={call.function=="avg"?TypeKind::Double:TypeKind::BigInt};
+        if(call.function!="count_star")call.arguments={test::query_column(query,1,"k")};
+        if(call.function=="nth_value")call.arguments.push_back(cast_expression(integer_expression(2),{TypeKind::Integer}));
+        call.order={{test::query_column(query,1,"k"),true,true}};
+        call.frame_unit=unit;call.exclusion=exclusion;
+        call.start=NativeWindowBoundary::UnboundedPreceding;call.end=NativeWindowBoundary::CurrentRow;
+        query.native_blocks[0].windows={call};
+        auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type=call.type;
+        test::query_outputs(query,{{"value",marker}});
+        auto plan=build_catalyst_query(connection,decode_native_query(encode_native_query(query)));
+        check(plan->resolved() && plan->missing_input().empty(),"excluded frames bind in their real input scope");
+        size_t found=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            const auto window=planning_cast<const c::Window>(node);if(!window)return;
+            for(const auto &named:window->window_expressions()) {
+                const auto alias=planning_cast<const c::Alias>(named);
+                const auto expression=alias?planning_cast<const c::WindowExpression>(alias->child()):execution::PlanningBorrow<const c::WindowExpression>{};
+                if(!expression || planning_cast<const c::RankingWindowFunction>(expression->window_function()))continue;
+                const auto frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+                check(frame && static_cast<unsigned>(frame->exclusion())==static_cast<unsigned>(exclusion),
+                    "LP retains the complete exclusion mode after GROUPS composition and range binding");
+                const auto compiled=compile_native_basic_window_expression(connection,*expression,c::AttributeSeq(window->child()->output()));
+                const auto expected=exclusion==NativeWindowExclusion::NoOthers?d::WindowExcludeMode::NO_OTHER:
+                    exclusion==NativeWindowExclusion::CurrentRow?d::WindowExcludeMode::CURRENT_ROW:
+                    exclusion==NativeWindowExclusion::Group?d::WindowExcludeMode::GROUP:d::WindowExcludeMode::TIES;
+                check(compiled->WindowExclude()==expected,"native window binding carries the actual exclusion without another kernel");
+                ++found;
+            }
+        });
+        check(found==1,"helper DenseRank keeps its original frame while only the requested call is excluded");
+    }
+}
 // Fixed Spark Window/SpecifiedWindowFrame shape with DuckDB's signed BIGINT
 // ROWS domain, including reversed numeric bounds that denote an empty frame.
 // These are LP-only assertions; current backend offset eligibility is separate.
@@ -2207,7 +2248,7 @@ void static_rows_window_lp_ingress(d::Connection &connection) {
         invalid.native_blocks[0].windows[0].start_offset=0;
         rejects([&]{build_catalyst_query(connection,invalid);},"native ROWS boundary order");
         invalid=query;invalid.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Ties;
-        rejects([&]{build_catalyst_query(connection,invalid);},"without exclusion");
+        check(build_catalyst_query(connection,invalid)->resolved(),"ROWS exclusion is represented by the standard frame extension");
     }
 }
 void typed_rows_window_lp_ingress(d::Connection &connection) {
@@ -2431,7 +2472,7 @@ void groups_window_lp_ingress(d::Connection &connection) {
         if(planning_cast<const c::DenseRank>(planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(output)->child())->window_function()))++distinct_ranks;});
     check(distinct_ranks==2 && different_plan->resolved() && different_plan->missing_input().empty(),"different peer orders never share an ordinal definition");
     auto bad=fixture();bad.native_blocks[0].windows[0].order.clear();rejects([&]{build_catalyst_query(connection,bad);},"native GROUPS requires ordering");
-    bad=fixture();bad.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Group;rejects([&]{build_catalyst_query(connection,bad);},"without exclusion");
+    bad=fixture();bad.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Group;check(build_catalyst_query(connection,bad)->resolved(),"GROUPS exclusion retains its peer-rank RANGE composition");
     bad=fixture();bad.native_blocks[0].windows[0].start=B::Following;bad.native_blocks[0].windows[0].end=B::CurrentRow;bad.native_blocks[0].windows[0].end_offset=0;
     rejects([&]{build_catalyst_query(connection,bad);},"native ROWS boundary order");
     for(const auto &offset:std::vector<Expression>{arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1))}) {
@@ -2764,7 +2805,7 @@ void calendar_range_window_lp_ingress(d::Connection &connection) {
         mixed_spec->native_binding()->second_offset_type==d::LogicalType::INTEGER,
         "calendar and integer endpoints retain independent qualified DATE arithmetic domains");
     mixed.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::CurrentRow;
-    rejects([&]{(void)build_catalyst_query(connection,mixed);},"without exclusion");
+    check(build_catalyst_query(connection,mixed)->resolved(),"frozen calendar RANGE retains CURRENT ROW exclusion");
     // A native-only counterexample for calendar semantics, not LP execution:
     // March 31 minus one month includes Feb 29, unlike minus thirty days.
     const std::string seed="WITH t(k) AS (VALUES (DATE '2024-02-29'),(DATE '2024-03-01'),(DATE '2024-03-31')) ";
@@ -8355,7 +8396,7 @@ int main(int argc,char **argv) {
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
                 {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"merged_join_columns",merged_join_columns},{"aggregates",aggregates},
-                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"total_constant_frame_lp_ingress",total_constant_frame_lp_ingress},{"groups_window_lp_ingress",groups_window_lp_ingress},{"groups_null_offsets",groups_null_offsets},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"typed_range_window_lp_ingress",typed_range_window_lp_ingress},{"total_constant_range_lp_ingress",total_constant_range_lp_ingress},{"calendar_range_window_lp_ingress",calendar_range_window_lp_ingress},{"null_range_window_lp_ingress",null_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"window_terminal_ingress",window_terminal_ingress},{"window_child_ingress",window_child_ingress},{"ranking_window_ingress",ranking_window_ingress},{"controlled_value_window_lp_ingress",controlled_value_window_lp_ingress},{"first_last_value_lp_ingress",first_last_value_lp_ingress},{"window_function_lp_ingress",window_function_lp_ingress},{"excluded_window_lp_ingress",excluded_window_lp_ingress},{"static_rows_window_lp_ingress",static_rows_window_lp_ingress},{"typed_rows_window_lp_ingress",typed_rows_window_lp_ingress},{"total_constant_frame_lp_ingress",total_constant_frame_lp_ingress},{"groups_window_lp_ingress",groups_window_lp_ingress},{"groups_null_offsets",groups_null_offsets},{"frozen_range_window_lp_ingress",frozen_range_window_lp_ingress},{"typed_range_window_lp_ingress",typed_range_window_lp_ingress},{"total_constant_range_lp_ingress",total_constant_range_lp_ingress},{"calendar_range_window_lp_ingress",calendar_range_window_lp_ingress},{"null_range_window_lp_ingress",null_range_window_lp_ingress},{"window_scope_lp_ingress",window_scope_lp_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
                 {"expression_subquery_ingress",expression_subquery_ingress},{"native_subquery_output_types",native_subquery_output_types},{"lateral_lp_ingress",lateral_lp_ingress},{"lateral_values_lp_ingress",lateral_values_lp_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
                  {"set_native_return_bridge",set_native_return_bridge},{"union_native_return_bridge",union_native_return_bridge},{"union_aggregate_consumers",union_aggregate_consumers},{"union_window_consumers",union_window_consumers},{"union_join_consumers",union_join_consumers},{"source_free",source_free}};
             std::string failures;

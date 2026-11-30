@@ -30,6 +30,23 @@ void frame_contracts(lemo::CatalystExpressionCompiler &compiler) {
           all->sql() == "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING", "full frame flags and SQL");
     auto peers = planning_node<SpecifiedWindowFrame>(RowFrame, current, planning_node<CurrentRow>());
     check(peers->is_offset() && peers->resolved(), "source isOffset includes structurally equal special boundaries");
+    for (const auto exclusion : {WindowFrameExclusion::NoOthers, WindowFrameExclusion::CurrentRow,
+            WindowFrameExclusion::Group, WindowFrameExclusion::Ties}) {
+        auto excluded = all->with_exclusion(exclusion);
+        check(excluded->resolved() && excluded->exclusion() == exclusion &&
+            excluded->fast_equals(*all) == (exclusion == WindowFrameExclusion::NoOthers),
+            "exclusion participates in frame identity without changing the boundary contract");
+        auto copied = planning_cast<const SpecifiedWindowFrame>(excluded->with_new_children({before, current}));
+        check(copied->exclusion() == exclusion && copied->with_native_row_semantics()->exclusion() == exclusion,
+            "frame child replacement and native preparation preserve exclusion");
+        auto rebound = compiler.bind_window_frame(planning_node<SpecifiedWindowFrame>(RowFrame, number(-1), number(2))->with_exclusion(exclusion));
+        check(rebound->resolved() && rebound->exclusion() == exclusion && rebound->comparison_matches_input(),
+            "comparison binding preserves exclusion");
+        check(peers->with_exclusion(exclusion)->is_offset() == (exclusion == WindowFrameExclusion::NoOthers),
+            "excluded frames cannot masquerade as a Lead/Lag offset-only frame");
+        if (exclusion != WindowFrameExclusion::NoOthers)
+            check(excluded->sql().find(" EXCLUDE ") != std::string::npos, "diagnostic SQL retains exclusion");
+    }
     try { all->data_type(); throw std::runtime_error("expected unsupported frame type access"); } catch (const std::logic_error &) {}
     auto raw = planning_node<SpecifiedWindowFrame>(RowFrame, number(-1), number(2));
     mismatch(*raw, "NATIVE_WINDOW_FRAME_COMPARISON_NOT_BOUND");

@@ -43,6 +43,8 @@ public:
 private:
     Kind kind_;
 };
+// Native SQL extension; NoOthers retains the fixed Spark frame contract.
+enum class WindowFrameExclusion { NoOthers, CurrentRow, Group, Ties };
 inline constexpr FrameType RowFrame{FrameType::Kind::Rows};
 inline constexpr FrameType RangeFrame{FrameType::Kind::Range};
 class SpecialFrameBoundary : public UnevaluableExpression<LeafExpression> {
@@ -150,11 +152,11 @@ class SpecifiedWindowFrame final : public BinaryLike<WindowFrame> {
 public:
 private:
     using StoredComparison = std::tuple<cppgc::Member<const Expression>, cppgc::Member<const Expression>, bool>;
-    using Fields = PlanningFields<QualifiedNative<FrameType>, std::optional<StoredComparison>, bool, bool>;
+    using Fields = PlanningFields<QualifiedNative<FrameType>, std::optional<StoredComparison>, bool, bool, int32_t>;
     struct GCArgs { PreparedOrigin origin; BinaryLike<WindowFrame>::PreparedChildren children; Fields fields; };
     struct Prepared { GCArgs args; };
     friend struct NodeFactory<SpecifiedWindowFrame>;
-    static Prepared prepare(PlanningOwnerAccess &, FrameType, Ptr, Ptr, std::optional<NativeFrameComparison> = {}, bool native_rows_allow_empty = false, bool native_range_semantics = false);
+    static Prepared prepare(PlanningOwnerAccess &, FrameType, Ptr, Ptr, std::optional<NativeFrameComparison> = {}, bool native_rows_allow_empty = false, bool native_range_semantics = false, WindowFrameExclusion exclusion = WindowFrameExclusion::NoOthers);
 public:
     SpecifiedWindowFrame(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : BinaryLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
@@ -165,7 +167,9 @@ public:
     Children value_boundary() const;
     bool is_unbounded() const;
     bool is_value_bound() const { return !value_boundary().empty(); }
-    bool is_offset() const { return frame_type() == RowFrame && lower()->fast_equals(*upper()); }
+    WindowFrameExclusion exclusion() const { return static_cast<WindowFrameExclusion>(fields_.get<4>()); }
+    PlanningBorrow<const SpecifiedWindowFrame> with_exclusion(WindowFrameExclusion) const;
+    bool is_offset() const { return exclusion() == WindowFrameExclusion::NoOthers && frame_type() == RowFrame && lower()->fast_equals(*upper()); }
     bool comparison_matches_input() const;
     std::optional<NativeFrameComparison> native_comparison() const { auto access = execution::CurrentAccess::get(); const auto &c = fields_.get<1>(); return c ? std::optional<NativeFrameComparison>(NativeFrameComparison{access.local(std::get<0>(*c)), access.local(std::get<1>(*c)), std::get<2>(*c)}) : std::nullopt; }
     PlanningBorrow<const SpecifiedWindowFrame> with_native_comparison(NativeFrameComparison) const;
@@ -182,7 +186,7 @@ public:
     std::string sql() const override;
     std::string arg_string(int32_t) const override { return sql(); }
     std::string code_arguments() const override { return sql(); }
-    JsonFields json_fields() const override { return {{"frameType", quote_json(frame_type().sql())}, {"nativeRowsAllowEmpty", native_rows_allow_empty() ? "true" : "false"}, {"nativeRangeSemantics", native_range_semantics() ? "true" : "false"}}; }
+    JsonFields json_fields() const override { return {{"frameType", quote_json(frame_type().sql())}, {"nativeRowsAllowEmpty", native_rows_allow_empty() ? "true" : "false"}, {"nativeRangeSemantics", native_range_semantics() ? "true" : "false"}, {"exclusion", std::to_string(fields_.get<4>())}}; }
 protected:
     bool same_parameters(const Expression &) const override;
     size_t parameter_hash() const override;

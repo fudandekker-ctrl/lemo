@@ -596,7 +596,7 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
             const auto specified=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(frame);
             require(unspecified || (specified && native_basic_window_frame_supported(*specified,!orders.empty())),
                 "native Window NthValue requires its default or supported analyzed frame");
-            if(candidate)require(specified && specified->frame_type()==c::RowFrame &&
+            if(candidate)require(specified && specified->exclusion()==c::WindowFrameExclusion::NoOthers && specified->frame_type()==c::RowFrame &&
                 c::CurrentAccess::get().cast<const c::UnboundedPreceding>(specified->lower()) &&
                 c::CurrentAccess::get().cast<const c::CurrentRow>(specified->upper()),
                 "WindowGroupLimit can feed only expanding ROWS-prefix functions");
@@ -620,7 +620,7 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
             const auto specified=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(frame);
             require(unspecified || (specified && native_basic_window_frame_supported(*specified,!orders.empty())),
                 "native Window aggregate requires its default or supported analyzed frame");
-            if(candidate)require(specified && specified->frame_type()==c::RowFrame &&
+            if(candidate)require(specified && specified->exclusion()==c::WindowFrameExclusion::NoOthers && specified->frame_type()==c::RowFrame &&
                 c::CurrentAccess::get().cast<const c::UnboundedPreceding>(specified->lower()) &&
                 c::CurrentAccess::get().cast<const c::CurrentRow>(specified->upper()) && !orders.empty(),
                 "WindowGroupLimit can feed only expanding ROWS-prefix functions");

@@ -633,7 +633,7 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
             require(!function || !c::CurrentAccess::get().cast<const c::SizeBasedWindowFunction>(function),
                 "WindowGroupLimit cannot truncate a partition-size ranking function");
             const auto frame=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
-            require(frame && frame->frame_type()==c::RowFrame &&
+            require(frame && frame->exclusion()==c::WindowFrameExclusion::NoOthers && frame->frame_type()==c::RowFrame &&
                 c::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&
                 c::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()),
                 "WindowGroupLimit can feed only expanding ROWS-prefix functions");

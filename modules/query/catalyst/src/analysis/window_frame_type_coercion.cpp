@@ -48,7 +48,7 @@ Expression::Ptr WindowFrameTypeCoercion::apply(const Expression::Ptr &expression
     // Preserve valid native preparation facts when source boundaries did not
     // change. Rebuilding an identical source frame must not erase C++ proofs.
     if (lower == frame->lower() && upper == frame->upper()) return expression;
-    auto replacement = [&] { auto access = CurrentAccess::get(); return NodeFactory<SpecifiedWindowFrame>::make(access, RangeFrame, std::move(lower), std::move(upper)); }();
+    auto replacement = [&] { auto access = CurrentAccess::get(); return NodeFactory<SpecifiedWindowFrame>::make(access, RangeFrame, std::move(lower), std::move(upper), std::optional<NativeFrameComparison>{}, false, false, frame->exclusion()); }();
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowSpecDefinition>::make(access, spec->partition_spec().to_vector(), spec->order_spec().to_vector(), std::move(replacement)); }();
 }
 Expression::Rule WindowFrameCoercion::transform() const {

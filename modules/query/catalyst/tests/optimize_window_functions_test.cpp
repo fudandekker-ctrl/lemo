@@ -82,6 +82,13 @@ void source_shapes_and_qualification(){
     }
     auto first=lemo::bind_native_first(*f.connection,f.v,false);
     for(const auto&spec:{f.spec(false,true,false),f.spec(false,true,true,c::RangeFrame),f.spec(false,true,true,c::RowFrame,make_node<c::CurrentRow>())}){auto input=f.window(first->to_aggregate_expression(),spec);check(rule->apply(input)==input,"source unordered/range/non-unbounded-lower qualification");}
+    for(const auto exclusion:{c::WindowFrameExclusion::CurrentRow,c::WindowFrameExclusion::Group,c::WindowFrameExclusion::Ties}) {
+        const auto spec=f.spec(false);
+        const auto frame=lemo::execution::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(spec->frame_specification())->with_exclusion(exclusion);
+        const auto excluded_spec=make_node<c::WindowSpecDefinition>(spec->partition_spec().to_vector(),spec->order_spec().to_vector(),frame);
+        const auto input=f.window(first->to_aggregate_expression(),excluded_spec);
+        check(rule->apply(input)==input,"excluded First keeps its original frame-sensitive function rather than using prefix-only rewrite qualification");
+    }
     auto max=lemo::bind_native_max(*f.connection,f.v);auto max_window=f.window(max->to_aggregate_expression(),f.spec(false));check(rule->apply(max_window)==max_window,"other aggregate does not acquire First identity");
     auto fake=make_node<c::NativeAggregateFunction>(c::Expression::Children{f.v},make_node<Lookalike>(first->definition()));auto fake_window=f.window(fake->to_aggregate_expression(),f.spec(false));check(fake->resolved()&&!lemo::native_first_ignore_nulls(*f.connection,*fake)&&rule->apply(fake_window)==fake_window,"public name/facts lookalike cannot obtain native First qualification");
     auto zero=make_node<c::NthValue>(f.v,number(0));check(zero->check_input_data_types().message=="VALUE_OUT_OF_RANGE","source positive offset bound");

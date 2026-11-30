@@ -35,7 +35,7 @@ bool RankingWindowFunction::binding_matches_input() const {
 }
 bool RankingWindowFunction::accepts_frame(const SpecifiedWindowFrame &frame) const {
     auto access = execution::CurrentAccess::get();
-    return frame.frame_type() == (kind() == RankingWindowKind::CumeDist ? RangeFrame : RowFrame) &&
+    return frame.exclusion() == WindowFrameExclusion::NoOthers && frame.frame_type() == (kind() == RankingWindowKind::CumeDist ? RangeFrame : RowFrame) &&
         access.cast<const UnboundedPreceding>(frame.lower()) && access.cast<const CurrentRow>(frame.upper());
 }
 duckdb::LogicalType RankingWindowFunction::data_type() const {

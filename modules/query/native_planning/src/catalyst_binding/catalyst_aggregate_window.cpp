@@ -83,6 +83,12 @@ bool native_basic_window_frame_supported(const c::SpecifiedWindowFrame &frame,bo
 void apply_native_basic_window_frame(d::Connection &connection,d::BoundWindowExpression &window,const c::SpecifiedWindowFrame &frame) {
     if(!native_basic_window_frame_supported(frame,!window.OrderBy().empty()))
         throw std::invalid_argument("native Window requires its frozen ROWS or supported RANGE frame");
+    switch (frame.exclusion()) {
+    case c::WindowFrameExclusion::NoOthers: window.WindowExcludeMutable()=d::WindowExcludeMode::NO_OTHER; break;
+    case c::WindowFrameExclusion::CurrentRow: window.WindowExcludeMutable()=d::WindowExcludeMode::CURRENT_ROW; break;
+    case c::WindowFrameExclusion::Group: window.WindowExcludeMutable()=d::WindowExcludeMode::GROUP; break;
+    case c::WindowFrameExclusion::Ties: window.WindowExcludeMutable()=d::WindowExcludeMode::TIES; break;
+    }
     auto access=c::CurrentAccess::get();
     const auto bound=[&](const c::Expression::Ptr &expression,d::WindowBoundary &kind,d::unique_ptr<d::Expression> &offset) {
         offset.reset();

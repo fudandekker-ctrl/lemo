@@ -30,7 +30,7 @@ bool LimitPushDownThroughWindow::supports_pushdown(const Window::WindowExpressio
             !dynamic_cast<const RowNumber *>([&] { const auto planning_checked_borrow = function; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return false;
         const auto spec=window->window_spec();
         const auto *frame=dynamic_cast<const SpecifiedWindowFrame *>([&] { const auto planning_checked_borrow = spec->frame_specification(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
-        return spec->partition_spec().empty() && frame && frame->frame_type()==RowFrame &&
+        return spec->partition_spec().empty() && frame && frame->exclusion()==WindowFrameExclusion::NoOthers && frame->frame_type()==RowFrame &&
             dynamic_cast<const UnboundedPreceding *>([&] { const auto planning_checked_borrow = frame->lower(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && dynamic_cast<const CurrentRow *>([&] { const auto planning_checked_borrow = frame->upper(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     });
 }

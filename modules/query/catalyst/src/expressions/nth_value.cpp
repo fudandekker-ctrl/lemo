@@ -98,7 +98,7 @@ TypeCheckResult LeadLag::check_input_data_types() const {
     return {};
 }
 bool LeadLag::accepts_frame(const SpecifiedWindowFrame &frame) const {
-    return binding_matches_input() && frame.frame_type()==RowFrame && frame.lower()->fast_equals(*offset()) && frame.upper()->fast_equals(*offset());
+    return binding_matches_input() && frame.exclusion()==WindowFrameExclusion::NoOthers && frame.frame_type()==RowFrame && frame.lower()->fast_equals(*offset()) && frame.upper()->fast_equals(*offset());
 }
 PlanningBorrow<const WindowFrame> LeadLag::frame() const {
     auto access=execution::CurrentAccess::get();const auto movement=offset();

@@ -65,7 +65,7 @@ bool InferWindowGroupLimit::is_expanding_window(const NamedExpression::Ptr &name
     const auto *window = alias ? dynamic_cast<const WindowExpression *>([&] { const auto planning_checked_borrow = alias->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) : nullptr;
     if (!window || dynamic_cast<const SizeBasedWindowFunction *>([&] { const auto planning_checked_borrow = window->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return false;
     const auto *frame = dynamic_cast<const SpecifiedWindowFrame *>([&] { const auto planning_checked_borrow = window->window_spec()->frame_specification(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
-    return frame && frame->frame_type() == RowFrame && dynamic_cast<const UnboundedPreceding *>([&] { const auto planning_checked_borrow = frame->lower(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) &&
+    return frame && frame->exclusion()==WindowFrameExclusion::NoOthers && frame->frame_type() == RowFrame && dynamic_cast<const UnboundedPreceding *>([&] { const auto planning_checked_borrow = frame->lower(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) &&
         dynamic_cast<const CurrentRow *>([&] { const auto planning_checked_borrow = frame->upper(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
 }
 bool InferWindowGroupLimit::supports(const Expression::Ptr &function) {

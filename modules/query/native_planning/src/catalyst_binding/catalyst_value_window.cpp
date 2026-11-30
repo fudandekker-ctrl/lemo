@@ -167,7 +167,7 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_lead_lag_kernel(d::Connec
     const auto function=c::CurrentAccess::get().cast<const c::LeadLag>(expression.window_function());
     const auto frame=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression.window_spec()->frame_specification());
     if(!function || !function->binding_matches_input() || !expression.window_spec()->resolved() ||
-        expression.window_spec()->order_spec().empty() || !frame || !(frame->frame_type()==c::RowFrame) ||
+        expression.window_spec()->order_spec().empty() || !frame || frame->exclusion()!=c::WindowFrameExclusion::NoOthers || !(frame->frame_type()==c::RowFrame) ||
         !frame->lower()->fast_equals(*function->offset()) || !frame->upper()->fast_equals(*function->offset()))
         throw std::invalid_argument("native Lead/Lag requires its actual analyzed ORDER and fake offset frame");
     const auto definition=c::CurrentAccess::get().cast<const Definition>(function->definition());

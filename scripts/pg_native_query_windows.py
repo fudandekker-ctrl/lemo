@@ -7,6 +7,14 @@ def run_windows(*, assert_composition, client, distributed_explain, file, litera
     # add a unique tie-breaker so distribution cannot change row identity.
     window_order=' ORDER BY user_id NULLS LAST,amount NULLS FIRST'
     window_rows='(PARTITION BY user_id ORDER BY amount NULLS FIRST ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING)'
+    # Description-only coverage: no claim that every LP/PP consumer is eligible.
+    for unit in ('ROWS', 'RANGE', 'GROUPS'):
+        for exclusion in ('NO OTHERS', 'CURRENT ROW', 'GROUP', 'TIES'):
+            body=('SELECT user_id,count(*) OVER w,FIRST_VALUE(amount) OVER w,LAST_VALUE(amount) OVER w,NTH_VALUE(amount,2) OVER w '
+                  'FROM business.native_values WINDOW w AS (ORDER BY user_id DESC NULLS FIRST '+unit+
+                  ' BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE '+exclusion+')')
+            wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
+            assert_composition(wire)
     window_cases=[
         ('SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM business.native_values',True),
         ('SELECT user_id,amount,rank() OVER (ORDER BY user_id NULLS FIRST) AS n FROM business.native_values',False),

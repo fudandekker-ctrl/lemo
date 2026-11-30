@@ -250,18 +250,17 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             (ranking && call.arguments.empty() && !call.filter),
             "Catalyst ingress Window requires a canonical ranking, first/last value or native aggregate instruction");
         const bool static_rows=call.frame_unit==NativeWindowFrameUnit::Rows &&
-            call.exclusion==NativeWindowExclusion::NoOthers && !call.start_calendar && !call.end_calendar;
+            !call.start_calendar && !call.end_calendar;
         const bool static_groups=call.frame_unit==NativeWindowFrameUnit::Groups &&
-            call.exclusion==NativeWindowExclusion::NoOthers && !call.start_calendar && !call.end_calendar;
+            !call.start_calendar && !call.end_calendar;
         const bool basic_range=call.frame_unit==NativeWindowFrameUnit::Range &&
             call.start==NativeWindowBoundary::UnboundedPreceding &&
             (call.end==NativeWindowBoundary::CurrentRow || call.end==NativeWindowBoundary::UnboundedFollowing) &&
-            call.exclusion==NativeWindowExclusion::NoOthers && !call.start_offset && !call.end_offset &&
+            !call.start_offset && !call.end_offset &&
             !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar;
-        const bool frozen_range=call.frame_unit==NativeWindowFrameUnit::Range &&
-            call.exclusion==NativeWindowExclusion::NoOthers;
+        const bool frozen_range=call.frame_unit==NativeWindowFrameUnit::Range;
         require(ignores_frame || static_rows || static_groups || frozen_range,
-            "Catalyst ingress Window requires a frozen ROWS/GROUPS or RANGE frame without exclusion");
+            "Catalyst ingress Window requires a frozen ROWS/GROUPS or RANGE frame");
         // Resolve against the immediate child after Aggregate/HAVING. A
         // group descriptor or aggregate marker may name its actual output
         // slot; raw source columns and Window results cannot escape scope.
@@ -427,6 +426,17 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
                 range_window_boundary(call.start,call.start_expression,call.start_calendar),
                 range_window_boundary(call.end,call.end_expression,call.end_calendar));
             frame=frame->with_native_range_semantics();
+        }
+        if (!ignores_frame) {
+            c::WindowFrameExclusion exclusion;
+            switch (call.exclusion) {
+            case NativeWindowExclusion::NoOthers: exclusion=c::WindowFrameExclusion::NoOthers; break;
+            case NativeWindowExclusion::CurrentRow: exclusion=c::WindowFrameExclusion::CurrentRow; break;
+            case NativeWindowExclusion::Group: exclusion=c::WindowFrameExclusion::Group; break;
+            case NativeWindowExclusion::Ties: exclusion=c::WindowFrameExclusion::Ties; break;
+            default: throw std::invalid_argument("invalid native window exclusion");
+            }
+            frame=frame->with_exclusion(exclusion);
         }
         c::PlanningBorrow<const c::WindowFrame> actual_frame=frame;
         if(const auto offset=access.cast<const c::LeadLag>(function))actual_frame=offset->frame();
