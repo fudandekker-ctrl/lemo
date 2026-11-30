@@ -1450,3 +1450,5 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 现有 `execution/sort_exec.hpp/.cpp` 组合原 BlockingOperatorWithCodegen，仍归 `lemo_spark_execution`，原四字段与 backend 函数体保留；parent Member 只由原规划堆根 Trace，无新增库/内核/数据路径。其余 Sort 配置/指标/sorter 接口缺口见[节点 owner](spark-plan.md#sort-codegen-definition)。
 
 `modules/query/execution/include/lemo/execution/hive/hive_script_transformation_exec.hpp` 与 `src/hive/hive_script_transformation_exec.cpp` 仍归既有 `lemo_spark_execution`，通过 BaseScriptTransformationExec/ScriptTransformationIOSchema 共用同一 PP/GC 根；新 namespace 不新增模块或 Hive/JVM 依赖。只定义四字段及不透明瞬态 helper 签名，运行边界见 [Hive PP owner](spark-plan.md#hive-script-transformation-definition)。
+
+`execution/debug/set_accumulator.hpp` 属既有 `lemo_spark_execution`：源 SQL debug helper 复用 `lemo::util::AccumulatorV2`，header-only 容器引用适配不新增模块、执行阶段、规划 native qualification 或 codec；定义边界与 DebugExec 剩余范围见 [PP owner](spark-plan.md#debug-set-accumulator-definition)。

@@ -27,6 +27,7 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/columnar.hpp"
+#include "lemo/execution/debug/set_accumulator.hpp"
 #include "lemo/rdd/task_context.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/subquery.hpp"
@@ -1808,6 +1809,58 @@ void script_transformation_definition() {
         check(iterator_mock, "public override rejects without constructing fake runtime domains or returning a successful empty iterator");
     }
 }
+// Fixed debug/package.scala: value is the live synchronized set; copy owns a
+// different set; merge accepts the typed accumulator interface, not just self.
+class OtherStringSetAccumulator final : public lemo::util::AccumulatorV2<std::string,
+        e::debug::SetAccumulator<std::string>::Value> {
+public:
+    using Value = e::debug::SetAccumulator<std::string>::Value;
+    bool is_zero() const override { return underlying_.is_zero(); }
+    Ptr copy() const override {
+        auto result = std::make_shared<OtherStringSetAccumulator>(); result->merge(*this); return result;
+    }
+    void reset() override { underlying_.reset(); }
+    void add(std::string value) override { underlying_.add(std::move(value)); }
+    void merge(const lemo::util::AccumulatorV2<std::string, Value> &other) override { underlying_.merge(other); }
+    Value value() const override { return underlying_.value(); }
+private:
+    e::debug::SetAccumulator<std::string> underlying_;
+};
+void debug_set_accumulator_definition() {
+    using Acc = e::debug::SetAccumulator<std::string>;
+    using Base = lemo::util::AccumulatorV2<std::string, Acc::Value>;
+    static_assert(std::is_base_of_v<Base, Acc> && !std::is_abstract_v<Acc>);
+    auto acc = std::make_shared<Acc>();
+    check(acc->is_zero() && !acc->is_registered(), "SetAccumulator starts empty and does not register itself");
+    auto live = acc->value();
+    check(live && live == acc->value() && live == std::any_cast<Acc::Value>(acc->value_any()),
+        "typed/erased value access retains one live set identity");
+    acc->add("string"); acc->add("string");
+    check(!acc->is_zero() && live->size() == 1 && live->contains("string"), "add deduplicates in the same exposed set");
+    live->add("long");
+    check(acc->value()->size() == 2 && acc->value()->contains("long"), "mutating returned source set updates accumulator value");
+    auto copied = acc->copy(); auto copy_set = copied->value();
+    check(copy_set != live && copy_set->snapshot() == live->snapshot() && !copied->is_registered(),
+        "copy duplicates membership into a fresh set and does not transfer registration metadata");
+    live->remove("long"); copy_set->add("copy-only");
+    check(!live->contains("copy-only") && copy_set->contains("long"), "copy and source membership are independent");
+    acc->reset();
+    check(acc->is_zero() && live == acc->value() && live->is_empty() && !copied->is_zero(),
+        "reset clears the existing set rather than replacing public aliases");
+    auto other = std::make_shared<OtherStringSetAccumulator>(); other->add("foreign"); other->add("foreign");
+    acc->merge(*other); acc->merge(*copied); acc->merge(*acc);
+    check(live->size() == 4 && live->contains("foreign") && live->contains("string") && live->contains("long") && live->contains("copy-only"),
+        "merge uses the typed other.value across classes, unions duplicates and permits self merge");
+    auto reset_copy = acc->copy_and_reset();
+    check(reset_copy->is_zero() && reset_copy->value() != live && live->size() == 4,
+        "inherited copyAndReset preserves source membership and gives independent empty set");
+    using Nullable = e::debug::SetAccumulator<std::optional<std::string>>;
+    Nullable nullable;
+    nullable.add(std::nullopt); nullable.add(std::nullopt); nullable.add(std::string{});
+    check(nullable.value()->size() == 2 && nullable.value()->contains(std::nullopt) && nullable.value()->contains(std::string{}),
+        "explicit nullable element domain preserves HashSet null membership separately from empty string");
+}
+
 void hive_script_transformation_definition() {
     using Script = lemo::hive::execution::HiveScriptTransformationExec;
     using Base = e::BaseScriptTransformationExec;
@@ -1953,6 +2006,7 @@ void run() {
     sample_definition();
     script_transformation_definition();
     hive_script_transformation_definition();
+    debug_set_accumulator_definition();
     script_io_schema_definition();
     multi_result_definition();
     explain_only_definition();
