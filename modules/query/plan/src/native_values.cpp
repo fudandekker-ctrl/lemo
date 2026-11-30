@@ -499,6 +499,10 @@ void validate_native_composition(const NativeQuery &p) {
                 require(e->type.kind==TypeKind::SmallInt || e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt || e->type.kind==TypeKind::Boolean,"native generator argument type");
                 switch(e->kind){case E::Column:require(row_arguments,"native generator requires fixed arguments");break;
                 case E::Integer:case E::Null:case E::BooleanLiteral:case E::Compare:case E::And:case E::Or:case E::IsNull:case E::IsNotNull:case E::Case:case E::Coalesce:break;
+                case E::Add:case E::Subtract:case E::Multiply:
+                    require(e->type.kind!=TypeKind::Boolean && e->children.size()==2 && e->children[0] && e->children[1],"native generator integer arithmetic signature");
+                    for(const auto &child:e->children)require(child->type.kind==TypeKind::SmallInt || child->type.kind==TypeKind::Integer || child->type.kind==TypeKind::BigInt,"native generator integer arithmetic operand");
+                    break;
                 case E::Cast:require(e->children.size()==1 && e->children[0] && (e->type==e->children[0]->type || (e->type.kind==TypeKind::BigInt && (e->children[0]->type.kind==TypeKind::Integer || e->children[0]->type.kind==TypeKind::SmallInt)) || (e->type.kind==TypeKind::Integer && e->children[0]->type.kind==TypeKind::SmallInt)),"native generator lossless cast");break;
                 case E::Scalar:if(e->name=="__cspark_native_series_value"){require(project_set && allow_series,"generator requires an earlier ProjectSet layer");break;}if(e->name=="__cspark_native_outer_ref"){require(row_arguments && project_set,"native ordinal generator does not admit ancestor captures");break;}require(e->name=="not" || e->name=="greatest" || e->name=="least" || e->name=="null_if" || e->name=="distinct_from","native generator fixed scalar");break;
                 default:require(false,"native generator requires fixed arguments");}

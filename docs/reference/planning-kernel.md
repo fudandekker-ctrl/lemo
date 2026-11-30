@@ -1380,13 +1380,12 @@ WITH TIES/切片位置及ordinality/非法作用域拒绝。独立原生 SQL 仅
 
 PG 的单个 INTEGER/BIGINT target generate_series 可使用所属阶段可见的列和原有
 纯 CASE/COALESCE/比较/无损 Cast 控制；固定 FROM generator 仍保原参数门禁。
-前端 target 检查与 owned 参数导出同用行参数模式，FROM 不进入该模式。多 SRF、
-嵌套 SRF、函数 lateral、aggregate/window/subquery 参数、普通算术和未认证类型
-仍拒绝；Boolean/SmallInt 仅为原控制语法的内部类型，根参数须匹配 INTEGER/BIGINT。
+前端 target 检查与 owned 参数导出同用行参数模式。后继同层并行、函数 lateral 与
+有序嵌套/跨阶段接线分别见 LP-BOUND-100、98/99 和 103；整数参数算术见
+LP-BOUND-104。aggregate/window/subquery 参数和未准入类型仍拒绝；Boolean/SmallInt
+仅为控制语法的内部类型，根参数须匹配 INTEGER/BIGINT。
 
-v28/composition 20 是已有 ProjectSet 描述的能力版本，不追加字段，复用
-start/end/step/phase 与 outer-reference。只有 ProjectSet 参数确有 Column 或
-合法 outer reference 时选 v28；v9–v27 保固定参数解释/原字节分支。其他输入的
+当前描述直接复用 start/end/step/phase 与 outer-reference，不按能力选择版本。其他输入的
 IntegerSeries 即使与 v28 共存也不允许列参数。codec/分析准入、ABI 版本选择和
 缓存签名沿同一结构，参数字面值可以改变，来源/字段/阶段/捕获身份不能偷换。
 
@@ -2646,6 +2645,36 @@ native 元信息桥均已写入。新原生 AST 路仅供分析，固定非 late
 标记；这些均不能证明实际输出序号已运行验证。按用户要求未编译、运行测试/SQL
 或准备依赖，无运行报告。完整参数/函数域、嵌套/多阶段和执行仍未完成，父目标保留。
 
+<a id="bound-generator-integer-arithmetic"></a>
+#### Generate 参数的整数加减乘（LP-BOUND-104，源码已接，运行未验）
+
+PG 参数 grammar 及 owned 校验准入二元整数 `+`、`-`、`*`。PG 必须是 catalog
+内 strict 运算函数，结果和两侧均为 SMALLINT/INTEGER/BIGINT；根 start/end/step
+仍与 INTEGER/BIGINT 序列类型匹配，已有无损 Cast 和控制条件规则保留。固定 FROM、
+行 target、单/并行 LATERAL ordinal 输入、ROWS FROM 及前层 target SRF 值共用该
+校验链，不新增描述字段、版本、内核或 PP。除法、一般函数、非整数算术及 PG 一元
+运算参数不由此放行；原词法 owner、阶段、左前缀和更早完整层限制继续递归检查。
+
+计算复用现有标准 Add/Subtract/Multiply 与 DuckDB 绑定定义。INTEGER 运算先在
+实际 INTEGER 域求值，后置 BIGINT provider 转换，不能先扩宽两个操作数来掩盖
+中间溢出；BIGINT 同样保原生检查。NULL 保原运算传播。冻结 FROM 控制仍由原生
+常量求值后构造既有 Range；行参数及前层槽保持真实 TABLE/Generate 输入，
+不给未消费的行提前求值，也不在 C++ 解释表达式。元数据桥既有 TryEvaluateScalar
+失败不能成为安全基数证明；零步长、空输入与错误求值仍沿原入口，不增加执行资格。
+
+上游依据为 PG REL_17_4 `int.c::int4pl/int4mi/int4mul` 与 int4 回归的 INT_MIN
+溢出案例；Spark 4.0.1 固定 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的
+Generate 字段/子计划合同；DuckDB 2.0.0 `function/scalar/operator/arithmetic.cpp`
+及 add/subtract/multiply.hpp 的 checked 运算与同型返回定义，
+`test_arithmetic_aliases.test`、`test_type_resolution.test` 的 NULL/混合整型用例。
+采用成熟原生机制，PG 仅界定解析来源，实际计算语义归 DuckDB；没有逐函数 C++ 替代。
+
+断言源码覆盖两种根类型/三运算/四阶段、原运算在转换下方、固定控制基数 5/1/6、
+NULL 与 INTEGER 溢出、更早层 padding 字段、非法 Boolean/arity/越界引用、ABI
+缓存运算符变化、PG 函数与派生形状等价、ordinal/并行输入和 generic/custom
+Bind/Describe。依用户要求未编译、准备依赖、运行任何测试或 SQL；本项仅源码及
+静态审查，不是运行验收。一般函数/完整参数域和执行继续归 LP-BOUND-02/03/07/10。
+
 <a id="bound-projectset-layers-proposal"></a>
 #### Generate：嵌套和跨阶段整数 target SRF（LP-BOUND-103，源码已写入，未运行）
 
@@ -2654,7 +2683,7 @@ block 保首 project_set，追加有序 additional_project_sets；每层仍用�
 写该数组长度，无版本选择或旧布局解释。阶段非递减，最多 32 层、合计 32 个函数。
 既有 marker 槽按层及层内顺序展开，参数只能引用更早完整层、合法行/祖先捕获和
 原 INTEGER/BIGINT 纯条件/无损转换 grammar。自引用、同层互引、未来槽、跨 owner、
-阶段顺序、类型和预算错误拒绝；不扩大其它函数族或一般参数算术。
+阶段顺序、类型和预算错误拒绝；不扩大其它函数族；后继限定整数参数加减乘见 LP-BOUND-104。
 
 PG REL_17_4 的 tlist.c::split_pathtarget_at_srfs / split_pathtarget_walker /
 add_sp_item_to_pathtarget 是分层及 sortgroupref 身份依据；同时核读 planner.c
@@ -3981,7 +4010,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | 编号 | 分类 / 缺口所在层 | 真实缺口与源码依据 | 最小下一单元及完成条件 |
 |---|---|---|---|
 | LP-BOUND-01 | 未实现目标；adapter | 非直接 Boolean testexpr 已接 LP-BOUND-44；无相关单列有序直接比较已接 LP-BOUND-59（下游拒绝）；同类型 total 叶子的 =ALL / <>ANY 见 LP-BOUND-79，原生证明的计算左值见 LP-BOUND-86，相关有序 total 左值见 LP-BOUND-87，原生 total 混合比较转换见 LP-BOUND-88；其它直接量词及完整 owner/volatile/嵌套组合未闭合 | 先核标准 SubqueryExpression/Join 组合，再接完整 testexpr、量词、空集与 NULL 语义；不提前做 PP |
-| LP-BOUND-02 | 部分接线；限定整数分层已接，一般函数/参数仍缺 | 单 ProjectSet 的内部 provider 和四阶段/marker/INTEGER Cast 见 LP-BOUND-92/93，行参数见 LP-BOUND-97，同层同阶段并行项见 LP-BOUND-100；非 ordinal 整数 ROWS FROM 见 LP-BOUND-101；公开组合 ordinal 见 LP-BOUND-102；嵌套/跨阶段整数 target 后继见 LP-BOUND-103，运行未验；一般函数/参数仍拒绝，运行未验 | 限定整数层级描述见 LP-BOUND-103；不以多层笛卡尔 Generate 代替同层 zip；不扩 PP |
+| LP-BOUND-02 | 部分接线；限定整数分层已接，一般函数/参数仍缺 | 单 ProjectSet 的内部 provider 和四阶段/marker/INTEGER Cast 见 LP-BOUND-92/93，行参数见 LP-BOUND-97，同层同阶段并行项见 LP-BOUND-100；非 ordinal 整数 ROWS FROM 见 LP-BOUND-101；公开组合 ordinal 见 LP-BOUND-102；嵌套/跨阶段整数 target 后继见 LP-BOUND-103，运行未验；限定加减乘见 LP-BOUND-104；其它函数/参数仍拒绝，运行未验 | 限定整数层级描述见 LP-BOUND-103；不以多层笛卡尔 Generate 代替同层 zip；不扩 PP |
 | LP-BOUND-03 | 部分接线；adapter/作用域 | v24 派生子查询/复合右树和嵌套捕获见 LP-BOUND-27，普通 lateral VALUES SQL 的内部相关行见 LP-BOUND-31；单整数函数见 LP-BOUND-98、ordinality 见 LP-BOUND-99、非 ordinal 整数 ROWS FROM 见 LP-BOUND-101，其余函数仍拒绝，直接带标记 RTE_VALUES 不纳入普通 SELECT 缺口 | 继续补同一标准 LateralJoin 的函数域、完整表达式及降低证据，不把当前接线写成全域执行完成 |
 | LP-BOUND-04 | 部分接线；动态 WITH TIES 与执行仍缺 | 冻结 BIGINT 见 LP-BOUND-24，一般表达式的 v25/标准 Limit/Offset 见 LP-BOUND-94 | 保留动态 peer/rank 边界与初始化/PP 门禁，单遍 Resolver 和完整表达式/类型域未扩 |
 | LP-BOUND-05 | BERNOULLI LP 已接；其它方法与执行未接 | v27/pinned PG 解析回调/标准 Sample 见 LP-BOUND-96；SYSTEM 不冒充行采样 | [来源控制与拒绝边界](#bound-sample-admission)；不扩 PP，运行未验 |
@@ -3992,6 +4021,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-92 | 内部准备已接；标准 Generate 的整数 provider，运行未验 | 三个 traced BIGINT 孩子、固定原生 in-out 身份、分析/Before 准入与 After 拒绝；不扩公共描述/PP | traits/schema/身份/作用域/NULL与零步长/极值/换子/错误拒绝断言源码已补，未运行；ProjectSet 接线见 LP-BOUND-93，执行仍未接 |
 | LP-BOUND-93 | 已接线；单整数 ProjectSet，运行未验 | 四阶段标准 Generate、真实 INTEGER Cast、marker/分组 NULL 性与 AfterOrder 物化键；不扩协议/PP | 四阶段/排序/窗口/分组/切片/拒绝断言源码已补，未运行；行参数后续见 LP-BOUND-97；单整数函数后继见 LP-BOUND-98；多 SRF/其它函数与执行仍未接 |
 | LP-BOUND-94 | 已接线；v25 一般 LIMIT/OFFSET，运行未验 | owned 表达式/ABI/codec/签名、原生 count profile、标准节点和未知统计；不扩 PP | NULL/算术/独立子查询/身份/作用域/旧版/拒绝断言源码已补，未运行；动态 WITH TIES 与执行未接 |
+| LP-BOUND-104 | 源码已接；Generate 参数整数加减乘，运行未验 | PG/owned 共用整数二元准入，复用标准 Add/Subtract/Multiply 与实际类型后置转换；固定/行/前层 SRF、ordinal/并行入口沿原作用域，不扩 PP | codec/ABI/cache/分析/LP/PG 描述断言源码已补，未编译或运行；除法/一般函数/完整类型域与执行仍未接 |
 | LP-BOUND-103 | 源码已接；嵌套与跨阶段整数 target SRF，运行未验 | 当前单布局有序层/ABI/cache，PG 按可用表达式与深度导出，逐层标准 Generate 与同层 zip，真实跨 GROUP 字段，AfterOrder 键只物化一次；不扩 PP | codec/ABI/分析/LP/PG 描述及缓存断言源码已补，未编译或运行；通用函数、完整参数域与执行仍未接 |
 | LP-BOUND-102 | 已接线；v31 多函数输入统一 ordinality，运行未验 | 原 PG RTE/逐项输入数组与前缀校验，标准 Generate/FullOuter/Coalesce 的真实位置末列；保守 NULL 注释、不扩 PP | codec/ABI/签名/分析/LP/PG 描述及逐函数 ACL 断言源码已补，未运行；完整参数/函数、嵌套/多阶段及执行仍未接 |
 | LP-BOUND-101 | 已接线；非 ordinal 整数 ROWS FROM，运行未验 | 多函数 RTE 规范化为同阶段派生 ProjectSet，复用 v30/标准并行 Generate 组合和原 LATERAL/权限身份；无新增协议/PP | 描述等价、别名/LEFT/捕获、generic/custom Bind/Describe、双 builtin ACL 及拒绝断言源码已补，未运行；公开 ordinal 后继见 LP-BOUND-102，一般函数与执行未接 |

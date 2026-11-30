@@ -37,6 +37,13 @@ inline NativeQuery row_project_set_query_fixture(NativeQueryProjectSetPhase phas
     block.projections={{"v",series}};block.output_schema={{1,"v",type,false}};
     return query;
 }
+inline NativeQuery arithmetic_project_set_query_fixture(ExpressionKind kind,
+        NativeQueryProjectSetPhase phase=NativeQueryProjectSetPhase::AfterWindow,DataType type={TypeKind::BigInt}) {
+    auto query=row_project_set_query_fixture(phase,type);auto &generator=query.native_blocks[0].project_set->generator;
+    auto one=std::make_shared<BoundExpression>(*integer_expression(1));one->type=type;
+    BoundExpression arithmetic{kind,type,true};arithmetic.children={generator.end,one};
+    generator.end=std::make_shared<const BoundExpression>(arithmetic);return query;
+}
 inline NativeQuery parallel_project_set_query_fixture(NativeQueryProjectSetPhase phase=NativeQueryProjectSetPhase::AfterWindow) {
     auto query=row_project_set_query_fixture(phase,{TypeKind::Integer});
     auto &block=query.native_blocks[0];

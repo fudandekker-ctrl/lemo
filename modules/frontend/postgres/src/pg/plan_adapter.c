@@ -158,11 +158,13 @@ static bool integer_series_argument(Node *node,bool row_arguments) {
     if(IsA(node,BooleanTest))return integer_series_argument((Node *)((BooleanTest *)node)->arg,row_arguments);
     if(IsA(node,CaseTestExpr))return true;
     if(IsA(node,BoolExpr)){foreach(cell,((BoolExpr *)node)->args)if(!integer_series_argument(lfirst(cell),row_arguments))return false;return true;}
-    if(IsA(node,OpExpr)){OpExpr *op=(OpExpr *)node;char *name=get_opname(op->opno);
-        if(!name || get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE || list_length(op->args)!=2 ||
-           (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=")))return false;
+    if(IsA(node,OpExpr)){OpExpr *op=(OpExpr *)node;char *name=get_opname(op->opno);Oid function=get_opcode(op->opno);
+        if(!name || get_func_namespace(function)!=PG_CATALOG_NAMESPACE || list_length(op->args)!=2)return false;
+        bool arithmetic=!strcmp(name,"+") || !strcmp(name,"-") || !strcmp(name,"*");
+        if(arithmetic){Oid type=exprType(node);if((type!=INT2OID && type!=INT4OID && type!=INT8OID) || !func_strict(function))return false;}
+        else if(strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">="))return false;
         foreach(cell,op->args){Node *argument=lfirst(cell);Oid type=exprType(argument);
-            if((type!=INT2OID && type!=INT4OID && type!=INT8OID && type!=BOOLOID) || !integer_series_argument(argument,row_arguments))return false;
+            if((type!=INT2OID && type!=INT4OID && type!=INT8OID && (arithmetic || type!=BOOLOID)) || !integer_series_argument(argument,row_arguments))return false;
         }return true;
     }
 

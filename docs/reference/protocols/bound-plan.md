@@ -105,7 +105,9 @@ IntegerSeries、lateral=true、generator.ordinality=true 表示关联函数输�
 ProjectSet 的 start/end/step 可以包含行 Column 或合法 outer-reference。
 根参数仍须匹配 INTEGER/BIGINT，内部复用既有纯条件/比较/无损 Cast
 语法。范围与列身份校验沿当前 query、lexical owner 和实际 LP 阶段可见字段；
-aggregate/window/subquery 及未认证算术不能进入参数；更早层 SRF 通过显式槽引用。
+aggregate/window/subquery 及未准入算术不能进入参数；更早层 SRF 通过显式槽引用。
+整数二元加减乘复用已有 expression，类型/作用域与未运行边界见
+[LP-BOUND-104](../planning-kernel.md#bound-generator-integer-arithmetic)，不新增字段。
 
 只有 ProjectSet 进入行模式，FROM IntegerSeries 参数仍固定；缓存签名沿已有
 完整 generator 参数结构，不能把列来源/字段/捕获/phase 改变当参数值更新。

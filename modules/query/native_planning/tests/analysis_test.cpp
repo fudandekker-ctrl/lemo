@@ -96,6 +96,13 @@ void parallel_ordinal_input_analysis() {
         require(result.fields.size()==5 && result.fields[1].type.kernel_type=="INTEGER" && result.fields[2].type.kernel_type=="BIGINT" && result.fields.back().type.kernel_type=="BIGINT","parallel ordinal input binds each value and one combined BIGINT position");
     }
 }
+void arithmetic_project_set_analysis() {
+    for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply})
+        for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}){
+            auto query=test::arithmetic_project_set_query_fixture(kind,NativeQueryProjectSetPhase::AfterWindow,type);query.native_analysis_only=true;
+            require(analyze_native_query({query},{}).fields[0].type.kernel_type==(type.kind==TypeKind::Integer?"INTEGER":"BIGINT"),"integer control arithmetic keeps the generator result domain");
+        }
+}
 void layered_project_set_analysis() {
     for(bool parallel:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}){
         auto query=test::layered_project_set_query_fixture(parallel,type);query.native_analysis_only=true;
@@ -873,4 +880,4 @@ void contracts() {
     fails([&]{(void)analyze_native_query(conflict,{});},"semantic mismatch");
 }
 }
-int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();parallel_ordinal_input_analysis();layered_project_set_analysis();parallel_project_set_analysis();ordinal_lateral_analysis();row_project_set_analysis();sample_analysis();expression_slice_analysis();recursive_cte_analysis();lateral_analysis();text_length_analysis();concat_analysis();like_analysis();substring_analysis();nullif_analysis();least_analysis();greatest_analysis();ascii_analysis();chr_analysis();floor_analysis();ceil_analysis();sign_analysis();sqrt_analysis();cbrt_analysis();exp_analysis();round_analysis();round_control_analysis();ln_analysis();log10_analysis();logarithm_analysis();power_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(int argc,char **argv) {try {if(argc==2 && std::string(argv[1])=="--shared-runtime"){shared_runtime_contracts();std::cout<<"PASS shared runtime identity, configuration, connection and failure isolation\n";return 0;}require(argc==1,"unknown analysis test arguments");zero_column_analysis();parallel_ordinal_input_analysis();arithmetic_project_set_analysis();layered_project_set_analysis();parallel_project_set_analysis();ordinal_lateral_analysis();row_project_set_analysis();sample_analysis();expression_slice_analysis();recursive_cte_analysis();lateral_analysis();text_length_analysis();concat_analysis();like_analysis();substring_analysis();nullif_analysis();least_analysis();greatest_analysis();ascii_analysis();chr_analysis();floor_analysis();ceil_analysis();sign_analysis();sqrt_analysis();cbrt_analysis();exp_analysis();round_analysis();round_control_analysis();ln_analysis();log10_analysis();logarithm_analysis();power_analysis();count_tuple_key_contracts();contracts();ties_contracts();shared_runtime_contracts();std::cout<<"PASS native Binder analysis, observer identity and opaque types\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

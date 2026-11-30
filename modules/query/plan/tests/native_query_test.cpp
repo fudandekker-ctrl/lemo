@@ -41,6 +41,17 @@ int main(){
             const auto wire=encode_native_query(query);
             check(encode_native_query(decode_native_query(wire))==wire); // Local SRF slots are not lexical capture depths.
         }
+        for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply})
+            for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}){
+                const auto query=test::arithmetic_project_set_query_fixture(kind,NativeQueryProjectSetPhase::AfterWindow,type);
+                const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
+                check(decoded.native_blocks[0].project_set->generator.end->kind==kind && encode_native_query(decoded)==wire);
+                auto fixed=query;fixed.native_blocks[0].project_set->generator.end=fixed.native_blocks[0].project_set->generator.start;
+                check(!native_generator_has_row_arguments(fixed.native_blocks[0].project_set->generator));
+                auto invalid=query;auto arithmetic=std::make_shared<BoundExpression>(*invalid.native_blocks[0].project_set->generator.end);arithmetic->children[1]=null_expression({TypeKind::Boolean});invalid.native_blocks[0].project_set->generator.end=arithmetic;rejects([&]{encode_native_query(invalid);});
+                auto malformed=query;arithmetic=std::make_shared<BoundExpression>(*malformed.native_blocks[0].project_set->generator.end);arithmetic->children.pop_back();malformed.native_blocks[0].project_set->generator.end=arithmetic;rejects([&]{encode_native_query(malformed);});
+                auto outside=query;arithmetic=std::make_shared<BoundExpression>(*outside.native_blocks[0].project_set->generator.end);auto column=std::make_shared<BoundExpression>(*arithmetic->children[0]);column->relation_id=2;arithmetic->children[0]=column;outside.native_blocks[0].project_set->generator.end=arithmetic;rejects([&]{encode_native_query(outside);});
+            }
         for (const char *name : {"__cspark_bound_subquery", "__cspark_bound_exists",
              "__cspark_bound_mark", "__cspark_bound_mark_true", "__cspark_bound_mark_output",
              "__cspark_bound_series_value", "__cspark_bound_parameter", "__cspark_regr_pair",
@@ -79,7 +90,7 @@ int main(){
             auto fixed=query;fixed.native_blocks[0].project_set->generator.end=integer_expression(2);check(decode_native_query(encode_native_query(fixed)).native_blocks[0].project_set->generator.end->integer==2);
             auto invalid=query;auto missing=std::make_shared<BoundExpression>(*invalid.native_blocks[0].project_set->generator.end);missing->relation_id=2;
             invalid.native_blocks[0].project_set->generator.end=missing;rejects([&]{encode_native_query(invalid);});
-            auto arithmetic=query;arithmetic.native_blocks[0].project_set->generator.end=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));rejects([&]{encode_native_query(arithmetic);});
+            auto arithmetic=query;arithmetic.native_blocks[0].project_set->generator.end=arithmetic_expression(ExpressionKind::Divide,test::query_column(query,1,"k"),integer_expression(1));rejects([&]{encode_native_query(arithmetic);});
             auto analysis=query;analysis.native_analysis_only=true;check(current_layout_roundtrips(decode_native_analysis(encode_native_analysis({analysis})).query));
             auto sampled=query;sampled.native_blocks[0].inputs[0].sample=NativeQuerySample{integer_expression(25),{}};check(decode_native_query(encode_native_query(sampled)).native_blocks[0].inputs[0].sample.has_value());
             auto from=query;from.native_blocks[0].inputs[0].source=0;from.native_blocks[0].inputs[0].kind=NativeQueryInputKind::IntegerSeries;
