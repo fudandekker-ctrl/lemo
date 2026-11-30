@@ -4070,7 +4070,7 @@ Binder::MoveCorrelatedExpressions/MergeCorrelatedColumns，以及 range_function
 prepjointree.c::preprocess_function_rtes 和 rangefuncs.sql 的 ordinality 合同已核读；
 不迁入其 executor 或函数求值。没有新 PP/Task，现有 analysis-only 和 After 拒绝保持。
 
-新增完整父图的单/多函数、INTEGER/BIGINT、LEFT、局部+祖先同名字段、codec/Describe/
+新增完整父图的一至三层深度、单/多函数、INTEGER/BIGINT、LEFT、局部+祖先同名字段、codec/Describe/
 实际捕获身份断言源码，以及非法父层 self、RIGHT/FULL、缺 LATERAL 的拒绝断言。
 PG 原祖先拒绝例改为描述准入，另加局部/祖先混合与多函数输入；未编译、准备依赖、
 运行测试或 SQL。任意 SRF/类型、其它参数域及执行仍归 LP-BOUND-02/03/07/10。

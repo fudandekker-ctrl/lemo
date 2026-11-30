@@ -134,8 +134,8 @@ void parallel_project_set_analysis() {
     }
 }
 void ordinal_lateral_analysis() {
-    for(bool parallel:{false,true})for(bool left:{false,true}) {
-        auto query=test::ancestor_ordinal_query_fixture(parallel,left);query.native_analysis_only=true;
+    for(unsigned depth:{1u,2u,3u})for(bool parallel:{false,true})for(bool left:{false,true}) {
+        auto query=test::ancestor_ordinal_query_fixture(parallel,left,{TypeKind::BigInt},depth);query.native_analysis_only=true;
         const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis({query})),{});
         require(result.fields.size()==(parallel?5u:3u) && result.fields.back().type.kernel_type=="BIGINT",
             "ancestor ordinal function arguments bind through their original lexical parent");

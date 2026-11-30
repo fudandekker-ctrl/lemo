@@ -6996,6 +6996,7 @@ print(json.dumps(result))
                     assert wire.startswith('LEMO_NATIVE_QUERY ') and 'input_kind 2' in wire and 'input_lateral 1' in wire and 'input_generator 1' in wire,(sql,wire)
                 ancestor_ordinal="SELECT s.v FROM business.items a CROSS JOIN LATERAL (SELECT x.v FROM LATERAL generate_series(1,a.id) WITH ORDINALITY x(v,n)) s"
                 ancestor_ordinal_forms=[ancestor_ordinal,
+                    "SELECT s.v,s.n FROM business.items a CROSS JOIN LATERAL (SELECT t.v,t.n FROM LATERAL (SELECT x.v,x.n FROM LATERAL generate_series(1,a.id) WITH ORDINALITY x(v,n)) t) s",
                     "SELECT s.v,s.n FROM business.items a CROSS JOIN LATERAL (SELECT x.v,x.n FROM business.items b CROSS JOIN LATERAL generate_series(1,COALESCE(a.id,0)+b.id) WITH ORDINALITY x(v,n)) s",
                     "SELECT s.v,s.w,s.n FROM business.items a LEFT JOIN LATERAL (SELECT x.v,x.w,x.n FROM business.items b CROSS JOIN LATERAL ROWS FROM(generate_series(1,a.id+b.id),generate_series(10::bigint,a.id::bigint)) WITH ORDINALITY x(v,w,n)) s ON true",
                 ]

@@ -138,6 +138,10 @@ int main(){
             auto fixed=query;auto number=std::make_shared<BoundExpression>(*integer_expression(3));number->type=type;fixed.native_blocks[0].inputs[1].generator->end=number;fixed.native_blocks[0].inputs[1].lateral=false;
             check(current_layout_roundtrips(decode_native_query(encode_native_query(fixed)))); // Existing independent ordinal input remains legal.
         }
+        for(unsigned depth:{2u,3u})for(bool parallel:{false,true}) {
+            const auto query=test::ancestor_ordinal_query_fixture(parallel,false,{TypeKind::BigInt},depth);
+            const auto wire=encode_native_query(query);check(encode_native_query(decode_native_query(wire))==wire);
+        }
         for(bool parallel:{false,true})for(bool left:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}) {
             const auto query=test::ancestor_ordinal_query_fixture(parallel,left,type);
             const auto wire=encode_native_query(query);check(encode_native_query(decode_native_query(wire))==wire);

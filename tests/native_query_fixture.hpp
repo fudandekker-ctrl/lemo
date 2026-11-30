@@ -118,7 +118,7 @@ inline NativeQuery parallel_ordinal_input_query_fixture(bool left=false,bool lat
 }
 // Raw ordinal generators in a derived LATERAL keep two independent scopes:
 // direct columns use the current prefix; outer markers use the real parent.
-inline NativeQuery ancestor_ordinal_query_fixture(bool parallel=false,bool left=false,DataType type={TypeKind::BigInt}) {
+inline NativeQuery ancestor_ordinal_query_fixture(bool parallel=false,bool left=false,DataType type={TypeKind::BigInt},unsigned depth=1) {
     auto query=parallel?parallel_ordinal_input_query_fixture(left,true):ordinal_lateral_query_fixture(left,type);
     auto &nested=query.native_blocks[0];nested.parent=2;
     NativeQueryBlock owner;owner.inputs.push_back(nested.inputs[0]);
@@ -126,7 +126,7 @@ inline NativeQuery ancestor_ordinal_query_fixture(bool parallel=false,bool left=
     owner.inputs.push_back(derived);owner.joins=nested.joins;owner.join_root=nested.join_root;
     const auto ancestor=bind_column(1,owner.inputs[0].alias,owner.inputs[0].schema,"k");
     BoundExpression outer{ExpressionKind::Scalar,ancestor->type,ancestor->nullable};
-    outer.name="__cspark_native_outer_ref";outer.integer=1;outer.children={ancestor};
+    outer.name="__cspark_native_outer_ref";outer.integer=depth;outer.children={ancestor};
     const Expression capture=std::make_shared<const BoundExpression>(outer);
     for(size_t i=0;i<nested.inputs[1].series_size();++i) {
         auto &generator=i?nested.inputs[1].additional_generators[i-1]:*nested.inputs[1].generator;
@@ -138,6 +138,16 @@ inline NativeQuery ancestor_ordinal_query_fixture(bool parallel=false,bool left=
         owner.output_schema.push_back(field);
     }
     query.native_blocks.push_back(std::move(owner));query.native_root=2;
+    for(unsigned level=1;level<depth;++level) {
+        const auto child_id=uint32_t(query.native_blocks.size());
+        auto &child=query.native_blocks.back();child.parent=child_id+1;
+        NativeQueryBlock wrapper;wrapper.inputs.push_back(child.inputs[0]);
+        NativeQueryInput input;input.query=child_id;input.alias="d";input.lateral=true;input.schema=child.output_schema;
+        wrapper.inputs.push_back(input);wrapper.joins=child.joins;wrapper.join_root=child.join_root;
+        wrapper.output_schema=child.output_schema;
+        for(const auto &field:input.schema)wrapper.projections.push_back({field.name,bind_column(2,"d",input.schema,field.name)});
+        query.native_blocks.push_back(std::move(wrapper));query.native_root=child_id+1;
+    }
     return query;
 }
 // Typed query data only. All binding, validation and planning use production APIs.
