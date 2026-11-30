@@ -1385,9 +1385,10 @@ PG 的单个 INTEGER/BIGINT target generate_series 可使用所属阶段可见�
 LP-BOUND-104。aggregate/window/subquery 参数和未准入类型仍拒绝；Boolean/SmallInt
 仅为控制语法的内部类型，根参数须匹配 INTEGER/BIGINT。
 
-当前描述直接复用 start/end/step/phase 与 outer-reference，不按能力选择版本。其他输入的
-IntegerSeries 即使与 v28 共存也不允许列参数。codec/分析准入、ABI 版本选择和
-缓存签名沿同一结构，参数字面值可以改变，来源/字段/阶段/捕获身份不能偷换。
+当前描述直接复用 start/end/step/phase 与 outer-reference，不按能力选择版本。
+普通非 lateral IntegerSeries 保固定参数；ordinal lateral 按 LP-BOUND-99 校验真实
+当前左前缀。codec/分析准入、ABI 与缓存签名沿同一结构，参数字面值可以改变，
+来源/字段/阶段/捕获身份不能偷换。
 
 实际 LP 继续使用现有 Builder::project_set/private native integer provider，
 三个真实表达式孩子在当前 child 输出域绑定并作真实 BIGINT Cast，生成结果按

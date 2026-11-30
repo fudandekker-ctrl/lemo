@@ -26,6 +26,8 @@ int main(){
             check(decoded.native_blocks[0].additional_project_sets[0].generator.end->integer==1);
             auto future=query;auto marker=std::make_shared<BoundExpression>(*future.native_blocks[0].additional_project_sets[0].generator.end);marker->integer=parallel?3:2;
             future.native_blocks[0].additional_project_sets[0].generator.end=marker;rejects([&]{encode_native_query(future);});
+            BoundExpression wrapped_future{ExpressionKind::Add,type,false};wrapped_future.children={marker,query.native_blocks[0].project_set->generator.start};
+            future.native_blocks[0].additional_project_sets[0].generator.end=std::make_shared<const BoundExpression>(wrapped_future);rejects([&]{encode_native_query(future);});
             auto orphan=query;orphan.native_blocks[0].project_set.reset();rejects([&]{encode_native_query(orphan);});
             auto order=query;order.native_blocks[0].additional_project_sets[0].phase=NativeQueryProjectSetPhase::BeforeGroup;rejects([&]{encode_native_query(order);});
             auto budget=query;budget.native_blocks[0].additional_project_sets.assign(32,*query.native_blocks[0].project_set);rejects([&]{encode_native_query(budget);});
