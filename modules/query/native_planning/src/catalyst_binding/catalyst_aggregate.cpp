@@ -992,15 +992,16 @@ catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_gro
     auto access = execution::CurrentAccess::get();
     namespace c = catalyst;
     if (!aggregate || !aggregate->resolved()) throw std::invalid_argument("Native grouping preparation requires a resolved Aggregate");
+    const auto aggregate_outputs = aggregate->aggregate_expressions();
     if (aggregate->grouping_expressions().empty() &&
-            std::none_of(aggregate->aggregate_expressions().begin(), aggregate->aggregate_expressions().end(),
+            std::none_of(aggregate_outputs.begin(), aggregate_outputs.end(),
                 [](const auto &result) { return c::AggregateExpression::contains_aggregate(*result); })) {
         // DuckDB 2.0.0 RemoveUnusedColumns retains COUNT(*) when a global
         // aggregate loses all functions. Do the same after Catalyst column
         // pruning, before AggUtils constructs the actual Partial/Final pair.
         // The strategy restores the original public output with a Project;
         // native COUNT owns initialization, state transport and finalization.
-        c::Aggregate::AggregateList outputs(aggregate->aggregate_expressions().begin(), aggregate->aggregate_expressions().end());
+        auto outputs = aggregate_outputs;
         outputs.push_back(c::NodeFactory<c::Alias>::make(access,
             bind_native_count_star(connection)->to_aggregate_expression(), "_native_global_row_count"));
         auto prepared = c::NodeFactory<c::Aggregate>::make(access, c::Expression::Children{},

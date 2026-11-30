@@ -851,6 +851,39 @@ Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descrip
     Built result{std::move(execution),false,runtime,true,false,empty};result.expanded=descriptor?6:5;result.grouping=with_grouping;result.grouping_syntax=grouping_syntax;return result;
 }
 // The production chain is compiled here; SQL is only the independent oracle.
+void check_global_grouping_preparation() {
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        auto runtime = NativePlanningRuntime::create_native_safe();
+        d::Connection connection(runtime->database());
+        const auto first = make<c::AttributeReference>("first", d::LogicalType::BIGINT);
+        const auto second = make<c::AttributeReference>("second", d::LogicalType::BIGINT);
+        const auto third = make<c::AttributeReference>("third", d::LogicalType::BIGINT);
+        const auto input = make<c::LocalRelation>(c::LogicalPlan::Attributes{first, second, third});
+        for (const auto &outputs : {c::Aggregate::AggregateList{}, c::Aggregate::AggregateList{first, second, third}}) {
+            const auto original = make<c::Aggregate>(c::Expression::Children{}, outputs, input);
+            const auto prepared = prepare_native_aggregate_grouping(connection, original);
+            const auto actual = prepared->aggregate_expressions();
+            check(prepared->child() == input && prepared->grouping_expressions().empty() &&
+                actual.size() == outputs.size() + 1, "pruned global Aggregate must retain its domain and add one native count");
+            for (size_t i = 0; i < outputs.size(); ++i)
+                check(actual[i] == outputs[i], "global Aggregate preparation changed an existing output identity");
+            const auto alias = cast<c::Alias>(actual.back());
+            const auto count = alias ? cast<c::AggregateExpression>(alias->child()) : Borrow<c::AggregateExpression>{};
+            check(count && native_count_role(*count->aggregate_function()) == NativeCountRole::Star,
+                "pruned global Aggregate requires the qualified native COUNT(*) fallback");
+        }
+        const auto count = make<c::Alias>(bind_native_count_star(connection)->to_aggregate_expression(), "count");
+        const auto ordinary = make<c::Aggregate>(c::Expression::Children{}, c::Aggregate::AggregateList{count}, input);
+        check(prepare_native_aggregate_grouping(connection, ordinary) == ordinary,
+            "an existing global aggregate function must not receive a second fallback");
+        const auto grouped = make<c::Aggregate>(c::Expression::Children{first}, c::Aggregate::AggregateList{first}, input);
+        check(prepare_native_aggregate_grouping(connection, grouped) == grouped,
+            "a direct BIGINT grouping key must not acquire the global fallback");
+    });
+    host.collect();
+    host.close();
+}
 void check_grouping_representative_proofs(d::Connection &con) {
     const auto k=make<c::AttributeReference>("k",d::LogicalType::VARCHAR);
     const auto k_input=make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
@@ -1066,6 +1099,7 @@ std::string oracle_sql(const std::string &source,bool grouped,bool projected,boo
     if(grouped)sql+=composite?" GROUP BY key,grouping_id":" GROUP BY key";return sql;
 }
 void run(const Directory &directory) {
+    check_global_grouping_preparation();
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
     oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,10),(1,NULL),(2,NULL),(2,NULL))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
