@@ -13,6 +13,7 @@
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/columnar.hpp"
 #include "lemo/execution/debug/debug_metric_lease.hpp"
+#include "lemo/execution/debug/debug_column_metrics.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
@@ -2570,6 +2571,64 @@ void debug_metric_lease_definition(Borrow<Session> session) {
     check(!retained.expired() && holder->count()->value() == 3, "counter object retention is independent of the transient Context handle");
 }
 
+void debug_column_metrics_definition(Borrow<Session> session) {
+    using Scope = e::debug::detail::ColumnMetricsScope;
+    using Column = e::debug::DebugColumnMetrics;
+    using Array = e::debug::DebugColumnStatsArray;
+    auto other = make<Session>(session->native_rdd_backend());
+    const auto baseline = session->spark_context_calls;
+    auto scope = make<Scope>(session), same_session_other_outer = make<Scope>(session);
+    check(scope != same_session_other_outer && session->spark_context_calls == baseline,
+        "implicit outer identity is distinct per scope, even under the same Session; scope capture does not register");
+    auto first = make<Column>(scope), sibling = make<Column>(scope), different_outer = make<Column>(same_session_other_outer);
+    check(session->spark_context_calls == baseline + 3 && first != sibling && *first == *sibling && *first != *different_outer &&
+        first->hash_code() == sibling->hash_code() && first->element_types()->id() != sibling->element_types()->id(),
+        "zero-case equality is owner-relative, excludes eager cells, and each constructor registers an independent actual set");
+    check(first->product_arity() == 0 && first->product_prefix() == "ColumnMetrics" && first->to_string() == "ColumnMetrics()",
+        "ColumnMetrics has no explicit case fields despite its implicit outer and eager member");
+    rejects<std::out_of_range>([&] { first->product_element(0); });
+    rejects<std::out_of_range>([&] { first->product_element(-1); });
+    first->element_types()->add(std::string("java.lang.Long"));
+    Borrow<Column> copied;
+    const auto before_copy = session->spark_context_calls;
+    {
+        auto active = other->activate_query();
+        copied = first->copy();
+        check(e::QueryExecutionSession::active_session() == other, "inner case copy does not activate another Session scope");
+    }
+    check(copied != first && *copied == *first && copied->element_types()->is_zero() && !first->element_types()->is_zero() &&
+        session->spark_context_calls == before_copy + 1 && other->spark_context_calls == 0,
+        "ColumnMetrics.copy uses the original implicit outer and initializes new empty cells, unlike SetAccumulator.copy");
+    auto before_array = session->spark_context_calls;
+    auto array = make<Array>(3, scope);
+    check(array->size() == 3 && session->spark_context_calls == before_array + 3 && array->get(0) != array->get(1) &&
+        *array->get(0) == *array->get(1), "Array.fill evaluates a new registered ColumnMetrics for each slot");
+    auto same_array_alias = array;
+    auto cloned = array->clone_array();
+    check(cloned != array && *cloned != *array && cloned->size() == array->size() && cloned->get(0) == array->get(0) &&
+        session->spark_context_calls == before_array + 3, "array clone has new identity, copies references and registers no metric");
+    auto original_cell = array->get(0);
+    original_cell->element_types()->add(std::string("shared"));
+    check(cloned->get(0)->element_types()->value()->contains(std::string("shared")), "shallow clone observes same cell mutations");
+    array->set(0, sibling); array->set(1, {});
+    check(same_array_alias->get(0) == sibling && !same_array_alias->get(1) && cloned->get(0) == original_cell && cloned->get(1),
+        "array aliases see slot replacement and null while shallow clone retains its original slot references");
+    rejects<std::out_of_range>([&] { array->get(-1); });
+    rejects<std::out_of_range>([&] { array->set(3, first); });
+    auto empty = make<Array>(0, scope);
+    check(empty->size() == 0 && empty->snapshot().empty() && session->spark_context_calls == before_array + 3,
+        "empty array evaluates no ColumnMetrics body");
+    auto negative = make<Array>(-1, Scope::Ptr{});
+    check(negative->size() == 0 && negative != empty && session->spark_context_calls == before_array + 3,
+        "Scala Array.fill for negative size returns fresh empty without evaluating the missing outer element constructor");
+    auto absent = make<Scope>(e::QueryExecutionSession::Ptr{});
+    rejects<std::logic_error>([&] { make<Column>(absent); });
+    session->fail_context = true;
+    rejects<std::runtime_error>([&] { first->copy(); });
+    session->fail_context = false;
+    check(first->element_types()->value()->contains(std::string("java.lang.Long")), "failed eager copy does not mutate original metric state");
+}
+
 void sample_metrics_definition(Borrow<Session> session) {
     using Sample = e::SampleExec;
     auto access = e::CurrentAccess::get();
@@ -2759,6 +2818,7 @@ void contracts(){
     columnar_to_row_metrics_definition(session);
     copy_context_guard_definition(session);
     debug_metric_lease_definition(session);
+    debug_column_metrics_definition(session);
     atomic_replace_table_as_select_definition(session);
     replace_table_as_select_definition(session);
     atomic_create_table_as_select_definition(session);

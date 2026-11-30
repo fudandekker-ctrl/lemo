@@ -2803,4 +2803,21 @@ HiveScriptTransformationWriterThread、HiveScriptIOSchema/HiveInspectors 的运�
 
 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增实际 planning-heap holder，将两个 qualified lease 放入 PlanningFields/Trace；使用原真实 Session/backend/SparkContext 夹具，核对原始实际注册身份、空名称/false 标记、初始值、普通 internal/metadata 标记、live 更新、nullable 成员、lease copy 与 fresh factory 的不同身份，以及无默认/无外部 pointer 构造资格。C++ 未编译/未运行，释放本地 Context handle 的断言只证明 holder 仍持有 counter，不证明 Session/服务整体生命周期已测试。
 
-**DebugExec 整体仍未完成**：构造顺序必须先 tupleCount，再分别读取 child.output 大小并构造每个 ColumnMetrics；ColumnMetrics 的隐含外部实例、零字段 case 语义与数组可变引用身份、节点的全部 codegen/列式/广播/输出接口尚未补齐。此 lease 的普通值复制不等于源 ColumnMetrics.copy 或 DebugExec.copy；未来节点复制必须按源重新注册对应新计数器，不能复用原 cells。dumpStats/类型采集、失败/取消/恢复与真实执行/Task transport 都未支持。静态检查及独立源码审查的范围单列交付；本轮不关闭 Debug、Sort 资源/V2/渲染待决或四个自定义 PP 替换。
+**DebugExec 整体仍未完成**：构造顺序必须先 tupleCount，再分别读取 child.output 大小并构造每个 ColumnMetrics；ColumnMetrics 的隐含外部实例、零字段 case 语义与数组可变引用身份已由[下一前置增量](#debug-column-metrics-definition)补独立定义；它们还未组装进 DebugExec，节点全部 codegen/列式/广播/输出接口仍未补齐。此 lease 的普通值复制不等于源 ColumnMetrics.copy 或 DebugExec.copy；未来节点复制必须按源重新注册对应新计数器，不能复用原 cells。dumpStats/类型采集、失败/取消/恢复与真实执行/Task transport 都未支持。静态检查及独立源码审查的范围单列交付；本轮不关闭 Debug、Sort 资源/V2/渲染待决或四个自定义 PP 替换。
+
+<a id="debug-column-metrics-definition"></a>
+### DebugExec 前置：ColumnMetrics 与固定长度引用数组
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` debug/package.scala:238–246 的内嵌零字段 case class 与 Array.fill 调用已核读。另按 Spark 使用的 Scala 2.13.16 核读 SyntheticMethods.scala 的 thatTest/equalsCaseClassMethod、Unapplies.scala 的 caseClassCopyMethod、ExplicitOuter.scala 的外部参数生成，以及 Array.scala 的 empty/fill 全实现。内嵌类的相等检查不能只用普通 isInstanceOf；同一外部实例的零字段 case 值相等，不同外部实例不相等；生成的 copy 新建同一外部实例中的类，重新执行 eager 初始化。Array.fill 的参数为 by-name，每个正数槽独立求值；n<=0 返回新空数组且不求值，不能套 Java newArray 的负长度错误。均未运行 Scala/JVM oracle。
+
+[debug_column_metrics.hpp](../../modules/query/execution/include/lemo/execution/debug/debug_column_metrics.hpp)的 DebugColumnMetrics 是未来 DebugExec.ColumnMetrics 的 native 定义，尚未宣称 DebugExec 本身存在。内部 ColumnMetricsScope 是隐含 outer 的 native 适配：一份独立 managed 身份加原始 Session Member，只提供此内部类实际观察的外部身份与 sparkContext，不是第二个 PP/Session/Context，也不以 Session 相等代替外部实例相等。它使所有可能抛异常的 GC 分配与实际指标注册都在 prepare 完成，构造函数只做 noexcept 移动，无须保存半构造父对象或在 cppgc 构造内分配。未来每个 DebugExec 实例必须新建 scope；这里只构造独立前置对象，没有绑定任何真实父 PP。Source JVM 的隐式父对象布局/完整强引用保留集合没有机械复制，也未认证完整 Scala path-dependent 静态类型或反射接口。
+
+ColumnMetrics 保持零个显式 case 字段、ColumnMetrics() 诊断、零 product arity 与 productElement 越界拒绝；equal 只读取相同 scope 身份，hash 对所有无字段实例为相同 native prefix hash，和 mutable 指标内容无关（不承诺 Scala Murmur 数值逐位一致）。elementTypes 由现有 ElementTypesLease 每次在 scope 所持实际 Session/Context 中新建并注册，None 名称/false failed-values；copy 沿原 scope 再构造一套空指标，**不是**复制 SetAccumulator 的已有 membership，也不切换调用者活动 Session。缺实际 Session/Context 或 provider/注册失败明确传播，原对象不被修改；没有默认 Context 或伪指标。
+
+DebugColumnStatsArray 仅为 ColumnMetrics 的 fixed-length managed 引用数组适配，不是一个通用 Array/JVM 对象桥。只允许该具体 managed 类型或 null 的槽、Int 索引、固定长度、边界检查和原地替换；借用别名看到同一数组变化，clone_array 返回独立数组但保留原元素引用，不新增注册。该合同对应 [JLS 17 数组成员与 clone](https://docs.oracle.com/javase/specs/jls/se17/html/jls-10.html#jls-10.7)。snapshot 只是当前 owner 帧内的引用读适配，不把公开数组变成值序列；后续节点 getter 必须直接返回该数组身份。Native out_of_range/length_error 对应索引/表示域失败，不改变 Source Array.fill 的 n<=0 规则。完整 JVM 协变数组检查、任意其他元素域和序列化未移植。
+
+所有持久引用都走同一 planning heap 的 Member/PlanningFields/Trace：scope→实际 Session、ColumnMetrics→scope/封闭 Set lease、数组→各 ColumnMetrics；未放行任意 shared_ptr、跨 owner Borrow 或 callback。fill 中创建的对象沿既有当前帧 pin 机制保持存活，未增加 collector/root/跨线程入口；数组赋值仍由 owner 帧串行访问，不认证 JVM 无同步数据竞争的逐步行为或 GC 回收运行。对象仅描述运行指标，无业务行/批次、Task I/O 或第二份指标值。
+
+[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)的实际 Session/Context 夹具覆盖：同 Session 不同 outer 身份、同 outer 不同对象/计数器但 case 值相等、zero product、A/B 活动 Session 下 copy 的原 scope 注册与新空 cell、fill 多次 eager 初始化、空/负 fill 不求值、数组身份/浅克隆/live cell/槽替换/null/bounds、缺 Session/失败 copy 保留原值。断言来源为上述 Spark/Scala/JLS，C++ 未编译/未运行；不把源码断言或静态检查说成 oracle 通过。
+
+**DebugExec 仍未完成**：尚待将这些具体前置类型作为原嵌套类型/字段组装，按源先 tupleCount、再两次 child.output 大小读取和逐列初始化；必须为每个新节点重建 scope/数组/cells，并补全实际 CodegenSupport/Unary 组合、输入/生成/consume、列式/广播委托和 dumpStats 接口。运行 evaluator、类型收集、Task transport、错误/取消/恢复和生产安装不在本前置增量中，四个自定义 PP 与 Sort/V2/渲染待决均未关闭。

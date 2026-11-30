@@ -1454,3 +1454,5 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `execution/debug/set_accumulator.hpp` 属既有 `lemo_spark_execution`：源 SQL debug helper 复用 `lemo::util::AccumulatorV2`，header-only 容器引用适配不新增模块、执行阶段、规划 native qualification 或 codec；定义边界与 DebugExec 剩余范围见 [PP owner](spark-plan.md#debug-set-accumulator-definition)。
 
 `execution/debug/debug_metric_lease.hpp` 属既有 `lemo_spark_execution`，仅对精确的普通 Long/nullable-string Set counter 所有权类型提供封闭 NativeQualification；不修改 RDD accumulator、全局 registry、Context 或 Task 协议，不放行任意 shared_ptr。实际 source 依据与剩余 DebugExec 定义见 [PP owner](spark-plan.md#debug-metric-lease-definition)。
+
+`execution/debug/debug_column_metrics.hpp` 属既有 `lemo_spark_execution`，依赖已有 Session、planning heap 与闭合指标 lease；仅为 ColumnMetrics 的隐式外部身份及特定 fixed-length 引用数组提供 native 定义，不新增 PP、模块、Task/collector 入口或通用对象桥。源依据、表示差异及未组装 DebugExec 的范围见 [PP owner](spark-plan.md#debug-column-metrics-definition)。
