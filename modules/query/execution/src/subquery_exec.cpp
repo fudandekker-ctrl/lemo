@@ -54,6 +54,14 @@ PlanningBorrow<const SubqueryExec> SubqueryExec::create_for_scalar_subquery(Plan
     // cardinality-error witness without collecting an unbounded result.
     return c::NodeFactory<SubqueryExec>::make(access, std::move(name), child, 2);
 }
+// Spark basicPhysicalOperators.scala:872-878: these actions are unsupported
+// even for zero rows. Do not enter SparkPlan's backend or execute/prepare path.
+CollectedPlanResult::Ptr SubqueryExec::execute_take(int32_t) const {
+    throw c::CatalystInternalError("SubqueryExec.executeTake should never be called", origin());
+}
+CollectedPlanResult::Ptr SubqueryExec::execute_tail(int32_t) const {
+    throw c::CatalystInternalError("SubqueryExec.executeTail should never be called", origin());
+}
 SparkPlan::Ptr SubqueryExec::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("SubqueryExec child arity");
     auto access = c::CurrentAccess::get(); return c::NodeFactory<SubqueryExec>::make(access, name(), children[0], max_num_rows());

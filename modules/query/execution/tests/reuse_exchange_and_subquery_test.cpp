@@ -1,4 +1,6 @@
 #include "lemo/execution/subquery_exec.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include <limits>
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
@@ -586,6 +588,39 @@ void in_subquery_state_lifetime() {
     });
     root.reset();host.collect();check(native.expired(),"last InSubquery root releases native result and runtime backing");host.close();
 }
+// Spark basicPhysicalOperators.scala:872-878 is unconditional, unlike the
+// zero-row backend shortcut and canonical-plan guard on SparkPlan actions.
+void ordinary_subquery_rejects_bounded_actions() {
+    auto backend = make<CollectionBackend>(e::CollectedSubqueryResult::Ptr{});
+    auto original = make<e::SubqueryExec>("bounded-action", make<Plan>("child"));
+    original->bind_rdd_backend(backend);
+    auto canonical = cast<e::SubqueryExec>(original->canonicalized());
+    check(canonical && canonical->is_canonicalized_plan(), "bounded action fixture has a real canonicalized source");
+    for (PP plan : {PP(original), PP(canonical), original->clone()}) {
+        for (int32_t count : {std::numeric_limits<int32_t>::min(), -1, 0, 1, std::numeric_limits<int32_t>::max()}) {
+            for (bool tail : {false, true}) {
+                bool rejected = false;
+                try {
+                    if (tail) plan->execute_tail(count);
+                    else plan->execute_take(count);
+                } catch (const c::CatalystInternalError &error) {
+                    rejected = std::string(error.what()) == (tail ?
+                        "SubqueryExec.executeTail should never be called" :
+                        "SubqueryExec.executeTake should never be called");
+                }
+                check(rejected, "ordinary subquery rejects each bounded action before canonical/backend handling");
+            }
+        }
+    }
+    // Exercise the concrete public entry as well as virtual SparkPlan dispatch.
+    bool direct_rejected = false;
+    try { original->execute_take(0); }
+    catch (const c::CatalystInternalError &error) {
+        direct_rejected = std::string(error.what()) == "SubqueryExec.executeTake should never be called";
+    }
+    check(direct_rejected && backend->submissions == 0 && backend->collections == 0,
+        "unsupported bounded actions neither prepare nor collect the child, and never cache success");
+}
 // Spark basicPhysicalOperators.scala:784-812 and ExplainSuite formatted
 // scalar/DPP subqueries: suppress the whole subtree only for operator-ID mode.
 void subquery_tree_rendering() {
@@ -760,7 +795,7 @@ void wrapper_lifecycle_and_leaf_boundary() {
 int main() {
     try {
         lemo::test::physical::owner_run([] {
-            subquery_tree_rendering(); switches(); whole_plan_and_nested_reuse(); collision_and_invocation_scope(); adaptive_subquery_reuse(); adaptive_broadcast_placeholder(); collected_subquery_results(); in_subquery_state();
+            ordinary_subquery_rejects_bounded_actions(); subquery_tree_rendering(); switches(); whole_plan_and_nested_reuse(); collision_and_invocation_scope(); adaptive_subquery_reuse(); adaptive_broadcast_placeholder(); collected_subquery_results(); in_subquery_state();
             output_remapping(); wrapper_lifecycle_and_leaf_boundary();
         });
         adaptive_reuse_across_frames();

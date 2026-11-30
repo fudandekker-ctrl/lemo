@@ -47,6 +47,8 @@ public:
         : CollectedSubqueryExec(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     const std::string &name() const override { return fields_.get<0>(); }
     std::optional<int32_t> max_num_rows() const override { return fields_.get<1>(); }
+    CollectedPlanResult::Ptr execute_take(int32_t) const override;
+    CollectedPlanResult::Ptr execute_tail(int32_t) const override;
     std::string node_name() const override { return "Subquery"; }
     std::string arg_string(int32_t) const override { return name(); }
     std::string code_arguments() const override { return name(); }

@@ -3091,4 +3091,15 @@ hash_code 保留 signed Int32，按 [Java 17 String.hashCode 公式及 UTF-16 �
 
 此行为由实际 BaseSubqueryExec 虚分派覆盖普通 SubqueryExec、SubqueryBroadcastExec 与 ReusedSubqueryExec 等子类。只控制展示，普通 child、Reused 的 leaf 边界、JSON、结构相等、收集缓存、backend 和执行错误均不改变。[定义断言](../../modules/query/execution/tests/reuse_exchange_and_subquery_test.cpp)覆盖三种实际节点的 formatted 隐藏、普通展示及父树 sibling 保留、空列表下的提前返回、非零 depth/indent、装饰清除、异常透传和原 arity/JSON。新增 C++ 断言未编译/运行；脚本文档/模块核对与独立静态审查分开报告。
 
-这只是共享定义缺口的独立补齐，不宣称子查询族已完整 1:1。CollectedSubqueryExec 仍承担提交/完成结果缓存，并被 backend、native read continuation 和测试消费者依赖；移除需要另行核对标准 BaseSubqueryExec with UnaryExecNode/LeafExecNode 的组合以及既有非阻塞执行边界，不能按名称替换。本增量未移除四处自定义 PP，也未补 SubqueryExec 的 metrics/future/take/tail 等剩余差异。
+这只是共享定义缺口的独立补齐，不宣称子查询族已完整 1:1。CollectedSubqueryExec 仍承担提交/完成结果缓存，并被 backend、native read continuation 和测试消费者依赖；移除需要另行核对标准 BaseSubqueryExec with UnaryExecNode/LeafExecNode 的组合以及既有非阻塞执行边界，不能按名称替换。本展示增量未移除四处自定义 PP，SubqueryExec 的 metrics/future 等仍未补齐；take/tail 的后续独立修订见[有界 action 拒绝合同](#subquery-bounded-actions)。
+
+<a id="subquery-bounded-actions"></a>
+## SubqueryExec 的有界 action 拒绝合同（实现完成，未编译/运行）
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 basicPhysicalOperators.scala:818–897 SubqueryExec 及 companion 全文，特别是 executeTake/executeTail 的两个无条件 internalError 覆盖；另对照 SparkPlan.executeTake/executeTail 的通用 action 实现。ExplainSuite 的 scalar 子查询 formatted 案例只作相关消费链取证，未发现或运行直接覆盖上述两个拒绝入口的上游用例，不用 explain 用例声称已验错误路径。
+
+[SubqueryExec](../../modules/query/execution/include/lemo/execution/subquery_exec.hpp)补 public、非 final execute_take(Int) 与 execute_tail(Int) 覆盖，[实现](../../modules/query/execution/src/subquery_exec.cpp)无条件抛原方法专属 internalError 文本，使用现有 CatalystInternalError/Origin 映射源错误类别。包括 count=0、负数和 Int 边界均先拒绝，不走 SparkPlan 的 backend、canonical-plan guard、prepare/execute 或任何结果缓存；规范化节点也保持该方法专属错误。未把此覆盖放到 CollectedSubqueryExec/BaseSubqueryExec，SubqueryBroadcastExec 等其他源类型没有这两个专属覆盖，不扩大其拒绝合同。
+
+[定义断言](../../modules/query/execution/tests/reuse_exchange_and_subquery_test.cpp)通过实际普通节点、真实 canonicalized 节点及 clone 的 SparkPlan 虚入口，核对零/正/负/Int 边界及方法专属错误类别/文本；未绑定 backend 的新副本同样先拒绝，已绑定 backend 的提交/收集计数保持零，具体 public 入口也拒绝。期望来自固定源的无条件覆盖而非当前 native 基类行为。新增 C++ 断言未编译/运行；文档/模块脚本检查与固定快照独立静态审查单列，不证明真实收集运行或本算子定义已完整迁移。
+
+其余 BaseSubquery 组合、SubqueryExec 的构造参数域、JSON/stringArgs、metrics/future、Session 与非阻塞 native 收集适配继续保留未完成身份；本项未删四处自定义 PP。公共组合适配仍待讨论，未纳入本实现/发布。
