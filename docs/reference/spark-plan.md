@@ -2786,6 +2786,21 @@ HiveScriptTransformationWriterThread、HiveScriptIOSchema/HiveInspectors 的运�
 
 源 Collections.synchronizedSet(java.util.HashSet) 用 native detail::SynchronizedSet 引用适配，内部 std::unordered_set 与逐方法可重入互斥；原 SetAccumulator<T> 的输出类型映射为 shared_ptr<SynchronizedSet<T>>，不映射成值快照。显式 snapshot 只供 copy/merge 迭代及 driver 观察，保留 public value 的活对象身份。元素域须提供其 native 等价/hash；可空域通过 optional<T> 表达，空字符串与 null 不合并；unordered 遍历顺序与源 HashSet 一样不作稳定顺序承诺。这里不是完整 java.util.Set/JDK 泛型对象桥，也未新增通用任意 JVM 对象/T 的解析与比较域。C++ per-method 锁与迭代 snapshot 是容器适配；并发 copy/merge 的逐步交错/Java iterator 失效行为不作完全等价认证，没有运行并发测试。
 
-本对象仅为运行指标状态，未定义 PlanningNativePolicy/Qualification、未放入 PlanningFields，也未保存数据批次/行值、编码器、callbacks、Task/Session 或新的指标传输协议。将来 DebugExec 的 eager 实际 Context 注册、封闭且可审查的 PP 持有引用、ColumnMetrics 及计数器/数组身份仍须单独补齐；本增量不提供任意 shared_ptr 进入 GC 图的权限，未安装 DebugExec 或 source runtime-type 采集。源 Accumulator 的 transport/Attempt 选择/失败接纳规则仍由原 owner 负责，不因本集合类而开放。
+本对象仅为运行指标状态，未定义 PlanningNativePolicy/Qualification、未放入 PlanningFields，也未保存数据批次/行值、编码器、callbacks、Task/Session 或新的指标传输协议。后续 [DebugMetricLease](#debug-metric-lease-definition)已补两个封闭类型的实际注册与规划持有资格；DebugExec 的整体 eager 顺序、ColumnMetrics 及计数器/数组身份仍须单独补齐；本增量不提供任意 shared_ptr 进入 GC 图的权限，未安装 DebugExec 或 source runtime-type 采集。源 Accumulator 的 transport/Attempt 选择/失败接纳规则仍由原 owner 负责，不因本集合类而开放。
 
 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增真实 typed 基类、空初值、live value/erased facade 同一身份、add 去重、外部 live 修改、独立 copy、reset 不换别名、跨具体类 merge、self merge、copyAndReset 与 optional 元素域 null/empty 的定义断言；预期来自上述六方法源码，未用当前 actual 反推。C++ 未编译/未运行；静态检查与独立源码 review 仅认证所覆盖的定义范围。DebugExec 全节点、四个自定义 PP 替换、R/Arrow 可变数组/广播引用域、Sort 资源/V2/渲染待决仍未闭合。
+
+<a id="debug-metric-lease-definition"></a>
+### DebugExec 前置：Long/Set 指标的封闭规划引用
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` debug/package.scala:238–246 的普通 LongAccumulator/SetAccumulator 注册，SparkContext.scala 的 register(acc)/longAccumulator，以及 AccumulatorV2.scala:50–64 的注册全文已核读。源默认 **name=None、countFailedValues=false**；Debug 的普通计数器不能用 SQLMetric 的强制 internal/SQL 标记替换，尽管两者该 failed-values 配置同为 false。没有引入新的失败任务指标接纳政策。
+
+[DebugMetricLease](../../modules/query/execution/include/lemo/execution/debug/debug_metric_lease.hpp)是内部 C++ 所有权适配器，不是额外 Spark PP 或 accumulator 类型。它只允许两种精确具体类型：TupleCountLease 持现有 util::LongAccumulator，ElementTypesLease 持前置 SetAccumulator<optional<string>>；后者将源 Scala String 的 null 保留为独立成员。唯一工厂 create_registered 接受短暂的实际 SparkContext&，内部 make_shared 精确构造已知类，再调用既有 register_accumulator(context, None, false)，成功后才返回引用。缺少 Context 不伪造默认对象，注册/cleaner 失败原样传播，不发布 lease。
+
+私有构造函数不接受外部 shared_ptr；没有 acquire(pointer)、deleter、callback、子类或可变 native handle 注入入口。内部 const shared_ptr 的对象与控制块来源均由唯一工厂固定，getter 返回该原始实际计数器，字段复制保持同一 original 身份；新工厂调用创建独立注册项。只有两个精确 lease 类型具有显式 NativeQualification，原始 Long/Set 指针及泛型 accumulator 均无规划字段资格。validate 检查完整引用；不把外部 AccumulatorContext 后续移除注册身份等同于 GC 所有权失效，因此不增加全局 registry 生命周期权威。
+
+两种计数器的闭包仅含 native scalar/string/optional、数值原子、封闭集合与互斥锁及本身 shared 控制块，没有规划 Borrow/Member、Session、Context、Task 或任意函数对象。Source Set 泛型的其他 T 不因这个资格声明而被放行；当前单独的 SetAccumulator 仍可在规划堆外使用。计数器实际值继续由原 AccumulatorV2/AccumulatorContext 维护，不建立一份影子值、通用 codec、Task I/O 或独立传输/提交事实。
+
+[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增实际 planning-heap holder，将两个 qualified lease 放入 PlanningFields/Trace；使用原真实 Session/backend/SparkContext 夹具，核对原始实际注册身份、空名称/false 标记、初始值、普通 internal/metadata 标记、live 更新、nullable 成员、lease copy 与 fresh factory 的不同身份，以及无默认/无外部 pointer 构造资格。C++ 未编译/未运行，释放本地 Context handle 的断言只证明 holder 仍持有 counter，不证明 Session/服务整体生命周期已测试。
+
+**DebugExec 整体仍未完成**：构造顺序必须先 tupleCount，再分别读取 child.output 大小并构造每个 ColumnMetrics；ColumnMetrics 的隐含外部实例、零字段 case 语义与数组可变引用身份、节点的全部 codegen/列式/广播/输出接口尚未补齐。此 lease 的普通值复制不等于源 ColumnMetrics.copy 或 DebugExec.copy；未来节点复制必须按源重新注册对应新计数器，不能复用原 cells。dumpStats/类型采集、失败/取消/恢复与真实执行/Task transport 都未支持。静态检查及独立源码审查的范围单列交付；本轮不关闭 Debug、Sort 资源/V2/渲染待决或四个自定义 PP 替换。

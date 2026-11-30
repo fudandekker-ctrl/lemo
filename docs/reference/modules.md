@@ -1452,3 +1452,5 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `modules/query/execution/include/lemo/execution/hive/hive_script_transformation_exec.hpp` 与 `src/hive/hive_script_transformation_exec.cpp` 仍归既有 `lemo_spark_execution`，通过 BaseScriptTransformationExec/ScriptTransformationIOSchema 共用同一 PP/GC 根；新 namespace 不新增模块或 Hive/JVM 依赖。只定义四字段及不透明瞬态 helper 签名，运行边界见 [Hive PP owner](spark-plan.md#hive-script-transformation-definition)。
 
 `execution/debug/set_accumulator.hpp` 属既有 `lemo_spark_execution`：源 SQL debug helper 复用 `lemo::util::AccumulatorV2`，header-only 容器引用适配不新增模块、执行阶段、规划 native qualification 或 codec；定义边界与 DebugExec 剩余范围见 [PP owner](spark-plan.md#debug-set-accumulator-definition)。
+
+`execution/debug/debug_metric_lease.hpp` 属既有 `lemo_spark_execution`，仅对精确的普通 Long/nullable-string Set counter 所有权类型提供封闭 NativeQualification；不修改 RDD accumulator、全局 registry、Context 或 Task 协议，不放行任意 shared_ptr。实际 source 依据与剩余 DebugExec 定义见 [PP owner](spark-plan.md#debug-metric-lease-definition)。

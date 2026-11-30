@@ -12,6 +12,7 @@
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/columnar.hpp"
+#include "lemo/execution/debug/debug_metric_lease.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
@@ -2519,6 +2520,56 @@ void copy_context_guard_definition(Borrow<Session> first) {
         "expression makeCopy constructs in A and captures its actual Context");
 }
 
+// A planning-heap holder of the closed two-counter domain. No raw native
+// pointer/callback policy is introduced, and no Context is retained by fields.
+class DebugMetricLeaseProbe final : public e::PlanningHeapObject {
+    using Fields = c::PlanningFields<c::QualifiedNative<e::debug::TupleCountLease>, c::QualifiedNative<e::debug::ElementTypesLease>>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<DebugMetricLeaseProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &, lemo::SparkContext &context) {
+        auto count = c::qualify_native(e::debug::TupleCountLease::create_registered(context));
+        auto types = c::qualify_native(e::debug::ElementTypesLease::create_registered(context));
+        return {Fields(std::make_tuple(std::move(count), std::move(types)))};
+    }
+public:
+    DebugMetricLeaseProbe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    std::shared_ptr<lemo::util::LongAccumulator> count() const { return fields_.get<0>().get().get(); }
+    std::shared_ptr<e::debug::ElementTypesAccumulator> types() const { return fields_.get<1>().get().get(); }
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+private:
+    Fields fields_;
+};
+void debug_metric_lease_definition(Borrow<Session> session) {
+    using CountLease = e::debug::TupleCountLease;
+    using TypesLease = e::debug::ElementTypesLease;
+    using Count = lemo::util::LongAccumulator;
+    using Types = e::debug::ElementTypesAccumulator;
+    static_assert(!std::is_default_constructible_v<CountLease> && !std::is_default_constructible_v<TypesLease>);
+    static_assert(!std::is_constructible_v<CountLease, std::shared_ptr<Count>> &&
+        !std::is_constructible_v<TypesLease, std::shared_ptr<Types>>, "no caller pointer or arbitrary deleter can enter the retained lease");
+    static_assert(!c::PlanningFieldTraits<std::shared_ptr<Count>>::allowed && !c::PlanningFieldTraits<std::shared_ptr<Types>>::allowed);
+    auto context = session->spark_context();
+    auto holder = make<DebugMetricLeaseProbe>(*context);
+    auto count = holder->count(); auto types = holder->types();
+    check(count == holder->count() && types == holder->types() && count->is_registered() && types->is_registered() && count->id() != types->id(),
+        "each closed lease holds one stable actual registered original; two counters do not share identity");
+    check(count->is_zero() && count->count() == 0 && count->value() == 0 && types->is_zero() && !count->name() && !types->name() &&
+        !count->count_failed_values() && !types->count_failed_values(), "ordinary debug registration retains source None name/false failed-values and initial zero");
+    const auto count_info = count->to_info_update(), types_info = types->to_info_update();
+    check(!count_info.internal && !types_info.internal && !count_info.metadata && !types_info.metadata,
+        "ordinary debug accumulators are not substituted with SQLMetric internal/sql metadata");
+    count->add(3); types->add(std::string("java.lang.Long")); types->add(std::nullopt);
+    check(holder->count()->value() == 3 && holder->count()->count() == 1 && holder->types()->value()->size() == 2 &&
+        holder->types()->value()->contains(std::nullopt), "managed retention shares live original values, including nullable source String membership");
+    auto qualified = c::qualify_native(CountLease::create_registered(*context));
+    auto copied = qualified;
+    check(copied.get().get() == qualified.get().get() && copied.get().get() != count,
+        "lease value copy preserves its original identity, while a new factory call registers an independent counter");
+    std::weak_ptr<Count> retained = count;
+    context.reset(); count.reset();
+    check(!retained.expired() && holder->count()->value() == 3, "counter object retention is independent of the transient Context handle");
+}
+
 void sample_metrics_definition(Borrow<Session> session) {
     using Sample = e::SampleExec;
     auto access = e::CurrentAccess::get();
@@ -2707,6 +2758,7 @@ void contracts(){
     sort_metrics_definition(session);
     columnar_to_row_metrics_definition(session);
     copy_context_guard_definition(session);
+    debug_metric_lease_definition(session);
     atomic_replace_table_as_select_definition(session);
     replace_table_as_select_definition(session);
     atomic_create_table_as_select_definition(session);
