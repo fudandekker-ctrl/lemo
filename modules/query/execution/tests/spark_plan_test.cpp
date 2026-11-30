@@ -1,5 +1,6 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/codegen_support.hpp"
+#include "lemo/execution/joins/join_codegen_support.hpp"
 #include "lemo/execution/blocking_operator_with_codegen.hpp"
 #include "lemo/execution/input_rdd_codegen.hpp"
 #include "lemo/execution/sample_exec.hpp"
@@ -1997,7 +1998,39 @@ void script_io_schema_definition() {
     check(schema.input_row_format()[1].second == "|" && schema.input_serde_props().size() == 2 &&
         schema.input_row_format_map().apply("TOK_TABLEROWFORMATFIELD") == "|", "physical schema owns its input snapshot and is not an alias of the mutable native logical descriptor");
 }
+// Fixed JoinCodegenSupport.scala supplies these protected method types. Context
+// and ExprCode are nominal runtime domains; never fabricate a null context to
+// invoke mock code-generation bodies in a definition test.
+class JoinCodegenDefinitionProbe : public e::joins::JoinCodegenSupportNode<e::joins::BaseJoinExec> {
+public:
+    using JoinCodegenSupport::get_join_condition;
+    using JoinCodegenSupport::gen_one_side_join_vars;
+};
+void join_codegen_support_definition() {
+    using Role = e::joins::JoinCodegenSupport;
+    using Node = e::joins::JoinCodegenSupportNode<e::joins::BaseJoinExec>;
+    using Probe = JoinCodegenDefinitionProbe;
+    using Context = e::CodegenSupport::Context;
+    using Codes = e::CodegenSupport::ExprCodes;
+    using Plan = e::SparkPlan::Ptr;
+    static_assert(std::is_abstract_v<Role> && std::is_abstract_v<Node>);
+    static_assert(std::is_base_of_v<e::CodegenSupport, Role> && std::is_base_of_v<e::joins::BaseJoinExec, Node>);
+    static_assert(std::is_convertible_v<const Node *, const e::SparkPlan *> &&
+        std::is_convertible_v<const Node *, const e::PlanningHeapObject *> &&
+        std::is_convertible_v<const Node *, const e::CodegenSupport *>);
+    static_assert(!std::is_constructible_v<Role> && !std::is_copy_constructible_v<Role>);
+    static_assert(std::is_same_v<decltype(std::declval<const Probe &>().get_join_condition(
+        std::declval<Context &>(), std::declval<const Codes &>(), std::declval<Plan>(), std::declval<Plan>())),
+        std::tuple<std::string, std::string, Codes>>);
+    static_assert(std::is_same_v<decltype(std::declval<const Probe &>().get_join_condition(
+        std::declval<Context &>(), std::declval<const Codes &>(), std::declval<Plan>(), std::declval<Plan>(),
+        std::declval<std::optional<std::string>>())), std::tuple<std::string, std::string, Codes>>);
+    static_assert(std::is_same_v<decltype(std::declval<const Probe &>().gen_one_side_join_vars(
+        std::declval<Context &>(), std::declval<const std::string &>(), std::declval<Plan>(), bool{})), Codes>);
+}
+
 void run() {
+    join_codegen_support_definition();
     sort_codegen_definition();
     deserialize_codegen_definition();
     serialize_from_object_definition();

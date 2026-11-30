@@ -27,6 +27,7 @@ class CodegenContext;
 class ExprCode;
 }
 namespace lemo::execution {
+namespace joins { class JoinCodegenSupport; }
 template<class Base> class CodegenSupportNode;
 class InputRDDCodegen;
 class BlockingOperatorWithCodegen;
@@ -73,6 +74,7 @@ private:
     template<class Base> friend class CodegenSupportNode;
     friend class InputRDDCodegen;
     friend class BlockingOperatorWithCodegen;
+    friend class joins::JoinCodegenSupport;
     virtual SparkPlan::Ptr codegen_plan() const = 0;
     Ptr require_parent() const;
     mutable catalyst::PlanningFields<cppgc::Member<const CodegenSupport>> fields_;

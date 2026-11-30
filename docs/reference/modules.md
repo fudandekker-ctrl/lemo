@@ -1485,3 +1485,5 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `execution/datasources/v2/stream_writer_commit_progress.hpp` 归 `lemo_spark_execution` 的 V2 写描述层，复用既有规划字段/受管根，不新增模块依赖；它不是 PP、stream runtime 或提交服务，见 [进度定义 owner](spark-plan.md#stream-writer-commit-progress-definition)。
 
 `catalyst/connector/write/data_writer_factory.hpp` 同归既有 Catalyst connector/write，提供 transient runtime 工厂接口及 DataWriter/InternalRow 名义返回域，无规划图字段、NativeQualification、行表示、新模块或传输依赖；见 [DataWriterFactory owner](catalyst-catalog.md#data-writer-factory-definition)。
+
+`execution/joins/join_codegen_support.hpp` 归现有 `lemo_spark_execution`，沿 BaseJoinExec 与 CodegenSupport 的封闭单根组合，无新模块、依赖、Task 协议或行计算。CodegenSupport 只增加该源子角色的受限构造友元，见 [JoinCodegenSupport owner](spark-plan.md#join-codegen-support-definition)；既有具体 Join 的角色接入仍未完成。
