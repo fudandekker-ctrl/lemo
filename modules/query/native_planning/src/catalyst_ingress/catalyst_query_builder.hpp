@@ -41,6 +41,8 @@ private:
     execution::PlanningBorrow<const c::LocalRelation> materialize_constants(
             c::LogicalPlan::Attributes output,c::ResolvedInlineTable::Rows rows);
     c::LogicalPlan::Ptr integer_series(const NativeQueryInput &input);
+    c::LogicalPlan::Ptr project_set(const NativeQueryProjectSet &,const c::LogicalPlan::Ptr &);
+    c::LogicalPlan::Ptr ordered_project_set(const NativeQueryBlock &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const;
     c::LogicalPlan::Ptr align_public_result(const NativeQueryBlock &block,c::LogicalPlan::Ptr plan);
     c::LogicalPlan::Ptr align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child,
@@ -83,6 +85,10 @@ private:
     std::vector<std::pair<Expression,c::AttributePtr>> group_outputs_;
     c::LogicalPlan::Attributes aggregate_slots_;
     std::vector<std::pair<Expression,c::LogicalPlan::Attributes>> grouping_outputs_;
+    // Construction-local identities of AfterOrder keys materialized before
+    // expansion. These are real Project fields, never cached values or names.
+    std::vector<std::pair<Expression,c::AttributePtr>> materialized_terminal_keys_;
+    c::AttributePtr series_slot_;
     c::LogicalPlan::Attributes window_slots_;
     std::set<size_t> aggregate_window_slots_;
 };

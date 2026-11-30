@@ -7749,6 +7749,147 @@ void union_join_consumers(d::Connection &connection) {
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
     }
 }
+void project_set_lp_ingress(d::Connection &connection) {
+    using Phase=NativeQueryProjectSetPhase;
+    const auto typed=[](int64_t value,DataType type) -> Expression {
+        auto result=std::make_shared<BoundExpression>(*integer_expression(value));result->type=type;return result;
+    };
+    const auto marker=[](DataType type) -> Expression {
+        BoundExpression value{ExpressionKind::Scalar,type,false};value.name="__cspark_native_series_value";value.integer=1;
+        return std::make_shared<const BoundExpression>(value);
+    };
+    const auto fixture=[&](Phase phase,DataType type) {
+        auto query=test::scan_query_fixture("project_set_input",TableDefinition({},{{1,"k",{TypeKind::BigInt},false}}));
+        query.native_query_version=22;auto &block=query.native_blocks[0];
+        block.project_set=NativeQueryProjectSet{NativeQueryGenerator{type,typed(1,type),typed(2,type),typed(1,type),false},phase};
+        const auto series=marker(type),key=test::query_column(query,1,"k");
+        block.filter=comparison_expression(">",key,integer_expression(0));
+        block.aggregation=true;block.groups={phase==Phase::BeforeGroup?series:key};
+        block.aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
+        const auto count=test::aggregate_reference({TypeKind::BigInt},1);
+        block.having=comparison_expression(">",count,integer_expression(0));
+        NativeQueryWindow window;window.function="count_star";window.type={TypeKind::BigInt};
+        window.frame_unit=NativeWindowFrameUnit::Rows;window.end=NativeWindowBoundary::UnboundedFollowing;
+        if(phase==Phase::BeforeGroup || phase==Phase::BeforeWindow)window.order={{series,false,false}};
+        block.windows={window};
+        Expression order=phase==Phase::AfterWindow?series:phase==Phase::BeforeGroup?series:
+            arithmetic_expression(ExpressionKind::Add,count,integer_expression(1));
+        block.order={{order,false,false}};
+        test::query_outputs(query,{{"s",series},{"s_again",series},{"n",count},{"w",window_slot(1)}});
+        return query;
+    };
+    const auto has_generator=[](const c::LogicalPlan::Ptr &plan) {
+        return plan->exists([](const c::LogicalPlan::Ptr &node){return bool(planning_cast<const c::Generate>(node));});
+    };
+    for(auto phase:{Phase::BeforeGroup,Phase::BeforeWindow,Phase::AfterWindow,Phase::AfterOrder})
+        for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}){
+            auto query=fixture(phase,type);
+            const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+            execution::PlanningBorrow<const c::Generate> generate;
+            execution::PlanningBorrow<const c::Aggregate> aggregate;
+            execution::PlanningBorrow<const c::Window> window;
+            c::AttributePtr first,second;size_t generators=0,integer_casts=0;
+            plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+                if(const auto value=planning_cast<const c::Generate>(node)){generate=value;++generators;}
+                if(const auto value=planning_cast<const c::Aggregate>(node))aggregate=value;
+                if(const auto value=planning_cast<const c::Window>(node))for(const auto &named:value->window_expressions()) {
+                    const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(named)->child());
+                    if(planning_cast<const c::AggregateExpression>(expression->window_function()))window=value;
+                }
+                if(const auto project=planning_cast<const c::Project>(node))for(const auto &named:project->project_list()) {
+                    const auto alias=planning_cast<const c::Alias>(named);if(!alias)continue;
+                    if(alias->name()=="s")first=planning_cast<const c::AttributeReference>(alias->child());
+                    if(alias->name()=="s_again")second=planning_cast<const c::AttributeReference>(alias->child());
+                    if(const auto cast=planning_cast<const c::Cast>(alias->child());cast && cast->data_type()==d::LogicalType::INTEGER &&
+                        cast->child()->data_type()==d::LogicalType::BIGINT)++integer_casts;
+                }
+            });
+            check(generators==1 && generate && aggregate && window && plan->resolved() && plan->missing_input().empty(),
+                "all four ProjectSet phases use one standard resolved Generate with complete input identities");
+            check(has_generator(aggregate->child())==(phase==Phase::BeforeGroup) &&
+                has_generator(window->child())==(phase==Phase::BeforeGroup || phase==Phase::BeforeWindow),
+                "ProjectSet preserves its actual relation to Aggregate/HAVING and Window");
+            check(first && second && first->expr_id()==second->expr_id() && first->data_type()==decode_duckdb_type(type) &&
+                plan->output()[0]->expr_id()!=plan->output()[1]->expr_id(),"repeated series markers reuse one real typed field with independent public aliases");
+            check(generate->generator_output()[0]->data_type()==d::LogicalType::BIGINT && integer_casts==size_t(type.kind==TypeKind::Integer),
+                "INTEGER ProjectSet uses a real native result Cast while Generate retains its BIGINT element schema");
+            for(const auto &argument:generate->generator()->children())check(argument->data_type()==d::LogicalType::BIGINT,
+                "native series arguments are normalized on the real expression children");
+            rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered integer series Generate");
+        }
+    auto rollup=fixture(Phase::BeforeGroup,{TypeKind::BigInt});rollup.native_blocks[0].grouping_sets={{0},{}};
+    const auto grouped=admitted_scalar_query(connection,decode_native_query(encode_native_query(rollup)));
+    check(grouped->resolved() && grouped->output()[0]->nullable(),"grouping sets resolve series markers through the real nullable grouped output");
+    for(auto phase:{Phase::BeforeGroup,Phase::BeforeWindow,Phase::AfterWindow,Phase::AfterOrder}) {
+        auto zero=fixture(phase,{TypeKind::Integer});zero.native_blocks[0].project_set->generator.step=typed(0,{TypeKind::Integer});
+        zero.native_blocks[0].filter=comparison_expression("=",integer_expression(0),integer_expression(1));
+        check(build_readable_query(connection,zero)->resolved(),"empty-input ProjectSet retains zero-step demand instead of evaluating it in adaptation");
+        auto null=fixture(phase,{TypeKind::BigInt});null.native_blocks[0].project_set->generator.start=null_expression({TypeKind::BigInt});
+        check(build_readable_query(connection,null)->resolved(),"NULL ProjectSet arguments remain in the standard provider without eager row estimation");
+    }
+    const auto late=[&]() {
+        auto query=test::scan_query_fixture("late_project_set",TableDefinition({},{{1,"k",{TypeKind::BigInt},true}}));query.native_query_version=22;
+        auto &block=query.native_blocks[0];block.project_set=NativeQueryProjectSet{
+            NativeQueryGenerator{{TypeKind::BigInt},integer_expression(1),integer_expression(2),integer_expression(1),false},Phase::AfterOrder};
+        const auto key=arithmetic_expression(ExpressionKind::Add,test::query_column(query,1,"k"),integer_expression(1));
+        block.order={{key,false,true}};test::query_outputs(query,{{"s",marker({TypeKind::BigInt})},{"key",key}});return query;
+    };
+    for(bool distinct_on:{false,true})for(bool ties:{false,true}) {
+        auto query=late();auto &block=query.native_blocks[0];
+        if(distinct_on)block.distinct_on={block.order[0].expression};
+        block.has_slice=true;block.offset=1;block.limit=2;block.with_ties=ties;query.native_query_version=ties?23:22;
+        const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+        execution::PlanningBorrow<const c::Generate> generate;size_t adds=0,seed_ranks=0,expanded_ranks=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto value=planning_cast<const c::Generate>(node))generate=value;
+            for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &value){if(planning_cast<const c::Add>(value))++adds;});
+            if(planning_cast<const c::Window>(node)){if(has_generator(node))++expanded_ranks;else ++seed_ranks;}
+            if(planning_cast<const c::Offset>(node) || planning_cast<const c::GlobalLimit>(node) || planning_cast<const c::LocalLimit>(node))
+                check(has_generator(node),"ordinary slicing consumes expanded rows rather than truncating the seed");
+        });
+        check(generate && adds==1,"AfterOrder sort/selection and public projection reuse one materialized arithmetic key");
+        check(seed_ranks==size_t(distinct_on) && (ties?expanded_ranks>=1:expanded_ranks==0),
+            "DISTINCT ON selects seed representatives, while WITH TIES ranks expanded rows");
+        check(generate->child()->exists([](const c::LogicalPlan::Ptr &node){return bool(planning_cast<const c::Sort>(node));}),
+            "AfterOrder Generate retains the seed's real pre-expansion Sort");
+        c::Expression::Children keys;
+        for(const auto &field:generate->child()->output())if(field->name().find("__native_projectset_key_")==0)
+            keys.push_back(field);
+        check(keys.size()==1,"hidden ordering key identity survives seed representative selection");
+        plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto sort=planning_cast<const c::Sort>(node))
+            for(const auto &order:sort->order())check(order->child()->references().subset_of(sort->child()->output_set()),"each Sort uses its actual materialized input fields");});
+    }
+    auto subquery=late();auto root=subquery.native_blocks[0];NativeQueryBlock rhs;rhs.parent=2;
+    rhs.projections={{"probe",integer_expression(9)}};rhs.output_schema={{1,"probe",{TypeKind::BigInt},false}};
+    root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+    BoundExpression probe{ExpressionKind::Scalar,{TypeKind::BigInt},true};probe.name="__cspark_native_subquery";probe.integer=1;
+    const auto probe_expression=std::make_shared<const BoundExpression>(probe);root.order={{probe_expression,false,false}};
+    root.projections[1].expression=probe_expression;subquery.native_blocks={rhs,root};subquery.native_root=2;
+    const auto probed=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));size_t probes=0;
+    probed->foreach([&](const c::LogicalPlan::Ptr &node){for(const auto &expression:node->expressions())expression->foreach(
+        [&](const c::Expression::Ptr &value){if(planning_cast<const c::ScalarSubquery>(value))++probes;});});
+    check(probes==1,"AfterOrder reuses the exact materialized scalar-subquery key instead of constructing another occurrence");
+    auto distinct=fixture(Phase::AfterWindow,{TypeKind::BigInt});distinct.native_blocks[0].distinct=true;
+    check(admitted_scalar_query(connection,distinct)->resolved(),"ordinary DISTINCT consumes projected generated values in its existing phase");
+    auto old=late();old.native_query_version=21;
+    rejects([&]{(void)build_catalyst_query(connection,old);},"ProjectSet");
+    auto ordinal=late();ordinal.native_blocks[0].project_set->generator.ordinality=true;
+    rejects([&]{(void)build_catalyst_query(connection,ordinal);},"ProjectSet");
+    auto invalid=late();invalid.native_blocks[0].order={{marker({TypeKind::BigInt}),false,false}};
+    rejects([&]{(void)build_catalyst_query(connection,invalid);},"ProjectSet output marker");
+    auto argument=late();argument.native_blocks[0].project_set->generator.end=test::query_column(argument,1,"k");
+    rejects([&]{(void)build_catalyst_query(connection,argument);},"fixed arguments");
+    // Independent fixed table-function SQL illustrates each stage's row domain;
+    // it does not execute the newly constructed Catalyst LP or PP.
+    const std::string seed="WITH seed(k) AS (VALUES (1),(1),(2)),g AS (SELECT * FROM generate_series(1::BIGINT,2::BIGINT)) ";
+    for(const auto &item:std::vector<std::pair<std::string,int64_t>>{
+            {"SELECT count(*) OVER () FROM seed CROSS JOIN g",6},
+            {"SELECT count(*) OVER () FROM (SELECT k,count(*) n FROM seed GROUP BY k) a CROSS JOIN g",4},
+            {"SELECT w FROM (SELECT count(*) OVER () w FROM (SELECT k,count(*) n FROM seed GROUP BY k) a) a CROSS JOIN g",2}}) {
+        auto result=connection.Query(seed+item.first);check(!result->HasError(),"independent staged series SQL binds");
+        auto rows=result->Fetch();check(rows && rows->size()>0 && rows->GetValue(0,0)==d::Value::BIGINT(item.second),"native windows retain the phase-specific expanded row domain");
+    }
+}
 void integer_series_generator_lp_contract(d::Connection &connection) {
     namespace series=catalyst_ingress_detail;
     const auto literal=[](int64_t value)->c::Expression::Ptr{return planning_node<c::Literal>(d::Value::BIGINT(value));};
@@ -7886,7 +8027,7 @@ int main(int argc,char **argv) {
             range_expression_lp_construction(connection);duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);total_leaf_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);interval_extract_lp_binding(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
-                {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
+                {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
                 {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},

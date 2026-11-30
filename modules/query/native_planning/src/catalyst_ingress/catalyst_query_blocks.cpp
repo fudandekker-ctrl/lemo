@@ -1,5 +1,6 @@
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "catalyst_query_builder.hpp"
+#include "catalyst_integer_series.hpp"
 #include "catalyst_lateral_read.hpp"
 #include <duckdb/main/connection.hpp>
 #include <unordered_set>
@@ -62,8 +63,8 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
     size_t local_entries=1+block.output_schema.size()*3+block.joins.size();
     for (const auto &input:block.inputs) local_entries+=input.schema.size()+1;
     consume_entries(local_entries);
-    require(!block.project_set,
-        "Catalyst ingress relational shape is not yet supported");
+    require(!block.project_set || block.kind==NativeQueryKind::Select,
+        "Catalyst ingress ProjectSet requires a SELECT owner");
     if (block.kind!=NativeQueryKind::Select) return wrap_ctes(build_set(query,block));
     // FROM occurrences remain independent; only an expression subquery
     // receives the explicit lexical outer scope assembled below.
@@ -163,6 +164,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
         require(inputs.size()==block.inputs.size(),"Catalyst ingress join root does not cover all inputs");
     }
     if (block.filter) { auto filter=scalar(block.filter,root->output());require(filter->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress filter is not BOOLEAN");root=c::NodeFactory<c::Filter>::make(access, filter,root); }
+    if(block.project_set && block.project_set->phase==NativeQueryProjectSetPhase::BeforeGroup)root=project_set(*block.project_set,root);
     if (block.aggregation) root=aggregate(block,root);
     if (block.having) {
         // PG has already placed aggregate references in bound result slots.
@@ -171,7 +173,11 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
         require(condition->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress HAVING condition is not BOOLEAN");
         root=c::NodeFactory<c::Filter>::make(access,std::move(condition),root);
     }
+    if(block.project_set && block.project_set->phase==NativeQueryProjectSetPhase::BeforeWindow)root=project_set(*block.project_set,root);
     if (!block.windows.empty()) root=window(block,root);
+    if(block.project_set && block.project_set->phase==NativeQueryProjectSetPhase::AfterWindow)root=project_set(*block.project_set,root);
+    const bool after_order=block.project_set && block.project_set->phase==NativeQueryProjectSetPhase::AfterOrder;
+    if(after_order)root=ordered_project_set(block,root);
     std::vector<execution::PlanningBorrow<const c::NamedExpression>> projections;
     require(block.projections.size()==block.output_schema.size(),"Catalyst ingress output arity mismatch");
     for (size_t i=0;i<block.projections.size();++i) {
@@ -181,9 +187,70 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
         projections.push_back(c::NodeFactory<c::Alias>::make(access, value,projection.name));
     }
     auto project=c::NodeFactory<c::Project>::make(access, std::move(projections),root);
-    auto result=terminal(block,std::move(project));
+    c::LogicalPlan::Ptr result;
+    if(after_order) {
+        // Only the terminal view is needed; do not copy input VALUES/blocks.
+        NativeQueryBlock final_block;final_block.order=block.order;final_block.projections=block.projections;
+        final_block.has_slice=block.has_slice;final_block.limit=block.limit;final_block.offset=block.offset;final_block.with_ties=block.with_ties;
+        result=terminal(final_block,project); // DISTINCT ON already selected seed rows.
+    } else result=terminal(block,project);
     return wrap_ctes(check_block_output(block,result));
     });
+}
+
+c::LogicalPlan::Ptr Builder::project_set(const NativeQueryProjectSet &set,const c::LogicalPlan::Ptr &child) {
+    auto access=execution::CurrentAccess::get();
+    require(!series_slot_ && !set.generator.ordinality,"Catalyst ingress ProjectSet requires one non-ordinal series per owner");
+    const auto input=child->output();CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
+    c::Expression::Children arguments;
+    for(const auto &descriptor:{set.generator.start,set.generator.end,set.generator.step}) {
+        auto argument=scalar(descriptor,input);
+        require(!argument->type_annotations() && (argument->data_type()==d::LogicalType::INTEGER || argument->data_type()==d::LogicalType::BIGINT),
+            "Catalyst ingress ProjectSet arguments require their actual INTEGER/BIGINT domain");
+        if(argument->data_type()!=d::LogicalType::BIGINT) {
+            consume_entries(1);argument=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,argument,d::LogicalType::BIGINT));
+        }
+        arguments.push_back(argument);
+    }
+    const auto generator=bind_integer_series_generator(connection_,std::move(arguments));
+    const auto generated=c::NodeFactory<c::AttributeReference>::make(access,"__native_series_value",d::LogicalType::BIGINT,false);
+    consume_entries(3);
+    c::LogicalPlan::Ptr result=c::NodeFactory<c::Generate>::make(access,generator,std::vector<int32_t>{},false,
+        std::optional<std::string>{},c::LogicalPlan::Attributes{generated},child);
+    series_slot_=generated;
+    if(set.generator.type==DataType{TypeKind::Integer}) {
+        const auto converted=CatalystExpressionCompiler(connection_,c::AttributeSeq(result->output())).bind_cast(
+            c::NodeFactory<c::Cast>::make(access,generated,d::LogicalType::INTEGER));
+        const auto alias=c::NodeFactory<c::Alias>::make(access,converted,"__native_series_integer");
+        c::Project::ProjectList outputs(input.begin(),input.end());outputs.push_back(alias);
+        consume_entries(3);result=c::NodeFactory<c::Project>::make(access,std::move(outputs),result);series_slot_=alias->to_attribute();
+    } else require(set.generator.type==DataType{TypeKind::BigInt},"Catalyst ingress ProjectSet result domain");
+    return result;
+}
+
+c::LogicalPlan::Ptr Builder::ordered_project_set(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
+    auto access=execution::CurrentAccess::get();
+    require(block.project_set && !block.distinct,"Catalyst ingress AfterOrder ProjectSet cannot precede ordinary DISTINCT");
+    const auto input=child->output();
+    c::Project::ProjectList values(input.begin(),input.end());
+    const auto materialize=[&](const Expression &descriptor) {
+        for(const auto &key:materialized_terminal_keys_)if(same_group_descriptor(descriptor,key.first))return;
+        const auto value=scalar(descriptor,input);
+        require(value->deterministic(),"Catalyst ingress AfterOrder ProjectSet requires deterministic admitted sort keys");
+        const auto alias=c::NodeFactory<c::Alias>::make(access,value,"__native_projectset_key_"+std::to_string(materialized_terminal_keys_.size()+1));
+        consume_entries(2);values.push_back(alias);materialized_terminal_keys_.emplace_back(descriptor,alias->to_attribute());
+    };
+    for(const auto &key:block.order)materialize(key.expression);
+    for(const auto &key:block.distinct_on)materialize(key);
+    // Put materialized fields below an identity Project. Existing terminal
+    // selection sees only real fields, including hidden keys; it cannot
+    // reevaluate a key or mistake the public SRF projections for this layout.
+    auto seed=c::NodeFactory<c::Project>::make(access,std::move(values),child);
+    const auto fields=seed->output();
+    const auto identity=c::NodeFactory<c::Project>::make(access,c::Project::ProjectList(fields.begin(),fields.end()),seed);
+    NativeQueryBlock before;before.order=block.order;before.distinct_on=block.distinct_on;
+    consume_entries(2);
+    return project_set(*block.project_set,terminal(before,identity));
 }
 
 c::LogicalPlan::Ptr Builder::materialized_input(const NativeQuery &query,uint32_t id) {
@@ -490,8 +557,8 @@ c::LogicalPlan::Ptr Builder::terminal(const NativeQueryBlock &block,execution::P
         for(const auto &key:block.order) {
             require(bool(key.expression),"Catalyst ingress ORDER BY requires an expression");
             const auto &descriptor=key.expression;
-            const bool arithmetic=offset_descriptor(descriptor);
             const auto expression=scalar(descriptor,input);
+            const bool arithmetic=offset_descriptor(descriptor) && bool(access.cast<const c::BinaryArithmetic>(expression));
             c::Expression::Ptr ordering;
             // PG expands a sort target/alias back to its bound expression.
             // Match its actual definition, never its label or ordinal. As in

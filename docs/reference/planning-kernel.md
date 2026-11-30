@@ -1301,14 +1301,45 @@ provider。复用现有 SDK yyjson 私有 include，没有新增运行依赖；�
 未运行测试或 module-boundary 检查。真实 PG/scan/PP 和完整目录组合仍未认证；普通 Column JSON/default
 源码接线另见 LP-BOUND-82，父目标不关闭。
 
+<a id="bound-projectset-generate"></a>
+### 单整数 ProjectSet 到标准 Generate（LP-BOUND-93，LP 已接，运行未验）
+
+沿现有 v22+ ProjectSet 描述接 LP-BOUND-92 的内部整数 provider，不新增 wire、
+SDK 或 PP。PG adapter 已导出的 BeforeGroup/BeforeWindow/AfterWindow/AfterOrder
+分别在 WHERE 后聚合前、HAVING 后窗口前、窗口后、排序选行后插入标准 Generate。
+原生三参 BIGINT 表函数保真实表达式；INTEGER 入参先做 native-bound BIGINT Cast，
+公开 INTEGER 结果另经真实 INTEGER Cast/Project，不改生成 Attribute 的类型冒充转换。
+重复 marker 读取同一个真实字段，公开别名独立；分组后优先读取实际分组输出，
+GROUPING SETS 产生的 NULL 性不被原生成列覆盖。
+
+AfterOrder 先把 ORDER/DISTINCT ON 键作为真实 Project 字段物化，完成 seed 排序/
+代表行选择，再展开 Generate；公开投影、展开后的 Sort/WITH TIES/切片复用这些
+字段，避免重复构造子查询或算术键。LIMIT/OFFSET 作用于展开行，不能提前截断 seed。
+这只是构造期的表达式到字段身份映射，不保存结果值或引入运行缓存。
+
+仍限已有固定 INTEGER/BIGINT 三参表达式、单非 ordinal 生成器和当前已准入的
+确定性排序键；按原描述门禁拒绝动态列参数、多 SRF/ROWS FROM zip、函数 lateral
+和未知类型。NULL/零步长/极值不在 adapter 求值或估行数；保留原生按输入行表函数
+语义的表达式描述，不以 scalar LIST 或常量笛卡尔积代替。Analyzer/Before 复用
+LP-BOUND-92 准入，After 对残留 Generate 明确拒绝，未实现的 PP 不因此开放。
+
+依据固定 Spark 4.0.1 Generate/Generator 的孩子、输出、复制和输入依赖合同，
+PG REL_17_4 native target SRF 阶段及 tsrf.sql 的 GROUP/HAVING/Window/ORDER/
+DISTINCT ON/切片案例；DuckDB 2.0.0 table/range.cpp 的三 BIGINT in-out provider
+及既有 native query 分阶段分析桥。没有移植 PG 执行状态或 Spark eval/codegen。
+新增 project_set_lp_ingress 断言源码覆盖四阶段、INTEGER/BIGINT、重复字段、分组
+NULL 性、NULL/零步长不提前求值、隐藏排序键、标量子查询键复用、DISTINCT ON/
+WITH TIES/切片位置及旧版本/ordinality/非法作用域拒绝。独立原生 SQL 仅作阶段
+行域参考，不能证明构造的 LP 可执行。按用户要求未编译、未运行任何测试或 SQL。
+
 <a id="bound-native-series-provider"></a>
-### 标准 Generate 的内部整数 provider（LP-BOUND-92，准备合同已接，PG 未接，运行未验）
+### 标准 Generate 的内部整数 provider（LP-BOUND-92，准备合同已接，运行未验）
 
 为现有单整数 ProjectSet 准备标准 Generator provider。实现仅在 native_planning
 内部 cpp/private header，未新增 SDK/provider 注册、TypeKind、查询描述/版本或
-执行合同；沿用户已授权的 LP 适配范围落实该内部准备。Builder 仍拒绝 project_set，
-四阶段/marker 和 INTEGER 公开结果 Cast 尚未接线，不能据此称 Generate 的 PG
-入口完成，也不把准备合同计作多 SRF/ROWS FROM zip 或函数 lateral 完成。
+执行合同；沿用户已授权的 LP 适配范围落实该内部准备。四阶段/marker 和 INTEGER
+公开结果 Cast 的后续接线见 [LP-BOUND-93](#bound-projectset-generate)，不把准备
+合同计作多 SRF/ROWS FROM zip 或函数 lateral 完成。
 
 私有 Generator 只保存三个已归一为 plain BIGINT 的真实表达式孩子，具有标准
 GENERATOR pattern、非 foldable/非 nullable 和保守 throwable；elementSchema
@@ -2401,7 +2432,7 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | Aggregate | groupingExpressions/aggregateExpressions/hint；输出为具名结果；组内表达式作用域与 BOOLEAN FILTER 分离；空 group 的 maxRows 为 1 | 已承接结构；函数/类型承接仍是有限集合 |
 | Expand | projections/output/child；输出显式给定，生成字段和 references 独立，不继承不成立的 child 约束 | 已承接；grouping analytics 降低产生，不由 PG 伪造展开行 |
 | Window | windowExpressions/partitionSpec/orderSpec/hint；输出 child + 具名窗口结果，producedAttributes 只含新窗口字段 | 输入/键 LP-BOUND-17、函数 LP-BOUND-18、静态 ROWS LP-BOUND-21、冻结数值 RANGE LP-BOUND-22、固定 GROUPS LP-BOUND-55、原生 total 常量控制 LP-BOUND-89/90 已接线；完整函数/特殊帧仍待接 |
-| Generate | generator/unrequiredChildIndex/outer/qualifier/generatorOutput/child；required child + generated，outer 时生成列 nullable，校验元素宽度 | 标准关系节点已承接，内部整数 provider/分析准入见 LP-BOUND-92；冻结 FROM 整数 series 使用 Range 组合（LP-BOUND-25），Builder 仍拒绝 ProjectSet；多生成器归 LP-BOUND-02 |
+| Generate | generator/unrequiredChildIndex/outer/qualifier/generatorOutput/child；required child + generated，outer 时生成列 nullable，校验元素宽度 | 标准关系节点已承接，内部整数 provider/分析准入见 LP-BOUND-92，单 ProjectSet 四阶段见 LP-BOUND-93；冻结 FROM 整数 series 使用 Range 组合（LP-BOUND-25）；多生成器归 LP-BOUND-02 |
 | Sort | order/global/hint/child；输出不变；保方向、NULL 顺序、outputOrdering | 已承接；PG 终端 global Sort 接线 |
 | GlobalLimit | limitExpr/child；输出不变、全局上界 | 部分：节点已承接；本轮 native profile 接 PG int8，默认 Spark profile 仍 int4 |
 | LocalLimit | limitExpr/child；输出不变、分区内上界 | 部分：同上；与 GlobalLimit 组合，非 PG 新算子 |
@@ -3531,7 +3562,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | 编号 | 分类 / 缺口所在层 | 真实缺口与源码依据 | 最小下一单元及完成条件 |
 |---|---|---|---|
 | LP-BOUND-01 | 未实现目标；adapter | 非直接 Boolean testexpr 已接 LP-BOUND-44；无相关单列有序直接比较已接 LP-BOUND-59（下游拒绝）；同类型 total 叶子的 =ALL / <>ANY 见 LP-BOUND-79，原生证明的计算左值见 LP-BOUND-86，相关有序 total 左值见 LP-BOUND-87，原生 total 混合比较转换见 LP-BOUND-88；其它直接量词及完整 owner/volatile/嵌套组合未闭合 | 先核标准 SubqueryExpression/Join 组合，再接完整 testexpr、量词、空集与 NULL 语义；不提前做 PP |
-| LP-BOUND-02 | 未实现目标；描述+adapter | ProjectSet 是单 optional generator；内部 Generator/provider 准备见 LP-BOUND-92，Builder 和四阶段/marker 仍未接，PG 多函数也明确拒绝 | 定义标准 Generate 所需的 zip/NULL padding 与层级合同，再补描述接线，不以多层笛卡尔 Generate 代替 |
+| LP-BOUND-02 | 部分接线；多生成器描述+adapter 仍缺 | 单 ProjectSet 的内部 provider 和四阶段/marker/INTEGER Cast 见 LP-BOUND-92/93；PG 多函数仍明确拒绝，运行未验 | 多 SRF 另需 zip/NULL padding 与层级描述，不以多层笛卡尔 Generate 代替；不扩 PP |
 | LP-BOUND-03 | 部分接线；adapter/作用域 | v24 派生子查询/复合右树和嵌套捕获见 LP-BOUND-27，普通 lateral VALUES SQL 的内部相关行见 LP-BOUND-31；函数 lateral 仍拒绝，直接带标记 RTE_VALUES 不纳入普通 SELECT 缺口 | 继续补同一标准 LateralJoin 的函数域、完整表达式及降低证据，不把当前接线写成全域执行完成 |
 | LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
 | LP-BOUND-05 | 未实现目标；来源描述，入口拒绝已静态核对 | 标准 Sample 字段/输出/校验已承接；实际业务 foreign-table 在固定 PG parse analysis 即拒绝 TABLESAMPLE，非当前静默忽略缺陷；adapter/DTO 仍无 method/args/repeatable | [逐项证据与拒绝边界](#bound-sample-admission)；新增具体诊断/嵌套/空消费者断言源码未运行；实际接线需保方法/表达式/种子，SYSTEM 不冒充行采样 |
@@ -3539,7 +3570,8 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80，原生 LP 的 INTERVAL 绑定见 LP-BOUND-91（PG 未接）；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，原生 total 常量 ROWS/GROUPS 控制见 LP-BOUND-89、数值 RANGE 控制见 LP-BOUND-90，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
-| LP-BOUND-92 | 内部准备已接；标准 Generate 的整数 provider，PG 未接，运行未验 | 三个 traced BIGINT 孩子、固定原生 in-out 身份、分析/Before 准入与 After 拒绝；不扩公共描述/PP | traits/schema/身份/作用域/NULL与零步长/极值/换子/错误拒绝断言源码已补，未运行；ProjectSet 四阶段/marker/INTEGER Cast 与执行仍未接 |
+| LP-BOUND-92 | 内部准备已接；标准 Generate 的整数 provider，运行未验 | 三个 traced BIGINT 孩子、固定原生 in-out 身份、分析/Before 准入与 After 拒绝；不扩公共描述/PP | traits/schema/身份/作用域/NULL与零步长/极值/换子/错误拒绝断言源码已补，未运行；ProjectSet 接线见 LP-BOUND-93，执行仍未接 |
+| LP-BOUND-93 | 已接线；单整数 ProjectSet，运行未验 | 四阶段标准 Generate、真实 INTEGER Cast、marker/分组 NULL 性与 AfterOrder 物化键；不扩协议/PP | 四阶段/排序/窗口/分组/切片/拒绝断言源码已补，未运行；多 SRF、函数 lateral、动态参数和执行仍未接 |
 | LP-BOUND-91 | 节点原生绑定已接；INTERVAL Extract，PG 未接，运行未验 | 固定 DatePart INTERVAL family、原 source 类型与 snapshot 身份，保整数秒/分数 epoch/原生分量；不扩描述/PG/PP | 上游值/负分量/25h/NULL/行槽/换子/规则/read 与原生 SQL 对照断言源码已补，未运行；PG 通用 INTERVAL 描述及完整执行仍未认证 |
 | LP-BOUND-90 | 已接线；数值 RANGE 的原生 total 常量控制，运行未验 | 原生纯度/非抛错证明后冻结精确类型，保双端、NULL 与原 ORDER 资格；不扩协议/PP | 五函数/三数值域/双端/方向/前读/SQL 对照及风险控制拒绝断言源码已补，未运行；一般初始化/日历树/特殊帧和执行仍未认证 |
 | LP-BOUND-89 | 已接线；ROWS/GROUPS 的原生 total 常量控制，运行未验 | 原生 foldable/consistent/非volatile/非抛错证明后冻结，保 ROWS NULL 拒绝与 GROUPS NULL peer；不扩协议/PP | 五类函数/两种单位/双端/身份/前读/独立 SQL 对照及错误拒绝断言源码已补，未运行；一般初始化/特殊帧及执行仍未认证 |

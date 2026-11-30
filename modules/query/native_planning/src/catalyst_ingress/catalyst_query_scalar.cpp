@@ -164,6 +164,10 @@ void Builder::coerce_comparison_inputs(c::Expression::Ptr &left, c::Expression::
 }
 
 c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan::Attributes &visible) {
+    for(const auto &key:materialized_terminal_keys_) {
+        const auto present=std::find_if(visible.begin(),visible.end(),[&](const auto &attribute){return attribute->expr_id()==key.second->expr_id();});
+        if(present!=visible.end() && same_group_descriptor(value,key.first))return *present;
+    }
     for (const auto &group:group_outputs_) {
         consume_entries(1);
         const auto present=std::find_if(visible.begin(),visible.end(),[&](const auto &attribute) {
@@ -420,6 +424,14 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         auto in=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_in_subquery(
             c::NodeFactory<c::InSubquery>::make(access,values,list));
         return negate?c::Expression::Ptr(c::NodeFactory<c::Not>::make(access,in)):c::Expression::Ptr(in);
+    }
+    if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_series_value") {
+        require(query_ && block_id_ && query_->native_blocks[block_id_-1].project_set && series_slot_ &&
+            value->children.empty() && value->integer==1 && !value->relation_id && !value->column_id &&
+            value->type==query_->native_blocks[block_id_-1].project_set->generator.type,
+            "Catalyst ingress ProjectSet marker is outside its generation phase");
+        for(const auto &attribute:visible)if(attribute->expr_id()==series_slot_->expr_id())return attribute;
+        throw std::invalid_argument("Catalyst ingress ProjectSet marker escapes its actual input scope");
     }
     if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_window") {
         require(value->children.empty() && !value->relation_id && !value->column_id && value->qualifier.empty() &&
