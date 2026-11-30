@@ -7354,6 +7354,59 @@ void union_join_consumers(d::Connection &connection) {
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
     }
 }
+void range_expression_lp_construction(d::Connection &connection) {
+    const auto literal=[](int64_t value){return planning_node<c::Literal>(d::Value::BIGINT(value));};
+    const auto range=[&](c::Expression::Children arguments) {
+        const auto result=planning_cast<const c::Range>(build_catalyst_range(connection,arguments));
+        check(result && result->resolved() && result->children().empty() && result->output().size()==1 &&
+            !result->output()[0]->nullable() && result->output()[0]->data_type()==d::LogicalType::BIGINT &&
+            result->expressions().size()==1,"expression constructor returns the standard numeric Range with only its output expression");
+        return result;
+    };
+    const auto one=range({literal(10)});
+    check(one->start()==0 && one->end()==10 && one->step()==1 && !one->num_slices(),"one-argument Range retains standard defaults and absent parallelism");
+    const auto two=range({literal(3),literal(15)});
+    check(two->start()==3 && two->end()==15 && two->step()==1 && !two->num_slices(),"two-argument Range defaults only step");
+    const auto three=range({literal(-3),literal(-8),literal(-2)});
+    check(three->num_elements()==3 && !three->num_slices() && three->output_ordering()[0]->direction()==c::SortDirection::descending(),
+        "three-argument Range retains negative step and exclusive endpoint");
+    const auto computed=bind_native_binary_arithmetic(connection,planning_node<c::Add>(literal(1),literal(2)));
+    const auto integer=planning_node<c::Literal>(d::Value::SMALLINT(3));
+    const auto four=range({computed,literal(15),integer,literal(2)});
+    check(four->start()==3 && four->end()==15 && four->step()==3 && four->num_slices()==2 && four->num_elements()==4,
+        "native foldable arithmetic, SMALLINT widening and fitting integer-literal narrowing prepare source fields");
+    const auto numeric=planning_node<c::Range>(3,15,3,2);
+    check(four->same_result(*numeric) && four->output()[0]->expr_id()!=numeric->output()[0]->expr_id(),
+        "expression and numeric constructors yield equal standard plans with independent output identities");
+    const auto text=planning_node<c::Literal>(d::Value("7"));
+    check(range({text})->end()==7,"native string-literal implicit conversion is delegated to DuckDB");
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+    const auto explicit_bigint=compiler.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value::DOUBLE(3.5)),d::LogicalType::BIGINT));
+    check(range({explicit_bigint})->end()==4,"explicit native casts retain their actual conversion semantics before Range construction");
+    const auto extreme=range({literal(INT64_MIN),literal(INT64_MAX)});
+    check(extreme->num_elements()==c::BigInt("18446744073709551615") && !extreme->max_rows(),"expression constructor preserves full signed endpoints and BigInt count");
+    for(int64_t slices:{int64_t(0),int64_t(-1),int64_t(INT32_MAX)})
+        check(range({literal(0),literal(10),literal(1),literal(slices)})->num_slices()==slices,
+            "LP construction keeps source INTEGER slices without importing downstream positive-partition validation");
+    rejects([&]{(void)build_catalyst_range(connection,{});},"one to four");
+    rejects([&]{(void)build_catalyst_range(connection,{literal(0),literal(1),literal(1),literal(1),literal(1)});},"one to four");
+    const auto field=planning_node<c::AttributeReference>("field",d::LogicalType::BIGINT);
+    rejects([&]{(void)build_catalyst_range(connection,{field});},"parameter 1 (end)");
+    rejects([&]{(void)build_catalyst_range(connection,{c::Expression::Ptr{}});},"resolved foldable");
+    for(size_t i=0;i<4;++i) {
+        c::Expression::Children arguments{literal(0),literal(10),literal(1),literal(2)};
+        arguments[i]=planning_node<c::Literal>(d::Value(i==3?d::LogicalType::INTEGER:d::LogicalType::BIGINT));
+        rejects([&]{(void)build_catalyst_range(connection,arguments);},"non-NULL");
+    }
+    rejects([&]{(void)build_catalyst_range(connection,{literal(0),literal(10),literal(0)});},"step cannot be 0");
+    rejects([&]{(void)build_catalyst_range(connection,{planning_node<c::Literal>(d::Value::DOUBLE(3.5))});},"no native implicit BIGINT");
+    rejects([&]{(void)build_catalyst_range(connection,{literal(0),literal(10),literal(1),literal(INT64_MAX)});},"no native implicit INTEGER");
+    const auto bad=compiler.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value("bad")),d::LogicalType::BIGINT));
+    rejects([&]{(void)build_catalyst_range(connection,{field,bad});},"parameter 1 (start)");
+    rejects([&]{(void)build_catalyst_range(connection,{bad});},"Could not convert");
+    const auto overflow=bind_native_binary_arithmetic(connection,planning_node<c::Add>(literal(INT64_MAX),literal(1)));
+    rejects([&]{(void)build_catalyst_range(connection,{overflow});},"Overflow");
+}
 void source_free(d::Connection &connection) {
     TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
     test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
@@ -7367,7 +7420,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);total_leaf_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            range_expression_lp_construction(connection);duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);total_leaf_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

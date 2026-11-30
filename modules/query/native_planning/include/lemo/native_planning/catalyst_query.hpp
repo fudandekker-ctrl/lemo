@@ -15,6 +15,9 @@ template<> struct NativeQualification<::lemo::BoundRelation> {
 };
 }
 namespace lemo {
+// Spark Range expression constructors, with native conversion/evaluation.
+// Builds only the standard numeric LP; no PG syntax or PP selection is added.
+catalyst::LogicalPlan::Ptr build_catalyst_range(duckdb::Connection &,const catalyst::Expression::Children &);
 // Backend ingress metadata adapter, not a new logical operator or reader.
 // The source name/schema/snapshot stay attached to the permanent Table object.
 // NativeQuery excludes physical files; the later read provider owns file selection.

@@ -969,6 +969,40 @@ function.cpp/.hpp、function_binder.cpp 与 cast_rules.cpp 提供类型/NULL/错
 子查询探针、generic read 拒绝及输入/arity/转换错误。未编译、未执行测试，完整输入/
 环境/组合与运行仍归 LP-BOUND-07/10，不能据有限接线关闭整个 SQL 表达式域。
 
+<a id="bound-range-expression"></a>
+### Range 的表达式构造（LP-BOUND-84，源码已接，运行未验）
+
+补固定 Spark Range 的 1–4 个 Expression 参数构造域，新增上层
+build_catalyst_range(connection,arguments) 入口，最终仍由标准 Range 数值构造
+保存 start/end/step/optional numSlices 和独立输出属性；不新增 LP 类、协议、
+阶段、PG 语法或 PP。它是固定原生绑定适配入口，不是生产 PG FROM 函数名放行；
+PG 已有冻结 generate_series 及 inclusive 终点/ordinality 继续沿 LP-BOUND-25。
+
+按源从左至右处理参数：一参默认 start=0/step=1，两参默认 step=1，缺省 slices
+仍是 None，不猜执行并行度。每个参数先要求已解析且 foldable，然后复用 native
+literal-aware implicit cast 查询，绑定实际 Cast 并由空字段域编译器求值。
+BIGINT 用于前三项、INTEGER 用于显式 slices；NULL 或错误类型拒绝，求值/溢出
+异常直接传播。所有参数完成后才构造 Range，因此 step=0 不提前越过其它参数
+的求值错误；源 LP 数值构造允许的零/负 slices 保留，下游资格仍独立拒绝。
+
+原型依据固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`
+basicLogicalOperators.scala::Range.castAndEval/toLong/toInt 与构造委托，及
+DataFrameRangeSuite 的数值/SQL range 构造边界。Spark 的 implicitCast/ANSI
+策略改由固定 DuckDB 2.0.0 CastRules::ImplicitCast、BoundCastExpression 和现有
+qualified native Cast/evaluate_constant 承接；字符串/整数 literal 特权和普通
+计算类型分开，不能仅因 foldable 就先求值再放宽窄化。显式 Cast 保实际原生
+转换结果；不复制 JVM 计算，也不将 NULL 参数冒充原生 table-function 空集。
+本接口承接 Range 构造合同，并不声明完整 DuckDB range/generate_series 函数域。
+
+新增 range_expression_lp_construction 断言源码进入正式 catalyst_query_test 的
+类型场景入口，覆盖四种 arity/default、bound Add/整数拓宽/合格 literal 窄化、
+字符串 literal、显式浮点 Cast、完整 signed 边界/BigInt 计数、标准 numeric LP
+等价与独立 ExprId、零/负 slices、NULL/列输入/非法 arity/零步长/坏隐式类型、
+求值顺序和原生转换/算术错误。源码亦核读固定 DuckDB cast_rules.cpp、
+bound_cast_expression.cpp、numeric_casts.cpp 及字符串转整数的小数/指数测试。
+未编译、未运行测试；函数 registry/PG 通用 FROM range 语法、完整表达式/类型及
+实际生成/PP 执行仍未认证，父目标继续保留。
+
 <a id="bound-range-histogram"></a>
 ### Range 直方图元数据（LP-BOUND-83，源码已接，运行未验）
 
@@ -994,8 +1028,7 @@ DataFrameRangeSuite；Spark pom 固定 Scala 2.13.16，并核该版本 Range.sca
 既有 range_planning_test 新增 histogram_contracts，调用真实 CBO on/off 两个
 统计 visitor，覆盖上游四组独立 bins、稀疏分箱、极端 step、INTEGER 饱和、
 LONG 回绕、超 LONG 正负计数、newInstance、开关关闭及坏 bin/空统计顺序。
-断言源码已接正式 main；未编译、未运行测试。Range 表达式构造、PG/PP 执行及
-完整环境/组合不由本项认证，父目标保持未完成。
+断言源码已接正式 main；未编译、未运行测试。Range 表达式构造后继见 LP-BOUND-84，PG/PP 执行及完整环境/组合不由本项认证，父目标保持未完成。
 
 <a id="bound-v2-column-metadata"></a>
 ### DataSourceV2Relation 的普通 Column 元数据（LP-BOUND-82，源码已接，运行未验）
@@ -3233,6 +3266,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-84 | 构造适配已接；Range 1–4 Expression 参数，运行未验 | 源 foldable/default/顺序/NULL 合同接固定 native 隐式转换和常量求值，输出标准数值 Range；不扩协议/PG/PP | arity/default/算术/Cast/极值/身份/错误及求值顺序断言源码已补，未运行；registry/PG通用函数与完整执行仍未认证 |
 | LP-BOUND-83 | 节点合同已接；Range histogram 元数据，运行未验 | 固定 Spark 分位 bins/反向值、JVM INTEGER 饱和及 LONG 回绕，复用现有统计选项，不扩 PP | 上游四组 bins/真实双 visitor/稀疏与极值/开关/坏配置断言源码已补，未运行；表达式构造与完整执行仍未认证 |
 | LP-BOUND-82 | 节点合同已接；普通 V2 Column JSON/default 注释，运行未验 | 共用 catalog JSON helper、comment/default 覆盖顺序、current SQL 与冻结 existence literal 保源区分；不求值、不扩 PG/scan/PP | factory/newInstance/JSON/typed NULL/默认文本不求值与错误边界断言源码已补，未运行；生产 provider、DML/default 回填和完整组合执行仍未认证 |
 | LP-BOUND-81 | 节点合同已接；DataSourceV2Relation metadata 输出，运行未验 | owned 读描述/JSON/标记、resolver 冲突策略、GC lazy 字段及实例身份，复用 AddMetadataColumns；不新增 PG/scan/PP | 双策略/双 resolver、JSON/NULL/GC/真实规则及拒绝断言源码已补，未运行；普通 Column JSON/default 源码见 LP-BOUND-82；生产 provider/扫描及执行仍未认证 |

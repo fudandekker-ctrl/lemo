@@ -1358,7 +1358,7 @@ DuckDB实际核读`LogicalEmptyResult`、`plan_empty_result.cpp`和`PhysicalEmpt
 | Spark源结构 / 合同 | 当前结构 | 必要适配与实施入口 |
 |---|---|---|
 | logical.Range六构造字段：start/end/step、numSlices、output、isStreaming | [永久Range LP](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/range.hpp)已加入六字段、BigInt计数、新身份/复制、统计及排序；不借OneRow/LocalRelation替代 | 在原logical模块添加同名LeafNode+MultiInstanceRelation，使用native BIGINT输出和已有Attribute/ExprId；保留可选切片数与查询前端的独立绑定职责 |
-| Range companion与表达式重载 | PG/native绑定已有通用接缝，尚无Range参数域 | 保留原foldable/类型/NULL错误边界，由DuckDB转换及求值提供native整数；numeric构造字段与表达式绑定分开。未支持重载明确拒绝，不能隐式选择单task |
+| Range companion与表达式重载 | [LP-BOUND-84](planning-kernel.md#bound-range-expression) 已接上层1–4表达式构造、未运行；不是PG函数名放行 | foldable/类型/NULL/default/顺序保原边界，DuckDB转换及求值提供native整数，标准numeric构造字段不持连接；registry/PG与完整执行仍未认证，不隐式选择单task |
 | numElements/maxRows/maxRowsPerPartition、统计/直方图、正负step排序 | Range已接BigInt计数、上界及无直方图统计；直方图元数据后继见 [LP-BOUND-83](planning-kernel.md#bound-range-histogram)，源码已接未运行 | 规划基数及边界用已有BigInt。原numElements的方向不符分支可能给出负元信息，不能自行改成另一套公式；执行空范围判定另有isEmptyRange。大基数的maxRows=None、ceil每分区行数及统计min/max须按源分别核对；现有直方图配置字段由 LP-BOUND-83 消费，专项断言源码未运行，不改变行执行边界 |
 | RangeExec(range)及derived字段 | [RangeExec](../../modules/query/execution/include/lemo/execution/range_exec.hpp)及BasicOperators已有选择；query-owned缺省值用显式optional快照交接 | 保留range为源构造身份，start/end/step/numElements/output为derived字段。C++将源隐含session配置作为查询快照显式交接，不能因缺值写入1或200；复制和canonical需保留同一查询来源 |
 | outputOrdering/outputPartitioning | 已有SortOrder、RangePartitioning、Single/Unknown可承接 | numElements>0时，numSlices=1为Single，否则RangePartitioning(order,numSlices)；全局空范围Unknown(0)。保留正/负step方向，不声明native层尚未证明的顺序保证 |
@@ -1388,19 +1388,19 @@ DuckDB实际核读`LogicalEmptyResult`、`plan_empty_result.cpp`和`PhysicalEmpt
 | LP/PP永久结构与策略 | 添加原六字段LP、RangeExec及BasicOperators选择，保留新身份/canonical、排序分布和精确规划边界；明确query配置输入，不引入临时whole-query节点 |
 | Task区间与native输入 | 只接明确partition id与原分区数，按源边界构造目标DuckDB输入树并复用共享index allocator；正/负step、空区间、跨int64差值、INT64极值、方向不符分别与独立期望对照。未支持域明确拒绝 |
 | RDD/Stage接线 | 真正分布式阻塞：从session/context获得默认并行度并按源展开各Task，证明无重复/遗漏和空范围零分区；本地单Task生成测试不能关闭该项 |
-| 非阻塞细节 | Range表达式重载/原生转换资格、直方图运行验收、metrics和driver动作按各自owner补齐；保留接口和错误边界，不要求先填满所有函数/类型分支才推进其它主干 |
+| 非阻塞细节 | Range表达式构造的registry/PG及完整类型域、直方图运行验收、metrics和driver动作按各自owner补齐；保留接口和错误边界，不要求先填满所有函数/类型分支才推进其它主干 |
 | 验证证据 | DataFrameRangeSuite正常/反向/极值/多空分区/随机codegen开关/取消、LogicalPlanSuite每分区maxRows为源测试对应。本批C++断言范围见下节；未运行上述Spark JVM suites。取消、跨Worker与源JVM开关结果不能由规划接口或native序列测试代替 |
 
 
 ### Range LP/PP本批实现与证据范围
 
-[逻辑实现](../../modules/query/catalyst/src/plans/logical/range.cpp)采用原六字段及BigInt公式，保留方向不符时可能为负的numElements、long可表示性判断和每片ceil上界。min/max统计使用BigInt中间结果及明确64-bit wrap，避免C++有符号溢出；只计算规划统计，不产生数据行。输出默认为新ExprId的非空BIGINT id；newInstance刷新输出，copy/canonical沿正式树机制。源表达式构造重载与toSQL/源simpleString格式仍待补，不能将numeric构造已支持扩写成前端参数绑定完成。
+[逻辑实现](../../modules/query/catalyst/src/plans/logical/range.cpp)采用原六字段及BigInt公式，保留方向不符时可能为负的numElements、long可表示性判断和每片ceil上界。min/max统计使用BigInt中间结果及明确64-bit wrap，避免C++有符号溢出；只计算规划统计，不产生数据行。输出默认为新ExprId的非空BIGINT id；newInstance刷新输出，copy/canonical沿正式树机制。源表达式构造的原生适配见 [LP-BOUND-84](planning-kernel.md#bound-range-expression)，registry/PG接线、toSQL/源simpleString格式仍待补，不能将构造适配写成前端参数绑定完成。
 
 [物理实现](../../modules/query/execution/src/range_exec.cpp)保留range为源Product身份，查询默认值快照仅供derived numSlices与复制使用，不额外进入该身份。BasicOperators无默认快照且LP无显式numSlices时抛错，显式值可独立规划；无猜测1或200。非空整体范围按源保留所有切片，包括空片；partition_bounds使用BigInt ordinal式及safe margin，检查Task索引与正分片数，全局空范围拒绝生成不存在的Task边界。RangeExec::execute现交真实typed backend；默认分片、多分片和空范围的真实接入与验证状态归[RDD/EP owner](rdd-core.md#native-range-rdd)；显式分片原生生成接口见下节。
 
 StatisticsOptions加入源SQLConf的histogram_enabled=false、histogram_num_bins=254配置快照字段。非零numElements的直方图函数已按 [LP-BOUND-83](planning-kernel.md#bound-range-histogram) 接源码，零count沿源提前返回零统计；查询快照字段与bin合法性由该合同消费，运行及完整会话配置解析仍待验证，不据静态接线认证执行。
 
-[spark_range_planning](../../modules/query/execution/tests/range_planning_test.cpp)对应DataFrameRangeSuite及LogicalPlanSuite的规划/边界子集，覆盖源负/零/超int64计数、stats、输出身份、正负排序、Single/Range/Unknown、空片/极端步长/饱和边界、无默认值拒绝与真实BasicOperators/SparkPlanner多片消费。它只检查元信息和结构，不生成行，不证明原生序列、聚合/取消、Task调度、driver动作或源JVM代码已运行。该历史规划测试不证明后继真实RDD已执行；Histogram 的 LP-BOUND-83 新增断言源码未运行；参数重载、完整会话默认值和其余RDD域仍按上表原归属推进；显式分片原生in/out绑定见下节。
+[spark_range_planning](../../modules/query/execution/tests/range_planning_test.cpp)对应DataFrameRangeSuite及LogicalPlanSuite的规划/边界子集，覆盖源负/零/超int64计数、stats、输出身份、正负排序、Single/Range/Unknown、空片/极端步长/饱和边界、无默认值拒绝与真实BasicOperators/SparkPlanner多片消费。它只检查元信息和结构，不生成行，不证明原生序列、聚合/取消、Task调度、driver动作或源JVM代码已运行。该历史规划测试不证明后继真实RDD已执行；Histogram 的 LP-BOUND-83 新增断言源码未运行；参数构造适配见LP-BOUND-84，其registry/PG、完整会话默认值和其余RDD域仍按上表原归属推进；显式分片原生in/out绑定见下节。
 
 
 ### Range显式分片的原生Task输入
