@@ -255,7 +255,16 @@ void validate_lateral_scopes(const NativeQuery &query) {
             if(block.project_set)generator(block.project_set->generator);
         };
         for(size_t position=0;position<owner.inputs.size();++position) {
-            const auto &input=owner.inputs[position];if(!input.query)continue;
+            const auto &input=owner.inputs[position];
+            if(input.lateral && input.kind==NativeQueryInputKind::IntegerSeries) {
+                std::function<void(const Expression &)> check_prefix=[&](const Expression &value) {
+                    if(value->kind==ExpressionKind::Column)require(prefixes[uint32_t(position+1)].count(value->relation_id),
+                        "native ordinal LATERAL reference escapes its legal left prefix");
+                    for(const auto &child:value->children)check_prefix(child);
+                };
+                for(const auto &argument:{input.generator->start,input.generator->end,input.generator->step})check_prefix(argument);
+            }
+            if(!input.query)continue;
             visit(input.query);
             for(auto source:captures.at(input.query))require(input.lateral && prefixes[uint32_t(position+1)].count(source),
                 "native LATERAL reference escapes its legal left prefix");
@@ -274,8 +283,8 @@ bool native_generator_has_row_arguments(const NativeQueryGenerator &generator) {
     return visit(generator.start,0) || visit(generator.end,0) || visit(generator.step,0);
 }
 void validate_native_composition(const NativeQuery &p) {
-    require((p.native_query_version>=9 && p.native_query_version<=28) && p.relational,"native composition envelope");
-    require(!p.native_analysis_only || p.native_query_version>=18,"native analysis requires v18 through v28");
+    require((p.native_query_version>=9 && p.native_query_version<=29) && p.relational,"native composition envelope");
+    require(!p.native_analysis_only || p.native_query_version>=18,"native analysis requires v18 through v29");
     require(!p.native_blocks.empty() && p.native_blocks.size()<=128 && p.native_root==p.native_blocks.size(),"native block dimensions");
     require((p.native_query_version>=18 || !p.relational->relations.empty()) && p.relational->relations.size()<=128,"native global source dimensions");
     require(!p.native_blocks.back().parent,"native root lexical parent");
@@ -349,10 +358,13 @@ void validate_native_composition(const NativeQuery &p) {
                 require(!input.sample || (p.native_query_version>=27 && input.source && !input.query && input.kind==NativeQueryInputKind::Existing && !input.lateral && input.sample->percentage),"native BERNOULLI base input/version");
                 const bool recursive=input.kind==NativeQueryInputKind::RecursiveReference;
                 require(recursive==bool(input.loop) && (!recursive || (p.native_query_version>=26 && !input.source && !input.query && !input.lateral)),"native recursive input identity/version");
-                require(!input.lateral || (p.native_query_version>=24 && input.query && input.query<id && !input.source &&
+                const bool ordinal_lateral=input.lateral && input.kind==NativeQueryInputKind::IntegerSeries;
+                require(!ordinal_lateral || (p.native_query_version>=29 && input.generator && input.generator->ordinality && !input.source && !input.query),
+                    "native ordinal LATERAL requires v29 and its two-column generator");
+                require(!input.lateral || ordinal_lateral || (p.native_query_version>=24 && input.query && input.query<id && !input.source &&
                     input.kind==NativeQueryInputKind::Existing && p.native_blocks.at(input.query-1).parent==id &&
                     !p.native_blocks.at(input.query-1).materialized),
-                    "native lateral input requires a nonmaterialized derived query and v24");
+                    "native lateral input requires an admitted derived query or ordinal generator");
                 const bool series=input.kind==NativeQueryInputKind::IntegerSeries;has_generators=has_generators || series;
                 require(series==bool(input.generator) && (!series || (p.native_query_version>=22 && !input.source && !input.query)),"native generator input context/version");
                 const bool values=input.kind==NativeQueryInputKind::Values;
@@ -477,8 +489,8 @@ void validate_native_composition(const NativeQuery &p) {
             for(const auto &child:e->children)check(child,depth+1,aggregate,scope);
             allow_windows=saved_windows;
         };
-        const auto generator_check=[&](const NativeQueryGenerator &g,bool project_set){
-            const bool row_arguments=project_set && p.native_query_version>=28;
+        const auto generator_check=[&](const NativeQueryGenerator &g,bool project_set,bool lateral=false){
+            const bool row_arguments=(project_set && p.native_query_version>=28) || (lateral && p.native_query_version>=29);
             require(g.type==DataType{TypeKind::Integer} || g.type==DataType{TypeKind::BigInt},"native integer generator type");
             std::function<void(const Expression &,unsigned)> fixed=[&](const Expression &e,unsigned depth){
                 require(e && depth<64,"native generator argument depth");using E=ExpressionKind;
@@ -486,13 +498,13 @@ void validate_native_composition(const NativeQuery &p) {
                 switch(e->kind){case E::Column:require(row_arguments,"native generator requires fixed arguments");break;
                 case E::Integer:case E::Null:case E::BooleanLiteral:case E::Compare:case E::And:case E::Or:case E::IsNull:case E::IsNotNull:case E::Case:case E::Coalesce:break;
                 case E::Cast:require(e->children.size()==1 && e->children[0] && (e->type==e->children[0]->type || (e->type.kind==TypeKind::BigInt && (e->children[0]->type.kind==TypeKind::Integer || e->children[0]->type.kind==TypeKind::SmallInt)) || (e->type.kind==TypeKind::Integer && e->children[0]->type.kind==TypeKind::SmallInt)),"native generator lossless cast");break;
-                case E::Scalar:if(e->name=="__cspark_native_outer_ref"){require(row_arguments,"native generator requires fixed arguments");break;}require(e->name=="not" || e->name=="greatest" || e->name=="least" || e->name=="null_if" || e->name=="distinct_from","native generator fixed scalar");break;
+                case E::Scalar:if(e->name=="__cspark_native_outer_ref"){require(row_arguments && project_set,"native ordinal generator does not admit ancestor captures");break;}require(e->name=="not" || e->name=="greatest" || e->name=="least" || e->name=="null_if" || e->name=="distinct_from","native generator fixed scalar");break;
                 default:require(false,"native generator requires fixed arguments");}
                 for(const auto &child:e->children)fixed(child,depth+1);
             };
             std::set<uint32_t> no_sources;for(const auto &e:{g.start,g.end,g.step}){require(e && e->type==g.type,"native generator argument signature");fixed(e,0);check(e,0,false,row_arguments?nullptr:&no_sources);}
         };
-        for(const auto &input:b.inputs)if(input.generator)generator_check(*input.generator,false);
+        for(const auto &input:b.inputs)if(input.generator)generator_check(*input.generator,false,input.lateral);
         if(b.project_set)generator_check(b.project_set->generator,true);
         for(const auto &input:b.inputs)if(input.kind==NativeQueryInputKind::Values){
             std::set<uint32_t> no_sources;in_values=true;for(const auto &row:input.rows)for(const auto &cell:row)check(cell,0,false,&no_sources);in_values=false;
@@ -617,7 +629,9 @@ void validate_native_composition(const NativeQuery &p) {
     const bool sampled=std::any_of(p.native_blocks.begin(),p.native_blocks.end(),[](const auto &block){return std::any_of(block.inputs.begin(),block.inputs.end(),[](const auto &input){return bool(input.sample);});});
     require(p.native_query_version>=28 || (p.native_query_version==27)==sampled,"native sampling version mismatch");
     const bool row_project_set=std::any_of(p.native_blocks.begin(),p.native_blocks.end(),[](const auto &block){return block.project_set && native_generator_has_row_arguments(block.project_set->generator);});
-    require((p.native_query_version==28)==row_project_set,"native row ProjectSet version mismatch");
+    require(p.native_query_version>=29 || (p.native_query_version==28)==row_project_set,"native row ProjectSet version mismatch");
+    const bool ordinal_lateral=std::any_of(p.native_blocks.begin(),p.native_blocks.end(),[](const auto &block){return std::any_of(block.inputs.begin(),block.inputs.end(),[](const auto &input){return input.lateral && input.kind==NativeQueryInputKind::IntegerSeries;});});
+    require((p.native_query_version==29)==ordinal_lateral,"native ordinal LATERAL version mismatch");
     if(p.native_query_version>=26)validate_recursive_scopes(p);
     if(p.native_query_version>=25)validate_slice_subqueries(p);
     if(p.native_query_version>=24)validate_lateral_scopes(p);
@@ -664,7 +678,7 @@ std::string encode_native_composition(const NativeQuery &p) {
 }
 NativeQuery decode_native_composition(const std::string &wire,bool analysis_only) {
     require(wire.size()<=4*1024*1024 && wire.find('\0')==std::string::npos,"native composition wire limit");Reader r(wire);NativeQuery p;p.native_query_version=9;p.relational=LogicalPlan{};p.native_analysis_only=analysis_only;
-    r.tag("LEMO_NATIVE_COMPOSITION");const auto version=r.number(20);require(version>=1 && version<=20,"native composition version");p.native_query_version=version + 8;r.tag("relations");auto count=r.number(128);
+    r.tag("LEMO_NATIVE_COMPOSITION");const auto version=r.number(21);require(version>=1 && version<=21,"native composition version");p.native_query_version=version + 8;r.tag("relations");auto count=r.number(128);
     for(uint32_t i=0;i<count;++i){r.tag("relation");BoundRelation s;s.id=r.number(128);s.table=r.text();s.alias=r.text();r.tag("snapshot");if(r.number(1)){SourceSnapshot a;a.table_id=r.text();a.catalog_revision=r.signed_bound();a.metadata_uri=r.text();a.snapshot_id=r.signed_bound();s.definition.snapshot=a;}s.definition.schema=r.schema();p.relational->relations.push_back(std::move(s));}
     r.tag("blocks");count=r.number(128);p.native_root=r.number(128);
     for(uint32_t i=0;i<count;++i){NativeQueryBlock b;r.tag("block");b.kind=static_cast<NativeQueryKind>(r.number(version>=4?6:2));b.left=r.number(128);b.right=r.number(128);b.materialized=r.number(1);b.aggregation=r.number(1);b.distinct=r.number(1);b.output_schema=r.schema();r.tag("inputs");auto n=r.number(32);

@@ -41,6 +41,7 @@ private:
     execution::PlanningBorrow<const c::LocalRelation> materialize_constants(
             c::LogicalPlan::Attributes output,c::ResolvedInlineTable::Rows rows);
     c::LogicalPlan::Ptr integer_series(const NativeQueryInput &input);
+    c::LogicalPlan::Ptr lateral_ordinal_series(const NativeQueryInput &,const c::LogicalPlan::Attributes &);
     c::LogicalPlan::Ptr project_set(const NativeQueryProjectSet &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr expression_slice(const NativeQueryBlock &,const c::LogicalPlan::Ptr &);
     c::LogicalPlan::Ptr ordered_project_set(const NativeQueryBlock &,const c::LogicalPlan::Ptr &);

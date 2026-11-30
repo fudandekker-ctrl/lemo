@@ -37,6 +37,18 @@ inline NativeQuery row_project_set_query_fixture(NativeQueryProjectSetPhase phas
     block.projections={{"v",series}};block.output_schema={{1,"v",type,false}};
     return query;
 }
+inline NativeQuery ordinal_lateral_query_fixture(bool left=false,DataType type={TypeKind::BigInt}) {
+    auto query=scan_query_fixture("ordinal_source",TableDefinition({},{{1,"k",type,true}}));query.native_query_version=29;
+    auto &block=query.native_blocks[0];const auto key=bind_column(1,"s",block.inputs[0].schema,"k");
+    const auto typed=[&](int64_t value){auto expression=std::make_shared<BoundExpression>(*integer_expression(value));expression->type=type;return Expression(expression);};
+    NativeQueryInput input;input.kind=NativeQueryInputKind::IntegerSeries;input.alias="g";input.lateral=true;
+    input.schema={{1,"v",type,false},{2,"n",{TypeKind::BigInt},false}};
+    input.generator=NativeQueryGenerator{type,typed(1),key,typed(1),true};block.inputs.push_back(input);
+    BoundExpression truth{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};truth.integer=1;
+    block.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,left?NativeJoinKind::Left:NativeJoinKind::Inner,std::make_shared<const BoundExpression>(truth)}};block.join_root=3;
+    for(const auto &field:input.schema){auto column=std::make_shared<BoundExpression>(*bind_column(2,"g",input.schema,field.name));column->nullable=left;block.projections.push_back({field.name,column});auto output=field;output.id=block.output_schema.size()+1;output.nullable=left;block.output_schema.push_back(output);}
+    return query;
+}
 // Typed query data only. All binding, validation and planning use production APIs.
 inline Expression query_column(const NativeQuery &query, uint32_t input, const std::string &name) {
     const auto &source=query.native_blocks.at(0).inputs.at(input-1);

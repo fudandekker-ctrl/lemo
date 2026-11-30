@@ -730,6 +730,29 @@ int main(){
             decoded.native_query_version=27;bool old=false;try{encode_native_query(decoded);}catch(const std::exception &){old=true;}check(old,"row ProjectSet accepted in v27");
             generator.end=&right;Handle escaped(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!escaped,"row generator accepted an unavailable input");
         }
+        {
+            LemoPgExpr one{LEMO_PG_INTEGER,5,0,0,0,"1",nullptr};
+            LemoPgNativeGenerator generator{5,&one,&id,&one,1};
+            LemoPgField fields[]={{1,5,0,0,0,"v"},{2,0,0,0,0,"n"}};
+            LemoPgNativeInput inputs[]={{1,0,2,"a",source_fields.data()},{0,0,2,"g",fields}};
+            inputs[1].kind=2;inputs[1].lateral=1;inputs[1].generator=&generator;
+            LemoPgNativeJoin nodes[]={{1,0,0,0,nullptr},{2,0,0,0,nullptr},{0,1,2,0,&join}};
+            LemoPgExpr ordinal{LEMO_PG_COLUMN,0,2,2,0,nullptr,nullptr};
+            LemoPgOutput outputs[]={{"v",&right},{"n",&ordinal}};
+            LemoPgNativeBlock block{};block.inputs=2;block.input=inputs;block.joins=block.join_root=3;block.join=nodes;
+            block.outputs=2;block.schema=fields;block.target=outputs;
+            LemoPgQuery query{};query.sources=1;query.bindings=bindings;query.native_binder_types=1;
+            query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);
+            const std::string wire=lemo_pg_plan_wire(adapted.get());const auto decoded=decode_native_query(wire);
+            check(decoded.native_query_version==29 && decoded.native_blocks[0].inputs[1].generator->ordinality,
+                "ordinal LATERAL ABI lost version or mode");
+            one.value="2";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);
+            check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),"ordinal LATERAL value rebind changed signature");
+            generator.end=&right;Handle self(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!self,"ordinal LATERAL self reference accepted");generator.end=&id;
+            generator.ordinality=0;Handle mode(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!mode,"nonordinal raw lateral generator accepted");generator.ordinality=1;
+            fields[1].type=5;Handle bad_schema(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!bad_schema,"non-BIGINT ordinal ABI schema accepted");
+        }
         LemoPgExpr count_reference{};count_reference.kind=LEMO_PG_NATIVE_AGGREGATE;count_reference.type=0;count_reference.slot=1;
         LemoPgNativeAggregate count{};count.function="count_star";count.type=0;
         LemoPgOutput grouped_output[]={{"n",&count_reference},{"id",&id}};

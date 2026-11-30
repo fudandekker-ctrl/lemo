@@ -92,7 +92,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
         } else if (input.kind==NativeQueryInputKind::Values) {
             child=values(input);
         } else if (input.kind==NativeQueryInputKind::IntegerSeries) {
-            child=integer_series(input);
+            child=input.lateral?lateral_ordinal_series(input,prefix):integer_series(input);
         } else if (input.query) {
             require(!input.source && input.query<id,"Catalyst ingress derived input must precede its owner");
             // No name lookup or parent-scope reuse: the child allocates its

@@ -400,7 +400,7 @@ void register_streaming_series(d::Connection &connection) {
 // RangeFunctionBindData (which estimates cardinality eagerly).
 d::unique_ptr<d::QueryNode> streaming_series(d::Connection &connection,d::unique_ptr<d::QueryNode> input,const std::vector<std::string> &columns,
     const NativeQueryGenerator &generator,const std::string &input_alias,const std::string &prefix,
-    const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &argument,bool fixed_arguments=true) {
+    const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &argument,bool fixed_arguments=true,bool project_payload=true) {
     // Apply the shared signed-row admission without constructing a saved plan.
     // The fixed argument grammar has no sources or volatile operations. Let
     // the kernel bind/fold it; NULL and zero step remain native demand rules.
@@ -437,7 +437,7 @@ d::unique_ptr<d::QueryNode> streaming_series(d::Connection &connection,d::unique
     table->function=d::make_uniq<d::FunctionExpression>(d::Identifier("__cspark_internal_series"),std::move(arguments));
     const auto series_alias=prefix+"_rows";table->alias=d::Identifier(series_alias);
     auto output=d::make_uniq<d::SelectNode>();output->from_table=std::move(table);
-    for(const auto &name:columns){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(name),d::Identifier(series_alias));value->SetAlias(d::Identifier(name));output->select_list.push_back(std::move(value));}
+    if(project_payload)for(const auto &name:columns){auto value=d::make_uniq<d::ColumnRefExpression>(d::Identifier(name),d::Identifier(series_alias));value->SetAlias(d::Identifier(name));output->select_list.push_back(std::move(value));}
     d::unique_ptr<d::ParsedExpression> value=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__cspark_series_value"),d::Identifier(series_alias));
     if(generator.type.kind==TypeKind::Integer)value=d::make_uniq<d::CastExpression>(d::LogicalType::INTEGER,std::move(value));value->SetAlias(d::Identifier("__cspark_series_value"));output->select_list.push_back(std::move(value));
     if(generator.ordinality){auto ordinal=d::make_uniq<d::ColumnRefExpression>(d::Identifier("__cspark_series_ordinal"),d::Identifier(series_alias));ordinal->SetAlias(d::Identifier("__cspark_series_ordinal"));output->select_list.push_back(std::move(ordinal));}
@@ -653,10 +653,15 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     auto table=d::make_uniq<d::BaseTableRef>();table->SetTable(d::Identifier(cte_name(input.loop)));ref=std::move(table);
                 } else if(input.kind==NativeQueryInputKind::IntegerSeries) {
                     require(input.generator.has_value(),"missing native input generator");
-                    auto seed=d::make_uniq<d::SelectNode>();seed->from_table=d::make_uniq<d::EmptyTableRef>();seed->select_list.push_back(d::ConstantExpression::Integer(1));
-                    auto statement=d::make_uniq<d::SelectStatement>();statement->node=streaming_series(connection,std::move(seed),{},*input.generator,
+                    require(!input.lateral || query.native_analysis_only,"native ordinal LATERAL TABLE path is analysis-only until standard LP lowering is qualified");
+                    auto seed=d::make_uniq<d::SelectNode>();seed->from_table=d::make_uniq<d::EmptyTableRef>();
+                    auto unit=d::ConstantExpression::Integer(1);unit->SetAlias(d::Identifier("__cspark_ordinal_seed"));seed->select_list.push_back(std::move(unit));
+                    // A real payload keeps the row domain during metadata binding.
+                    // This is not execution qualification of a prunable unit field.
+                    const std::vector<std::string> payload=input.lateral?std::vector<std::string>{"__cspark_ordinal_seed"}:std::vector<std::string>{};
+                    auto statement=d::make_uniq<d::SelectStatement>();statement->node=streaming_series(connection,std::move(seed),payload,*input.generator,
                         "__cspark_generator_input_"+std::to_string(id)+"_"+std::to_string(i+1),"__cspark_generator_"+std::to_string(id)+"_"+std::to_string(i+1),
-                        [&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);});
+                        [&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);},!input.lateral,!input.lateral);
                     ref=d::make_uniq<d::SubqueryRef>(std::move(statement));
                 } else if(input.kind==NativeQueryInputKind::Values) {
                     auto values=d::make_uniq<d::ExpressionListRef>();

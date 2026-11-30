@@ -14,7 +14,7 @@
 
 ## 查询编码
 
-NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v28。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
+NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v29。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
 
 结果 Schema 唯一由 `native_blocks[native_root - 1].output_schema` 拥有；全局来源描述不另存副本。现有校验继续要求根身份、块内投影、Schema 和类型相符。编译与 Statement 读取同一根签名，不提供旧顶层结果 Schema 回退；现有文本/Protobuf 载荷和版本不变，因为编码原本只保存块内 Schema。
 
@@ -23,6 +23,20 @@ NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询
 文本读写上限 4 MiB；RPC 与 PG C ABI 使用更窄的 512 KiB 预算。native 版本、内层版本、结果 Schema 和作用域必须相互一致；分析模板不能作为执行查询。旧 `LEMO_BOUND_PLAN`、native v1 的历史包装以及分析 magic 均不能通过生产查询解码入口。
 
 网络 `NativeQuery` 消息仅包含独立 native payload，不保留旧图/线性字段，也不能混入 SourceBinding。内部协议要求匹配构建的 frontend/master，不提供旧查询消息与新消息混用的滚动兼容保证。
+
+<a id="v29-lateral-ordinality"></a>
+### v29：函数 LATERAL WITH ORDINALITY
+
+v29/composition 21 复用 v28 字段顺序，无新增字段或 ABI 字段。至少一个 input
+同时为 IntegerSeries、lateral=true、generator.ordinality=true 时才选 v29；
+既有两列 schema/value/ordinality 描述不变。v9–v28 保原解释；v29 不能用来放宽
+其它固定 FROM 或 ProjectSet 域。可组合已有采样、递归和 ProjectSet 行参数。
+
+参数仅准入当前 Join 树合法左前缀的 INTEGER/BIGINT 列与已有受限纯条件语法；
+自身/未来/RIGHT/FULL 非法依赖及祖先 OuterReference 拒绝。PG 保原函数 RTE
+和权限身份，不合成第二个 SQL 输出表达式。缓存签名保模式、参数身份和结构。
+原生 TABLE 新路仅作分析，执行拒绝；标准 Generate/LateralJoin 未降低时继续拒绝。
+源码接线、类型和上游/未运行边界见 [LP-BOUND-99](../planning-kernel.md#bound-lateral-ordinality)。
 
 <a id="v28-row-projectset"></a>
 ### v28：单 ProjectSet 行参数
@@ -140,6 +154,8 @@ NativeAnalysisResult 也允许零个公开字段。来源/存储 Schema、VALUES
 Schema 继续遵守各自非空校验；不全局放宽 validate_schema。类型准备的私有行标记
 不会进入协议公开字段或 Catalyst LP，见[零列 Project 对账](../planning-kernel.md#bound-pg-lp-gaps)。
 
-PG 标记 lateral 的单个整数 generate_series 先规范化为一列派生 ProjectSet，
+PG 标记 lateral 的单个非 ordinal 整数 generate_series 先规范化为一列派生 ProjectSet，
 保持该 v24 输入合同；参数有实际行捕获时沿 v28。此适配不增字段或版本，权限、
 增层/别名、拒绝与未运行边界见 [LP-BOUND-98](../planning-kernel.md#bound-lateral-series)。
+
+函数 WITH ORDINALITY 的当前左前缀入口另用 [v29](#v29-lateral-ordinality)。

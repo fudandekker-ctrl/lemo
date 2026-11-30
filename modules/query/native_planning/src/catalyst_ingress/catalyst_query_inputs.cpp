@@ -1,4 +1,5 @@
 #include "catalyst_query_builder.hpp"
+#include "catalyst_integer_series.hpp"
 #include <duckdb/main/connection.hpp>
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
@@ -118,6 +119,47 @@ execution::PlanningBorrow<const c::LocalRelation> Builder::materialize_constants
                     require(!batch.GetValue(col,row).IsNull(),"Catalyst constant collection contradicts a nonnullable PG column");
         });
     return c::NodeFactory<c::LocalRelation>::make(access,std::move(output),data);
+}
+
+c::LogicalPlan::Ptr Builder::lateral_ordinal_series(const NativeQueryInput &input,const c::LogicalPlan::Attributes &prefix) {
+    auto access=execution::CurrentAccess::get();
+    require(input.lateral && input.generator && input.generator->ordinality && input.schema.size()==2,
+        "Catalyst ordinal LATERAL input requires its two-column generator");
+    CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(prefix));
+    c::Expression::Children arguments;
+    for(const auto &descriptor:{input.generator->start,input.generator->end,input.generator->step}) {
+        auto argument=scalar(descriptor,prefix);
+        require(!argument->type_annotations() && (argument->data_type()==d::LogicalType::INTEGER || argument->data_type()==d::LogicalType::BIGINT),
+            "Catalyst ordinal LATERAL requires actual plain INTEGER/BIGINT arguments");
+        require(!argument->exists([&](const c::Expression::Ptr &value){return bool(access.cast<const c::OuterReference>(value));}),
+            "Catalyst ordinal LATERAL does not admit ancestor captures");
+        if(argument->data_type()!=d::LogicalType::BIGINT) {
+            consume_entries(1);argument=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,argument,d::LogicalType::BIGINT));
+        }
+        argument=argument->transform_down([&](const c::Expression::Ptr &value)->std::optional<c::Expression::Ptr> {
+            if(const auto field=access.cast<const c::Attribute>(value)) {
+                require(std::any_of(prefix.begin(),prefix.end(),[&](const auto &visible){return visible->expr_id()==field->expr_id();}),
+                    "Catalyst ordinal LATERAL parameter escapes its left prefix");
+                consume_entries(1);return c::NodeFactory<c::OuterReference>::make(access,field);
+            }
+            return {};
+        });
+        arguments.push_back(argument);
+    }
+    const auto generator=bind_integer_series_generator(connection_,std::move(arguments),true);
+    const auto value=c::NodeFactory<c::AttributeReference>::make(access,input.schema[0].name,d::LogicalType::BIGINT,false);
+    const auto ordinal=c::NodeFactory<c::AttributeReference>::make(access,input.schema[1].name,d::LogicalType::BIGINT,false);
+    consume_entries(5);
+    c::LogicalPlan::Ptr result=c::NodeFactory<c::Generate>::make(access,generator,std::vector<int32_t>{},false,
+        std::optional<std::string>{},c::LogicalPlan::Attributes{value,ordinal},c::NodeFactory<c::OneRowRelation>::make(access));
+    c::Expression::Ptr public_value=value;
+    if(input.generator->type==DataType{TypeKind::Integer}) {
+        public_value=CatalystExpressionCompiler(connection_,c::AttributeSeq(result->output())).bind_cast(
+            c::NodeFactory<c::Cast>::make(access,value,d::LogicalType::INTEGER));consume_entries(1);
+    }
+    consume_entries(3);
+    return c::NodeFactory<c::Project>::make(access,c::Project::ProjectList{
+        c::NodeFactory<c::Alias>::make(access,public_value,input.schema[0].name),ordinal},result);
 }
 
 c::LogicalPlan::Ptr Builder::integer_series(const NativeQueryInput &input) {

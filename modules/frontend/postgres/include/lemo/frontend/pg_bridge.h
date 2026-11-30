@@ -59,7 +59,7 @@ typedef struct LemoPgNativeInput {
     uint32_t infer_numeric_columns;
     const uint32_t *infer_numeric_column; /* Zero-based columns, analysis only. */
     const LemoPgNativeGenerator *generator;
-    uint32_t lateral; /* Derived subquery only; owned lexical references. */
+    uint32_t lateral; /* Derived query or v29 ordinal series; legal left prefix. */
     uint32_t loop; /* v26 symbolic recursive UNION block ID, input kind 3. */
     const LemoPgNativeSample *sample; /* v27, base occurrence only. */
 } LemoPgNativeInput;

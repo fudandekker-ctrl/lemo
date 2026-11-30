@@ -54,6 +54,19 @@ int main(){
             auto query=test::lateral_row_project_set_query_fixture(left);check(decode_native_query(encode_native_query(query)).native_query_version==28);
             query.native_blocks[1].inputs[1].lateral=false;rejects([&]{encode_native_query(query);});
         }
+        for(bool left:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}) {
+            auto query=test::ordinal_lateral_query_fixture(left,type);const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
+            check(decoded.native_query_version==29 && decoded.native_blocks[0].inputs[1].lateral && decoded.native_blocks[0].inputs[1].generator->ordinality && encode_native_query(decoded)==wire);
+            auto old=query;old.native_query_version=28;rejects([&]{encode_native_query(old);});
+            auto no_ordinal=query;no_ordinal.native_blocks[0].inputs[1].generator->ordinality=false;rejects([&]{encode_native_query(no_ordinal);});
+            auto self=query;self.native_blocks[0].inputs[1].generator->end=bind_column(2,"g",self.native_blocks[0].inputs[1].schema,"v");rejects([&]{encode_native_query(self);});
+            auto forward=query;forward.native_blocks[0].joins[0].source=2;forward.native_blocks[0].joins[1].source=1;rejects([&]{encode_native_query(forward);});
+            for(auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}){auto bad=query;bad.native_blocks[0].joins.back().kind=kind;rejects([&]{encode_native_query(bad);});}
+            auto ancestor=query;BoundExpression outer{ExpressionKind::Scalar,type,true};outer.name="__cspark_native_outer_ref";outer.integer=1;outer.children={ancestor.native_blocks[0].inputs[1].generator->end};ancestor.native_blocks[0].inputs[1].generator->end=std::make_shared<const BoundExpression>(outer);rejects([&]{encode_native_query(ancestor);});
+            auto analysis=query;analysis.native_analysis_only=true;check(decode_native_analysis(encode_native_analysis({analysis})).query.native_query_version==29);
+            auto fixed=query;auto number=std::make_shared<BoundExpression>(*integer_expression(3));number->type=type;fixed.native_blocks[0].inputs[1].generator->end=number;fixed.native_blocks[0].inputs[1].lateral=false;fixed.native_query_version=22;
+            check(decode_native_query(encode_native_query(fixed)).native_query_version==22); // Existing independent ordinal input remains legal.
+        }
         for(bool distinct:{false,true})for(bool repeated:{false,true}) {
             const auto query=test::recursive_query_fixture(distinct,repeated);const auto wire=encode_native_query(query);
             const auto decoded=decode_native_query(wire);check(decoded.native_query_version==26 && decoded.native_blocks[2].recursive &&

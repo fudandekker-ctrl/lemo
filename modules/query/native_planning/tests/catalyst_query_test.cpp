@@ -7889,6 +7889,28 @@ void union_join_consumers(d::Connection &connection) {
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
     }
 }
+void ordinal_lateral_lp_ingress(d::Connection &connection) {
+    for(bool left:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}) {
+        const auto query=test::ordinal_lateral_query_fixture(left,type);
+        const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+        execution::PlanningBorrow<const c::Generate> generate;size_t lateral=0,captures=0;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node){lateral+=bool(planning_cast<const c::LateralJoin>(node));if(auto value=planning_cast<const c::Generate>(node))generate=value;});
+        check(plan->resolved() && lateral==1 && generate && generate->generator_output().size()==2,"ordinal function uses standard LateralJoin and a two-field Generate");
+        check(plan->output()[1]->data_type()==decode_duckdb_type(type) && plan->output()[2]->data_type()==d::LogicalType::BIGINT && plan->output()[1]->nullable()==left && plan->output()[2]->nullable()==left,
+            "LEFT extends both generated fields while value and ordinal retain their own types");
+        check(generate->generator_output()[0]->expr_id()!=generate->generator_output()[1]->expr_id() && !generate->generator_output()[1]->nullable(),"ordinal is a distinct non-NULL generated BIGINT field");
+        generate->generator()->foreach([&](const c::Expression::Ptr &value){captures+=bool(planning_cast<const c::OuterReference>(value));});check(captures==1,"ordinal generator captures its actual left field");
+        const auto copied=generate->generator()->with_new_children(c::Expression::Children(generate->generator()->children().begin(),generate->generator()->children().end()));
+        check(copied->fast_equals(*generate->generator()) && copied->semantic_hash()==generate->generator()->semantic_hash() && d::StructType::GetChildCount(planning_cast<const c::Generator>(copied)->element_schema())==2,"copy and semantic identity retain ordinal mode");
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered LateralJoin");
+    }
+    const c::Expression::Children args{planning_node<c::Literal>(d::Value::BIGINT(1)),planning_node<c::Literal>(d::Value::BIGINT(3)),planning_node<c::Literal>(d::Value::BIGINT(1))};
+    const auto plain=catalyst_ingress_detail::bind_integer_series_generator(connection,args);
+    const auto ordinal=catalyst_ingress_detail::bind_integer_series_generator(connection,args,true);
+    check(!plain->fast_equals(*ordinal),"ordinal mode participates in private provider identity");
+    auto empty=test::ordinal_lateral_query_fixture();empty.native_blocks[0].filter=comparison_expression("=",integer_expression(0),integer_expression(1));empty.native_blocks[0].inputs[1].generator->step=integer_expression(0);
+    check(build_readable_query(connection,empty)->resolved(),"ordinal LP does not evaluate zero-step demand for an empty input");
+}
 void row_project_set_lp_ingress(d::Connection &connection) {
     using Phase=NativeQueryProjectSetPhase;
     const auto has_generator=[](const c::LogicalPlan::Ptr &plan) {
@@ -8112,7 +8134,7 @@ void integer_series_generator_lp_contract(d::Connection &connection) {
     validate_native_analyzer_read_plan(connection,plan);
     validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
     rejects([&]{validate_native_analyzer_read_plan(connection,make(input));},"output identity overlaps");
-    rejects([&]{validate_native_analyzer_read_plan(connection,make(value,true));},"inner single-column provider");
+    rejects([&]{validate_native_analyzer_read_plan(connection,make(value,true));},"inner provider schema");
     rejects([&]{validate_native_analyzer_read_plan(connection,make(planning_node<c::AttributeReference>("bad",d::LogicalType::INTEGER,false)));},"BIGINT output");
     rejects([&]{validate_native_analyzer_read_plan(connection,make(planning_node<c::AttributeReference>("bad",d::LogicalType::BIGINT,true)));},"non-NULL BIGINT output");
     const auto escape=planning_node<c::Generate>(generator,std::vector<int32_t>{},false,std::optional<std::string>{},c::LogicalPlan::Attributes{output()},unit);
@@ -8205,7 +8227,7 @@ int main(int argc,char **argv) {
             range_expression_lp_construction(connection);duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);total_leaf_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);interval_extract_lp_binding(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
-                {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"row_project_set_lp_ingress",row_project_set_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
+                {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"row_project_set_lp_ingress",row_project_set_lp_ingress},{"ordinal_lateral_lp_ingress",ordinal_lateral_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
                 {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"recursive_cte_lp_ingress",recursive_cte_lp_ingress},{"sample_lp_ingress",sample_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"expression_slice_counts",expression_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},

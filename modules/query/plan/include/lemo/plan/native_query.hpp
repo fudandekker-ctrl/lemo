@@ -60,7 +60,7 @@ struct NativeQueryInput {
     std::vector<std::vector<Expression>> rows;
     std::vector<uint32_t> infer_numeric_columns;
     std::optional<NativeQueryGenerator> generator;
-    bool lateral = false; // v24: derived input may capture its legal left prefix.
+    bool lateral = false; // v24 derived / v29 ordinal series: capture its legal left prefix.
     uint32_t loop = 0; // v26: symbolic recursive UNION owner, never a query edge.
     std::optional<NativeQuerySample> sample; // v27: fixed row BERNOULLI over this base occurrence.
 };
