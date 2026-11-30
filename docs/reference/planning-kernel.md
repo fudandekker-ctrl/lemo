@@ -792,8 +792,9 @@ wire/ABI、默认 Spark frame、PP 或动态初始化协议。
 和原生常量编译器验证实际 Cast 结果非 NULL、整型且等于被证明的值；不直接以
 C++ 转换替代真实 kernel。随后复用[静态 ROWS](#bound-static-rows-window)的
 正/负 BIGINT Literal 与原生空帧标记，两个边界按 lower/upper 顺序准备。
-不求值一般算术、函数、子查询或字段控制；NULL、潜在溢出的 Cast、非整数域、
-动态行控制和无法保值的 Cast 明确拒绝，导航的帧偏移初始化拒绝保持原样。
+本项初始只处理上述字面量/Cast，未接一般控制；原生 total 常量函数/计算后继见
+[LP-BOUND-89](#bound-total-constant-frame)。ROWS NULL、未证明安全的 Cast、非整数域、
+动态/可抛错控制继续拒绝，导航的帧偏移初始化拒绝保持原样。
 
 核读固定 Spark 4.0.1 windowExpressions.scala 的 foldable frame/RowFrame 合同；
 BIGINT 和逆序空帧仍为 LP-BOUND-21 已记录的原生差异。PG window.sql 的 ROWS
@@ -817,9 +818,10 @@ Spark 4.0.1 windowExpressions.scala 仅有 ROWS/RANGE；本项不新增 GROUPS L
 组号及两侧数值偏移使用 HUGEINT，避免 BIGINT rank + INT64_MAX 溢出；
 组数和偏移都在 signed BIGINT 域，两端和差在 HUGEINT 内可表示。CURRENT ROW
 自然覆盖同组全部 peer，无界、零偏移、超出分区的裁剪及数值逆序空帧由原 RANGE
-保留；不能用物理行距离的 ROWS 冒充组距。范围只含已有无 EXCLUDE、无 calendar、
+保留；不能用物理行距离的 ROWS 冒充组距。初始范围只含已有无 EXCLUDE、无 calendar、
 有真实 ORDER BY 的非负固定整数/范围安全 Cast；复用 LP-BOUND-54 的载体校验，
-固定 NULL 见 [LP-BOUND-56](#bound-groups-null)；一般表达式、动态控制及 EXCLUDE 仍拒绝。原 PG/Spark 所需的结构边界次序
+固定 NULL 见 [LP-BOUND-56](#bound-groups-null)，原生 total 常量树后继见
+[LP-BOUND-89](#bound-total-constant-frame)；其余动态/可抛错控制及 EXCLUDE 仍拒绝。原 PG/Spark 所需的结构边界次序
 校验保留；同类数值边界逆序仍可为空。导航初始化和其它帧路径不放宽。
 
 实际核读固定 DuckDB 2.0.0 window_boundaries_state.cpp 的 GROUPS peer
@@ -845,9 +847,10 @@ ROWS 的对应四分支则抛 cannot be NULL。test_boundary_expr.test 保 ROWS 
 拒绝例。本项沿这一区别补已绑定的 NULL Literal 或仅由 Cast 包裹的 NULL，
 不把 ROWS/RANGE/导航的 NULL 都按同一策略改写。
 
-仅 GROUPS 准备阶段允许该固定形状。原 scalar/原生常量编译器还须确认 foldable/
-deterministic 与实际结果为 NULL，变为非 NULL 的 Cast 拒绝；一般函数、算术、
-子查询和字段不能因将来可能返回 NULL 被提前执行。NULL 控制的单端组距变为零，
+本项初始仅 GROUPS 准备阶段允许该固定形状。原 scalar/原生常量编译器还须确认
+foldable/deterministic 与实际结果为 NULL，变为非 NULL 的 Cast 拒绝；
+[LP-BOUND-89](#bound-total-constant-frame) 后继允许经原生 total 证明的纯常量 NULL
+树。其余函数/子查询/字段不能因将来可能返回 NULL 被提前执行。NULL 控制的单端组距变为零，
 其余端保原值，然后复用 [LP-BOUND-55](#bound-groups-window) 的 HUGEINT RANGE。
 四种方向对应当前完整 peer，原结构边界检查仍在归零之前，不用归零放行原本非法
 的帧次序。没有新 LP/provider/wire/PP 或初始化协议，ROWS NULL 继续明确拒绝。
@@ -856,7 +859,7 @@ deterministic 与实际结果为 NULL，变为非 NULL 的 Cast 拒绝；一般�
 ROWS 不放宽的结构断言，以及保留原 NULL payload 的 ABI/既有参数签名断言源码。
 原生 GROUPS NULL 与零距序号 RANGE 的对照只核公式，另写 ROWS NULL 错误对照；
 都未执行，更不构成 Catalyst LP/PG/PP 运行认证。依用户要求未编译、未运行测试；
-非恒定/一般 NULL 控制、EXCLUDE/日历及完整组合仍归 LP-BOUND-09/10。
+其余不具 total 证明的 NULL 控制、EXCLUDE/日历及完整组合仍归 LP-BOUND-09/10。
 
 <a id="bound-null-range"></a>
 ### 带类型的 NULL 数值 RANGE（LP-BOUND-57，LP 字段已接，下游拒绝，运行未验）
@@ -968,6 +971,39 @@ function.cpp/.hpp、function_binder.cpp 与 cast_rules.cpp 提供类型/NULL/错
 裁剪、两原生行槽、冻结精度同型变更与等值折叠、PG provisional NUMERIC、IN 中真实
 子查询探针、generic read 拒绝及输入/arity/转换错误。未编译、未执行测试，完整输入/
 环境/组合与运行仍归 LP-BOUND-07/10，不能据有限接线关闭整个 SQL 表达式域。
+
+<a id="bound-total-constant-frame"></a>
+### ROWS/GROUPS 的原生 total 常量控制（LP-BOUND-89，源码已接，运行未验）
+
+扩展已有 v20 start/end expression：原先仅接整数字面量/范围安全 Cast 链，以及
+GROUPS 的 NULL 字面量/Cast。现在准入当前 scalar adapter 可绑定的 SMALLINT/
+INTEGER/BIGINT 常量树：先核 Catalyst foldable/deterministic，再编译真实原生树，
+要求 IsFoldable、IsConsistent、非 IsVolatile、非 CanThrow，才用原生 evaluator 冻结。
+常量不能因一次值未出错而替代 total 证明；旧字面量/Cast 的逐层数值范围证明和
+求值后原值复核保持，因此不回退已有安全窄化路径。新增树无 alias/注释。
+
+结果须非负且可按 BIGINT 精确保留；ROWS 的 NULL 继续拒绝，GROUPS 的纯常量
+NULL 沿已有零距离 peer 合同处理。特殊边界、每侧符号、反向空帧、native ROWS
+profile 与 DenseRank/Project/HUGEINT RANGE 的 GROUPS 组合不变；不增加协议字段、
+LP 类、初始化阶段或 PP。动态列、可抛错/volatile/不一致/非 foldable 控制、导航帧
+初始化与 RANGE/EXCLUDE 的剩余域继续拒绝或留原边界。
+
+核读固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的
+SpecifiedWindowFrame::checkBoundary（要求 foldable）及 Window/Frame 类型；本项目
+沿既有 native ROWS profile 适配 PG/DuckDB 的 int8 控制，不放宽默认 Spark int4。
+PG REL_17_4 parse_clause.c::transformFrameOffset 将 ROWS/GROUPS 控制转换为 int8
+并禁止变量；window.sql 有比较表达式控制的回归。固定 DuckDB 2.0.0
+bind_window_expression.cpp、window_boundaries_state.cpp 保 BIGINT 边界、ROWS NULL
+错误及 GROUPS NULL peer 行为，Expression/BoundFunctionExpression/Cast 拥有实际
+纯度与错误元信息。只冻结已证明的纯常量，不移植一般初始化执行机制。
+
+新增 total_constant_frame_lp_ingress 并注册到现有 window case 入口：五类 aggregate/
+value Window、ROWS/GROUPS、COALESCE 与比较转 BIGINT、两侧符号/目标类型、
+DenseRank 数量和前读、纯 NULL GROUPS、重复/NULL peers；原生表达式窗口 SQL 与
+独立的冻结字面量窗口 SQL 对照。另保负值、ROWS NULL、动态列及 abs(INT64_MIN)
+在空/非空消费者的显式拒绝。只补断言源码，未编译、未运行测试或实际 PG/PP
+查询；SQL 对照也未执行，且其源码不执行新建的原 Window LP。完整初始化/类型/
+特殊帧与执行仍归 LP-BOUND-09/10，父目标未关闭。
 
 <a id="bound-mixed-total-quantifier"></a>
 ### 直接量词的原生 total 比较转换（LP-BOUND-88，源码已接，运行未验）
@@ -2247,7 +2283,7 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | Distinct | child；输出不变，去重整个输出元组 | 已承接；普通 DISTINCT 与 UNION DISTINCT 组合使用 |
 | Aggregate | groupingExpressions/aggregateExpressions/hint；输出为具名结果；组内表达式作用域与 BOOLEAN FILTER 分离；空 group 的 maxRows 为 1 | 已承接结构；函数/类型承接仍是有限集合 |
 | Expand | projections/output/child；输出显式给定，生成字段和 references 独立，不继承不成立的 child 约束 | 已承接；grouping analytics 降低产生，不由 PG 伪造展开行 |
-| Window | windowExpressions/partitionSpec/orderSpec/hint；输出 child + 具名窗口结果，producedAttributes 只含新窗口字段 | 输入/键 LP-BOUND-17、函数 LP-BOUND-18、静态 ROWS LP-BOUND-21、冻结数值 RANGE LP-BOUND-22、固定 GROUPS LP-BOUND-55 已接线；完整函数/特殊帧仍待接 |
+| Window | windowExpressions/partitionSpec/orderSpec/hint；输出 child + 具名窗口结果，producedAttributes 只含新窗口字段 | 输入/键 LP-BOUND-17、函数 LP-BOUND-18、静态 ROWS LP-BOUND-21、冻结数值 RANGE LP-BOUND-22、固定 GROUPS LP-BOUND-55、原生 total 常量控制 LP-BOUND-89 已接线；完整函数/特殊帧仍待接 |
 | Generate | generator/unrequiredChildIndex/outer/qualifier/generatorOutput/child；required child + generated，outer 时生成列 nullable，校验元素宽度 | 标准关系节点已承接；冻结 FROM 整数 series 使用 Range 组合（LP-BOUND-25），Builder 仍拒绝 ProjectSet；多生成器归 LP-BOUND-02 |
 | Sort | order/global/hint/child；输出不变；保方向、NULL 顺序、outputOrdering | 已承接；PG 终端 global Sort 接线 |
 | GlobalLimit | limitExpr/child；输出不变、全局上界 | 部分：节点已承接；本轮 native profile 接 PG int8，默认 Spark profile 仍 int4 |
@@ -3385,7 +3421,8 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-06 | 部分接线+未实现目标；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；真实递归缺描述且入口明确拒绝，无自引用 WITH RECURSIVE 复用普通 CTE（LP-BOUND-58）；SEARCH/CYCLE 与完整相关/易变组合未闭合 | 先按固定 PG CTE 和 Spark Def/Ref/Loop 合同明确递归描述/作用域扩展及必要确认，再补 adapter/LP 接线与结构断言；不把节点定义当入口完成 |
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
-| LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，原生 total 常量 ROWS/GROUPS 控制见 LP-BOUND-89，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-89 | 已接线；ROWS/GROUPS 的原生 total 常量控制，运行未验 | 原生 foldable/consistent/非volatile/非抛错证明后冻结，保 ROWS NULL 拒绝与 GROUPS NULL peer；不扩协议/PP | 五类函数/两种单位/双端/身份/前读/独立 SQL 对照及错误拒绝断言源码已补，未运行；一般初始化/特殊帧及执行仍未认证 |
 | LP-BOUND-88 | 已接线；直接量词的原生 total 混合比较转换，运行未验 | ANY 目标与实际比较类型、双侧原操作数身份及插入 Cast 的原生 total 证明；不扩协议/PP | 双方向 BIGINT/DOUBLE、显式/计算左值、捕获/相关过滤、NULL/空重复 bag 与拒绝断言源码已补，未运行；一般类型/owner 与完整执行仍未认证 |
 | LP-BOUND-87 | 已接线；相关单列有序 ANY/ALL 的 total 左值，运行未验 | 标准 Boolean Project/ListQuery/InSubquery 保原相关过滤与捕获，无相关仍沿极值汇总；不扩协议/PP | 八方向量词/原生total左值/身份/NULL与空重复bag/公式oracle及拒绝断言源码已补，未运行；一般相关lowering与完整执行仍未认证 |
 | LP-BOUND-86 | 已接线；直接 =ALL / <>ANY 的原生 total 计算左值，运行未验 | 同域原生确定/非易变/不抛错资格，原左表达式身份复核，复用标准三值组合；不扩 PP/协议 | COALESCE/叶子、NULL/空 bag/真实捕获/原生证明及错误拒绝断言源码已补，未运行；一般 owner/异型/嵌套与执行仍未认证 |

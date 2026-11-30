@@ -31,6 +31,7 @@
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/duckdb/types.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/analysis/resolve_references_in_sort.hpp"
 #include <cmath>
@@ -188,20 +189,36 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             "Catalyst ingress window frame expression requires a value boundary without a legacy count");
         const bool null_offset=null_is_current_group && frozen_null_literal(offset);
         const auto expected=frozen_integer_literal(offset);
-        require(null_offset || expected.has_value(),"Catalyst ingress window frame requires a frozen integral literal or range-safe Cast");
-        if(!null_offset)require(*expected>=0,"Catalyst ingress window frame offset must be nonnegative");
-        const auto native=scalar(offset,{});
-        require(native->foldable() && native->deterministic(),"Catalyst ingress window frame Cast requires a frozen deterministic input");
-        // Use the real bound Cast, not a host-language conversion.
-        // A provider that changes the proven literal value is refused.
-        const auto value=CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(native);
-        if(null_offset) {
-            require(value.IsNull(),"Catalyst ingress GROUPS Cast changed its frozen NULL value");
+        const char *frozen_required="Catalyst ingress window frame requires a frozen integral literal, range-safe Cast or native total constant";
+        if(expected)require(*expected>=0,"Catalyst ingress window frame offset must be nonnegative");
+        const auto native=scalar(offset,input);
+        require(native->foldable() && native->deterministic(),frozen_required);
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
+        if(!expected && !null_offset) {
+            // A pure constant can be frozen without relocating an error or
+            // side effect from window initialization, even for an empty input.
+            // Keep the existing literal/range proof for narrowing Cast chains;
+            // other trees must have actual native no-throw evidence.
+            const auto &type=native->data_type();
+            require(!type.HasAlias() && !native->type_annotations() &&
+                (type==d::LogicalType::SMALLINT || type==d::LogicalType::INTEGER || type==d::LogicalType::BIGINT),frozen_required);
+            const auto expression=compiler.compile(native);
+            const auto facts=native_expression_properties(*expression);
+            require(facts.foldable && facts.consistent && !facts.volatile_expression && !facts.can_throw,frozen_required);
+        }
+        // Use the real bound tree, not a host-language conversion. Existing
+        // shape/range proofs additionally authenticate their exact value.
+        const auto value=compiler.evaluate_constant(native);
+        if(null_offset)require(value.IsNull(),"Catalyst ingress GROUPS Cast changed its frozen NULL value");
+        if(value.IsNull()) {
+            require(null_is_current_group,frozen_required);
             return uint64_t(0); // Native GROUPS NULL selects the current peer, unlike ROWS.
         }
-        require(!value.IsNull() && value.type().IsIntegral() && value.GetValue<int64_t>()==*expected,
+        require(value.type().IsIntegral() && (!expected || value.GetValue<int64_t>()==*expected),
             "Catalyst ingress window frame Cast changed its frozen integer value");
-        return static_cast<uint64_t>(*expected);
+        const auto count=value.GetValue<int64_t>();
+        require(count>=0,"Catalyst ingress window frame offset must be nonnegative");
+        return static_cast<uint64_t>(count);
     };
 
     for (const auto &call:block.windows) {
