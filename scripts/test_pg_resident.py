@@ -6995,8 +6995,13 @@ print(json.dumps(result))
                     wire=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
                     assert wire.startswith('LEMO_NATIVE_QUERY ') and 'input_kind 2' in wire and 'input_lateral 1' in wire and 'input_generator 1' in wire,(sql,wire)
                 ancestor_ordinal="SELECT s.v FROM business.items a CROSS JOIN LATERAL (SELECT x.v FROM LATERAL generate_series(1,a.id) WITH ORDINALITY x(v,n)) s"
-                rows,errors,_,_=client.query('SELECT pg_catalog.lemo_compile('+literal(ancestor_ordinal)+')')
-                assert not rows and errors and errors[0]['C']=='0A000',(rows,errors)
+                ancestor_ordinal_forms=[ancestor_ordinal,
+                    "SELECT s.v,s.n FROM business.items a CROSS JOIN LATERAL (SELECT x.v,x.n FROM business.items b CROSS JOIN LATERAL generate_series(1,COALESCE(a.id,0)+b.id) WITH ORDINALITY x(v,n)) s",
+                    "SELECT s.v,s.w,s.n FROM business.items a LEFT JOIN LATERAL (SELECT x.v,x.w,x.n FROM business.items b CROSS JOIN LATERAL ROWS FROM(generate_series(1,a.id+b.id),generate_series(10::bigint,a.id::bigint)) WITH ORDINALITY x(v,w,n)) s ON true",
+                ]
+                for sql in ancestor_ordinal_forms:
+                    wire=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
+                    assert wire.startswith('LEMO_NATIVE_QUERY ') and '__cspark_native_outer_ref' in wire,(sql,wire)
                 # Repeated Bind/Describe consumes the cached normalized Query but
                 # never Execute; varying/null controls must not shift capture levels.
                 for with_ordinality in [False,True]:

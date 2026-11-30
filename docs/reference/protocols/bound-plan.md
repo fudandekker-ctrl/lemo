@@ -94,7 +94,7 @@ IntegerSeries、lateral=true、generator.ordinality=true 表示关联函数输�
 序号。既有两列 schema/value/ordinality 描述不变，可组合采样、递归和 ProjectSet 行参数。
 
 参数仅准入当前 Join 树合法左前缀的 INTEGER/BIGINT 列与已有受限纯条件语法；
-自身/未来/RIGHT/FULL 非法依赖及祖先 OuterReference 拒绝。PG 保原函数 RTE
+自身/未来/RIGHT/FULL 非法依赖拒绝；祖先 OuterReference 沿 parent 深度及完整词法图认证，接线见 [LP-BOUND-107](../planning-kernel.md#bound-ordinal-ancestor)。PG 保原函数 RTE
 和权限身份，不合成第二个 SQL 输出表达式。缓存签名保模式、参数身份和结构。
 原生 TABLE 新路仅作分析，执行拒绝；标准 Generate/LateralJoin 未降低时继续拒绝。
 源码接线、类型和上游/未运行边界见 [LP-BOUND-99](../planning-kernel.md#bound-lateral-ordinality)。

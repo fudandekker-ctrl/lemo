@@ -134,6 +134,12 @@ void parallel_project_set_analysis() {
     }
 }
 void ordinal_lateral_analysis() {
+    for(bool parallel:{false,true})for(bool left:{false,true}) {
+        auto query=test::ancestor_ordinal_query_fixture(parallel,left);query.native_analysis_only=true;
+        const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis({query})),{});
+        require(result.fields.size()==(parallel?5u:3u) && result.fields.back().type.kernel_type=="BIGINT",
+            "ancestor ordinal function arguments bind through their original lexical parent");
+    }
     for(bool left:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}) {
         auto query=test::ordinal_lateral_query_fixture(left,type);query.native_analysis_only=true;
         const auto result=analyze_native_query(decode_native_analysis(encode_native_analysis({query})),{});

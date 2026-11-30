@@ -131,8 +131,6 @@ c::LogicalPlan::Ptr Builder::lateral_ordinal_series(const NativeQueryInput &inpu
         auto argument=scalar(descriptor,prefix);
         require(!argument->type_annotations() && (argument->data_type()==d::LogicalType::INTEGER || argument->data_type()==d::LogicalType::BIGINT),
             "Catalyst ordinal LATERAL requires actual plain INTEGER/BIGINT arguments");
-        require(!argument->exists([&](const c::Expression::Ptr &value){return bool(access.cast<const c::OuterReference>(value));}),
-            "Catalyst ordinal LATERAL does not admit ancestor captures");
         if(argument->data_type()!=d::LogicalType::BIGINT) {
             consume_entries(1);argument=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,argument,d::LogicalType::BIGINT));
         }

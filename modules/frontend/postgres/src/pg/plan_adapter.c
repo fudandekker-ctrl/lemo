@@ -768,12 +768,6 @@ static QueryScope *cte_scope(QueryScope *scope,RangeTblEntry *r) {
 /* Reuse the ordinary derived-Query ingress. PG's preprocess_function_rtes
  * performs the same RTE kind normalization for inlineable SQL SRFs; here only
  * the fixed integer builtin is wrapped, without PG evaluation or execution. */
-static bool native_ordinal_series_scope(Node *node,void *unused) {
-    if(!node)return false;check_stack_depth();
-    if(IsA(node,Var) && ((Var *)node)->varlevelsup)
-        native_unsupported("unsupported_lateral_source","ordinal function LATERAL parameters require the current left prefix");
-    return expression_tree_walker(node,native_ordinal_series_scope,unused);
-}
 static void native_series_query(RangeTblEntry *r) {
     if(r->rtekind!=RTE_FUNCTION)return;
     const int functions=list_length(r->functions);
@@ -783,8 +777,7 @@ static void native_series_query(RangeTblEntry *r) {
     if(r->funcordinality) {
         if(!r->eref || list_length(r->eref->colnames)!=functions+1)native_unsupported("unsupported_lateral_source","ordinal integer input output width");
         ListCell *cell;foreach(cell,r->functions){
-            FuncExpr *function=integer_series_call_mode(lfirst_node(RangeTblFunction,cell),r->lateral);
-            if(r->lateral)native_ordinal_series_scope((Node *)function,NULL);
+            (void)integer_series_call_mode(lfirst_node(RangeTblFunction,cell),r->lateral);
         }
         return; // Keep the real PG ordinality authority; v29/v31 export this input directly.
     }

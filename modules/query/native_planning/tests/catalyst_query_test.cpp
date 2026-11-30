@@ -8056,6 +8056,23 @@ void parallel_project_set_lp_ingress(d::Connection &connection) {
     check(build_readable_query(connection,empty)->resolved(),"parallel LP does not evaluate controls before input demand");
 }
 void ordinal_lateral_lp_ingress(d::Connection &connection) {
+    for(bool parallel:{false,true})for(bool left:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}) {
+        const auto query=test::ancestor_ordinal_query_fixture(parallel,left,type);
+        const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+        execution::PlanningBorrow<const c::LateralJoin> outer,inner;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node){if(auto value=planning_cast<const c::LateralJoin>(node))outer=value;});
+        check(outer && outer->right()->outer_attrs().size()==1 &&
+            outer->right()->outer_attrs()[0]->references().contains(*outer->left()->output()[0]),
+            "enclosing lateral captures the actual ancestor occurrence once");
+        outer->right()->plan()->foreach([&](const c::LogicalPlan::Ptr &node){if(auto value=planning_cast<const c::LateralJoin>(node))inner=value;});
+        check(inner && inner->right()->outer_attrs().size()==2,"ordinal RHS keeps independent current-prefix and ancestor captures");
+        size_t ancestor=0;
+        for(const auto &capture:inner->right()->outer_attrs())if(auto reference=planning_cast<const c::OuterReference>(capture)) {
+            check(reference->expr_id()==outer->left()->output()[0]->expr_id(),"same-named local input cannot replace the real ancestor field");++ancestor;
+        }
+        check(ancestor==1 && plan->resolved(),"ancestor stays outer at the inner lateral boundary");
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered LateralJoin");
+    }
     for(bool left:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}) {
         const auto query=test::ordinal_lateral_query_fixture(left,type);
         const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));

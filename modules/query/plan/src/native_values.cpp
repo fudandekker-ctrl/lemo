@@ -258,6 +258,9 @@ void validate_lateral_scopes(const NativeQuery &query) {
             const auto &input=owner.inputs[position];
             if(input.lateral && input.kind==NativeQueryInputKind::IntegerSeries) {
                 std::function<void(const Expression &)> check_prefix=[&](const Expression &value) {
+                    // Its child column belongs to the lexical ancestor, not this FROM prefix.
+                    // The normal outer-reference validator and ancestor walk authorize it.
+                    if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_outer_ref")return;
                     if(value->kind==ExpressionKind::Column)require(prefixes[uint32_t(position+1)].count(value->relation_id),
                         "native ordinal LATERAL reference escapes its legal left prefix");
                     for(const auto &child:value->children)check_prefix(child);
@@ -506,7 +509,7 @@ void validate_native_composition(const NativeQuery &p) {
                     require(e->type.kind!=TypeKind::Boolean && e->children.size()==2 && e->children[0] && e->children[1] && e->children[0]->type.kind!=TypeKind::Boolean && e->children[1]->type.kind!=TypeKind::Boolean,"native generator arithmetic signature");break;
                 case E::Scalar:
                     if(e->name=="__cspark_native_series_value"){require(project_set && allow_series,"generator requires an earlier ProjectSet layer");break;}
-                    if(e->name=="__cspark_native_outer_ref"){require(row_arguments && project_set,"native ordinal generator does not admit ancestor captures");break;}
+                    if(e->name=="__cspark_native_outer_ref"){require(row_arguments,"native fixed generator does not admit ancestor captures");break;}
                     if(e->name=="__cspark_native_analysis_numeric" || e->name=="__cspark_native_analysis_expression")break;
                     (void)native_scalar_contract(e->name,e->children.size());break;
                 default:require(false,"native generator requires admitted scalar controls");}

@@ -138,6 +138,17 @@ int main(){
             auto fixed=query;auto number=std::make_shared<BoundExpression>(*integer_expression(3));number->type=type;fixed.native_blocks[0].inputs[1].generator->end=number;fixed.native_blocks[0].inputs[1].lateral=false;
             check(current_layout_roundtrips(decode_native_query(encode_native_query(fixed)))); // Existing independent ordinal input remains legal.
         }
+        for(bool parallel:{false,true})for(bool left:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}) {
+            const auto query=test::ancestor_ordinal_query_fixture(parallel,left,type);
+            const auto wire=encode_native_query(query);check(encode_native_query(decode_native_query(wire))==wire);
+            auto unauthorized=query;unauthorized.native_blocks[1].inputs[1].lateral=false;rejects([&]{encode_native_query(unauthorized);});
+            auto self=query;auto &generator=*self.native_blocks[0].inputs[1].generator;
+            BoundExpression outer{ExpressionKind::Scalar,generator.type,true};outer.name="__cspark_native_outer_ref";outer.integer=1;
+            // Parent input 2 is the derived input itself, not its legal prefix.
+            outer.children={bind_column(2,"d",self.native_blocks[1].inputs[1].schema,"v")};
+            generator.end=std::make_shared<const BoundExpression>(outer);rejects([&]{encode_native_query(self);});
+            for(auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}){auto bad=query;bad.native_blocks[1].joins.back().kind=kind;rejects([&]{encode_native_query(bad);});}
+        }
         for(bool distinct:{false,true})for(bool repeated:{false,true}) {
             const auto query=test::recursive_query_fixture(distinct,repeated);const auto wire=encode_native_query(query);
             const auto decoded=decode_native_query(wire);check(decoded.native_blocks[2].recursive &&

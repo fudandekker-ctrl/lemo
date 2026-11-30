@@ -116,6 +116,30 @@ inline NativeQuery parallel_ordinal_input_query_fixture(bool left=false,bool lat
     for(const auto &field:input.schema){auto column=std::make_shared<BoundExpression>(*bind_column(2,"g",input.schema,field.name));column->nullable=field.nullable || left;block.projections.push_back({field.name,column});auto output=field;output.id=block.output_schema.size()+1;output.nullable=column->nullable;block.output_schema.push_back(output);}
     return query;
 }
+// Raw ordinal generators in a derived LATERAL keep two independent scopes:
+// direct columns use the current prefix; outer markers use the real parent.
+inline NativeQuery ancestor_ordinal_query_fixture(bool parallel=false,bool left=false,DataType type={TypeKind::BigInt}) {
+    auto query=parallel?parallel_ordinal_input_query_fixture(left,true):ordinal_lateral_query_fixture(left,type);
+    auto &nested=query.native_blocks[0];nested.parent=2;
+    NativeQueryBlock owner;owner.inputs.push_back(nested.inputs[0]);
+    NativeQueryInput derived;derived.query=1;derived.alias="d";derived.lateral=true;derived.schema=nested.output_schema;
+    owner.inputs.push_back(derived);owner.joins=nested.joins;owner.join_root=nested.join_root;
+    const auto ancestor=bind_column(1,owner.inputs[0].alias,owner.inputs[0].schema,"k");
+    BoundExpression outer{ExpressionKind::Scalar,ancestor->type,ancestor->nullable};
+    outer.name="__cspark_native_outer_ref";outer.integer=1;outer.children={ancestor};
+    const Expression capture=std::make_shared<const BoundExpression>(outer);
+    for(size_t i=0;i<nested.inputs[1].series_size();++i) {
+        auto &generator=i?nested.inputs[1].additional_generators[i-1]:*nested.inputs[1].generator;
+        const auto argument=generator.type==capture->type?capture:cast_expression(capture,generator.type);
+        generator.end=arithmetic_expression(ExpressionKind::Add,generator.end,argument);
+    }
+    for(const auto &field:derived.schema) {
+        owner.projections.push_back({field.name,bind_column(2,"d",derived.schema,field.name)});
+        owner.output_schema.push_back(field);
+    }
+    query.native_blocks.push_back(std::move(owner));query.native_root=2;
+    return query;
+}
 // Typed query data only. All binding, validation and planning use production APIs.
 inline Expression query_column(const NativeQuery &query, uint32_t input, const std::string &name) {
     const auto &source=query.native_blocks.at(0).inputs.at(input-1);
