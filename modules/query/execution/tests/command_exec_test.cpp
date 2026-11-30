@@ -16,6 +16,8 @@
 #include "lemo/execution/debug/debug_metric_lease.hpp"
 #include "lemo/execution/debug/debug_column_metrics.hpp"
 #include "lemo/execution/debug/debug_exec.hpp"
+#include "lemo/execution/data_source_scan_exec.hpp"
+#include "lemo/execution/file_source_scan_exec.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
@@ -3680,6 +3682,136 @@ void data_writer_factory_definition() {
     }
 }
 
+class ScanRelationDefinition final : public lemo::sql::sources::BaseRelation {
+    using Fields = c::PlanningFields<cppgc::Member<const e::QueryExecutionSession>, std::string>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<ScanRelationDefinition>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<e::QueryExecutionSession> session, std::string text) {
+        return {Fields({access.member(session), std::move(text)})};
+    }
+public:
+    ScanRelationDefinition(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : BaseRelation(access), fields_(std::move(args.fields)) {}
+    e::QueryExecutionSession::Ptr spark_session() const override { ++session_reads; return e::CurrentAccess::get().local(fields_.get<0>()); }
+    c::PlanSchema schema() const override { ++schema_reads; throw std::logic_error("scan definition must not read schema"); }
+    std::string to_string() const override { ++name_reads; return fields_.get<1>(); }
+    void set_text(std::string text) const { fields_.get<1>() = std::move(text); }
+    void Trace(cppgc::Visitor *v) const override { BaseRelation::Trace(v); fields_.Trace(v); }
+    mutable int name_reads = 0, session_reads = 0, schema_reads = 0;
+private:
+    mutable Fields fields_;
+};
+class DataSourceScanDefinition final : public e::DataSourceScanExec {
+    using Id = std::optional<c::QualifiedNative<c::TableIdentifier>>;
+    using Fields = c::PlanningFields<cppgc::Member<const ScanRelationDefinition>, Id, bool>;
+    struct GCArgs { GCBase base; PreparedScan scan; Fields fields; };
+    friend struct c::NodeFactory<DataSourceScanDefinition>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<ScanRelationDefinition> relation,
+            std::optional<c::TableIdentifier> id = std::nullopt, bool prefix = false) {
+        auto scan = prepare_scan(access, access.cast<const lemo::sql::sources::BaseRelation>(relation), id);
+        Id stored; if (id) stored = c::qualify_native(*id);
+        return {prepare_base(access), std::move(scan), Fields({access.member(relation), std::move(stored), prefix})};
+    }
+public:
+    DataSourceScanDefinition(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : DataSourceScanExec(access, std::move(args.base), std::move(args.scan)), fields_(std::move(args.fields)) {}
+    lemo::sql::sources::BaseRelation::Ptr relation() const override {
+        auto access = e::CurrentAccess::get(); return access.cast<const lemo::sql::sources::BaseRelation>(access.local(fields_.get<0>()));
+    }
+    std::optional<c::TableIdentifier> table_identifier() const override {
+        if (fields_.get<1>()) return fields_.get<1>()->get(); return {};
+    }
+    Borrow<c::SparkDataStream> get_stream() const override { return {}; }
+    std::vector<e::PlanningRDD::Ptr> input_rdds() const override { throw std::logic_error("no actual scan RDD"); }
+    Attributes output() const override { return {}; }
+    const std::string &prefix() const { return node_name_prefix(); }
+    int32_t metadata_length() const { return max_metadata_value_length(); }
+    e::QueryExecutionSession::Ptr captured_session() const { return copy_context_session(); }
+    std::string redact_for_definition(const std::string &text) const { return redact(text); }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *v) const override { DataSourceScanExec::Trace(v); fields_.Trace(v); }
+    mutable int metadata_reads = 0;
+protected:
+    const std::string &node_name_prefix() const override {
+        static const std::string file = "File";
+        return fields_.get<2>() ? file : DataSourceScanExec::node_name_prefix();
+    }
+    Metadata metadata() const override { ++metadata_reads; return {{"Location", "private"}}; }
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override {
+        check(children.empty(), "scan definition is a source leaf");
+        auto access = e::CurrentAccess::get();
+        return make<DataSourceScanDefinition>(access.local(fields_.get<0>()), table_identifier(), fields_.get<2>());
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        check(expressions.empty(), "scan definition has no expression fields"); return copy_with_children({});
+    }
+    bool same_parameters(const e::SparkPlan &other) const override { return this == &other; }
+    size_t parameter_hash() const override { return 0; }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("no scan execution installed"); }
+private:
+    Fields fields_;
+};
+void data_source_scan_definition(Borrow<Session> session) {
+    using Scan = e::DataSourceScanExec;
+    using Conf = lemo::sql::internal::SQLConf;
+    static_assert(std::is_abstract_v<Scan> && std::is_base_of_v<e::LeafExecNode, Scan> &&
+        std::is_base_of_v<e::StreamSourceAwareSparkPlan, Scan> && std::is_convertible_v<const Scan *, const e::SparkPlan *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Scan &>().relation()), lemo::sql::sources::BaseRelation::Ptr>);
+    static_assert(std::is_same_v<decltype(std::declval<const Scan &>().table_identifier()), std::optional<c::TableIdentifier>>);
+    auto relation = make<ScanRelationDefinition>(session, "provider");
+    auto conf = Conf::get(); conf->set_conf_string("spark.sql.maxMetadataStringLength", "101");
+    auto plain = make<DataSourceScanDefinition>(relation);
+    check(plain->node_name() == "Scan provider " && plain->prefix().empty() && plain->metadata_length() == 101 &&
+        !plain->captured_session() && !plain->table_identifier() && !plain->get_stream(),
+        "source eager name retains trailing space without table; null Session uses actual fallback SQLConf");
+    conf->set_conf_string("spark.sql.maxMetadataStringLength", "103");
+    check(plain->metadata_length() == 101 && relation->name_reads == 1, "eager name and metadata length do not refresh on getters");
+    Borrow<DataSourceScanDefinition> original;
+    {
+        auto active = session->activate_query(); Conf::get()->set_conf_string("spark.sql.maxMetadataStringLength", "37");
+        original = make<DataSourceScanDefinition>(relation, c::TableIdentifier("tab", "db", "cat"), true);
+        check(original->node_name() == "Scan provider cat.db.tab" && original->prefix() == "File" &&
+            original->metadata_length() == 37 && original->captured_session() == session,
+            "prefix is independent of eager nodeName and actual active Session owns conf");
+        Conf::get()->set_conf_string("spark.sql.maxMetadataStringLength", "41");
+    }
+    auto other = make<Session>(session->native_rdd_backend());
+    relation->set_text("changed");
+    {
+        auto active = other->activate_query(); Conf::get()->set_conf_string("spark.sql.maxMetadataStringLength", "53");
+        auto copy = e::CurrentAccess::get().cast<const DataSourceScanDefinition>(original->make_copy({}));
+        auto clone = e::CurrentAccess::get().cast<const DataSourceScanDefinition>(original->clone());
+        check(copy->captured_session() == session && copy->metadata_length() == 41 && clone->captured_session() == other &&
+            clone->metadata_length() == 53 && copy->node_name() == "Scan changed cat.db.tab" &&
+            original->node_name() == "Scan provider cat.db.tab" && original->metadata_length() == 37 &&
+            e::QueryExecutionSession::active_session() == other && Conf::get()->max_metadata_string_length() == 53,
+            "public makeCopy uses original Session; clone uses current Session; eager values reconstruct and caller restores");
+    }
+    // Literal source-oracle expectations, independent of native formatting branches.
+    const std::vector<std::pair<c::TableIdentifier, std::string>> names{
+        {c::TableIdentifier(""), ""}, {c::TableIdentifier("t", ""), ".t"},
+        {c::TableIdentifier("t", "", ""), "..t"}, {c::TableIdentifier("t", "d", ""), ".d.t"},
+        {c::TableIdentifier("t", "d", "c"), "c.d.t"}};
+    for (const auto &entry : names) {
+        const auto &id = entry.first;
+        const auto &expected = entry.second;
+        check(id.unquoted_string() == expected, "source identifier preserves defined empty name segments");
+        auto named = make<DataSourceScanDefinition>(relation, id);
+        check(named->table_identifier() && *named->table_identifier() == id && named->node_name() == "Scan changed " + expected,
+            "Some empty identifier remains Some and eager name follows source unquotedString");
+    }
+    rejects<std::logic_error>([&] { original->simple_string(); });
+    rejects<std::logic_error>([&] { original->verbose_string_with_operator_id(); });
+    rejects<std::logic_error>([&] { original->redact_for_definition("private"); });
+    rejects<std::logic_error>([&] { original->input_rdds(); });
+    check(original->metadata_reads == 0 && relation->schema_reads == 0 && relation->session_reads == 0 &&
+        std::string(Scan::num_output_rows_key) == "numOutputRows", "display mocks do not claim redaction or query provider metadata/schema/Session");
+    conf->unset_conf("spark.sql.maxMetadataStringLength");
+    { auto active = session->activate_query(); Conf::get()->unset_conf("spark.sql.maxMetadataStringLength"); }
+}
+
 void contracts(){
     data_writer_factory_definition();
     stream_writer_commit_progress_definition();
@@ -3689,6 +3821,7 @@ void contracts(){
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);
     auto backend=make<lemo::NativeSparkPlanRDDBackend>(services);auto session=make<Session>(backend);
+    data_source_scan_definition(session);
     sample_metrics_definition(session);
     sort_metrics_definition(session);
     columnar_to_row_metrics_definition(session);

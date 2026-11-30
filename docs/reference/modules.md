@@ -1489,3 +1489,5 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `execution/joins/join_codegen_support.hpp` 归现有 `lemo_spark_execution`，沿 BaseJoinExec 与 CodegenSupport 的封闭单根组合，无新模块、依赖、Task 协议或行计算。CodegenSupport 只增加该源子角色的受限构造友元，见 [JoinCodegenSupport owner](spark-plan.md#join-codegen-support-definition)；既有具体 Join 的角色接入仍未完成。
 
 `execution/generate_predicate_helper.hpp` 归 `lemo_spark_execution`，复用既有 Catalyst PredicateHelper/ExprId 与 CodegenSupport 名义类型；只提供无状态 source helper 和受约束自类型组合，无新依赖、GC 字段、Task 协议、行求值或生成代码实现。见 [GeneratePredicateHelper owner](spark-plan.md#generate-predicate-helper-definition)。
+
+`execution/data_source_scan_exec.hpp/.cpp` 归 `lemo_spark_execution`，消费现有 BaseRelation、TableIdentifier、StreamSourceAwareSparkPlan、Session/SQLConf 及 PlanningRDD 视图，无新增依赖、协议或扫描 provider。TableIdentifier 的空段 unquoted 拼接修正仍归 Catalyst 元信息类型；见 [DataSourceScanExec owner](spark-plan.md#data-source-scan-definition)。

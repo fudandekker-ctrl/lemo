@@ -3003,3 +3003,18 @@ native 以构造封闭的无状态角色和 GeneratePredicateHelperNode<Base> �
 两个函数体均在拆分谓词、查询 ExprId/属性、改写 nullability、绑定/规范化表达式、修改 Context 或产生代码之前明确抛 definition-only。源第一个重载按 null-intolerant IsNotNull 且 references 属于输入进行分组、收集 distinct ExprId、生成输出 nullability 后调第二重载；第二重载在每个普通谓词前按需要生成非空检查，避免重复，最后补剩余 IsNotNull，再按 nullable 生成 NULL/false 的 continue 条件。该顺序/短路及 evaluateRequiredVariables/ExpressionCanonicalizer 仅核读，未实现或验证，不能用空代码或普通布尔过滤代替源生成合同。
 
 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)补真实 PredicateHelper 继承与 CodegenSupport 非继承、自类型宿主唯一根、不可独立构造/复制和两个完整重载类型的定义断言。未制造 Context/ExprCode/行实例或以 null 引用调用 mock。C++ 未编译/运行；FilterExec 的 source CodegenSupport/GeneratePredicateHelper 组合、AggregateCodegenSupport 的 modes/bufVars/完整方法及实际代码生成仍未迁移，原生 Filter 执行能力独立计账，四处自定义 PP 不变。
+
+<a id="data-source-scan-definition"></a>
+## DataSourceScanExec：V1 扫描公共抽象（定义完成，展示函数体 mock）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` DataSourceScanExec.scala 的 trait/companion 全文、SparkPlan.scala Session/conf/makeCopy 与 identifiers.scala CatalystIdentifier/TableIdentifier 已核读。固定 DataSourceScanExecRedactionSuite.scala 的 treeString redaction、SQLConf redaction、metadata 与有限路径展示测试仅取证，未执行；本轮展示函数仍 mock，不能拿这些测试名当已通过证据。
+
+[公共定义](../../modules/query/execution/include/lemo/execution/data_source_scan_exec.hpp)真实组合 LeafExecNode 与既有 StreamSourceAwareSparkPlan，唯一 SparkPlan/规划 GC 根。relation(): BaseRelation、table_identifier(): Option[TableIdentifier]、input_rdds(): Seq[RDD[InternalRow]]、protected metadata(): Map[String,String] 保持抽象；不是 FileSourceScanExec 的别名。input_rdds 是原生 PlanningRDD 视图序列，不引入行表示。protected node_name_prefix 默认空字符串，max_metadata_value_length 为构造期 Int 快照，companion num_output_rows_key 为 numOutputRows。名称快照仅为 `Scan ` + 实际 relation.to_string + 一个空格 + 可选表标识 unquotedString，None 保留末尾空格；prefix 不写进 nodeName，供后续 simpleString 使用。
+
+[实现](../../modules/query/execution/src/data_source_scan_exec.cpp)在 prepare 阶段先捕获实际 active Session，再按源顺序取 relation 文本/标识和 SQLConf.maxMetadataStringLength；有 Session 使用该 Session.sql_conf，无 Session 使用现有 SQLConf.get。名称/长度建好后才进入不抛异常的受管构造，避免 C++ 基类构造时调用尚未初始化的派生 getter。派生 prepare 必须传自己实际源字段的 relation/identifier，不复制一份关系状态。这里保存 Session 仅为该抽象的环境及既有 public makeCopy 上下文 hook，不是新增 case 字段，不宣称全 SparkPlan 根 Session/conf 已迁齐；clone 按源绕过 public makeCopy hook，在当前 Session 下重建 eager 值。字段 Trace 不持有 Task 资源或增加第二 Session 栈。
+
+simple_string、verbose_string_with_operator_id 和 protected redact 的函数体在读取 metadata/output、排序/截断/引用、regex 或拼接展示结果前明确抛 definition-only，不能返回原文本/空文本伪装脱敏。已核读源 simpleString 对 metadata 排序、先逐值 redact/abbreviate 再整体 redact，以及 verbose 过滤空值/[]/DataFilters/Format 的规则，尚未实现/验证。源 simpleString 的 Int 和无参 verboseStringWithOperatorId 沿现有 native TreeNode 的 size_t/default max_fields=25 展示接口适配，不声称 JVM 方法 ABI 一致。既有 StreamSourceAware 的 nullable borrowed stream 与名义 graph 非 null 依赖合同沿其 owner；null relation 在 native prepare 拒绝，不伪造字符串 relation。
+
+名称快照必需的 [TableIdentifier.unquoted_string](../../modules/query/catalyst/include/lemo/catalyst/table_identifier.hpp)同步修正：按固定 CatalystIdentifier 源的 catalog/database 定义性分支拼接，保留 Some(空字符串) 段之间的点号；没有更改 TableIdentifier 字段、catalog 必须有 database 的约束、解析或 quotedString。旧循环以当前结果是否为空决定分隔符，会把空 catalog/database 吞掉，这不符合源字段域。
+
+[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)补准确两父角色/唯一根/抽象签名，None/Some(空) 表标识及空段保留，prefix 与 nodeName 独立、关系名称/配置一次捕获，实际 A/B Session 下 public makeCopy 与 clone 的不同上下文和调用者恢复，展示 mock 不查 schema/metadata/relation Session。fixture 的输入/执行明确拒绝，不构造假 RDD 或数据行；无 Session fallback 使用真实现有 SQLConf。C++ 未编译/运行；模板、GC/Session 生命周期、实际 redaction/metadata 展示、扫描数据与 FileSourceScanExec/RowDataSourceScanExec 消费者继承尚未认证/接入，四处自定义 PP 不变。

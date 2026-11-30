@@ -48,9 +48,9 @@ struct TableIdentifier {
         return result;
     }
     std::string unquoted_string() const {
-        std::string result;
-        for (const auto &part : name_parts()) { if (!result.empty()) result += '.'; result += part; }
-        return result;
+        if (catalog && database) return *catalog + '.' + *database + '.' + table;
+        if (database) return *database + '.' + table;
+        return table;
     }
     std::string to_string() const { return quoted_string(); }
     bool operator==(const TableIdentifier &o) const { return std::tie(table,database,catalog) == std::tie(o.table,o.database,o.catalog); }
