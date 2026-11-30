@@ -2526,9 +2526,9 @@ Spark 全部命令、对象 API、Python 或 streaming 实现。源码字段对�
 | Window | windowExpressions/partitionSpec/orderSpec/hint；输出 child + 具名窗口结果，producedAttributes 只含新窗口字段 | 输入/键 LP-BOUND-17、函数 LP-BOUND-18、静态 ROWS LP-BOUND-21、冻结数值 RANGE LP-BOUND-22、固定 GROUPS LP-BOUND-55、原生 total 常量控制 LP-BOUND-89/90 已接线；完整函数/特殊帧仍待接 |
 | Generate | generator/unrequiredChildIndex/outer/qualifier/generatorOutput/child；required child + generated，outer 时生成列 nullable，校验元素宽度 | 标准关系节点已承接，内部整数 provider/分析准入见 LP-BOUND-92，单 ProjectSet 四阶段见 LP-BOUND-93；冻结 FROM 整数 series 使用 Range 组合（LP-BOUND-25）；多生成器归 LP-BOUND-02 |
 | Sort | order/global/hint/child；输出不变；保方向、NULL 顺序、outputOrdering | 已承接；PG 终端 global Sort 接线 |
-| GlobalLimit | limitExpr/child；输出不变、全局上界 | 部分：节点已承接；本轮 native profile 接 PG int8，默认 Spark profile 仍 int4 |
-| LocalLimit | limitExpr/child；输出不变、分区内上界 | 部分：同上；与 GlobalLimit 组合，非 PG 新算子 |
-| Offset | offsetExpr/child；输出不变；计数表达式独立 | 部分：节点存在且接 int8 值；PG DTO 未保存一般 limit/offset 表达式 |
+| GlobalLimit | limitExpr/child；输出不变、全局上界 | v25 一般计数表达式已接 LP-BOUND-94，使用原生 BIGINT profile；默认 Spark profile 仍 int4，动态 WITH TIES 及未资格下游继续拒绝，运行未验 |
+| LocalLimit | limitExpr/child；输出不变、分区内上界 | v25 与 GlobalLimit 共用同一计数表达式，组成标准 Limit；资格与拒绝边界同上，运行未验 |
+| Offset | offsetExpr/child；输出不变；计数表达式独立 | v25 DTO 已保一般 offset 表达式，独立于输入行绑定并按原生 BIGINT 域构造标准 Offset，先 Offset 后 Limit；见 LP-BOUND-94，运行未验 |
 | Range | start/end/step/numSlices/output；BIGINT 身份列、终点排除、step 非零 | 已承接；合格冻结 INTEGER/BIGINT FROM 序列用 Range/Project/Union 适配 inclusive 终点及 ordinality，见 LP-BOUND-25；不是任意动态 generator；节点直方图元数据见 LP-BOUND-83 |
 | Sample | lower/upper/withReplacement/seed/child；输出不变，fraction 容差校验；replacement 时不继承 child 行上界 | 标准结构已承接；实际 PG foreign-table 入口明确拒绝 TABLESAMPLE，见 LP-BOUND-05；无 adapter 接线，SYSTEM 页采样不等于行 Sample |
 | OneRowRelation | 无字段输入、逻辑一行，支持无 FROM 的 Project/Aggregate | 已承接；无 FROM 接线存在 |
