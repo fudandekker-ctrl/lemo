@@ -38,6 +38,7 @@
 #include "lemo/execution/datasources/v2/show_columns_exec.hpp"
 #include "lemo/execution/datasources/v2/show_create_table_exec.hpp"
 #include "lemo/execution/datasources/v2/show_functions_exec.hpp"
+#include "lemo/execution/datasources/v2/show_namespaces_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_column_exec.hpp"
 #include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
@@ -1143,6 +1144,63 @@ void show_functions_definition(Borrow<Session> session) {
     }
     check(plugin->calls == 0, "construction/copy/rewrite/mock never name/list/load the function provider");
     rejects<std::invalid_argument>([&] { make<Show>(session, output, Borrow<c::FunctionCatalog>{}, ns, true, true, std::nullopt); });
+    rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
+}
+void show_namespaces_definition(Borrow<Session> session) {
+    using Show = e::datasources::v2::ShowNamespacesExec;
+    using Role = e::datasources::v2::V2CommandExec;
+    static_assert(std::is_final_v<Show> && std::is_base_of_v<Role, Show> && std::is_base_of_v<e::LeafExecNode, Show>);
+    static_assert(!std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Show>);
+    static_assert(std::is_convertible_v<const Show *, const e::SparkPlan *> && std::is_convertible_v<const Show *, const e::PlanningHeapObject *>);
+    auto access = e::CurrentAccess::get();
+    auto plugin = make<DefinitionNamespaceCatalog>("namespaces");
+    auto catalog = access.cast<const c::SupportsNamespaces>(plugin);
+    auto attr = make<c::AttributeReference>("namespace", d::LogicalType::VARCHAR, false);
+    const e::SparkPlan::Attributes output{attr, attr};
+    const std::vector<std::string> ns{"MiXed", "", "a.b", "MiXed"};
+    auto plan = make<Show>(session, output, catalog, ns, std::nullopt);
+    auto role = access.cast<const Role>(plan);
+    check(plugin->calls == 0 && plan->output() == output && plan->catalog() == catalog && plan->name_space() == ns && !plan->pattern(),
+        "four raw fields retain duplicate output, exact catalog and namespace sequence, and None pattern without provider reads");
+    check(role && role->spark_plan() == plan && plan->children().empty() && plan->expressions().size() == 2 &&
+        plan->produced_attributes() == plan->output_set() && plan->references().empty(), "ShowNamespaces is the actual V2 executable leaf, with output-only expressions");
+    check(plan->output_ordering().empty() && plan->required_child_distribution().empty() && plan->required_child_ordering().empty() &&
+        plan->metrics().empty() && !plan->supports_columnar() && access.cast<const c::UnknownPartitioning>(plan->output_partitioning())->num_partitions() == 0,
+        "namespace listing retains source inherited leaf/default properties");
+    auto clone = access.cast<const Show>(plan->clone());
+    auto same = make<Show>(session, output, catalog, ns, std::nullopt);
+    check(clone && clone != plan && clone->session() == session && clone->catalog() == catalog && clone->name_space() == ns && !clone->pattern() &&
+        clone->fast_equals(*plan) && same->fast_equals(*plan) && same->hash_code() == plan->hash_code(), "clone retains four fields and actual native Session, with equal structural hash");
+    check(!make<Show>(session, e::SparkPlan::Attributes{attr}, catalog, ns, std::nullopt)->fast_equals(*plan) &&
+        !make<Show>(session, output, access.cast<const c::SupportsNamespaces>(make<DefinitionNamespaceCatalog>("namespaces")), ns, std::nullopt)->fast_equals(*plan) &&
+        !make<Show>(session, output, catalog, std::vector<std::string>{"MiXed", "a.b", "", "MiXed"}, std::nullopt)->fast_equals(*plan) &&
+        !make<Show>(session, output, catalog, ns, std::string{})->fast_equals(*plan), "all four source case fields independently affect equality");
+    auto empty_pattern = make<Show>(session, output, catalog, ns, std::string{});
+    auto star_pattern = make<Show>(session, output, catalog, ns, std::string("*"));
+    check(empty_pattern->pattern() && empty_pattern->pattern()->empty() && !empty_pattern->fast_equals(*star_pattern) && !star_pattern->fast_equals(*plan),
+        "None/no filter, empty and star patterns stay distinct definition values");
+    size_t visits = 0;
+    auto legacy = access.cast<const Show>(plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr {
+        ++visits; return attr->with_name("databaseName");
+    }));
+    check(visits == 2 && legacy && legacy->output()[0]->name() == "databaseName" && legacy->catalog() == catalog && legacy->name_space() == ns && !legacy->pattern(),
+        "typed output rewrite preserves the source legacy discriminator without evaluating it or changing other fields");
+    rejects<std::invalid_argument>([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return make<c::Literal>(d::Value::INTEGER(1)); }); });
+    auto other = make<Session>(session->native_rdd_backend());
+    check(make<Show>(other, output, catalog, ns, std::nullopt)->fast_equals(*plan), "inherited Session is not a source case field");
+    auto root = make<Show>(session, e::SparkPlan::Attributes{}, catalog, std::vector<std::string>{}, std::string(" 123*|A "));
+    check(root->output().empty() && root->name_space().empty() && root->pattern() == std::optional<std::string>(" 123*|A "),
+        "empty output/root namespace and raw pattern are legal definitions, not an eager output.head or catalog fallback");
+    for (const auto &candidate : std::vector<Borrow<Show>>{plan, legacy, root, empty_pattern}) {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            bool mock = false;
+            try { (void)candidate->execute_collect(); }
+            catch (const std::logic_error &error) { mock = std::string(error.what()) == "ShowNamespacesExec execution is not implemented (definition-only translation)"; }
+            check(mock, "namespace run remains explicit unsupported for all definition shapes and never caches empty success");
+        }
+    }
+    check(plugin->calls == 0, "construction/copy/legacy rewrite/mock do not name/list/load the namespace provider");
+    rejects<std::invalid_argument>([&] { make<Show>(session, output, Borrow<c::SupportsNamespaces>{}, ns, std::nullopt); });
     rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
 }
 void refresh_table_definition(Borrow<Session> session) {
@@ -3388,6 +3446,7 @@ void contracts(){
     show_columns_definition(session);
     show_create_table_definition(session);
     show_functions_definition(session);
+    show_namespaces_definition(session);
     refresh_table_definition(session);
     drop_table_definition(session);
     truncate_table_definition(session);
