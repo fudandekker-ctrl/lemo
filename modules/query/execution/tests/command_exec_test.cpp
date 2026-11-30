@@ -37,6 +37,7 @@
 #include "lemo/execution/datasources/v2/describe_table_exec.hpp"
 #include "lemo/execution/datasources/v2/show_columns_exec.hpp"
 #include "lemo/execution/datasources/v2/show_create_table_exec.hpp"
+#include "lemo/execution/datasources/v2/show_functions_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_column_exec.hpp"
 #include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
@@ -1062,6 +1063,86 @@ void show_create_table_definition(Borrow<Session> session) {
         "run mock does not read provider fields, columns, options or generate a fake CREATE string");
     rejects<std::invalid_argument>([&] { make<Show>(session, plan->output(), Borrow<c::ResolvedTable>{}); });
     rejects<std::invalid_argument>([&] { make<Show>(e::QueryExecutionSession::Ptr{}, plan->output(), resolved); });
+    rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
+}
+class DefinitionFunctionCatalog final : public c::CatalogPlugin, public c::FunctionCatalog {
+    using GCArgs = std::tuple<std::string>;
+    friend struct c::NodeFactory<DefinitionFunctionCatalog>;
+    static GCArgs prepare(e::PlanningOwnerAccess &, std::string name) { return {std::move(name)}; }
+public:
+    DefinitionFunctionCatalog(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : CatalogPlugin(access), fields_(std::move(args)) {}
+    void initialize(std::string, c::CaseInsensitiveStringMap) const override { ++calls; }
+    std::string name() const override { ++calls; return fields_.get<0>(); }
+    std::vector<std::shared_ptr<const c::Identifier>> list_functions(const std::vector<std::string> &) const override {
+        ++calls; throw std::logic_error("definition fixture has no function listing provider");
+    }
+    Borrow<c::UnboundFunction> load_function(const c::Identifier &) const override {
+        ++calls; throw std::logic_error("definition fixture has no function loader");
+    }
+    void Trace(cppgc::Visitor *visitor) const override { CatalogPlugin::Trace(visitor); FunctionCatalog::Trace(visitor); fields_.Trace(visitor); }
+    mutable int calls = 0;
+private:
+    c::PlanningFields<std::string> fields_;
+};
+void show_functions_definition(Borrow<Session> session) {
+    using Show = e::datasources::v2::ShowFunctionsExec;
+    using Role = e::datasources::v2::V2CommandExec;
+    static_assert(std::is_final_v<Show> && std::is_base_of_v<Role, Show> && std::is_base_of_v<e::LeafExecNode, Show>);
+    static_assert(!std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Show>);
+    static_assert(std::is_convertible_v<const Show *, const e::SparkPlan *> && std::is_convertible_v<const Show *, const e::PlanningHeapObject *>);
+    auto access = e::CurrentAccess::get();
+    auto plugin = make<DefinitionFunctionCatalog>("functions");
+    auto catalog = access.cast<const c::FunctionCatalog>(plugin);
+    auto attr = make<c::AttributeReference>("function", d::LogicalType::VARCHAR, false);
+    const e::SparkPlan::Attributes output{attr, attr};
+    const std::vector<std::string> ns{"MiXed", "", "a.b"};
+    auto plan = make<Show>(session, output, catalog, ns, true, true, std::nullopt);
+    auto role = access.cast<const Role>(plan);
+    check(plugin->calls == 0 && plan->output() == output && plan->catalog() == catalog && plan->name_space() == ns &&
+        plan->user_scope() && plan->system_scope() && !plan->pattern(), "six raw source fields retain identity/order/case/duplicates and None");
+    check(role && role->spark_plan() == plan && plan->children().empty() && plan->expressions().size() == 2 &&
+        plan->produced_attributes() == plan->output_set() && plan->references().empty(), "ShowFunctions retains real source leaf/command roles and output-only expressions");
+    check(plan->output_ordering().empty() && plan->required_child_distribution().empty() && plan->required_child_ordering().empty() &&
+        plan->metrics().empty() && !plan->supports_columnar() && access.cast<const c::UnknownPartitioning>(plan->output_partitioning())->num_partitions() == 0,
+        "listing definition preserves inherited leaf requirements and SparkPlan defaults");
+    auto clone = access.cast<const Show>(plan->clone());
+    auto same = make<Show>(session, output, catalog, ns, true, true, std::nullopt);
+    check(clone && clone != plan && clone->catalog() == catalog && clone->session() == session && clone->name_space() == ns &&
+        clone->user_scope() && clone->system_scope() && !clone->pattern() && clone->fast_equals(*plan) &&
+        same->fast_equals(*plan) && same->hash_code() == plan->hash_code(), "clone and same fields retain concrete type, six-field key and inherited Session");
+    check(!make<Show>(session, e::SparkPlan::Attributes{attr}, catalog, ns, true, true, std::nullopt)->fast_equals(*plan) &&
+        !make<Show>(session, output, access.cast<const c::FunctionCatalog>(make<DefinitionFunctionCatalog>("functions")), ns, true, true, std::nullopt)->fast_equals(*plan) &&
+        !make<Show>(session, output, catalog, std::vector<std::string>{"a.b", "", "MiXed"}, true, true, std::nullopt)->fast_equals(*plan) &&
+        !make<Show>(session, output, catalog, ns, false, true, std::nullopt)->fast_equals(*plan) &&
+        !make<Show>(session, output, catalog, ns, true, false, std::nullopt)->fast_equals(*plan) &&
+        !make<Show>(session, output, catalog, ns, true, true, std::string{})->fast_equals(*plan), "each of six source case fields independently participates in equality");
+    auto empty_pattern = make<Show>(session, output, catalog, ns, true, true, std::string{});
+    auto star_pattern = make<Show>(session, output, catalog, ns, true, true, std::string("*"));
+    check(empty_pattern->pattern() && empty_pattern->pattern()->empty() && !empty_pattern->fast_equals(*star_pattern) &&
+        !star_pattern->fast_equals(*plan), "None, Some(empty) and Some(star) remain distinct until the source runtime filter");
+    size_t visits = 0;
+    auto renamed = access.cast<const Show>(plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr {
+        ++visits; return attr->with_name("renamed_function");
+    }));
+    check(visits == 2 && renamed->output()[0]->name() == "renamed_function" && renamed->catalog() == catalog && renamed->name_space() == ns &&
+        renamed->user_scope() && renamed->system_scope() && !renamed->pattern(), "typed expression reconstruction changes only source output slots");
+    rejects<std::invalid_argument>([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return make<c::Literal>(d::Value::INTEGER(1)); }); });
+    auto other = make<Session>(session->native_rdd_backend());
+    check(make<Show>(other, output, catalog, ns, true, true, std::nullopt)->fast_equals(*plan), "actual inherited Session stays outside the case key");
+    for (bool user : {false, true}) for (bool system : {false, true}) {
+        auto scoped = make<Show>(session, e::SparkPlan::Attributes{}, catalog, std::vector<std::string>{}, user, system, std::string(" a*|B "));
+        check(scoped->user_scope() == user && scoped->system_scope() == system && scoped->output().empty() && scoped->name_space().empty() &&
+            scoped->pattern() == std::optional<std::string>(" a*|B "), "all source scope combinations and empty fields preserve unnormalized pattern");
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            bool mock = false;
+            try { (void)scoped->execute_collect(); }
+            catch (const std::logic_error &error) { mock = std::string(error.what()) == "ShowFunctionsExec execution is not implemented (definition-only translation)"; }
+            check(mock, "run is explicit mock even for no scopes; failed run never becomes a fake successful empty result");
+        }
+    }
+    check(plugin->calls == 0, "construction/copy/rewrite/mock never name/list/load the function provider");
+    rejects<std::invalid_argument>([&] { make<Show>(session, output, Borrow<c::FunctionCatalog>{}, ns, true, true, std::nullopt); });
     rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
 }
 void refresh_table_definition(Borrow<Session> session) {
@@ -3306,6 +3387,7 @@ void contracts(){
     describe_namespace_definition(session);
     show_columns_definition(session);
     show_create_table_definition(session);
+    show_functions_definition(session);
     refresh_table_definition(session);
     drop_table_definition(session);
     truncate_table_definition(session);
