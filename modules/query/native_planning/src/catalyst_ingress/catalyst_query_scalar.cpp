@@ -285,15 +285,24 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         }
         if(!ordered_equality) {
             const auto direct=native_direct_quantified_predicate(descriptor.test,plan->output().size());
-            if(direct && (direct->name=="<" || direct->name=="<=" || direct->name==">" || direct->name==">="))
-                return quantified_extremum(direct,negate,plan,visible);
+            const bool ordered_direct=direct && (direct->name=="<" || direct->name=="<=" || direct->name==">" || direct->name==">=");
+            if(ordered_direct) {
+                auto eligible=visible;
+                for(const auto &scope:outer_)eligible.insert(eligible.end(),scope.visible.begin(),scope.visible.end());
+                if(native_read_detail::lateral_captures(plan,eligible,{}).empty())
+                    return quantified_extremum(direct,negate,plan,visible);
+                // A correlated RHS cannot use this ingress's uncorrelated
+                // materialized summary. Keep its row predicate and captures
+                // in the standard Boolean ListQuery below, subject to the
+                // same native total-LHS proof as direct equality quantifiers.
+            }
             // A direct MARK comparison normally evaluates its LHS in the
             // owner. A native-proven total deterministic scalar in an unchanged
             // comparison domain can move into the existing Boolean projection
             // without changing empty/error/volatile behavior. Other computations
             // still need owner staging.
             bool total_direct=false;c::Expression::Ptr direct_left;
-            if(direct && (direct->name=="=" || direct->name=="<>")) {
+            if(direct && (ordered_direct || direct->name=="=" || direct->name=="<>")) {
                 const auto left=scalar(direct->children[0],visible);
                 const auto right=plan->output().at(0);
                 const auto &type=left->data_type();
@@ -330,13 +339,13 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             quantified_output_=saved;
             require(predicate->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress quantified predicate must be BOOLEAN");
             if(total_direct) {
-                auto equality=predicate;
+                auto comparison_expression=predicate;
                 if(direct->name=="<>") {
-                    const auto inverted=access.cast<const c::Not>(equality);
+                    const auto inverted=access.cast<const c::Not>(comparison_expression);
                     require(bool(inverted),"Catalyst ingress direct quantified inequality lost its negation");
-                    equality=inverted->child();
+                    comparison_expression=inverted->child();
                 }
-                const auto comparison=access.cast<const c::EqualTo>(equality);
+                const auto comparison=access.cast<const c::BinaryComparison>(comparison_expression);
                 require(comparison && direct_left && comparison->left()->fast_equals(*direct_left) &&
                     !access.cast<const c::Cast>(comparison->right()),
                     "Catalyst ingress direct quantified comparison requires a standard lowering with owner evaluation");

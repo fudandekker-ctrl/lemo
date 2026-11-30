@@ -2843,8 +2843,70 @@ void ordered_quantified_lp_ingress(d::Connection &connection) {
     root.joins=correlated.native_blocks[0].joins;root.join_root=correlated.native_blocks[0].join_root;
     auto field=test::query_column(correlated,1,"n");
     BoundExpression outer{ExpressionKind::Scalar,{TypeKind::BigInt},true};outer.name="__cspark_native_outer_ref";outer.integer=1;outer.children={field};
-    correlated.native_blocks[0].filter=comparison_expression("=",field,std::make_shared<const BoundExpression>(outer));
-    rejects([&]{(void)build_catalyst_query(connection,decode_native_query(encode_native_query(correlated)));},"uncorrelated RHS");
+    BoundExpression null_row{ExpressionKind::IsNull,{TypeKind::Boolean},false};null_row.children={field};
+    BoundExpression keep{ExpressionKind::Or,{TypeKind::Boolean},true};
+    keep.children={comparison_expression("=",field,std::make_shared<const BoundExpression>(outer)),std::make_shared<const BoundExpression>(null_row)};
+    correlated.native_blocks[0].filter=std::make_shared<const BoundExpression>(keep);
+    for(const auto &operation:std::vector<std::string>{"<","<=",">",">="})for(bool all:{false,true})for(bool computed:{false,true}) {
+        auto query=correlated;query.native_blocks[1].subqueries[0].kind=all?NativeQuerySubqueryKind::All:NativeQuerySubqueryKind::Any;
+        auto test=std::make_shared<BoundExpression>(*query.native_blocks[1].subqueries[0].test);test->name=operation;test->children[0]=field;
+        if(computed) {
+            BoundExpression total{ExpressionKind::Coalesce,{TypeKind::BigInt},false};total.children={field,integer_expression(2)};
+            test->children[0]=std::make_shared<const BoundExpression>(total);
+        }
+        query.native_blocks[1].subqueries[0].test=test;
+        const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+        const auto owner=planning_cast<const c::Project>(plan)->child()->output()[0];
+        auto expression=planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
+        if(all)expression=planning_cast<const c::Not>(expression)->child();
+        const auto in=planning_cast<const c::InSubquery>(expression);
+        check(in && in->binding_matches_input() && in->query()->outer_attrs().size()==2,
+            "correlated ordered quantifier retains both row-predicate and RHS-filter capture occurrences");
+        for(const auto &capture:in->query()->outer_attrs())
+            check(capture->references().size()==1 && capture->references().contains(*owner),
+                "both capture occurrences retain the same real owner identity without deduplicating ListQuery parameters");
+        const auto project=planning_cast<const c::Project>(in->query()->plan());
+        const auto predicate=planning_cast<const c::Alias>(project->project_list()[0])->child();
+        auto comparison=predicate;if(all)comparison=planning_cast<const c::Not>(comparison)->child();
+        check(planning_cast<const c::BinaryComparison>(comparison) &&
+            bool(planning_cast<const c::Coalesce>(comparison->children()[0]))==computed,
+            "correlated ordered comparison retains its original scalar inside the row predicate");
+        check(!plan->exists([](const c::LogicalPlan::Ptr &node){return bool(planning_cast<const c::WithCTE>(node));}),
+            "correlated RHS never acquires the uncorrelated materialized summary");
+        c::Expression::Ptr filter;
+        project->child()->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto f=planning_cast<const c::Filter>(node))filter=f->condition();});
+        check(bool(filter),"original correlated RHS filter remains in the ListQuery");
+        struct Bag {const char *sql;std::vector<std::optional<int64_t>> values;};
+        for(const auto &bag:std::vector<Bag>{{"SELECT NULL::BIGINT WHERE FALSE",{}},{"VALUES (NULL::BIGINT)",{std::nullopt}},
+                {"VALUES (1::BIGINT),(2::BIGINT),(2::BIGINT),(3::BIGINT),(NULL::BIGINT)",{1,2,2,3,std::nullopt}}})
+            for(const auto &owner_value:std::vector<std::optional<int64_t>>{std::nullopt,2,4}) {
+                c::Expression::Children candidates;
+                for(const auto &row:bag.values) {
+                    const auto replace=[&](const c::Expression::Ptr &node)->std::optional<c::Expression::Ptr> {
+                        if(const auto capture=planning_cast<const c::OuterReference>(node);capture && capture->expr_id()==owner->expr_id())
+                            return planning_node<c::Literal>(owner_value?d::Value::BIGINT(*owner_value):d::Value(d::LogicalType::BIGINT));
+                        if(const auto attribute=planning_cast<const c::AttributeReference>(node);attribute && attribute->expr_id()!=owner->expr_id())
+                            return planning_node<c::Literal>(row?d::Value::BIGINT(*row):d::Value(d::LogicalType::BIGINT));
+                        return {};
+                    };
+                    const auto kept=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(filter->transform(replace));
+                    if(!kept.IsNull() && kept.GetValue<bool>())candidates.push_back(predicate->transform(replace));
+                }
+                CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+                c::Expression::Ptr formula=compiler.bind_in(planning_node<c::In>(in->values()[0],candidates));
+                if(all)formula=planning_node<c::Not>(formula);
+                const auto actual=compiler.evaluate_constant(formula);const auto value=owner_value?std::to_string(*owner_value):"NULL::BIGINT";
+                const auto lhs=computed?"coalesce("+value+",2::BIGINT)":value;
+                auto oracle=connection.Query("SELECT "+lhs+" "+operation+(all?" ALL(":" ANY(")+"SELECT n FROM ("+bag.sql+") r(n) WHERE n="+value+" OR n IS NULL)");
+                check(!oracle->HasError(),"independent correlated ordered-quantifier oracle binds");const auto expected=oracle->Fetch()->GetValue(0,0);
+                check(actual.IsNull()==expected.IsNull() && (actual.IsNull() || actual.GetValue<bool>()==expected.GetValue<bool>()),
+                    "constructed correlated filter and Boolean quantification retain owner NULL, duplicates and empty bag identities");
+            }
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"subquery");
+    }
+    auto fallible=correlated;auto unsafe=std::make_shared<BoundExpression>(*fallible.native_blocks[1].subqueries[0].test);
+    unsafe->children[0]=failing;fallible.native_blocks[1].subqueries[0].test=unsafe;
+    rejects([&]{(void)build_catalyst_query(connection,fallible);},"direct quantified comparison requires");
     rejects([&]{(void)build_catalyst_query(connection,make_query("<>",false,failing));},"direct quantified comparison requires");
 }
 void total_leaf_quantified_lp_ingress(d::Connection &connection) {
