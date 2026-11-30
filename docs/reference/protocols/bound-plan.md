@@ -39,8 +39,9 @@ INTEGER/BIGINT grammar、实际阶段和词法 scope 校验，不能引用另一
 PG C ABI ProjectSet 追加 additional_generators count / additional_generator pointer，
 双方需匹配构建；缓存签名比较宽度、顺序、逐槽类型和参数结构，值重绑保原规则。
 
-PG 保同层/同阶段及 sortgroupref 实例，混合阶段、嵌套 SRF、ROWS FROM zip
-和其它函数拒绝。标准 LP 用 Generate 内部 ordinal + FullOuter Join/Coalesce
+PG 保同层/同阶段及 sortgroupref 实例，混合阶段、嵌套 SRF
+和其它函数拒绝。非 ordinal 整数 ROWS FROM 复用此派生 ProjectSet，未追加字段，
+原 RTE/权限与其它拒绝边界见 [LP-BOUND-101](../planning-kernel.md#bound-rows-from-series)。标准 LP 用 Generate 内部 ordinal + FullOuter Join/Coalesce
 并行合并，并由 LateralJoin 关联所属阶段输入。native AST 新路仅供分析，
 未资格执行继续拒绝，不新增 PP。机制和未运行边界见
 [LP-BOUND-100](../planning-kernel.md#bound-parallel-projectset)。

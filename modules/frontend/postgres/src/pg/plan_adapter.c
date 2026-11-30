@@ -761,28 +761,34 @@ static bool native_ordinal_series_scope(Node *node,void *unused) {
         native_unsupported("unsupported_lateral_source","ordinal function LATERAL parameters require the current left prefix");
     return expression_tree_walker(node,native_ordinal_series_scope,unused);
 }
-static void native_lateral_series_query(RangeTblEntry *r) {
-    if(r->rtekind!=RTE_FUNCTION || !r->lateral)return;
-    if(list_length(r->functions)!=1)
-        native_unsupported("unsupported_lateral_source","integer function LATERAL requires one generator");
-    FuncExpr *function=integer_series_call_mode(linitial_node(RangeTblFunction,r->functions),true);
+static void native_series_query(RangeTblEntry *r) {
+    if(r->rtekind!=RTE_FUNCTION)return;
+    const int functions=list_length(r->functions);
+    if(!r->lateral && functions==1)return; // Preserve the fixed single FROM Range path.
+    if(functions<1 || functions>32)
+        native_unsupported("unsupported_set_function","integer function input requires 1..32 generators");
     if(r->funcordinality) {
+        if(functions!=1)native_unsupported("unsupported_lateral_source","multiple function WITH ORDINALITY requires an owned combined ordinal");
+        FuncExpr *function=integer_series_call_mode(linitial_node(RangeTblFunction,r->functions),true);
         if(!r->eref || list_length(r->eref->colnames)!=2)native_unsupported("unsupported_lateral_source","ordinal integer function requires two output columns");
         native_ordinal_series_scope((Node *)function,NULL);
         return; // Keep the real PG ordinality authority; v29 exports this input directly.
     }
-    if(!r->eref || list_length(r->eref->colnames)!=1)
-        native_unsupported("unsupported_lateral_source","integer function LATERAL requires one output column");
-    function=copyObject(function);
-    // Every original variable now lives one Query deeper. Preserve its varno,
-    // attno, nulling relation and original function/cast permission identities.
-    IncrementVarSublevelsUp((Node *)function,1,0);
+    if(!r->eref || list_length(r->eref->colnames)!=functions)
+        native_unsupported("unsupported_set_function","integer function input output width");
     Query *subquery=makeNode(Query);subquery->commandType=CMD_SELECT;
     subquery->hasTargetSRFs=true;subquery->jointree=makeFromExpr(NIL,NULL);
-    subquery->targetList=list_make1(makeTargetEntry((Expr *)function,1,pstrdup(strVal(linitial(r->eref->colnames))),false));
+    ListCell *cell;int position=0;
+    foreach(cell,r->functions){
+        FuncExpr *function=copyObject(integer_series_call_mode(lfirst_node(RangeTblFunction,cell),r->lateral));
+        // The derived Query adds exactly one lexical level for every call.
+        // Preserve its bound OID, varno/attno and original nulling relations.
+        IncrementVarSublevelsUp((Node *)function,1,0);
+        subquery->targetList=lappend(subquery->targetList,makeTargetEntry((Expr *)function,position+1,pstrdup(strVal(list_nth(r->eref->colnames,position))),false));++position;
+    }
     List *checks=NIL;function_checks((Node *)subquery,&checks);
     // Keep the parent RTE index, alias/eref, lateral and all security fields.
-    // Kind transition makes repeated scope construction/Portal rebind idempotent.
+    // The kind transition makes repeated scope construction/rebind idempotent.
     r->subquery=subquery;r->functions=NIL;r->funcordinality=false;r->rtekind=RTE_SUBQUERY;
 }
 static QueryScope *query_scope(Query *query,QueryScope *parent,int depth) {
@@ -805,7 +811,7 @@ static QueryScope *query_scope(Query *query,QueryScope *parent,int depth) {
         (void)query_scope((Query *)cte->ctequery,scope,depth+1);
     }
     foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);++index;
-        native_lateral_series_query(r);
+        native_series_query(r);
         if(r->rtekind==RTE_SUBQUERY)scope->children[index]=query_scope(r->subquery,scope,depth+1);
         else if(r->rtekind==RTE_CTE){QueryScope *owner=cte_scope(scope,r);if(r->self_reference)scope->recursive_input[index]=owner;else scope->children[index]=owner;}
         else if(r->rtekind==RTE_FUNCTION){

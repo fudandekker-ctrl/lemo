@@ -6778,11 +6778,55 @@ print(json.dumps(result))
                     expected=query('SELECT pg_catalog.lemo_compile('+literal(derived)+')')[0][0]
                     assert actual==expected and actual.startswith('LEMO_NATIVE_QUERY '+str(version)+' '),(sql,derived,actual,expected)
                 for sql in [
-                    "SELECT s.x FROM business.items a CROSS JOIN LATERAL ROWS FROM(generate_series(1,a.id),generate_series(1,a.id)) s(x,y)",
                     "SELECT s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id+1) s(v)",
                 ]:
                     rows,errors,_,_=client.query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')
                     assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+                rows_from_forms=[
+                    ("SELECT s.x,s.y FROM ROWS FROM(generate_series(1,2),generate_series(10,12)) s(x,y)",
+                     "SELECT s.x,s.y FROM (SELECT generate_series(1,2) AS x,generate_series(10,12) AS y) s",30),
+                    ("SELECT s.x,s.y,s.z FROM ROWS FROM(generate_series(1,2),generate_series(10::bigint,12),generate_series(NULL::bigint,20)) s(x,y,z)",
+                     "SELECT s.x,s.y,s.z FROM (SELECT generate_series(1,2) AS x,generate_series(10::bigint,12) AS y,generate_series(NULL::bigint,20) AS z) s",30),
+                    ("SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL ROWS FROM(generate_series(1,a.id),generate_series(10,12)) s(x,y)",
+                     "SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) s",30),
+                    ("SELECT a.id,s.x,s.y FROM business.items a,ROWS FROM(generate_series(1,a.id),generate_series(10,12)) s(x,y)",
+                     "SELECT a.id,s.x,s.y FROM business.items a,LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) s",30),
+                    ("SELECT a.id,s.x,s.y FROM business.items a LEFT JOIN LATERAL ROWS FROM(generate_series(1,a.id),generate_series(10,12)) s(x,y) ON s.x=a.id",
+                     "SELECT a.id,s.x,s.y FROM business.items a LEFT JOIN LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) s ON s.x=a.id",30),
+                    ("SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL ROWS FROM(generate_series(1,CASE WHEN a.id>0 THEN a.id ELSE NULL END),generate_series(10,12)) s(x,y)",
+                     "SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL (SELECT generate_series(1,CASE WHEN a.id>0 THEN a.id ELSE NULL END) AS x,generate_series(10,12) AS y) s",30),
+                    ("SELECT s.x,s.y FROM ROWS FROM(generate_series(1,3,0),generate_series(3,1)) s(x,y)",
+                     "SELECT s.x,s.y FROM (SELECT generate_series(1,3,0) AS x,generate_series(3,1) AS y) s",30),
+                    ("SELECT s.x,s.y FROM ROWS FROM(generate_series(1,2),generate_series(1,2)) s(x,y)",
+                     "SELECT s.x,s.y FROM (SELECT generate_series(1,2) AS x,generate_series(1,2) AS y) s",22),
+                    ("SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL (SELECT z.x,z.y FROM LATERAL ROWS FROM(generate_series(1,a.id),generate_series(10,12)) z(x,y)) s",
+                     "SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL (SELECT z.x,z.y FROM LATERAL (SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y) z) s",30),
+                ]
+                for sql,derived,version in rows_from_forms:
+                    actual=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
+                    expected=query('SELECT pg_catalog.lemo_compile('+literal(derived)+')')[0][0]
+                    assert actual==expected and actual.startswith('LEMO_NATIVE_QUERY '+str(version)+' '),(sql,derived,actual,expected)
+                for sql in [
+                    'SELECT * FROM ROWS FROM(generate_series(1,2),generate_series(10,12)) WITH ORDINALITY s(x,y,n)',
+                    'SELECT s.x FROM business.items a CROSS JOIN LATERAL ROWS FROM(generate_series(1,a.id+1),generate_series(10,12)) s(x,y)',
+                    'SELECT * FROM ROWS FROM(generate_series(1,2),unnest(ARRAY[1,2])) s(x,y)',
+                    'SELECT * FROM ROWS FROM('+','.join('generate_series(1,2)' for _ in range(33))+') s',
+                ]:
+                    rows,errors,_,_=client.query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')
+                    assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+                for with_lateral in [False,True]:
+                    for mode in ['force_generic_plan','force_custom_plan']:
+                        query('SET plan_cache_mode='+mode);statement=('rows_from_'+mode+str(int(with_lateral))).encode()
+                        sql=('SELECT s.x,s.y FROM business.items a CROSS JOIN LATERAL ROWS FROM(generate_series($1::integer,a.id),generate_series(10::bigint,12)) s(x,y)' if with_lateral else 'SELECT s.x,s.y FROM ROWS FROM(generate_series($1::integer,3),generate_series(10::bigint,12)) s(x,y)')
+                        client.socket.sendall(packet(b'P',statement+b'\0'+sql.encode()+b'\0'+struct.pack('!H',1)+struct.pack('!I',23))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+                        _,errors,description,_=client.read_until(b'Z');assert not errors and description,(mode,with_lateral,errors,description)
+                        for i,value in enumerate([1,2,None]):
+                            portal=statement+str(i).encode();raw=None if value is None else str(value).encode();encoded=struct.pack('!i',-1) if raw is None else struct.pack('!i',len(raw))+raw
+                            client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HH',0,1)+encoded+struct.pack('!H',0))+packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
+                            rows,errors,bound_description,_=client.read_until(b'Z');assert not rows and not errors and bound_description==description,(mode,with_lateral,value,rows,errors,bound_description,description)
+                            client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'S'));client.read_until(b'Z')
+                        query('DEALLOCATE '+statement.decode())
+                query('SET plan_cache_mode=auto')
                 parallel_target_forms=[
                     ("SELECT generate_series(1,2) AS a,generate_series(10,12) AS b,generate_series(NULL::bigint,20) AS c",2,3),
                     ("SELECT generate_series(1,a.id) AS x,generate_series(10,12) AS y FROM business.items a ORDER BY a.id LIMIT 3 OFFSET 1",1,3),
@@ -6849,19 +6893,25 @@ print(json.dumps(result))
                         query('DEALLOCATE '+statement.decode())
                 query('SET plan_cache_mode=auto')
                 query('CREATE ROLE lemo_lateral_reader; GRANT USAGE ON SCHEMA business TO lemo_lateral_reader; GRANT SELECT ON business.items TO lemo_lateral_reader')
-                prepared_lateral_acl=False
+                prepared_lateral_acl=[]
                 try:
                     query('SET ROLE lemo_lateral_reader')
-                    query('PREPARE lateral_acl AS SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v)')
-                    query('PREPARE lateral_ordinal_acl AS SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) WITH ORDINALITY s(v,n)')
-                    prepared_lateral_acl=True
+                    for prepared,sql in [
+                        ('lateral_acl','SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v)'),
+                        ('lateral_ordinal_acl','SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) WITH ORDINALITY s(v,n)'),
+                        ('rows_from_acl','SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN LATERAL ROWS FROM(generate_series(1,a.id),generate_series(10::bigint,12)) s(x,y)'),
+                    ]:
+                        query('PREPARE '+prepared+' AS '+sql);prepared_lateral_acl.append(prepared)
                     query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) FROM PUBLIC; SET ROLE lemo_lateral_reader')
-                    for prepared in ['lateral_acl','lateral_ordinal_acl']:
+                    for prepared in prepared_lateral_acl:
                         rows,errors,_,_=client.query('EXECUTE '+prepared)
                         assert not rows and errors and errors[0]['C']=='42501',(prepared,rows,errors)
+                    query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) TO PUBLIC; REVOKE EXECUTE ON FUNCTION pg_catalog.generate_series(bigint,bigint) FROM PUBLIC; SET ROLE lemo_lateral_reader')
+                    rows,errors,_,_=client.query('EXECUTE rows_from_acl')
+                    assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
                 finally:
-                    query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) TO PUBLIC')
-                    if prepared_lateral_acl:query('DEALLOCATE lateral_acl; DEALLOCATE lateral_ordinal_acl')
+                    query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer),pg_catalog.generate_series(bigint,bigint) TO PUBLIC')
+                    for prepared in prepared_lateral_acl:query('DEALLOCATE '+prepared)
                     query('DROP OWNED BY lemo_lateral_reader; DROP ROLE lemo_lateral_reader')
                 extension_evidence=[]
                 for name,sql in probes:
@@ -6886,7 +6936,7 @@ print(json.dumps(result))
                 try:db.execute('SELECT * FROM generate_series(1,3,0)').fetchall()
                 except duckdb.Error as error:native_probes.append({'sql':'SELECT * FROM generate_series(1,3,0)','error':str(error).splitlines()[0]})
                 else:raise AssertionError('native table generator accepted zero step')
-                (root/'extension-assessment.json').write_text(json.dumps({'extension_rejections':extension_evidence,'integer_series_results':supported,'lateral_series_normal_forms':[{'sql':sql,'derived':derived,'version':version} for sql,derived,version in lateral_series_forms],'lateral_cached_describe_modes':['force_generic_plan','force_custom_plan'],'lateral_function_acl_checked':True,'parallel_target_descriptors':[{'sql':sql,'additional_generators':extra,'phase':phase} for sql,extra,phase in parallel_target_forms],'ordinal_lateral_descriptors':ordinal_lateral_forms,'ordinal_lateral_acl_checked':True,'native_probes':native_probes,'udf_results':udf_supported,'udf_rejections':rejected,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'status':'bounded integer FROM/ordinality execution verified; other admission gaps retained'},indent=2)+'\n')
+                (root/'extension-assessment.json').write_text(json.dumps({'extension_rejections':extension_evidence,'integer_series_results':supported,'lateral_series_normal_forms':[{'sql':sql,'derived':derived,'version':version} for sql,derived,version in lateral_series_forms],'lateral_cached_describe_modes':['force_generic_plan','force_custom_plan'],'lateral_function_acl_checked':True,'rows_from_normal_forms':[{'sql':sql,'derived':derived,'version':version} for sql,derived,version in rows_from_forms],'rows_from_cached_modes':['force_generic_plan','force_custom_plan'],'rows_from_function_acl_checked':['integer,integer','bigint,bigint'],'parallel_target_descriptors':[{'sql':sql,'additional_generators':extra,'phase':phase} for sql,extra,phase in parallel_target_forms],'ordinal_lateral_descriptors':ordinal_lateral_forms,'ordinal_lateral_acl_checked':True,'native_probes':native_probes,'udf_results':udf_supported,'udf_rejections':rejected,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'status':'bounded integer FROM/ordinality execution verified; other admission gaps retained'},indent=2)+'\n')
                 print('PASS recursive CTE/SRF/UDF assessment: '+str(len(extension_evidence)+len(rejected))+' rejected shapes, '+str(len(supported))+' integer-series results, no volatile side effect',flush=True)
             print('PASS immutable inlineable SQL UDF execution, cached replacement/ACL, no volatile side effect',flush=True)
             return
