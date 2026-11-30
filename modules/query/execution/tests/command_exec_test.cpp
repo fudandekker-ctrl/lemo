@@ -25,6 +25,7 @@
 #include "lemo/catalyst/connector/metric/custom_task_metric.hpp"
 #include "lemo/catalyst/connector/write/physical_write_info_impl.hpp"
 #include "lemo/catalyst/connector/write/batch_write.hpp"
+#include "lemo/execution/datasources/v2/stream_writer_commit_progress.hpp"
 #include <limits>
 #include "lemo/cli/native_subquery_result.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -3629,7 +3630,28 @@ void batch_write_definition() {
     rejects<std::runtime_error>([&] { override_role->on_data_writer_commit(message); });
 }
 
+// The fixed case class has one Long field and no validation. Commit success
+// ordering is owned by writeWithV2, not by this description object's constructor.
+void stream_writer_commit_progress_definition() {
+    using Progress = e::datasources::v2::StreamWriterCommitProgress;
+    static_assert(std::is_final_v<Progress> && !std::is_base_of_v<e::SparkPlan, Progress>);
+    static_assert(std::is_convertible_v<const Progress *, const e::PlanningHeapObject *>);
+    static_assert(std::is_same_v<decltype(std::declval<const Progress &>().num_output_rows()), int64_t>);
+    for (int64_t count : {std::numeric_limits<int64_t>::min(), int64_t(-1), int64_t(0), int64_t(1),
+                         int64_t(1) << 40, std::numeric_limits<int64_t>::max()}) {
+        auto progress = make<Progress>(count), same = make<Progress>(count), copy = progress->copy();
+        check(progress->num_output_rows() == count && same != progress && copy != progress &&
+            *same == *progress && *copy == *progress && same->hash_code() == progress->hash_code(),
+            "commit progress retains full source Long domain and single-field structural equality/copy");
+        const int64_t replacement = count == 0 ? 1 : 0;
+        auto changed = progress->copy(replacement);
+        check(changed->num_output_rows() == replacement && *changed != *progress && progress->num_output_rows() == count,
+            "commit progress copy preserves explicit zero replacement and original immutable field");
+    }
+}
+
 void contracts(){
+    stream_writer_commit_progress_definition();
     physical_write_info_definition();
     batch_write_definition();
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();

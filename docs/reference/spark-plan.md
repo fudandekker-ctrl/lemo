@@ -2963,8 +2963,17 @@ getTableDetails 的源顺序为 Catalog/Namespace/Table、按 external **键存�
 <a id="batch-write-prerequisite"></a>
 ## V2 写 PP 的 BatchWrite 前置抽象（定义完成，执行未接）
 
-[BatchWrite 与提交消息数组 owner](catalyst-catalog.md#batch-write-definition)补齐五方法接口、两个真实默认方法和运行期数组引用适配，供后续 WriteToDataSourceV2Exec/V2TableWriteExec 使用；这是必要抽象，不计作新增 PP，也没有完成这两个写算子的翻译。DataWriterFactory 仍只有名义前置声明，DataWriter、writingTask、writeWithV2、提交协调、回调/异常驱动及 StreamWriterCommitProgress 等仍需逐项处理。
+[BatchWrite 与提交消息数组 owner](catalyst-catalog.md#batch-write-definition)补齐五方法接口、两个真实默认方法和运行期数组引用适配，供后续 WriteToDataSourceV2Exec/V2TableWriteExec 使用；这是必要抽象，不计作新增 PP，也没有完成这两个写算子的翻译。DataWriterFactory 仍只有名义前置声明，DataWriter、writingTask、writeWithV2、提交协调及回调/异常驱动等仍需逐项处理；进度描述见 [StreamWriterCommitProgress](#stream-writer-commit-progress-definition)。
 
 固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WriteToDataSourceV2Exec.scala 中 V2TableWriteExec.writeWithV2 先将零分区输入转换成一个实际空分区，创建 factory，再读 useCommitCoordinator；任务结果回调先写 messages(index)，再加总行数，最后调用 onDataWriterCommit。commit 成功后才记录 commitProgress；任何写入/callback/commit 异常进入同一 messages 数组的 abort，abort 异常作为 suppressed 附到原异常并包装失败。这里仅核读该完整调用链，不声称已经移植或验证；本轮抽象不创建第二提交权威，也不增加 Task/Worker wire 或本地计算实现。
 
 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)的接口/默认分派、数组身份/槽位/浅复制和 provider 异常传播断言未编译/运行。上游 DataSourceV2Suite 的 onDataWriterCommit 分区计数用例仅核读，未运行。四处自定义 PP 和分区元信息值域等剩余范围不随该抽象完成而关闭。
+
+<a id="stream-writer-commit-progress-definition"></a>
+## StreamWriterCommitProgress：V2 写提交后的进度描述（定义完成）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WriteToDataSourceV2Exec.scala 末尾原定义为 `private[sql] case class StreamWriterCommitProgress(numOutputRows: Long)`。它同时是该文件 batch V2TableWriteExec 的必要附件，名称带 Stream 不代表本轮开放 streaming。源 V2TableWriteExec.commitProgress 初始 None，writeWithV2 仅在 batchWrite.commit(messages) 成功返回后赋 Some(该次已累计行数)；若此前已有进度，后续失败不会由这段源代码自动清空旧值。该字段/调用方驱动仍未翻译，不把描述构造当作 commit 成功证据。
+
+[定义](../../modules/query/execution/include/lemo/execution/datasources/v2/stream_writer_commit_progress.hpp)沿现有受管描述类型使用唯一 PlanningHeapObject 根、一个 int64_t 字段和 Trace。没有 SparkPlan 继承、指标对象、Session 或新增提交权威，不计为新增 PP。字段保留完整 Long 域，包含负数、零、超过 Int 范围与两端值；源 case class 不加合法性校验，不能把它窄化为 size_t 或强制非负。保留单字段结构相等/hash、copy 默认原值及显式零替换；native hash 数值、Scala Product/反射/显示和 JVM ABI 不承诺一致。C++ namespace/header 提供 sql 内部描述入口，不模拟 Scala private[sql] 的包编译器访问检查，不扩大对外 SQL 或 wire 合同。
+
+[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)补完整 Long 域、准确非 PP 根、独立身份与结构相等/hash、默认 copy 和显式替换不改原字段的定义断言。独立依据为上述 case class 全文；核读同文件 writeWithV2 与 DataSourceV2Suite 的 onDataWriterCommit 分区计数测试，后者不是该辅助 case class 值域的直接测试，未声称全量上游测试已检查或运行。C++ 未编译/运行。BatchWrite 之外的 factory/writer、WritingSparkTask、V2TableWriteExec/WriteToDataSourceV2Exec 和实际 commit 后进度接线仍未完成，四处自定义 PP 不变。
