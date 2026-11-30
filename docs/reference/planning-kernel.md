@@ -1379,11 +1379,11 @@ WITH TIES/切片位置及ordinality/非法作用域拒绝。独立原生 SQL 仅
 #### Generate：v28 单 ProjectSet 的行参数（LP-BOUND-97，运行未验）
 
 PG 的单个 INTEGER/BIGINT target generate_series 可使用所属阶段可见的列和原有
-纯 CASE/COALESCE/比较/无损 Cast 控制；固定 FROM generator 仍保原参数门禁。
+原有控制表达式；普通标量与显式 Cast 后继见 LP-BOUND-105，固定 FROM 保无行依赖。
 前端 target 检查与 owned 参数导出同用行参数模式。后继同层并行、函数 lateral 与
 有序嵌套/跨阶段接线分别见 LP-BOUND-100、98/99 和 103；整数参数算术见
-LP-BOUND-104。aggregate/window/subquery 参数和未准入类型仍拒绝；Boolean/SmallInt
-仅为控制语法的内部类型，根参数须匹配 INTEGER/BIGINT。
+LP-BOUND-104，普通标量和显式 Cast 见 LP-BOUND-105。aggregate/window/subquery 参数和
+未准入类型仍拒绝；根参数须匹配 INTEGER/BIGINT。
 
 当前描述直接复用 start/end/step/phase 与 outer-reference，不按能力选择版本。
 普通非 lateral IntegerSeries 保固定参数；ordinal lateral 按 LP-BOUND-99 校验真实
@@ -2646,6 +2646,49 @@ native 元信息桥均已写入。新原生 AST 路仅供分析，固定非 late
 标记；这些均不能证明实际输出序号已运行验证。按用户要求未编译、运行测试/SQL
 或准备依赖，无运行报告。完整参数/函数域、嵌套/多阶段和执行仍未完成，父目标保留。
 
+<a id="bound-generator-scalar-arguments"></a>
+#### Generate 参数复用普通标量域（LP-BOUND-105，源码已接，运行未验）
+
+生成器不再维护另一份函数名、内部类型和仅无损 Cast 的白名单。PG 参数遍历只检查
+额外的固定/行模式、函数来源及纯度：Const/外参和现有普通标量形状可继续导出，
+非固定参数可引用真实 Var；catalog 之外或 VOLATILE 的未内联调用、set-returning
+函数、Aggref/WindowFunc/GroupingFunc/SubLink/SubPlan 仍拒绝。安全 immutable SQL
+函数只沿原内联和原权限身份合同，不增加函数执行入口。target 嵌套 SRF 仍先按
+LP-BOUND-103 分层，每层实际导出参数只读更早层；FROM 嵌套 SRF 不由此放行。
+
+实际名称、参数数量、类型/重载及转换继续由 owned_expr、native_scalar_contract
+和现有标量 Binder/Compiler 决定，不以 PG 的 pure 标记直接执行任意 builtin。
+ArrayExpr 仅能沿既有平面 IN-list 导出；不是新增数组参数/公共 LIST 类型。已有
+除法门禁保留；未登记函数、类型及标量组合仍可由原入口明确拒绝。根 start/end/step
+仍匹配 INTEGER/BIGINT 的描述和实际生成器资格，内部可以使用已有文本、数值等
+标量类型。ABI/codec 无新增字段、版本或旁路；参数树保 64 层和 100000 项预算。
+
+owned 侧复用公共标量合同，保普通形状校验和实际绑定类型；metadata 的观察及
+未定型 NUMERIC 标记仍受原 analysis-only 校验，不成为执行函数。原固定输入不可
+引用行，ordinal LATERAL 不可捕获祖先或越过真实左前缀，target 参数保本阶段及
+更早层可见字段；即使包在 abs/CASE/Cast 内也递归核验。aggregate/window/subquery
+标记不能借普通 Scalar 混入参数。
+
+LP 继续用标准表达式与 Generate/Range：abs/mod、length/ascii、组合文本表达式、
+CASE 及显式数值 Cast 复用已有 provider 和类型边界。比如长度别名保原已建立的
+INTEGER 结果边界，普通数值 Cast 保真实 native 转换及错误，不能把参数提前在 C++
+解释。固定控制仍走原生 fold/evaluate；行控制留在真实输入域。未新增求值阶段、
+本地内核、状态权威或 PP，残留 Generate/LateralJoin 的后读门禁保持。
+
+固定上游依据：PG REL_17_4 nodeFuncs.c 的 expression_tree_walker（CASE 的可空 arg）
+与 execSRF.c::ExecEvalFuncArgs/setArgsValid（逐输入参数值及续行复用）；DuckDB 2.0.0
+expression_executor.cpp::EvaluateScalar/TryEvaluateScalar 与 execute_function.cpp 的
+实际函数/孩子求值。TryEvaluateScalar 的失败不是成功值或安全基数证明，内部异常
+仍透传。Spark 4.0.1 固定 29434ea766b0fc3c3bf6eaadb43a8f931133649e Generate 保
+原表达式孩子和实际输入/生成输出合同。此处复用既有普通标量实现，不声称重新迁移
+所有 scalar 家族；NULL/错误及复杂求值组合仍缺实际运行证据。
+
+新增 codec/ABI/cache、七类参数/四阶段 LP 与元数据、固定 abs/NULL、前层 nullable
+槽、未来/越界/未知/子查询标记拒绝的断言源码。PG 描述含单/并行/ordinal/嵌套与
+CASE、数值转换及 generic/custom Bind/Describe，并保对聚合、窗口、子查询、
+易变调用和除法的拒绝。依用户要求未编译、准备依赖、执行任何测试或 SQL；只做
+源码及独立静态审查。完整函数/类型/表达式组合与执行继续归 LP-BOUND-02/03/07/10。
+
 <a id="bound-generator-integer-arithmetic"></a>
 #### Generate 参数的整数加减乘（LP-BOUND-104，源码已接，运行未验）
 
@@ -2684,7 +2727,7 @@ block 保首 project_set，追加有序 additional_project_sets；每层仍用�
 写该数组长度，无版本选择或旧布局解释。阶段非递减，最多 32 层、合计 32 个函数。
 既有 marker 槽按层及层内顺序展开，参数只能引用更早完整层、合法行/祖先捕获和
 原 INTEGER/BIGINT 纯条件/无损转换 grammar。自引用、同层互引、未来槽、跨 owner、
-阶段顺序、类型和预算错误拒绝；不扩大其它函数族；后继限定整数参数加减乘见 LP-BOUND-104。
+阶段顺序、类型和预算错误拒绝；后继整数参数加减乘见 LP-BOUND-104，普通标量参数见 LP-BOUND-105。
 
 PG REL_17_4 的 tlist.c::split_pathtarget_at_srfs / split_pathtarget_walker /
 add_sp_item_to_pathtarget 是分层及 sortgroupref 身份依据；同时核读 planner.c
@@ -4011,7 +4054,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | 编号 | 分类 / 缺口所在层 | 真实缺口与源码依据 | 最小下一单元及完成条件 |
 |---|---|---|---|
 | LP-BOUND-01 | 未实现目标；adapter | 非直接 Boolean testexpr 已接 LP-BOUND-44；无相关单列有序直接比较已接 LP-BOUND-59（下游拒绝）；同类型 total 叶子的 =ALL / <>ANY 见 LP-BOUND-79，原生证明的计算左值见 LP-BOUND-86，相关有序 total 左值见 LP-BOUND-87，原生 total 混合比较转换见 LP-BOUND-88；其它直接量词及完整 owner/volatile/嵌套组合未闭合 | 先核标准 SubqueryExpression/Join 组合，再接完整 testexpr、量词、空集与 NULL 语义；不提前做 PP |
-| LP-BOUND-02 | 部分接线；限定整数分层已接，一般函数/参数仍缺 | 单 ProjectSet 的内部 provider 和四阶段/marker/INTEGER Cast 见 LP-BOUND-92/93，行参数见 LP-BOUND-97，同层同阶段并行项见 LP-BOUND-100；非 ordinal 整数 ROWS FROM 见 LP-BOUND-101；公开组合 ordinal 见 LP-BOUND-102；嵌套/跨阶段整数 target 后继见 LP-BOUND-103，运行未验；限定加减乘见 LP-BOUND-104；其它函数/参数仍拒绝，运行未验 | 限定整数层级描述见 LP-BOUND-103；不以多层笛卡尔 Generate 代替同层 zip；不扩 PP |
+| LP-BOUND-02 | 部分接线；限定整数分层已接，一般函数/参数仍缺 | 单 ProjectSet 的内部 provider 和四阶段/marker/INTEGER Cast 见 LP-BOUND-92/93，行参数见 LP-BOUND-97，同层同阶段并行项见 LP-BOUND-100；非 ordinal 整数 ROWS FROM 见 LP-BOUND-101；公开组合 ordinal 见 LP-BOUND-102；嵌套/跨阶段整数 target 后继见 LP-BOUND-103，运行未验；限定加减乘见 LP-BOUND-104、普通标量参数见 LP-BOUND-105；其它函数/参数仍拒绝，运行未验 | 限定整数层级描述见 LP-BOUND-103；不以多层笛卡尔 Generate 代替同层 zip；不扩 PP |
 | LP-BOUND-03 | 部分接线；adapter/作用域 | v24 派生子查询/复合右树和嵌套捕获见 LP-BOUND-27，普通 lateral VALUES SQL 的内部相关行见 LP-BOUND-31；单整数函数见 LP-BOUND-98、ordinality 见 LP-BOUND-99、非 ordinal 整数 ROWS FROM 见 LP-BOUND-101，其余函数仍拒绝，直接带标记 RTE_VALUES 不纳入普通 SELECT 缺口 | 继续补同一标准 LateralJoin 的函数域、完整表达式及降低证据，不把当前接线写成全域执行完成 |
 | LP-BOUND-04 | 部分接线；动态 WITH TIES 与执行仍缺 | 冻结 BIGINT 见 LP-BOUND-24，一般表达式的 v25/标准 Limit/Offset 见 LP-BOUND-94 | 保留动态 peer/rank 边界与初始化/PP 门禁，单遍 Resolver 和完整表达式/类型域未扩 |
 | LP-BOUND-05 | BERNOULLI LP 已接；其它方法与执行未接 | v27/pinned PG 解析回调/标准 Sample 见 LP-BOUND-96；SYSTEM 不冒充行采样 | [来源控制与拒绝边界](#bound-sample-admission)；不扩 PP，运行未验 |
@@ -4022,6 +4065,7 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-92 | 内部准备已接；标准 Generate 的整数 provider，运行未验 | 三个 traced BIGINT 孩子、固定原生 in-out 身份、分析/Before 准入与 After 拒绝；不扩公共描述/PP | traits/schema/身份/作用域/NULL与零步长/极值/换子/错误拒绝断言源码已补，未运行；ProjectSet 接线见 LP-BOUND-93，执行仍未接 |
 | LP-BOUND-93 | 已接线；单整数 ProjectSet，运行未验 | 四阶段标准 Generate、真实 INTEGER Cast、marker/分组 NULL 性与 AfterOrder 物化键；不扩协议/PP | 四阶段/排序/窗口/分组/切片/拒绝断言源码已补，未运行；行参数后续见 LP-BOUND-97；单整数函数后继见 LP-BOUND-98；多 SRF/其它函数与执行仍未接 |
 | LP-BOUND-94 | 已接线；v25 一般 LIMIT/OFFSET，运行未验 | owned 表达式/ABI/codec/签名、原生 count profile、标准节点和未知统计；不扩 PP | NULL/算术/独立子查询/身份/作用域/旧版/拒绝断言源码已补，未运行；动态 WITH TIES 与执行未接 |
+| LP-BOUND-105 | 源码已接；Generate 复用普通标量参数，运行未验 | PG 只守额外纯度/作用域，owned/实际绑定复用既有标量/类型/Cast 合同；固定/行/更早层与前缀守卫保留，无新协议/PP/内核 | codec/ABI/分析/LP/PG 描述、七类参数及拒绝断言源码已补，未运行；普通标量自身未准入域与执行仍保留 |
 | LP-BOUND-104 | 源码已接；Generate 参数整数加减乘，运行未验 | PG/owned 共用整数二元准入，复用标准 Add/Subtract/Multiply 与实际类型后置转换；固定/行/前层 SRF、ordinal/并行入口沿原作用域，不扩 PP | codec/ABI/cache/分析/LP/PG 描述断言源码已补，未编译或运行；除法/一般函数/完整类型域与执行仍未接 |
 | LP-BOUND-103 | 源码已接；嵌套与跨阶段整数 target SRF，运行未验 | 当前单布局有序层/ABI/cache，PG 按可用表达式与深度导出，逐层标准 Generate 与同层 zip，真实跨 GROUP 字段，AfterOrder 键只物化一次；不扩 PP | codec/ABI/分析/LP/PG 描述及缓存断言源码已补，未编译或运行；通用函数、完整参数域与执行仍未接 |
 | LP-BOUND-102 | 已接线；v31 多函数输入统一 ordinality，运行未验 | 原 PG RTE/逐项输入数组与前缀校验，标准 Generate/FullOuter/Coalesce 的真实位置末列；保守 NULL 注释、不扩 PP | codec/ABI/签名/分析/LP/PG 描述及逐函数 ACL 断言源码已补，未运行；完整参数/函数、嵌套/多阶段及执行仍未接 |

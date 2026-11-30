@@ -37,6 +37,27 @@ inline NativeQuery row_project_set_query_fixture(NativeQueryProjectSetPhase phas
     block.projections={{"v",series}};block.output_schema={{1,"v",type,false}};
     return query;
 }
+inline NativeQuery scalar_project_set_query_fixture(const std::string &name,
+        NativeQueryProjectSetPhase phase=NativeQueryProjectSetPhase::AfterWindow) {
+    const bool text=name=="length" || name=="ascii" || name=="nested" || name=="case";
+    const DataType result{text?TypeKind::Integer:TypeKind::BigInt};
+    auto query=row_project_set_query_fixture(phase,result);auto &block=query.native_blocks[0];
+    const DataType input{text?TypeKind::Varchar:name=="cast"?TypeKind::Double:TypeKind::BigInt};
+    block.inputs[0].schema[0].type=input;query.relational->relations[0].definition.schema=block.inputs[0].schema;
+    const auto key=bind_column(1,"s",block.inputs[0].schema,"k");
+    const auto string=[](const std::string &value){BoundExpression e{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};e.name=value;return std::make_shared<const BoundExpression>(e);};
+    if(name=="cast")block.project_set->generator.end=cast_expression(key,result);
+    else if(name=="mod")block.project_set->generator.end=scalar_expression("mod",{key,integer_expression(3)});
+    else if(name=="case"){
+        BoundExpression test{ExpressionKind::IsNull,{TypeKind::Boolean},false};test.children={key};
+        auto zero=std::make_shared<BoundExpression>(*integer_expression(0));zero->type=result;
+        BoundExpression choose{ExpressionKind::Case,result,true};choose.children={std::make_shared<const BoundExpression>(test),zero,scalar_expression("length",{key})};
+        block.project_set->generator.end=std::make_shared<const BoundExpression>(choose);
+    }
+    else if(name=="nested")block.project_set->generator.end=scalar_expression("length",{scalar_expression("replace",{scalar_expression("upper",{key}),string("A"),string("xyz")})});
+    else block.project_set->generator.end=scalar_expression(name,{key});
+    return query;
+}
 inline NativeQuery arithmetic_project_set_query_fixture(ExpressionKind kind,
         NativeQueryProjectSetPhase phase=NativeQueryProjectSetPhase::AfterWindow,DataType type={TypeKind::BigInt}) {
     auto query=row_project_set_query_fixture(phase,type);auto &generator=query.native_blocks[0].project_set->generator;

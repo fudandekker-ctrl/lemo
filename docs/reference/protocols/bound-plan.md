@@ -107,7 +107,8 @@ ProjectSet 的 start/end/step 可以包含行 Column 或合法 outer-reference�
 语法。范围与列身份校验沿当前 query、lexical owner 和实际 LP 阶段可见字段；
 aggregate/window/subquery 及未准入算术不能进入参数；更早层 SRF 通过显式槽引用。
 整数二元加减乘复用已有 expression，类型/作用域与未运行边界见
-[LP-BOUND-104](../planning-kernel.md#bound-generator-integer-arithmetic)，不新增字段。
+[LP-BOUND-104](../planning-kernel.md#bound-generator-integer-arithmetic)；复用普通标量和显式
+转换的参数见 [LP-BOUND-105](../planning-kernel.md#bound-generator-scalar-arguments)，均不新增字段。
 
 只有 ProjectSet 进入行模式，FROM IntegerSeries 参数仍固定；缓存签名沿已有
 完整 generator 参数结构，不能把列来源/字段/捕获/phase 改变当参数值更新。

@@ -135,50 +135,33 @@ bool lemo_pg_integer_series(Node *node) {
     return function->funcid==F_GENERATE_SERIES_INT4_INT4 || function->funcid==F_GENERATE_SERIES_INT4_INT4_INT4 ||
         function->funcid==F_GENERATE_SERIES_INT8_INT8 || function->funcid==F_GENERATE_SERIES_INT8_INT8_INT8;
 }
+static bool integer_series_argument(Node *node,bool row_arguments);
+static bool integer_series_argument_walker(Node *node,void *opaque){
+    return node && !integer_series_argument(node,*(bool *)opaque);
+}
 static bool integer_series_argument(Node *node,bool row_arguments) {
-    ListCell *cell;if(!node)return false;check_stack_depth();
-    if(row_arguments && IsA(node,Var)) {
-        Var *column=(Var *)node;Oid type=column->vartype;
-        return column->varattno>0 && (type==INT2OID || type==INT4OID || type==INT8OID || type==BOOLOID);
-    }
-    if(row_arguments && IsA(node,RelabelType) && exprType(node)==exprType((Node *)((RelabelType *)node)->arg))
-        return integer_series_argument((Node *)((RelabelType *)node)->arg,true);
-    if(IsA(node,MinMaxExpr)){foreach(cell,((MinMaxExpr *)node)->args){Node *argument=lfirst(cell);Oid type=exprType(argument);
-            if((type!=INT2OID && type!=INT4OID && type!=INT8OID) || !integer_series_argument(argument,row_arguments))return false;
-        }return true;
-    }
-    if(IsA(node,NullIfExpr)){OpExpr *op=(OpExpr *)node;
-        if(get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE || list_length(op->args)!=2)return false;
-        foreach(cell,op->args){Node *argument=lfirst(cell);Oid type=exprType(argument);
-            if((type!=INT2OID && type!=INT4OID && type!=INT8OID) || !integer_series_argument(argument,row_arguments))return false;
-        }return true;
-    }
-    if(IsA(node,CoalesceExpr)){foreach(cell,((CoalesceExpr *)node)->args)if(!integer_series_argument(lfirst(cell),row_arguments))return false;return true;}
-    if(IsA(node,NullTest))return integer_series_argument((Node *)((NullTest *)node)->arg,row_arguments);
-    if(IsA(node,BooleanTest))return integer_series_argument((Node *)((BooleanTest *)node)->arg,row_arguments);
-    if(IsA(node,CaseTestExpr))return true;
-    if(IsA(node,BoolExpr)){foreach(cell,((BoolExpr *)node)->args)if(!integer_series_argument(lfirst(cell),row_arguments))return false;return true;}
-    if(IsA(node,OpExpr)){OpExpr *op=(OpExpr *)node;char *name=get_opname(op->opno);Oid function=get_opcode(op->opno);
-        if(!name || get_func_namespace(function)!=PG_CATALOG_NAMESPACE || list_length(op->args)!=2)return false;
-        bool arithmetic=!strcmp(name,"+") || !strcmp(name,"-") || !strcmp(name,"*");
-        if(arithmetic){Oid type=exprType(node);if((type!=INT2OID && type!=INT4OID && type!=INT8OID) || !func_strict(function))return false;}
-        else if(strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">="))return false;
-        foreach(cell,op->args){Node *argument=lfirst(cell);Oid type=exprType(argument);
-            if((type!=INT2OID && type!=INT4OID && type!=INT8OID && (arithmetic || type!=BOOLOID)) || !integer_series_argument(argument,row_arguments))return false;
-        }return true;
-    }
-
-    if(IsA(node,CaseExpr)){CaseExpr *value=(CaseExpr *)node;if(value->arg && !integer_series_argument((Node *)value->arg,row_arguments))return false;
-        foreach(cell,value->args){CaseWhen *arm=lfirst(cell);if(!integer_series_argument((Node *)arm->expr,row_arguments) || !integer_series_argument((Node *)arm->result,row_arguments))return false;}
-        return integer_series_argument((Node *)value->defresult,row_arguments);
-    }
+    if(!node)return false;check_stack_depth();
+    if(IsA(node,Var))return row_arguments && ((Var *)node)->varattno>0;
+    if(IsA(node,Const))return true;
+    if(IsA(node,Param))return ((Param *)node)->paramkind==PARAM_EXTERN;
+    /* Export still goes through owned_expr's finite scalar/cast contracts.
+     * This walk only enforces the generator's additional purity and scope
+     * restrictions; it must not maintain a second function-name/type list. */
     if(IsA(node,FuncExpr)){
-        FuncExpr *cast=(FuncExpr *)node;
-        if((cast->funcid==F_INT8_INT4 || cast->funcid==F_INT8_INT2 || cast->funcid==F_INT4_INT2) && list_length(cast->args)==1)
-            return integer_series_argument(linitial(cast->args),row_arguments);
-        return false;
-    }
-    return IsA(node,Const) || (IsA(node,Param) && ((Param *)node)->paramkind==PARAM_EXTERN);
+        FuncExpr *function=(FuncExpr *)node;
+        if(function->funcretset || get_func_namespace(function->funcid)!=PG_CATALOG_NAMESPACE || func_volatile(function->funcid)==PROVOLATILE_VOLATILE)return false;
+    }else if(IsA(node,OpExpr) || IsA(node,DistinctExpr) || IsA(node,NullIfExpr)){
+        OpExpr *op=(OpExpr *)node;Oid function=get_opcode(op->opno);char *name=get_opname(op->opno);
+        if(!name || get_func_namespace(function)!=PG_CATALOG_NAMESPACE || func_volatile(function)==PROVOLATILE_VOLATILE || !strcmp(name,"/"))return false;
+    }else if(IsA(node,ScalarArrayOpExpr)){
+        Oid function=get_opcode(((ScalarArrayOpExpr *)node)->opno);
+        if(get_func_namespace(function)!=PG_CATALOG_NAMESPACE || func_volatile(function)==PROVOLATILE_VOLATILE)return false;
+    }else if(IsA(node,ArrayExpr)){
+        if(((ArrayExpr *)node)->multidims)return false; // Only the existing flat IN-list export can consume this.
+    }else if(!(IsA(node,RelabelType) || IsA(node,MinMaxExpr) || IsA(node,CoalesceExpr) ||
+        IsA(node,NullTest) || IsA(node,BooleanTest) || IsA(node,CaseTestExpr) ||
+        IsA(node,BoolExpr) || IsA(node,CaseExpr) || IsA(node,CaseWhen)))return false;
+    return !expression_tree_walker(node,integer_series_argument_walker,&row_arguments);
 }
 static FuncExpr *integer_series_call_mode(RangeTblFunction *entry,bool row_arguments) {
     if(!lemo_pg_integer_series(entry->funcexpr) || entry->funccolcount!=1 || entry->funccolnames || entry->funccoltypes)
@@ -187,7 +170,7 @@ static FuncExpr *integer_series_call_mode(RangeTblFunction *entry,bool row_argum
     if(!function->funcretset || list_length(function->args)<2 || list_length(function->args)>3)lemo_pg_unsupported("integer generate_series arity");
     foreach(cell,function->args){Node *argument=lfirst(cell);
         if(!integer_series_argument(argument,row_arguments) || exprType(argument)!=function->funcresulttype)
-            lemo_pg_unsupported(row_arguments?"ProjectSet arguments require admitted row columns or pure fixed controls":"integer generate_series arguments require fixed literals/parameters or pure CASE/COALESCE");
+            lemo_pg_unsupported(row_arguments?"ProjectSet arguments require admitted row columns or pure fixed controls":"integer generate_series arguments require admitted pure fixed scalar controls");
     }
     return function;
 }

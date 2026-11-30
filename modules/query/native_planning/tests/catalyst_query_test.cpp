@@ -503,6 +503,11 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
         overflow.children={null_expression({TypeKind::Integer}),generator.start};overflow.nullable=true;generator.end=std::make_shared<const BoundExpression>(overflow);
         check(admitted(query)->max_rows()==0,"NULL arithmetic control produces the native empty series");
     }
+    {
+        auto query=ordinal_series_query(TypeKind::BigInt,1,-3,1);auto &generator=*query.native_blocks[0].inputs[0].generator;
+        generator.end=scalar_expression("abs",{generator.end});check(admitted(query)->max_rows()==3,"fixed scalar generator argument is evaluated by the existing native constant owner");
+        generator.end=scalar_expression("abs",{null_expression()});check(admitted(query)->max_rows()==0,"NULL scalar control preserves the empty series");
+    }
     for(bool descending:{false,true}) {
         const auto query=ordinal_series_query(TypeKind::BigInt,descending?INT64_MAX:1,descending?1:INT64_MAX,descending?-1:1);
         const auto plan=admitted(query);
@@ -7926,6 +7931,22 @@ void parallel_ordinal_input_lp_ingress(d::Connection &connection) {
         rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},lateral?"unlowered LateralJoin":"unlowered Generate");
     }
 }
+void scalar_project_set_lp_ingress(d::Connection &connection) {
+    using Phase=NativeQueryProjectSetPhase;
+    for(const auto name:{"abs","mod","length","ascii","nested","case","cast"})
+        for(auto phase:{Phase::BeforeGroup,Phase::BeforeWindow,Phase::AfterWindow,Phase::AfterOrder}){
+            const auto query=test::scalar_project_set_query_fixture(name,phase);
+            const auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+            execution::PlanningBorrow<const c::Generate> generate;
+            plan->foreach([&](const c::LogicalPlan::Ptr &node){if(auto value=planning_cast<const c::Generate>(node))generate=value;});
+            check(plan->resolved() && generate && generate->generator()->references().subset_of(generate->child()->output_set()),"scalar generator argument binds only actual phase fields");
+            check(generate->generator()->children()[1]->data_type()==d::LogicalType::BIGINT,"ordinary scalar result is converted at the existing provider boundary");
+            check(plan->output()[0]->data_type()==decode_duckdb_type(query.native_blocks[0].project_set->generator.type),"scalar controls preserve declared integer series result");
+            rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered integer series Generate");
+        }
+    auto nested=test::layered_project_set_query_fixture(true);auto &later=nested.native_blocks[0].additional_project_sets[0].generator;
+    later.end=scalar_expression("abs",{later.end});check(admitted_scalar_query(connection,nested)->resolved(),"ordinary scalar control consumes an earlier nullable zip slot");
+}
 void arithmetic_project_set_lp_ingress(d::Connection &connection) {
     using Phase=NativeQueryProjectSetPhase;
     for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply})
@@ -8329,7 +8350,7 @@ int main(int argc,char **argv) {
             range_expression_lp_construction(connection);duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);total_leaf_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);interval_extract_lp_binding(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
-                {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"row_project_set_lp_ingress",row_project_set_lp_ingress},{"ordinal_lateral_lp_ingress",ordinal_lateral_lp_ingress},{"arithmetic_project_set_lp_ingress",arithmetic_project_set_lp_ingress},{"layered_project_set_lp_ingress",layered_project_set_lp_ingress},{"parallel_project_set_lp_ingress",parallel_project_set_lp_ingress},{"parallel_ordinal_input_lp_ingress",parallel_ordinal_input_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
+                {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"row_project_set_lp_ingress",row_project_set_lp_ingress},{"ordinal_lateral_lp_ingress",ordinal_lateral_lp_ingress},{"scalar_project_set_lp_ingress",scalar_project_set_lp_ingress},{"arithmetic_project_set_lp_ingress",arithmetic_project_set_lp_ingress},{"layered_project_set_lp_ingress",layered_project_set_lp_ingress},{"parallel_project_set_lp_ingress",parallel_project_set_lp_ingress},{"parallel_ordinal_input_lp_ingress",parallel_ordinal_input_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
                 {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"recursive_cte_lp_ingress",recursive_cte_lp_ingress},{"sample_lp_ingress",sample_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"expression_slice_counts",expression_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},

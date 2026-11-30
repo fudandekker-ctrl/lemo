@@ -494,18 +494,23 @@ void validate_native_composition(const NativeQuery &p) {
         const auto generator_check=[&](const NativeQueryGenerator &g,bool project_set,bool lateral=false){
             const bool row_arguments=project_set || lateral;
             require(g.type==DataType{TypeKind::Integer} || g.type==DataType{TypeKind::BigInt},"native integer generator type");
+            size_t generator_entries=0;
             std::function<void(const Expression &,unsigned)> fixed=[&](const Expression &e,unsigned depth){
-                require(e && depth<64,"native generator argument depth");using E=ExpressionKind;
-                require(e->type.kind==TypeKind::SmallInt || e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt || e->type.kind==TypeKind::Boolean,"native generator argument type");
-                switch(e->kind){case E::Column:require(row_arguments,"native generator requires fixed arguments");break;
-                case E::Integer:case E::Null:case E::BooleanLiteral:case E::Compare:case E::And:case E::Or:case E::IsNull:case E::IsNotNull:case E::Case:case E::Coalesce:break;
+                require(e && depth<64 && ++generator_entries<=100000,"native generator argument limits");using E=ExpressionKind;
+                switch(e->kind){
+                case E::Column:require(row_arguments,"native generator requires fixed arguments");break;
+                case E::Integer:case E::Null:case E::BooleanLiteral:case E::TextLiteral:case E::DecimalLiteral:case E::DoubleLiteral:
+                case E::Compare:case E::And:case E::Or:case E::IsNull:case E::IsNotNull:case E::Case:case E::Coalesce:
+                case E::Cast:break;
                 case E::Add:case E::Subtract:case E::Multiply:
-                    require(e->type.kind!=TypeKind::Boolean && e->children.size()==2 && e->children[0] && e->children[1],"native generator integer arithmetic signature");
-                    for(const auto &child:e->children)require(child->type.kind==TypeKind::SmallInt || child->type.kind==TypeKind::Integer || child->type.kind==TypeKind::BigInt,"native generator integer arithmetic operand");
-                    break;
-                case E::Cast:require(e->children.size()==1 && e->children[0] && (e->type==e->children[0]->type || (e->type.kind==TypeKind::BigInt && (e->children[0]->type.kind==TypeKind::Integer || e->children[0]->type.kind==TypeKind::SmallInt)) || (e->type.kind==TypeKind::Integer && e->children[0]->type.kind==TypeKind::SmallInt)),"native generator lossless cast");break;
-                case E::Scalar:if(e->name=="__cspark_native_series_value"){require(project_set && allow_series,"generator requires an earlier ProjectSet layer");break;}if(e->name=="__cspark_native_outer_ref"){require(row_arguments && project_set,"native ordinal generator does not admit ancestor captures");break;}require(e->name=="not" || e->name=="greatest" || e->name=="least" || e->name=="null_if" || e->name=="distinct_from","native generator fixed scalar");break;
-                default:require(false,"native generator requires fixed arguments");}
+                    require(e->type.kind!=TypeKind::Boolean && e->children.size()==2 && e->children[0] && e->children[1] && e->children[0]->type.kind!=TypeKind::Boolean && e->children[1]->type.kind!=TypeKind::Boolean,"native generator arithmetic signature");break;
+                case E::Scalar:
+                    if(e->name=="__cspark_native_series_value"){require(project_set && allow_series,"generator requires an earlier ProjectSet layer");break;}
+                    if(e->name=="__cspark_native_outer_ref"){require(row_arguments && project_set,"native ordinal generator does not admit ancestor captures");break;}
+                    if(e->name=="__cspark_native_analysis_numeric" || e->name=="__cspark_native_analysis_expression")break;
+                    (void)native_scalar_contract(e->name,e->children.size());break;
+                default:require(false,"native generator requires admitted scalar controls");}
+
                 for(const auto &child:e->children)fixed(child,depth+1);
             };
             std::set<uint32_t> no_sources;for(const auto &e:{g.start,g.end,g.step}){require(e && e->type==g.type,"native generator argument signature");fixed(e,0);check(e,0,false,row_arguments?nullptr:&no_sources);}

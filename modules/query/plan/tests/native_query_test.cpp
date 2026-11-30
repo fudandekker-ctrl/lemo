@@ -54,6 +54,19 @@ int main(){
                 auto malformed=query;arithmetic=std::make_shared<BoundExpression>(*malformed.native_blocks[0].project_set->generator.end);arithmetic->children.pop_back();malformed.native_blocks[0].project_set->generator.end=arithmetic;rejects([&]{encode_native_query(malformed);});
                 auto outside=query;arithmetic=std::make_shared<BoundExpression>(*outside.native_blocks[0].project_set->generator.end);auto column=std::make_shared<BoundExpression>(*arithmetic->children[0]);column->relation_id=2;arithmetic->children[0]=column;outside.native_blocks[0].project_set->generator.end=arithmetic;rejects([&]{encode_native_query(outside);});
             }
+        for(const auto name:{"abs","mod","length","ascii","nested","case","cast"}){
+            const auto query=test::scalar_project_set_query_fixture(name);const auto wire=encode_native_query(query);
+            check(encode_native_query(decode_native_query(wire))==wire);
+            auto unknown=query;BoundExpression call{ExpressionKind::Scalar,query.native_blocks[0].project_set->generator.type,true};call.name="random";
+            unknown.native_blocks[0].project_set->generator.end=std::make_shared<const BoundExpression>(call);rejects([&]{encode_native_query(unknown);});
+            call.name="__cspark_native_subquery";call.integer=1;unknown.native_blocks[0].project_set->generator.end=std::make_shared<const BoundExpression>(call);rejects([&]{encode_native_query(unknown);});
+            auto fixed=query;auto &block=fixed.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;fixed.relational->relations.clear();rejects([&]{encode_native_query(fixed);});
+        }
+        {
+            auto query=test::layered_project_set_query_fixture();auto &later=query.native_blocks[0].additional_project_sets[0].generator;
+            later.end=scalar_expression("abs",{later.end});check(encode_native_query(decode_native_query(encode_native_query(query)))==encode_native_query(query));
+            auto future=std::make_shared<BoundExpression>(*later.end->children[0]);future->integer=2;later.end=scalar_expression("abs",{future});rejects([&]{encode_native_query(query);});
+        }
         for (const char *name : {"__cspark_bound_subquery", "__cspark_bound_exists",
              "__cspark_bound_mark", "__cspark_bound_mark_true", "__cspark_bound_mark_output",
              "__cspark_bound_series_value", "__cspark_bound_parameter", "__cspark_regr_pair",
