@@ -39,6 +39,7 @@
 #include "lemo/execution/datasources/v2/show_create_table_exec.hpp"
 #include "lemo/execution/datasources/v2/show_functions_exec.hpp"
 #include "lemo/execution/datasources/v2/show_namespaces_exec.hpp"
+#include "lemo/execution/datasources/v2/show_tables_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_column_exec.hpp"
 #include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
@@ -1201,6 +1202,69 @@ void show_namespaces_definition(Borrow<Session> session) {
     }
     check(plugin->calls == 0, "construction/copy/legacy rewrite/mock do not name/list/load the namespace provider");
     rejects<std::invalid_argument>([&] { make<Show>(session, output, Borrow<c::SupportsNamespaces>{}, ns, std::nullopt); });
+    rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
+}
+void show_tables_definition(Borrow<Session> session) {
+    using Show = e::datasources::v2::ShowTablesExec;
+    using Role = e::datasources::v2::V2CommandExec;
+    static_assert(std::is_final_v<Show> && std::is_base_of_v<Role, Show> && std::is_base_of_v<e::LeafExecNode, Show>);
+    static_assert(!std::is_base_of_v<e::datasources::v2::LeafV2CommandExec, Show>);
+    static_assert(std::is_convertible_v<const Show *, const e::SparkPlan *> && std::is_convertible_v<const Show *, const e::PlanningHeapObject *>);
+    auto access = e::CurrentAccess::get();
+    auto plugin = make<DefinitionTableCatalog>("tables");
+    auto catalog = access.cast<const c::TableCatalog>(plugin);
+    auto ns_attr = make<c::AttributeReference>("namespace", d::LogicalType::VARCHAR, false);
+    auto table_attr = make<c::AttributeReference>("tableName", d::LogicalType::VARCHAR, false);
+    auto temporary_attr = make<c::AttributeReference>("isTemporary", d::LogicalType::BOOLEAN, false);
+    const e::SparkPlan::Attributes output{ns_attr, table_attr, temporary_attr};
+    const std::vector<std::string> ns{"MiXed", "", "a.b", "MiXed"};
+    auto plan = make<Show>(session, output, catalog, ns, std::nullopt);
+    auto role = access.cast<const Role>(plan);
+    check(plugin->calls == 0 && plan->output() == output && plan->catalog() == catalog && plan->name_space() == ns && !plan->pattern(),
+        "ShowTables preserves output, actual TableCatalog, exact namespace sequence and None without provider lookup");
+    check(role && role->spark_plan() == plan && plan->children().empty() && plan->expressions().size() == 3 &&
+        plan->references().empty() && plan->produced_attributes() == plan->output_set(), "ShowTables has one actual leaf/command root and output-only expressions");
+    check(plan->output_ordering().empty() && plan->required_child_distribution().empty() && plan->required_child_ordering().empty() &&
+        plan->metrics().empty() && !plan->supports_columnar() && access.cast<const c::UnknownPartitioning>(plan->output_partitioning())->num_partitions() == 0,
+        "ShowTables preserves source inherited leaf/SparkPlan defaults");
+    auto clone = access.cast<const Show>(plan->clone());
+    auto same = make<Show>(session, output, catalog, ns, std::nullopt);
+    check(clone && clone != plan && clone->session() == session && clone->catalog() == catalog && clone->name_space() == ns && !clone->pattern() &&
+        clone->fast_equals(*plan) && same->fast_equals(*plan) && same->hash_code() == plan->hash_code(), "clone retains all four case fields and inherited native Session");
+    check(!make<Show>(session, e::SparkPlan::Attributes{table_attr, ns_attr, temporary_attr}, catalog, ns, std::nullopt)->fast_equals(*plan) &&
+        !make<Show>(session, output, access.cast<const c::TableCatalog>(make<DefinitionTableCatalog>("tables")), ns, std::nullopt)->fast_equals(*plan) &&
+        !make<Show>(session, output, catalog, std::vector<std::string>{"MiXed", "a.b", "", "MiXed"}, std::nullopt)->fast_equals(*plan) &&
+        !make<Show>(session, output, catalog, ns, std::string{})->fast_equals(*plan), "each of four source fields independently contributes to structural equality");
+    auto empty_pattern = make<Show>(session, output, catalog, ns, std::string{});
+    auto star_pattern = make<Show>(session, output, catalog, ns, std::string("*"));
+    check(empty_pattern->pattern() && empty_pattern->pattern()->empty() && !empty_pattern->fast_equals(*star_pattern) && !star_pattern->fast_equals(*plan),
+        "None, empty and star remain separate source pattern fields");
+    size_t visits = 0;
+    auto renamed = access.cast<const Show>(plan->map_expressions([&](const c::Expression::Ptr &expr) -> c::Expression::Ptr {
+        ++visits; auto attribute = access.cast<const c::Attribute>(expr); return attribute->with_name(attribute->name() + "_renamed");
+    }));
+    check(visits == 3 && renamed && renamed->output()[1]->name() == "tableName_renamed" && renamed->output()[2]->data_type() == d::LogicalType::BOOLEAN &&
+        renamed->catalog() == catalog && renamed->name_space() == ns && !renamed->pattern(), "typed result rewrite preserves catalog/namespace/pattern and each output type");
+    rejects<std::invalid_argument>([&] { plan->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return make<c::Literal>(d::Value::INTEGER(1)); }); });
+    check(make<Show>(session, e::SparkPlan::Attributes{table_attr, table_attr}, catalog, ns, std::nullopt)->output().size() == 2,
+        "definition does not impose runtime three-column schema or discard duplicate attribute slots");
+    auto other = make<Session>(session->native_rdd_backend());
+    check(make<Show>(other, output, catalog, ns, std::nullopt)->fast_equals(*plan), "inherited Session stays outside the four-field case key");
+    for (const std::string name : {"spark_catalog", "third_party"}) {
+        auto scoped_plugin = make<DefinitionTableCatalog>(name);
+        auto root = make<Show>(session, e::SparkPlan::Attributes{}, access.cast<const c::TableCatalog>(scoped_plugin), std::vector<std::string>{}, std::string(" a*|B "));
+        check(root->output().empty() && root->name_space().empty() && root->pattern() == std::optional<std::string>(" a*|B "),
+            "empty root namespace/output and raw pattern are legal definitions for either catalog name");
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            bool mock = false;
+            try { (void)root->execute_collect(); }
+            catch (const std::logic_error &error) { mock = std::string(error.what()) == "ShowTablesExec execution is not implemented (definition-only translation)"; }
+            check(mock, "listing mock is explicit and not cached as empty success for session or non-session catalog");
+        }
+        check(scoped_plugin->calls == 0, "mock does not list/name the provider or classify a session catalog eagerly");
+    }
+    check(plugin->calls == 0, "construction/copy/rewrite do not list/load/name the table catalog");
+    rejects<std::invalid_argument>([&] { make<Show>(session, output, Borrow<c::TableCatalog>{}, ns, std::nullopt); });
     rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
 }
 void refresh_table_definition(Borrow<Session> session) {
@@ -3447,6 +3511,7 @@ void contracts(){
     show_create_table_definition(session);
     show_functions_definition(session);
     show_namespaces_definition(session);
+    show_tables_definition(session);
     refresh_table_definition(session);
     drop_table_definition(session);
     truncate_table_definition(session);
