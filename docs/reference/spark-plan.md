@@ -3013,7 +3013,7 @@ getTableDetails 的源顺序为 Catalog/Namespace/Table、按 external **键存�
 
 [定义](../../modules/query/execution/include/lemo/execution/datasources/v2/stream_writer_commit_progress.hpp)沿现有受管描述类型使用唯一 PlanningHeapObject 根、一个 int64_t 字段和 Trace。没有 SparkPlan 继承、指标对象、Session 或新增提交权威，不计为新增 PP。字段保留完整 Long 域，包含负数、零、超过 Int 范围与两端值；源 case class 不加合法性校验，不能把它窄化为 size_t 或强制非负。保留单字段结构相等/hash、copy 默认原值及显式零替换；native hash 数值、Scala Product/反射/显示和 JVM ABI 不承诺一致。C++ namespace/header 提供 sql 内部描述入口，不模拟 Scala private[sql] 的包编译器访问检查，不扩大对外 SQL 或 wire 合同。
 
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)补完整 Long 域、准确非 PP 根、独立身份与结构相等/hash、默认 copy 和显式替换不改原字段的定义断言。独立依据为上述 case class 全文；核读同文件 writeWithV2 与 DataSourceV2Suite 的 onDataWriterCommit 分区计数测试，后者不是该辅助 case class 值域的直接测试，未声称全量上游测试已检查或运行。C++ 未编译/运行。BatchWrite/DataWriterFactory 的接口定义之外，实际 factory/writer、WritingSparkTask、V2TableWriteExec/WriteToDataSourceV2Exec 和 commit 后进度接线仍未完成，四处自定义 PP 不变。
+[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)补完整 Long 域、准确非 PP 根、独立身份与结构相等/hash、默认 copy 和显式替换不改原字段的定义断言。独立依据为上述 case class 全文；核读同文件 writeWithV2 与 DataSourceV2Suite 的 onDataWriterCommit 分区计数测试，后者不是该辅助 case class 值域的直接测试，未声称全量上游测试已检查或运行。C++ 未编译/运行。BatchWrite/DataWriterFactory 的接口定义之外，实际 factory/writer、V2TableWriteExec/WriteToDataSourceV2Exec 和 commit 后进度接线仍未完成；WritingSparkTask 接口/单例见[独立定义](#writing-spark-task-definition)，执行仍 mock，四处自定义 PP 不变。
 
 <a id="join-codegen-support-definition"></a>
 ## JoinCodegenSupport：Join 的 codegen 抽象（定义完成，函数体 mock）
@@ -3115,4 +3115,19 @@ hash_code 保留 signed Int32，按 [Java 17 String.hashCode 公式及 UTF-16 �
 
 [消息观察适配](catalyst-catalog.md#writer-commit-message-observation)把源实现类继承自 Object 的可覆写 equals/hashCode 合同显式提供给现有 native marker，默认身份语义；没有为任意 provider 推断字段相等，也不声明已有各 provider 的 Scala case-class 值合同已逐一迁移。现有 BatchWrite 数组继续按数组身份相等/hash，未改成逐消息比较。写入、消息选择、callback、commit/abort/重试/恢复及传输仍由原 owner 负责，本类不驱动任何执行。
 
-[定义断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖完整 Long 域、必填字段/非 PP/非 final 身份、null、两个独立 key、provider 值相等和默认身份相等、hash 等价关系、浅 copy/显式清空、可变 provider 观察、canEqual、结果自身/primitive 的短路优先次序、同一消息/右侧 null 仍分派 provider、provider 异常透传和最后引用释放。期望取自上述固定 case-class/Java 合同，未从运行 actual 反推；C++ 均未编译/运行。DataWriter 完整接口仍受 CustomTaskMetric runtime 角色待决影响，WritingSparkTask 和 V2 写 PP 未完成；此辅助结果不改变整体 PP 数量，也未替换四处自定义节点。
+[定义断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖完整 Long 域、必填字段/非 PP/非 final 身份、null、两个独立 key、provider 值相等和默认身份相等、hash 等价关系、浅 copy/显式清空、可变 provider 观察、canEqual、结果自身/primitive 的短路优先次序、同一消息/右侧 null 仍分派 provider、provider 异常透传和最后引用释放。期望取自上述固定 case-class/Java 合同，未从运行 actual 反推；C++ 均未编译/运行。DataWriter 完整接口仍受 CustomTaskMetric runtime 角色待决影响，WritingSparkTask 的[接口与单例](#writing-spark-task-definition)已独立补齐、执行仍 mock，V2 写 PP 未完成；此辅助结果不改变整体 PP 数量，也未替换四处自定义节点。
+
+<a id="writing-spark-task-definition"></a>
+## WritingSparkTask 与 DataWritingSparkTask（接口定义完成，执行 mock）
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WriteToDataSourceV2Exec.scala:461–556 WritingSparkTask 全文及 :584–589 DataWritingSparkTask object。实读同文件 V2TableWriteExec.writingTask 的默认单例、writeWithV2 的 run 调用和结果处理、泛型特化 DataAndMetadataWritingSparkTask/DeltaWritingSparkTask 的声明与覆盖签名，并对照 DataWriter.java 的 writeAll(java.util.Iterator) 接口。DataSourceV2Suite 的 onDataWriterCommit 分区计数仅为消费链取证，未发现或运行直接验证此 trait 定义/单例的上游用例。
+
+[WritingSparkTask](../../modules/query/execution/include/lemo/execution/datasources/v2/writing_spark_task.hpp)保留 W <: DataWriter[InternalRow] 的编译期上界、protected 纯虚 write(W, javaIterator) 与 public 非 final、可覆写的 run(writerFactory, TaskContext, scalaIterator, useCommitCoordinator, customMetrics): DataWritingSparkTaskResult。顺序和五个无默认值的输入保留；native const 视图不改变实际 factory/iterator/writer/metric 对象的可变性。源码 trait 没有实例字段，本定义也不新增资源或提交状态。run 的 Scala iterator 复用现有真实 `lemo::Iterator<InternalRow>` 共享对象接口；protected write 的 java.util.Iterator 使用单独名义域，未把两种接口混为一个类型。
+
+`AnyWritingSparkTask` 是闭合的 native WritingSparkTask[_] 通配观察视图，不是额外 Spark PP 或新执行阶段：只能由符合 W 上界的模板构造，虚 run 签名不丢失，视图就是同一个运行时对象，不分配第二对象、不含执行状态；不是任意 Task provider 的新准入入口。模板、视图和单例均为普通 runtime 对象，不继承 PlanningHeapObject、不注册 NativeQualification。public run 直接抛 definition-only，在 factory/context/iterator/metric 读取、writer 创建、write、commit/abort/close 之前拒绝；两种 coordinator 值都不返回伪成功。
+
+[DataWritingSparkTask](../../modules/query/execution/include/lemo/execution/datasources/v2/data_writing_spark_task.hpp)保留 source object 的单一 stateless 实例和精确 WritingSparkTask[DataWriter[InternalRow]] 特化；构造封闭，不能复制产生第二个实例。它没有 PP、Session 或 accumulator 状态。protected write 签名完整保留，执行体明确 mock；没有用空 write/空 writer 表示源 writer.writeAll 已完成。默认实例已可作为通配视图观察，但 V2TableWriteExec getter 尚未接入，不能称为实际 planner/Task 支持。
+
+[DataWriter runtime 前置域](catalyst-catalog.md#data-writer-factory-definition)集中到 [专属 fwd 头](../../modules/query/catalyst/include/lemo/catalyst/connector/write/data_writer_runtime_fwd.hpp)，factory 的 createWriter 类型不变；InternalRow、DataWriter 和 JavaIterator 仍只有名义声明，不实例化行、不产生通用值/serde 层，也不取得 Task 指针/规划图的跨域持有资格。完整 DataWriter.currentMetricsValues 的 CustomTaskMetric runtime 角色仍待决；本定义不绕过该决策。
+
+[定义断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖精确泛型特化、抽象/非 PP/单例身份、protected write、distinct iterator 类型、run 参数/返回类型、同一通配对象，以及真实 TaskContext、拒绝型 factory/input 和 native SQLMetric 的 mock 提前失败/无读取/无指标变化。C++ 未编译/运行。source 私有 IteratorWithMetrics 是 mock run 的执行体辅助类，本轮未移植，尤其未提供其 count/按批更新/next 次序、factory cast、OutputCommitCoordinator、异常时 abort/close/抑制异常、实际 writeAll 或日志/Serializable/运输实现；这些不能据接口或静态检查认定已支持。DataAndMetadata/Delta 特化也未新增，V2 写 PP 与四处自定义 PP 替换仍未完成。

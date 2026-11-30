@@ -17,14 +17,13 @@
 
 // Spark 4.0.1 DataWriterFactory.java; fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "lemo/catalyst/connector/write/data_writer_runtime_fwd.hpp"
 #include <cstdint>
 #include <memory>
 
 // Nominal runtime result domain only: no InternalRow representation, generic
 // value layer, DataWriter implementation, planning qualification or wire format.
-namespace lemo::catalyst { class InternalRow; }
 namespace lemo::connector {
-template<class T> class DataWriter;
 // Source Serializable factory interface; actual transport belongs to its owner.
 // This runtime interface is not a planning object and retains no planning graph.
 class DataWriterFactory {

@@ -31,6 +31,7 @@
 #include "lemo/catalyst/connector/write/data_writer_factory.hpp"
 #include "lemo/execution/datasources/v2/stream_writer_commit_progress.hpp"
 #include "lemo/execution/datasources/v2/data_writing_spark_task_result.hpp"
+#include "lemo/execution/datasources/v2/data_writing_spark_task.hpp"
 #include "lemo/execution/whole_stage_codegen_exec.hpp"
 #include <limits>
 #include "lemo/cli/native_subquery_result.hpp"
@@ -3691,6 +3692,66 @@ void batch_write_definition() {
     rejects<std::runtime_error>([&] { override_role->on_data_writer_commit(message); });
 }
 
+template<class T, class = void> struct HasPublicWritingTaskWrite : std::false_type {};
+template<class T> struct HasPublicWritingTaskWrite<T, std::void_t<decltype(&T::write)>> : std::true_type {};
+// Fixed WritingSparkTask trait and DataWritingSparkTask singleton. All actual
+// execution stays mock; counters check refusal, not a successful Task path.
+void writing_spark_task_definition() {
+    using Writer = lemo::connector::DataWriter<c::InternalRow>;
+    using Task = e::datasources::v2::WritingSparkTask<Writer>;
+    using View = e::datasources::v2::AnyWritingSparkTask;
+    using Singleton = e::datasources::v2::DataWritingSparkTask;
+    static_assert(std::is_same_v<typename Task::Writer, Writer> && std::is_abstract_v<Task>);
+    static_assert(std::is_base_of_v<Task, Singleton> && std::is_final_v<Singleton> && !std::is_abstract_v<Singleton>);
+    static_assert(!std::is_base_of_v<e::PlanningHeapObject, Task> && !std::is_base_of_v<e::SparkPlan, Singleton>);
+    static_assert(!std::is_default_constructible_v<Singleton> && !std::is_copy_constructible_v<Singleton>);
+    static_assert(!HasPublicWritingTaskWrite<Task>::value && !HasPublicWritingTaskWrite<Singleton>::value);
+    static_assert(!std::is_same_v<View::RowIterator, View::JavaRowIterator>);
+    static_assert(std::is_same_v<decltype(std::declval<const Task &>().run(
+        std::shared_ptr<lemo::connector::DataWriterFactory>{}, std::shared_ptr<lemo::TaskContext>{},
+        View::RowIterator{}, false, std::declval<const e::metric::SQLMetricMap &>())),
+        e::datasources::v2::DataWritingSparkTaskResult::Ptr>);
+    struct Provider final : lemo::connector::DataWriterFactory {
+        std::shared_ptr<Writer> create_writer(int32_t, int64_t) override {
+            ++calls; throw std::logic_error("mock fixture must not create writer");
+        }
+        int calls = 0;
+    };
+    struct Input final : lemo::Iterator<c::InternalRow> {
+        bool has_next() override { ++reads; throw std::logic_error("mock fixture must not inspect input"); }
+        std::shared_ptr<c::InternalRow> next() override { ++reads; throw std::logic_error("mock fixture must not read rows"); }
+        int reads = 0;
+    };
+    struct Probe final : Task {
+        mutable int writes = 0;
+        void write(std::shared_ptr<Writer>, JavaRowIterator) const override {
+            ++writes; throw std::logic_error("mock fixture must not call write");
+        }
+    } probe;
+    auto factory = std::make_shared<Provider>();
+    auto input = std::make_shared<Input>();
+    auto context = std::make_shared<lemo::TaskContextImpl>(1, 0, 0, int64_t(1), 0, 1,
+        std::shared_ptr<lemo::memory::TaskMemoryManager>{}, std::make_shared<lemo::LocalProperties>(),
+        std::shared_ptr<lemo::metrics::MetricsSystem>{}, std::shared_ptr<lemo::executor::TaskMetrics>{}, 1);
+    auto metric = e::metric::SQLMetric::create_native("sum");
+    metric->set(int64_t(17));
+    e::metric::SQLMetricMap metrics{{"unchanged", metric}};
+    auto singleton = Singleton::instance(), same = Singleton::instance();
+    View::Ptr erased = singleton;
+    check(singleton == same && erased.get() == static_cast<const View *>(singleton.get()),
+        "source object retains one instance and wildcard view is the same runtime object");
+    for (bool coordinator : {false, true}) {
+        for (const View *view : {static_cast<const View *>(&probe), erased.get()}) {
+            bool mocked = false;
+            try { view->run(factory, context, input, coordinator, metrics); }
+            catch (const std::logic_error &error) { mocked = std::string(error.what()) == "WritingSparkTask.run is definition-only"; }
+            check(mocked, "run explicitly refuses before interpreting coordinator, input, factory or metrics");
+        }
+    }
+    check(factory->calls == 0 && input->reads == 0 && probe.writes == 0 && metric->value() == 17,
+        "mock cannot report successful writer, consume rows, commit or mutate counters");
+}
+
 // Spark WriteToDataSourceV2Exec.scala:706-708; Scala2.13.16
 // SyntheticMethods.equalsCore/equalsCaseClassMethod; Java17 Object defaults.
 void data_writing_spark_task_result_definition() {
@@ -3989,6 +4050,7 @@ void contracts(){
     data_writer_factory_definition();
     stream_writer_commit_progress_definition();
     data_writing_spark_task_result_definition();
+    writing_spark_task_definition();
     physical_write_info_definition();
     batch_write_definition();
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
