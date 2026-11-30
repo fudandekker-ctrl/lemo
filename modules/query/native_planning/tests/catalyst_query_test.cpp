@@ -5105,6 +5105,72 @@ void date_extract_lp_ingress(d::Connection &connection) {
     BoundExpression missing{ExpressionKind::Scalar,bigint,true};missing.name="date_extract";
     rejects([&]{(void)admitted_scalar_query(connection,query_for(std::make_shared<const BoundExpression>(missing)));},"arity");
 }
+void interval_extract_lp_binding(d::Connection &connection) {
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+    const auto extract=[&](const d::Value &field,c::Expression::Ptr source) {
+        return planning_node<c::Extract>(planning_node<c::Literal>(field),source,
+            bind_native_extract_replacement(connection,field,source));
+    };
+    const std::vector<std::string> fields{"year","month","day","hour","minute","second","microsecond","epoch"};
+    struct Case {d::Value value;const char *sql;std::vector<int64_t> parts;double epoch;};
+    const std::vector<Case> cases{
+        {d::Value::INTERVAL(24,0,0),"INTERVAL '2 years'",{2,0,0,0,0,0,0},63115200.0},
+        {d::Value::INTERVAL(16,0,0),"INTERVAL '16 months'",{1,4,0,0,0,0,0},41925600.0},
+        {d::Value::INTERVAL(0,42,0),"INTERVAL '42 days'",{0,0,42,0,0,0,0},3628800.0},
+        {d::Value::INTERVAL(0,0,2066343400),"INTERVAL '2066343400 microseconds'",{0,0,0,0,34,26,26343400},2066.3434},
+        {d::Value::INTERVAL(0,0,90000000000),"INTERVAL '25 hours'",{0,0,0,25,0,0,0},90000.0},
+        {d::Value::INTERVAL(-14,3,-7384500000),"INTERVAL '-14 months 3 days -7384.5 seconds'",{-1,-2,3,-2,-3,-4,-4500000},-36489784.5}};
+    for(const auto &item:cases)for(size_t i=0;i<fields.size();++i) {
+        const auto expression=extract(d::Value(fields[i]),planning_node<c::Literal>(item.value));
+        const auto actual=compiler.evaluate_constant(expression);
+        const auto type=i==7?d::LogicalType::DOUBLE:d::LogicalType::BIGINT;
+        check(expression->data_type()==type && actual.type()==type && !actual.IsNull(),
+            "INTERVAL Extract preserves fixed native BIGINT/DOUBLE result types");
+        check(i==7?actual.GetValue<double>()==item.epoch:actual.GetValue<int64_t>()==item.parts[i],
+            "INTERVAL Extract retains independent pinned field values, fractional epoch and unnormalized hours");
+        auto oracle=connection.Query("SELECT EXTRACT("+fields[i]+" FROM "+item.sql+")");
+        check(!oracle->HasError(),"independent native interval EXTRACT SQL binds");
+        check(oracle->Fetch()->GetValue(0,0)==actual,"interval Extract matches original native SQL values and types");
+        const auto plan=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(expression,"n")},planning_node<c::OneRowRelation>());
+        const auto replaced=planning_node<c::ReplaceExpressions>()->apply(plan);
+        const auto lowered=planning_cast<const c::Alias>(planning_cast<const c::Project>(replaced)->project_list()[0])->child();
+        check(compiler.evaluate_constant(lowered)==actual,"RuntimeReplaceable lowering retains interval extraction");
+        validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,replaced,c::OptimizerReadPhase::After);
+    }
+    for(const auto &field:std::vector<d::Value>{d::Value("second"),d::Value("epoch"),d::Value(d::LogicalType::VARCHAR)}) {
+        const auto expression=extract(field,planning_node<c::Literal>(d::Value(d::LogicalType::INTERVAL)));
+        const auto actual=compiler.evaluate_constant(expression);
+        check(actual.IsNull() && actual.type()==d::LogicalType::DOUBLE,"interval constant NULL preserves native binder DOUBLE pruning");
+    }
+    const auto input=planning_node<c::AttributeReference>("interval_input",d::LogicalType::INTERVAL,true);
+    const auto expression=extract(d::Value("year"),input);
+    const auto apply=planning_cast<const c::ApplyFunctionExpression>(expression->replacement());
+    check(apply && is_native_extract_function(*apply->function()) &&
+        apply->function()->input_types()[0].native_type==d::LogicalType::INTERVAL && expression->references().contains(*input),
+        "interval Extract freezes the actual input domain and original attribute identity");
+    const auto bound=CatalystExpressionCompiler(connection,c::AttributeSeq({input})).compile(expression);
+    const auto *function=dynamic_cast<const d::BoundFunctionExpression *>(bound.get());
+    const auto *slot=function?dynamic_cast<const d::BoundReferenceExpression *>(function->GetChildren()[0].get()):nullptr;
+    check(slot && slot->Index()==0 && slot->GetReturnType()==d::LogicalType::INTERVAL,
+        "interval kernel binds the real native source to its unary slot");
+    const auto other=planning_node<c::AttributeReference>("other_interval",d::LogicalType::INTERVAL,true);
+    const auto retargeted=expression->with_new_children({apply->with_new_children({other})});
+    check(retargeted->references().contains(*other) && !retargeted->references().contains(*input),
+        "interval replacement children retarget the executable source without reinterpreting display parameters");
+    (void)CatalystExpressionCompiler(connection,c::AttributeSeq({other})).compile(retargeted);
+    const auto date=planning_node<c::AttributeReference>("date_input",d::LogicalType::DATE,true);
+    const auto date_apply=planning_cast<const c::ApplyFunctionExpression>(extract(d::Value("year"),date)->replacement());
+    check(!apply->function()->equals(*date_apply->function()),"same field and result type do not conflate interval and DATE kernels");
+    const auto wrong=apply->with_new_children({date});
+    check(wrong->check_input_data_types().is_failure(),"interval kernel cannot be retargeted to a different source type");
+    const auto invalid=compiler.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value("bad interval")),d::LogicalType::INTERVAL));
+    check(compiler.evaluate_constant(extract(d::Value(d::LogicalType::VARCHAR),invalid)).IsNull(),
+        "NULL field prunes a fallible interval source without evaluating it");
+    for(const auto *field:{"week","era","julian"})
+        rejects([&]{(void)compiler.evaluate_constant(extract(d::Value(field),planning_node<c::Literal>(d::Value::INTERVAL(1,2,3))));},"not recognized");
+    rejects([&]{(void)extract(d::Value("year"),planning_node<c::Literal>(d::Value("not an interval")));},"plain resolved");
+}
 void concat_ws_lp_ingress(d::Connection &connection) {
     const DataType varchar{TypeKind::Varchar};
     const auto text=[&](const std::string &value) -> Expression {
@@ -7746,7 +7812,7 @@ int main(int argc,char **argv) {
         if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
         d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
-            range_expression_lp_construction(connection);duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);total_leaf_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
+            range_expression_lp_construction(connection);duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);total_leaf_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);interval_extract_lp_binding(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},

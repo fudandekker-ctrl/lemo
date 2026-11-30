@@ -702,8 +702,8 @@ duckdb::unique_ptr<duckdb::Expression> bind_extract_arguments(duckdb::Connection
         const duckdb::Value &field,duckdb::unique_ptr<duckdb::Expression> source) {
     if(field.type().HasAlias() || field.type().HasExtensionInfo() || !field.type().EqualsIncludingCollation(duckdb::LogicalType::VARCHAR) || !source ||
             (source->GetReturnType()!=duckdb::LogicalType::DATE && source->GetReturnType()!=duckdb::LogicalType::TIMESTAMP &&
-                source->GetReturnType()!=duckdb::LogicalType::TIME) || source->GetReturnType().HasAlias() || source->GetReturnType().HasExtensionInfo())
-        throw std::invalid_argument("Extract binding requires VARCHAR field and plain DATE, TIMESTAMP or TIME source");
+                source->GetReturnType()!=duckdb::LogicalType::TIME && source->GetReturnType()!=duckdb::LogicalType::INTERVAL) || source->GetReturnType().HasAlias() || source->GetReturnType().HasExtensionInfo())
+        throw std::invalid_argument("Extract binding requires VARCHAR field and plain DATE, TIMESTAMP, TIME or INTERVAL source");
     duckdb::unique_ptr<duckdb::Expression> result;
     connection.context->RunFunctionInTransaction([&] {
         auto &entry=duckdb::Catalog::GetEntry<duckdb::ScalarFunctionCatalogEntry>(*connection.context,
@@ -1470,9 +1470,9 @@ duckdb::unique_ptr<duckdb::Expression> compile_native_trunc_function(duckdb::Con
 catalyst::PlanningBorrow<const catalyst::Expression> bind_native_extract_replacement(duckdb::Connection &connection,
         const duckdb::Value &field,catalyst::PlanningBorrow<const catalyst::Expression> source) {
     if(!source || !source->resolved() || (source->data_type()!=duckdb::LogicalType::DATE && source->data_type()!=duckdb::LogicalType::TIMESTAMP &&
-                source->data_type()!=duckdb::LogicalType::TIME) || source->data_type().HasAlias() ||
+                source->data_type()!=duckdb::LogicalType::TIME && source->data_type()!=duckdb::LogicalType::INTERVAL) || source->data_type().HasAlias() ||
             source->data_type().HasExtensionInfo() || source->type_annotations())
-        throw std::invalid_argument("Extract requires plain resolved DATE, TIMESTAMP or TIME source");
+        throw std::invalid_argument("Extract requires plain resolved DATE, TIMESTAMP, TIME or INTERVAL source");
     duckdb::unique_ptr<duckdb::Expression> probe;
     if(!field.IsNull() && source->foldable())probe=CatalystExpressionCompiler(connection,catalyst::AttributeSeq({})).compile(source);
     else probe=duckdb::make_uniq<duckdb::BoundReferenceExpression>(source->data_type(),0);

@@ -23,7 +23,8 @@ bool is_native_trunc_function(const catalyst::NativeScalarFunction &);
 void qualify_native_trunc_application(duckdb::Connection &, const catalyst::ApplyFunctionExpression &);
 duckdb::unique_ptr<duckdb::Expression> compile_native_trunc_function(duckdb::Connection &,
     const catalyst::NativeScalarFunction &, std::vector<duckdb::unique_ptr<duckdb::Expression>>);
-// Fixed literal field + DATE binding, including the binder's constant-NULL pruning.
+// Fixed literal field + native DATE/TIMESTAMP/TIME/INTERVAL binding, including
+// constant-NULL pruning. PG ingress type admission remains a separate boundary.
 catalyst::PlanningBorrow<const catalyst::Expression> bind_native_extract_replacement(duckdb::Connection &,
     const duckdb::Value &, catalyst::PlanningBorrow<const catalyst::Expression>);
 bool is_native_extract_function(const catalyst::NativeScalarFunction &);

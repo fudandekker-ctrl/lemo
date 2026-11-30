@@ -1301,6 +1301,36 @@ provider。复用现有 SDK yyjson 私有 include，没有新增运行依赖；�
 未运行测试或 module-boundary 检查。真实 PG/scan/PP 和完整目录组合仍未认证；普通 Column JSON/default
 源码接线另见 LP-BOUND-82，父目标不关闭。
 
+<a id="bound-interval-extract"></a>
+### 原生 LP 的 INTERVAL Extract 绑定（LP-BOUND-91，源码已接，PG 未接，运行未验）
+
+补已有标准 Extract/RuntimeReplaceable 的原生 INTERVAL 输入域，仅扩
+bind_native_extract_replacement 与其 DatePart family 绑定资格。现有原生 Literal/
+AttributeReference/AnnotatedType 已可表达 INTERVAL，不新增 LP 类、TypeKind、
+wire/ABI、PG 类型映射或 PP。PG date_extract 的来源白名单仍只有 DATE/TIMESTAMP/
+TIME，通用描述尚无 INTERVAL；因此本项不是 PG SQL INTERVAL EXTRACT 接通。
+
+固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的
+Extract.createExpr 对 interval 分派到 ExtractIntervalPart，节点仍保 field/source
+显示参数与 replacement 单孩子；IntervalExpressionsSuite 保各分量/负值/秒小数
+合同。这里保节点结构，计算和结果类型按固定 DuckDB 2.0.0 DatePartFun 的真实
+INTERVAL overload。函数族 builtin 身份、完整 source 类型、签名、回调与 snapshot
+恢复认证不放宽；不按重命名后的 year 等字符串猜内核。
+
+原生 epoch 为 DOUBLE、其它已选字段为 BIGINT；seconds 仍为整数秒，microsecond
+及 epoch 保分数信息。DuckDB 原生 interval 的 micros 可含 25 小时，day 提取只取
+原 days 分量，hour 可为 25；不套用 Spark CalendarInterval 的跨天归一化。NULL
+field/source 继续按真实 Binder 剪枝为 DOUBLE NULL，NULL field 不求值显示参数中
+的可抛错 source。非 INTERVAL 的误换子、annotation/alias、非已支持来源类型和
+原生不支持字段仍拒绝，PG 现有白名单/类型拒绝保持。
+
+新增 interval_extract_lp_binding 并接现有 types 入口：固定上游年月/天/微秒真值、
+负/混合分量、25 小时与分数 epoch，独立原生 EXTRACT SQL 对照、前后 read 与真实
+ReplaceExpressions、原生行槽、换子后字段身份、DATE/INTERVAL 函数身份区分、
+NULL 剪枝和错误域断言源码。只构造/编译表达式的测试源码，未运行任何测试、C++
+编译或实际 PG/PP；没有执行真实关系输入或认证 INTERVAL 的查询描述/Task I/O。
+PG 全类型接线、完整字段/组合及运行仍归 LP-BOUND-07/10，父目标未关闭。
+
 <a id="bound-temporal-extract"></a>
 ### TIMESTAMP / TIME EXTRACT（LP-BOUND-80，源码已接，运行未验）
 
@@ -1945,7 +1975,10 @@ LP 字段接线，不宣称已可执行。RANGE 与数值端点混合仍须各�
 
 负分量或混合符号、infinity、加减/取负/scale/divide 树仍明确拒绝，不能提前冻结
 可能出错的一般表达式。混合符号的实际方向可能依赖日期，不能只用 interval 的固定
-时长比较猜测合法性；当前有符号 Literal/consumer 资格没有承接该域。非 RANGE、
+时长比较猜测合法性；固定 DuckDB FindTypedRangeBound 按实际 ORDER 与计算端点
+检查方向。当前签名只存 signed Literal，PRECEDING(I) 与 FOLLOWING(-I) 可产生同一
+原生值，不能独立恢复原方向；native_range_window_preceding 也明确拒绝 mixed-sign。
+放开需保原方向的合同或经证明的标准组合，不能只删除各分量准入检查。非 RANGE、
 EXCLUDE、导航帧初始化及 ROWS/GROUPS 的原边界保持；通用日历求值仍归 LP-BOUND-09。
 固定叶子无需另造 BoundCalendarOffset 或新帧类；不据此证明其余草稿都不需要。
 
@@ -3458,9 +3491,10 @@ ANY 的大于类取 MIN、小于类取 MAX；ALL 先按原生规则否定比较�
 | LP-BOUND-04 | 未实现目标；描述 | 冻结 signed BIGINT 计数已接标准 LP（LP-BOUND-24）；NativeQuery 的 limit/offset 仍只有值，native_slice_value 的已绑定一般表达式被拒绝 | 保留计数表达式接现有 Limit/Offset，显式处理参数、NULL、错误及求值时机 |
 | LP-BOUND-05 | 未实现目标；来源描述，入口拒绝已静态核对 | 标准 Sample 字段/输出/校验已承接；实际业务 foreign-table 在固定 PG parse analysis 即拒绝 TABLESAMPLE，非当前静默忽略缺陷；adapter/DTO 仍无 method/args/repeatable | [逐项证据与拒绝边界](#bound-sample-admission)；新增具体诊断/嵌套/空消费者断言源码未运行；实际接线需保方法/表达式/种子，SYSTEM 不冒充行采样 |
 | LP-BOUND-06 | 部分接线+未实现目标；共享/递归作用域 | materialized 定义已按词法 owner 实例共享（LP-BOUND-16），PG default/never 的 volatile 条件已补；真实递归缺描述且入口明确拒绝，无自引用 WITH RECURSIVE 复用普通 CTE（LP-BOUND-58）；SEARCH/CYCLE 与完整相关/易变组合未闭合 | 先按固定 PG CTE 和 Spark Def/Ref/Loop 合同明确递归描述/作用域扩展及必要确认，再补 adapter/LP 接线与结构断言；不把节点定义当入口完成 |
-| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
+| LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80，原生 LP 的 INTERVAL 绑定见 LP-BOUND-91（PG 未接）；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航帧偏移初始化也未承接；固定 GROUPS 标准组合见 LP-BOUND-55，原生 total 常量 ROWS/GROUPS 控制见 LP-BOUND-89、数值 RANGE 控制见 LP-BOUND-90，固定日历叶子见 LP-BOUND-61；一般日历树仍未承接 | 保留初始化求值/错误、剩余 GROUPS/排除等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
+| LP-BOUND-91 | 节点原生绑定已接；INTERVAL Extract，PG 未接，运行未验 | 固定 DatePart INTERVAL family、原 source 类型与 snapshot 身份，保整数秒/分数 epoch/原生分量；不扩描述/PG/PP | 上游值/负分量/25h/NULL/行槽/换子/规则/read 与原生 SQL 对照断言源码已补，未运行；PG 通用 INTERVAL 描述及完整执行仍未认证 |
 | LP-BOUND-90 | 已接线；数值 RANGE 的原生 total 常量控制，运行未验 | 原生纯度/非抛错证明后冻结精确类型，保双端、NULL 与原 ORDER 资格；不扩协议/PP | 五函数/三数值域/双端/方向/前读/SQL 对照及风险控制拒绝断言源码已补，未运行；一般初始化/日历树/特殊帧和执行仍未认证 |
 | LP-BOUND-89 | 已接线；ROWS/GROUPS 的原生 total 常量控制，运行未验 | 原生 foldable/consistent/非volatile/非抛错证明后冻结，保 ROWS NULL 拒绝与 GROUPS NULL peer；不扩协议/PP | 五类函数/两种单位/双端/身份/前读/独立 SQL 对照及错误拒绝断言源码已补，未运行；一般初始化/特殊帧及执行仍未认证 |
 | LP-BOUND-88 | 已接线；直接量词的原生 total 混合比较转换，运行未验 | ANY 目标与实际比较类型、双侧原操作数身份及插入 Cast 的原生 total 证明；不扩协议/PP | 双方向 BIGINT/DOUBLE、显式/计算左值、捕获/相关过滤、NULL/空重复 bag 与拒绝断言源码已补，未运行；一般类型/owner 与完整执行仍未认证 |
