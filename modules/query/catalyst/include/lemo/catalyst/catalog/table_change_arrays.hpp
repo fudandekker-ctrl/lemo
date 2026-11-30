@@ -48,7 +48,7 @@ private:
         return {std::move(stored)};
     }
     static Element store(PlanningOwnerAccess &access, Value value) {
-        if constexpr (std::is_same_v<Element, std::optional<std::string>>) return value;
+        if constexpr (std::is_same_v<Element, std::optional<std::string>> || std::is_same_v<Element, int8_t>) return value;
         else return access.member(value);
     }
 public:

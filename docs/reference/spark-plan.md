@@ -3018,3 +3018,16 @@ simple_string、verbose_string_with_operator_id 和 protected redact 的函数�
 名称快照必需的 [TableIdentifier.unquoted_string](../../modules/query/catalyst/include/lemo/catalyst/table_identifier.hpp)同步修正：按固定 CatalystIdentifier 源的 catalog/database 定义性分支拼接，保留 Some(空字符串) 段之间的点号；没有更改 TableIdentifier 字段、catalog 必须有 database 的约束、解析或 quotedString。旧循环以当前结果是否为空决定分隔符，会把空 catalog/database 吞掉，这不符合源字段域。
 
 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)补准确两父角色/唯一根/抽象签名，None/Some(空) 表标识及空段保留，prefix 与 nodeName 独立、关系名称/配置一次捕获，实际 A/B Session 下 public makeCopy 与 clone 的不同上下文和调用者恢复，展示 mock 不查 schema/metadata/relation Session。fixture 的输入/执行明确拒绝，不构造假 RDD 或数据行；无 Session fallback 使用真实现有 SQLConf。C++ 未编译/运行；模板、GC/Session 生命周期、实际 redaction/metadata 展示、扫描数据与 FileSourceScanExec/RowDataSourceScanExec 消费者继承尚未认证/接入，四处自定义 PP 不变。
+
+<a id="code-byte-array-definition"></a>
+## R/Arrow PP 所需的 Array[Byte] 字段域（已补，消费者未接）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` objects.scala 的 MapPartitionsInRWithArrowExec、FlatMapGroupsInRExec、FlatMapGroupsInRWithArrowExec 字段都明确为 func/packageNames: Array[Byte]，不是 Seq[Byte]、String 或按内容比较的值 vector。这里仅补必要数组域，不计为新增 PP，也不宣称以上 R 节点已经完成。
+
+[ByteArray](../../modules/query/catalyst/include/lemo/catalyst/catalog/byte_array.hpp)复用既有受管 MetadataArray<int8_t>，共享模板只新增 exact int8_t 的无图标量 store 分支，不放开任意 native 对象资格。新建长度为 signed Int，零长度仍有独立对象身份，负长度/越界拒绝；字节为 signed 8-bit，初值零。固定长度、别名共享可变槽、clone 新数组/独立字节槽和对象身份遵循 [JLS 10.2/10.4/10.7](https://docs.oracle.com/javase/specs/jls/se17/html/jls-10.html)，signed byte 与零初值依 [JLS 4.2.1/4.12.5](https://docs.oracle.com/javase/specs/jls/se17/html/jls-4.html)。JLS10.7-1 的 clone 后修改不影响原槽示例已核读；未运行 JVM/Scala/R 上游测试。
+
+字段使用 ByteArray::Ptr 的受管引用；null 数组与新空数组分别表示，字段相等/hash 使用已有 PlanningBorrow/CurrentAccess 的对象身份，不能调用用于其他 TableChange 合同的按内容 array_equal/array_hash。Native Values initializer 仅用于新建数组时拷入数值，不暴露 resize 或共享 vector 存储；后续 PP 接口必须持同一数组引用，不在构造/复制时静默重建数组。clone 保留元素值但不保留数组对象身份，修改内容不改变该数组身份/hash。native length_error/out_of_range、hash 数值和显式 owner/frame 是既有语言/生命周期适配，不声称 JVM 异常类、反射、Serializable 或 Scala Array 集合库全部已实现。
+
+这些字节仅为 opaque 函数/包元信息，容许 0、负值及所有 Byte 位值，不解析或执行代码，不将其用于 SQL ARRAY、InternalRow、通用 SQL 值或传输 codec，也不新增 NativeQualification、任务资源或协议。原 MetadataArray 的字符串/受管描述对象路径保持不变。
+
+[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增准确类型、null/空与新对象、零初始化、signed 边界、别名更新/身份 hash 不变、clone/相同内容异身份、initializer 独立拷入、负长度及两端索引的定义断言，预期来自上述独立规格与源字段。C++ 未编译/运行，GC/运行行为尚未认证。Array[Broadcast[Object]]、R/Arrow 具体 PP、PythonFunction/AnyRef 等引用域及 runner/真正代码/包内容处理仍未完成；四处自定义 PP 和其他待决不变。

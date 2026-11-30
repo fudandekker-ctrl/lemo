@@ -1491,3 +1491,5 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 `execution/generate_predicate_helper.hpp` 归 `lemo_spark_execution`，复用既有 Catalyst PredicateHelper/ExprId 与 CodegenSupport 名义类型；只提供无状态 source helper 和受约束自类型组合，无新依赖、GC 字段、Task 协议、行求值或生成代码实现。见 [GeneratePredicateHelper owner](spark-plan.md#generate-predicate-helper-definition)。
 
 `execution/data_source_scan_exec.hpp/.cpp` 归 `lemo_spark_execution`，消费现有 BaseRelation、TableIdentifier、StreamSourceAwareSparkPlan、Session/SQLConf 及 PlanningRDD 视图，无新增依赖、协议或扫描 provider。TableIdentifier 的空段 unquoted 拼接修正仍归 Catalyst 元信息类型；见 [DataSourceScanExec owner](spark-plan.md#data-source-scan-definition)。
+
+`catalyst/catalog/byte_array.hpp` 是既有 MetadataArray<int8_t> 的代码/包字节描述别名；`table_change_arrays.hpp` 只增加该 exact 标量 store 分支，沿原 Catalyst 元信息/受管字段依赖，不新增 SQL 值类型、计算或传输依赖。Source 字段域、身份与剩余 R/Arrow 范围见 [Array[Byte] owner](spark-plan.md#code-byte-array-definition)。
