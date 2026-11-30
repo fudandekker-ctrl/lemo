@@ -15,6 +15,23 @@ void check(bool ok,const char *m){if(!ok)throw std::runtime_error(m);}
 using Handle=std::unique_ptr<void,decltype(&lemo_pg_plan_free)>;
 int main(){
     try {
+        {
+            LemoPgExpr one{LEMO_PG_INTEGER,0,0,0,0,"1",nullptr},three=one;three.value="3";
+            LemoPgExpr previous{LEMO_PG_SCALAR,0,0,1,0,"__cspark_native_series_value",nullptr},last=previous;last.slot=2;
+            LemoPgNativeProjectSet first{},second{};first.phase=second.phase=2;
+            first.generator={0,&one,&three,&one,0};second.generator={0,&one,&previous,&one,0};
+            LemoPgField field{1,0,0,0,0,"v"};LemoPgOutput target{"v",&last};LemoPgNativeBlock block{};
+            block.project_set=&first;block.additional_project_sets=1;block.additional_project_set=&second;block.outputs=1;block.schema=&field;block.target=&target;
+            LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;LemoPgError error{};
+            Handle value(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(value),error.message);
+            const std::string wire=lemo_pg_plan_wire(value.get());const auto decoded=decode_native_query(wire);
+            check(decoded.native_blocks[0].project_set_size()==2 && decoded.native_blocks[0].additional_project_sets[0].generator.end->integer==1,"layer ABI retains dependency identity");
+            check(lemo_pg_native_signature(wire.c_str(),value.get(),&error),"layer ABI exact signature");
+            second.phase=3;Handle changed(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(changed),error.message);
+            check(!lemo_pg_native_signature(wire.c_str(),changed.get(),&error),"cached layer phase change accepted");second.phase=2;
+            previous.slot=2;Handle self(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!self,"same-layer/future target dependency accepted");previous.slot=1;
+            block.additional_project_set=nullptr;Handle missing(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!missing,"missing layer ABI array accepted");
+        }
         Schema schema{{9,"id",{TypeKind::Integer},false},{42,"amount",{},true}};
         const auto seed=encode_source_binding(source_binding("orders",TableDefinition({},schema)));
         const char *bindings[]={seed.c_str(),seed.c_str()};LemoPgError error{};

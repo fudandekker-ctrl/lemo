@@ -50,6 +50,22 @@ inline NativeQuery parallel_project_set_query_fixture(NativeQueryProjectSetPhase
     }
     return query;
 }
+// PG REL_17_4 tsrf.out: inner and independent calls zip in layer one;
+// the outer call expands each resulting row in layer two (six rows for 1..3).
+inline NativeQuery layered_project_set_query_fixture(bool parallel=false,DataType type={TypeKind::BigInt},
+        NativeQueryProjectSetPhase first=NativeQueryProjectSetPhase::AfterWindow,
+        NativeQueryProjectSetPhase second=NativeQueryProjectSetPhase::AfterWindow) {
+    auto query=row_project_set_query_fixture(first,type);auto &block=query.native_blocks[0];
+    query.relational->relations.clear();block.inputs.clear();block.joins.clear();block.join_root=0;
+    const auto number=[&](int64_t n){auto e=std::make_shared<BoundExpression>(*integer_expression(n));e->type=type;return Expression(e);};
+    const auto marker=[&](size_t slot,bool nullable){BoundExpression e{ExpressionKind::Scalar,type,nullable};e.name="__cspark_native_series_value";e.integer=int64_t(slot);return std::make_shared<const BoundExpression>(e);};
+    block.project_set->generator.end=number(3);
+    if(parallel)block.project_set->additional_generators.push_back({type,number(2),number(4),number(1),false});
+    block.additional_project_sets.push_back({{type,number(1),marker(1,parallel),number(1),false},second});
+    block.projections={{"outer",marker(parallel?3:2,false)}};block.output_schema={{1,"outer",type,false}};
+    if(parallel){block.projections.push_back({"independent",marker(2,true)});block.output_schema.push_back({2,"independent",type,true});}
+    return query;
+}
 inline NativeQuery ordinal_lateral_query_fixture(bool left=false,DataType type={TypeKind::BigInt}) {
     auto query=scan_query_fixture("ordinal_source",TableDefinition({},{{1,"k",type,true}}));
     auto &block=query.native_blocks[0];const auto key=bind_column(1,"s",block.inputs[0].schema,"k");

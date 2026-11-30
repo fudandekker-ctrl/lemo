@@ -32,8 +32,16 @@ struct Adapter {
     Expression native_expression(const LemoPgExpr *e,unsigned depth=0){
         visit(e,depth);
         if(e->kind==LEMO_PG_SCALAR && e->value && !std::strcmp(e->value,"__cspark_native_series_value")){
-            require(q.native_blocks && native_block_index && q.native_block[native_block_index-1].project_set && e->slot && e->slot<=1+q.native_block[native_block_index-1].project_set->additional_generators && !e->relation && !e->children,"native ProjectSet marker ABI");
-            BoundExpression value{ExpressionKind::Scalar,type(e->type),q.native_block[native_block_index-1].project_set->additional_generators!=0};value.name=e->value;value.integer=e->slot;return std::make_shared<const BoundExpression>(std::move(value));
+            require(q.native_blocks && native_block_index && e->slot && !e->relation && !e->children,"native ProjectSet marker ABI");
+            const auto &block=q.native_block[native_block_index-1];
+            require(block.project_set && block.additional_project_sets<=31 && (!block.additional_project_sets || block.additional_project_set),"native ProjectSet layer ABI");
+            uint32_t slot=e->slot;const LemoPgNativeProjectSet *owner=nullptr;
+            for(uint32_t layer=0;layer<=block.additional_project_sets;++layer){const auto &set=layer?block.additional_project_set[layer-1]:*block.project_set;
+                require(set.additional_generators<=31,"native ProjectSet width ABI");
+                if(slot<=1+set.additional_generators){owner=&set;break;}slot-=1+set.additional_generators;
+            }
+            require(owner,"native ProjectSet marker slot ABI");
+            BoundExpression value{ExpressionKind::Scalar,type(e->type),owner->additional_generators!=0};value.name=e->value;value.integer=e->slot;return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_SCALAR && e->value &&
             (!std::strcmp(e->value,"__cspark_native_outer_ref") || !std::strcmp(e->value,"__cspark_native_subquery") || !std::strcmp(e->value,"__cspark_native_subquery_column"))) {
@@ -196,7 +204,14 @@ struct Adapter {
 
                 for(uint32_t row=0;row<input.rows;++row){std::vector<Expression> cells;for(uint32_t col=0;col<input.fields;++col)cells.push_back(native_expression(input.values[row*input.fields+col]));value.rows.push_back(std::move(cells));}
                 for(uint32_t col=0;col<input.infer_numeric_columns;++col)value.infer_numeric_columns.push_back(input.infer_numeric_column[col]);out.inputs.push_back(std::move(value));}
-            if(b.project_set){require(b.project_set->phase<=3,"native ProjectSet phase ABI");out.project_set=NativeQueryProjectSet{native_generator(b.project_set->generator),static_cast<NativeQueryProjectSetPhase>(b.project_set->phase)};require(b.project_set->additional_generators<=31 && (!b.project_set->additional_generators || b.project_set->additional_generator),"parallel ProjectSet ABI dimensions");for(uint32_t i=0;i<b.project_set->additional_generators;++i)out.project_set->additional_generators.push_back(native_generator(b.project_set->additional_generator[i]));}
+            const auto project_set=[&](const LemoPgNativeProjectSet &value){
+                require(value.phase<=3 && value.additional_generators<=31 && (!value.additional_generators || value.additional_generator),"native ProjectSet layer ABI dimensions");
+                NativeQueryProjectSet set{native_generator(value.generator),static_cast<NativeQueryProjectSetPhase>(value.phase)};
+                for(uint32_t i=0;i<value.additional_generators;++i)set.additional_generators.push_back(native_generator(value.additional_generator[i]));return set;
+            };
+            require(b.additional_project_sets<=31 && (!b.additional_project_sets || (b.project_set && b.additional_project_set)),"native ProjectSet layers ABI dimensions");
+            if(b.project_set)out.project_set=project_set(*b.project_set);
+            for(uint32_t layer=0;layer<b.additional_project_sets;++layer)out.additional_project_sets.push_back(project_set(b.additional_project_set[layer]));
             if(b.kind)native_schemas.push_back(out.output_schema);
             for(uint32_t i=0;i<b.joins;++i){const auto &j=b.join[i];out.joins.push_back({j.source,j.left,j.right,static_cast<NativeJoinKind>(j.kind),j.condition?native_expression(j.condition):Expression{}});}
             if(b.filter)out.filter=native_expression(b.filter);if(b.having)out.having=native_expression(b.having);
@@ -369,8 +384,11 @@ int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *e
         lemo::require(a.recursive==b.recursive,"parameter binding changed native recursive UNION signature");
         lemo::require(a.with_ties==b.with_ties,"parameter binding changed native WITH TIES signature");
         lemo::require(range_signature(a.limit_expression,b.limit_expression) && range_signature(a.offset_expression,b.offset_expression),"parameter binding changed native slice expression signature");
-        lemo::require(bool(a.project_set)==bool(b.project_set) && (!a.project_set || (a.project_set->phase==b.project_set->phase && generator_signature(a.project_set->generator,b.project_set->generator))),"parameter binding changed native ProjectSet signature");
-        if(a.project_set){lemo::require(a.project_set->size()==b.project_set->size(),"parameter binding changed parallel ProjectSet width");for(size_t slot=1;slot<a.project_set->size();++slot)lemo::require(generator_signature(a.project_set->at(slot),b.project_set->at(slot)),"parameter binding changed parallel ProjectSet generator");}
+        lemo::require(a.project_set_size()==b.project_set_size(),"parameter binding changed ProjectSet layers");
+        for(size_t layer=0;layer<a.project_set_size();++layer){const auto &left=a.project_set_at(layer),&right=b.project_set_at(layer);
+            lemo::require(left.phase==right.phase && left.size()==right.size(),"parameter binding changed ProjectSet phase/width");
+            for(size_t slot=0;slot<left.size();++slot)lemo::require(generator_signature(left.at(slot),right.at(slot)),"parameter binding changed ProjectSet generator");
+        }
         lemo::require(a.parent==b.parent && a.subqueries.size()==b.subqueries.size(),"parameter binding changed native lexical subquery signature");
         for(size_t j=0;j<a.subqueries.size();++j){const auto &x=a.subqueries[j],&y=b.subqueries[j];lemo::require(x.kind==y.kind && x.query==y.query && range_signature(x.test,y.test),"parameter binding changed native subquery predicate signature");}
         lemo::require(a.distinct_on.size()==b.distinct_on.size(),"parameter binding changed native DISTINCT ON count");

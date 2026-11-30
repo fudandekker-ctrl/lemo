@@ -20,6 +20,18 @@ void rejects(const std::function<void()> &action){try{action();}catch(const std:
 }
 int main(){
     try {
+        for(bool parallel:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}){
+            const auto query=test::layered_project_set_query_fixture(parallel,type);const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
+            check(decoded.native_blocks[0].project_set_size()==2 && decoded.native_blocks[0].series_size()==size_t(parallel?3:2) && encode_native_query(decoded)==wire);
+            check(decoded.native_blocks[0].additional_project_sets[0].generator.end->integer==1);
+            auto future=query;auto marker=std::make_shared<BoundExpression>(*future.native_blocks[0].additional_project_sets[0].generator.end);marker->integer=parallel?3:2;
+            future.native_blocks[0].additional_project_sets[0].generator.end=marker;rejects([&]{encode_native_query(future);});
+            auto orphan=query;orphan.native_blocks[0].project_set.reset();rejects([&]{encode_native_query(orphan);});
+            auto order=query;order.native_blocks[0].additional_project_sets[0].phase=NativeQueryProjectSetPhase::BeforeGroup;rejects([&]{encode_native_query(order);});
+            auto budget=query;budget.native_blocks[0].additional_project_sets.assign(32,*query.native_blocks[0].project_set);rejects([&]{encode_native_query(budget);});
+            auto wrong=query;auto cast=std::make_shared<BoundExpression>(*wrong.native_blocks[0].additional_project_sets[0].generator.end);cast->type={TypeKind::Boolean};wrong.native_blocks[0].additional_project_sets[0].generator.end=cast;rejects([&]{encode_native_query(wrong);});
+            auto analysis=query;analysis.native_analysis_only=true;check(current_layout_roundtrips(decode_native_analysis(encode_native_analysis({analysis})).query));
+        }
         for (const char *name : {"__cspark_bound_subquery", "__cspark_bound_exists",
              "__cspark_bound_mark", "__cspark_bound_mark_true", "__cspark_bound_mark_output",
              "__cspark_bound_series_value", "__cspark_bound_parameter", "__cspark_regr_pair",

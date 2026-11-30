@@ -428,7 +428,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
     if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_series_value") {
         require(query_ && block_id_ && query_->native_blocks[block_id_-1].project_set && value->integer>0 && uint64_t(value->integer)<=series_slots_.size() &&
             value->children.empty() && !value->relation_id && !value->column_id &&
-            value->type==query_->native_blocks[block_id_-1].project_set->at(size_t(value->integer-1)).type,
+            value->type==query_->native_blocks[block_id_-1].series_at(size_t(value->integer-1)).type,
             "Catalyst ingress ProjectSet marker is outside its generation phase");
         for(const auto &attribute:visible)if(attribute->expr_id()==series_slots_.at(size_t(value->integer-1))->expr_id())return attribute;
         throw std::invalid_argument("Catalyst ingress ProjectSet marker escapes its actual input scope");

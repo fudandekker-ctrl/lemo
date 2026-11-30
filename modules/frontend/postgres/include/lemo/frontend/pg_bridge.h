@@ -116,7 +116,9 @@ typedef struct LemoPgNativeBlock {
     const LemoPgNativeProjectSet *project_set;
     uint32_t with_ties;
     const LemoPgExpr *limit_expression,*offset_expression; /* v25, alternative frozen count authority. */
-    uint32_t recursive; /* v26 recursive UNION marker. */
+    uint32_t recursive; /* Symbolic recursive UNION marker. */
+    uint32_t additional_project_sets;
+    const LemoPgNativeProjectSet *additional_project_set;
 } LemoPgNativeBlock;
 typedef struct LemoPgQuery {
     uint32_t sources;

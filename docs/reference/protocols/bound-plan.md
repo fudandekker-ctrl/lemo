@@ -30,6 +30,20 @@ NativeQuery 使用单一当前描述 `LEMO_NATIVE_QUERY "PAYLOAD"`；PAYLOAD 从
 
 网络 `NativeQuery` 消息仅包含独立 native payload，不保留旧图/线性字段，也不能混入 SourceBinding。内部协议要求匹配构建的 frontend/master，不提供旧查询消息与新消息混用的滚动兼容保证。
 
+<a id="ordered-projectset-layers"></a>
+### 有序整数 target SRF 层
+
+每个 block 的首 project_set 与 additional_generators 后始终编码
+`additional_project_sets N`；N 为 0..31。后续每层依次写 phase、主 generator、
+additional_generators 数量及各项。没有首层时 N 必须为零；总计不超过 32 个函数。
+阶段非递减，marker 按层和层内顺序统一编号。参数引用只可取已完成的更早层，
+不能引用同层、自身或未来槽。跨 Aggregate 的字段存活由实际 GROUP 输出认证。
+所有层均参与作用域/前缀/递归/切片扫描及缓存签名比较。
+
+PG C ABI block 追加 additional_project_sets count / additional_project_set pointer。
+双方需匹配构建，不保旧描述。多层原生 TABLE 路径一律 analysis-only，不增加 PP
+执行资格。机制与未运行边界见 [LP-BOUND-103](../planning-kernel.md#bound-projectset-layers-proposal)。
+
 <a id="v31-combined-input-ordinality"></a>
 ### 多函数输入的统一 ordinality
 
@@ -62,12 +76,12 @@ ordinality。
 
 既有 `__cspark_native_series_value` marker 的 integer/ABI slot 扩为 1..N+1，
 逐槽匹配类型；多项输出保 NULL padding 的可空性。每项参数仍沿现有受限纯
-INTEGER/BIGINT grammar、实际阶段和词法 scope 校验，不能引用另一生成槽。
+INTEGER/BIGINT grammar、实际阶段和词法 scope 校验，只能引用更早完整层，不能引用同层生成槽。
 PG C ABI ProjectSet 追加 additional_generators count / additional_generator pointer，
 双方需匹配构建；缓存签名比较宽度、顺序、逐槽类型和参数结构，值重绑保原规则。
 
-PG 保同层/同阶段及 sortgroupref 实例，混合阶段、嵌套 SRF
-和其它函数拒绝。非 ordinal 整数 ROWS FROM 复用此派生 ProjectSet，未追加字段，
+PG 保同层/同阶段及 sortgroupref 实例；嵌套与跨阶段整数 target SRF
+见上文有序层，其它函数拒绝。非 ordinal 整数 ROWS FROM 复用此派生 ProjectSet，未追加字段，
 原 RTE/权限与其它拒绝边界见 [LP-BOUND-101](../planning-kernel.md#bound-rows-from-series)。标准 LP 用 Generate 内部 ordinal + FullOuter Join/Coalesce
 并行合并，并由 LateralJoin 关联所属阶段输入。native AST 新路仅供分析，
 未资格执行继续拒绝，不新增 PP。机制和未运行边界见
@@ -91,7 +105,7 @@ IntegerSeries、lateral=true、generator.ordinality=true 表示关联函数输�
 ProjectSet 的 start/end/step 可以包含行 Column 或合法 outer-reference。
 根参数仍须匹配 INTEGER/BIGINT，内部复用既有纯条件/比较/无损 Cast
 语法。范围与列身份校验沿当前 query、lexical owner 和实际 LP 阶段可见字段；
-aggregate/window/subquery/嵌套 SRF 及未认证算术不能进入参数。
+aggregate/window/subquery 及未认证算术不能进入参数；更早层 SRF 通过显式槽引用。
 
 只有 ProjectSet 进入行模式，FROM IntegerSeries 参数仍固定；缓存签名沿已有
 完整 generator 参数结构，不能把列来源/字段/捕获/phase 改变当参数值更新。

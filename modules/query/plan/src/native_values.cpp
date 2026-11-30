@@ -80,7 +80,7 @@ void block_expressions(const NativeQueryBlock &block,const std::function<void(co
     for(const auto &subquery:block.subqueries)visit(subquery.test);
     for(const auto &aggregate:block.aggregates){for(const auto &arg:aggregate.arguments)visit(arg);visit(aggregate.filter);}
     for(const auto &window:block.windows){for(const auto &arg:window.arguments)visit(arg);for(const auto &key:window.partitions)visit(key);for(const auto &order:window.order)visit(order.expression);visit(window.filter);visit(window.start_expression);visit(window.end_expression);if(window.start_calendar)calendar(*window.start_calendar);if(window.end_calendar)calendar(*window.end_calendar);}
-    if(block.project_set)for(size_t i=0;i<block.project_set->size();++i)generator(block.project_set->at(i));
+    if(block.project_set)for(size_t i=0;i<block.series_size();++i)generator(block.series_at(i));
 }
 void validate_slice_subqueries(const NativeQuery &query) {
     std::set<uint32_t> checked;
@@ -103,7 +103,7 @@ void validate_slice_subqueries(const NativeQuery &query) {
                 for(auto id:owned) {
                     std::function<void(const Expression &)> inspect=[&](const Expression &value) {
                         if(!value)return;
-                        if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_outer_ref") {
+                        if(value->kind==ExpressionKind::Scalar && (value->name=="__cspark_native_outer_ref" || value->name=="__cspark_native_series_value")) {
                             auto target=id;for(int64_t depth=0;depth<value->integer;++depth)target=query.native_blocks.at(target-1).parent;
                             require(owned.count(target),"native slice subquery cannot capture an external field");
                         }
@@ -252,7 +252,7 @@ void validate_lateral_scopes(const NativeQuery &query) {
                 inspect(window.start_expression);inspect(window.end_expression);
                 if(window.start_calendar)calendar(*window.start_calendar);if(window.end_calendar)calendar(*window.end_calendar);
             }
-            if(block.project_set)for(size_t i=0;i<block.project_set->size();++i)generator(block.project_set->at(i));
+            if(block.project_set)for(size_t i=0;i<block.series_size();++i)generator(block.series_at(i));
         };
         for(size_t position=0;position<owner.inputs.size();++position) {
             const auto &input=owner.inputs[position];
@@ -276,7 +276,7 @@ bool native_generator_has_row_arguments(const NativeQueryGenerator &generator) {
     size_t entries=0;
     std::function<bool(const Expression &,unsigned)> visit=[&](const Expression &value,unsigned depth) {
         require(value && depth<64 && ++entries<=100000,"native generator argument traversal limits");
-        if(value->kind==ExpressionKind::Column || (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_outer_ref"))return true;
+        if(value->kind==ExpressionKind::Column || (value->kind==ExpressionKind::Scalar && (value->name=="__cspark_native_outer_ref" || value->name=="__cspark_native_series_value")))return true;
         for(const auto &child:value->children)if(visit(child,depth+1))return true;
         return false;
     };
@@ -335,8 +335,13 @@ void validate_native_composition(const NativeQuery &p) {
         for(const auto &set:b.grouping_sets){std::set<uint32_t> keys;require(set.size()<=b.groups.size(),"native grouping set width");for(auto key:set)require(key<b.groups.size() && keys.insert(key).second,"native grouping set key");}
 
         require(!b.with_ties || (b.has_slice && !b.order.empty()),"native WITH TIES context");
-        if(b.project_set && b.project_set->phase==NativeQueryProjectSetPhase::AfterOrder)require(!b.distinct,"late ProjectSet cannot precede ordinary DISTINCT");
-        require(!b.project_set || (b.kind==NativeQueryKind::Select && !b.project_set->generator.ordinality && b.project_set->size()<=32 && unsigned(b.project_set->phase)<=3),"native ProjectSet context");
+        if(b.has_project_set_phase(NativeQueryProjectSetPhase::AfterOrder))require(!b.distinct,"late ProjectSet cannot precede ordinary DISTINCT");
+        require(b.additional_project_sets.empty() || b.project_set,"additional ProjectSets without first layer");
+        require(b.project_set_size()<=32 && b.series_size()<=32,"native ProjectSet layer/function budget");
+        unsigned last_phase=0;
+        for(size_t layer=0;layer<b.project_set_size();++layer){const auto &set=b.project_set_at(layer);
+            require(b.kind==NativeQueryKind::Select && !set.generator.ordinality && set.size()<=32 && unsigned(set.phase)<=3 && unsigned(set.phase)>=last_phase,"native ProjectSet context/order");last_phase=unsigned(set.phase);
+        }
         require(!b.recursive || ((b.kind==NativeQueryKind::UnionAll || b.kind==NativeQueryKind::UnionDistinct) && !b.has_slice && b.order.empty() && !b.output_schema.empty()),"native recursive UNION owner shape");
         const bool expression_slice=bool(b.limit_expression) || bool(b.offset_expression);
 
@@ -407,7 +412,7 @@ void validate_native_composition(const NativeQuery &p) {
             }
             require(leaves.size()==b.inputs.size(),"native scoped Join coverage");for(size_t i=1;i<parents.size();++i)require(parents[i]==(i==b.join_root?0u:1u),"native scoped Join disconnected");
         } else require(b.joins.empty() && !b.join_root,"native source-free Join tree");
-        bool allow_windows=false,allow_range_numeric=false,in_values=false,allow_series=false,in_slice=false;const NativeQuerySubquery *predicate_subquery=nullptr;
+        bool allow_windows=false,allow_range_numeric=false,in_values=false,allow_series=false,in_slice=false;size_t series_limit=0;unsigned series_phase=0;const NativeQuerySubquery *predicate_subquery=nullptr;
         std::function<void(const Expression &,unsigned,bool,const std::set<uint32_t> *)> check;
         check=[&](const Expression &e,unsigned depth,bool aggregate,const std::set<uint32_t> *scope) {
             require(e && depth<64 && ++entries<=100000 && e->children.size()<=10000,"native composition expression limits");type_sql(e->type);
@@ -427,7 +432,7 @@ void validate_native_composition(const NativeQuery &p) {
             case E::Case:require(count>=3 && count%2==1,"native CASE arity");break;
             case E::Scalar:
                 if(e->name=="__cspark_native_series_value"){
-                    require(b.project_set && allow_series && !count && e->integer>0 && uint64_t(e->integer)<=b.project_set->size() && !e->relation_id && !e->column_id && e->type==b.project_set->at(size_t(e->integer-1)).type,"native ProjectSet output marker");break;
+                    require(b.project_set && allow_series && !count && e->integer>0 && uint64_t(e->integer)<=series_limit && unsigned(b.series_phase(size_t(e->integer-1)))<=series_phase && !e->relation_id && !e->column_id && e->type==b.series_at(size_t(e->integer-1)).type,"native ProjectSet output marker");break;
                 }
                 if(e->name=="__cspark_native_outer_ref") {
                     // A v24 derived query may contain correlated VALUES rows.
@@ -495,20 +500,26 @@ void validate_native_composition(const NativeQuery &p) {
                 switch(e->kind){case E::Column:require(row_arguments,"native generator requires fixed arguments");break;
                 case E::Integer:case E::Null:case E::BooleanLiteral:case E::Compare:case E::And:case E::Or:case E::IsNull:case E::IsNotNull:case E::Case:case E::Coalesce:break;
                 case E::Cast:require(e->children.size()==1 && e->children[0] && (e->type==e->children[0]->type || (e->type.kind==TypeKind::BigInt && (e->children[0]->type.kind==TypeKind::Integer || e->children[0]->type.kind==TypeKind::SmallInt)) || (e->type.kind==TypeKind::Integer && e->children[0]->type.kind==TypeKind::SmallInt)),"native generator lossless cast");break;
-                case E::Scalar:if(e->name=="__cspark_native_outer_ref"){require(row_arguments && project_set,"native ordinal generator does not admit ancestor captures");break;}require(e->name=="not" || e->name=="greatest" || e->name=="least" || e->name=="null_if" || e->name=="distinct_from","native generator fixed scalar");break;
+                case E::Scalar:if(e->name=="__cspark_native_series_value"){require(project_set && allow_series,"generator requires an earlier ProjectSet layer");break;}if(e->name=="__cspark_native_outer_ref"){require(row_arguments && project_set,"native ordinal generator does not admit ancestor captures");break;}require(e->name=="not" || e->name=="greatest" || e->name=="least" || e->name=="null_if" || e->name=="distinct_from","native generator fixed scalar");break;
                 default:require(false,"native generator requires fixed arguments");}
                 for(const auto &child:e->children)fixed(child,depth+1);
             };
             std::set<uint32_t> no_sources;for(const auto &e:{g.start,g.end,g.step}){require(e && e->type==g.type,"native generator argument signature");fixed(e,0);check(e,0,false,row_arguments?nullptr:&no_sources);}
         };
         for(const auto &input:b.inputs)if(input.generator)for(size_t i=0;i<input.series_size();++i)generator_check(input.series_at(i),false,input.lateral);
-        if(b.project_set)for(size_t i=0;i<b.project_set->size();++i){require(!b.project_set->at(i).ordinality,"native target SRF cannot expose ordinality");generator_check(b.project_set->at(i),true);}
+        for(size_t layer=0;layer<b.project_set_size();++layer){const auto &set=b.project_set_at(layer);
+            allow_series=series_limit!=0;series_phase=unsigned(set.phase);
+            for(size_t slot=0;slot<set.size();++slot){require(!set.at(slot).ordinality,"native target SRF cannot expose ordinality");generator_check(set.at(slot),true);}
+            series_limit+=set.size();
+        }
+        allow_series=false;
+
         for(const auto &input:b.inputs)if(input.kind==NativeQueryInputKind::Values){
             std::set<uint32_t> no_sources;in_values=true;for(const auto &row:input.rows)for(const auto &cell:row)check(cell,0,false,&no_sources);in_values=false;
         }
         for(size_t i=0;i<b.joins.size();++i)if(b.joins[i].condition){check(b.joins[i].condition,0,false,&tree[i+1]);require(b.joins[i].condition->type.kind==TypeKind::Boolean,"native Join condition type");}
         if(b.filter){check(b.filter,0,false,nullptr);require(b.filter->type.kind==TypeKind::Boolean,"native filter type");}
-        allow_series=b.project_set && b.project_set->phase==NativeQueryProjectSetPhase::BeforeGroup;
+        allow_series=bool(b.project_set);series_phase=0;
         for(const auto &g:b.groups)check(g,0,false,nullptr);
         for(const auto &aggregate:b.aggregates) {
             const bool compatible=native_count_compat(aggregate.function,aggregate.arguments.size());
@@ -522,7 +533,7 @@ void validate_native_composition(const NativeQuery &p) {
             if(aggregate.filter){check(aggregate.filter,0,false,nullptr);require(aggregate.filter->type.kind==TypeKind::Boolean,"native aggregate filter type");}
         }
         if(b.having){check(b.having,0,b.aggregation,nullptr);require(b.having->type.kind==TypeKind::Boolean,"native HAVING type");}
-        allow_series=b.project_set && unsigned(b.project_set->phase)<=unsigned(NativeQueryProjectSetPhase::BeforeWindow);
+        allow_series=bool(b.project_set);series_phase=1;
         for(const auto &window:b.windows) {
             const bool rank=window.function=="row_number" || window.function=="rank" || window.function=="dense_rank";
             const bool fractional=window.function=="percent_rank" || window.function=="cume_dist";
@@ -591,10 +602,10 @@ void validate_native_composition(const NativeQuery &p) {
             }
         }
         in_slice=false;
-        allow_windows=true;allow_series=bool(b.project_set);
+        allow_windows=true;allow_series=bool(b.project_set);series_phase=3;
         for(const auto &subquery:b.subqueries)if(subquery.test){predicate_subquery=&subquery;check(subquery.test,0,b.aggregation,nullptr);predicate_subquery=nullptr;}
         for(size_t i=0;i<b.projections.size();++i){const auto &o=b.projections[i];require(o.name==b.output_schema[i].name && o.expression && o.expression->type==b.output_schema[i].type,("native projection signature column="+std::to_string(i+1)+" expression="+(o.expression?type_sql(o.expression->type):"missing")+" output="+type_sql(b.output_schema[i].type)).c_str());check(o.expression,0,b.aggregation,nullptr);}
-        allow_series=b.project_set && b.project_set->phase!=NativeQueryProjectSetPhase::AfterOrder;
+        allow_series=bool(b.project_set);series_phase=2;
         for(const auto &o:b.order)check(o.expression,0,b.aggregation,nullptr);
         for(const auto &e:b.distinct_on)check(e,0,b.aggregation,nullptr);
     }
@@ -638,6 +649,8 @@ std::string encode_native_composition(const NativeQuery &p) {
         {out<<"subqueries "<<b.parent<<' '<<b.subqueries.size()<<'\n';for(const auto &subquery:b.subqueries){out<<"subquery "<<unsigned(subquery.kind)<<' '<<subquery.query<<' '<<bool(subquery.test)<<'\n';if(subquery.test)expression(out,subquery.test);}}
         {out<<"project_set "<<bool(b.project_set)<<'\n';if(b.project_set){out<<"phase "<<unsigned(b.project_set->phase)<<'\n';generator_tree(out,b.project_set->generator);}}
         {out<<"additional_generators "<<(b.project_set?b.project_set->additional_generators.size():0)<<'\n';if(b.project_set)for(const auto &g:b.project_set->additional_generators)generator_tree(out,g);}
+        out<<"additional_project_sets "<<b.additional_project_sets.size()<<'\n';
+        for(const auto &set:b.additional_project_sets){out<<"phase "<<unsigned(set.phase)<<'\n';generator_tree(out,set.generator);out<<"additional_generators "<<set.additional_generators.size()<<'\n';for(const auto &g:set.additional_generators)generator_tree(out,g);}
         out<<"with_ties "<<b.with_ties<<'\n';
         out<<"recursive "<<b.recursive<<'\n';
         out<<"projections "<<b.projections.size()<<'\n';for(const auto &o:b.projections){out<<"projection "<<std::quoted(o.name)<<'\n';expression(out,o.expression);}
@@ -663,6 +676,7 @@ NativeQuery decode_native_composition(const std::string &wire,bool analysis_only
         {r.tag("subqueries");b.parent=r.number(128);n=r.number(10000);for(uint32_t j=0;j<n;++j){NativeQuerySubquery subquery;r.tag("subquery");subquery.kind=static_cast<NativeQuerySubqueryKind>(r.number(3));subquery.query=r.number(128);if(r.number(1))subquery.test=r.expression();b.subqueries.push_back(std::move(subquery));}}
         {r.tag("project_set");if(r.number(1)){NativeQueryProjectSet set;r.tag("phase");set.phase=static_cast<NativeQueryProjectSetPhase>(r.number(3));set.generator=r.generator();b.project_set=std::move(set);}}
         {r.tag("additional_generators");auto extra=r.number(31);require(!extra || bool(b.project_set),"parallel generators without ProjectSet");for(uint32_t i=0;i<extra;++i)b.project_set->additional_generators.push_back(r.generator());}
+        {r.tag("additional_project_sets");auto layers=r.number(31);for(uint32_t layer=0;layer<layers;++layer){NativeQueryProjectSet set;r.tag("phase");set.phase=static_cast<NativeQueryProjectSetPhase>(r.number(3));set.generator=r.generator();r.tag("additional_generators");auto extra=r.number(31);for(uint32_t slot=0;slot<extra;++slot)set.additional_generators.push_back(r.generator());b.additional_project_sets.push_back(std::move(set));}}
         {r.tag("with_ties");b.with_ties=r.number(1);}
         {r.tag("recursive");b.recursive=r.number(1);}
         r.tag("projections");n=r.number(10000);for(uint32_t j=0;j<n;++j){r.tag("projection");auto name=r.text();b.projections.push_back({name,r.expression()});}p.native_blocks.push_back(std::move(b));

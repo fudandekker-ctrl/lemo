@@ -1,4 +1,5 @@
 #pragma once
+#include <stdexcept>
 #include "lemo/plan/logical.hpp"
 #include "lemo/common/calendar_offset.hpp"
 namespace lemo {
@@ -98,6 +99,25 @@ struct NativeQueryBlock {
     uint32_t parent = 0; // Lexical query scope, zero at the root.
     std::vector<NativeQuerySubquery> subqueries;
     std::optional<NativeQueryProjectSet> project_set;
+    std::vector<NativeQueryProjectSet> additional_project_sets;
+    size_t project_set_size() const {return project_set?1+additional_project_sets.size():0;}
+    const NativeQueryProjectSet &project_set_at(size_t index) const {
+        return index?additional_project_sets.at(index-1):project_set.value();
+    }
+    size_t series_size() const {
+        size_t count=0;for(size_t i=0;i<project_set_size();++i)count+=project_set_at(i).size();return count;
+    }
+    const NativeQueryGenerator &series_at(size_t index) const {
+        for(size_t i=0;i<project_set_size();++i){const auto &set=project_set_at(i);if(index<set.size())return set.at(index);index-=set.size();}
+        throw std::out_of_range("native series slot");
+    }
+    NativeQueryProjectSetPhase series_phase(size_t index) const {
+        for(size_t i=0;i<project_set_size();++i){const auto &set=project_set_at(i);if(index<set.size())return set.phase;index-=set.size();}
+        throw std::out_of_range("native series slot");
+    }
+    bool has_project_set_phase(NativeQueryProjectSetPhase phase) const {
+        for(size_t i=0;i<project_set_size();++i)if(project_set_at(i).phase==phase)return true;return false;
+    }
     bool with_ties = false; // Query23: FETCH boundary peers after complete ORDER domain.
     Expression limit_expression, offset_expression; // v25: alternative to each frozen count, never a second authority.
     bool recursive = false; // v26: UNION anchor/term with one symbolic self-reference.

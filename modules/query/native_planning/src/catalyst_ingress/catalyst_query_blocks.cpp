@@ -185,7 +185,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
         require(inputs.size()==block.inputs.size(),"Catalyst ingress join root does not cover all inputs");
     }
     if (block.filter) { auto filter=scalar(block.filter,root->output());require(filter->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress filter is not BOOLEAN");root=c::NodeFactory<c::Filter>::make(access, filter,root); }
-    if(block.project_set && block.project_set->phase==NativeQueryProjectSetPhase::BeforeGroup)root=project_set(*block.project_set,root);
+    for(size_t layer=0;layer<block.project_set_size();++layer)if(block.project_set_at(layer).phase==NativeQueryProjectSetPhase::BeforeGroup)root=project_set(block.project_set_at(layer),root);
     if (block.aggregation) root=aggregate(block,root);
     if (block.having) {
         // PG has already placed aggregate references in bound result slots.
@@ -194,10 +194,10 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
         require(condition->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress HAVING condition is not BOOLEAN");
         root=c::NodeFactory<c::Filter>::make(access,std::move(condition),root);
     }
-    if(block.project_set && block.project_set->phase==NativeQueryProjectSetPhase::BeforeWindow)root=project_set(*block.project_set,root);
+    for(size_t layer=0;layer<block.project_set_size();++layer)if(block.project_set_at(layer).phase==NativeQueryProjectSetPhase::BeforeWindow)root=project_set(block.project_set_at(layer),root);
     if (!block.windows.empty()) root=window(block,root);
-    if(block.project_set && block.project_set->phase==NativeQueryProjectSetPhase::AfterWindow)root=project_set(*block.project_set,root);
-    const bool after_order=block.project_set && block.project_set->phase==NativeQueryProjectSetPhase::AfterOrder;
+    for(size_t layer=0;layer<block.project_set_size();++layer)if(block.project_set_at(layer).phase==NativeQueryProjectSetPhase::AfterWindow)root=project_set(block.project_set_at(layer),root);
+    const bool after_order=block.has_project_set_phase(NativeQueryProjectSetPhase::AfterOrder);
     if(after_order)root=ordered_project_set(block,root);
     std::vector<execution::PlanningBorrow<const c::NamedExpression>> projections;
     require(block.projections.size()==block.output_schema.size(),"Catalyst ingress output arity mismatch");
@@ -223,7 +223,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
 c::LogicalPlan::Ptr Builder::project_set(const NativeQueryProjectSet &set,const c::LogicalPlan::Ptr &child) {
     auto access=execution::CurrentAccess::get();
     if(!set.additional_generators.empty())return parallel_project_set(set,child);
-    require(series_slots_.empty() && !set.generator.ordinality,"Catalyst ingress ProjectSet requires one non-ordinal series per owner");
+    require(!set.generator.ordinality,"Catalyst ingress ProjectSet requires a non-ordinal series");
     const auto input=child->output();CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
     c::Expression::Children arguments;
     for(const auto &descriptor:{set.generator.start,set.generator.end,set.generator.step}) {
@@ -240,22 +240,22 @@ c::LogicalPlan::Ptr Builder::project_set(const NativeQueryProjectSet &set,const 
     consume_entries(3);
     c::LogicalPlan::Ptr result=c::NodeFactory<c::Generate>::make(access,generator,std::vector<int32_t>{},false,
         std::optional<std::string>{},c::LogicalPlan::Attributes{generated},child);
-    series_slots_={generated};
+    c::AttributePtr output=generated;
     if(set.generator.type==DataType{TypeKind::Integer}) {
         const auto converted=CatalystExpressionCompiler(connection_,c::AttributeSeq(result->output())).bind_cast(
             c::NodeFactory<c::Cast>::make(access,generated,d::LogicalType::INTEGER));
         const auto alias=c::NodeFactory<c::Alias>::make(access,converted,"__native_series_integer");
         c::Project::ProjectList outputs(input.begin(),input.end());outputs.push_back(alias);
-        consume_entries(3);result=c::NodeFactory<c::Project>::make(access,std::move(outputs),result);series_slots_={alias->to_attribute()};
+        consume_entries(3);result=c::NodeFactory<c::Project>::make(access,std::move(outputs),result);output=alias->to_attribute();
     } else require(set.generator.type==DataType{TypeKind::BigInt},"Catalyst ingress ProjectSet result domain");
+    series_slots_.push_back(output);
     return result;
 }
 
 c::LogicalPlan::Ptr Builder::parallel_project_set(const NativeQueryProjectSet &set,const c::LogicalPlan::Ptr &child) {
     auto access=execution::CurrentAccess::get();
-    require(series_slots_.empty(),"Catalyst parallel ProjectSet already expanded");
     const auto input=child->output();const auto zipped=parallel_integer_series(set,input,false);
-    series_slots_=zipped->output();
+    const auto outputs=zipped->output();series_slots_.insert(series_slots_.end(),outputs.begin(),outputs.end());
     auto eligible=input;for(const auto &scope:outer_)eligible.insert(eligible.end(),scope.visible.begin(),scope.visible.end());
     const auto captures=native_read_detail::lateral_captures(zipped,eligible,input);
     consume_entries(3);
@@ -337,7 +337,9 @@ c::LogicalPlan::Ptr Builder::ordered_project_set(const NativeQueryBlock &block,c
     const auto identity=c::NodeFactory<c::Project>::make(access,c::Project::ProjectList(fields.begin(),fields.end()),seed);
     NativeQueryBlock before;before.order=block.order;before.distinct_on=block.distinct_on;
     consume_entries(2);
-    return project_set(*block.project_set,terminal(before,identity));
+    auto result=terminal(before,identity);
+    for(size_t layer=0;layer<block.project_set_size();++layer)if(block.project_set_at(layer).phase==NativeQueryProjectSetPhase::AfterOrder)result=project_set(block.project_set_at(layer),result);
+    return result;
 }
 
 c::LogicalPlan::Ptr Builder::materialized_input(const NativeQuery &query,uint32_t id) {

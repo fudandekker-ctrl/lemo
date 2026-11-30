@@ -7912,6 +7912,27 @@ void parallel_ordinal_input_lp_ingress(d::Connection &connection) {
         rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},lateral?"unlowered LateralJoin":"unlowered Generate");
     }
 }
+void layered_project_set_lp_ingress(d::Connection &connection) {
+    using Phase=NativeQueryProjectSetPhase;
+    for(bool parallel:{false,true})for(auto type:{DataType{TypeKind::Integer},DataType{TypeKind::BigInt}}){
+        auto query=test::layered_project_set_query_fixture(parallel,type);
+        auto plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(query)));
+        check(plan->resolved() && plan->output().size()==size_t(parallel?2:1),"layered public projection resolves real generated fields");
+        execution::PlanningBorrow<const c::Generate> outer;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto value=planning_cast<const c::Generate>(node))if(value->child()->exists([](const auto &child){return bool(planning_cast<const c::Generate>(child)) || bool(planning_cast<const c::LateralJoin>(child));}))outer=value;});
+        check(bool(outer),"nested SRF has an outer Generate consuming the prior Generate/zip row domain");
+        check(outer->generator()->references().subset_of(outer->child()->output_set()),"outer controls bind only actual preceding fields");
+        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered");
+    }
+    for(auto phase:{Phase::BeforeWindow,Phase::AfterWindow,Phase::AfterOrder}){
+        auto grouped=test::layered_project_set_query_fixture(false,{TypeKind::BigInt},Phase::BeforeGroup,phase);
+        auto &block=grouped.native_blocks[0];block.aggregation=true;block.groups={block.additional_project_sets[0].generator.end};
+        if(phase==Phase::AfterOrder)block.order={{block.groups[0],false,false}};
+        check(admitted_scalar_query(connection,grouped)->resolved(),"later SRF reads the real surviving group key");
+        auto lost=grouped;lost.native_blocks[0].groups={integer_expression(7)};
+        rejects([&]{(void)build_catalyst_query(connection,lost);},"actual input scope");
+    }
+}
 void parallel_project_set_lp_ingress(d::Connection &connection) {
     for(auto phase:{NativeQueryProjectSetPhase::BeforeGroup,NativeQueryProjectSetPhase::BeforeWindow,NativeQueryProjectSetPhase::AfterWindow,NativeQueryProjectSetPhase::AfterOrder}) {
         auto query=test::parallel_project_set_query_fixture(phase);
@@ -8272,7 +8293,7 @@ int main(int argc,char **argv) {
             range_expression_lp_construction(connection);duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);total_leaf_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);interval_extract_lp_binding(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
-                {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"row_project_set_lp_ingress",row_project_set_lp_ingress},{"ordinal_lateral_lp_ingress",ordinal_lateral_lp_ingress},{"parallel_project_set_lp_ingress",parallel_project_set_lp_ingress},{"parallel_ordinal_input_lp_ingress",parallel_ordinal_input_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
+                {"integer_series_generator_lp_contract",integer_series_generator_lp_contract},{"project_set_lp_ingress",project_set_lp_ingress},{"row_project_set_lp_ingress",row_project_set_lp_ingress},{"ordinal_lateral_lp_ingress",ordinal_lateral_lp_ingress},{"layered_project_set_lp_ingress",layered_project_set_lp_ingress},{"parallel_project_set_lp_ingress",parallel_project_set_lp_ingress},{"parallel_ordinal_input_lp_ingress",parallel_ordinal_input_lp_ingress},{"grouping_lp_ingress",grouping_lp_ingress},{"values_lp_ingress",values_lp_ingress},{"zero_column_project",zero_column_project},{"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
                 {"materialized_cte_lp_ingress",materialized_cte_lp_ingress},{"recursive_cte_lp_ingress",recursive_cte_lp_ingress},{"sample_lp_ingress",sample_lp_ingress},{"selection_lp_ingress",selection_lp_ingress},{"terminal_clauses",terminal_clauses},{"frozen_slice_counts",frozen_slice_counts},{"expression_slice_counts",expression_slice_counts},{"arithmetic_terminal_order",arithmetic_terminal_order},
                 {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
                 {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
