@@ -489,7 +489,7 @@ d::unique_ptr<d::ParsedExpression> bind_public_sum_projection(
 // LP gate; no zip evaluator or eager scalar LIST is installed here.
 d::unique_ptr<d::QueryNode> streaming_project_set(d::Connection &connection,d::unique_ptr<d::QueryNode> input,
         const std::vector<std::string> &columns,const NativeQueryProjectSet &set,const std::string &input_alias,
-        const std::string &prefix,const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &argument) {
+        const std::string &prefix,const std::function<d::unique_ptr<d::ParsedExpression>(const Expression &)> &argument,bool expose_ordinal=false) {
     if(set.additional_generators.empty())return streaming_series(connection,std::move(input),columns,set.generator,input_alias,prefix,argument,!native_generator_has_row_arguments(set.generator));
     const std::string position="__cspark_parallel_ordinal";d::unique_ptr<d::TableRef> rhs;std::string rhs_alias;
     const auto column=[](const std::string &name,const std::string &alias){return d::make_uniq<d::ColumnRefExpression>(d::Identifier(name),d::Identifier(alias));};
@@ -513,6 +513,7 @@ d::unique_ptr<d::QueryNode> streaming_project_set(d::Connection &connection,d::u
     auto output=d::make_uniq<d::SelectNode>();output->from_table=std::move(join);
     for(const auto &name:columns){auto value=column(name,input_alias);value->SetAlias(d::Identifier(name));output->select_list.push_back(std::move(value));}
     for(size_t slot=0;slot<set.size();++slot){auto value=column(series_column(slot),rhs_alias);value->SetAlias(d::Identifier(series_column(slot)));output->select_list.push_back(std::move(value));}
+    if(expose_ordinal){auto ordinal=column(position,rhs_alias);ordinal->SetAlias(d::Identifier("__cspark_series_ordinal"));output->select_list.push_back(std::move(ordinal));}
     return std::move(output);
 }
 
@@ -686,15 +687,22 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     auto table=d::make_uniq<d::BaseTableRef>();table->SetTable(d::Identifier(cte_name(input.loop)));ref=std::move(table);
                 } else if(input.kind==NativeQueryInputKind::IntegerSeries) {
                     require(input.generator.has_value(),"missing native input generator");
-                    require(!input.lateral || query.native_analysis_only,"native ordinal LATERAL TABLE path is analysis-only until standard LP lowering is qualified");
+                    require((!input.lateral && input.additional_generators.empty()) || query.native_analysis_only,"native ordinal LATERAL/parallel TABLE path is analysis-only until standard LP lowering is qualified");
                     auto seed=d::make_uniq<d::SelectNode>();seed->from_table=d::make_uniq<d::EmptyTableRef>();
                     auto unit=d::ConstantExpression::Integer(1);unit->SetAlias(d::Identifier("__cspark_ordinal_seed"));seed->select_list.push_back(std::move(unit));
                     // A real payload keeps the row domain during metadata binding.
                     // This is not execution qualification of a prunable unit field.
                     const std::vector<std::string> payload=input.lateral?std::vector<std::string>{"__cspark_ordinal_seed"}:std::vector<std::string>{};
-                    auto statement=d::make_uniq<d::SelectStatement>();statement->node=streaming_series(connection,std::move(seed),payload,*input.generator,
+                    auto statement=d::make_uniq<d::SelectStatement>();
+                    if(input.additional_generators.empty())statement->node=streaming_series(connection,std::move(seed),payload,*input.generator,
                         "__cspark_generator_input_"+std::to_string(id)+"_"+std::to_string(i+1),"__cspark_generator_"+std::to_string(id)+"_"+std::to_string(i+1),
                         [&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);},!input.lateral,!input.lateral);
+                    else{
+                        NativeQueryProjectSet set{*input.generator,NativeQueryProjectSetPhase::AfterWindow,input.additional_generators};
+                        statement->node=streaming_project_set(connection,std::move(seed),{},set,
+                            "__cspark_generator_input_"+std::to_string(id)+"_"+std::to_string(i+1),"__cspark_generator_"+std::to_string(id)+"_"+std::to_string(i+1),
+                            [&](const Expression &value){return expression(value,false,&block.windows,&block.aggregates,true,&scope);},true);
+                    }
                     ref=d::make_uniq<d::SubqueryRef>(std::move(statement));
                 } else if(input.kind==NativeQueryInputKind::Values) {
                     auto values=d::make_uniq<d::ExpressionListRef>();
@@ -824,7 +832,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                 collect_block=[&](uint32_t owner){
                     if(!scanned_blocks.insert(owner).second)return;const auto &definition=query.native_blocks.at(owner-1);
                     if(definition.left)collect_block(definition.left);if(definition.right)collect_block(definition.right);
-                    for(const auto &input:definition.inputs){if(input.query)collect_block(input.query);for(const auto &row:input.rows)for(const auto &cell:row)collect(cell,owner);}
+                    for(const auto &input:definition.inputs){if(input.query)collect_block(input.query);for(const auto &row:input.rows)for(const auto &cell:row)collect(cell,owner);if(input.generator)for(size_t slot=0;slot<input.series_size();++slot){const auto &g=input.series_at(slot);for(const auto &arg:{g.start,g.end,g.step})collect(arg,owner);}}
                     for(const auto &join:definition.joins)collect(join.condition,owner);collect(definition.filter,owner);collect(definition.having,owner);
                     for(const auto &group:definition.groups)collect(group,owner);for(const auto &output:definition.projections)collect(output.expression,owner);
                     for(const auto &order:definition.order)collect(order.expression,owner);for(const auto &key:definition.distinct_on)collect(key,owner);

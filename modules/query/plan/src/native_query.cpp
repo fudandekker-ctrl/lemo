@@ -10,7 +10,7 @@ namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::invalid_argument(message); }
 void validate_execution_purpose(const NativeQuery &query) {
     require(!query.native_analysis_only, "executable native query required");
-    require(query.native_query_version >= 9 && query.native_query_version <= 30,
+    require(query.native_query_version >= 9 && query.native_query_version <= 31,
             "native query version");
 }
 }
@@ -32,7 +32,7 @@ NativeQuery decode_native_query(const std::string &wire) {
     std::istringstream in(wire);
     std::string magic, version;
     require(bool(in >> magic >> version) && magic == "LEMO_NATIVE_QUERY", "native query envelope required");
-    const auto number = wire_text::integer(version, 30);
+    const auto number = wire_text::integer(version, 31);
     require(number >= 9, "retired native query version");
     const auto payload = wire_text::quoted(in);
     wire_text::finish(in);

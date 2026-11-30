@@ -66,6 +66,9 @@ struct NativeQueryInput {
     bool lateral = false; // v24 derived / v29 ordinal series: capture its legal left prefix.
     uint32_t loop = 0; // v26: symbolic recursive UNION owner, never a query edge.
     std::optional<NativeQuerySample> sample; // v27: fixed row BERNOULLI over this base occurrence.
+    std::vector<NativeQueryGenerator> additional_generators; // v31: raw multi-function input with one public ordinal.
+    size_t series_size() const {return generator?1+additional_generators.size():0;}
+    const NativeQueryGenerator &series_at(size_t index) const {return index?additional_generators.at(index-1):generator.value();}
 };
 enum class NativeQuerySubqueryKind { Scalar, Exists, Any, All };
 struct NativeQuerySubquery {

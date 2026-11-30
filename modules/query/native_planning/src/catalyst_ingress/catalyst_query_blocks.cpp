@@ -93,7 +93,11 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
         } else if (input.kind==NativeQueryInputKind::Values) {
             child=values(input);
         } else if (input.kind==NativeQueryInputKind::IntegerSeries) {
-            child=input.lateral?lateral_ordinal_series(input,prefix):integer_series(input);
+            if(!input.additional_generators.empty()){
+                NativeQueryProjectSet set{*input.generator,NativeQueryProjectSetPhase::AfterWindow,input.additional_generators};
+                set.generator.ordinality=false; // The raw input owns the one combined public ordinal.
+                child=parallel_integer_series(set,input.lateral?prefix:c::LogicalPlan::Attributes{},true,&input.schema);
+            }else child=input.lateral?lateral_ordinal_series(input,prefix):integer_series(input);
         } else if (input.query) {
             require(!input.source && input.query<id,"Catalyst ingress derived input must precede its owner");
             // No name lookup or parent-scope reuse: the child allocates its
@@ -249,8 +253,20 @@ c::LogicalPlan::Ptr Builder::project_set(const NativeQueryProjectSet &set,const 
 
 c::LogicalPlan::Ptr Builder::parallel_project_set(const NativeQueryProjectSet &set,const c::LogicalPlan::Ptr &child) {
     auto access=execution::CurrentAccess::get();
-    require(series_slots_.empty() && set.size()>1 && set.size()<=32,"Catalyst parallel ProjectSet dimensions");
-    const auto input=child->output();CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
+    require(series_slots_.empty(),"Catalyst parallel ProjectSet already expanded");
+    const auto input=child->output();const auto zipped=parallel_integer_series(set,input,false);
+    series_slots_=zipped->output();
+    auto eligible=input;for(const auto &scope:outer_)eligible.insert(eligible.end(),scope.visible.begin(),scope.visible.end());
+    const auto captures=native_read_detail::lateral_captures(zipped,eligible,input);
+    consume_entries(3);
+    return c::NodeFactory<c::LateralJoin>::make(access,child,c::NodeFactory<c::LateralSubquery>::make(access,zipped,captures),c::JoinType::parse("inner"),std::optional<c::Expression::Ptr>{});
+}
+
+c::LogicalPlan::Ptr Builder::parallel_integer_series(const NativeQueryProjectSet &set,const c::LogicalPlan::Attributes &input,
+        bool expose_ordinal,const Schema *schema) {
+    auto access=execution::CurrentAccess::get();
+    require(set.size()>1 && set.size()<=32 && (!schema || schema->size()==set.size()+size_t(expose_ordinal)),"Catalyst parallel integer input dimensions");
+    CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
     c::LogicalPlan::Ptr zipped;c::Expression::Ptr ordinal;
     c::LogicalPlan::Attributes values;
     for(size_t slot=0;slot<set.size();++slot) {
@@ -292,13 +308,11 @@ c::LogicalPlan::Ptr Builder::parallel_project_set(const NativeQueryProjectSet &s
     c::Project::ProjectList outputs;
     for(size_t slot=0;slot<values.size();++slot){c::Expression::Ptr value=values[slot];
         if(set.at(slot).type==DataType{TypeKind::Integer})value=CatalystExpressionCompiler(connection_,c::AttributeSeq(zipped->output())).bind_cast(c::NodeFactory<c::Cast>::make(access,value,d::LogicalType::INTEGER));
-        const auto alias=c::NodeFactory<c::Alias>::make(access,value,"__native_parallel_result_"+std::to_string(slot));outputs.push_back(alias);series_slots_.push_back(alias->to_attribute());consume_entries(3);
+        const auto alias=c::NodeFactory<c::Alias>::make(access,value,schema?schema->at(slot).name:"__native_parallel_result_"+std::to_string(slot));outputs.push_back(alias);consume_entries(3);
     }
+    if(expose_ordinal){outputs.push_back(c::NodeFactory<c::Alias>::make(access,ordinal,schema?schema->back().name:"__native_parallel_ordinal"));consume_entries(1);}
     zipped=c::NodeFactory<c::Project>::make(access,std::move(outputs),zipped);
-    auto eligible=input;for(const auto &scope:outer_)eligible.insert(eligible.end(),scope.visible.begin(),scope.visible.end());
-    const auto captures=native_read_detail::lateral_captures(zipped,eligible,input);
-    consume_entries(3);
-    return c::NodeFactory<c::LateralJoin>::make(access,child,c::NodeFactory<c::LateralSubquery>::make(access,zipped,captures),c::JoinType::parse("inner"),std::optional<c::Expression::Ptr>{});
+    return zipped;
 }
 
 c::LogicalPlan::Ptr Builder::ordered_project_set(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {

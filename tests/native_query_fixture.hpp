@@ -62,6 +62,16 @@ inline NativeQuery ordinal_lateral_query_fixture(bool left=false,DataType type={
     for(const auto &field:input.schema){auto column=std::make_shared<BoundExpression>(*bind_column(2,"g",input.schema,field.name));column->nullable=left;block.projections.push_back({field.name,column});auto output=field;output.id=block.output_schema.size()+1;output.nullable=left;block.output_schema.push_back(output);}
     return query;
 }
+inline NativeQuery parallel_ordinal_input_query_fixture(bool left=false,bool lateral=true) {
+    auto query=ordinal_lateral_query_fixture(left,{TypeKind::Integer});query.native_query_version=31;
+    auto &block=query.native_blocks[0];auto &input=block.inputs[1];input.lateral=lateral;
+    if(!lateral){auto end=std::make_shared<BoundExpression>(*integer_expression(2));end->type={TypeKind::Integer};input.generator->end=end;}
+    input.additional_generators={{{TypeKind::BigInt},integer_expression(10),integer_expression(12),integer_expression(1),false},{{TypeKind::BigInt},integer_expression(100),integer_expression(103),integer_expression(1),false}};
+    input.schema={{1,"v",{TypeKind::Integer},true},{2,"w",{TypeKind::BigInt},true},{3,"z",{TypeKind::BigInt},true},{4,"n",{TypeKind::BigInt},false}};
+    block.projections.resize(1);block.output_schema.resize(1);
+    for(const auto &field:input.schema){auto column=std::make_shared<BoundExpression>(*bind_column(2,"g",input.schema,field.name));column->nullable=field.nullable || left;block.projections.push_back({field.name,column});auto output=field;output.id=block.output_schema.size()+1;output.nullable=column->nullable;block.output_schema.push_back(output);}
+    return query;
+}
 // Typed query data only. All binding, validation and planning use production APIs.
 inline Expression query_column(const NativeQuery &query, uint32_t input, const std::string &name) {
     const auto &source=query.native_blocks.at(0).inputs.at(input-1);

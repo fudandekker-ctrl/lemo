@@ -14,7 +14,7 @@
 
 ## 查询编码
 
-NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v30。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
+NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询块结构的 native v9–v31。v1–v8 解码明确拒绝；查询块统一交原生 Binder。具体表达与功能准入以代码校验和[能力矩阵](../../development/capabilities.md)为准。
 
 结果 Schema 唯一由 `native_blocks[native_root - 1].output_schema` 拥有；全局来源描述不另存副本。现有校验继续要求根身份、块内投影、Schema 和类型相符。编译与 Statement 读取同一根签名，不提供旧顶层结果 Schema 回退；现有文本/Protobuf 载荷和版本不变，因为编码原本只保存块内 Schema。
 
@@ -23,6 +23,28 @@ NativeQuery 使用 `LEMO_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查询
 文本读写上限 4 MiB；RPC 与 PG C ABI 使用更窄的 512 KiB 预算。native 版本、内层版本、结果 Schema 和作用域必须相互一致；分析模板不能作为执行查询。旧 `LEMO_BOUND_PLAN`、native v1 的历史包装以及分析 magic 均不能通过生产查询解码入口。
 
 网络 `NativeQuery` 消息仅包含独立 native payload，不保留旧图/线性字段，也不能混入 SourceBinding。内部协议要求匹配构建的 frontend/master，不提供旧查询消息与新消息混用的滚动兼容保证。
+
+<a id="v31-combined-input-ordinality"></a>
+### v31：多函数输入的统一 ordinality
+
+v31/composition 23 在每个 input 的既有 input_sample 及可选控制之后追加
+`input_additional_generators N`，随后依次携 N 个既有 generator 描述，N 为 0..31。
+至少一处 N>0 才选 v31；v9–v30 不写该字段，保原解释。该数组只允许 IntegerSeries
+且主 generator.ordinality=true，无 source/query，合计 2..32 个函数；额外项
+ordinality=false。此处主项的 ordinal 标记属于整个输入的公开统一序号。
+
+schema 前 N+1 列逐项匹配函数 INTEGER/BIGINT 类型并允许 NULL padding，末列为
+非 NULL BIGINT 的真实 ordinal 事实。LP 合并表达式仍保标准 FullOuter/Coalesce 的
+保守 nullable 注释，不以改字段标记证明非 NULL。LATERAL 的全部参数只可取合法
+当前左前缀，非 lateral 只可用固定纯控制；祖先、自身/未来/非法 RIGHT/FULL 依赖
+和未准入参数拒绝。原单项 input、ProjectSet 描述及 marker 不变。
+
+PG ABI input 追加 additional_generators count / additional_generator pointer，需
+匹配的 frontend/master 构建。PG 保真实函数 RTE 与 funcordinality，不合成额外
+SQL 表达式。缓存签名逐项比较类型/模式/参数结构与顺序；值重绑沿原规则。
+标准 Generate/FullOuter/Coalesce 输出真实合并位置，过滤仍在编号外侧；原生 AST
+新路限分析，含固定非 lateral 多项也拒绝未资格执行，不扩 PP。接线和证据边界见
+[LP-BOUND-102](../planning-kernel.md#bound-rows-from-ordinality)。
 
 <a id="v30-parallel-projectset"></a>
 ### v30：同层同阶段并行整数 target SRF

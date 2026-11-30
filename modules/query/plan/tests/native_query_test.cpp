@@ -36,6 +36,19 @@ int main(){
             check(!decode_native_query(encode_native_query(unseeded)).native_blocks[0].inputs[0].sample->repeatable);
             auto method=wire;auto at=method.find("sample_method 1");check(at!=std::string::npos);method.replace(at,15,"sample_method 2");rejects([&]{decode_native_query(method);});
         }
+        for(bool left:{false,true})for(bool lateral:{false,true}) {
+            auto query=test::parallel_ordinal_input_query_fixture(left,lateral);const auto wire=encode_native_query(query);const auto decoded=decode_native_query(wire);
+            check(decoded.native_query_version==31 && decoded.native_blocks[0].inputs[1].series_size()==3 && encode_native_query(decoded)==wire);
+            auto old=query;old.native_query_version=30;rejects([&]{encode_native_query(old);});
+            auto mode=query;mode.native_blocks[0].inputs[1].generator->ordinality=false;rejects([&]{encode_native_query(mode);});
+            auto extra=query;extra.native_blocks[0].inputs[1].additional_generators[0].ordinality=true;rejects([&]{encode_native_query(extra);});
+            auto schema=query;schema.native_blocks[0].inputs[1].schema.back().nullable=true;rejects([&]{encode_native_query(schema);});
+            auto padding=query;padding.native_blocks[0].inputs[1].schema[1].nullable=false;rejects([&]{encode_native_query(padding);});
+            auto self=query;self.native_blocks[0].inputs[1].additional_generators[1].end=bind_column(2,"g",self.native_blocks[0].inputs[1].schema,"w");rejects([&]{encode_native_query(self);});
+            auto analysis=query;analysis.native_analysis_only=true;check(decode_native_analysis(encode_native_analysis({analysis})).query.native_query_version==31);
+            if(lateral){auto forward=query;forward.native_blocks[0].joins[0].source=2;forward.native_blocks[0].joins[1].source=1;rejects([&]{encode_native_query(forward);});
+                for(auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}){auto bad=query;bad.native_blocks[0].joins.back().kind=kind;rejects([&]{encode_native_query(bad);});}}
+        }
         for(auto phase:{NativeQueryProjectSetPhase::BeforeGroup,NativeQueryProjectSetPhase::BeforeWindow,NativeQueryProjectSetPhase::AfterWindow,NativeQueryProjectSetPhase::AfterOrder}) {
             auto query=test::row_project_set_query_fixture(phase);const auto wire=encode_native_query(query);
             const auto decoded=decode_native_query(wire);check(decoded.native_query_version==28 && encode_native_query(decoded)==wire && native_generator_has_row_arguments(decoded.native_blocks[0].project_set->generator));

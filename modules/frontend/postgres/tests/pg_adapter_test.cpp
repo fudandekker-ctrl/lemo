@@ -768,6 +768,26 @@ int main(){
             extra.ordinality=1;Handle ordinal(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!ordinal,"target parallel ordinal mode accepted");extra.ordinality=0;
             set.additional_generator=nullptr;Handle missing(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!missing,"parallel ABI missing array accepted");
         }
+        {
+            LemoPgExpr one{LEMO_PG_INTEGER,5,0,0,0,"1",nullptr},two{LEMO_PG_INTEGER,5,0,0,0,"2",nullptr};
+            LemoPgExpr ten{LEMO_PG_INTEGER,0,0,0,0,"10",nullptr},end{LEMO_PG_INTEGER,0,0,0,0,"12",nullptr},step{LEMO_PG_INTEGER,0,0,0,0,"1",nullptr};
+            LemoPgNativeGenerator primary{5,&one,&two,&one,1},extra[]={{0,&ten,&end,&step,0},{0,&ten,&end,&step,0}};
+            LemoPgField fields[]={{1,5,0,0,1,"v"},{2,0,0,0,1,"w"},{3,0,0,0,1,"z"},{4,0,0,0,0,"n"}};
+            LemoPgNativeInput input{};input.kind=2;input.alias="g";input.fields=4;input.schema=fields;input.generator=&primary;input.additional_generators=2;input.additional_generator=extra;
+            LemoPgExpr values[]={{LEMO_PG_COLUMN,5,1,1,0,nullptr,nullptr},{LEMO_PG_COLUMN,0,1,2,0,nullptr,nullptr},{LEMO_PG_COLUMN,0,1,3,0,nullptr,nullptr},{LEMO_PG_COLUMN,0,1,4,0,nullptr,nullptr}};
+            LemoPgOutput outputs[]={{"v",&values[0]},{"w",&values[1]},{"z",&values[2]},{"n",&values[3]}};LemoPgNativeJoin leaf{};leaf.source=1;
+            LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=4;block.schema=fields;block.target=outputs;
+            LemoPgQuery query{};query.native_binder_types=1;query.native_blocks=query.native_root=1;query.native_block=&block;
+            Handle adapted(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(adapted),error.message);const std::string wire=lemo_pg_plan_wire(adapted.get());
+            const auto decoded=decode_native_query(wire);check(decoded.native_query_version==31 && decoded.native_blocks[0].inputs[0].series_size()==3,"combined ordinal ABI lost its ordered function list");
+            end.value="14";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(wire.c_str(),rebound.get(),&error),"combined ordinal literal rebind changed signature");
+            const LemoPgExpr *cast_args[]={&end};LemoPgExpr cast{LEMO_PG_CAST,0,0,0,1,nullptr,cast_args};
+            extra[1].end=&cast;Handle structure(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(structure) && !lemo_pg_native_signature(wire.c_str(),structure.get(),&error),"secondary ordinal input structure changed signature silently");extra[1].end=&end;
+            input.additional_generator=nullptr;Handle missing(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!missing,"missing ordinal input array accepted");input.additional_generator=extra;
+            extra[1].ordinality=1;Handle bad_mode(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!bad_mode,"secondary public ordinal accepted");extra[1].ordinality=0;
+            fields[3].nullable=1;Handle bad_schema(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!bad_schema,"nullable declared input ordinal accepted");fields[3].nullable=0;
+            primary=extra[0];primary.ordinality=1;fields[0].type=0;values[0].type=0;Handle changed(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(changed) && !lemo_pg_native_signature(wire.c_str(),changed.get(),&error),"combined ordinal function type changed cache signature silently");
+        }
         LemoPgExpr count_reference{};count_reference.kind=LEMO_PG_NATIVE_AGGREGATE;count_reference.type=0;count_reference.slot=1;
         LemoPgNativeAggregate count{};count.function="count_star";count.type=0;
         LemoPgOutput grouped_output[]={{"n",&count_reference},{"id",&id}};

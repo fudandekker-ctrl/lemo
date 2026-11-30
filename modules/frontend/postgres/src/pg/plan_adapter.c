@@ -768,11 +768,12 @@ static void native_series_query(RangeTblEntry *r) {
     if(functions<1 || functions>32)
         native_unsupported("unsupported_set_function","integer function input requires 1..32 generators");
     if(r->funcordinality) {
-        if(functions!=1)native_unsupported("unsupported_lateral_source","multiple function WITH ORDINALITY requires an owned combined ordinal");
-        FuncExpr *function=integer_series_call_mode(linitial_node(RangeTblFunction,r->functions),true);
-        if(!r->eref || list_length(r->eref->colnames)!=2)native_unsupported("unsupported_lateral_source","ordinal integer function requires two output columns");
-        native_ordinal_series_scope((Node *)function,NULL);
-        return; // Keep the real PG ordinality authority; v29 exports this input directly.
+        if(!r->eref || list_length(r->eref->colnames)!=functions+1)native_unsupported("unsupported_lateral_source","ordinal integer input output width");
+        ListCell *cell;foreach(cell,r->functions){
+            FuncExpr *function=integer_series_call_mode(lfirst_node(RangeTblFunction,cell),r->lateral);
+            if(r->lateral)native_ordinal_series_scope((Node *)function,NULL);
+        }
+        return; // Keep the real PG ordinality authority; v29/v31 export this input directly.
     }
     if(!r->eref || list_length(r->eref->colnames)!=functions)
         native_unsupported("unsupported_set_function","integer function input output width");
@@ -815,8 +816,9 @@ static QueryScope *query_scope(Query *query,QueryScope *parent,int depth) {
         if(r->rtekind==RTE_SUBQUERY)scope->children[index]=query_scope(r->subquery,scope,depth+1);
         else if(r->rtekind==RTE_CTE){QueryScope *owner=cte_scope(scope,r);if(r->self_reference)scope->recursive_input[index]=owner;else scope->children[index]=owner;}
         else if(r->rtekind==RTE_FUNCTION){
-            if(list_length(r->functions)!=1)lemo_pg_unsupported("ROWS FROM zip requires owned multi-generator semantics");
-            (void)integer_series_call_mode(linitial_node(RangeTblFunction,r->functions),r->lateral && r->funcordinality);
+            const int functions=list_length(r->functions);
+            if(functions<1 || functions>32 || (functions!=1 && !r->funcordinality))lemo_pg_unsupported("invalid raw integer function input");
+            ListCell *function;foreach(function,r->functions)(void)integer_series_call_mode(lfirst_node(RangeTblFunction,function),r->lateral && r->funcordinality);
         }else if(r->rtekind!=RTE_RELATION && r->rtekind!=RTE_JOIN && r->rtekind!=RTE_VALUES)lemo_pg_unsupported("unsupported query source kind");
     }
     return scope;
@@ -1684,7 +1686,19 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
         foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);++index;if(!context->relation_ids[index])continue;LemoPgNativeInput *a=&in[slot];a->alias=psprintf("s%u",slot+1);a->lateral=r->lateral;
             if(r->rtekind==RTE_RELATION){a->source=scope->relation_ids[index];LemoPgError error;void *binding=lemo_pg_binding(context->bindings[a->source-1],&error);if(!binding)lemo_pg_abi_error(&error);a->fields=lemo_pg_field_count(binding);LemoPgField *fields=palloc0(sizeof(*fields)*a->fields);for(uint32 j=0;j<a->fields;++j){if(!lemo_pg_field(binding,j,&fields[j]))lemo_pg_unsupported("native source field");fields[j].name=pstrdup(fields[j].name);}lemo_pg_plan_free(binding);a->schema=fields;native_sample_input(r,context,a);}
             else if(r->rtekind==RTE_VALUES)native_values_input(r,context,a);
-            else if(r->rtekind==RTE_FUNCTION){if(list_length(r->functions)!=1)native_unsupported("unsupported_source","ROWS FROM zip unsupported");FuncExpr *function=integer_series_call_mode(linitial_node(RangeTblFunction,r->functions),r->lateral && r->funcordinality);a->kind=2;a->generator=native_generator_value(function,context,r->funcordinality);a->fields=r->funcordinality?2:1;LemoPgField *fields=palloc0(sizeof(*fields)*a->fields);fields[0]=native_field(function->funcresulttype,-1,1,false);fields[0].nullable=0;if(r->funcordinality){fields[1]=native_field(INT8OID,-1,2,false);fields[1].nullable=0;}a->schema=fields;}
+            else if(r->rtekind==RTE_FUNCTION){
+                const uint32 functions=list_length(r->functions);ListCell *cell;uint32 index=0;
+                if(!functions || functions>32 || (functions>1 && !r->funcordinality))native_unsupported("unsupported_source","invalid raw ordinal function input");
+                a->kind=2;a->fields=functions+(r->funcordinality?1:0);a->additional_generators=functions-1;
+                LemoPgNativeGenerator *extra=palloc0(sizeof(*extra)*a->additional_generators);a->additional_generator=extra;
+                LemoPgField *fields=palloc0(sizeof(*fields)*a->fields);
+                foreach(cell,r->functions){FuncExpr *function=integer_series_call_mode(lfirst_node(RangeTblFunction,cell),r->lateral && r->funcordinality);
+                    LemoPgNativeGenerator *value=native_generator_value(function,context,!index && r->funcordinality);
+                    if(!index)a->generator=value;else extra[index-1]=*value;
+                    fields[index]=native_field(function->funcresulttype,-1,index+1,false);fields[index].nullable=functions>1;++index;
+                }
+                if(r->funcordinality){fields[functions]=native_field(INT8OID,-1,functions+1,false);fields[functions].nullable=0;}a->schema=fields;
+            }
 
             else if(scope->recursive_input[index]) {
                 a->kind=3;a->fields=list_length(r->coltypes);LemoPgField *fields=palloc0(sizeof(*fields)*a->fields);

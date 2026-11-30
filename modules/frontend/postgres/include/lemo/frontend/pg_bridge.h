@@ -64,6 +64,8 @@ typedef struct LemoPgNativeInput {
     uint32_t lateral; /* Derived query or v29 ordinal series; legal left prefix. */
     uint32_t loop; /* v26 symbolic recursive UNION block ID, input kind 3. */
     const LemoPgNativeSample *sample; /* v27, base occurrence only. */
+    uint32_t additional_generators; /* v31: raw parallel input, combined public ordinal. */
+    const LemoPgNativeGenerator *additional_generator;
 } LemoPgNativeInput;
 typedef struct LemoPgCalendarOffset LemoPgCalendarOffset;
 typedef struct LemoPgNativeWindow {
