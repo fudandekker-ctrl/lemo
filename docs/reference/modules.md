@@ -1479,3 +1479,5 @@ StagingTableCatalog 默认重载实现 `catalyst/catalog/staging_table_catalog.c
 
 
 `execution/datasources/v2/show_tables_extended_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，消费原 TableCatalog/CatalogPlugin 与 V2/LeafExecNode，四字段中 pattern 为 String；private helper 的 catalogName/connector Identifier/Table 只为临时参数，不新增详情存储、分区/临时视图状态、模块、provider 或 JVM 依赖。定义与 run/getTableDetails mock 见 [ShowTablesExtended owner](spark-plan.md#show-tables-extended-definition)，源同文件分区 PP 不合并入此实现。
+
+`catalyst/connector/write/batch_write.hpp` 与 `writer_commit_message_array.hpp` 同归既有 Catalyst connector/write 层，前者为受管接口，后者仅为 transient runtime 消息数组引用，不存入规划图、不提供编码或新增模块依赖；见 [BatchWrite owner](catalyst-catalog.md#batch-write-definition)。DataWriterFactory 仅为名义前置声明，实际 writer/提交执行归后续已有执行接缝。

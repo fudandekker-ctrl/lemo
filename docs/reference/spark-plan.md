@@ -2959,3 +2959,12 @@ output 是唯一表达式参数，producedAttributes 为 outputSet，references 
 getTableDetails 的源顺序为 Catalog/Namespace/Table、按 external **键存在性**选择 Type、非 external 保留属性、脱敏且排除保留键并排序的普通属性、partition provider/quoted columns、schema.treeString。LinkedHashMap 插入顺序、属性的源拼接层次、空值标签规则及最终换行文本均未实现，不擅自整理成另一种展示格式。SupportsPartitionManagement 查询、SessionCatalog.listTempViews 及完整格式化接口也没有因私有签名存在而宣称接通。既有 describe/CLI 结果不是本 PP 的信息文本或临时视图列表。
 
 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)补准确双角色/唯一根/独立类型、pattern getter 的 String 类型、四字段独立键/clone/hash、原 namespace/空与星号区别、typed 输出改写保留 BOOLEAN、Session 非 key、默认属性和空/重复输出。root/nested/空 pattern 的多次精确 mock 与目录计数核对无 name/list/load，未消费 metadata stub 空列表证明结果。私有详情签名按固定源静态核查，不为测试开放访问后门。C++ 未编译/未运行；模板、GC、provider/详情/临时视图、SQL/策略/COMMAND 与 BoundCatalogManager 接线均未认证。同文件 ShowTablePartitionExec 及 ResolvedPartitionSpec/分区管理域仍在独立剩余范围，四个自定义 PP 和其他待决未改变。
+
+<a id="batch-write-prerequisite"></a>
+## V2 写 PP 的 BatchWrite 前置抽象（定义完成，执行未接）
+
+[BatchWrite 与提交消息数组 owner](catalyst-catalog.md#batch-write-definition)补齐五方法接口、两个真实默认方法和运行期数组引用适配，供后续 WriteToDataSourceV2Exec/V2TableWriteExec 使用；这是必要抽象，不计作新增 PP，也没有完成这两个写算子的翻译。DataWriterFactory 仍只有名义前置声明，DataWriter、writingTask、writeWithV2、提交协调、回调/异常驱动及 StreamWriterCommitProgress 等仍需逐项处理。
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 WriteToDataSourceV2Exec.scala 中 V2TableWriteExec.writeWithV2 先将零分区输入转换成一个实际空分区，创建 factory，再读 useCommitCoordinator；任务结果回调先写 messages(index)，再加总行数，最后调用 onDataWriterCommit。commit 成功后才记录 commitProgress；任何写入/callback/commit 异常进入同一 messages 数组的 abort，abort 异常作为 suppressed 附到原异常并包装失败。这里仅核读该完整调用链，不声称已经移植或验证；本轮抽象不创建第二提交权威，也不增加 Task/Worker wire 或本地计算实现。
+
+[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)的接口/默认分派、数组身份/槽位/浅复制和 provider 异常传播断言未编译/运行。上游 DataSourceV2Suite 的 onDataWriterCommit 分区计数用例仅核读，未运行。四处自定义 PP 和分区元信息值域等剩余范围不随该抽象完成而关闭。

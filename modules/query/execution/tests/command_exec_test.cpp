@@ -24,6 +24,7 @@
 #include "lemo/catalyst/connector/metric/custom_metric.hpp"
 #include "lemo/catalyst/connector/metric/custom_task_metric.hpp"
 #include "lemo/catalyst/connector/write/physical_write_info_impl.hpp"
+#include "lemo/catalyst/connector/write/batch_write.hpp"
 #include <limits>
 #include "lemo/cli/native_subquery_result.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -3540,8 +3541,97 @@ void physical_write_info_definition() {
     }
 }
 
+// BatchWrite.java defaults and WriteToDataSourceV2Exec.scala's same mutable
+// WriterCommitMessage[] contract. Providers below throw: no actual sink is installed.
+class DefinitionBatchWrite : public c::connector::BatchWrite {
+protected:
+    struct GCArgs {};
+private:
+    friend struct c::NodeFactory<DefinitionBatchWrite>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    DefinitionBatchWrite(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : BatchWrite(access) {}
+    std::shared_ptr<lemo::connector::DataWriterFactory> create_batch_writer_factory(c::connector::PhysicalWriteInfo::Ptr info) const override {
+        ++factory_calls;
+        observed_partitions = info->num_partitions();
+        throw std::logic_error("definition fixture has no writer factory");
+    }
+    void commit(lemo::connector::WriterCommitMessageArray::Ptr messages) const override {
+        ++commit_calls;
+        if (messages && messages->length()) messages->update(0, nullptr);
+        throw std::logic_error("definition fixture cannot commit");
+    }
+    void abort(lemo::connector::WriterCommitMessageArray::Ptr messages) const override {
+        ++abort_calls;
+        observed_missing = messages && messages->length() && !messages->apply(0);
+        throw std::logic_error("definition fixture cannot abort");
+    }
+    mutable int factory_calls = 0, commit_calls = 0, abort_calls = 0;
+    mutable int32_t observed_partitions = 0;
+    mutable bool observed_missing = false;
+};
+class DefinitionUncoordinatedBatchWrite final : public DefinitionBatchWrite {
+    struct GCArgs {};
+    friend struct c::NodeFactory<DefinitionUncoordinatedBatchWrite>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    DefinitionUncoordinatedBatchWrite(e::PlanningOwnerAccess &access, GCArgs &&) noexcept
+        : DefinitionBatchWrite(access, DefinitionBatchWrite::GCArgs{}) {}
+    bool use_commit_coordinator() const override { return false; }
+    void on_data_writer_commit(std::shared_ptr<lemo::connector::WriterCommitMessage>) const override {
+        throw std::runtime_error("definition fixture commit callback failure");
+    }
+};
+void batch_write_definition() {
+    using Batch = c::connector::BatchWrite;
+    using Array = lemo::connector::WriterCommitMessageArray;
+    static_assert(std::is_abstract_v<Batch> && !std::is_base_of_v<c::connector::Write, Batch>);
+    static_assert(!std::is_base_of_v<e::PlanningHeapObject, Array> && !std::is_copy_constructible_v<Array>);
+    static_assert(std::is_same_v<decltype(std::declval<const Batch &>().create_batch_writer_factory(
+        std::declval<c::connector::PhysicalWriteInfo::Ptr>())), std::shared_ptr<lemo::connector::DataWriterFactory>>);
+    struct Message final : lemo::connector::WriterCommitMessage { int value = 7; };
+    auto empty = Array::create(0), another_empty = Array::create(0);
+    Array::Ptr null_array;
+    check(empty && !null_array && empty->length() == 0 && *empty != *another_empty,
+        "null array and fresh empty arrays preserve reference distinctions");
+    auto messages = Array::create(3);
+    check(!messages->apply(0) && !messages->apply(1) && !messages->apply(2), "source new array slots initialize null");
+    rejects<std::invalid_argument>([] { Array::create(-1); });
+    rejects<std::out_of_range>([&] { messages->apply(-1); });
+    rejects<std::out_of_range>([&] { messages->update(3, nullptr); });
+    auto message = std::make_shared<Message>();
+    messages->update(0, message); messages->update(2, message);
+    auto alias = messages, clone = messages->clone_array();
+    check(*alias == *messages && alias->hash_code() == messages->hash_code() && *clone != *messages &&
+        clone->length() == 3 && clone->apply(0) == message && clone->apply(2) == message && !clone->apply(1),
+        "array aliases preserve identity; clone preserves nullable slots and duplicate message references");
+    clone->update(0, nullptr); message->value = 9;
+    check(alias->apply(0) == message && !clone->apply(0) &&
+        std::static_pointer_cast<Message>(clone->apply(2))->value == 9, "clone slots are independent but message references are shallow");
+    auto provider = make<DefinitionBatchWrite>();
+    auto role = e::CurrentAccess::get().cast<const Batch>(provider);
+    check(role->use_commit_coordinator(), "BatchWrite source default enables coordinator");
+    role->on_data_writer_commit(message); role->on_data_writer_commit(nullptr);
+    check(provider->factory_calls == 0 && provider->commit_calls == 0 && provider->abort_calls == 0,
+        "default callback is a true no-op, including a null argument");
+    auto info = make<c::connector::PhysicalWriteInfoImpl>(-1);
+    rejects<std::logic_error>([&] { role->create_batch_writer_factory(e::CurrentAccess::get().cast<const c::connector::PhysicalWriteInfo>(info)); });
+    check(provider->factory_calls == 1 && provider->observed_partitions == -1, "factory receives actual managed write info without normalization");
+    rejects<std::logic_error>([&] { role->commit(messages); });
+    check(!alias->apply(0), "provider receives the same mutable array, not a detached message sequence");
+    rejects<std::logic_error>([&] { role->abort(alias); });
+    check(provider->commit_calls == 1 && provider->abort_calls == 1 && provider->observed_missing,
+        "abort observes the same array and missing message; provider failures propagate");
+    rejects<std::logic_error>([&] { role->commit(nullptr); });
+    rejects<std::logic_error>([&] { role->abort(empty); });
+    auto override_role = e::CurrentAccess::get().cast<const Batch>(make<DefinitionUncoordinatedBatchWrite>());
+    check(!override_role->use_commit_coordinator(), "provider can disable the coordinator through the interface");
+    rejects<std::runtime_error>([&] { override_role->on_data_writer_commit(message); });
+}
+
 void contracts(){
     physical_write_info_definition();
+    batch_write_definition();
     auto runtime=lemo::NativePlanningRuntime::create_native_safe();
     auto context=lemo::NativeSparkContext::create_native_safe(&command_call_site);
     auto services=lemo::NativePlanningServicesAttachment::create_runtime(runtime,context);

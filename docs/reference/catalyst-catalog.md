@@ -596,7 +596,7 @@ StagedTable 真实继承 Table，保留 commitStagedChanges/abortStagedChanges �
 
 负数、零及 Int 两端值均按原字段保存，不把它改为 size_t 或提前修正为一个分区。实际源调用 WriteToDataSourceV2Exec.writeWithV2 先把零分区输入换成一个空分区，再以实际 rdd.getNumPartitions 构造此描述；该规范化属于调用方，不属于本类型。核读固定 InMemoryRowLevelOperationTable.TestDeltaBatchWrite 的工厂接收签名；它不验证计数，不能作为值域测试证据。DataSourceV2Suite/DataFrameSuite 的核查没有找到此接口的直接计数断言；本次边界断言依据来自接口和 case class 全文，不声称已运行上游测试。
 
-[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增完整 Int 值域、接口分派、字段值/身份区别、copy 默认与显式零替换的定义断言，未编译/未运行。仅补必要描述抽象；BatchWrite、DataWriterFactory 和提交消息数组接口仍未翻译，没有提交协调、Task writer、commit/abort 或运行支持，也未改动待决的 V2 公共继承。
+[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)新增完整 Int 值域、接口分派、字段值/身份区别、copy 默认与显式零替换的定义断言，未编译/未运行。仅补必要描述抽象；后续 [BatchWrite/提交消息数组定义](#batch-write-definition)已补，DataWriterFactory 仍为前置声明，没有提交协调、Task writer、commit/abort 运行支持。V2 公共继承适配见[单根组合合同](spark-plan.md#v2-command-composition)。
 
 
 <a id="resolved-table-definition"></a>
@@ -611,3 +611,16 @@ StagedTable 真实继承 Table，保留 commitStagedChanges/abortStagedChanges �
 companion 的 public create(catalog, identifier, table) 名义签名保留（native 显式 owner access），**函数体仍为明确 mock**，在 table.columns/schema 或 CharVarchar 转换之前拒绝。源工厂应从 columns.asSchema 保留字段元信息、将 CHAR/VARCHAR 替换为 String，再 toAttributes 生成新 ExprId；未用 Table.schema、空属性或普通 DuckDB VARCHAR 转换冒充这套行为。此工厂、完整 CharVarcharUtils/列转 schema、目录解析规则/生产 lookup 和 ShowCreateTable 等后续命令没有自动纳入运行支持。
 
 配套定义断言在 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)，覆盖上述原始/派生属性、四字段独立比较、复制及类型拒绝、特殊/简单名称、空字段与 namespace、DUMMY、工厂无 provider 副作用和 PP 非 child 持有。未编译/运行 C++，未提供 schema 工厂、GC/并发或真实命令结果的运行认证。
+
+<a id="batch-write-definition"></a>
+## BatchWrite 与 WriterCommitMessage[]（定义完成，运行未接）
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 BatchWrite.java、DataWriterFactory.java、WriterCommitMessage.java 全文与 WriteToDataSourceV2Exec.scala 中 V2TableWriteExec.writeWithV2。测试取证核读 DataSourceV2Suite 的 simple counter in writer with onDataWriterCommit（每分区一次回调）和 InMemoryTable.Overwrite 的 commit(messages) 实现；未执行上游测试，也未核读全部数据源失败测试。
+
+[BatchWrite](../../modules/query/catalyst/include/lemo/catalyst/connector/write/batch_write.hpp)是独立于 Write 的抽象接口，沿现有 PhysicalWriteInfo/Write 的受管描述对象约定使用 PlanningHeapObject 根。五个方法保持 source 类型：createBatchWriterFactory(PhysicalWriteInfo): DataWriterFactory、useCommitCoordinator(): Boolean、onDataWriterCommit(WriterCommitMessage): Unit、commit(WriterCommitMessage[]): Unit、abort(WriterCommitMessage[]): Unit。native 名称采用 snake_case，方法使用 const 接口视图；provider 的运行可变状态不由本接口规范化。use_commit_coordinator 默认真实返回 true，可覆写；on_data_writer_commit 默认真实空操作，不抛 unsupported、不检查/复制消息、不委派 commit，null 参数也不被提前拒绝。其余三个方法纯虚，没有模拟成功。DataWriterFactory 暂为 lemo::connector 下的名义前置声明，返回 transient shared_ptr；这不表示它的 Serializable/createWriter 或 DataWriter 已翻译。
+
+[WriterCommitMessageArray](../../modules/query/catalyst/include/lemo/catalyst/connector/write/writer_commit_message_array.hpp)是 source 基类消息数组的运行期引用适配，普通 native 对象，既非 Spark PP 也非 planning heap 字段，不注册 NativeQualification。Ptr 可 null；create(0) 每次仍得到独立非 null 数组。长度为固定 Int，负长度拒绝，槽位初始 null，允许重复/可变消息引用与 null，signed 索引越界拒绝。别名共享槽位；clone_array 仅新建数组/复制槽位，消息引用保持浅共享。相等/hash 采用对象身份，不按消息内容比较；native 异常类别与 hash 数值不承诺 JVM 字节/ABI 一致。没有源数组协变、反射/Serializable 或任意派生消息数组运行类型检查的完整 JVM 实现；这里只提供实际 writeWithV2 创建的 WriterCommitMessage[] 域。消息仍使用既有 [WriterCommitMessage](../../modules/query/catalyst/include/lemo/catalyst/connector/write/writer_commit_message.hpp)观察接口，不增加数据编码或 generic InternalRow 桥。
+
+createFactory 失败时源不提交 Spark job；callback 失败视为整个写 job 失败并触发 abort；commit 失败同样触发 abort，但 sink 状态不确定且 abort 未必能修复。abort 接受同一数组及缺失消息的 null 槽位，只作 best effort，失败可能需外部清理。Spark 重试失败 Task，不自动重试失败写 job。以上是源调用方/provider 的合同，本轮接口本身不执行协调、重试、commit/abort 驱动或恢复，不新增状态权威或 Task 协议；完整调用方剩余范围见[PP owner](spark-plan.md#batch-write-prerequisite)。
+
+[command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)以真实 PhysicalWriteInfoImpl 检查工厂参数域，并覆盖默认 true/no-op、覆写分派/异常、null/空数组区别、空数组新身份、长度/索引、缺失/重复消息、别名更新、浅 clone 以及 commit→abort 同数组可见性。fixture 三个纯虚执行入口均明确抛错，不返回假 factory，不构造写入行或假提交成功；受管 fixture 不持有 runtime 消息或数组字段。断言依据来自上述固定接口/调用方和 source 引用数组合同，C++ 未编译/运行，不能据静态审查宣称写入可用。
