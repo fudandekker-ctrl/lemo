@@ -3081,3 +3081,14 @@ simple_string、verbose_string_with_operator_id 和 protected redact 的函数�
 hash_code 保留 signed Int32，按 [Java 17 String.hashCode 公式及 UTF-16 字符合同](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/String.html#hashCode())计算 32-bit wrap；另核读 OpenJDK `jdk-17+35` StringUTF16.hashCode:414–420，公式按公开 API 实现，不移入 JDK 的内部缓存/布局。构造允许 null body，equals 对两个 null body 可为真；hash null body 显式抛 native logic_error 对应源空接收者失败，不伪造零 hash。JVM Serializable、类加载、字节码编译、反射/任意 AnyRef/JVM ABI、代码格式化/清理及 source broadcast 均未提供。
 
 [spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)新增 body-only equality/hash、不同/null comment、live map 别名/nullable 元素、非代码/派生/多态观察、null/空 body、虚 body 属性及固定 Java hash 字面期望（ASCII、碰撞、负溢出、代理对/孤立代理/NUL）的定义断言，未从 native actual 值反推 expected。C++ 未编译/运行；类型/模板及运行行为仍未认证。InputAdapter 与 WholeStageCodegenExec 的展示/定义见各自 owner；Aggregate 的 ExprCode 状态以及真实代码生成/执行仍在剩余范围，四处自定义 PP 未替换。
+
+<a id="base-subquery-rendering"></a>
+## BaseSubqueryExec 的树展示补齐（实现完成，未编译/运行）
+
+固定依据是 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 basicPhysicalOperators.scala:774–813 BaseSubqueryExec 全文。实读 ExplainSuite 中 formatted 的动态分区裁剪子查询与 scalar 子查询独立列出 hosting operator/expression 的用例；这些上游用例仅作源码依据，未执行，不表示本项目 EXPLAIN FORMATTED 完整接线。
+
+[BaseSubqueryExec](../../modules/query/execution/include/lemo/execution/spark_plan.hpp)保留原抽象 name/child 和 output/partitioning/ordering 委托，补 public 非 final generate_tree_string 完整签名。printNodeId=true 时直接返回，不访问分支列表、输出缩进、调用 append 或遍历子树；false 时调用祖先 renderer，传递原 depth、同一 lastChildren/append、verbose、signed maxFields 和 indent，强制 prefix 为空且 addSuffix=false。显式保留祖先简写重载；使用[既有 TreeNode 展示合同](catalyst-trees.md#tree-rendering-contract-decision)，不新增公共接口或状态。
+
+此行为由实际 BaseSubqueryExec 虚分派覆盖普通 SubqueryExec、SubqueryBroadcastExec 与 ReusedSubqueryExec 等子类。只控制展示，普通 child、Reused 的 leaf 边界、JSON、结构相等、收集缓存、backend 和执行错误均不改变。[定义断言](../../modules/query/execution/tests/reuse_exchange_and_subquery_test.cpp)覆盖三种实际节点的 formatted 隐藏、普通展示及父树 sibling 保留、空列表下的提前返回、非零 depth/indent、装饰清除、异常透传和原 arity/JSON。新增 C++ 断言未编译/运行；脚本文档/模块核对与独立静态审查分开报告。
+
+这只是共享定义缺口的独立补齐，不宣称子查询族已完整 1:1。CollectedSubqueryExec 仍承担提交/完成结果缓存，并被 backend、native read continuation 和测试消费者依赖；移除需要另行核对标准 BaseSubqueryExec with UnaryExecNode/LeafExecNode 的组合以及既有非阻塞执行边界，不能按名称替换。本增量未移除四处自定义 PP，也未补 SubqueryExec 的 metrics/future/take/tail 等剩余差异。

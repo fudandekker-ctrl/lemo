@@ -182,6 +182,17 @@ protected:
 // Concrete collection nodes adapt submission/completed results through the native backend.
 class BaseSubqueryExec : public SparkPlan {
 public:
+    using SparkPlan::generate_tree_string;
+    // basicPhysicalOperators.scala:784-812: formatted explain emits subqueries
+    // separately. Ordinary rendering retains this node but clears both decorations.
+    void generate_tree_string(int32_t depth, LastChildren last, TreeStringAppend append,
+            bool verbose, std::string, bool, int32_t max_fields,
+            bool print_node_id, int32_t indent = 0) const override {
+        if (!print_node_id) {
+            SparkPlan::generate_tree_string(depth, std::move(last), std::move(append),
+                verbose, "", false, max_fields, print_node_id, indent);
+        }
+    }
     // Owner-local acquisition of an actual completed collection. Providers
     // must never wait for external execution on this owner. No provider is
     // not an empty result, and this API does not submit a job or select output.

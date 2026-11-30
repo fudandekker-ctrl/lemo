@@ -586,6 +586,61 @@ void in_subquery_state_lifetime() {
     });
     root.reset();host.collect();check(native.expired(),"last InSubquery root releases native result and runtime backing");host.close();
 }
+// Spark basicPhysicalOperators.scala:784-812 and ExplainSuite formatted
+// scalar/DPP subqueries: suppress the whole subtree only for operator-ID mode.
+void subquery_tree_rendering() {
+    lemo::test::initialize_planner_conf();
+    auto child = make<Plan>("render-child");
+    auto source = make<e::SubqueryExec>("render-subquery", child);
+    auto reused = make<e::ReusedSubqueryExec>(source);
+    auto broadcast = make<e::SubqueryBroadcastExec>("render-broadcast", std::vector<int32_t>{}, Expressions{}, child);
+    for (PP node : {PP(source), PP(reused), PP(broadcast)}) {
+        check(node->tree_string(false, false, 25, true).empty() &&
+              node->tree_string(true, true, -7, true).empty(),
+            "operator-ID rendering excludes the entire subquery subtree in both verbosity modes");
+        // Suppression must return before callbacks or branch-list access, even
+        // when those arguments could not be used by the ordinary renderer.
+        int calls = 0;
+        node->generate_tree_string(2, {}, [&](const std::string &) { ++calls; },
+            true, "discard", true, -7, true, 3);
+        check(calls == 0, "suppressed subquery emits no indentation, prefix or callback fragments");
+        auto last = std::make_shared<c::TreeStringLastChildren>();
+        last->add(false);
+        std::string actual;
+        node->generate_tree_string(1, last, [&](const std::string &part) { actual += part; },
+            false, "discard", true, -7, false, 1);
+        std::string expected;
+        auto expected_last = std::make_shared<c::TreeStringLastChildren>();
+        expected_last->add(false);
+        node->e::SparkPlan::generate_tree_string(1, expected_last,
+            [&](const std::string &part) { expected += part; }, false, "", false, -7, false, 1);
+        check(actual == expected && actual.rfind("   :- ", 0) == 0 &&
+              actual.find("discard") == std::string::npos &&
+              last->size() == 1 && last->get(0) == false,
+            "ordinary subquery rendering retains base traversal, signed fields, depth and indentation while clearing decorations");
+    }
+    check(source->tree_string(false, true, 25, false) ==
+          "Subquery render-subquery\n+- render-child\n",
+        "ordinary explain still prints the actual subquery and child");
+    auto root = make<Plan>("render-root", Children{source, child});
+    auto formatted = root->tree_string(false, false, 25, true);
+    check(formatted.find("render-root") != std::string::npos &&
+          formatted.find("render-child") != std::string::npos &&
+          formatted.find("render-subquery") == std::string::npos,
+        "formatted parent traversal hides a subquery but retains its ordinary sibling");
+    bool callback_failure = false;
+    try {
+        source->generate_tree_string(0, {}, [](const std::string &) {
+            throw std::domain_error("subquery rendering failure");
+        }, true, "discard", true, 25, false);
+    } catch (const std::domain_error &error) {
+        callback_failure = std::string(error.what()) == "subquery rendering failure";
+    }
+    check(callback_failure, "ordinary subquery rendering preserves callback exceptions");
+    check(source->children().size() == 1 && reused->children().empty() &&
+          source->to_json().find("SubqueryExec") != std::string::npos,
+        "render suppression does not change tree arity or JSON identity");
+}
 void switches() {
     for (bool exchange_enabled : {false, true}) for (bool subquery_enabled : {false, true}) {
         auto first_exchange = exchange(input()), second_exchange = exchange(input());
@@ -705,7 +760,7 @@ void wrapper_lifecycle_and_leaf_boundary() {
 int main() {
     try {
         lemo::test::physical::owner_run([] {
-            switches(); whole_plan_and_nested_reuse(); collision_and_invocation_scope(); adaptive_subquery_reuse(); adaptive_broadcast_placeholder(); collected_subquery_results(); in_subquery_state();
+            subquery_tree_rendering(); switches(); whole_plan_and_nested_reuse(); collision_and_invocation_scope(); adaptive_subquery_reuse(); adaptive_broadcast_placeholder(); collected_subquery_results(); in_subquery_state();
             output_remapping(); wrapper_lifecycle_and_leaf_boundary();
         });
         adaptive_reuse_across_frames();
