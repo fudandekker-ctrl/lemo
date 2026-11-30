@@ -115,12 +115,10 @@ c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary,
             CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(negative));
     }
     require(bool(offset),"Catalyst ingress RANGE offset is missing");
-    // Do not freeze arbitrary expressions or move their error/evaluation
-    // timing into adaptation. Numeric literals, proven range-safe signed
-    // integer Cast chains and NULL-only Cast chains enter this frozen path.
+    // Preserve the existing literal/range proofs. Other constant trees
+    // require native total evidence before freezing, so their errors and
+    // side effects cannot move from window initialization into adaptation.
     const auto expected=frozen_integer_literal(offset);
-    if(offset->kind==ExpressionKind::Cast)
-        require(expected || frozen_null_literal(offset),"Catalyst ingress RANGE requires a range-safe integer or NULL Cast");
     const auto prepared=scalar(offset,{});
     auto literal=access.cast<const c::Literal>(prepared);
     if(!literal && expected) {
@@ -136,6 +134,19 @@ c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary,
         require(value.IsNull() && value.type().IsNumeric(),"Catalyst ingress RANGE Cast changed its frozen numeric NULL");
         literal=c::NodeFactory<c::Literal>::make(access,std::move(value));
     }
+    if(!literal) {
+        const char *frozen_required="Catalyst ingress RANGE requires a frozen numeric literal, safe integer/NULL Cast or native total constant";
+        const auto &type=prepared->data_type();
+        require(prepared->foldable() && prepared->deterministic() && type.IsComplete() && type.IsNumeric() &&
+            !type.HasAlias() && !prepared->type_annotations(),frozen_required);
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
+        const auto native=compiler.compile(prepared);
+        const auto facts=native_expression_properties(*native);
+        require(facts.foldable && facts.consistent && !facts.volatile_expression && !facts.can_throw,frozen_required);
+        auto value=compiler.evaluate_constant(prepared);
+        require(value.type().EqualsIncludingCollation(type),"Catalyst ingress RANGE constant changed its native result type");
+        literal=c::NodeFactory<c::Literal>::make(access,std::move(value));
+    }
     require(literal && literal->data_type().IsNumeric(),
         "Catalyst ingress RANGE requires a frozen numeric literal or safe integer/NULL Cast");
     const auto &value = literal->value();
@@ -148,8 +159,8 @@ c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary,
         require(std::isfinite(value.GetValue<double>()),"Catalyst ingress RANGE requires a finite numeric offset");
     if (boundary == NativeWindowBoundary::Following) return literal;
     const auto negative = bind_native_unary_arithmetic(connection_,c::NodeFactory<c::UnaryMinus>::make(access,literal));
-    // Only a known literal sign changes here; the native kernel owns decimal
-    // scale and numeric negation. No user expression or business row is run.
+    // Only the frozen value changes sign here; the native kernel owns decimal
+    // scale and numeric negation. No business row is run.
     return c::NodeFactory<c::Literal>::make(access,
         CatalystExpressionCompiler(connection_,c::AttributeSeq({})).evaluate_constant(negative));
 }
