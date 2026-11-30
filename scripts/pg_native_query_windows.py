@@ -15,6 +15,15 @@ def run_windows(*, assert_composition, client, distributed_explain, file, litera
                   ' BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE '+exclusion+')')
             wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
             assert_composition(wire)
+    # Additive calendar controls retain months/days/microseconds. Description
+    # admission does not certify the downstream frame consumer.
+    for offset in ("INTERVAL '1 month' + INTERVAL '2 days 3 microseconds'",
+                   "INTERVAL '2 months 3 days' - INTERVAL '1 month 1 day'",
+                   "-INTERVAL '-1 month -2 days'",
+                   "(NULL::interval + INTERVAL '1 month')"):
+        body=("SELECT count(*) OVER (ORDER BY DATE '2024-03-31' RANGE BETWEEN ("+offset+
+              ") PRECEDING AND CURRENT ROW) FROM business.native_values")
+        assert_composition(query('SELECT lemo_compile('+literal(body)+')')[0][0])
     window_cases=[
         ('SELECT user_id,amount,row_number() OVER (PARTITION BY user_id ORDER BY amount NULLS FIRST) AS n FROM business.native_values',True),
         ('SELECT user_id,amount,rank() OVER (ORDER BY user_id NULLS FIRST) AS n FROM business.native_values',False),

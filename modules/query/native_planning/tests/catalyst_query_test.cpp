@@ -2797,9 +2797,19 @@ void calendar_range_window_lp_ingress(d::Connection &connection) {
         query.native_blocks[0].windows={call};test::query_outputs(query,{{"n",window_slot(1)}});return query;
     };
     CalendarOffset null;null.operation=1;
-    for(const auto &offset:std::vector<CalendarOffset>{{1,0,0},{0,40,0},{0,0,1},{1,2,3},{0,0,0},
-            {INT32_MAX,INT32_MAX,INT64_MAX},null})for(unsigned sides:{1u,2u,3u})
+    std::vector<std::pair<CalendarOffset,CalendarOffset>> offsets;
+    for(const auto &literal:std::vector<CalendarOffset>{{1,0,0},{0,40,0},{0,0,1},{1,2,3},{0,0,0},
+            {INT32_MAX,INT32_MAX,INT64_MAX},null})offsets.push_back({literal,literal});
+    const auto operation=[](uint32_t kind,std::vector<CalendarOffset> children){CalendarOffset result;result.operation=kind;result.arguments=std::move(children);return result;};
+    offsets.push_back({operation(2,{{1,0,0},{0,2,3}}),{1,2,3}});
+    offsets.push_back({operation(3,{{2,3,5},{1,1,2}}),{1,2,3}});
+    offsets.push_back({operation(4,{{-1,-2,-3}}),{1,2,3}});
+    offsets.push_back({operation(2,{{0,1,0},operation(4,{{-1,-1,-3}})}),{1,2,3}});
+    offsets.push_back({operation(3,{{INT32_MIN,INT32_MIN,INT64_MIN},{INT32_MIN,INT32_MIN,INT64_MIN}}),{0,0,0}});
+    offsets.push_back({operation(2,{null,{1,2,3}}),null});
+    for(const auto &entry:offsets)for(unsigned sides:{1u,2u,3u})
         for(const auto type:{TypeKind::Date,TypeKind::Timestamp})for(bool descending:{false,true}) {
+        const auto &offset=entry.first,&expected_offset=entry.second;
         const auto query=decode_native_query(encode_native_query(fixture(offset,sides,type,descending)));
         const auto plan=build_catalyst_query(connection,query);
         const auto window=planning_cast<const c::Window>(planning_cast<const c::Project>(plan)->child());
@@ -2810,7 +2820,7 @@ void calendar_range_window_lp_ingress(d::Connection &connection) {
         const auto boundary=[&](const c::Expression::Ptr &value,bool selected,bool preceding) {
             const auto literal=planning_cast<const c::Literal>(value);
             check(literal && literal->data_type()==d::LogicalType::INTERVAL,"calendar endpoint retains its native INTERVAL type");
-            const auto expected=selected?offset:CalendarOffset{0,1,0};
+            const auto expected=selected?expected_offset:CalendarOffset{0,1,0};
             check(literal->value().IsNull()==(expected.operation==1),"calendar NULL remains typed rather than zero/current row");
             if(expected.operation==1)return;
             const auto interval=literal->value().GetValue<d::interval_t>();const int sign=preceding?-1:1;
@@ -2821,12 +2831,22 @@ void calendar_range_window_lp_ingress(d::Connection &connection) {
         check(spec->order_spec()[0]->data_type()==decode_duckdb_type({type}) &&
             window->order_spec()[0]->direction().is_ascending()==!descending && plan->missing_input().empty(),
             "calendar LP does not eagerly rewrite the actual ORDER domain or identity");
-        check(native_basic_window_frame_supported(*frame,true)==(offset.operation!=1),
+        check(native_basic_window_frame_supported(*frame,true)==(expected_offset.operation!=1),
             "existing consumer accepts fixed interval directions while NULL remains a downstream refusal");
     }
-    CalendarOffset expression;expression.operation=2;expression.arguments={{1,0,0},{0,1,0}};
-    for(const auto &offset:std::vector<CalendarOffset>{{-1,0,0},{1,-1,0},{0,1,-1},expression})
-        rejects([&]{(void)build_catalyst_query(connection,fixture(offset,3,TypeKind::Date,false));},"calendar RANGE");
+    for(const auto &offset:std::vector<CalendarOffset>{{-1,0,0},{1,-1,0},{0,1,-1},
+            operation(2,{{INT32_MAX,0,0},{1,0,0}}),operation(2,{{0,INT32_MAX,0},{0,1,0}}),
+            operation(2,{{0,0,INT64_MAX},{0,0,1}}),operation(3,{{INT32_MIN,0,0},{1,0,0}}),
+            operation(4,{{INT32_MIN,0,0}}),operation(4,{{0,INT32_MIN,0}}),operation(4,{{0,0,INT64_MIN}}),
+            operation(3,{operation(2,{{INT32_MAX,0,0},{1,0,0}}),{1,0,0}})})
+        for(bool empty:{false,true}) {
+            auto query=fixture(offset,3,TypeKind::Date,false);
+            if(empty)query.native_blocks[0].filter=comparison_expression("=",integer_expression(0),integer_expression(1));
+            rejects([&]{(void)build_catalyst_query(connection,query);},"calendar RANGE");
+        }
+    BoundExpression factor{ExpressionKind::DoubleLiteral,{TypeKind::Double},false};factor.name="2";
+    CalendarOffset scale=operation(5,{{1,0,0}});scale.factor=std::make_shared<const BoundExpression>(factor);
+    rejects([&]{(void)build_catalyst_query(connection,fixture(scale,3,TypeKind::Date,false));},"calendar RANGE");
     rejects([&]{(void)build_catalyst_query(connection,fixture({1,0,0},3,TypeKind::BigInt,false));},"qualified ORDER and offset arithmetic");
     auto mixed=fixture({1,0,0},3,TypeKind::Date,false);
     mixed.native_blocks[0].windows[0].end_calendar.reset();

@@ -74,6 +74,48 @@ bool frozen_null_literal(const Expression &expression) {
     return expression->kind==ExpressionKind::Cast && expression->children.size()==1 &&
         frozen_null_literal(expression->children[0]);
 }
+// Qualification only: prove each fixed interval kernel cannot overflow its
+// separate native components. DuckDB still computes and owns every result.
+c::PlanningBorrow<const c::Literal> frozen_calendar_offset(d::Connection &connection,
+        const CalendarOffset &offset,size_t &entries,unsigned depth=0) {
+    require(depth<64 && ++entries<=100000 && !offset.infinity && offset.operation<=4 && !offset.factor,
+        "Catalyst ingress calendar RANGE requires a bounded finite additive constant tree");
+    const auto arity=offset.operation==2 || offset.operation==3?2u:offset.operation==4?1u:0u;
+    require(offset.arguments.size()==arity,"Catalyst ingress calendar RANGE additive arity");
+    auto access=execution::CurrentAccess::get();
+    if(offset.operation<=1)return c::NodeFactory<c::Literal>::make(access,offset.operation==1?
+        d::Value(d::LogicalType::INTERVAL):d::Value::INTERVAL(offset.months,offset.days,offset.micros));
+    const auto left=frozen_calendar_offset(connection,offset.arguments[0],entries,depth+1);
+    const auto fits=[](int64_t left,int64_t right,int64_t minimum,int64_t maximum,bool subtract) {
+        if(subtract)return right>0?left>=minimum+right:right<0?left<=maximum+right:true;
+        return right>0?left<=maximum-right:right<0?left>=minimum-right:true;
+    };
+    c::Expression::Ptr operation;
+    if(offset.operation==4) {
+        if(!left->value().IsNull()) {
+            const auto value=left->value().GetValue<d::interval_t>();
+            require(value.months!=INT32_MIN && value.days!=INT32_MIN && value.micros!=INT64_MIN,
+                "Catalyst ingress calendar RANGE constant negation may overflow");
+        }
+        operation=bind_native_unary_arithmetic(connection,c::NodeFactory<c::UnaryMinus>::make(access,left));
+    } else {
+        const auto right=frozen_calendar_offset(connection,offset.arguments[1],entries,depth+1);
+        if(!left->value().IsNull() && !right->value().IsNull()) {
+            const auto a=left->value().GetValue<d::interval_t>(),b=right->value().GetValue<d::interval_t>();
+            const bool subtract=offset.operation==3;
+            require(fits(a.months,b.months,INT32_MIN,INT32_MAX,subtract) &&
+                fits(a.days,b.days,INT32_MIN,INT32_MAX,subtract) && fits(a.micros,b.micros,INT64_MIN,INT64_MAX,subtract),
+                "Catalyst ingress calendar RANGE constant arithmetic may overflow");
+        }
+        c::PlanningBorrow<const c::BinaryArithmetic> expression;
+        if(offset.operation==2)expression=c::NodeFactory<c::Add>::make(access,left,right);
+        else expression=c::NodeFactory<c::Subtract>::make(access,left,right);
+        operation=bind_native_binary_arithmetic(connection,expression);
+    }
+    auto value=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(operation);
+    require(value.type()==d::LogicalType::INTERVAL,"Catalyst ingress calendar RANGE constant changed its native type");
+    return c::NodeFactory<c::Literal>::make(access,std::move(value));
+}
 c::Expression::Ptr row_window_boundary(NativeWindowBoundary boundary, uint64_t offset) {
     auto access = execution::CurrentAccess::get();
     switch (boundary) {
@@ -101,13 +143,13 @@ c::Expression::Ptr Builder::range_window_boundary(NativeWindowBoundary boundary,
         return row_window_boundary(boundary,0);
     auto access = execution::CurrentAccess::get();
     if(calendar) {
-        require(!offset && !calendar->infinity && calendar->operation<=1 && calendar->arguments.empty() && !calendar->factor,
-            "Catalyst ingress calendar RANGE requires a frozen finite literal or NULL");
-        require(calendar->months>=0 && calendar->days>=0 && calendar->micros>=0,
+        require(!offset,"Catalyst ingress calendar RANGE has two offset authorities");
+        size_t entries=0;auto literal=frozen_calendar_offset(connection_,*calendar,entries);
+        if(literal->value().IsNull())return literal;
+        const auto components=literal->value().GetValue<d::interval_t>();
+        require(components.months>=0 && components.days>=0 && components.micros>=0,
             "Catalyst ingress calendar RANGE requires nonnegative components with a fixed direction");
-        auto literal=c::NodeFactory<c::Literal>::make(access,calendar->operation==1?d::Value(d::LogicalType::INTERVAL):
-            d::Value::INTERVAL(calendar->months,calendar->days,calendar->micros));
-        if(calendar->operation==1 || boundary==NativeWindowBoundary::Following)return literal;
+        if(boundary==NativeWindowBoundary::Following)return literal;
         const auto negative=bind_native_unary_arithmetic(connection_,c::NodeFactory<c::UnaryMinus>::make(access,literal));
         // Keep months/days/micros separate. Native negation must not replace
         // calendar arithmetic with a fixed number of days or microseconds.
