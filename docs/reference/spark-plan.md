@@ -3169,3 +3169,27 @@ protected 可覆写 postDriverMetrics 的签名保留，执行体在 reportDrive
 [定义断言](../../modules/query/execution/tests/command_exec_test.cpp)覆盖真实继承/字段引用、customMetrics 的父 protected/本层 public 可见性及实际公开读取、空 metrics 的 eager 单次捕获且不读 Context、后续 lazy 读取不重采、clone 重采、name→Context→工厂的非空构造失败次序，以及正常/toBatch/write/post/refresh 分支的严格日志顺序与 finally 错误优先级。夹具仅为控制流覆盖覆写 helper，提供真实不可变的已完成零列空结果；没有运行 writer/Task/commit，也没有把 null/伪空结果当完成数据。默认实际 mock 路径另检查无 report/factory/commit/abort/refresh 成功。只导出 V2 角色的 frame/GC 断言检查 write/eager map、Session/query/callback 和既有结果 backing 的持有/最后释放。
 
 上述 C++ 全部未编译/运行，不能当成 GC/ABI、成功数据写入、并发指标初始化、异常清理或真实 cache invalidation 的运行认证。脚本文档/模块与固定快照独立审查分开报告。WriteToDataSourceV2Exec、AppendData/Overwrite/Replace/Delta 等具体写 PP、实际 post、完整 DataWriter/CustomTaskMetric runtime 与四处自定义 PP 替换继续留在剩余范围，无新执行阶段/Task wire/提交或恢复权威。
+
+<a id="sort-task-resource-decision"></a>
+### 待决：SortExec 的 Task sorter 资源引用
+
+**方案尚未批准、未实施，Sort 定义保持未完成。** 固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 SortExec.scala:65–107/136–211 表明 rowSorter 是可空、可替换的包级运行对象，createSorter 返回并保存该对象；cleanupResources 先清非空 sorter，再调 super，空输入可在创建前清理，源不将字段重置为空。UnsafeExternalRowSorter.java:101–132/165–225 将实际资源绑定到 TaskContext 的 memory manager/block manager，并在主动释放后阻止迭代器继续产生行；已核对 SortSuite 的基本排序、NULL、排序后 limit、peak-memory 与类型用例；SPARK-21492 的释放后停止合同来自 UnsafeExternalRowSorter 源码，当前未运行这些测试。
+
+当前 [RDD backend](../../modules/query/execution/include/lemo/execution/spark_plan_rdd_backend.hpp)只提供 SortExec→PlanningRDD 的整体 sort 入口，[native 实现](../../modules/query/spark_task/src/native_rdd.cpp)创建规划 RDD，没有返回 Task sorter 资源；规划层还没有对应引用域。直接给 PP 塞入任意 shared_ptr/裸 Task 指针、复制 JVM sorter、或新建 C++ buffer/memory/spill，都不能补足原合同并满足[单机职责](../design/README.md#single-engine-execution-boundary)。
+
+建议的最小范围：保留 UnsafeExternalRowSorter 对应的名义类型与 SortExec 的 public createSorter、包级 rowSorter 读写、private nullable sorterVariable、cleanupResources 的调用顺序。为持久字段定义封闭且可审查的 Task 资源引用域：实际资源归 DuckDB Task 所有，PP 只持引用；不允许捕获规划 GC 根的任意 deleter/callback，不通过克隆复用原 Task 资源；工厂和运行计算可先明确 mock。引用的合法线程/Task、失效与释放资格必须随定义说明，非空 cleanup 先转发资源释放、失败时沿源不继续 super，空引用仍清 child，源不主动清空字段。真正 DuckDB sorter 获取、生成代码、内存/spill 指标接入及运行验证不随定义阶段自动开放。
+
+这涉及新增跨规划/Task 的资源引用合同，需要按[架构变更规则](../design/README.md#architecture-change-policy)讨论。替代是保持 Sort 本节点待决，继续没有该依赖的其他 PP；不能用永远为空的字段、只清 child 或无条件空结果声称完成。待确认项是是否接受上述资源引用方向；批准后先固定引用的类型/所有权/失败合同，再写定义、聚焦断言及独立静态审查，仍遵守不编译。
+
+<a id="base-subquery-composition-decision"></a>
+## 待决：BaseSubqueryExec 的标准节点家族组合
+
+**尚未批准、未实施。** 固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 basicPhysicalOperators.scala:774–916、SubqueryBroadcastExec.scala 全文和 SubqueryAdaptiveBroadcastExec.scala 全文表明：前三种收集/placeholder 子查询分别组合 BaseSubqueryExec with UnaryExecNode，ReusedSubqueryExec 则组合 BaseSubqueryExec with LeafExecNode。当前 native BaseSubqueryExec 直接派生 SparkPlan，CollectedSubqueryExec 与 adaptive 使用 FixedArityLike，Reused 使用 LeafLike，未保留真实 ExecNode 身份。直接再继承现有 UnaryExecNode/LeafExecNode 会出现两份 SparkPlan/GC 根；把 Base 固定改成 unary 又会破坏 reused 的源 leaf 合同。
+
+建议沿已批准的 V2 单根组合模式，先独立适配公共抽象：BaseSubqueryExec 表示为构造封闭的 cppgc mixin，由 BaseSubqueryExecNode<Base> 约束实际 Base 唯一派生 SparkPlan；提供显式 spark_plan() 同对象视图，不创建包装计划、不分配第二根。源 name/child、输出属性及展示默认方法继续由同一角色实现，最终计划通过桥接覆写供两个视图调用。实际 unary 与 reused 分别保留 UnaryExecNode/LeafExecNode 身份；collected 现有受管结果缓存、backend 调用和 owner 非阻塞拒绝保持原权威，不在公共适配时改 future/线程/提交/恢复语义。此次不把其他 PP/任意接口改为角色。
+
+公共代价：BaseSubqueryExec 角色借用不再隐式转换为 SparkPlan/AnyTreeNode，调用方显式获取同一 spark_plan 视图。ExecSubqueryExpression 当前实例化 PlanExpression<BaseSubqueryExec>，其 plan_node/deterministic/tree_pattern_bits 依赖根类型，因此需要受约束的计划视图适配；不能把模板参数降成 SparkPlan 而丢失类型化 plan/withNewPlan 合同。Scalar/InSubquery、reuse/AQE cache/规则及测试按真实 typed 角色保存、Trace 和 cast，只有树操作取得根视图；不以字符串/裸指针/任意 native qualification 替换字段。泛型 PlanExpression 原有 LogicalPlan/SparkPlan 分支保持现有直接根访问，只给已闭合的 subquery 角色提供所需视图入口。
+
+最小交付先只完成上述公共组合、现有消费者/夹具和真实角色/单根/跨frame-GC 源码断言；CollectedSubqueryExec 暂留为旧收集适配，不将其改名便宣称已消除偏差。随后逐个对齐普通/广播节点的 metrics、字段、复制、接口和明确 mock，再把其旧收集适配从 PP 继承链退出，并连同 native_read/backend 消费者成批修改。执行收集状态的进一步差异必须另有固定源依据及授权，不在此次组合审批中顺带引入。
+
+替代是保留当前身份缺口、继续其他可独立翻译的合同；不能把两个根、假的 ExecNode marker 或泛型 arity 当作 1:1。此变更涉及公共继承合同和类型化 PlanExpression 计划视图，按[架构变更规则](../design/README.md#architecture-change-policy)先确认。仍不编译、不执行 C++ 测试；实施后只做文档/模块脚本与固定快照独立静态审查，分别报告未验的 ABI/模板/GC 运行行为。
