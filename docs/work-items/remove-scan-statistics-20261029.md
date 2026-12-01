@@ -28,7 +28,7 @@
 
 首次默认环境准备进入新 DuckDB 下载，被主动中断，尚未执行测试；保留报告 `runs/test-runner/20261029T080517Z-f34e36f0/report.json`。之后用 runner 支持的只读依赖参数复用已固定安装，通过版本/来源核验，不修改共享安装。准备报告 `runs/test-runner/20261029T080835Z-77fd6339/report.json`。
 
-核心四项通过：`runs/test-runner/20261029T081000Z-ed26e62a/report.json`。resident四路径最终均通过：statistics-contract 为 `20261029T081135Z-aec527f0`，optimizer 为 `20261029T081917Z-82a23ff4`，optimizer-next 为 `20261029T082430Z-20aaeffb`，optimizer-audit 为 `20261029T082441Z-6a8a33aa`；均位于 `/Users/dekker/code/ai/cspark/runs/test-runner/`。这是 main 消费者交叉验证，运行时删除涉及的四个源/头文件与本 worktree 内容一致；不宣称未提交性能改动的组合制品已验收。开发阶段两次成本断言失败来自删除采集后的测试预期：定长投影仍可选择成本候选，缺失 Join 统计则不进行成本重排；修订场景断言后对应具名路径通过，原失败日志保留。构建和测试失败、环境失败分别记录，不重复已经通过且制品未改变的范围。
+核心四项通过：`runs/test-runner/20261029T081000Z-ed26e62a/report.json`。resident四路径最终均通过：statistics-contract 为 `20261029T081135Z-aec527f0`，optimizer 为 `20261029T081917Z-82a23ff4`，optimizer-next 为 `20261029T082430Z-20aaeffb`，optimizer-audit 为 `20261029T082441Z-6a8a33aa`；均位于 `/Users/dekker/code/ai/lemo/runs/test-runner/`。这是 main 消费者交叉验证，运行时删除涉及的四个源/头文件与本 worktree 内容一致；不宣称未提交性能改动的组合制品已验收。开发阶段两次成本断言失败来自删除采集后的测试预期：定长投影仍可选择成本候选，缺失 Join 统计则不进行成本重排；修订场景断言后对应具名路径通过，原失败日志保留。构建和测试失败、环境失败分别记录，不重复已经通过且制品未改变的范围。
 
 ## 原远程测试报告的边界
 

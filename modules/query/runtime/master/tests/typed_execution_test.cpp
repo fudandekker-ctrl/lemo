@@ -899,7 +899,7 @@ int main() {
             for(uint32_t i=0;i<2;++i){PlanTask task;task.id=i;task.inputs={{"file://"+(root/("coverage-"+std::to_string(i)+".parquet")).string(),{}}};task.input_ports={{source_port,{0},PartitionReadKind::Source,0}};task.output_ports={{0,OutputLayout::Single,1,0,0}};producer.tasks.push_back(task);}
             NativeQueryWindow count;count.function="count_star";count.type={};count.end=NativeWindowBoundary::UnboundedFollowing;
             query.native_blocks.front().windows={count};
-            BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__cspark_native_window";reference.integer=1;
+            BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__lemo_native_window";reference.integer=1;
             query.native_blocks.front().projections.push_back({"n",std::make_shared<const BoundExpression>(reference)});
             query.native_blocks.front().output_schema.push_back({2,"n",{},false});
             PlanStage consumer;consumer.id=1;consumer.native_fragment=test::fixed_task_fragment(query,{{"coverage_input",source}});

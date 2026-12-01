@@ -27,7 +27,7 @@ size_t offset_partition_functions(d::LogicalOperator &root) {
     std::function<void(const d::Expression &)> visit=[&](const d::Expression &value) {
         if(value.GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION) {
             const auto &call=value.Cast<d::BoundFunctionExpression>();
-            if(call.Function().GetName().GetIdentifierName()=="__cspark_task_partition_id_v1") {
+            if(call.Function().GetName().GetIdentifierName()=="__lemo_task_partition_id_v1") {
                 require(native_task_partition_identity(call),("Offset task identity callback differs: bind_info="+std::to_string(bool(call.BindInfo()))+
                     " children="+std::to_string(call.GetChildren().size())+" return="+call.GetReturnType().ToString()+
                     " volatile="+std::to_string(call.Function().GetStability()==d::FunctionStability::VOLATILE)+

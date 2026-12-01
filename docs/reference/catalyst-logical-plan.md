@@ -405,7 +405,7 @@ Expand 两项上界以 BigInt 将孩子上界乘投影数量，超出有符号 L
 <a id="scalar-integrity"></a>
 ## ScalarSubquery 与计划完整性辅助
 
-[ScalarSubquery](../../modules/query/catalyst/include/lemo/catalyst/expressions/scalar_subquery.hpp)与[实现](../../modules/query/catalyst/src/plans/logical/scalar_subquery.cpp)按固定 subquery.scala 的完整同名类/companion 规划合同接入，归 cspark_catalyst_plans 而非通用表达式库，防止表达式基础反向依赖 LP。实际核读该类、QueryCompilationErrors 的 subqueryReturnMoreThanOneColumn 及 error-conditions.json 对应条件；AnalysisSuite 的 ScalarSubquery 计划组合用于核对其所持作用域，未将该 suite 的其他规则或 SQL 执行登记为已迁移。固定 Catalyst 测试目录未找到直接覆盖其全部 canonicalization/flags 的独立 suite，相关 C++ 场景从实现推导。
+[ScalarSubquery](../../modules/query/catalyst/include/lemo/catalyst/expressions/scalar_subquery.hpp)与[实现](../../modules/query/catalyst/src/plans/logical/scalar_subquery.cpp)按固定 subquery.scala 的完整同名类/companion 规划合同接入，归 lemo_catalyst_plans 而非通用表达式库，防止表达式基础反向依赖 LP。实际核读该类、QueryCompilationErrors 的 subqueryReturnMoreThanOneColumn 及 error-conditions.json 对应条件；AnalysisSuite 的 ScalarSubquery 计划组合用于核对其所持作用域，未将该 suite 的其他规则或 SQL 执行登记为已迁移。固定 Catalyst 测试目录未找到直接覆盖其全部 canonicalization/flags 的独立 suite，相关 C++ 场景从实现推导。
 
 构造字段保持 plan、outerAttrs、exprId、joinCond、hint、mayHaveCountBug、needSingleJoin；普通表达式孩子为 outerAttrs ++ joinCond，references 仍只由 outerAttrs 构成，所持 LP 是独立作用域。nullable 恒 true，Unevaluable 的 foldable 恒 false，不依据子计划常量/行界自行在规划器执行。三个 withNew 接口和普通孩子复制保留其他字段；规范化依源同时规范化 plan/outerAttrs/joinCond、exprId 重置为 0，hint 和两个可选策略标志回默认 None。None 与 Some(false) 在未规范化描述中仍不同。
 
@@ -428,7 +428,7 @@ validateSchemaOutput 按 DataTypeUtils.equalsIgnoreNullability 语义比较按�
 <a id="observation-lateral"></a>
 ## CollectMetrics 与 Lateral 描述
 
-[basic_logical_operators.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../modules/query/catalyst/src/plans/logical/observation_lateral.cpp)按固定 basicLogicalOperators.scala 接入 CollectMetrics 和 LateralJoin；[LateralSubquery](../../modules/query/catalyst/include/lemo/catalyst/expressions/lateral_subquery.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/lateral_subquery.cpp)按固定 expressions/subquery.scala 接入完整同名表达式描述，归 cspark_catalyst_plans，避免通用表达式库反向依赖 LP。这些类为[PlanHelper 位置检查](#optimized-integrity)提供真实类型依赖，不以名称或 subtree pattern 代替类型识别。
+[basic_logical_operators.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../modules/query/catalyst/src/plans/logical/observation_lateral.cpp)按固定 basicLogicalOperators.scala 接入 CollectMetrics 和 LateralJoin；[LateralSubquery](../../modules/query/catalyst/include/lemo/catalyst/expressions/lateral_subquery.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/lateral_subquery.cpp)按固定 expressions/subquery.scala 接入完整同名表达式描述，归 lemo_catalyst_plans，避免通用表达式库反向依赖 LP。这些类为[PlanHelper 位置检查](#optimized-integrity)提供真实类型依赖，不以名称或 subtree pattern 代替类型识别。
 
 CollectMetrics 保存 name、metrics、child、dataframeId。resolved 惰性检查名字非空、指标非空且全部已解析、普通孩子已解析；不在构造时拒绝空描述，也不在 resolved 里增加指标语义检查。输出、metadataOutput、两个 maxRows 边界来自孩子；指标只参与表达式遍历、输入引用、复制和规范化，不增加关系输出或 producedAttributes。先执行 QueryPlan 的正常规范化，再将 dataframeId 归零；name 保留。继承 UnaryNode 约束及 default stats/distinct-key 访客，无新增 intrinsic pattern 或 ordering 保证。仅字节 default 取普通孩子正字节乘积；Basic default 另按源规则计算普通孩子正行数乘积，清除列/runtime 信息，不因指标输出宽度修改关系估算。
 
@@ -443,7 +443,7 @@ LateralJoin 的普通孩子只有 left；right 是 LateralSubquery 表达式，�
 <a id="optimized-integrity"></a>
 ## 优化计划完整性校验链
 
-[LogicalPlanIntegrity](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/logical_plan_integrity.hpp)已按固定 LogicalPlan.scala 接入 validateAggregateExpressions 与完整 validateOptimizedPlan 调用顺序，复用前述 ExprId/schema/no-dangling helper。[PlanHelper](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/plan_helper.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/plan_helper.cpp)对应固定 PlanHelper.scala；[ExprUtils.assert_valid_aggregation](../../modules/query/catalyst/include/lemo/catalyst/expressions/expr_utils.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/expr_utils.cpp)对应固定 expressions/ExprUtils.scala 的 assertValidAggregation。该 ExprUtils 实现归 cspark_catalyst_plans，通用表达式库不反向依赖 Aggregate；ExprUtils 的其他 schema/JSON/XML/求值方法仍未迁移。本批不建立简化 Optimizer，也没有把校验 helper 当作 CatalogManager、Analyzer、CheckAnalysis 或完整优化批次。
+[LogicalPlanIntegrity](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/logical_plan_integrity.hpp)已按固定 LogicalPlan.scala 接入 validateAggregateExpressions 与完整 validateOptimizedPlan 调用顺序，复用前述 ExprId/schema/no-dangling helper。[PlanHelper](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/plan_helper.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/plan_helper.cpp)对应固定 PlanHelper.scala；[ExprUtils.assert_valid_aggregation](../../modules/query/catalyst/include/lemo/catalyst/expressions/expr_utils.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/expr_utils.cpp)对应固定 expressions/ExprUtils.scala 的 assertValidAggregation。该 ExprUtils 实现归 lemo_catalyst_plans，通用表达式库不反向依赖 Aggregate；ExprUtils 的其他 schema/JSON/XML/求值方法仍未迁移。本批不建立简化 Optimizer，也没有把校验 helper 当作 CatalogManager、Analyzer、CheckAnalysis 或完整优化批次。
 
 PlanHelper 对每个普通 plan.expressions 根按前序收集非法表达式，保留重复项与次序；不会进入表达式所持子查询计划。WindowExpression 仅允许在 Window，AggregateExpression 允许在 Aggregate/Window/CollectMetrics，Generator 允许在 Generate/原生 UDTF 基类。LateralJoin 的聚合例外只有在 condition 和 right.joinCond 均不含聚合时成立；任一谓词含聚合就撤销整个节点的这个例外，而不是仅拒绝谓词中的那一项。
 
@@ -705,7 +705,7 @@ OverlappedRange 的 lo/hi/leftNdv/rightNdv/leftNumRows/rightNumRows 均为 Doubl
 <a id="predicate-subqueries"></a>
 ## ListQuery 与 Exists
 
-[ListQuery](../../modules/query/catalyst/include/lemo/catalyst/expressions/list_query.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/list_query.cpp)与[Exists](../../modules/query/catalyst/include/lemo/catalyst/expressions/exists.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/exists.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/catalyst/.../expressions/subquery.scala:517–563,591–620`。具体逻辑子查询继续归 `cspark_catalyst_plans`，复用现有 PlanExpression/SubqueryExpression；计划是独立作用域，不是普通表达式 child。普通 children 保持 outerAttrs 后接 joinCond，references 只来自 outerAttrs，deterministic 同时依赖子计划，两类均 Unevaluable。
+[ListQuery](../../modules/query/catalyst/include/lemo/catalyst/expressions/list_query.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/list_query.cpp)与[Exists](../../modules/query/catalyst/include/lemo/catalyst/expressions/exists.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/exists.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/catalyst/.../expressions/subquery.scala:517–563,591–620`。具体逻辑子查询继续归 `lemo_catalyst_plans`，复用现有 PlanExpression/SubqueryExpression；计划是独立作用域，不是普通表达式 child。普通 children 保持 outerAttrs 后接 joinCond，references 只来自 outerAttrs，deterministic 同时依赖子计划，两类均 Unevaluable。
 
 ListQuery 保留 plan/outerAttrs/ExprId/numCols/joinCond/hint：child_outputs 按源 take(numCols)，负数取空、超过实际列数则截断；只有 numCols>1 才形成该前缀的结构类型，其余值（包括0和-1）仍读取计划第一列的类型。resolved 的额外限制只有 numCols!=-1，不加正数或 schema 上界限制。空计划在标量分支保留访问错误，在多列分支可形成空结构。nullable 默认明确拒绝独立访问；固定 `SQLConf.scala:5246–5254` 的 legacy 开关默认 false，开启后返回 false，不能按各列 nullable 猜测结果。Exists 的 Predicate 类型是 BOOLEAN，nullable 恒 false。
 
@@ -765,7 +765,7 @@ producedAttributes 只含 output 中不属于 inputSet 的属性；references �
 <a id="in-subquery"></a>
 ## InSubquery
 
-[节点接口](../../modules/query/catalyst/include/lemo/catalyst/expressions/in_subquery.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/in_subquery.cpp)按固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `expressions/predicates.scala:359–420` 完整类核读并移植，具体定义归 cspark_catalyst_plans。它是 Unevaluable Predicate，不是普通 In 列表、字符串标记或可直接计算的子查询函数；复用 ListQuery、CreateNamedStruct、原生 SortOrder 资格及现有树合同。
+[节点接口](../../modules/query/catalyst/include/lemo/catalyst/expressions/in_subquery.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/in_subquery.cpp)按固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `expressions/predicates.scala:359–420` 完整类核读并移植，具体定义归 lemo_catalyst_plans。它是 Unevaluable Predicate，不是普通 In 列表、字符串标记或可直接计算的子查询函数；复用 ListQuery、CreateNamedStruct、原生 SortOrder 资格及现有树合同。
 
 children 始终为 values 后接唯一 ListQuery，普通复制重建 value 惰性缓存。标量 value 返回唯一输入，多列 value 按源构造 CreateNamedStruct，NamedExpression 用其 name，其他输入用 `_idx`；不在表达式 children 再加派生 value。零值列表在 value.head 对应访问处失败，不伪造空标量。默认 nullable 同时观察左值及 query.childOutputs；legacy 只看左值，不调用默认会拒绝的 ListQuery.nullable，也不把 numCols 之外的隐藏输出算入。
 

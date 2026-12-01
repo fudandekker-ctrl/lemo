@@ -316,7 +316,7 @@ MetadataAttribute 保留 `__metadata_col` 中的逻辑名，属性物理改名�
 
 [sort_order_test.cpp](../../modules/query/catalyst/tests/sort_order_test.cpp) 经 catalyst_sort_order 验证满足关系、方向/NULL、等价序列、复制与未绑定拒绝。catalyst_duckdb 验证四种修饰符、会话默认隔离、nocase 准备键与原生 SQL ORDER BY 的序列一致、等价项不执行、缺失主键与未解析描述拒绝；调用现已先 bind_order。直接 create_sort_key(s COLLATE nocase) 不替代 ORDER BY 的 PushCollation，夹具保留该反例与显式 lower 准备。catalyst_sort 另验原生标量/DECIMAL/字符串/BLOB/List/Array/Struct/Map 的类型分派、ANY 及嵌套 ANY 拒绝、错误 collation、不可提前求值的 Cast、类型改写/重绑、真实 Sort 节点、统计与唯一键透传。本次同时核读原生 create_sort_key.test 的整数四修饰符/字符串场景及 ICU collation_sort_keys.test 的边界说明，未执行上游完整 suite 或 ICU 专项。
 
-上述证据是规划描述、原生类型门禁与局部键准备；没有 cspark 物理 Sort、范围分区/Shuffle 或完整 Task 的运行证明，不声明任意数据/类型排序或完整 Binder 已闭合。
+上述证据是规划描述、原生类型门禁与局部键准备；没有 lemo 物理 Sort、范围分区/Shuffle 或完整 Task 的运行证明，不声明任意数据/类型排序或完整 Binder 已闭合。
 
 ## 带引用的属性名称拆分
 
@@ -676,7 +676,7 @@ Sum 的 nullable=true/defaultResult=None；结果类型由 DuckDB 实际绑定�
 <a id="native-aggregate-state-binding"></a>
 ### 原生聚合状态的不可变资格
 
-[NativeAggregateStateBinding](../../modules/query/native_planning/include/lemo/native_planning/aggregate_state_binding.hpp)由高层原生规划桥接的`qualify_native_aggregate_state`私有factory签发，低层原Definition owner通过`native_aggregate_definition_identity`签发并复验完整语义身份，只接受输入绑定有效的实际private Definition。资格时沿原restore恢复function/state，核真实combine与native state/carrier能力；getter导出原引擎版本、完整函数身份、参数、state/carrier与既有`CSPARK_NATIVE_IO_1`构建身份。封装强持实际Definition（其原owner继续拥有完整快照/facts）及受检身份/实际原生facts，不持Connection、函数指针、活状态或求值callback。
+[NativeAggregateStateBinding](../../modules/query/native_planning/include/lemo/native_planning/aggregate_state_binding.hpp)由高层原生规划桥接的`qualify_native_aggregate_state`私有factory签发，低层原Definition owner通过`native_aggregate_definition_identity`签发并复验完整语义身份，只接受输入绑定有效的实际private Definition。资格时沿原restore恢复function/state，核真实combine与native state/carrier能力；getter导出原引擎版本、完整函数身份、参数、state/carrier与既有`LEMO_NATIVE_IO_1`构建身份。封装强持实际Definition（其原owner继续拥有完整快照/facts）及受检身份/实际原生facts，不持Connection、函数指针、活状态或求值callback。
 
 完整身份沿原native serialized type的hex模式表达编译元数据，保留snapshot version/build/dialect/properties及二进制payload，并包含原Definition的CountRole、参数/结果/默认值及annotations/metadata、NULL与native aggregate facts；不以name、ToString或hash摘要代替。`equals/revalidate`仍使用实际Definition完整等价和原restore；导出字符串不能取代实际Task环境复验。元数据身份不是新Task wire或row/value codec；不改变Catalyst虚接口、网络协议、phase选择或状态计算器。
 

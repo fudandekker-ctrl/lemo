@@ -463,10 +463,10 @@
       "size": 37712
     },
     {
-      "name": "cppgc-prebuilt-ac62fd59cfc544565a728ec6.tar.gz",
-      "path": "downloads/cppgc/cppgc-prebuilt-ac62fd59cfc544565a728ec6-a0c2305717de632ae97155c8.tar.gz",
-      "sha256": "a0c2305717de632ae97155c899d3a328577b5a37bb2a3e58bfdf172215b841ae",
-      "size": 8559465,
+      "name": "cppgc-prebuilt-4bdf4a94ffb756b92ac80ac0.tar.gz",
+      "path": "downloads/cppgc/cppgc-prebuilt-4bdf4a94ffb756b92ac80ac0-ff7641a058e4f88252878d52.tar.gz",
+      "sha256": "ff7641a058e4f88252878d520c85c9fef024d8c2f272303ab2fea6a6e40ffda3",
+      "size": 8559278,
       "cppgc_identity": {
         "format": 1,
         "gc_layout_contract": "concrete-type-callbacks-v1",
@@ -548,7 +548,7 @@
               "sdk_sha256": "294f99ccdddc60d5a6091fd943600911f64cf390f3253e78b32568dab4bace98",
               "compiler_path": "build/config/mac/BUILD.gn",
               "compiler_sha256": "18a030c63d05ea64a584f0b10a64aa0c1bda9c787f70f23dd104f59e0bf07a6e",
-              "facts_path": "build/config/mac/cspark_cppgc_clt.gni"
+              "facts_path": "build/config/mac/lemo_cppgc_clt.gni"
             },
             "gclient_args": {
               "path": "build/config/gclient_args.gni",
@@ -557,7 +557,7 @@
             "overlay": {
               "path": "build/config/compiler/BUILD.gn",
               "sha256": "9741fdb964b8fd938e50a656361a8219aa59a12b865eca80ef652c09fffe8f1b",
-              "prefix": "# cspark standalone dependency: retain the main project's C++17 contract.\nuse_cxx17 = true\n",
+              "prefix": "# lemo standalone dependency: retain the main project's C++17 contract.\nuse_cxx17 = true\n",
               "replacements": [
                 {
                   "before": "    if (default_toolchain != \"//build/toolchain/cros:target\" &&\n        !llvm_android_mainline) {",
@@ -567,16 +567,16 @@
                 },
                 {
                   "before": "  if (is_apple) {\n    # On Intel, clang emits",
-                  "after": "  if (is_apple) {\n    # cspark static cppgc must also be linkable into PG shared modules.\n    asmflags += [ \"-fPIC\" ]\n    cflags += [ \"-fPIC\" ]\n    # On Intel, clang emits",
+                  "after": "  if (is_apple) {\n    # lemo static cppgc must also be linkable into PG shared modules.\n    asmflags += [ \"-fPIC\" ]\n    cflags += [ \"-fPIC\" ]\n    # On Intel, clang emits",
                   "reason": "Make Apple PIC explicit for the reusable static collector and validate every object before PG shared-library consumption."
                 }
               ]
             }
           },
           "recipe": {
-            "scripts/bootstrap_cppgc.py": "07e8197e74310975147243da22b0598f8fe928b161d4329d0438004359a5bc4e",
-            "scripts/cppgc-sources.json": "e8616389f9dc7e20a851b55a5acf01d6c5594c6f6a4d74c4be84b4859d0d7b24",
-            "scripts/bootstrap_provenance.py": "5743856cd05f214e81a01bf4cf49d8f1405e19e7d8fe118f9f22dcdfeef04e82"
+            "scripts/bootstrap_cppgc.py": "b482a61eda9fa0891fe48d73c2656d8e8cb67b7aaad1ec2e4dcb96e307b9b67c",
+            "scripts/cppgc-sources.json": "b5207a8c7049e078cb697027a43d52e2eb096d910923e3a381303d1356154dda",
+            "scripts/bootstrap_provenance.py": "f946d00a2dd73d0db0c5d0eff9f4340a166609abb36b9e3ec14fbd2015bc6717"
           },
           "build_type": "Debug",
           "collector_options": {

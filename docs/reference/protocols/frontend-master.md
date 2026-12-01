@@ -47,7 +47,7 @@ frontend 每次 Bind 刷新固定读取上下文并导出当前 Portal 参数。
 
 ### 原生带作用域查询组合信封
 
-`CSPARK_NATIVE_QUERY 9 "CSPARK_NATIVE_COMPOSITION 1 ..."` 是现行查询块编码的首个版本。
+`LEMO_NATIVE_QUERY 9 "LEMO_NATIVE_COMPOSITION 1 ..."` 是现行查询块编码的首个版本。
 顶层保存 1..128 个全局固定来源（不含文件位置）与 1..128 个后序查询块，根为末块。
 每个 SELECT 块保存局部输入、Join 树、投影、WHERE、GROUP/HAVING、普通 DISTINCT 和排序/切片；
 局部输入恰好引用一个全局来源或更早的查询块，并保存该输入的列顺序/类型/别名。
@@ -67,15 +67,15 @@ Worker 的组合图执行能力另由 Task v12 核验，见[任务协议](task.m
 
 ### 原生窗口值信封
 
-`CSPARK_NATIVE_QUERY 10 "CSPARK_NATIVE_COMPOSITION 2 ..."` 沿用 v9 的有界查询块/来源布局，
+`LEMO_NATIVE_QUERY 10 "LEMO_NATIVE_COMPOSITION 2 ..."` 沿用 v9 的有界查询块/来源布局，
 仅在存在窗口调用时使用。每块 slice 后、projections 前增加 windows 列表：函数名、公开返回类型、
 ROWS 起止边界及偏移、参数、PARTITION BY、方向与 NULL 顺序明确的 ORDER BY。
-表达式中的 `__cspark_native_window` Scalar 以 integer 保存本块 1-based 调用编号，无子表达式，
+表达式中的 `__lemo_native_window` Scalar 以 integer 保存本块 1-based 调用编号，无子表达式，
 只允许出现在窗口后的投影和查询排序等消费位置；窗口参数/规格、WHERE、GROUP/HAVING 不可引用窗口结果。
 旧 v9/custom1 不得夹带窗口字段或引用，仍按原布局读取。
 
 v10 函数范围为 row_number/rank/dense_rank、普通 COUNT/SUM/MIN/MAX/AVG，保留原 ROWS 布局。
-v11 / `CSPARK_NATIVE_COMPOSITION 3` 仅在新特性存在时使用，每条 window 的 start_offset/end_offset
+v11 / `LEMO_NATIVE_COMPOSITION 3` 仅在新特性存在时使用，每条 window 的 start_offset/end_offset
 之后追加 frame_unit（Rows=0、Range=1、Groups=2）及 exclusion（NoOthers=0、CurrentRow=1、Group=2、Ties=3）。
 新增 percent_rank/cume_dist，公开返回 DOUBLE；有序默认/无偏移 RANGE 保留 peer 语义，
 GROUPS 边界偏移沿既有整数参数绑定，EXCLUDE 沿原生窗口帧执行。
@@ -90,7 +90,7 @@ Worker 新能力另按真实图的格式9/Task15 核验，见[任务协议](task
 
 ### 原生 INTERSECT / EXCEPT 值信封
 
-Native Query v12 / `CSPARK_NATIVE_COMPOSITION 4` 追加查询块kind：
+Native Query v12 / `LEMO_NATIVE_COMPOSITION 4` 追加查询块kind：
 IntersectDistinct=3、IntersectAll=4、ExceptDistinct=5、ExceptAll=6；Select/Union的0..2含义保持。
 仅存在新集合kind时使用v12，旧v9..11不得夹带。布局沿composition3，保留每块windows列表及frame字段，
 新信封可无窗口，也可与旧/新帧窗口组合；不能把“版本>=10”当成必须有窗口。
@@ -100,9 +100,9 @@ Worker最低能力由实际图另行核验，见[任务协议](task.md#task-v18-
 
 ### 原生聚合调用值信封
 
-Native Query v13 / `CSPARK_NATIVE_COMPOSITION 5` 在每块windows之后、projections之前增加
+Native Query v13 / `LEMO_NATIVE_COMPOSITION 5` 在每块windows之后、projections之前增加
 `aggregates N`：逐调用保存函数名、公开类型、distinct位、arguments向量和可选filter。
-`__cspark_native_aggregate`以integer保存本块1-based调用索引，无children，并匹配描述类型。
+`__lemo_native_aggregate`以integer保存本块1-based调用索引，无children，并匹配描述类型。
 引用只允许投影/HAVING/聚合后排序及合法窗口规格等消费位置，不能出现在WHERE/Join/组键，
 描述自身参数和filter禁止嵌套聚合/窗口引用，filter必须BOOLEAN。
 仅含描述时使用v13，旧v1..12布局和门禁不变；v13可以同时包含v12集合或已有窗口，也可两者皆无。
@@ -114,13 +114,13 @@ Worker既有BoundAggregate codec已保存这些字段，不新增Task能力；pa
 
 ### 原生分组集合与 GROUPING
 
-Native Query v14 / `CSPARK_NATIVE_COMPOSITION 6` 在aggregates之后、projections之前增加
+Native Query v14 / `LEMO_NATIVE_COMPOSITION 6` 在aggregates之后、projections之前增加
 `grouping_sets N`与逐项`grouping_set COUNT INDEX...`，索引为本块groups表达式的零基位置。
 每集合内部键不能重复或越界，外层重复集合保留次数；空vector表示普通分组，单个空集合`{{}}`
 表示显式全局组，重复空集合也保留。前端使用PG原生expand_grouping_sets展开语法，
 GROUP BY DISTINCT按该函数规则消除重复集合，不借业务PG物理计划实现。
 
-`__cspark_native_grouping`以children保留GROUPING参数顺序/重复，公开INTEGER、1..31参数；
+`__lemo_native_grouping`以children保留GROUPING参数顺序/重复，公开INTEGER、1..31参数；
 仅分组后的投影/HAVING/排序或合法窗口消费处允许，参数内不能夹带窗口/聚合引用。
 master构造DuckDB GROUPING_FUNCTION OperatorExpression，由Binder匹配组表达式并生成位图，
 再CAST INTEGER；右侧参数最低位，不根据数据NULL猜位图。
@@ -159,7 +159,7 @@ Native Query v17 / Composition9在每个window尾部追加两个`range_expressio
 PRECEDING/FOLLOWING的每个边界恰好有数值表达式或calendar树之一，旧整数offset为0；
 其他边界/帧不可夹带这些字段，偏移无来源列/聚合/窗口依赖，RANGE offset恰有一个排序键。
 
-无typmod NUMERIC仅在偏移元数据内用`__cspark_native_range_numeric`表示：固定nominal
+无typmod NUMERIC仅在偏移元数据内用`__lemo_native_range_numeric`表示：固定nominal
 DECIMAL(38,0)、单Varchar TextLiteral child，空lexeme为typed NULL，否则严格有限十进制规范值。
 nominal仅保持模板/NULL/不同scale参数的签名稳定，builder按真实digits/scale构造精确DECIMAL，
 不得按nominal窄化或转DOUBLE；超38位/scale及非有限NUMERIC拒绝。普通NUMERIC参数/输出合同不扩大。
@@ -187,7 +187,7 @@ USING/NATURAL 和 Join alias 不作为新 Worker 算法下发：先使用 PG 17.
 
 C ABI 的 `LemoPgNativeBlock` 保存 distinct_on 数量和表达式数组。Query19 的 Binder 类型语义由 `native_binder_types` 选择；冗余的 `native_relations` 及其 PG 特性扫描已删除。
 `LemoPgQuery` 不再重复保存 outputs 或 native_with_ties：输出数量取根查询块，WITH TIES 及 Query23 选择由各查询块的 with_ties 推导，块级布尔值与版本一致性仍严格校验。
-`CSPARK_NATIVE_ANALYSIS 1` 同时接受 Query18..21 分析模板及 Composition10..13，结果协议不变。
+`LEMO_NATIVE_ANALYSIS 1` 同时接受 Query18..21 分析模板及 Composition10..13，结果协议不变。
 Query19 与 Query18 共用 `binder_types` 语义和独立分析 purpose，旧执行载荷不重解释。
 
 Portal 重绑检查 DISTINCT ON 键数量、类型与表达式结构；VALUES 保持 input kind、行数、
@@ -222,9 +222,9 @@ Scalar 的 RHS 必须单列；仅 Any/All 有完整 BOOLEAN test，不能只取�
 C ABI 的块尾新增 `parent`、`subqueries` 和 `LemoPgNativeSubquery` 数组，后者保存 kind/query/test；
 它们不替换既有来源、输出和参数合同。
 
-私有值描述只在 Query20 有效：`__cspark_native_outer_ref` 保存正词法层数和一个祖先输入 Column，
-按 parent 链校验字段身份；`__cspark_native_subquery` 引用本块子查询槽；
-`__cspark_native_subquery_column` 仅在该量化 test 内引用 RHS 输出序号与类型。
+私有值描述只在 Query20 有效：`__lemo_native_outer_ref` 保存正词法层数和一个祖先输入 Column，
+按 parent 链校验字段身份；`__lemo_native_subquery` 引用本块子查询槽；
+`__lemo_native_subquery_column` 仅在该量化 test 内引用 RHS 输出序号与类型。
 它们是受校验的 owned 值，不传 PG Param/Var 指针或依赖名称猜测关联层级。
 量化 test 的直接形态为：RHS 仅一列、根为六种比较 `= <> < > <= >=` 之一，
 右侧恰为 RHS marker1，左侧不含 RHS marker。形态判别只可穿透透明分析观察器包装，实际观察记录仍保留；
@@ -245,7 +245,7 @@ PG 导出 scalar/EXISTS/ANY/ALL，IN/NOT IN 沿 PG 已绑定的量化形式和�
 元数据请求必须从完整词法 root 构造 Binder 输入，只观察本次要定型的 scope；
 相关 RHS 不能脱离 owner 单独绑定。唯一 block/input alias 保留多层捕获和同名遮蔽，
 派生/CTE 与 SubLink 的边界保持独立；一般 LATERAL、递归 CTE仍不由此开放；受限目标SRF见Query22合同。
-共享分析仍使用 `CSPARK_NATIVE_ANALYSIS 1`，现接受 Query18..21，对应 Composition10..13。
+共享分析仍使用 `LEMO_NATIVE_ANALYSIS 1`，现接受 Query18..21，对应 Composition10..13。
 purpose、输出类型和运行载荷隔离合同不变，不在 Describe 阶段执行查询。
 
 master 构造 DuckDB SubqueryExpression，由原生 Binder/去关联生成关系图。
@@ -278,7 +278,7 @@ ExpressionList Binder 在真实 cell 类型上决定；PG 只装配结果 OID/ty
 不添加结果列或改变输出宽度。该 probe 仅存在于 metadata 请求，不执行数据，也不把标量多行错误
 改成成功；缺失或无公开适配的观察结果明确拒绝。按观察的固定类型装配 PG coercion 后，
 生产 Query21 仍交同一 builder/严格结果验收。
-`CSPARK_NATIVE_ANALYSIS 1` 现接受 Query18..23（Composition10..15），返回格式不变。
+`LEMO_NATIVE_ANALYSIS 1` 现接受 Query18..23（Composition10..15），返回格式不变。
 
 Task22 的特殊子查询闭合域和既有实际图能力门槛不变，不新增 Task 版本；
 Scalar 多行错误、空 RHS 和表达式实际求值仍由固定内核负责。
@@ -289,7 +289,7 @@ VALUES cell SubLinks 沿上述定型交接；复杂量化 owner 的 Parsed Query
 ### 共享原生类型分析 v1
 
 ```text
-LEMO_CLUSTER 1 describe_native 1 "frontend-principal" "CSPARK_NATIVE_ANALYSIS 1 ..."
+LEMO_CLUSTER 1 describe_native 1 "frontend-principal" "LEMO_NATIVE_ANALYSIS 1 ..."
 ```
 
 这是 metadata-only Binder 请求，与 `explain_plan` 的分布规划及普通 Submit/Execute 分开。
@@ -299,7 +299,7 @@ master 注入单独的 `ClusterNativeDescribeResolver`，CLI 组合层复用来�
 该链路经 DuckDB `Planner::CreatePlan` 获取绑定类型，不执行 logical-plan 优化或创建 Stage/Task，
 不登记 Query、不入队、不访问 Worker 或计算数据。固定来源仍必须与已授权 Schema/快照一致。
 
-请求外层为 `CSPARK_NATIVE_ANALYSIS 1 "CSPARK_NATIVE_COMPOSITION ..."`，
+请求外层为 `LEMO_NATIVE_ANALYSIS 1 "LEMO_NATIVE_COMPOSITION ..."`，
 内存模板标记 `native_analysis_only=true`，接受 Native Query18..23（Composition10..15）。Composition10 在每个 input 后
 增加 `input_kind`、`rows`/逐行表达式及 `infer_numeric_columns`；Existing(0) 沿用 source/query
 二选一，Values(1) 的 source/query 均为 0，列 Schema 非空且行宽一致，每个 VALUES input 最多 10000 个单元格。
@@ -308,19 +308,19 @@ Query18 允许零个全局来源及分析模板；旧 Query17 / Composition9 及
 分析信封/标记；观察器和未定型列提示也各有 purpose 校验。已定型、无分析字段的合法 VALUES
 可属于 Query18 值描述，这不是针对任意重写载荷的来源签名合同；PG 生产准入和装配范围见下节。
 
-未定标的有限 NUMERIC 用私有 `__cspark_native_analysis_numeric` 保留精确十进制文本，
+未定标的有限 NUMERIC 用私有 `__lemo_native_analysis_numeric` 保留精确十进制文本，
 nominal DECIMAL(38,0) 仅为载荷占位，不按该类型窄化真实值；尾部零和 scale 保留，
 精确位数及 scale 均受 38 位合同约束，空文本为 typed NULL。
 `infer_numeric_columns` 仅可在分析模板中指定 nominal NUMERIC 列，让原生 Binder 决定整列共同类型。
 普通动态分数参数、执行端公共类型及 NUMERIC 输出合同不由此放宽。
 
-分析模板可用私有 `__cspark_native_analysis_expression` 标注正 uint32 观察 ID。
+分析模板可用私有 `__lemo_native_analysis_expression` 标注正 uint32 观察 ID。
 ID 按块作用域及去掉观察包装后的完整表达式结构精确 intern，不用 hash 充当身份；
 同 ID 不得指向不同语义，同块相同语义必须使用同 ID。Binder callback 记录 child 的实际类型，
 bind-expression callback 交还原 child；绑定完成的图不允许残留观察器。
 请求 ID 缺失、冲突或多出观察结果均拒绝，不按 PG OID、nominal 或父表达式类型猜测。
 
-成功返回独立 `CSPARK_NATIVE_ANALYSIS_RESULT 1`：
+成功返回独立 `LEMO_NATIVE_ANALYSIS_RESULT 1`：
 
 ```text
 fields N
@@ -394,7 +394,7 @@ principal 必填且最多 256 字节，计划最多 512 KiB，整体沿既有 tr
 planning_path native
 fallback disabled (explicit path selection)
 worker_capabilities not_checked (validated before dispatch)
-CSPARK_PLAN 1
+LEMO_PLAN 1
 ...
 ```
 

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 import duckdb
 from pyiceberg.table import StaticTable
 
-from nightly_compare import assemble_cspark_once, compare, normalize
+from nightly_compare import assemble_lemo_once, compare, normalize
 from nightly_report import render as render_nightly
 from tpcds_baseline import literal
 
@@ -29,8 +29,8 @@ def write(path, data):
 
 
 def prepare_nightly(repo, root):
-    dataset = Path(os.environ['CSPARK_TPCDS_SF10_DATASET']).resolve()
-    baseline = Path(os.environ['CSPARK_TPCDS_SPARK_BASELINE']).resolve()
+    dataset = Path(os.environ['LEMO_TPCDS_SF10_DATASET']).resolve()
+    baseline = Path(os.environ['LEMO_TPCDS_SPARK_BASELINE']).resolve()
     manifest = read(repo / 'scripts/nightly/dataset.json')
     pin = read(repo / 'scripts/nightly/site.json')['dataset_manifest_sha256']
     history = read(baseline / 'nightly-config.json')
@@ -41,7 +41,7 @@ def prepare_nightly(repo, root):
         assert hashlib.sha256((dataset / 'queries' / name).read_bytes()).hexdigest() == sha, name
     sources = {t['name']: sorted((dataset / t['name']).glob('*.parquet')) for t in manifest['tables']}
     assert all(sources.values()) and len(sources) == 24
-    fingerprint = read(Path(os.environ.get('CSPARK_TPCDS_SF10_FINGERPRINT',
+    fingerprint = read(Path(os.environ.get('LEMO_TPCDS_SF10_FINGERPRINT',
                                           dataset / 'nightly-row-fingerprints.json')))
     staged = root / 'ingest'
     sales = next(t for t in manifest['tables'] if t['name'] == 'store_sales')
@@ -95,7 +95,7 @@ def execute_nightly(root, experiment, client, query, reads_drained, reads, locat
     fields = experiment['sales']['fields']
     columns = ', '.join(f"{f['name']} {f['type']}" for f in fields)
     query(f"CREATE TABLE bench.store_sales ({columns}, sale_month BIGINT) "
-          "WITH (cspark_partition_by = 'sale_month')")
+          "WITH (lemo_partition_by = 'sale_month')")
     write(root / 'state.json', {'stage': 'load managed Iceberg store_sales', 'completed': 0})
     start = time.perf_counter()
     query('INSERT INTO bench.store_sales SELECT * FROM business.sales_input')
@@ -114,7 +114,7 @@ def execute_nightly(root, experiment, client, query, reads_drained, reads, locat
     coordinator_log, = root.glob('coordinator-*.log')
     print(f'Loaded {layout["rows"]} store_sales rows in {load_seconds:.1f}s: {layout["files"]} files', flush=True)
     for q in range(1, 100):
-        write(root / 'state.json', {'stage': 'cspark SQL', 'query': q, 'completed': q - 1})
+        write(root / 'state.json', {'stage': 'lemo SQL', 'query': q, 'completed': q - 1})
         prefix = results / f'q{q}-r0'
         sql = (experiment['dataset'] / 'queries' / f'q{q:02}.sql').read_text()
         before = time.time()
@@ -142,8 +142,8 @@ def execute_nightly(root, experiment, client, query, reads_drained, reads, locat
         print(f'Q{q:02} {status} {elapsed:.3f}s', flush=True)
     config = {'main_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'],
               cwd=experiment['repo'], text=True).strip(), 'mode': 'managed-partition-sf10-single-round',
-              'source_sha256': os.environ.get('CSPARK_MANAGED_RUN_SOURCE_SHA256') or hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
-    report = assemble_cspark_once(root, config, render_preview=False)
+              'source_sha256': os.environ.get('LEMO_MANAGED_RUN_SOURCE_SHA256') or hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+    report = assemble_lemo_once(root, config, render_preview=False)
     finalize_nightly(root, experiment, report, layout)
 
 
@@ -170,7 +170,7 @@ def finalize_nightly(root, experiment, report, layout):
                 ordered, keys = ref.get('ordered', True), ref.get('order_keys')
                 spark_oracle.append(compare(previous, normalize(ref['rows'], types, True),
                                             ordered, keys)['comparison_ok'])
-                if item['cspark']['status'] == 'succeeded':
+                if item['lemo']['status'] == 'succeeded':
                     matches.append(compare(normalize(actual, types, True), previous,
                                            ordered, keys)['comparison_ok'])
             except (ValueError, ArithmeticError) as error:
@@ -186,7 +186,7 @@ def finalize_nightly(root, experiment, report, layout):
                   oracle_source='Historical same-data DuckDB outputs',
                   resources={'workers': 2, 'slots_per_worker': 2, 'threads_per_worker': 2,
                              'worker_memory_bytes': 3 * 1024**3, 'aqe': True,
-                             **json.loads(os.environ.get('CSPARK_MANAGED_RUN_RESOURCES', '{}'))})
+                             **json.loads(os.environ.get('LEMO_MANAGED_RUN_RESOURCES', '{}'))})
     write(root / 'managed-partition-single-round.json', report)
     render(root, report, history)
     write(root / 'state.json', {'stage': 'complete', 'completed': 99})
@@ -195,11 +195,11 @@ def finalize_nightly(root, experiment, report, layout):
 def render(root, report, history):
     rows = []
     for item in report['queries']:
-        timing, spark = item['cspark'], item['historical_spark']
+        timing, spark = item['lemo'], item['historical_spark']
         check = item['check']
         rows.append({
             'query': item['query'],
-            'cspark': {'success': timing['status'] == 'succeeded', 'seconds': timing['seconds'],
+            'lemo': {'success': timing['status'] == 'succeeded', 'seconds': timing['seconds'],
                        'samples': [timing]},
             'spark': {'success': spark['mean_seconds'] is not None, 'seconds': spark['mean_seconds'],
                       'samples': spark['samples']},
@@ -212,13 +212,13 @@ def render(root, report, history):
         ids = report['cohorts'][str(count)]
         members = [rows[q - 1] for q in ids]
         spark_times = [r['spark']['seconds'] for r in members]
-        totals.append({'count': count, 'queries': ids, 'cspark': sum(r['cspark']['seconds'] for r in members),
+        totals.append({'count': count, 'queries': ids, 'lemo': sum(r['lemo']['seconds'] for r in members),
                        'spark': sum(spark_times) if None not in spark_times else None,
                        'equal_queries': sum(r['checks'] is True for r in members)})
     shanghai = timezone(timedelta(hours=8))
     spark_time = datetime.fromisoformat(report['spark_time']).astimezone(shanghai).isoformat()
     display = {
-        'status': '月分区专项 · cspark 单轮 · 历史 Spark',
+        'status': '月分区专项 · lemo 单轮 · 历史 Spark',
         'main_commit': report['main_commit'],
         'source_sha256': report['source_sha256'],
         'spark_reused': True,
@@ -231,16 +231,16 @@ def render(root, report, history):
                      '月分区表': 'store_sales', '布局': report['layout']},
             '采样': ['原始 99 条 SQL 各执行一次，无独立预热',
                      '其余 23 张表读取 Parquet，24 张表与历史数据的行数和行哈希核对一致',
-                     '复用历史同源 DuckDB 结果独立核对 cspark 与 Spark'],
+                     '复用历史同源 DuckDB 结果独立核对 lemo 与 Spark'],
             '历史 Spark': {'时间': spark_time, '版本': history['main_commit'],
                            '目录': report['spark_baseline'], '正式轮': [1, 2, 3],
                            '资源': history['nightly']['resources']},
         },
-        'sampling_note': '本轮 cspark 与历史 Spark 的机器、资源、采样与表布局存在差异，'
+        'sampling_note': '本轮 lemo 与历史 Spark 的机器、资源、采样与表布局存在差异，'
                          '耗时只作历史参考。历史 Spark 正式轮未全部成功的 SQL 或汇总以 — 表示。'
                          '65/91/99 是固定嵌套清单。oracle 差异与执行失败分别计数。',
     }
-    write(root / 'cspark-single-round-report.json', display)
+    write(root / 'lemo-single-round-report.json', display)
     (root / 'nightly.html').write_text(render_nightly(display))
 
 
@@ -251,8 +251,8 @@ PRUNING_FACTS = {'store_sales': 'ss_sold_date_sk', 'catalog_sales': 'cs_sold_dat
 def prepare_pruning_suite(repo, root, fixture):
     from pyarrow.parquet import ParquetFile
 
-    dataset = Path(os.environ['CSPARK_TPCDS_SF10_DATASET']).resolve()
-    mode = os.environ['CSPARK_ICEBERG_PRUNING_BENCHMARK']
+    dataset = Path(os.environ['LEMO_TPCDS_SF10_DATASET']).resolve()
+    mode = os.environ['LEMO_ICEBERG_PRUNING_BENCHMARK']
     assert mode in ('on', 'off')
     previous = None if fixture == 'prepare' else Path(fixture).resolve()
     if previous:
@@ -320,7 +320,7 @@ def execute_pruning_suite(root, experiment, client, query, reads_drained, reads,
             query(sql)
         else:
             fields = ', '.join(f"{f['name']} {f['type']}" for f in table['fields'])
-            query(f"CREATE TABLE bench.{name} ({fields}) WITH (cspark_partition_by = '{key}')")
+            query(f"CREATE TABLE bench.{name} ({fields}) WITH (lemo_partition_by = '{key}')")
             write(root / 'state.json', {'mode': mode, 'stage': 'load Iceberg table', 'table': name})
             query(f'INSERT INTO bench.{name} SELECT * FROM business.raw_{name}')
             reads_drained()

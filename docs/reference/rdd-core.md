@@ -12,7 +12,7 @@
 | OneToOneDependency[T] | 同上 | 返回原 partitionId 的单项序列，不在此处增加父/子域检查或把未知编号改成 0 |
 | RangeDependency[T] | 同上 | 以 outStart/length 判断半开子区间，范围内映射 partitionId-outStart+inStart，范围外返回空；保持 JVM Int 环绕而不触发 C++ 有符号溢出；不额外禁止源构造允许的空/负 length |
 
-这些是永久依赖类，窄依赖保留可流水线执行的含义。它们没有接入旧 PhysicalRDDGraph，也不把 Narrow 标签或父分区数当成数据物化/单 task 的依据。cspark_rdd 使用标准库并单向依赖 cspark_configuration，资源请求复用其字节解析；新 runtime 核心不反向依赖 Catalyst、DuckDB 或旧角色模块。
+这些是永久依赖类，窄依赖保留可流水线执行的含义。它们没有接入旧 PhysicalRDDGraph，也不把 Narrow 标签或父分区数当成数据物化/单 task 的依据。lemo_rdd 使用标准库并单向依赖 lemo_configuration，资源请求复用其字节解析；新 runtime 核心不反向依赖 Catalyst、DuckDB 或旧角色模块。
 
 [rdd_dependency](../../modules/query/rdd/tests/dependency_test.cpp)验证身份/相同 hash 的不等对象、具体分区相等覆盖、负 index、强类型父访问、OneToOne 与 Range 的端点/空范围/偏移及两类 Int 环绕。测试使用源构造接受的空 parent 指针，不构造假 RDD 或不合法别名指针；它证明控制域映射，不证明非空 RDD 生命周期、数据执行或调度。实际核读 Partition.scala 与 Dependency.scala 全文；RDDSuite 的 OneToOne 使用及分区/计算失败夹具也已核读，未在所检索的 RDDSuite/PartitioningSuite 中找到 Range 的独立直接断言，端点断言从固定实现推导；没有运行 JVM suite。
 
@@ -60,7 +60,7 @@ RDD 持有检查点状态对象，状态对象弱引用原 RDD，避免 C++ 强�
 
 ## TaskContext 生命周期与可中断迭代器
 
-固定来源为 `core/src/main/scala/org/apache/spark/TaskContext.scala`、`TaskContextImpl.scala`、`TaskKilledException.scala`、`InterruptibleIterator.scala` 与 `util/taskListeners.scala`，上述文件已核读全文。对应实现为 [task_context.hpp](../../modules/query/rdd/include/lemo/rdd/task_context.hpp)、[task_context.cpp](../../modules/query/rdd/src/task_context.cpp) 和 [iterator.hpp](../../modules/query/rdd/include/lemo/rdd/iterator.hpp)，仍归标准库 `cspark_rdd`，不链接旧 Worker、Catalyst 或 DuckDB 实现。
+固定来源为 `core/src/main/scala/org/apache/spark/TaskContext.scala`、`TaskContextImpl.scala`、`TaskKilledException.scala`、`InterruptibleIterator.scala` 与 `util/taskListeners.scala`，上述文件已核读全文。对应实现为 [task_context.hpp](../../modules/query/rdd/include/lemo/rdd/task_context.hpp)、[task_context.cpp](../../modules/query/rdd/src/task_context.cpp) 和 [iterator.hpp](../../modules/query/rdd/include/lemo/rdd/iterator.hpp)，仍归标准库 `lemo_rdd`，不链接旧 Worker、Catalyst 或 DuckDB 实现。
 
 | 源码合同 | 当前实现及明确边界 |
 |---|---|
@@ -132,11 +132,11 @@ TaskContextImpl的getMetricsSources已委托实际[MetricsSystem来源查询](sp
 
 | 固定源合同 | 当前C++实现与适配 |
 |---|---|
-| Partitioner抽象numPartitions/getPartition(Any) | [partitioner.hpp](../../modules/query/rdd/include/lemo/rdd/partitioner.hpp)及[实现](../../modules/query/rdd/src/partitioner.cpp)，归cspark_rdd，无DuckDB/规划/角色依赖。Any在控制接口用std::any，不定义数据行/值编码，不安装逐行回调或路由循环 |
+| Partitioner抽象numPartitions/getPartition(Any) | [partitioner.hpp](../../modules/query/rdd/include/lemo/rdd/partitioner.hpp)及[实现](../../modules/query/rdd/src/partitioner.cpp)，归lemo_rdd，无DuckDB/规划/角色依赖。Any在控制接口用std::any，不定义数据行/值编码，不安装逐行回调或路由循环 |
 | PartitionIdPassthrough只保存numPartitions，getPartition直接拆箱Int | 不增加构造正数断言、取模或夹取；非法bucket必须由实际Shuffle输入边界校验，不能靠该类修正。仅int32_t成功，错误boxed类型抛std::bad_any_cast。空any及nullptr_t对应源null拆箱为0，非数据NULL表达式计算 |
 | ConstantPartitioner为1分区/getPartition恒0；两具体类继承对象身份equals/hashCode | 保留不同同参数对象不自动相等；C++身份hash只作进程内控制查找，非数据哈希、wire身份或跨实例稳定值。没有用“分区数相同”推断布局等价 |
 | RDD.partitioner默认为None，子类可override | [RDDNode::partitioner](../../modules/query/rdd/include/lemo/rdd/rdd_base.hpp)保留可选强描述，通过异构RDD视图也能取回相同对象；不自动从parent继承或填ConstantPartitioner，不从描述虚构实际partitions |
-| shuffle.ShuffleHandle抽象类只有shuffleId | [shuffle_handle.hpp](../../modules/query/rdd/include/lemo/rdd/shuffle_handle.hpp)保留cspark::shuffle命名空间，基础声明归cspark_rdd。无注册动作、位置账本、dependency反向边或codec；具体原生backend描述/租约仍未实现 |
+| shuffle.ShuffleHandle抽象类只有shuffleId | [shuffle_handle.hpp](../../modules/query/rdd/include/lemo/rdd/shuffle_handle.hpp)保留lemo::shuffle命名空间，基础声明归lemo_rdd。无注册动作、位置账本、dependency反向边或codec；具体原生backend描述/租约仍未实现 |
 
 NULL及错误类型的语言适配另核对Spark固定`pom.xml`的Scala **2.13.16**，以及其[BoxesRunTime.java:91–93](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/runtime/BoxesRunTime.java#L91-L93)：null拆Int为0，非Integer对象拒绝。不引入Scala/JVM生产依赖，也不扩写成DuckDB类型转换能力。
 
@@ -150,7 +150,7 @@ NULL及错误类型的语言适配另核对Spark固定`pom.xml`的Scala **2.13.1
 
 [ShuffleDependency<K,V,C>](../../modules/query/rdd/include/lemo/rdd/shuffle_dependency.hpp)保留父RDD、partitioner、serializer、keyOrdering、aggregator、mapSideCombine和shuffleWriterProcessor。`std::pair<K,V>`只适配源Product2类型，不定义wire/行值编码，也不在这里产生数据。`ShuffleDependencyNode`是源泛型依赖的C++异构桥，可取回同一父RDD和注册对象，不替代Dependency/窄依赖，不成为第二套计划。Serializer/Ordering/Aggregator/reader、BlockManagerId及ScheduledFuture仍为前置角色；writer、reporter和MapStatus抽象及processor非push控制链见[writer生命周期](#shuffle-write-processor)。这些接口不放行未接入的native IO。
 
-[运行角色接口](../../modules/query/rdd/include/lemo/rdd/shuffle_services.hpp)归cspark_rdd，保持标准库核心：SparkEnv提供绑定及ShuffleManager，ContextCleaner提供源注册入口；shuffle::ShuffleManager保留register/getWriter/getReader/unregister/resolver/stop，简化getReader按源委托map域[0,Int.MaxValue)。ShuffleDriverComponents保留初始化/清理、可选注册/移除及reliable-storage角色；可选hook的默认空操作来自固定Java SPI，不据此声称外部服务已经登记。当前接口没有已部署provider，不链接旧master/worker，也不新增输出选择账本。
+[运行角色接口](../../modules/query/rdd/include/lemo/rdd/shuffle_services.hpp)归lemo_rdd，保持标准库核心：SparkEnv提供绑定及ShuffleManager，ContextCleaner提供源注册入口；shuffle::ShuffleManager保留register/getWriter/getReader/unregister/resolver/stop，简化getReader按源委托map域[0,Int.MaxValue)。ShuffleDriverComponents保留初始化/清理、可选注册/移除及reliable-storage角色；可选hook的默认空操作来自固定Java SPI，不据此声称外部服务已经登记。当前接口没有已部署provider，不链接旧master/worker，也不新增输出选择账本。
 
 **构造及失败顺序：** C++静态create先按源默认参数职责解析缺省serializer/processor，再构造七字段、检查combine必须有aggregator；禁止运行对象隐式复制/移动，避免相同ID/handle绕过登记或分叉merge状态；共享句柄复制仍保留同一对象。在对象可共享后，按源执行newShuffleId→manager.registerShuffle(同一对象)→父partitions→push资格→可选cleaner→driver.registerShuffle。默认绑定须由真正native provider提供，缺失或返回空默认值时明确拒绝；显式传null保留源参数语义，实际backend仍必须拒绝不合格的IO绑定。parent/partitioner空值及manager空/错ID handle也拒绝，避免C++空解引用或假成功。注册后的后续步骤失败保持源顺序，不自行复用ID或加入源中没有的全局rollback；具体backend资源生命周期须在接线时验证。
 
@@ -241,7 +241,7 @@ C++通过每个RDD独立的recursive properties_lock_与optional字段发布源l
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读util/AccumulatorV2.scala全文（本批实现Metadata/Context/V2/LongAccumulator部分）、scheduler/AccumulableInfo.scala、InternalAccumulator.scala、executor/TaskMetrics.scala及TaskContextImpl.scala:296–298；测试核读AccumulatorV2Suite、AccumulatorSuite、InternalAccumulatorSuite。后三者的Stage/真实序列化集成未执行或移植，不以基础类覆盖代替。
 
-永久接口见[accumulator.hpp](../../modules/query/rdd/include/lemo/rdd/accumulator.hpp)、[accumulable_info.hpp](../../modules/query/rdd/include/lemo/rdd/accumulable_info.hpp)及[实现](../../modules/query/rdd/src/accumulator.cpp)。源泛型以AccumulatorV2<In,Out>保留；既有TaskContext擦除角色AccumulatorV2Node用于metric身份与异构收集。AccumulableInfo保持源scheduler命名空间，物理头文件归标准库cspark_rdd以供累加器返回观察值，scheduler_core单向依赖它，不新增反向依赖。optional<any>只承接源观察记录Option[Any]，不用于DuckDB行、函数、聚合状态或业务批次，也不是通用serde。
+永久接口见[accumulator.hpp](../../modules/query/rdd/include/lemo/rdd/accumulator.hpp)、[accumulable_info.hpp](../../modules/query/rdd/include/lemo/rdd/accumulable_info.hpp)及[实现](../../modules/query/rdd/src/accumulator.cpp)。源泛型以AccumulatorV2<In,Out>保留；既有TaskContext擦除角色AccumulatorV2Node用于metric身份与异构收集。AccumulableInfo保持源scheduler命名空间，物理头文件归标准库lemo_rdd以供累加器返回观察值，scheduler_core单向依赖它，不新增反向依赖。optional<any>只承接源观察记录Option[Any]，不用于DuckDB行、函数、聚合状态或业务批次，也不是通用serde。
 
 **注册与失败：** metadata初始缺失，id/name/countFailedValues必须先有metadata；注册先拒绝重复metadata，再分配全局ID、发布metadata、进入原对象弱表，最后调用cleaner。cleaner/getter失败保留已生效注册，不能擅自回滚。对象需由shared_ptr持有才可注册或执行对象传送钩子。Context按源putIfAbsent登记，同ID不覆盖（包括已过期槽）；get过期返回空但不删槽，numAccums包含这些槽；remove幂等，测试clear不重置ID。弱表不延长业务/查询对象寿命；生产cleaner注册/移除仍待真实provider。未移植过期告警日志，不能将不告警解释成已自动清理。
 
@@ -257,7 +257,7 @@ C++通过每个RDD独立的recursive properties_lock_与optional字段发布源l
 <a id="task-metrics"></a>
 ## TaskMetrics：指标身份、采集对象与重建
 
-固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读executor/TaskMetrics.scala全文、InputMetrics.scala、OutputMetrics.scala、ShuffleReadMetrics.scala、ShuffleWriteMetrics.scala、InternalAccumulator.scala、AccumulatorV2.scala的CollectionAccumulator、TaskContextImpl.scala:296–298、ShuffleWriteProcessor.scala:35–37以及TaskMetricsSuite全文。对应[TaskMetrics及四组指标](../../modules/query/rdd/include/lemo/rdd/task_metrics.hpp)、[实现](../../modules/query/rdd/src/task_metrics.cpp)、[完整名称常量](../../modules/query/rdd/include/lemo/rdd/internal_accumulator.hpp)归标准库cspark_rdd；仍不依赖引擎或scheduler执行模块。
+固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读executor/TaskMetrics.scala全文、InputMetrics.scala、OutputMetrics.scala、ShuffleReadMetrics.scala、ShuffleWriteMetrics.scala、InternalAccumulator.scala、AccumulatorV2.scala的CollectionAccumulator、TaskContextImpl.scala:296–298、ShuffleWriteProcessor.scala:35–37以及TaskMetricsSuite全文。对应[TaskMetrics及四组指标](../../modules/query/rdd/include/lemo/rdd/task_metrics.hpp)、[实现](../../modules/query/rdd/src/task_metrics.cpp)、[完整名称常量](../../modules/query/rdd/include/lemo/rdd/internal_accumulator.hpp)归标准库lemo_rdd；仍不依赖引擎或scheduler执行模块。
 
 **结构与身份：** 四组指标始终构造，保留源37项内部累加器及LinkedHashMap的插入顺序；C++以只读有序条目表及名称查找保存同一批引用，不按字段名排序或换对象。测试属性“存在”由native配置adapter注入include_test_accumulator，启用时在末尾追加第38项；当前没有生产配置接线，不解析真假字符串冒充源presence。name表以call_once承接源lazy，异常后可重试。nonZeroInternalAccums过滤zero但总保留resultSize。
 
@@ -427,7 +427,7 @@ Double用线性Java语法扫描后调用独立C numeric locale的POSIX strtod_l�
 - lookup未知ID抛原SparkException，不能按注释误实现成返回default。equivalent忽略ID但保留精确class、全部资源字段，只查询已登记对象，多个匹配不承诺最早项；不存在原子查等价并插入或自动按资源去重。canBeScheduled先确认两ID已登记，effective dynamic时只接受相同ID；static task-only按原代码可匹配任意已登记executor ID，不擅自缩成仅ID0。
 - native使用shared_mutex保护原索引，并用栈绑定读guard/线程内深度保留源可重入读锁（等价比较中的资源equals可以重入查询）；最外层guard持唯一底层读锁，异常/退出即解除深度，不新增profile索引或对象强根；把源canBeScheduled未加锁的contains也纳入只读锁以避免C++数据竞争，实际profile lookup仍保留独立步骤。limiting/post均锁外，回调可观察已发布索引。ID仍为源测试/历史重建可变字段，不支持与正常登记并发改ID。保留受保护UninitializedForTest构造表达原Mockito跳过构造的测试double；普通方法在无真实配置/bus时拒绝，生产只走完整构造，未证明任意Scala子类构造期virtual调用等价。
 
-[事件](../../modules/query/rdd/include/lemo/rdd/spark_listener.hpp)保留SparkListenerEvent/logEvent默认true及ResourceProfileAdded持原profile；[LiveListenerBus](../../modules/query/rdd/include/lemo/rdd/live_listener_bus.hpp)已实现完整内部buffer/COW多队列/start/stop（见[scheduler owner](spark-scheduler.md#live-listener-bus)），生产Context仍须安装同一原bus实例。原manager角色夹具只覆盖producer投递边界，不能用该历史证据替代完整bus。本批新增真实manager→buffer→AsyncEventQueue→SparkListenerResourceProfileAdded组合，见[bus owner与具名报告](spark-scheduler.md#live-listener-bus)；同步分发现在由同一实际bus的queue消费。相关实现归cspark_rdd并保留scheduler命名空间，避免rdd→scheduler-core→rdd反向依赖；生产Context安装、真实停服和Stage调度仍未验证。
+[事件](../../modules/query/rdd/include/lemo/rdd/spark_listener.hpp)保留SparkListenerEvent/logEvent默认true及ResourceProfileAdded持原profile；[LiveListenerBus](../../modules/query/rdd/include/lemo/rdd/live_listener_bus.hpp)已实现完整内部buffer/COW多队列/start/stop（见[scheduler owner](spark-scheduler.md#live-listener-bus)），生产Context仍须安装同一原bus实例。原manager角色夹具只覆盖producer投递边界，不能用该历史证据替代完整bus。本批新增真实manager→buffer→AsyncEventQueue→SparkListenerResourceProfileAdded组合，见[bus owner与具名报告](spark-scheduler.md#live-listener-bus)；同步分发现在由同一实际bus的queue消费。相关实现归lemo_rdd并保留scheduler命名空间，避免rdd→scheduler-core→rdd反向依赖；生产Context安装、真实停服和Stage调度仍未验证。
 
 [manager夹具](../../modules/query/rdd/tests/resource_profile_manager_test.cpp)覆盖源Suite的模式门禁及1000对象等价查询，另核真实RDD.withResources→manager/事件：原对象、同ID不同内容不覆盖、不同ID等价仍分别登记、limiting/post异常不回滚/不重试、锁外观察、pending计算时索引可见、并发同ID只一次post、缺ID、进程env/system存在/短路及构造快照。producer bus为明确元数据夹具，不冒称LiveListenerBus异步机制或生产安装已完成。额外失败/并发/isTesting/canBeScheduled边界来自已核源码，不声称均为源Suite直接断言；未运行JVM suite。源码/制品证据见manager/RDD/module聚焦；旧描述纠正后的最终文档检查见文档记录。
 
@@ -438,7 +438,7 @@ Double用线性Java语法扫描后调用独立C numeric locale的POSIX strtod_l�
 
 资源manager所需的应用配置继续使用固定Spark的`SparkConf / ReadOnlySparkConf`，不在ResourceProfileManager里另造配置模型。实际核读Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`SparkConf.scala:38–56、278–325、399–424、461–529、723–857`及`SparkConfSuite:57–129、174–192、243–281`；alternatives中的命名key逐项回查固定`internal/config/package.scala`、`History.scala`、`Kryo.scala`，索引只新增实际核对范围；reader与Entry的后续合同见[下节](#config-reader-entry)，未核整个配置家族。
 
-[ReadOnlySparkConf / SparkConf](../../modules/foundation/configuration/include/lemo/configuration/spark_conf.hpp)与[实现](../../modules/foundation/configuration/src/spark_conf.cpp)归独立标准库leaf `cspark_configuration`。原类拥有settings，ReadOnly只提供读取；C++用拥有的字符串和shared_mutex表达原ConcurrentHashMap，不依赖RDD、Catalyst、DuckDB或集群角色。当前真实消费者包括[spark_conf合同夹具](../../modules/foundation/configuration/tests/spark_conf_test.cpp)及[默认profile工厂](#default-resource-profile)，尚未装入生产Context/资源manager或Session；已有进程部署配置不因此被替换。
+[ReadOnlySparkConf / SparkConf](../../modules/foundation/configuration/include/lemo/configuration/spark_conf.hpp)与[实现](../../modules/foundation/configuration/src/spark_conf.cpp)归独立标准库leaf `lemo_configuration`。原类拥有settings，ReadOnly只提供读取；C++用拥有的字符串和shared_mutex表达原ConcurrentHashMap，不依赖RDD、Catalyst、DuckDB或集群角色。当前真实消费者包括[spark_conf合同夹具](../../modules/foundation/configuration/tests/spark_conf_test.cpp)及[默认profile工厂](#default-resource-profile)，尚未装入生产Context/资源manager或Session；已有进程部署配置不因此被替换。
 
 | 原机制 | 当前合同及边界 |
 |---|---|
@@ -464,7 +464,7 @@ Double用线性Java语法扫描后调用独立C numeric locale的POSIX strtod_l�
 
 | 原职责/机制 | C++实现与真实消费者 |
 |---|---|
-| ConfigProvider / Map / Env / System / Spark provider | [provider接口](../../modules/foundation/configuration/include/lemo/configuration/config_provider.hpp)及[实现](../../modules/foundation/configuration/src/config_provider.cpp)归同一`cspark_configuration`。MapProvider强持原map，保留顺序修改可见性；FunctionProvider为Scala SAM的native桥，不增加配置事实。EnvProvider读实际进程环境并返回拥有字符串；SystemProvider须实际宿主property lookup，缺失明确拒绝，不拿环境或空map代替。SparkConfigProvider只读spark.*，复用同一SparkConf旧键helper |
+| ConfigProvider / Map / Env / System / Spark provider | [provider接口](../../modules/foundation/configuration/include/lemo/configuration/config_provider.hpp)及[实现](../../modules/foundation/configuration/src/config_provider.cpp)归同一`lemo_configuration`。MapProvider强持原map，保留顺序修改可见性；FunctionProvider为Scala SAM的native桥，不增加配置事实。EnvProvider读实际进程环境并返回拥有字符串；SystemProvider须实际宿主property lookup，缺失明确拒绝，不拿环境或空map代替。SparkConfigProvider只读spark.*，复用同一SparkConf旧键helper |
 | ConfigReader / bindings | [reader](../../modules/foundation/configuration/include/lemo/configuration/config_reader.hpp)及[实现](../../modules/foundation/configuration/src/config_reader.cpp)保留构造conf和按prefix的provider绑定。bind在并发读取前完成；get仍读构造conf，即使无prefix的替换binding被重绑。缺值get为None，不自动补注册默认值；provider异常不伪装缺值 |
 | 变量替换 | 原regex、无`${`快路、按递归路径检测循环、缺失/未知prefix保留原文；replacement字面追加，`$`和反斜杠不重解释。native null输入用std::nullopt表达。替换getOrDefault在同一绑定provider缺值后查唯一Entry registry；三个默认类取默认字符串，fallback沿原provider递归，optional不展开为undefined；未知prefix不查registry |
 | ConfigEntry元数据与五种Entry | [typed节点](../../modules/foundation/configuration/include/lemo/configuration/config_entry.hpp)保留key/prepend/separator/alternatives、转换函数、doc/public/version；Default/DefaultFunction/DefaultString/Optional/Fallback分开。readString先读prepend，再主键与按序懒读alternatives；只有都存在才拼接。普通typed default直接返回、字符串default缺值时替换、函数default按需重新求值；转换失败不改走默认值 |
@@ -486,7 +486,7 @@ Double用线性Java语法扫描后调用独立C numeric locale的POSIX strtod_l�
 
 | 原职责/机制 | 当前实现与范围 |
 |---|---|
-| ConfigBuilder父对象 | [builder](../../modules/foundation/configuration/include/lemo/configuration/config_builder.hpp)与[实现](../../modules/foundation/configuration/src/config_builder.cpp)归既有`cspark_configuration`。保留key、prepend/separator、public/doc/version、onCreate、顺序alternatives；以factory/shared_ptr表示源拥有的父引用，禁止用栈对象构造后留下借用。TypedBuilder持原parent，后续父字段变更在create时读取，不提前冻结副本；未承诺并发修改builder |
+| ConfigBuilder父对象 | [builder](../../modules/foundation/configuration/include/lemo/configuration/config_builder.hpp)与[实现](../../modules/foundation/configuration/src/config_builder.cpp)归既有`lemo_configuration`。保留key、prepend/separator、public/doc/version、onCreate、顺序alternatives；以factory/shared_ptr表示源拥有的父引用，禁止用栈对象构造后留下借用。TypedBuilder持原parent，后续父字段变更在create时读取，不提前冻结副本；未承诺并发修改builder |
 | transform/checkValue/checkValues | transform产生新typed builder，仅包装converter，旧builder及stringConverter不变；checker对读取生效，typed set只存串。普通错误保留key/值与允许集合；native集合显示顺序不承诺Scala哈希迭代次序。structured错误类/参数重载目前整体明确拒绝，不降成普通错误，也不发布假checked entry |
 | createWithDefault / String / Function | 非String默认值先经过converter(stringConverter(default))，失败先于登记/重复键检测/onCreate；String特判DefaultString，创建时不提前转换。DefaultFunction直接传入Entry，缺值调用不擅自套converter/validator。defaultString保持读取时转换，保留源String替换合同 |
 | createOptional / fallback / onCreate | 均消费既有五种永久Entry和唯一registry；onCreate在真实登记后才调用，抛错不撤回原对象。调用前快照原callback，reentrant替换不会销毁当前函数状态；不另造callback或配置登记台账 |
@@ -946,7 +946,7 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 **正式入口接续。** `integration/native_read_planning.cpp::NativeReadPlanningApplication::compile`先build描述，再freeze frame/lower keys、Before校验、原Session/QE。此前更早的Builder拒绝无法由上述后端能力补救，本轮按已确认范围接续：
 
 - `native_planning/src/catalyst_ingress/catalyst_query_blocks.cpp::Builder::build_block`保真实非空input，移除仅单叶Join/非聚合限制；同块终端子句已按下节接续；Join、Aggregate、HAVING各自在原有构建阶段完成，Window消费其真实child输出，不从SQL文本重解析。
-- `catalyst_query_analytics.cpp::Builder::window`以原scalar/visible域解析窗口键，再要求结果为实际Attribute；`__cspark_native_aggregate`沿已有aggregate_slots_解析，复合grouping沿group_outputs_匹配实际输出ExprId。无对应输出的raw列、越界/伪造槽和未物化计算表达式仍拒绝，不按名字或原始源列回退。
+- `catalyst_query_analytics.cpp::Builder::window`以原scalar/visible域解析窗口键，再要求结果为实际Attribute；`__lemo_native_aggregate`沿已有aggregate_slots_解析，复合grouping沿group_outputs_匹配实际输出ExprId。无对应输出的raw列、越界/伪造槽和未物化计算表达式仍拒绝，不按名字或原始源列回退。
 - FROM派生块本来就递归构建并按输出槽重新分配作用域，单输入VALUES也已有入口，均保留。其LocalTable/recipe、空及零列输出消费者继续沿原资格，不据源码外推全部VALUES输入和运行行为。
 
 **本轮已确认实施范围。** 只接已有函数/共同spec/frame/类型资格下的同块Join→Window及Aggregate→HAVING→Window：Builder按真实child输出解析窗口参数、partition/order及聚合结果槽，保raw-input/group/aggregate/window的可见阶段、ExprId和最终投影；窗口键仍须解析成实际child Attribute，任意计算键/新函数/frame不顺带扩展。保留已有Join/聚合/VALUES自身资格，不重做规则、规划或执行后端。要求准备照实际分布运行：已满足Single/Hash时不强加Exchange，不满足时沿原EnsureRequirements；复用既有冻结binding/排序、lineage/桶/完整块覆盖，不以删除校验替代接通。不需要新公共描述、Stage或Worker数据协议。同块终端ORDER/LIMIT归下节独立接续；无FROM、不同spec提取及更多函数不纳入本输入包。

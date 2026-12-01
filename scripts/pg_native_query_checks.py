@@ -113,7 +113,7 @@ def assert_native_numeric_bag(observed, reference, column_types):
 def assert_native_explain(physical):
     """E2E owns the public native path, not the optimizer's Stage layout."""
     assert physical.startswith('planning_path native\nfallback disabled'),physical
-    assert 'CSPARK_PLAN 1\n' in physical and ' native_fragment\n' in physical,physical
+    assert 'LEMO_PLAN 1\n' in physical and ' native_fragment\n' in physical,physical
     assert ' local_plan' not in physical,physical
 
 def make_checks(*, query, db, file, native_files, root, explain_native, literal):

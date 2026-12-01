@@ -21,7 +21,7 @@ template<class F> void rejects(F action, const char *text) {
 }
 struct Directory {
     std::filesystem::path path;
-    Directory() { auto pattern = (std::filesystem::temp_directory_path()/"cspark-sql-rdd-XXXXXX").string(); auto *value = mkdtemp(pattern.data()); if (!value) throw std::runtime_error("private native fixture directory"); path = value; }
+    Directory() { auto pattern = (std::filesystem::temp_directory_path()/"lemo-sql-rdd-XXXXXX").string(); auto *value = mkdtemp(pattern.data()); if (!value) throw std::runtime_error("private native fixture directory"); path = value; }
     ~Directory() { std::error_code error; std::filesystem::remove_all(path, error); }
 };
 class Context final : public lemo::SparkContext {

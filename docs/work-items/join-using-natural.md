@@ -40,6 +40,6 @@ FULL Join 另用手工枚举的 10 行袋校验未匹配键、两侧 NULL 和 2�
 
 最终日志：`runs/join-using-validation/{build-final,core-final,resident-final}.log`；真实集成目录 `runs/pg-resident-592u8w8p`，其 `join-using-acceptance.json` 与 `result.json` 分别保存新能力和完整集成结论。制品/PG 来源摘要见 `artifact.json`，最终汇总见 `summary.json`。新增本地文档链接 7 个通过，模块边界检查 216 个源码/头文件通过，`git diff --check` 通过。
 
-backend 来源工作区 HEAD 与基线相同、运行源码无差异，原构建 `ninja -n cspark` 无待构建项；测试使用保存的 `cspark-baseline` 副本与本 worktree 新构建的 `cspark_pg.so`。这是本切片的完整受影响范围验收，不是全仓 CTest 或最新原始 TPC-DS 99 验收。本地提交，不推送。
+backend 来源工作区 HEAD 与基线相同、运行源码无差异，原构建 `ninja -n lemo` 无待构建项；测试使用保存的 `lemo-baseline` 副本与本 worktree 新构建的 `lemo_pg.so`。这是本切片的完整受影响范围验收，不是全仓 CTest 或最新原始 TPC-DS 99 验收。本地提交，不推送。
 
 验证仅限 macOS ARM64 单机多进程回环，不证明 Linux、物理多机、完整 PG/Spark 兼容或性能收益。

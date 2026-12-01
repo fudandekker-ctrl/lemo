@@ -103,7 +103,7 @@ def verify(remote, root, site, directory, state, include_release=True):
             raise ValueError('Prepared image is unavailable or differs')
     if include_release:
         base = state['remote']
-        if not base.startswith(site['remote_parent'] + '/cspark-nightly-') or '..' in Path(base).parts:
+        if not base.startswith(site['remote_parent'] + '/lemo-nightly-') or '..' in Path(base).parts:
             raise ValueError('unsafe prepared workspace')
         files = json.loads((directory / 'release-manifest.json').read_text())['files']
         paths = prepared_paths(directory, base, files)

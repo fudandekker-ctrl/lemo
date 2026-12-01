@@ -146,7 +146,7 @@
       "name": "通用树",
       "depends_on": [],
       "contract_to_preserve": "TreeNode/Origin/tag、children、复制、上下行改写、结构相等、pattern/pruning",
-      "cspark_candidates": [
+      "lemo_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/trees/tree_node.hpp"
       ],
       "adaptation_to_review": "永久 TreeNode；C++ 显式复制代替 Product/反射，不简化合同",
@@ -169,9 +169,9 @@
         "trees"
       ],
       "contract_to_preserve": "Expression/NamedExpression/ExprId、Attribute/Alias、引用、canonicalized/semanticEquals、非确定性",
-      "cspark_candidates": [
+      "lemo_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/expressions/expression.hpp",
-        "include/cspark/common/expression.hpp"
+        "include/lemo/common/expression.hpp"
       ],
       "adaptation_to_review": "自有表达式树；DuckDB 绑定为语义附件，不能用原生槽代替全局身份",
       "source_anchors": [
@@ -197,8 +197,8 @@
         "expressions-core"
       ],
       "contract_to_preserve": "output/inputSet/references/missingInput、表达式与子查询改写、逻辑等价",
-      "cspark_candidates": [
-        "include/cspark/plan/physical_nodes.hpp"
+      "lemo_candidates": [
+        "include/lemo/plan/physical_nodes.hpp"
       ],
       "adaptation_to_review": "LP/PP 共用长期 QueryPlan 合同；端口和 Dataset 身份在 lowering 映射",
       "source_anchors": [
@@ -218,8 +218,8 @@
         "trees"
       ],
       "contract_to_preserve": "Rule/Batch/Once/FixedPoint、终止与上限、输入/结果完整性、幂等和观测",
-      "cspark_candidates": [
-        "include/cspark/plan/native_optimizer.hpp",
+      "lemo_candidates": [
+        "include/lemo/plan/native_optimizer.hpp",
         "modules/query/native_planning/src/optimizer.cpp"
       ],
       "adaptation_to_review": "执行机制按源码移植；必要规则不随可选优化禁用",
@@ -242,9 +242,9 @@
         "query-plan"
       ],
       "contract_to_preserve": "LogicalPlan、叶/单子/双子、Project/Filter/Join/Aggregate、集合/窗口/CTE/子查询/写入描述",
-      "cspark_candidates": [
+      "lemo_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/logical_plan.hpp",
-        "include/cspark/plan/native_query.hpp"
+        "include/lemo/plan/native_query.hpp"
       ],
       "adaptation_to_review": "按上游字段建模；不沿用临时 groups/calls 聚合模型",
       "source_anchors": [
@@ -267,8 +267,8 @@
         "expressions-core"
       ],
       "contract_to_preserve": "类型、函数/CAST、NULL/错误/稳定性、聚合/窗口定义、排序比较",
-      "cspark_candidates": [
-        "include/cspark/native_planning/semantic.hpp",
+      "lemo_candidates": [
+        "include/lemo/native_planning/semantic.hpp",
         "modules/query/native_planning/src/query.cpp",
         "modules/engine/duckdb/src/types.cpp"
       ],
@@ -299,7 +299,7 @@
         "expressions-semantics"
       ],
       "contract_to_preserve": "Analyzer/CheckAnalysis、解析/校验批次、作用域与输出完整性",
-      "cspark_candidates": [
+      "lemo_candidates": [
         "modules/frontend/postgres/src/pg/plan_adapter.c",
         "modules/frontend/postgres/src/pg_adapter.cpp",
         "modules/query/native_planning/src/analysis.cpp"
@@ -328,7 +328,7 @@
         "rules"
       ],
       "contract_to_preserve": "Optimizer 批次/不可排除规则、谓词/投影/聚合/子查询/集合等改写",
-      "cspark_candidates": [
+      "lemo_candidates": [
         "modules/query/native_planning/src/optimizer.cpp",
         "src/optimizer"
       ],
@@ -358,8 +358,8 @@
         "logical-optimizer"
       ],
       "contract_to_preserve": "Statistics/ColumnStat/LogicalPlanStats、估算与失效、JoinReorderDP/搜索",
-      "cspark_candidates": [
-        "include/cspark/common/statistics.hpp",
+      "lemo_candidates": [
+        "include/lemo/common/statistics.hpp",
         "modules/query/optimizer/src/join_order.cpp",
         "docs/reference/optimizer-statistics.md"
       ],
@@ -388,10 +388,10 @@
         "physical-operators"
       ],
       "contract_to_preserve": "QueryPlanner/GenericStrategy、planLater、SparkPlanner/Strategies、候选与逻辑链接",
-      "cspark_candidates": [
+      "lemo_candidates": [
         "modules/query/integration/src/query_planning.cpp",
         "modules/query/native_planning/src/physical.cpp",
-        "include/cspark/optimizer/physical.hpp"
+        "include/lemo/optimizer/physical.hpp"
       ],
       "adaptation_to_review": "直接消费长期 LP；不得 LP→DuckDB 全局关系树→识别回 PP",
       "source_anchors": [
@@ -415,9 +415,9 @@
         "query-plan"
       ],
       "contract_to_preserve": "SparkPlan/QueryExecution、分析/优化/选 PP/准备/执行阶段与逻辑链接",
-      "cspark_candidates": [
-        "include/cspark/plan/physical_plan.hpp",
-        "include/cspark/plan/physical_nodes.hpp",
+      "lemo_candidates": [
+        "include/lemo/plan/physical_plan.hpp",
+        "include/lemo/plan/physical_nodes.hpp",
         "modules/query/integration/src/query_planning.cpp"
       ],
       "adaptation_to_review": "引入同体系物理树；现有端口图降为运行编译表示，唯一规划权威",
@@ -441,9 +441,9 @@
         "expressions-semantics"
       ],
       "contract_to_preserve": "Project/Filter、Join、Partial/Final Aggregate、Sort/Limit/Window/Union 等节点和输入域",
-      "cspark_candidates": [
+      "lemo_candidates": [
         "modules/query/native_planning/src/physical.cpp",
-        "include/cspark/plan/physical_node_list.inc",
+        "include/lemo/plan/physical_node_list.inc",
         "modules/query/native_planning/src/physical_aggregate.cpp"
       ],
       "adaptation_to_review": "移植描述/要求和策略；完整本地计算区域统一降低到 DuckDB，不搬逐行执行器",
@@ -472,8 +472,8 @@
         "query-plan"
       ],
       "contract_to_preserve": "Distribution/Partitioning/ShuffleSpec、satisfies/createPartitioning、SortOrder、键兼容",
-      "cspark_candidates": [
-        "include/cspark/plan/physical_types.hpp",
+      "lemo_candidates": [
+        "include/lemo/plan/physical_types.hpp",
         "modules/query/plan/src/physical_properties.cpp"
       ],
       "adaptation_to_review": "DuckDB Hash/比较；核对后保留精确桶/键证明，补齐上游组合合同",
@@ -497,7 +497,7 @@
         "distribution"
       ],
       "contract_to_preserve": "EnsureRequirements、Exchange、Shuffle/Broadcast/Reuse、排序和两侧兼容",
-      "cspark_candidates": [
+      "lemo_candidates": [
         "modules/query/lowering/physical/src/physical.cpp",
         "modules/query/plan/src/physical_rdd.cpp",
         "modules/query/optimizer/src/hash_partitioning.cpp"
@@ -526,10 +526,10 @@
         "exchange"
       ],
       "contract_to_preserve": "LogicalQueryStage/QueryStageExec、物化统计、剩余 LP/PP 重优化和安装",
-      "cspark_candidates": [
-        "include/cspark/master/planning.hpp",
+      "lemo_candidates": [
+        "include/lemo/master/planning.hpp",
         "modules/query/native_planning/src/adaptive.cpp",
-        "include/cspark/master/adaptive_plan_state.hpp"
+        "include/lemo/master/adaptive_plan_state.hpp"
       ],
       "adaptation_to_review": "保留 generation/Attempt/选中输出权威；有界片段修订不等同完整 AQE",
       "source_anchors": [
@@ -556,7 +556,7 @@
         "physical-core"
       ],
       "contract_to_preserve": "扫描分区、固定来源、写入描述与提交交接",
-      "cspark_candidates": [
+      "lemo_candidates": [
         "modules/query/plan/src/source_binding.cpp",
         "modules/query/native_planning/src/task.cpp",
         "modules/cluster/worker/src/fragment_execution.cpp"
@@ -584,7 +584,7 @@
         "analysis"
       ],
       "contract_to_preserve": "会话/配置、Planner/Analyzer/Optimizer 装配、语义环境",
-      "cspark_candidates": [
+      "lemo_candidates": [
         "modules/query/native_planning/src/runtime.cpp",
         "modules/query/integration/src/sql_execution.cpp"
       ],
@@ -638,8 +638,8 @@
         "exchange"
       ],
       "contract_to_preserve": "RDD/Dependency/Partition、窄依赖/Shuffle 与分区计算合同",
-      "cspark_candidates": [
-        "include/cspark/plan/rdd.hpp",
+      "lemo_candidates": [
+        "include/lemo/plan/rdd.hpp",
         "modules/query/plan/src/physical_rdd.cpp"
       ],
       "adaptation_to_review": "现有运行图按源码核对；compute 对接完整 DuckDB Task",
@@ -684,9 +684,9 @@
         "runtime-rdd"
       ],
       "contract_to_preserve": "DAGScheduler/TaskScheduler/TaskSet/TaskContext、尝试/取消/失败/恢复",
-      "cspark_candidates": [
-        "include/cspark/master/dag_scheduler.hpp",
-        "include/cspark/master/task_scheduler.hpp",
+      "lemo_candidates": [
+        "include/lemo/master/dag_scheduler.hpp",
+        "include/lemo/master/task_scheduler.hpp",
         "modules/query/runtime/master/src/recovery"
       ],
       "adaptation_to_review": "保留唯一状态权威；不搬 JVM/RPC 基础设施，差异逐项核对",
@@ -760,8 +760,8 @@
         "runtime-rdd"
       ],
       "contract_to_preserve": "Shuffle 依赖、map 输出、读取/失效与失败交接",
-      "cspark_candidates": [
-        "include/cspark/master/shuffle_manager.hpp",
+      "lemo_candidates": [
+        "include/lemo/master/shuffle_manager.hpp",
         "modules/query/runtime/master/src/query/shuffle_manager.cpp",
         "modules/cluster/worker/src/shuffle_io.cpp"
       ],
@@ -791,8 +791,8 @@
         "trees"
       ],
       "contract_to_preserve": "catalog/util/encoders 等被核心模块引用的支撑合同",
-      "cspark_candidates": [
-        "include/cspark/common",
+      "lemo_candidates": [
+        "include/lemo/common",
         "src/catalog"
       ],
       "adaptation_to_review": "逐项映射/适配；不得将未分类依赖静默排除",
@@ -816,7 +816,7 @@
         "adaptive"
       ],
       "contract_to_preserve": "SQL/规划/执行集成场景；固定查询输入与期望结果",
-      "cspark_candidates": [
+      "lemo_candidates": [
         "tests/native_planning",
         "tests/frontend",
         "docs/development/capabilities.md"
@@ -838,7 +838,7 @@
       "name": "范围边界逐项复核",
       "depends_on": [],
       "contract_to_preserve": "Parser/Streaming/Python 等边界文件及混合依赖",
-      "cspark_candidates": [],
+      "lemo_candidates": [],
       "adaptation_to_review": "原则上不搬前端/流处理/JVM计算后端；混合文件仍逐类核对，不按目录全量删除",
       "source_anchors": [
         "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/parser/AbstractSqlParser.scala",

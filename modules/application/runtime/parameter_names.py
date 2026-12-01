@@ -52,7 +52,6 @@ def canonical_fields(role, config):
 
 
 def canonical_environment(key):
-    key = 'LEMO_' + key[7:] if key.startswith('CSPARK_') else key
     return 'LEMO_' + NAMES['environment'][key].upper() if key in NAMES['environment'] else key
 
 

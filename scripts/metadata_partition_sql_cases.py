@@ -39,7 +39,7 @@ def check_identity_files(location, table, column, field_type, partition_value, n
 
 def exercise_date(query, location):
     query('CREATE SCHEMA dates')
-    query("CREATE TABLE dates.events (biz_date DATE, v BIGINT) WITH (cspark_partition_by = 'biz_date')")
+    query("CREATE TABLE dates.events (biz_date DATE, v BIGINT) WITH (lemo_partition_by = 'biz_date')")
     query("INSERT INTO dates.events SELECT DATE '1969-12-31', user_id FROM business.input WHERE user_id = 1")
     query("INSERT INTO dates.events SELECT CASE WHEN user_id = 1 THEN DATE '1969-12-31' "
           "WHEN user_id = 2 THEN DATE '1970-01-02' END, user_id FROM business.input")
@@ -52,7 +52,7 @@ def exercise_date(query, location):
 
 
 def exercise_integer(query, location):
-    query("CREATE TABLE dates.integers (part_key INTEGER, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query("CREATE TABLE dates.integers (part_key INTEGER, v BIGINT) WITH (lemo_partition_by = 'part_key')")
     query("INSERT INTO dates.integers SELECT '-2147483648'::integer, user_id FROM business.input WHERE user_id = 1")
     query("INSERT INTO dates.integers SELECT CASE WHEN user_id = 1 THEN '-2147483648'::integer "
           "WHEN user_id = 2 THEN 2147483647 END, user_id FROM business.input")
@@ -68,7 +68,7 @@ TEXT_KEYS = (TEXT_PREFIX + 'a', TEXT_PREFIX + 'b')
 
 def exercise_text(query, location):
     first, second = TEXT_KEYS
-    query("CREATE TABLE dates.strings (part_key TEXT, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query("CREATE TABLE dates.strings (part_key TEXT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
     query(f"INSERT INTO dates.strings SELECT '{first}'::text, user_id FROM business.input WHERE user_id = 1")
     query(f"INSERT INTO dates.strings SELECT CASE WHEN user_id = 1 THEN '{first}'::text "
           f"WHEN user_id = 2 THEN '{second}'::text END, user_id FROM business.input")
@@ -84,7 +84,7 @@ DECIMAL_KEYS = ('-90000000000000000000000000000000.000001', '9000000000000000000
 
 
 def exercise_boolean_decimal(query, location):
-    query("CREATE TABLE dates.booleans (part_key BOOLEAN, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query("CREATE TABLE dates.booleans (part_key BOOLEAN, v BIGINT) WITH (lemo_partition_by = 'part_key')")
     query("INSERT INTO dates.booleans SELECT false, user_id FROM business.input WHERE user_id = 1")
     query("INSERT INTO dates.booleans SELECT CASE WHEN user_id = 1 THEN false WHEN user_id = 2 THEN true END, "
           "user_id FROM business.input")
@@ -101,7 +101,7 @@ def exercise_boolean_decimal(query, location):
     for width, scale, first, second in cases:
         table = f'decimals{width}'
         sql_type = f'numeric({width},{scale})'
-        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH (lemo_partition_by = 'part_key')")
         query(f"INSERT INTO dates.{table} SELECT '{first}'::{sql_type}, user_id FROM business.input WHERE user_id = 1")
         query(f"INSERT INTO dates.{table} SELECT (CASE WHEN user_id = 1 THEN '{first}'::{sql_type} "
               f"WHEN user_id = 2 THEN '{second}'::{sql_type} END)::{sql_type}, user_id FROM business.input")
@@ -130,7 +130,7 @@ def exercise_temporal_binary_float(query, location):
          'timestamptz', datetime(1970, 1, 1, tzinfo=timezone.utc)),
     ):
         first, second = keys
-        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH (lemo_partition_by = 'part_key')")
         query(f"INSERT INTO dates.{table} SELECT {first}, user_id FROM business.input WHERE user_id = 1")
         query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN {alternate} "
               f"WHEN user_id = 2 THEN {second} END, user_id FROM business.input")
@@ -141,7 +141,7 @@ def exercise_temporal_binary_float(query, location):
         assert query(f'SELECT v FROM dates.{table} WHERE part_key = {second}') == [['2']]
 
     first, second = map(binary_sql, BINARY_KEYS)
-    query("CREATE TABLE dates.blobs (part_key BYTEA, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query("CREATE TABLE dates.blobs (part_key BYTEA, v BIGINT) WITH (lemo_partition_by = 'part_key')")
     query(f"INSERT INTO dates.blobs SELECT {first}, user_id FROM business.input WHERE user_id = 1")
     query(f"INSERT INTO dates.blobs SELECT CASE WHEN user_id = 1 THEN {first} "
           f"WHEN user_id = 2 THEN {second} END, user_id FROM business.input")
@@ -159,7 +159,7 @@ def exercise_temporal_binary_float(query, location):
         return value
 
     for table, sql_type, iceberg_type in [('reals', 'real', 'float'), ('doubles', 'double precision', 'double')]:
-        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH (lemo_partition_by = 'part_key')")
         query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN '-0'::{sql_type} "
               f"WHEN user_id = 2 THEN '0'::{sql_type} END, user_id FROM business.input")
         query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN 'NaN'::{sql_type} "
@@ -181,7 +181,7 @@ def uuid_text(value):
 
 
 def exercise_time_uuid_smallint(query, location, client):
-    query("CREATE TABLE dates.times (part_key TIME, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query("CREATE TABLE dates.times (part_key TIME, v BIGINT) WITH (lemo_partition_by = 'part_key')")
     query("INSERT INTO dates.times SELECT TIME '00:00:00', user_id FROM business.input WHERE user_id = 1")
     query("INSERT INTO dates.times SELECT CASE WHEN user_id = 1 THEN TIME '00:00:00' "
           "WHEN user_id = 2 THEN TIME '00:00:00.000001' END, user_id FROM business.input")
@@ -194,7 +194,7 @@ def exercise_time_uuid_smallint(query, location, client):
     assert query("SELECT part_key FROM dates.times WHERE part_key > TIME '23:59:59'") == [['23:59:59.999999']]
 
     first, second, last, low_sign = UUID_KEYS
-    query("CREATE TABLE dates.uuids (part_key UUID, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query("CREATE TABLE dates.uuids (part_key UUID, v BIGINT) WITH (lemo_partition_by = 'part_key')")
     query(f"INSERT INTO dates.uuids SELECT '{first}'::uuid, user_id FROM business.input WHERE user_id = 1")
     query(f"INSERT INTO dates.uuids SELECT CASE WHEN user_id = 1 THEN '{first}'::uuid "
           f"WHEN user_id = 2 THEN '{second}'::uuid END, user_id FROM business.input")
@@ -206,7 +206,7 @@ def exercise_time_uuid_smallint(query, location, client):
     assert query(f"SELECT v FROM dates.uuids WHERE part_key = '{second}'::uuid") == [['2']]
     assert query(f"SELECT part_key FROM dates.uuids WHERE part_key = '{last}'::uuid") == [[last]]
 
-    query("CREATE TABLE dates.shortints (part_key SMALLINT, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+    query("CREATE TABLE dates.shortints (part_key SMALLINT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
     assert query("SELECT format_type(atttypid,atttypmod) FROM pg_attribute "
                  "WHERE attrelid='dates.shortints'::regclass AND attname='part_key'") == [['integer']]
     query("INSERT INTO dates.shortints SELECT '-32768'::smallint::integer, user_id FROM business.input WHERE user_id = 1")
@@ -251,7 +251,7 @@ def exercise(binary, endpoint, store, root, fixture, run, query, client, new_cli
 
     def create(name):
         query(f"CREATE TABLE created.{name} (user_id bigint, amount numeric(38,6)) "
-              "WITH (cspark_partition_by = 'user_id')")
+              "WITH (lemo_partition_by = 'user_id')")
         native = table(name)
         spec = native.spec()
         assert native.metadata.format_version == 2 and len(spec.fields) == 1

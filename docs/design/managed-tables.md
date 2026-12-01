@@ -80,7 +80,7 @@ TM 在 SQLite 进入 Ready 前，将精确选中集合写入服务根目录的 `
 
 ### 内表单列 identity 分区
 
-受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (cspark_partition_by = '列名')` 指定一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN、DECIMAL、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME 或 UUID 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。这些类型都接受追加。显式分区覆盖支持当前受管 identity 类型及 NULL；数据文件合并支持同一 identity 分区的固定文件集合。
+受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (lemo_partition_by = '列名')` 指定一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN、DECIMAL、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME 或 UUID 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。这些类型都接受追加。显式分区覆盖支持当前受管 identity 类型及 NULL；数据文件合并支持同一 identity 分区的固定文件集合。
 
 终端 Task 从已有 Schema 按源字段 ID 取类型，按类型化原列值或 NULL 分组，使用有界活跃 Parquet writer 和独立文件序号。Worker 直写不可变 HDFS 候选，Master 在派发前登记 Attempt 命名空间。TM 原子接收完整关闭清单，Seal 要求选中同一 Attempt 的完整文件组。已确认关闭的落选文件逐一回收，未知关闭的对象继续保留。
 
@@ -209,7 +209,7 @@ PG 每个配置数据库有持久 origin，每个映射有独立 `mapping_id` UU
 
 ### 内表 SQL CREATE TABLE 与受管来源发现
 
-部署为指定 PG 数据库预建 schema 和受管 Iceberg namespace，在 Master 配置 `--managed-namespace PG_SCHEMA=CATALOG.NAMESPACE`。PG 采用原生命名空间解析和权限检查。由 PG 管理员执行单表、可写 READ COMMITTED 自动提交 CREATE TABLE，目标为永久的标准 Iceberg v2 内表；默认无分区，可用 `WITH (cspark_partition_by = '列名')` 声明一个[支持类型的 identity 分区](#内表单列-identity-分区)，分区规格固定在创建时。列仅支持既有标量类型及可空性。PG 的 foreign table 采用原生 CreateForeignTable，实际调用者承担所有者和 server USAGE 检查，FDW validator 继续限制映射选项。恢复使用已登记且仍匹配的原管理员身份。该路径保留既有 DDL event trigger 门禁。
+部署为指定 PG 数据库预建 schema 和受管 Iceberg namespace，在 Master 配置 `--managed-namespace PG_SCHEMA=CATALOG.NAMESPACE`。PG 采用原生命名空间解析和权限检查。由 PG 管理员执行单表、可写 READ COMMITTED 自动提交 CREATE TABLE，目标为永久的标准 Iceberg v2 内表；默认无分区，可用 `WITH (lemo_partition_by = '列名')` 声明一个[支持类型的 identity 分区](#内表单列-identity-分区)，分区规格固定在创建时。列仅支持既有标量类型及可空性。PG 的 foreign table 采用原生 CreateForeignTable，实际调用者承担所有者和 server USAGE 检查，FDW validator 继续限制映射选项。恢复使用已登记且仍匹配的原管理员身份。该路径保留既有 DDL event trigger 门禁。
 
 Master 的受管来源解析根据配置将保留标识 `managed:PG_SCHEMA:TABLE` 解析为完整业务表名。描述、固定读、INSERT 与 SQL DDL 使用相同规则，允许同一配置下的受管表按需解析。静态来源仍沿原入口，动态来源不会登记到另一份持久目录。PG 映射保存稳定 table_id，读取及写入继续核验对象身份和固定版本。
 

@@ -2,7 +2,7 @@
   "task": "S01 Spark basic normal scheduling",
   "completed_at": "2026-10-23T14:52:29+08:00",
   "baseline": "a6f65305eacc58fdf168fee516756c5f612d9f57",
-  "workspace": "/Users/dekker/.codex/worktrees/cspark-execution/cspark",
+  "workspace": "/Users/dekker/.codex/worktrees/lemo-execution/lemo",
   "environment": {
     "system": "Darwin",
     "release": "22.6.0",

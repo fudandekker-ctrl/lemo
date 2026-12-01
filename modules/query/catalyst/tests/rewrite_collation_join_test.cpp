@@ -221,7 +221,7 @@ void environment_contracts(std::shared_ptr<d::Connection> con,const PlanningBorr
     auto binary_join=bound_join(explicit_binary,backend);
     check(make<RewriteCollationJoin>(backend)->apply(binary_join)==binary_join,"explicit binary overrides non-binary session default");
     command(*con,"SET default_collation=''");
-    for(const auto &name:std::vector<std::string>{"missing_cspark_collation","rtrim","UTF8_LCASE"})
+    for(const auto &name:std::vector<std::string>{"missing_lemo_collation","rtrim","UTF8_LCASE"})
         rejects([&]{backend->collation_key(make<AttributeReference>("x",d::LogicalType::VARCHAR_COLLATION(name)));},"unknown or unmapped Spark collation name must not silently fall back");
     bool icu=false;
     for(const auto &v:sql_values(*con,"SELECT collname FROM pragma_collations()"))if(v.GetValue<std::string>()=="en")icu=true;

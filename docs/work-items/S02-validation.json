@@ -3,7 +3,7 @@
   "completed_at": "2026-10-23T15:58:47+08:00",
   "baseline": "1f0df1468f858bbc8eaf464d3150c02c5f0e0500",
   "branch": "codex/spark-scheduling",
-  "workspace": "/Users/dekker/.codex/worktrees/cspark-execution/cspark",
+  "workspace": "/Users/dekker/.codex/worktrees/lemo-execution/lemo",
   "environment": {
     "system": "Darwin",
     "release": "22.6.0",
@@ -37,7 +37,7 @@
     "network_seconds": 249.67,
     "network_log": "runs/S02-network-final-focused.log",
     "final_focused_log": "runs/S02-final-focused.log",
-    "dedicated_real_scenario": "./build/network_test --dag-recovery ./build/cspark; passed"
+    "dedicated_real_scenario": "./build/network_test --dag-recovery ./build/lemo; passed"
   },
   "full_regression": {
     "command": "ctest --test-dir build --output-on-failure --output-log runs/S02-final-ctest.log --output-junit runs/S02-final-ctest.xml",

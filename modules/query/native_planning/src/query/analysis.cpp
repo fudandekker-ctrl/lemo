@@ -68,7 +68,7 @@ std::set<uint32_t> requested_ids(const NativeQuery &query) {
     std::set<uint32_t> ids;
     std::function<void(const Expression &)> visit=[&](const Expression &value) {
         if(!value)return;
-        if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_analysis_expression")ids.insert(static_cast<uint32_t>(value->integer));
+        if(value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_analysis_expression")ids.insert(static_cast<uint32_t>(value->integer));
         for(const auto &child:value->children)visit(child);
     };
     std::function<void(const CalendarOffset &)> calendar=[&](const auto &offset) {
@@ -95,7 +95,7 @@ std::set<uint32_t> requested_ids(const NativeQuery &query) {
 void no_observer(d::LogicalOperator &root) {
     const std::function<void(const d::Expression &)> check=[](const d::Expression &value) {
         if(value.GetExpressionClass()==d::ExpressionClass::BOUND_FUNCTION)
-            require(value.Cast<d::BoundFunctionExpression>().Function().GetName()!="__cspark_observe_type","native analysis observer survived binding");
+            require(value.Cast<d::BoundFunctionExpression>().Function().GetName()!="__lemo_observe_type","native analysis observer survived binding");
     };
     d::LogicalOperatorVisitor::EnumerateExpressions(root,[&](d::unique_ptr<d::Expression> *expression) {
         d::ExpressionIterator::EnumerateExpression(*expression,[&](d::Expression &value){check(value);});
@@ -119,7 +119,7 @@ NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,c
     {
         std::lock_guard<std::mutex> guard(registration_mutex);
         connection.context->RunFunctionInTransaction([&] {
-            d::ScalarFunction function(d::Identifier("__cspark_observe_type"),{d::LogicalType::BIGINT,d::LogicalType::ANY},
+            d::ScalarFunction function(d::Identifier("__lemo_observe_type"),{d::LogicalType::BIGINT,d::LogicalType::ANY},
                 d::LogicalType::ANY,nullptr,observe);
             function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
             function.SetBindExpressionCallback(unwrap);
@@ -127,7 +127,7 @@ NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,c
             info.on_conflict=d::OnCreateConflict::IGNORE_ON_CONFLICT;
             d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context,info);
             auto &entry=d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
-                d::QualifiedName("system","main","__cspark_observe_type"));
+                d::QualifiedName("system","main","__lemo_observe_type"));
             auto actual=entry.functions.GetFunctionByArguments(*connection.context,{d::LogicalType::BIGINT,d::LogicalType::ANY});
             require(actual->GetBindCallback()==observe && actual->GetBindExpressionCallback()==unwrap,
                 "native analysis observer registration conflict");

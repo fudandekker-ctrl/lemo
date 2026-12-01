@@ -82,7 +82,7 @@ def identity(root, build_type):
 
 def verified(prefix, expected):
     try:
-        receipt = json.loads((prefix / 'cspark-build-receipt.json').read_text())
+        receipt = json.loads((prefix / 'lemo-build-receipt.json').read_text())
         if not matching_identity(receipt['identity'], expected) or not receipt['files']:
             return False
         for relative, digest in receipt['files'].items():
@@ -106,7 +106,7 @@ def grpc_package(root, source, build_type, jobs, cache_launcher, command, prepar
         return prefix
     if not prepare:
         raise BuildCacheError('Verified gRPC build missing or modified; run --prepare-only')
-    if (prefix / 'cspark-build-receipt.json').exists():
+    if (prefix / 'lemo-build-receipt.json').exists():
         # Do not overwrite a modified install or another process's artifacts.
         raise BuildCacheError('gRPC install failed integrity checks: ' + str(prefix))
     project = directory / 'project'
@@ -127,5 +127,5 @@ def grpc_package(root, source, build_type, jobs, cache_launcher, command, prepar
     files = {str(p.relative_to(prefix)): sha(p) for p in sorted(prefix.rglob('*')) if p.is_file()}
     if not files:
         raise BuildCacheError('gRPC install produced no artifacts')
-    (prefix / 'cspark-build-receipt.json').write_text(json.dumps({'identity': expected, 'files': files}, sort_keys=True))
+    (prefix / 'lemo-build-receipt.json').write_text(json.dumps({'identity': expected, 'files': files}, sort_keys=True))
     return prefix

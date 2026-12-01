@@ -8,7 +8,7 @@ dependency locking and redistribution packaging are not implemented.
 
 Independent test oracle: Apache Spark 3.5.7 / Scala 2.12 and Apache Hudi Spark 3.5
 bundle 1.0.2, with a separate classpath in `oracle/pom.xml`. Not used for normal
-cspark execution. Byte Buddy 1.14.18 (Apache License 2.0) is test-only and
+lemo execution. Byte Buddy 1.14.18 (Apache License 2.0) is test-only and
 provides deterministic fault boundaries via the optional test Java agent.
 
 Artifacts come from Maven Central (`https://repo.maven.apache.org/maven2`).

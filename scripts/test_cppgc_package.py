@@ -17,6 +17,9 @@ SCRIPT = Path(__file__).resolve().with_name('cppgc_package.py')
 
 class CollectorPackageTests(unittest.TestCase):
     def setUp(self):
+        materials = patch.dict('os.environ', {'LEMO_DOWNLOADS_DIR': ''})
+        materials.start()
+        self.addCleanup(materials.stop)
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         # Match the package's canonical paths (Darwin /var is a symlink to
@@ -310,7 +313,10 @@ class RepositoryCollectorArchives(unittest.TestCase):
                 bootstrap=Mock(side_effect=AssertionError('actual prebuilt import must not compile')))
             available = package.prebuilt_archive(root, expected)
             if available is None:
-                print('No prebuilt for this host profile; foreign archives verified, source fallback remains required')
+                with self.assertRaisesRegex(package.PackageError, 'Shared cppgc package missing'):
+                    package.acquire(env, False)
+                env.bootstrap.assert_not_called()
+                print('No matching prebuilt; declared archives verified, source fallback requires preparation')
             else:
                 installed = package.acquire(env, True)
                 self.assertEqual(env.cppgc_package_info['status'], 'imported')

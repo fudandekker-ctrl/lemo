@@ -1,4 +1,4 @@
-"""Explicit remote compiler-cache contracts; no cspark engine or SQL build."""
+"""Explicit remote compiler-cache contracts; no lemo engine or SQL build."""
 import copy
 import json
 from pathlib import Path

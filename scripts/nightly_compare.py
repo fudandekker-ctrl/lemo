@@ -38,12 +38,12 @@ def assemble(directory, config):
     read = lambda p: json.loads(p.read_text())
     items = []
     for q in range(1,100):
-        item = {'query':q,'cspark':[],'spark':[],'checks':[],'oracle_checks':[],'spark_oracle_checks':[]}
+        item = {'query':q,'lemo':[],'spark':[],'checks':[],'oracle_checks':[],'spark_oracle_checks':[]}
         ref = read(directory/'oracle'/('q%d.json'%q))
         for r in range(4):
             prefix = 'q%d-r%d'%(q,r)
             timings = [read(directory/folder/(prefix+'-timing.json')) for folder in ('results','spark-results')]
-            item['cspark'].append(timings[0]);item['spark'].append(timings[1])
+            item['lemo'].append(timings[0]);item['spark'].append(timings[1])
             ordered,keys = ref.get('ordered', True),ref.get('order_keys')
             for field in ('checks','oracle_checks','spark_oracle_checks'):
                 check={'round':r,'comparison_ok':False,'status':'not_compared'}
@@ -78,12 +78,12 @@ def assemble(directory, config):
     return report
 
 
-def assemble_cspark_once(directory, config, *, render_preview=True):
+def assemble_lemo_once(directory, config, *, render_preview=True):
     """A reduced observation, deliberately separate from the nightly schema/history."""
     directory = Path(directory)
     read = lambda p: json.loads(p.read_text())
-    skipped = ((config.get('mode') == 'cspark-trace' and config.get('trace_skip_oracle'))
-               or (config.get('mode') == 'cspark-single-round' and config.get('skip_oracle')))
+    skipped = ((config.get('mode') == 'lemo-trace' and config.get('trace_skip_oracle'))
+               or (config.get('mode') == 'lemo-single-round' and config.get('skip_oracle')))
     items = []
     for q in config.get('queries', range(1, 100)):
         prefix = 'q%d-r0' % q
@@ -109,16 +109,16 @@ def assemble_cspark_once(directory, config, *, render_preview=True):
                     check['first_rows'] = {'actual': actual[:3], 'reference': reference['rows'][:3]}
             except (ValueError, OSError, IndexError, struct.error) as error:
                 check.update(status='comparison_error', error=str(error), comparison_ok=False)
-        items.append({'query': q, 'cspark': timing, 'oracle_status': reference['status'],
+        items.append({'query': q, 'lemo': timing, 'oracle_status': reference['status'],
                       'oracle_error': reference.get('error'), 'check': check})
-    report = {'status': 'complete', 'mode': config.get('mode', 'cspark-single-round'),
+    report = {'status': 'complete', 'mode': config.get('mode', 'lemo-single-round'),
               'main_commit': config['main_commit'], 'source_sha256': config['source_sha256'],
-              'scale': 10, 'engines': ['cspark'], 'rounds': [0], 'warmup': False,
-              'succeeded': sum(x['cspark']['status'] == 'succeeded' for x in items),
+              'scale': 10, 'engines': ['lemo'], 'rounds': [0], 'warmup': False,
+              'succeeded': sum(x['lemo']['status'] == 'succeeded' for x in items),
               'oracle_matched': None if skipped else sum(x['check']['comparison_ok'] for x in items),
               'queries': items}
-    (directory/'cspark-single-round.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n')
-    if render_preview and config.get('mode') != 'cspark-trace':
-        from nightly_report import preview_cspark_once
-        preview_cspark_once(directory, config['spark_baseline'])
+    (directory/'lemo-single-round.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n')
+    if render_preview and config.get('mode') != 'lemo-trace':
+        from nightly_report import preview_lemo_once
+        preview_lemo_once(directory, config['spark_baseline'])
     return report

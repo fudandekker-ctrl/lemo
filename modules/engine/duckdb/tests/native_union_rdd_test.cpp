@@ -40,7 +40,7 @@ template<class F> void rejects(F action,const std::string &message) {
 }
 struct Directory {
     fs::path path;bool success=false;
-    Directory(){auto name=(fs::temp_directory_path()/"cspark-native-union-XXXXXX").string();
+    Directory(){auto name=(fs::temp_directory_path()/"lemo-native-union-XXXXXX").string();
         if(!mkdtemp(name.data()))throw std::runtime_error("Union fixture directory");path=name;}
     ~Directory(){if(success){std::error_code error;fs::remove_all(path,error);}
         else std::cerr<<"Union fixture retained: "<<path<<'\n';}

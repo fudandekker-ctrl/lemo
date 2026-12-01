@@ -256,7 +256,7 @@ Analyzer.scala:393–519的顺序如下；当前只登记源合同，不安装�
 
 [逻辑Subquery](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/subquery.hpp)对应 `basicLogicalOperators.scala:54–70`：OrderPreservingUnaryNode、child/correlated、输出透传、fromExpression关联判断及复制；这是优化边界描述，不是执行子查询或SubqueryAlias。C++沿既有基类携带只读AliasProjectionOptions。
 
-C++构建适配：InlineCTE虽然保留源optimizer目录/Rule身份，但被CheckAnalysis和优化阶段共同消费，故与DeduplicateRelations一起构建在 `cspark_catalyst_analysis`，现有optimizer库继承该依赖；不增加analysis↔optimizer库环、不复制第二份实现。源Spark把两者置于同一Catalyst模块，没有该链接拆分。完整默认Optimizer仍未装配。
+C++构建适配：InlineCTE虽然保留源optimizer目录/Rule身份，但被CheckAnalysis和优化阶段共同消费，故与DeduplicateRelations一起构建在 `lemo_catalyst_analysis`，现有optimizer库继承该依赖；不增加analysis↔optimizer库环、不复制第二份实现。源Spark把两者置于同一Catalyst模块，没有该链接拆分。完整默认Optimizer仍未装配。
 
 已核读上游测试：InlineCTESuite全文（仅SPARK-48307具名批次案例）；CTEInlineSuite:684–818的SPARK-45752未引用错误检查、SPARK-48307兄弟引用、SPARK-49816引用计数与重复自包含计划。后者部分为完整SQL组合测试，未运行JVM或声称全部SQL迁移。[catalyst_inline_cte](../../modules/query/catalyst/tests/inline_cte_test.cpp)验证默认/强制资格、输出去重、表达式子计划、未引用原定义、引用计数清理、重复WithCTE、递归保护及Subquery边界；非确定性fixture仅提供规划元信息，无C++ RNG。[生命周期测试](../../modules/query/catalyst/tests/analyzer_lifecycle_test.cpp)验证检查体看到真实准备结果、未引用检查失败不接受原计划、成功标记原CTE树。
 
@@ -575,7 +575,7 @@ Tracker 的 LogicalPlan 回调使用正式永久类型，不用旧 variant LP �
 
 ## 首个逻辑规则：EliminateResolvedHint
 
-[EliminateResolvedHint](../../modules/query/catalyst/include/lemo/catalyst/optimizer/eliminate_resolved_hint.hpp)及[实现](../../modules/query/catalyst/src/optimizer/eliminate_resolved_hint.cpp)归独立 cspark_catalyst_optimizer，单向依赖规划节点/Rule/RuleExecutor。固定来源为 Spark 4.0.1 EliminateResolvedHint.scala 全文；实际核读 JoinHintSuite 的 intersect/except、hint merge、nested hint 与 FixedPoint(10) 幂等场景，以及 PULL_HINTS_INTO_SUBQUERIES 默认 true 配置。完整 Optimizer 及批次顺序尚未移植，本规则不是替代 Optimizer。
+[EliminateResolvedHint](../../modules/query/catalyst/include/lemo/catalyst/optimizer/eliminate_resolved_hint.hpp)及[实现](../../modules/query/catalyst/src/optimizer/eliminate_resolved_hint.cpp)归独立 lemo_catalyst_optimizer，单向依赖规划节点/Rule/RuleExecutor。固定来源为 Spark 4.0.1 EliminateResolvedHint.scala 全文；实际核读 JoinHintSuite 的 intersect/except、hint merge、nested hint 与 FixedPoint(10) 幂等场景，以及 PULL_HINTS_INTO_SUBQUERIES 默认 true 配置。完整 Optimizer 及批次顺序尚未移植，本规则不是替代 Optimizer。
 
 apply 保留源三阶段：先普通树 transformUp，为没有任何 JoinHint 的 Join 分别从左右孩子提取并合并 HintInfo；按查询快照开关将根部可提取提示移入未带 hint 的实际 SubqueryExpression；最后普通树 transformUp 对余下 ResolvedHint 调用 joinNotFound 回调后剥除。已有 Some(empty HintInfo) 仍是已有 JoinHint，不能按 strategy 缺失把它当 NONE 重写。回调由构造时注入的查询级 HintErrorHandler 拥有，冲突/拒绝异常不被吞掉，不在规则中实现日志策略或物理 Join 选择。
 
@@ -586,7 +586,7 @@ extractHintsFromPlan 按原分支从外到内收集 ResolvedHint，穿过 UnaryN
 
 ## 别名消除与 Distinct 替换
 
-[EliminateSubqueryAliases](../../modules/query/catalyst/include/lemo/catalyst/analysis/eliminate_subquery_aliases.hpp)及[实现](../../modules/query/catalyst/src/analysis/eliminate_subquery_aliases.cpp)对应固定 Analyzer.scala 同名 object，归单独 cspark_catalyst_analysis，依赖永久规划库而不反向挂进规划节点。apply 保留 AnalysisHelper.allowInvokingTransformsInAnalyzer 作用域和带 ruleId 的 transformUpWithPruning(AlwaysProcess)，剥除当前普通计划树上的 SubqueryAlias；不改成 resolveOperators，不跳过 analyzed 子树，也不另加子查询内部遍历。离开规则后分析期普通 transform 保护继续有效。该库另已接入[非确定性表达式提取](#pull-out-nondeterministic)，尚无完整 Analyzer。
+[EliminateSubqueryAliases](../../modules/query/catalyst/include/lemo/catalyst/analysis/eliminate_subquery_aliases.hpp)及[实现](../../modules/query/catalyst/src/analysis/eliminate_subquery_aliases.cpp)对应固定 Analyzer.scala 同名 object，归单独 lemo_catalyst_analysis，依赖永久规划库而不反向挂进规划节点。apply 保留 AnalysisHelper.allowInvokingTransformsInAnalyzer 作用域和带 ruleId 的 transformUpWithPruning(AlwaysProcess)，剥除当前普通计划树上的 SubqueryAlias；不改成 resolveOperators，不跳过 analyzed 子树，也不另加子查询内部遍历。离开规则后分析期普通 transform 保护继续有效。该库另已接入[非确定性表达式提取](#pull-out-nondeterministic)，尚无完整 Analyzer。
 
 [ReplaceDistinctWithAggregate](../../modules/query/catalyst/include/lemo/catalyst/optimizer/replace_distinct_with_aggregate.hpp)及[实现](../../modules/query/catalyst/src/optimizer/replace_distinct_with_aggregate.cpp)对应固定 Optimizer.scala 同名 object，使用原 DISTINCT_LIKE 模式、ruleId 和 transformWithPruning，替换为 Aggregate(child.output, child.output, child)。分组和输出保留全部原属性身份，不另选计算/分布策略；嵌套 Distinct 由原 top-down 遍历继续处理。它不获得别名规则的分析期 transform 特许。
 
@@ -602,7 +602,7 @@ apply 保留源码 transformWithPruning 的自上而下处理与 UNION/PROJECT �
 
 查询配置适配采用 Project.projection_options 的只读快照：新 Project 保留 alias candidate_limit；Empty2Null 排序兼容性证明属于原孩子关系，换成独立分支时清除该证明，后续须按[原生排序证明边界](catalyst-logical-plan.md#project-alias-ordering)重新取得。未引入第二套类型/计算规则。
 
-原UnionProjection注册夹具现已迁移同owner NodeFactory/Member与受管FixedPoint executor；保实际Source属性、非确定child和单分支fail_output门禁。原别名/位置/分支身份、关闭开关及逐批原生值/NULL/throwable合同完整保留；未改本规则；collector `a839e60a7` 的Union/列域首轮四项集中构建通过，本UnionProjection实际运行通过，原23处check、4处rejects文本计数及全部字符串预期保留。实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-union-columns-r1/report.json`。
+原UnionProjection注册夹具现已迁移同owner NodeFactory/Member与受管FixedPoint executor；保实际Source属性、非确定child和单分支fail_output门禁。原别名/位置/分支身份、关闭开关及逐批原生值/NULL/throwable合同完整保留；未改本规则；collector `a839e60a7` 的Union/列域首轮四项集中构建通过，本UnionProjection实际运行通过，原23处check、4处rejects文本计数及全部字符串预期保留。实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-graph-union-columns-r1/report.json`。
 
 [catalyst_union_projection](../../modules/engine/duckdb/tests/union_projection_test.cpp)使用正式 Union/Project、真实 FixedPoint(100) RuleExecutor 和 DuckDB 原生表达式编译，验证多分支顶层 Alias 全部独立、首分支身份不变、后续默认字段、位置引用改写、查询快照/证明失效、多层投影引用闭合、规则排除与幂等、非确定性/空与单分支边界、非法映射/列数失败及 Analyzer 误用保护。逐分支原生批次对比规则开启/关闭后的字符串、常量与 NULL/If 结果，并确认确定但可能抛错的 Cast 仍可下推。[FoldablePropagation](#foldable-propagation) 已迁入当前 native 批处理 LP 域；其独立测试另补 SPARK-25450 的原两规则组合。本节测试本身证明身份前提及下推结果，不冒称完整 Optimizer 批次、Union Task/PP 或 PG SQL 路径。Spark JVM suite 未运行。
 
@@ -662,7 +662,7 @@ Map 转 CaseKeyWhen 之前，规则内检查值/查找键的求值边界，再�
 
 保留的原生差异：hasNoSideEffect 中 CAST 不使用 Spark !ansiEnabled 的推断，而要求原生绑定证明转换不会抛错且孩子安全。CreateArray 的安全结构长度可折成 INTEGER；DuckDB map() 的 NULL/重复键校验属于 fallible 计算，CreateMap 不提供 NoThrow 证明，因此不消除其求值；常量 Map/Size 仍可通过原生完整求值折叠。这些是既定 DuckDB 计算语义适配，不更改 Source 的遍历/失败状态和规则批次机制，也不以 Gather 回退。
 
-原ConstantFolding注册夹具已迁移同owner NodeFactory：两个真实Once/FixedPoint executor、求值/equality服务、计数及fresh-copy观察保存traced字段；回调显式捕获原受控Connection和输入属性，取消/OOM/绑定故障类别按值捕获，不保存compiler或计数栈引用。原34处check、13处rejects文本计数及全部字符串预期保留，包含一次失败尝试与tag、stateful复制、统计消费者、native InSet和条件错误惰性。只适配原夹具，未改产品规则；collector `4d317c68c` 的常量/NULL三项集中构建与本常量项实际运行均通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-null-constant-r2/report.json`），包括原统计消费者与延迟错误。
+原ConstantFolding注册夹具已迁移同owner NodeFactory：两个真实Once/FixedPoint executor、求值/equality服务、计数及fresh-copy观察保存traced字段；回调显式捕获原受控Connection和输入属性，取消/OOM/绑定故障类别按值捕获，不保存compiler或计数栈引用。原34处check、13处rejects文本计数及全部字符串预期保留，包含一次失败尝试与tag、stateful复制、统计消费者、native InSet和条件错误惰性。只适配原夹具，未改产品规则；collector `4d317c68c` 的常量/NULL三项集中构建与本常量项实际运行均通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-graph-null-constant-r2/report.json`），包括原统计消费者与延迟错误。
 
 [constant_folding_test.cpp](../../modules/engine/duckdb/tests/constant_folding_test.cpp)通过真实 RuleExecutor Once/FixedPoint 和 DuckDB 表达式编译器，覆盖常量与部分常量、条件短路及失败 tag、原生 CAST/Map 安全门禁、stateful fresh copy、嵌套注释、空标量子查询/COUNT 保护和同轮父节点再折叠（SPARK-53360）、规则排除与 Analyzer 门禁。包含延迟错误在实际批次的不可达/可达运行边界；取消/OOM/绑定错误的传播合同用回调故障验证，不声称执行了真实引擎 OOM 或集群取消。完整 Optimizer 批次、全类型/函数环境与 Task/PG 接线仍待完成。
 
@@ -690,7 +690,7 @@ apply 保留源码 transformWithPruning 的自上而下改写、FILTER pattern �
 
 C++ 必要配置适配：规则持有查询的 CommutativeOptions 快照供新 And 使用；Filter.projection_options 暴露只读快照，新建层保留相应 alias candidate_limit，条件/输入关系变化时清除 Empty2Null 原生排序兼容证明。确定性与 throwable 来自实际表达式/后端事实，不在规则中定义类型转换、UDF 或异常表。
 
-原CombineFilters注册夹具已迁移到真实NodeFactory/Member和同owner RuleExecutor，Source/Flagged保原字段与资格。QueryPlan.expressions现按值返回受检Member view，旧“取容器地址”断言不再适用；依据实际每个QueryPlan独有cache_fields及clone重建合同，改为同时持有原/clone view、重写clone派生计划后核原与clone缓存仍指向a、派生计划指向b，继续核独立schema缓存地址。原32处check、4处rejects文本计数及全部字符串预期保留；Boolean/NULL的27组合及原错误门禁未减少。仅夹具适配、未改产品规则；collector `7eecf89d7` 的两项集中验证已通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-filter-rules-r1/report.json`），覆盖全部原三值逻辑、配置/异常/clone边界。作者自检完成，未新增独立审查，不认证完整默认规则族。
+原CombineFilters注册夹具已迁移到真实NodeFactory/Member和同owner RuleExecutor，Source/Flagged保原字段与资格。QueryPlan.expressions现按值返回受检Member view，旧“取容器地址”断言不再适用；依据实际每个QueryPlan独有cache_fields及clone重建合同，改为同时持有原/clone view、重写clone派生计划后核原与clone缓存仍指向a、派生计划指向b，继续核独立schema缓存地址。原32处check、4处rejects文本计数及全部字符串预期保留；Boolean/NULL的27组合及原错误门禁未减少。仅夹具适配、未改产品规则；collector `7eecf89d7` 的两项集中验证已通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-graph-filter-rules-r1/report.json`），覆盖全部原三值逻辑、配置/异常/clone边界。作者自检完成，未新增独立审查，不认证完整默认规则族。
 
 [catalyst_combine_filters](../../modules/engine/duckdb/tests/combine_filters_test.cpp)使用正式 Filter、真实 FixedPoint(100) RuleExecutor 和原生比较/CAST 绑定，验证语义重复/反向等式、只消除外层冗余、危险/非确定 rest 的顺序和重复次数、可抛错内层、不可移动外层、相邻性/Limit 边界、多层固定点、Or 不拆分、配置/证明失效、规则排除、幂等及 Analyzer 误用保护。用 DuckDB ExpressionExecutor.SelectExpression 和 DataChunk.Slice 执行 27 种 Boolean/NULL 组合，逐行对照原两层选择与合并后的行身份/顺序；规划器没有行值计算或新编码层。Flagged 谓词仅为资格测试夹具；真实原生 Cast 的异常属性另行验证。局部选择向量对照不证明完整 Filter Task、所有异常次序、完整优化器、PG 或恢复边界；Spark JVM suite 未运行。
 
@@ -707,7 +707,7 @@ C++ 必要配置适配：规则持有查询的 CommutativeOptions 快照供新 A
 <a id="cartesian-products"></a>
 ## CheckCartesianProducts
 
-[CheckCartesianProducts](../../modules/query/catalyst/include/lemo/catalyst/optimizer/check_cartesian_products.hpp)与[实现](../../modules/query/catalyst/src/optimizer/check_cartesian_products.cpp)按固定 Spark 4.0.1 Optimizer.scala 的完整同名 object 移植。实际核读 CheckCartesianProductsSuite 全文、SQLConf.CROSS_JOINS_ENABLED 默认 true、QueryCompilationErrors.joinConditionMissingOrTrivialError 及 error-conditions.json 的 `_LEGACY_ERROR_TEMP_1211`。规则归 cspark_catalyst_optimizer，仅依赖正式 LP/表达式与规则执行器，无原生执行、调度或旧 planner 依赖。
+[CheckCartesianProducts](../../modules/query/catalyst/include/lemo/catalyst/optimizer/check_cartesian_products.hpp)与[实现](../../modules/query/catalyst/src/optimizer/check_cartesian_products.cpp)按固定 Spark 4.0.1 Optimizer.scala 的完整同名 object 移植。实际核读 CheckCartesianProductsSuite 全文、SQLConf.CROSS_JOINS_ENABLED 默认 true、QueryCompilationErrors.joinConditionMissingOrTrivialError 及 error-conditions.json 的 `_LEGACY_ERROR_TEMP_1211`。规则归 lemo_catalyst_optimizer，仅依赖正式 LP/表达式与规则执行器，无原生执行、调度或旧 planner 依赖。
 
 构造时捕获查询级 cross_join_enabled；true 直接返回原树。false 使用源码自上而下 transformWithPruning 与 INNER_LIKE_JOIN/OUTER_JOIN 任一 pattern，仍用 unknown_rule_id，不安装无效规则缓存。仅对 Inner、LeftOuter、RightOuter、FullOuter 要求非平凡连接条件；Cross、Semi、Anti、ExistenceJoin 和 LeftSingle 不在该匹配分支，但其普通孩子仍会遍历。Join Hint 不豁免校验。
 
@@ -749,7 +749,7 @@ is_cartesian_product 将 condition 按 And 分解；恰好只有一个 Boolean f
 <a id="pull-out-nondeterministic"></a>
 ## 分析期非确定性表达式提取
 
-[PullOutNondeterministic](../../modules/query/catalyst/include/lemo/catalyst/analysis/pull_out_nondeterministic.hpp)与[实现](../../modules/query/catalyst/src/analysis/pull_out_nondeterministic.cpp)对应固定 Spark 4.0.1 analysis/PullOutNondeterministic.scala，归 cspark_catalyst_analysis。实际核读完整规则、getNondeterToAttr、PullOutNondeterministicSuite 全部 filter/sort/aggregate 场景，以及 Analyzer.scala 的 Nondeterministic/Once 批次位置。该批次在 Remove Unresolved Hints 之后、ScalaUDF Null Handling 之前；本规则不重排为优化器规则，也没有用测试执行器代替完整 Analyzer 批次。
+[PullOutNondeterministic](../../modules/query/catalyst/include/lemo/catalyst/analysis/pull_out_nondeterministic.hpp)与[实现](../../modules/query/catalyst/src/analysis/pull_out_nondeterministic.cpp)对应固定 Spark 4.0.1 analysis/PullOutNondeterministic.scala，归 lemo_catalyst_analysis。实际核读完整规则、getNondeterToAttr、PullOutNondeterministicSuite 全部 filter/sort/aggregate 场景，以及 Analyzer.scala 的 Nondeterministic/Once 批次位置。该批次在 Remove Unresolved Hints 之后、ScalaUDF Null Handling 之前；本规则不重排为优化器规则，也没有用测试执行器代替完整 Analyzer 批次。
 
 apply 使用普通 resolveOperatorsUp，跳过 analyzed 子树，不自动进入 expression-held subquery。局部规则的源顺序为：unresolved、Project、Filter 原样返回；若 Aggregate 分组项含非确定性，提取分组子树并同时重写所有普通聚合/分组表达式，在 child 前增加 Project；CollectMetrics 保留；Generate 的专用 UDTF 保留；最后才处理与 child 输出结构相同且含非确定性表达式的 UnaryNode。unresolved 只是局部跳过，已解析普通孩子仍可先改写；analyzed 则跳过整个普通子树。apply_locally 保留部分函数的未匹配与匹配原样返回的差别。
 
@@ -912,7 +912,7 @@ ResolveUnion 的完整对象及原生递归组合已接入，见下节；完整 
 <a id="rewrite-distinct-aggregates"></a>
 ## RewriteDistinctAggregates
 
-实际核读固定 Spark 4.0.1 `optimizer/RewriteDistinctAggregates.scala` 全文及 `RewriteDistinctAggregatesSuite.scala` 全文。[规则接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/rewrite_distinct_aggregates.hpp)与[实现](../../modules/query/catalyst/src/optimizer/rewrite_distinct_aggregates.cpp)归 cspark_catalyst_optimizer，直接消费永久 Aggregate/Expand、AggregateExpression/Function、ExpressionSet、属性身份与原 RuleExecutor。按源 transformUpWithPruning(AGGREGATE) 执行，使用 unknown RuleId，不向源未注册的 RuleIdCollection 添伪条目。
+实际核读固定 Spark 4.0.1 `optimizer/RewriteDistinctAggregates.scala` 全文及 `RewriteDistinctAggregatesSuite.scala` 全文。[规则接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/rewrite_distinct_aggregates.hpp)与[实现](../../modules/query/catalyst/src/optimizer/rewrite_distinct_aggregates.cpp)归 lemo_catalyst_optimizer，直接消费永久 Aggregate/Expand、AggregateExpression/Function、ExpressionSet、属性身份与原 RuleExecutor。按源 transformUpWithPruning(AGGREGATE) 执行，使用 unknown RuleId，不向源未注册的 RuleIdCollection 添伪条目。
 
 单个无 FILTER 的 DISTINCT 集合通常原样返回，即使同时有普通聚合；语义等价参数经 ExpressionSet 分组后仍是单组也不展开。多集合、带 FILTER 的 DISTINCT、全局且存在参数全 foldable 的 DISTINCT 生成外 Aggregate → 内 Aggregate → Expand。全 foldable 集合至少展开第一个参数，防止 COUNT(DISTINCT 1) 等在空输入时被错误处理；其函数本身保留常量参数。这个规则提供关系分解，不实现任何聚合值计算。
 
@@ -930,7 +930,7 @@ DuckDB LogicalType 与分离的 TypeAnnotations 同时沿 fresh 属性及 typed 
 
 Max、First(ignoreNulls=true)、EqualTo 由显式 query-scoped bindings 提供。规则检查返回函数的孩子、类型/annotations 与 resolved 状态，以及等值描述的原生 binding；缺失或不符明确报错，不伪造计算内核、隐式转换或 Gather。函数真正具有 Max / First 忽略 NULL 的计算语义，仍由原生提供方及其适配验证负责；[原生 Max/First 描述绑定](catalyst-expressions.md#native-aggregate-functions)已有实现与独立计算验证，默认查询上下文/优化批次的组装仍待接入。无需改写的输入不要求这些 bindings。
 
-本轮原filtered DISTINCT场景实际报live-owner错误；源码确认`AggregateExpression::filter()`按值返回optional<Borrow>，原局部引用在临时optional析构后悬垂。现仅保存实际filter Borrow值，保持原filter身份、fresh属性、Max和最后写入映射顺序；重新核读固定Spark `29434ea` RewriteDistinctAggregates.scala:263–271，源对实际filter构造expression/attribute pair及Max不变。修复在collector `5a13399ac` 的DISTINCT聚焦复验通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-relation-rules-r3/report.json`），不改变规则资格或错误合同。
+本轮原filtered DISTINCT场景实际报live-owner错误；源码确认`AggregateExpression::filter()`按值返回optional<Borrow>，原局部引用在临时optional析构后悬垂。现仅保存实际filter Borrow值，保持原filter身份、fresh属性、Max和最后写入映射顺序；重新核读固定Spark `29434ea` RewriteDistinctAggregates.scala:263–271，源对实际filter构造expression/attribute pair及Max不变。修复在collector `5a13399ac` 的DISTINCT聚焦复验通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-graph-relation-rules-r3/report.json`），不改变规则资格或错误合同。
 
 原DISTINCT聚合重写注册夹具已迁移NodeFactory：函数child/defaultResult、实际绑定闭包和FixedPoint executor均可追踪；equality捕获原受控Connection及实际input属性，不保存compiler栈引用。AggUtils metadata backend从原请求逐字段构造实际SortAggregate，观察其Member列表中的两阶段及原aggregate表达式，不把含Borrow请求装入native持久容器。原28处check、6处rejects文本计数、全部字符串预期、Expand原生向量与FILTER/身份/缺服务/错误绑定拒绝保留；不实现Max/First计算。首轮因旧Hint/规则构造编译失败；四项r2构建成功、另三项通过，本项暴露上述实际optional寿命缺陷，修复后r3原完整场景通过。三项未消费该独立helper，复用r2证据；不拼称全仓同快照通过。新包已做作者自检，未新增独立审查。
 
@@ -958,7 +958,7 @@ Max、First(ignoreNulls=true)、EqualTo 由显式 query-scoped bindings 提供�
 <a id="optimize-in"></a>
 ## OptimizeIn
 
-[规则接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/optimize_in.hpp)与[实现](../../modules/query/catalyst/src/optimizer/optimize_in.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/expressions.scala:318–348`。属于既有 cspark_catalyst_optimizer，消费永久 In/InSet、Literal、ExpressionSet 和 RuleExecutor，不安装另一套优化框架，也不负责值计算。实际核读该段全文、OptimizeInSuite 的所列场景、SQLConf 配置及 EmptyInSuite/ConstantFoldingSuite 相关断言。
+[规则接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/optimize_in.hpp)与[实现](../../modules/query/catalyst/src/optimizer/optimize_in.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/expressions.scala:318–348`。属于既有 lemo_catalyst_optimizer，消费永久 In/InSet、Literal、ExpressionSet 和 RuleExecutor，不安装另一套优化框架，也不负责值计算。实际核读该段全文、OptimizeInSuite 的所列场景、SQLConf 配置及 EmptyInSuite/ConstantFoldingSuite 相关断言。
 
 LP 使用 transformWithPruning(IN,ruleId)，每个 LP 的表达式使用 transformExpressionsDownWithPruning(IN,ruleId)，均为向下遍历。保留同一个已登记 RuleId、无效规则裁剪、Origin 和 tags；不把它改为自底向上，不清除无效标记来支持同一计划中途更改配置。配置/绑定服务属于同一查询快照，测试更换阈值时使用新计划。
 
@@ -979,7 +979,7 @@ RuleExecutor 组合夹具验证 OptimizeIn→ConstantFolding 的后续效果，�
 
 ## StarSchemaDetection
 
-[接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/star_schema_detection.hpp)与[实现](../../modules/query/catalyst/src/optimizer/star_schema_detection.cpp)移植固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/catalyst/.../optimizer/StarSchemaDetection.scala:25–352`。它是原 ReorderJoin 和 JoinReorderDPFilters 的统计辅助模块，返回原输入计划的星型子序列，不自己创建 Join、不执行 SQL、不安装规则。独立库归 `cspark_catalyst_optimizer`，沿已有永久 LP、StatisticsOptions、PredicateHelper、NodeWithOnlyDeterministicProjectAndFilter 和 PhysicalOperation 依赖，不增加运行库或反向依赖。
+[接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/star_schema_detection.hpp)与[实现](../../modules/query/catalyst/src/optimizer/star_schema_detection.cpp)移植固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/catalyst/.../optimizer/StarSchemaDetection.scala:25–352`。它是原 ReorderJoin 和 JoinReorderDPFilters 的统计辅助模块，返回原输入计划的星型子序列，不自己创建 Join、不执行 SQL、不安装规则。独立库归 `lemo_catalyst_optimizer`，沿已有永久 LP、StatisticsOptions、PredicateHelper、NodeWithOnlyDeterministicProjectAndFilter 和 PhysicalOperation 依赖，不增加运行库或反向依赖。
 
 | 固定源码 | 保留机制 |
 |---|---|
@@ -1016,9 +1016,9 @@ apply 依固定 TreeNode 委托执行 down/pruning，使用已登记的 ReorderJ
 <a id="cost-based-join-reorder"></a>
 ## CostBasedJoinReorder 与 JoinReorderDP
 
-原 `modules/engine/duckdb/tests/cost_based_join_reorder_test.cpp` 已迁移到实际 NodeFactory/同 owner frame：Source 保存 traced output/Statistics，行数修改先完整资格重建后原位发布；调试日志和默认 Literal 工厂使用真实 managed capture，未保存栈容器或原生回调里的规划对象。原三/四/五星图、weighted cost、输出全排列、重复memo稳定性、hint/unknown-stats/关闭开关和marker清理断言保留。重新核读固定 `29434ea` 的 CostBasedJoinReorder.scala 与 joinReorder/JoinReorderSuite.scala 三/四表与属性顺序主题；本包未修改产品规则；collector `fcf7ad527` 的两项集中验证均通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-join-rules-r2/report.json`），包括本CBO原断言。原54处check、8处rejects文本计数和全部原字符串预期保留；不替代生产默认族验收。
+原 `modules/engine/duckdb/tests/cost_based_join_reorder_test.cpp` 已迁移到实际 NodeFactory/同 owner frame：Source 保存 traced output/Statistics，行数修改先完整资格重建后原位发布；调试日志和默认 Literal 工厂使用真实 managed capture，未保存栈容器或原生回调里的规划对象。原三/四/五星图、weighted cost、输出全排列、重复memo稳定性、hint/unknown-stats/关闭开关和marker清理断言保留。重新核读固定 `29434ea` 的 CostBasedJoinReorder.scala 与 joinReorder/JoinReorderSuite.scala 三/四表与属性顺序主题；本包未修改产品规则；collector `fcf7ad527` 的两项集中验证均通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-graph-join-rules-r2/report.json`），包括本CBO原断言。原54处check、8处rejects文本计数和全部原字符串预期保留；不替代生产默认族验收。
 
-[接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/cost_based_join_reorder.hpp)/[实现](../../modules/query/catalyst/src/optimizer/cost_based_join_reorder.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/CostBasedJoinReorder.scala:36–496`，包括 CostBasedJoinReorder、OrderedJoin、JoinReorderDP/JoinPlan、Cost、JoinReorderDPFilters 和 JoinGraphInfo。归 `cspark_catalyst_optimizer`，复用永久 LP/ExpressionSet/AttributeSet、已接入的 Join/Project 统计和 StarSchemaDetection；不定义 SQL 计算内核或另一个全局优化器。
+[接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/cost_based_join_reorder.hpp)/[实现](../../modules/query/catalyst/src/optimizer/cost_based_join_reorder.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/CostBasedJoinReorder.scala:36–496`，包括 CostBasedJoinReorder、OrderedJoin、JoinReorderDP/JoinPlan、Cost、JoinReorderDPFilters 和 JoinGraphInfo。归 `lemo_catalyst_optimizer`，复用永久 LP/ExpressionSet/AttributeSet、已接入的 Join/Project 统计和 StarSchemaDetection；不定义 SQL 计算内核或另一个全局优化器。
 
 | 固定源码 | 采用机制 |
 |---|---|
@@ -1047,7 +1047,7 @@ apply 依固定 TreeNode 委托执行 down/pruning，使用已登记的 ReorderJ
 <a id="push-predicate-through-join"></a>
 ## PushPredicateThroughJoin
 
-[接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/push_predicate_through_join.hpp)/[实现](../../modules/query/catalyst/src/optimizer/push_predicate_through_join.cpp)移植固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Optimizer.scala:1998–2113` 全部 Join 类型分支。规则归 cspark_catalyst_optimizer，使用已有 JoinType、PredicateHelper/原生确定性与异常事实；不根据 SQL 文本改写，不创建 Gather、Task 边界或计算内核。apply 是普通 down transform；公开 apply_locally 保留 partial function 的“未匹配”与“匹配但不变”，供 [PushDownPredicates](#push-predicate-through-non-join) 的源 orElse 组合消费。
+[接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/push_predicate_through_join.hpp)/[实现](../../modules/query/catalyst/src/optimizer/push_predicate_through_join.cpp)移植固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Optimizer.scala:1998–2113` 全部 Join 类型分支。规则归 lemo_catalyst_optimizer，使用已有 JoinType、PredicateHelper/原生确定性与异常事实；不根据 SQL 文本改写，不创建 Gather、Task 边界或计算内核。apply 是普通 down transform；公开 apply_locally 保留 partial function 的“未匹配”与“匹配但不变”，供 [PushDownPredicates](#push-predicate-through-non-join) 的源 orElse 组合消费。
 
 split 先完整分出 deterministic && !throwable，再完整分左引用、右引用；空引用优先归左，残余顺序为 common ++ 不安全条件。不提前按 side 处理每个谓词，不用 ExpressionSet 去重；重复条件和各组顺序保留。WHERE 的原 ON 作为单个表达式追加在新 common 条件之后，不先展平。
 
@@ -1172,7 +1172,7 @@ apply 保留 UNION/DISTINCT_LIKE 模式、固定 ruleId 和向下遍历。flatte
 
 C++ 适配只涉及不可变树复制、原生投影配置及批处理节点域：Union 改变孩子数时重建并保留配置；Project 合并保留下层配置，下推保留原配置，并清除旧 empty-to-null 语义证明。原生 Cast 仍由 DuckDB 绑定和执行；本规则不选类型、不求值、不插入 Gather 或单 task。类型统一、规则展平和物理分布准备分别由各自模块负责，不能据此断言所有类型组合或分布式 Union 已完成。
 
-本轮集中验证中CombineUnions报`vector`异常：`all_output_keys`原先用两次按值`Deduplicate::keys()`返回的vector分别取begin/end，迭代区间不属于同一容器。现仅在同frame保存一次键快照，保原完整键集合比较及全部flattenDistinct/byName/allowMissingCol/空分支门禁；重新核读固定Spark `29434ea` Optimizer.scala的CombineUnions中`AttributeSet(keys) == u.outputSet`，上游同一集合身份语义不变。修复在collector `52f37a1d3` 的CombineUnions聚焦复验通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-union-columns-r2/report.json`）；原完整/部分Deduplicate与空分支反例保留，不改expected来接受实际异常。
+本轮集中验证中CombineUnions报`vector`异常：`all_output_keys`原先用两次按值`Deduplicate::keys()`返回的vector分别取begin/end，迭代区间不属于同一容器。现仅在同frame保存一次键快照，保原完整键集合比较及全部flattenDistinct/byName/allowMissingCol/空分支门禁；重新核读固定Spark `29434ea` Optimizer.scala的CombineUnions中`AttributeSet(keys) == u.outputSet`，上游同一集合身份语义不变。修复在collector `52f37a1d3` 的CombineUnions聚焦复验通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-graph-union-columns-r2/report.json`）；原完整/部分Deduplicate与空分支反例保留，不改expected来接受实际异常。
 
 原CombineUnions注册夹具已迁移：实际LP/Expr和子策略使用NodeFactory/Member，原Once→FixedPoint(5)批次使用受管RuleExecutor，Planner保存真实LP/PP绑定，逐分支Task仍走原native region。view仅在原子序列比较处显式快照，不建立另一图；保所有原顺序/重复/Distinct与Deduplicate屏障、decimal转换/相关子查询/关闭规则/逐分支SQL对照。本夹具原42处check、2处rejects文本计数及全部字符串预期保留；首轮构建成功但暴露上述真实临时容器缺陷，修复后r2聚焦通过。只证明本原场景，不认证完整SetOperation族或PG集合查询。
 
@@ -1226,7 +1226,7 @@ Join 的 baseConstraints 是左右约束与 ON 合取项的集合，加一遍 in
 
 必要原生适配：比较必须已有匹配输入类型/排序家族的原生绑定，且该比较内核 consistent、非 volatile、不会抛错。会丢弃两个操作数的自反消去还要求操作数不抛错，避免删除 DuckDB eager 错误；Boolean 解包保留操作数及其非确定性/错误，不额外要求它 pure。这是后端语义资格，不是新的比较内核或类型表。实际核读当前 bind_comparison 生产者及固定 DuckDB v2.0.0 的 comparison_operators.hpp/vector_operations/comparison_operators.cpp；浮点 NaN 自等/严格/非严格比较按原生内核处理，不套用 C++ 默认 NaN 比较。
 
-原SimplifyBinaryComparison注册夹具已迁移同owner NodeFactory/Member：比较/非确定性描述、真实输入策略/Planner及全部32组native Task对照保持。原26处check文本计数和全部字符串预期保留；collector `4b700fcf0` 的三项集中构建与本比较项实际运行通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-conditional-rules-r1/report.json`），未改产品规则，不认证完整默认族。
+原SimplifyBinaryComparison注册夹具已迁移同owner NodeFactory/Member：比较/非确定性描述、真实输入策略/Planner及全部32组native Task对照保持。原26处check文本计数和全部字符串预期保留；collector `4b700fcf0` 的三项集中构建与本比较项实际运行通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-graph-conditional-rules-r1/report.json`），未改产品规则，不认证完整默认族。
 
 [catalyst_simplify_binary_comparison](../../modules/engine/duckdb/tests/simplify_binary_comparison_test.cpp)验证六种比较的 nullable/非 nullable 自反形状、Filter 显式证明作用域、OR 和孩子证明反例、typed NULL、未绑定/可能抛错域保护、非确定性以及 Boolean literal 两侧与先匹配。真实原生 CAST 参与 eager 错误生产者的结构保持检查，该部分不声称已执行错误 Task。32 组完整 DuckDB Task 前后对照覆盖 INTEGER/DOUBLE/BOOLEAN 六种自反比较（断言实际折叠）、Boolean 两侧 literal/NULL 场景和 Filter 上下文，含 NaN、正负零、无穷与重复值；只有叶输入为夹具，普通算子之间没有物化。
 
@@ -1256,7 +1256,7 @@ NOT 分支保留 Boolean literal、四种严格/非严格比较取反、DeMorgan
 <a id="null-propagation"></a>
 ## NullPropagation
 
-[接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/null_propagation.hpp)/[实现](../../modules/query/catalyst/src/optimizer/null_propagation.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/expressions.scala:845–914` 完整 object。实际核读该段、SQLConf legacy getter、OptimizeInSuite 原批次和 NULL 子查询场景、BinaryComparisonSimplificationSuite 的 Coalesce 场景、SQL null-propagation 输入及 count golden；未运行 JVM suites。归 cspark_catalyst_optimizer，不创建新计算内核。
+[接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/null_propagation.hpp)/[实现](../../modules/query/catalyst/src/optimizer/null_propagation.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/expressions.scala:845–914` 完整 object。实际核读该段、SQLConf legacy getter、OptimizeInSuite 原批次和 NULL 子查询场景、BinaryComparisonSimplificationSuite 的 Coalesce 场景、SQL null-propagation 输入及 count golden；未运行 JVM suites。归 lemo_catalyst_optimizer，不创建新计算内核。
 
 保留 LP 向下 transformWithPruning、表达式向上及同一 ruleId、原模式谓词：NULL_CHECK/NULL_LITERAL/COUNT/COALESCE 或同时 WINDOW_EXPRESSION+CAST+LITERAL，不额外加入 IN。表达式使用既有 before/after-children 遍历：遇到 spec 非确定或可抛错的 Window 时，在改写孩子前跳过该 Window 子树，避免先把内部 Count(NULL) 改成 scalar、再留下无效 Window；普通 Count 和其它表达式仍继续向上处理。分支依次为 Window(Cast(0L))、Count(NULL)/非 DISTINCT 非空 Count→Count(1)、IsNull/IsNotNull、NULL-safe 比较、AssertNotNull、Coalesce、IN、IN 子查询、直接 NULL child 的 nullIntolerant。Coalesce 先移除 literal NULL，再截断首个非 nullable 后缀；截断得到单项时下一轮才去壳。typed NULL 保留完整 native 类型和递归规划注释。
 
@@ -1313,7 +1313,7 @@ Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅
 
 新增资格案例覆盖可能抛错的 foldable CAST 被直接/条件引用，以及 LocalLimit 两侧传播屏障；安全 literal/Coalesce、Join/NULL/Union 的原案例保留。新增断言尚未编译/运行，历史通过记录不覆盖当前补丁；没有修改默认规则排除、引入计算或改变 Limit 位置。
 
-原FoldablePropagation注册夹具已迁移同owner NodeFactory/Member，两个真实FixedPoint executor、LP/PP输入策略及JoinSelection backend保原合同。原Join/streaming矩阵、Union Alias屏障、名字/NULL/重复/空输入Task对照保留；原Fixture三个NullPropagation helper在该TU从未调用，删除这些失效旧接口便捷方法，不把它们登记为NullPropagation迁移证据，相关规则另有原owner。collector `73f433a7b` 的四项集中构建通过，本Foldable项实际运行通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-relation-rules-r2/report.json`），原38处check、2处rejects文本计数与全部字符串预期保留；不认证NullPropagation或完整默认规则族。
+原FoldablePropagation注册夹具已迁移同owner NodeFactory/Member，两个真实FixedPoint executor、LP/PP输入策略及JoinSelection backend保原合同。原Join/streaming矩阵、Union Alias屏障、名字/NULL/重复/空输入Task对照保留；原Fixture三个NullPropagation helper在该TU从未调用，删除这些失效旧接口便捷方法，不把它们登记为NullPropagation迁移证据，相关规则另有原owner。collector `73f433a7b` 的四项集中构建通过，本Foldable项实际运行通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261125-planning-graph-relation-rules-r2/report.json`），原38处check、2处rejects文本计数与全部字符串预期保留；不认证NullPropagation或完整默认规则族。
 
 [catalyst_foldable_propagation](../../modules/engine/duckdb/tests/foldable_propagation_test.cpp)覆盖 SELECT/WHERE/ORDER BY/聚合输出与分组/SubqueryAlias/Rebalance、Union 屏障、Expand 输出保护、九种 Join 描述、streaming OR 真值矩阵、SPARK-32635 隐藏同 ExprId 作用域及 SPARK-48419 消费者名字；源 FixedPoint(20) 单规则批次实际收敛，内部仍调用 CleanupAliases。另补源 FixedPoint(100)[PushProjectionThroughUnion,FoldablePropagation] 组合，验证 SPARK-25450 分支 Alias 独立与右侧常量传播。
 
@@ -1540,7 +1540,7 @@ OptimizeUpdateFields 保留源匹配顺序：先对全部 WithField 的重复名
 
 HybridAnalyzerSettings按现有query快照模式提供源开关：dual/solo默认false；returnSinglePassResult和relationBridgingEnabled的未指定值跟随ResolverRunner.rule_executor.testing，对应源Utils.isTesting。显式override优先；后续正式配置装配必须保证Analyzer/Guard/Runner来自同一查询配置，不添加另一套全局SQLConf。当前仍没有可构造的完整默认Analyzer或生产SQL入口。
 
-Scala NonFatal在C++中只捕获普通std::exception参与双路仲裁；std::bad_alloc（内存耗尽）、现有cspark::Cancelled（本项目中断映射，异常身份提取到纯标准库common/cancelled.hpp，原cancellation.hpp继续转包含）及非std控制流抛出均立即透传，不继续另一条分析路径，bridge仍恢复。JVM专属VirtualMachineError/ThreadDeath/LinkageError没有被引入为C++运行依赖。这一适配不新增取消权威、轮询或重试。
+Scala NonFatal在C++中只捕获普通std::exception参与双路仲裁；std::bad_alloc（内存耗尽）、现有lemo::Cancelled（本项目中断映射，异常身份提取到纯标准库common/cancelled.hpp，原cancellation.hpp继续转包含）及非std控制流抛出均立即透传，不继续另一条分析路径，bridge仍恢复。JVM专属VirtualMachineError/ThreadDeath/LinkageError没有被引入为C++运行依赖。这一适配不新增取消权威、轮询或重试。
 
 [QueryCompilationErrors](../../modules/query/catalyst/include/lemo/catalyst/errors/query_compilation_errors.hpp)及[实现](../../modules/query/catalyst/src/errors/query_compilation_errors.cpp)移植上述三个Hybrid工厂、CTESubstitution的nested-alias工厂、WindowsSubstitution的missing-window工厂、下节ResolveHints四个工厂及注册表UNRESOLVED_ROUTINE工厂，不宣称完整错误对象迁移。[AnalysisException](../../modules/query/catalyst/include/lemo/catalyst/analysis/analysis_exception.hpp)新增默认空的optional exception_ptr cause，原构造调用保持兼容，Extended包装保留cause。错误condition/SQLSTATE/参数名/附带plan和优先级保持源合同。schema错误诊断显示DuckDB原生类型名及完整列metadata，metadata格式化仅用于编译错误，不是SQL数据行codec/计算。复杂类型附加TypeAnnotations参与精确比较，但错误参数中尚未展开其额外嵌套NULL/metadata文字；该诊断细节保留待办，不会改变比较或接受不一致schema。
 
@@ -2392,7 +2392,7 @@ Scalar先检查一列输出；有outerAttrs且single-join关闭时，按源清�
 
 [DecorrelateInnerQuery.canPullUpOverAgg](../../modules/query/catalyst/src/optimizer/decorrelate_inner_query.cpp)对应固定DecorrelateInnerQuery.scala:92–122。本段说明该helper；完整文件递归结构与辅助接口已对账，见[递归入口](#decorrelate-inner-query-apply)与[DomainJoin还原](#domain-join-lowering)，不据此宣称完整执行接通。保留Equality（含null-safe）两侧Attribute/一一映射Cast与无inner Attribute判断，区别于SubExprUtils的精确EqualTo。Cast资格适配现有NativeCastBinding：要求当前输入/目标/mode签名匹配、consistent且非volatile，再消费identity或safe_numeric_widening；缺绑定抛UnsupportedAnalysisPath。证明来自实际compiler.bind_cast的默认cast不可覆盖检查与DuckDB BoundCastExpression::CastIsInvertible，不复制Spark canUpCast类型表；原生保守不能证明的转换不获得一一映射资格。实际核读固定DuckDB 2.0.0该函数:154–277与既有binder/测试，对float/double、缩窄、signed/unsigned、decimal保持原生边界。
 
-构建复用而不制造循环：BooleanSimplification仍是Spark同名optimizer规则，但作为Analyzer也消费的共享实现，编译归cspark_catalyst_analysis，optimizer沿已有依赖复用；Decorrelate helper同样在analysis编译。没有新增analysis→optimizer链接，也没有复制算法。源职责、源码路径与模块语言表达分别记录于[模块参考](modules.md)。
+构建复用而不制造循环：BooleanSimplification仍是Spark同名optimizer规则，但作为Analyzer也消费的共享实现，编译归lemo_catalyst_analysis，optimizer沿已有依赖复用；Decorrelate helper同样在analysis编译。没有新增analysis→optimizer链接，也没有复制算法。源职责、源码路径与模块语言表达分别记录于[模块参考](modules.md)。
 
 固定测试依据还包括scalar-subquery-group-by.sql及对应输出、invalid-correlation.sql、ResolveSubquerySuite和本地先前helper合同；未运行JVM或这些SQL。[本批测试](../../modules/query/catalyst/tests/validate_subquery_expression_test.cpp)提供实际覆盖证据，交付只按其断言范围说明，不把默认接口存在当作SQL接受证明。
 
@@ -3121,7 +3121,7 @@ Join ON 分支保留两个默认 true 配置（predicate decorrelation、uncorre
 <a id="window-structure-rules"></a>
 ## Window结构规则：Collapse、Transpose及常量分组键
 
-按固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`核读`Optimizer.scala:1377–1439`两个object、`EliminateWindowPartitions.scala`全文及三个同名Suite全文，逐文件摘要与固定清单一致。对应[CollapseWindow](../../modules/query/catalyst/include/lemo/catalyst/optimizer/collapse_window.hpp)/[实现](../../modules/query/catalyst/src/optimizer/collapse_window.cpp)、[TransposeWindow](../../modules/query/catalyst/include/lemo/catalyst/optimizer/transpose_window.hpp)/[实现](../../modules/query/catalyst/src/optimizer/transpose_window.cpp)及[EliminateWindowPartitions](../../modules/query/catalyst/include/lemo/catalyst/optimizer/eliminate_window_partitions.hpp)/[实现](../../modules/query/catalyst/src/optimizer/eliminate_window_partitions.cpp)，归既有cspark_catalyst_optimizer，消费永久Window/Project/表达式；不增加执行依赖或数据计算。
+按固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`核读`Optimizer.scala:1377–1439`两个object、`EliminateWindowPartitions.scala`全文及三个同名Suite全文，逐文件摘要与固定清单一致。对应[CollapseWindow](../../modules/query/catalyst/include/lemo/catalyst/optimizer/collapse_window.hpp)/[实现](../../modules/query/catalyst/src/optimizer/collapse_window.cpp)、[TransposeWindow](../../modules/query/catalyst/include/lemo/catalyst/optimizer/transpose_window.hpp)/[实现](../../modules/query/catalyst/src/optimizer/transpose_window.cpp)及[EliminateWindowPartitions](../../modules/query/catalyst/include/lemo/catalyst/optimizer/eliminate_window_partitions.hpp)/[实现](../../modules/query/catalyst/src/optimizer/eliminate_window_partitions.cpp)，归既有lemo_catalyst_optimizer，消费永久Window/Project/表达式；不增加执行依赖或数据计算。
 
 | 源机制 | 当前永久合同 |
 |---|---|
@@ -3738,7 +3738,7 @@ Replace Operators现统一装配七条真实规则；在该精确proof域没有�
 
 ## SparkOptimizer：执行层原批次与实验扩展
 
-固定Spark 4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；已核读 `SparkOptimizer.scala`、`ExperimentalMethods.scala`、`BaseSessionStateBuilder.scala`、`SessionState.scala`全文及下列测试断言。此层归`cspark_spark_execution`，不是Catalyst Optimizer的别名；[永久接口](../../modules/query/execution/include/lemo/execution/spark_optimizer.hpp)/[实现](../../modules/query/execution/src/spark_optimizer.cpp)继承原Optimizer，由它唯一负责排除、非排除、规则执行和校验，不增加另一个优化权威。SessionStateBuilder的真实默认装配尚未移植。
+固定Spark 4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；已核读 `SparkOptimizer.scala`、`ExperimentalMethods.scala`、`BaseSessionStateBuilder.scala`、`SessionState.scala`全文及下列测试断言。此层归`lemo_spark_execution`，不是Catalyst Optimizer的别名；[永久接口](../../modules/query/execution/include/lemo/execution/spark_optimizer.hpp)/[实现](../../modules/query/execution/src/spark_optimizer.cpp)继承原Optimizer，由它唯一负责排除、非排除、规则执行和校验，不增加另一个优化权威。SessionStateBuilder的真实默认装配尚未移植。
 
 | 固定结构 | 当前永久合同与消费者 | 剩余必要依赖 |
 |---|---|---|
@@ -3763,7 +3763,7 @@ Replace Operators现统一装配七条真实规则；在该精确proof域没有�
 
 固定 Spark 4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；实际读取 `InferWindowGroupLimit.scala`、`InferWindowGroupLimitSuite.scala`全文、`windowExpressions.scala:624–647,860,953,1106`的trait组合、SQLConf:3170–3181的threshold默认/校验与既有SparkOptimizer完整顺序。未运行上游 suite。源专属suite以FixedPoint(10)运行CollapseProject→RemoveNoopOperators→PushDownPredicates→本规则→LimitPushDownThroughWindow，测试top-k、阈值禁用、不支持OR/函数、混合排名、空关系和SPARK-46941；这不等于SparkOptimizer的原Once五规则组，两种组合不混称。
 
-[永久接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/infer_window_group_limit.hpp)/[实现](../../modules/query/catalyst/src/optimizer/infer_window_group_limit.cpp)归`cspark_catalyst_optimizer`，只改计划，不在C++计算排名、分区大小或行数据。Options是源SQLConf的查询快照：windowGroupLimitThreshold=1000且须>=−1，−1禁用；topKSortFallbackThreshold=INT32_MAX−15。真实PG会话typed配置装配仍未接，不能由默认数值宣称集成。
+[永久接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/infer_window_group_limit.hpp)/[实现](../../modules/query/catalyst/src/optimizer/infer_window_group_limit.cpp)归`lemo_catalyst_optimizer`，只改计划，不在C++计算排名、分区大小或行数据。Options是源SQLConf的查询快照：windowGroupLimitThreshold=1000且须>=−1，−1禁用；topKSortFallbackThreshold=INT32_MAX−15。真实PG会话typed配置装配仍未接，不能由默认数值宣称集成。
 
 | 源合同 | 当前机制与直接证据 |
 |---|---|
@@ -3793,7 +3793,7 @@ Replace Operators现统一装配七条真实规则；在该精确proof域没有�
 
 上游对应：`CTEInlineSuite.scala:35–55`的SPARK-36447检查空key且None计数的repartition；约295–384的CTE裁列/谓词组合、canonical不同计划及真实ReusedExchangeExec断言；约467起关闭InlineCTE的跨定义/重排组合；SPARK-40105（约856起）验证原Rebalance保留且不额外Repartition。`InlineCTESuite`只针对InlineCTE自身，并非本规则专属suite。本批没有把这些JVM运行结果算成本地证据，也不声称其全部SQL组合已覆盖。
 
-[永久接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/replace_cte_ref_with_repartition.hpp)/[实现](../../modules/query/catalyst/src/optimizer/replace_cte_ref_with_repartition.cpp)归`cspark_catalyst_optimizer`，借用同一`cspark_catalyst_analysis`的DeduplicateRelations（原InlineCTE已有此依赖），不引入新的身份修复器、CTE运行状态或计算内核。源Spark将其置于同一Catalyst模块；当前角色依赖图不变。
+[永久接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/replace_cte_ref_with_repartition.hpp)/[实现](../../modules/query/catalyst/src/optimizer/replace_cte_ref_with_repartition.cpp)归`lemo_catalyst_optimizer`，借用同一`lemo_catalyst_analysis`的DeduplicateRelations（原InlineCTE已有此依赖），不引入新的身份修复器、CTE运行状态或计算内核。源Spark将其置于同一Catalyst模块；当前角色依赖图不变。
 
 | 固定合同 | 当前机制 / 真正消费者 |
 |---|---|
@@ -3822,7 +3822,7 @@ Replace Operators现统一装配七条真实规则；在该精确proof域没有�
 
 底稿为 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核对 `Optimizer.scala:1359–1371`、`windowExpressions.scala:738–817` 与完整 `OptimizeWindowFunctionsSuite.scala` 五个场景。[规则](../../modules/query/catalyst/src/optimizer/optimize_window_functions.cpp)保留 resolveExpressionsWithPruning/WINDOW_EXPRESSION、AggregateExpression(First)、非空 order、RowFrame、UnboundedPreceding 到 CurrentRow/UnboundedFollowing 的原资格，替换为 NthValue(input, INTEGER 1, ignoreNulls)，保留窗口 specification 与外部输出身份。其它聚合、不合适帧和无序窗口保持原计划；不增加 Gather、计算阶段或物化。分析前提仍由 ExtractWindowExpressions 拒绝 window FILTER、CheckAnalysis 拒绝 window DISTINCT；本规则不承诺绕过分析接收这些非法节点。
 
-永久接口为 `OptimizeWindowFunctionsBackend` 的内建 First 识别与 NthValue 绑定；`OptimizerServices.window_functions` 承载查询 native 服务。[原生实现](../../modules/query/native_planning/src/catalyst_binding/catalyst_value_window.cpp)归现有 cspark_catalyst_duckdb，使用原聚合 owner 的 `native_first_ignore_nulls`：只接受 provider 自有 definition，并恢复绑定，核对固定 DuckDB FirstFun/AnyValueFun 的 callbacks/properties、参数表达式、返回类型与 bind data，名字只用于候选筛选，不能凭公开名字/元数据冒充 First。ignoreNulls=false/true 分别对应原 owner 的 first/any_value。
+永久接口为 `OptimizeWindowFunctionsBackend` 的内建 First 识别与 NthValue 绑定；`OptimizerServices.window_functions` 承载查询 native 服务。[原生实现](../../modules/query/native_planning/src/catalyst_binding/catalyst_value_window.cpp)归现有 lemo_catalyst_duckdb，使用原聚合 owner 的 `native_first_ignore_nulls`：只接受 provider 自有 definition，并恢复绑定，核对固定 DuckDB FirstFun/AnyValueFun 的 callbacks/properties、参数表达式、返回类型与 bind data，名字只用于候选筛选，不能凭公开名字/元数据冒充 First。ignoreNulls=false/true 分别对应原 owner 的 first/any_value。
 
 [NthValue 永久描述、适配与待办](catalyst-expressions.md#nth-value)遵守 DuckDB 独占计算/状态边界。DuckDB 2.0.0 实际核对 `window_value_function.cpp` 的 NthValue bind/executor、`first_last_any.cpp` 的 First/AnyValue 绑定和 `bind_window_expression.cpp`。复用现有原生出口，没有引擎补丁或依赖升级。
 
@@ -4306,7 +4306,7 @@ Equality特例先于通用comparison finder，覆盖EqualTo/EqualNullSafe两方�
 
 固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际读取SQLConf.scala:365–425,5768–5772、RuleExecutor.scala:50–119,209–318、SparkEnvUtils.scala、ConfigBuilder，以及SQLConfSuite optional RESET和RuleExecutorSuite full/light场景。保留5条typed原声明的顺序/key/doc/version/internal：日志level默认TRACE并ROOT大写后验证五级、rules/batches为optional CSV、full默认testing事实、light默认true。复用既有SQLConf/Builder/Entry/Reader，没有私有配置map或未登记字符串读取替代typed声明；完整SQLConf其余条目仍按原owner推进。
 
-[rule_executor_settings_from_sql_conf](../../modules/query/catalyst/src/rules/rule_executor_settings.cpp)属于现有cspark_catalyst，消费SQLConf配置与宿主testing观察，输出RuleExecutorSettings；调用者在本次execute入口/现有settings钩子生成配置。日志级别、filter与full在入口读取，None filter与显式空filter不同；后者屏蔽对应rule/batch日志，metrics日志不受filter影响。工厂不自动安装到未完成的默认Analyzer/Optimizer，也不以旧链回退掩盖未安装。SQLConfRuntime仍是既有宿主观察接缝，testing_mode在发布锁外调用宿主，不新增scheduler/testing事实权威。
+[rule_executor_settings_from_sql_conf](../../modules/query/catalyst/src/rules/rule_executor_settings.cpp)属于现有lemo_catalyst，消费SQLConf配置与宿主testing观察，输出RuleExecutorSettings；调用者在本次execute入口/现有settings钩子生成配置。日志级别、filter与full在入口读取，None filter与显式空filter不同；后者屏蔽对应rule/batch日志，metrics日志不受filter影响。工厂不自动安装到未完成的默认Analyzer/Optimizer，也不以旧链回退掩盖未安装。SQLConfRuntime仍是既有宿主观察接缝，testing_mode在发布锁外调用宿主，不新增scheduler/testing事实权威。
 
 Source `.createWithDefault(Utils.isTesting)`的**初始化捕获时机**保留：模块初始化时有宿主则存实际bool，此后testing事实变化不重捕获该默认；RuleExecutor当前testing行为仍读取当前宿主。若该时刻缺宿主，C++保留未核证的默认能力，访问明确Unsupported；晚装宿主不把未知改成false或重新捕获另一个值。显式full配置可覆盖未核证默认，其余声明继续可用；正式启动须先安装原观察宿主或显式提供该项。此为缺失JVM原生事实的能力适配，不是默默选择不同默认。
 

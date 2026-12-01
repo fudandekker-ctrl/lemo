@@ -11,7 +11,7 @@
 
 本次目标是查询覆盖调查，不改变运行行为，因此只做独立构建、原始 99 查询基线和失败项诊断；不运行无关 CTest 全仓回归。runner 未注册到 CTest，直接执行该脚本，不声称 CTest 通过。每条 SQL 30 秒，frontend RPC 30 秒，AQE on，其余 runner 默认配置。
 
-- 来源映射 24/24；DuckDB 参考 99/99；cspark 编译 98/99。
+- 来源映射 24/24；DuckDB 参考 99/99；lemo 编译 98/99。
 - 95 条执行成功并精确比较一致：87 条顺序一致、8 条袋一致；27 条为空集合，不能充分证明非空连接贡献。
 - Q9：编译拒绝；Q33/Q60/Q95：30 秒执行超时；没有观察到结果差异。
 - 不将超时记作不支持，不将小数据成功外推为容量、性能或全 SQL 兼容。
@@ -21,8 +21,8 @@
 ```sh
 .deps/tpcds-python/bin/python scripts/tpcds_baseline.py \
   --output runs/tpcds-small-baseline-fixed-sql --dataset runs/tpcds-sf001-v2 \
-  --binary build/cspark --module build/cspark_pg.so \
-  --deps /Users/dekker/code/ai/cspark/.deps/pg-test-20261028-91a68f1e \
+  --binary build/lemo --module build/lemo_pg.so \
+  --deps /Users/dekker/code/ai/lemo/.deps/pg-test-20261028-91a68f1e \
   --timeout 30 --frontend-rpc-timeout-ms 30000
 ```
 
@@ -70,7 +70,7 @@ output 必须换成新目录。首次环境预检：系统 Python 过旧，改�
 | Q06 | succeeded | ordered_equal | 2 |
 | Q07 | succeeded | ordered_equal | 56 |
 | Q08 | succeeded | ordered_equal | 0 |
-| Q09 | not_run | cspark: conditional fallible scalar producer requires deferred relation execution | — |
+| Q09 | not_run | lemo: conditional fallible scalar producer requires deferred relation execution | — |
 | Q10 | succeeded | ordered_equal | 0 |
 | Q11 | succeeded | ordered_equal | 0 |
 | Q12 | succeeded | ordered_equal | 14 |
@@ -194,7 +194,7 @@ output 必须换成新目录。首次环境预检：系统 Python 过旧，改�
 
 ### 旧失败的基线复核
 
-从 `git archive HEAD` 提取未修改基线 `f1fa8f4` 到独立 `.deps/q9-baseline-source/`，使用相同 DuckDB、PG 和 Debug 参数重新构建 cspark/cspark_pg/typed_recovery_fixture，再运行该快照的原始脚本：
+从 `git archive HEAD` 提取未修改基线 `f1fa8f4` 到独立 `.deps/q9-baseline-source/`，使用相同 DuckDB、PG 和 Debug 参数重新构建 lemo/lemo_pg/typed_recovery_fixture，再运行该快照的原始脚本：
 
 - `--case deferred-scalar` 同样在 `VALUES ((SELECT id FROM business.items)),(7) LIMIT 1 OFFSET 1` 返回 7 而断言期望 XX000 处失败。
 - `--case exists-subquery` 同样在旧恢复 helper 查找 `.selected` 持久化文件时失败。
@@ -244,7 +244,7 @@ SF 0.01 的 date_dim 仍有 73,049 行。Q33/Q60 各三个销售分支，Q95 有
 
 先区分“RHS 真正引用外层字段”和“IN 左操作数位于外层”：非关联 ANY/ALL 应保留已有 PG SubPlan/Mark 或合法的 SEMI 关系路径，不因比较左值而构造整个外层参数域。对真正关联子查询才使用受控 domain 机制；不能无条件把复制域缩成单表或补回所有 WHERE，后者可能引入循环依赖、改变 NULL/空输入、outer join 和可失败表达式的需求域。
 
-本次实际对照固定 PG17.4 本地 `src/backend/optimizer/plan/subselect.c::convert_ANY_sublink_to_join`（1254）：分别收集 RHS 的外层 relids 与 testexpr 的左侧 relids，按可用关系检查后生成 JOIN_SEMI；它没有为普通 IN 先构造完整外层笛卡尔参数域。已有 cspark `graph_mark` 接入 ANY/ALL SubPlan（约4538起），因此先核对并复用已有路径，不新增引擎/服务。上游对应测试尚未补读、实现和三条修复后执行尚未进行；上述方向不是已验收修复。
+本次实际对照固定 PG17.4 本地 `src/backend/optimizer/plan/subselect.c::convert_ANY_sublink_to_join`（1254）：分别收集 RHS 的外层 relids 与 testexpr 的左侧 relids，按可用关系检查后生成 JOIN_SEMI；它没有为普通 IN 先构造完整外层笛卡尔参数域。已有 lemo `graph_mark` 接入 ANY/ALL SubPlan（约4538起），因此先核对并复用已有路径，不新增引擎/服务。上游对应测试尚未补读、实现和三条修复后执行尚未进行；上述方向不是已验收修复。
 
 本轮只检查既有超时证据、读取源码和做三条纯规划对照，不修改 Q9 实现或其他生产代码，也未重跑 99 条。文档与 diff 检查通过，既有未提交改动保留。
 

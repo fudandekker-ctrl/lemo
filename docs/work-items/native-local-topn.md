@@ -60,7 +60,7 @@ PartialAggregate/Single 不能借 Local 合同绕过原全域要求。
 - DuckDB **2.0.0** 的 `optimizer/topn_optimizer.cpp::CanOptimize/Optimize`：常量资格、
   Projection 重排与新建 TopN。
 
-采用局部候选加完整域末端排序的正确性约束，保留 cspark 已有 Shuffle、Schema、Worker 能力
+采用局部候选加完整域末端排序的正确性约束，保留 lemo 已有 Shuffle、Schema、Worker 能力
 门槛和 DuckDB 排序语义；没有迁移 JVM、Spark Range 排序或全部恢复实现。
 未运行上游测试，本轮没有检查目标 Spark 4.0.1 对应实现，不将 3.1.3 阅读证据写成全面迁移证明。
 

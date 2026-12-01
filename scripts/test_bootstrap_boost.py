@@ -14,7 +14,7 @@ import bootstrap_boost as boost
 
 class Contracts(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='cspark-boost-contract-')
+        self.temp = tempfile.TemporaryDirectory(prefix='lemo-boost-contract-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / 'scripts').mkdir()

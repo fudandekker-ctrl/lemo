@@ -73,7 +73,7 @@ def identity(pid):
 def containers(run_id=None):
     args = ['docker', 'ps', '-a', '--format', '{{.Names}}']
     if run_id:
-        args += ['--filter', 'label=cspark.nightly=' + run_id]
+        args += ['--filter', 'label=lemo.nightly=' + run_id]
     return subprocess.check_output(args, text=True, timeout=30).splitlines()
 
 
@@ -87,7 +87,7 @@ def foreign_containers(request, owned=()):
     names = containers()
     foreign = [name for name in permitted if name not in names]
     for name in names:
-        if not name.startswith('cspark-') or name in owned:
+        if not name.startswith('lemo-') or name in owned:
             continue
         expected = permitted.get(name)
         if not expected or expected.get('role') not in ('hdfs', 'idle-tool', 'inactive'):
@@ -136,7 +136,7 @@ def prune(records):
 
 def guarded_launch(request):
     """Fence container creation against a released/dead admission channel."""
-    base=Path(request['remote_parent'])/'cspark-nightly-resources'
+    base=Path(request['remote_parent'])/'lemo-nightly-resources'
     with registry(base) as records:
         lease=next((r for r in records if r['run_id']==request['run_id']),None)
         if lease is None or identity(lease['pid'])!=lease['process_identity']:
@@ -169,11 +169,11 @@ def observe(request):
 def serve(request):
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', request['run_id']):
         raise ValueError('invalid run identity')
-    base = Path(request['remote_parent']) / 'cspark-nightly-resources'
+    base = Path(request['remote_parent']) / 'lemo-nightly-resources'
     base.mkdir(mode=0o700, exist_ok=True)
     if base.is_symlink():
         raise ValueError('resource registry must not be a symlink')
-    host_lock = Path(request['remote_parent']) / ('cspark-nightly-' + request['host'] + '.lock')
+    host_lock = Path(request['remote_parent']) / ('lemo-nightly-' + request['host'] + '.lock')
     deadline = time.monotonic() + request.get('wait_seconds', 600)
     lease = None
     with host_lock.open('a') as gate:
@@ -199,7 +199,7 @@ def serve(request):
                         lease = dict(previous, pid=os.getpid(), process_identity=identity(os.getpid()), handed_off=False)
                         records[records.index(previous)] = lease
                         break
-                    # Explicit performance runs also wait for other cspark
+                    # Explicit performance runs also wait for other lemo
                     # test harnesses that do not participate in this registry.
                     foreign = foreign_containers(request) if request['exclusive'] else []
                     if not (request['exclusive'] and foreign):

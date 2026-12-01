@@ -43,25 +43,25 @@ message BroadcastLifecycleRequest {
   bool destroy = 5;
 }
 service Worker {
-  rpc ArchiveResult(.cspark.wire.ArchiveResultRequest) returns (.cspark.wire.ArchiveResultReply);
-  rpc BroadcastLifecycle(.cspark.wire.BroadcastLifecycleRequest) returns (.cspark.wire.Ack);
-  rpc ReadResult(.cspark.wire.ReadResultRequest) returns (.cspark.wire.FetchBatchResponse);
-  rpc CloseResult(.cspark.wire.CloseWorkerResultRequest) returns (.cspark.wire.Ack);
-  rpc SubmitDefinitionTask(.cspark.wire.DefinitionTaskRequest) returns (.cspark.wire.DefinitionTaskResponse);
-  rpc SubmitTask(.cspark.wire.SubmitTaskRequest) returns (.cspark.wire.Ack);
-  rpc TaskStatus(.cspark.wire.TaskRequest) returns (.cspark.wire.RemoteStatus);
-  rpc CancelTask(.cspark.wire.TaskRequest) returns (.cspark.wire.Ack);
-  rpc CloseQuery(.cspark.wire.QueryRequest) returns (.cspark.wire.Ack);
-  rpc Capacity(.cspark.wire.WorkerSession) returns (.cspark.wire.WorkerCapacity);
-  rpc Inventory(.cspark.wire.WorkerSession) returns (.cspark.wire.WorkerInventory);
-  rpc Resources(.cspark.wire.WorkerSession) returns (.cspark.wire.WorkerResourceStatus);
-  rpc ConfigureResources(.cspark.wire.ConfigureResourcesRequest) returns (.cspark.wire.WorkerResourceStatus);
-  rpc FetchTaskResult(.cspark.wire.TaskRequest) returns (.cspark.wire.TaskResultMetadata);
-  rpc OutputMetadata(.cspark.wire.OutputMetadataRequest) returns (.cspark.wire.OutputMetadataResponse);
-  rpc RetainResult(.cspark.wire.RetainResultRequest) returns (.cspark.wire.Ack);
-  rpc RenewResult(.cspark.wire.ResultLeaseRequest) returns (.cspark.wire.Ack);
-  rpc ReleaseResult(.cspark.wire.ResultLeaseRequest) returns (.cspark.wire.Ack);
-  rpc RenewResults(.cspark.wire.ResultLeaseRequest) returns (.cspark.wire.Ack);
-  rpc ReleaseResults(.cspark.wire.ResultLeaseRequest) returns (.cspark.wire.Ack);
+  rpc ArchiveResult(.lemo.wire.ArchiveResultRequest) returns (.lemo.wire.ArchiveResultReply);
+  rpc BroadcastLifecycle(.lemo.wire.BroadcastLifecycleRequest) returns (.lemo.wire.Ack);
+  rpc ReadResult(.lemo.wire.ReadResultRequest) returns (.lemo.wire.FetchBatchResponse);
+  rpc CloseResult(.lemo.wire.CloseWorkerResultRequest) returns (.lemo.wire.Ack);
+  rpc SubmitDefinitionTask(.lemo.wire.DefinitionTaskRequest) returns (.lemo.wire.DefinitionTaskResponse);
+  rpc SubmitTask(.lemo.wire.SubmitTaskRequest) returns (.lemo.wire.Ack);
+  rpc TaskStatus(.lemo.wire.TaskRequest) returns (.lemo.wire.RemoteStatus);
+  rpc CancelTask(.lemo.wire.TaskRequest) returns (.lemo.wire.Ack);
+  rpc CloseQuery(.lemo.wire.QueryRequest) returns (.lemo.wire.Ack);
+  rpc Capacity(.lemo.wire.WorkerSession) returns (.lemo.wire.WorkerCapacity);
+  rpc Inventory(.lemo.wire.WorkerSession) returns (.lemo.wire.WorkerInventory);
+  rpc Resources(.lemo.wire.WorkerSession) returns (.lemo.wire.WorkerResourceStatus);
+  rpc ConfigureResources(.lemo.wire.ConfigureResourcesRequest) returns (.lemo.wire.WorkerResourceStatus);
+  rpc FetchTaskResult(.lemo.wire.TaskRequest) returns (.lemo.wire.TaskResultMetadata);
+  rpc OutputMetadata(.lemo.wire.OutputMetadataRequest) returns (.lemo.wire.OutputMetadataResponse);
+  rpc RetainResult(.lemo.wire.RetainResultRequest) returns (.lemo.wire.Ack);
+  rpc RenewResult(.lemo.wire.ResultLeaseRequest) returns (.lemo.wire.Ack);
+  rpc ReleaseResult(.lemo.wire.ResultLeaseRequest) returns (.lemo.wire.Ack);
+  rpc RenewResults(.lemo.wire.ResultLeaseRequest) returns (.lemo.wire.Ack);
+  rpc ReleaseResults(.lemo.wire.ResultLeaseRequest) returns (.lemo.wire.Ack);
 }
 

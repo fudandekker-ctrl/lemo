@@ -281,7 +281,7 @@ public:
     ScalarPreparationFixture(std::shared_ptr<NativePlanningRuntime> runtime,std::vector<int> rows,
             Failure failure=Failure::None,std::string native_type="BIGINT")
         : runtime_(std::move(runtime)),rows_(std::move(rows)),failure_(failure),native_type_(std::move(native_type)) {
-        auto text=(std::filesystem::temp_directory_path()/"cspark-scalar-prepare-XXXXXX").string();
+        auto text=(std::filesystem::temp_directory_path()/"lemo-scalar-prepare-XXXXXX").string();
         if (!mkdtemp(text.data())) throw std::runtime_error("scalar preparation fixture directory");
         directory_=text;
     }
@@ -326,7 +326,7 @@ void default_pipeline_composition() {
     NativeQueryBlock outer;outer.parent=0;
     outer.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
     auto scalar=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,{TypeKind::BigInt},true,
-        0,0,{},"__cspark_native_subquery",1,{}});
+        0,0,{},"__lemo_native_subquery",1,{}});
     outer.projections={{"scalar",scalar}};outer.output_schema={{1,"scalar",{TypeKind::BigInt},true}};
     query.native_blocks.push_back(outer);query.native_root=2;
     const auto configuration_for=[](bool disable_cleanup) {
@@ -361,14 +361,14 @@ void default_pipeline_composition() {
             const auto key=test::query_column(predicate_query,1,"key");
             if(correlated) {
                 auto outer_key=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,
-                    {TypeKind::BigInt},true,0,0,{},"__cspark_native_outer_ref",1,{key}});
+                    {TypeKind::BigInt},true,0,0,{},"__lemo_native_outer_ref",1,{key}});
                 blocks[0].filter=comparison_expression("=",key,outer_key);
             }
             auto rhs=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,
-                {TypeKind::BigInt},true,0,0,{},"__cspark_native_subquery_column",1,{}});
+                {TypeKind::BigInt},true,0,0,{},"__lemo_native_subquery_column",1,{}});
             root.subqueries={{kind,1,kind==NativeQuerySubqueryKind::Any?comparison_expression("=",key,rhs):Expression{}}};
             Expression marker=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,
-                {TypeKind::Boolean},kind==NativeQuerySubqueryKind::Any,0,0,{},"__cspark_native_subquery",1,{}});
+                {TypeKind::Boolean},kind==NativeQuerySubqueryKind::Any,0,0,{},"__lemo_native_subquery",1,{}});
             if(negate)marker=scalar_expression("not",{marker});
             if(value_position) {
                 root.projections={{"membership",marker}};
@@ -1064,7 +1064,7 @@ void default_pipeline_composition() {
             call.order={{test::query_column(window,1,"key"),false,true},{test::query_column(window,1,"value"),false,false}};
             window.native_blocks[0].windows={call};
             auto projected=window.native_blocks[0].projections;
-            BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},false};slot.name="__cspark_native_window";slot.integer=1;
+            BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},false};slot.name="__lemo_native_window";slot.integer=1;
             projected.push_back({"rn",std::make_shared<const BoundExpression>(std::move(slot))});test::query_outputs(window,projected);
             const auto schema=window.native_blocks[0].output_schema;
             NativeQueryBlock upper;upper.inputs={{0,1,"ranked",schema}};upper.joins={{1,0,0,NativeJoinKind::Inner,{}}};upper.join_root=1;

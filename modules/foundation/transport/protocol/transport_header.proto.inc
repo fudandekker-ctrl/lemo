@@ -1,4 +1,4 @@
 syntax = "proto3";
-package cspark.wire;
+package lemo.wire;
 import "values.proto";
 

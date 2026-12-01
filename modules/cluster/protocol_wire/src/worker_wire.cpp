@@ -457,7 +457,7 @@ TaskSpec task_spec_from_wire(const wire::TaskSpec &value, std::shared_ptr<const 
 wire::TaskSpec to_wire(const TaskSpec &value) {return task_spec_to_wire(value,true);}
 TaskSpec from_wire(const wire::TaskSpec &value) {return task_spec_from_wire(value);}
 std::string definition_id(const wire::NativeTaskFragment &value) {
-    return fingerprint_bytes(std::string("cspark-task-definition-v1\n")+value.SerializeAsString()).sha256;
+    return fingerprint_bytes(std::string("lemo-task-definition-v1\n")+value.SerializeAsString()).sha256;
 }
 wire::NativeTaskFragment definition_to_wire(const TaskComputationBase &value) {return native_to_wire(value.fragment(),true);}
 std::shared_ptr<const TaskComputationBase> definition_from_wire(const wire::NativeTaskFragment &value) {
@@ -687,7 +687,7 @@ RemoteTask remote_from_wire(const wire::RemoteTask &value, std::shared_ptr<const
     return decoded;
 }
 std::string broadcast_metadata_id(const wire::BroadcastInputMetadata &value) {
-    return fingerprint_bytes(std::string("cspark-broadcast-metadata-v1\n")+value.SerializeAsString()).sha256;
+    return fingerprint_bytes(std::string("lemo-broadcast-metadata-v1\n")+value.SerializeAsString()).sha256;
 }
 std::optional<wire::BroadcastInputMetadata> take_broadcast_metadata(wire::RemoteTask &task) {
     if(task.broadcasts().empty())return {};

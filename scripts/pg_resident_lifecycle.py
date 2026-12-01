@@ -29,7 +29,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     def diagnostics():return rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics')
     def empty_registry(timeout=6):
         deadline=time.monotonic()+timeout
-        while 'CSPARK_QUERIES 1 0' not in diagnostics():
+        while 'LEMO_QUERIES 1 0' not in diagnostics():
             assert time.monotonic()<deadline,diagnostics();time.sleep(.02)
     def describe_types(data):
         count=struct.unpack_from('!H',data)[0];offset=2;types=[]
@@ -121,7 +121,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query('SELECT COUNT(*) AS n FROM business.orders')==[['1000']]
     assert query('SELECT user_id, SUM(amount) AS total FROM business.orders GROUP BY user_id HAVING COUNT(*)>0')
     assert len(query('SELECT l.user_id AS a,r.user_id AS b FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'))==1000
-    assert query("SELECT pg_catalog.lemo_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('CSPARK_NATIVE_QUERY ')
+    assert query("SELECT pg_catalog.lemo_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('LEMO_NATIVE_QUERY ')
     assert query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders')
     assert run([install/'bin/psql','-XAt','-h',sockets,'-p','55439','-d','postgres','-c','SELECT COUNT(*) FROM business.orders']).strip()=='1000'
     libraries=list((install/'lib').glob('libpq.dylib'))+list((install/'lib').glob('libpq.so'))
@@ -211,7 +211,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     execute=lambda n:packet(b'E',b'rows_portal\0'+struct.pack('!I',n))
     client.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'D',b'Prows_portal\0')+execute(2)+packet(b'H'))
     first,errors,desc,kind=client.read_until(b's');assert not errors and kind==b's' and len(first)==2 and describe_types(desc)==[23,20,25,16,1082]
-    time.sleep(3);assert 'CSPARK_QUERIES 1 1' in diagnostics(),diagnostics()
+    time.sleep(3);assert 'LEMO_QUERIES 1 1' in diagnostics(),diagnostics()
     client.socket.sendall(execute(3)+packet(b'H'));second,errors,_,kind=client.read_until(b's');assert not errors and len(second)==3 and kind==b's'
     client.socket.sendall(execute(0)+packet(b'H'));rest,errors,_,kind=client.read_until(b's');assert not errors and kind==b'C'
     assert Counter(map(tuple,first+second+rest))==Counter(map(tuple,expected))
@@ -289,7 +289,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert not c.query('SET lemo.query_result_batch_rows=4')[1]
         parse=b'held\0SELECT id FROM business.items\0'+struct.pack('!H',0);bind=b'held_portal\0held\0'+struct.pack('!HHH',0,0,0)
         c.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'E',b'held_portal\0'+struct.pack('!I',2))+packet(b'H'))
-        rows,errors,_,kind=c.read_until(b's');assert len(rows)==2 and not errors and kind==b's';assert 'CSPARK_QUERIES 1 1' in diagnostics();return c
+        rows,errors,_,kind=c.read_until(b's');assert len(rows)==2 and not errors and kind==b's';assert 'LEMO_QUERIES 1 1' in diagnostics();return c
     disconnected=suspended();disconnected.close();empty_registry(timeout=2)
     killed=suspended();os.kill(killed.key[0],signal.SIGKILL);killed.socket.close();empty_registry(timeout=6)
     deadline=time.monotonic()+10

@@ -248,7 +248,7 @@ NativeQuery scan_query(const TableDefinition &table, ScanShape shape = ScanShape
         const bool sum=shape==ScanShape::Sum || shape==ScanShape::GroupSum;
         const DataType type=sum?DataType{TypeKind::Decimal,38,0}:DataType{};
         block.aggregates.push_back({sum?"sum":"count_star",type,sum?std::vector<Expression>{bind_column(1,"s",table.schema,"amount")}:std::vector<Expression>{}});
-        BoundExpression reference{ExpressionKind::Scalar,type,sum};reference.name="__cspark_native_aggregate";reference.integer=1;
+        BoundExpression reference{ExpressionKind::Scalar,type,sum};reference.name="__lemo_native_aggregate";reference.integer=1;
         Expression expression=std::make_shared<const BoundExpression>(reference);
         if(sum)expression=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Cast,type,true,0,0,{},{},0,{expression}});
         const auto name=sum?"total":"n";block.projections.push_back({name,expression});

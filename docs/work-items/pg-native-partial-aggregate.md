@@ -44,7 +44,7 @@ DuckDB 2.0.0 的导出状态是带聚合函数/参数身份的逻辑值，可能
 BinarySerializer/Deserializer 保存状态类型签名与 Value，公共中间 Schema 仅增加已有的
 BLOB 列，不新增 AGGREGATE_STATE 公共类型。
 
-信封前缀为 `CSPARK_STATE_1:` + 固定 `native_fragment_build_id` + `:`，序列化体上限
+信封前缀为 `LEMO_STATE_1:` + 固定 `native_fragment_build_id` + `:`，序列化体上限
 8 MiB。写端使用原始 BLOB 字节接口；读端取原始字节，核对版本/构建、大小、序列化类型
 签名、完整消费和最终 Value 类型。状态别名在固定 DuckDB 中绑定恢复；读取 Value 时
 提供绑定类型上下文。不同函数/参数/类型的状态不能互换，NULL 状态是有类型的序列化

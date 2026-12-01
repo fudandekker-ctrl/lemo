@@ -86,7 +86,7 @@ def compare(root, experiment, query, reads_drained, reads, location):
     query('CREATE SCHEMA bench')
     layouts = {}
     for table in TABLES:
-        options = " WITH (cspark_partition_by = 'sale_month')" if table == 'sales_month' else ''
+        options = " WITH (lemo_partition_by = 'sale_month')" if table == 'sales_month' else ''
         query(f'CREATE TABLE bench.{table} ({COLUMNS}){options}')
         started = time.perf_counter()
         query(f'INSERT INTO bench.{table} SELECT * FROM business.sales_input')

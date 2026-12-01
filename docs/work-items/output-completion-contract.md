@@ -12,7 +12,7 @@
 - [FileFormatWriter.writeAndCommit](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FileFormatWriter.scala) 收齐任务提交消息后执行作业提交。
 - [FileCommitProtocol](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/internal/io/FileCommitProtocol.scala) 分开 setup/commit/abort Task 与 Job。
 
-cspark 采用分工，不引入 Spark JVM 或假设其文件提交等于内部 Catalog/外部来源事务。现有 QueryService 在 execute_table 后才调用表发布并确认，保留 publication 围栏，不另建提交状态机。
+lemo 采用分工，不引入 Spark JVM 或假设其文件提交等于内部 Catalog/外部来源事务。现有 QueryService 在 execute_table 后才调用表发布并确认，保留 publication 围栏，不另建提交状态机。
 
 ## 实现映射
 

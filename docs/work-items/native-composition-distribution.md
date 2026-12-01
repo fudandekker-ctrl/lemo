@@ -55,7 +55,7 @@ Spark **3.1.3** commit `d1f8a503a26bcfb4e466d9accc5fa241a7933667`：
   本批仅复用已固定 CTE 生产者，不按名字/相同键猜测计算相等。
 - `DAGScheduler.scala` FetchFailed 分支只注销失效 map 输出、忽略旧阶段失败，及
   `DAGSchedulerSuite` 的 executor fetch failure/重复 fetch failure 场景相关片段。
-  原 cspark 输出失效/Attempt 选择机制保持，不声称此次移植全部 Spark 恢复实现。
+  原 lemo 输出失效/Attempt 选择机制保持，不声称此次移植全部 Spark 恢复实现。
 
 DuckDB **2.0.0** 归档 SHA256
 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`：
@@ -94,8 +94,8 @@ typed_execution、task_protocol、cluster_registry、worker_local_plan、module_
 `runs/test-runner/20261029T121344Z-ac38d25a/report.json` prepare-only 构建/注册通过；
 首轮选定范围运行 `20261029T121550Z-377a5168`，5/8 通过，三个超时及后续修正如下。测试并发 `--jobs 2`、构建
 `--build-jobs 4`，避免已知重测试并发影响；未调整数据、断言、故障强度或超时。
-固定依赖只读复用 `/Users/dekker/code/ai/cspark/.deps/duckdb` 与
-`/Users/dekker/code/ai/cspark/.deps/pg-test-20261028-91a68f1e`，构建和运行目录属于本 checkout。
+固定依赖只读复用 `/Users/dekker/code/ai/lemo/.deps/duckdb` 与
+`/Users/dekker/code/ai/lemo/.deps/pg-test-20261028-91a68f1e`，构建和运行目录属于本 checkout。
 
 网络新增十六个场景，包括三文件输入上的整型/文本/DECIMAL/DOUBLE 去重，NaN/±0/Inf/NULL、
 完整复合元组、无 Gather UNION ALL、共享生产的多消费和输出丢失后单次修复；可失败 CTE 早停回退

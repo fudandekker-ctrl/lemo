@@ -88,7 +88,7 @@ template<class F> void rejects(Phase phase,const std::string &diagnostic,F actio
 struct Directory {
     fs::path path; bool success=false;
     Directory() {
-        auto text=(fs::temp_directory_path()/"cspark-local-table-rdd-ep-XXXXXX").string();
+        auto text=(fs::temp_directory_path()/"lemo-local-table-rdd-ep-XXXXXX").string();
         if(!mkdtemp(text.data())) throw std::runtime_error("LocalTable fixture directory");path=text;
     }
     ~Directory() {

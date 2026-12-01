@@ -28,12 +28,12 @@ def main():
     verify_hudi(classpath)
     output=args.output.resolve();output.mkdir(parents=True,exist_ok=False)
     classes=output/'classes';classes.mkdir()
-    source=ROOT/'modules/catalog/tests/oracle/hudi/src/main/java/org/cspark/hudi/Oracle.java'
+    source=ROOT/'modules/catalog/tests/oracle/hudi/src/main/java/org/lemo/hudi/Oracle.java'
     subprocess.run([str(java.parent/'javac'),'--release','17','-cp',classpath,'-d',str(classes),str(source)],check=True)
     command=[str(java),'-Xmx1g','-Dfile.encoding=UTF-8','-Djol.skipHotspotSAAttach=true']
     for package in ['java.lang','java.lang.invoke','java.nio','java.util','sun.nio.ch']:
         command.append('--add-opens=java.base/'+package+'=ALL-UNNAMED')
-    command+=['-cp',str(classes)+os.pathsep+classpath,'org.cspark.hudi.Oracle']
+    command+=['-cp',str(classes)+os.pathsep+classpath,'org.lemo.hudi.Oracle']
     launcher=output/'oracle'
     launcher.write_text('#!/bin/sh\nexport SPARK_LOCAL_IP=127.0.0.1\nexec '+shlex.join(command)+' "$@"\n')
     launcher.chmod(0o755)

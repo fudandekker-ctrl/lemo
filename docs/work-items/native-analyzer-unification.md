@@ -7,7 +7,7 @@
 
 现在所有准入的native业务SELECT都建立scope、收集子查询并调用同一metadata-only Binder分析，
 再回填公开声明与缓存类型。所有aggregate沿同一原生descriptor路径；生产和分析均使用binder_types资格。
-新产出的查询壳一律CSPARK_NATIVE_QUERY_4/composition，刷新同路；旧_2/_3私有查询壳reader及PG Plan转换生产链已删除；公开历史值协议reader独立保留。
+新产出的查询壳一律LEMO_NATIVE_QUERY_4/composition，刷新同路；旧_2/_3私有查询壳reader及PG Plan转换生产链已删除；公开历史值协议reader独立保留。
 不修改PG本地非业务查询、Catalog、表事务、Attempt或输出选择权威。
 
 顺序仍是原ACL收集与检查→安全SQL UDF展开→固定来源元信息分析→公开声明重写→缓存/Portal绑定。

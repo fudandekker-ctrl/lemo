@@ -607,7 +607,7 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
     std::function<void(const Expression &)> collect_grouping = [&](const Expression &marker) {
         if (!marker) return;
         consume_entries(1);
-        if (marker->kind != ExpressionKind::Scalar || marker->name != "__cspark_native_grouping") {
+        if (marker->kind != ExpressionKind::Scalar || marker->name != "__lemo_native_grouping") {
             for (const auto &child : marker->children) collect_grouping(child);
             return;
         }

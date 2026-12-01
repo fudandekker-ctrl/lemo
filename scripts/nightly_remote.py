@@ -37,8 +37,8 @@ def digest(path):
 
 
 def site_config(path=None):
-    site = read(path or os.environ.get('LEMO_NIGHTLY_SITE') or os.environ.get('CSPARK_NIGHTLY_SITE', DEFAULT_SITE))
-    site.setdefault('downloads_dir', site['remote_parent'] + '/cspark-downloads')
+    site = read(path or os.environ.get('LEMO_NIGHTLY_SITE', DEFAULT_SITE))
+    site.setdefault('downloads_dir', site['remote_parent'] + '/lemo-downloads')
     if site.get('planning_engine', 'duckdb') not in ('spark', 'duckdb'):
         raise ValueError('planning_engine must be spark or duckdb')
     for key in ('spark_baseline_allow_build_image_difference', 'spark_baseline_allow_cpu_affinity_difference'):
@@ -63,7 +63,7 @@ def site_config(path=None):
     if site.get('grpc_prefix') and (not re.fullmatch(r'/[A-Za-z0-9_./-]+',site['grpc_prefix']) or '..' in Path(site['grpc_prefix']).parts):
         raise ValueError('unsafe read-only gRPC prefix')
     for name, service in site.get('service_containers', {}).items():
-        if (not re.fullmatch(r'cspark-[A-Za-z0-9_.-]+', name)
+        if (not re.fullmatch(r'lemo-[A-Za-z0-9_.-]+', name)
                 or not re.fullmatch(r'[0-9a-f]{64}', service.get('id', ''))
                 or service.get('role') not in ('hdfs', 'idle-tool', 'inactive')):
             raise ValueError('service exemption requires exact container identity and role')
@@ -95,7 +95,7 @@ def compiler_cache_settings(site):
         return None
     # All worktrees use /work/source inside containers. Keep ccache's normal
     # path/compiler/header checks, sharing only its own managed result store.
-    root = site['remote_parent'] + '/cspark-ccache-v1/' + site['images']['build'].split(':')[1]
+    root = site['remote_parent'] + '/lemo-ccache-v1/' + site['images']['build'].split(':')[1]
     return {'root': root, 'mount': (root, '/compiler-cache', False),
             'environment': {'CCACHE_DIR': '/compiler-cache',
                             'CCACHE_STATSLOG': '/work/ccache-stats.log'}}
@@ -106,9 +106,9 @@ def build_cache_options(site):
     parent = site.get('remote_parent', '/mnt/disk1')
     mounts, arguments = [], ['--dependency-reuse', 'auto']
     for key, target, default, option in (
-            ('dependency_cache', '/native-cache', 'cspark-native-packages-v1', '--dependency-cache'),
-            ('cppgc_dependency_cache', '/cppgc-cache', 'cspark-cppgc-packages-v1', '--cppgc-dependency-cache'),
-            ('metadata_dependency_cache', '/metadata-cache', 'cspark-metadata-packages-v1', '--metadata-dependency-cache')):
+            ('dependency_cache', '/native-cache', 'lemo-native-packages-v1', '--dependency-cache'),
+            ('cppgc_dependency_cache', '/cppgc-cache', 'lemo-cppgc-packages-v1', '--cppgc-dependency-cache'),
+            ('metadata_dependency_cache', '/metadata-cache', 'lemo-metadata-packages-v1', '--metadata-dependency-cache')):
         mounts.append((site.get(key, parent + '/' + default), target, False))
         arguments += [option, target]
     settings = compiler_cache_settings(dict(site, remote_parent=parent))
@@ -135,10 +135,10 @@ class Remote:
         self.environment=dict(os.environ)
         identity=site.get('identity_file')
         self.options=['-o','BatchMode=yes','-o','ConnectTimeout=8','-o','StrictHostKeyChecking=yes',
-                      '-o','ControlMaster=auto','-o','ControlPersist=60','-o','ControlPath='+str(Path.home()/'.ssh/cspark-nightly-%C')]
+                      '-o','ControlMaster=auto','-o','ControlPersist=60','-o','ControlPath='+str(Path.home()/'.ssh/lemo-nightly-%C')]
         if site.get('ssh_namespace'):
             if not re.fullmatch('[a-z0-9-]{1,32}',site['ssh_namespace']):raise ValueError('invalid SSH namespace')
-            self.options[-1]='ControlPath='+str(Path.home()/('.ssh/cspark-'+site['ssh_namespace']+'-%C'))
+            self.options[-1]='ControlPath='+str(Path.home()/('.ssh/lemo-'+site['ssh_namespace']+'-%C'))
         if identity:
             self.options += ['-i',str(Path(identity).expanduser()),'-o','IdentitiesOnly=yes']
         elif site.get('auth_file'):
@@ -292,7 +292,7 @@ def sync_build_source(snapshot, workspace, delta=False):
     import shutil
     snapshot, workspace = Path(snapshot), Path(workspace)
     marker = workspace / 'nightly-build-owner.json'
-    owner = {'owner': 'cspark-nightly-build', 'version': 1}
+    owner = {'owner': 'lemo-nightly-build', 'version': 1}
     if workspace.is_symlink():
         raise ValueError('nightly build workspace must not be a symlink')
     if workspace.exists():
@@ -334,7 +334,7 @@ def sync_build_source(snapshot, workspace, delta=False):
 
 
 def build_workspace_path(root, site):
-    return (site['remote_parent'] + '/cspark-nightly-build-' + site['images']['build'].split(':')[1]
+    return (site['remote_parent'] + '/lemo-nightly-build-' + site['images']['build'].split(':')[1]
             + '-' + hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()[:16])
 
 
@@ -397,7 +397,7 @@ def make_config(root,site,directory,run_id,source_sha,facts):
               'procedure':['use the installed package snapshot including its recorded local changes; no build or deployment during tests',
                            'same read-only SF10 Parquet; repository SQL hashes verified',
                            'alternate engine first each round; R0 warmup, R1–R3 formal; no cache clearing',
-                           'cspark PG request through full receipt vs Spark spark.sql.collect; startup excluded',
+                           'lemo PG request through full receipt vs Spark spark.sql.collect; startup excluded',
                            'AQE on; 16 partitions; 300s query/task budget; exact numeric and duplicate-sensitive comparison; ORDER BY ties accepted only when proven',
                            'DuckDB 2.0.0 same-file oracle; no numerical tolerance; failed attempts explicitly counted'],
               'cohorts':read(root/'scripts/nightly/cohorts.json'),
@@ -406,21 +406,21 @@ def make_config(root,site,directory,run_id,source_sha,facts):
         metadata['series'] = 'sf10-hdfs-single-host-dynamic-resources-v1'
         metadata['environment']['hdfs_rpc_endpoint'] = facts['hdfs_rpc_endpoint']
         metadata['dataset'].update(path=site['hdfs_dataset']['prefix'], oracle_path=site['dataset'])
-        metadata['procedure'][1] = 'cspark and Spark scan fixed HDFS files; local oracle copy and SQL hashes verified'
+        metadata['procedure'][1] = 'lemo and Spark scan fixed HDFS files; local oracle copy and SQL hashes verified'
     if metadata['planning_engine'] == 'spark':
         metadata['series'] += '-spark-planning'
-        metadata['procedure'].append('cspark uses the C++ Spark planning engine; unsupported SQL fails without fallback')
+        metadata['procedure'].append('lemo uses the C++ Spark planning engine; unsupported SQL fails without fallback')
     return {'output':str(directory.relative_to(root)),'driver':'builtin-nightly',
             'main_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip(),
             'source_sha256':source_sha,'queries':list(range(1,100)),'rounds':[0,1,2,3],
-            'engines':['cspark','spark'],'nightly':metadata,'run_id':run_id}
+            'engines':['lemo','spark'],'nightly':metadata,'run_id':run_id}
 
 
 class Deployment:
     def __init__(self,site,directory,run_id):
         self.site,self.directory,self.run_id=site,directory,run_id
         self.remote=Remote(site)
-        self.base=site['remote_parent']+'/cspark-nightly-'+run_id
+        self.base=site['remote_parent']+'/lemo-nightly-'+run_id
         self.owned=[]
 
     def docker(self,*args,timeout=90):
@@ -431,9 +431,9 @@ class Deployment:
         return self.remote.run(['docker',*args],timeout=timeout)
 
     def launch(self,role,image,args,cpus,memory,mounts,env=None,user=None,network='host'):
-        name='cspark-nightly-'+self.run_id+'-'+role
+        name='lemo-nightly-'+self.run_id+'-'+role
         count=len(cpu_list(cpus))
-        command=['run','-d','--name',name,'--label','cspark.nightly='+self.run_id,
+        command=['run','-d','--name',name,'--label','lemo.nightly='+self.run_id,
                  '--network',network,'--cpuset-cpus',cpus,'--cpus',str(count),
                  '--memory',memory,'--memory-swap',memory,'--pids-limit','2048',
                  '--log-opt','max-size=20m','--log-opt','max-file=2']
@@ -472,7 +472,7 @@ class Deployment:
             try:
                 # Unknown launch ACKs must not delete somebody else's container.
                 state=json.loads(self.docker('inspect',name))[0]
-                if state['Config']['Labels'].get('cspark.nightly')!=self.run_id:
+                if state['Config']['Labels'].get('lemo.nightly')!=self.run_id:
                     raise ValueError('ownership label differs')
                 log_error=None
                 try:
@@ -564,7 +564,7 @@ class Deployment:
         # Image identity separates compiler/toolchain caches; runner still verifies pins.
         workspace = build_workspace_path(root, self.site)
         sync_script = inspect.getsource(sync_build_source)+chr(10)+'sync_build_source(*__import__("sys").argv[1:])'+chr(10)
-        marker = json.dumps({'owner':'cspark-nightly-build','version':1})
+        marker = json.dumps({'owner':'lemo-nightly-build','version':1})
         setup = ('if mkdir '+shlex.quote(workspace)+'; then printf %s '+shlex.quote(marker)+
                  ' > '+shlex.quote(workspace+'/nightly-build-owner.json')+'; else test ! -L '+shlex.quote(workspace)+
                  ' && test "$(cat '+shlex.quote(workspace+'/nightly-build-owner.json')+')" = '+shlex.quote(marker)+' || exit 1; fi; mkdir -p '+shlex.quote(workspace+'/source'))
@@ -590,7 +590,7 @@ class Deployment:
         # is absent. Docker would otherwise stop at the first missing mount.
         shared = build_cache_options(self.site)
         self.remote.run(['mkdir', '-p', *(path for path, _, _ in shared['mounts'])])
-        duckdb_cache = self.site['remote_parent'] + '/cspark-duckdb-packages-v1'
+        duckdb_cache = self.site['remote_parent'] + '/lemo-duckdb-packages-v1'
         self.remote.run(['mkdir', '-p', duckdb_cache])
         mounts = [(self.site['downloads_dir'], '/downloads', True),
                   (duckdb_cache, '/duckdb-cache', True), (base,'/work',False), (base,'/snapshot',True),
@@ -606,7 +606,7 @@ class Deployment:
                           self.site.get('_build_cpu_affinity', r['control_cpus']),
                           self.site['build_memory'],mounts+java_mounts(self.site),
                           env={**(cache_settings['environment'] if cache_settings else {}),
-                               'CSPARK_DOWNLOADS_DIR': '/downloads'}, network='host')
+                               'LEMO_DOWNLOADS_DIR': '/downloads'}, network='host')
         self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',
                     *(['1'] if transfer['delta'] else []),timeout=300)
         if transfer['bundle']:
@@ -626,9 +626,9 @@ class Deployment:
             command += ['--optimization', config['optimization']]
         source = self.site.get('object_source', {})
         environment = source.get('environment', {})
-        backend = environment.get('CSPARK_HDFS_READ_BACKEND', '')
+        backend = environment.get('LEMO_HDFS_READ_BACKEND', '')
         hdfs_read = any(uri.startswith('hdfs://') for uri in
-                        (source.get('prefix', ''), environment.get('CSPARK_RESULT_ROOT', '')))
+                        (source.get('prefix', ''), environment.get('LEMO_RESULT_ROOT', '')))
         # Site configuration supplies locations and requested features only.
         # prepare_dev/run_tests owns all reuse, provenance and build decisions.
         for configured_path, option, mounted_path in (
@@ -647,7 +647,7 @@ class Deployment:
             self.compiler_cache_version = self.docker('exec', build, 'ccache', '--version').strip()
             self.docker('exec', build, 'python3', '-c',
                         'from pathlib import Path; Path("/work/ccache-stats.log").touch(exist_ok=False)')
-        if environment.get('CSPARK_HDFS_RESULT_WRITE') == 'native':
+        if environment.get('LEMO_HDFS_RESULT_WRITE') == 'native':
             command += ['--with-hdfs-writer']
         if self.site.get('hdfs_writer_git_bundle'):
             command += ['--hdfs-writer-git-bundle','/hdfs-native.bundle']
@@ -694,9 +694,9 @@ class Deployment:
         host = site['host']
         master = f'{host}:{site["ports"]["master"]}'
         native_env = {canonical_environment(key): value for key, value in env.items()
-                      if key.startswith(('CSPARK_', 'LEMO_'))}
+                      if key.startswith(('LEMO_',))}
         container_env = {key: value for key, value in env.items()
-                         if not key.startswith(('CSPARK_', 'LEMO_'))}
+                         if not key.startswith(('LEMO_',))}
         runtime_filter = config.get('runtime_filter')
         options = {'--planning-engine': site.get('planning_engine', 'duckdb'),
                    '--aqe': 'off' if runtime_filter is not None else 'on',
@@ -740,28 +740,28 @@ class Deployment:
             self.remote.run(['chmod', '755', remote])
             self.remote.upload(local, remote + '/conf/' + local.name)
             self.remote.run(['chmod', '644', remote + '/conf/' + local.name])
-        return [self.launch(name, site['images']['cspark'],
+        return [self.launch(name, site['images']['lemo'],
                             ['python3', '/work/release/modules/application/runtime/start_role.py', role,
                              '--instance-dir', '/work/instances/' + name],
                             cpus, memory, role_mounts, container_env, 1001)
                 for name, role, _, cpus, memory, role_mounts in instances]
 
     def install(self,config):
-        self.trace = config.get('mode') == 'cspark-trace'
+        self.trace = config.get('mode') == 'lemo-trace'
         s,r,b=self.site,self.site['resources'],self.base
         mounts=[(b,'/work',False),(s['dataset'],'/work/dataset',True)]
         if getattr(self, 'prepared_base', None):
             mounts += [(self.prepared_base+'/release','/work/release',True),
                        (self.prepared_base+'/source','/work/source',True)]
-        env={'LD_LIBRARY_PATH':'/work/release/lib:/work/release/pg/install/lib','USER':'bench','LOGNAME':'bench','HOME':'/home/bench','CSPARK_PG_RPC_TIMEOUT_MS':'360000','TMPDIR':'/work/worker'}
+        env={'LD_LIBRARY_PATH':'/work/release/lib:/work/release/pg/install/lib','USER':'bench','LOGNAME':'bench','HOME':'/home/bench','LEMO_PG_RPC_TIMEOUT_MS':'360000','TMPDIR':'/work/worker'}
         source = s.get('object_source')
         if source:
-            if config.get('mode') != 'cspark-trace':raise ValueError('object source requires selected-query observation')
+            if config.get('mode') != 'lemo-trace':raise ValueError('object source requires selected-query observation')
             prefix = source['prefix']
             if not prefix.startswith(('s3://','hdfs://')) or not prefix.endswith('/') or any(c in prefix for c in '?#[*\\\r\n'):
                 raise ValueError('invalid exact object source prefix')
-            allowed={'CSPARK_S3_ENDPOINT','CSPARK_S3_URL_STYLE','CSPARK_S3_USE_SSL','AWS_REGION','CSPARK_HDFS_ENDPOINT','CSPARK_HDFS_AUTHORITY','CSPARK_HDFS_USER',
-                     'CSPARK_HDFS_READ_BACKEND','CSPARK_HDFS_RPC_ENDPOINT','CSPARK_HDFS_RESULT_WRITE','HADOOP_CONF_DIR','CSPARK_STORAGE_MODE','CSPARK_RESULT_ROOT'}
+            allowed={'LEMO_S3_ENDPOINT','LEMO_S3_URL_STYLE','LEMO_S3_USE_SSL','AWS_REGION','LEMO_HDFS_ENDPOINT','LEMO_HDFS_AUTHORITY','LEMO_HDFS_USER',
+                     'LEMO_HDFS_READ_BACKEND','LEMO_HDFS_RPC_ENDPOINT','LEMO_HDFS_RESULT_WRITE','HADOOP_CONF_DIR','LEMO_STORAGE_MODE','LEMO_RESULT_ROOT'}
             if not set(source.get('environment',{})) <= allowed:raise ValueError('unsupported object source environment')
             env.update(source.get('environment',{}))
             if not s.get('extensions'):raise ValueError('object source requires a verified extensions directory')
@@ -769,24 +769,24 @@ class Deployment:
         elif s.get('hdfs_dataset'):
             prefix = s['hdfs_dataset']['prefix']
             source = {'prefix': prefix}
-            env.update(CSPARK_HDFS_READ_BACKEND='libhdfspp',
-                       CSPARK_HDFS_AUTHORITY=urlsplit(prefix).netloc,
-                       CSPARK_HDFS_RPC_ENDPOINT=config['nightly']['environment']['hdfs_rpc_endpoint'])
+            env.update(LEMO_HDFS_READ_BACKEND='libhdfspp',
+                       LEMO_HDFS_AUTHORITY=urlsplit(prefix).netloc,
+                       LEMO_HDFS_RPC_ENDPOINT=config['nightly']['environment']['hdfs_rpc_endpoint'])
         if source:
-            env['CSPARK_EXTENSION_DIRECTORY']='/extensions'
-        if config.get('mode') == 'cspark-trace':
-            env['CSPARK_SHUFFLE_PARQUET_EXPERIMENT'] = config.get('parquet_experiment','baseline')
+            env['LEMO_EXTENSION_DIRECTORY']='/extensions'
+        if config.get('mode') == 'lemo-trace':
+            env['LEMO_SHUFFLE_PARQUET_EXPERIMENT'] = config.get('parquet_experiment','baseline')
             for key, value in config.get('shuffle_output_budgets', {}).items():
-                env['CSPARK_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)
+                env['LEMO_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)
         env = {canonical_environment(key): value for key, value in env.items()}
         workload=self.start_compute(config,mounts,env,source)
         control=workload[0]
         # The client waits for two registered idle Workers before signalling ready.
         self.docker('exec','-d',*[arg for key,value in env.items() if key.startswith('LEMO_')
                                  for arg in ('-e',f'{key}={value}')],control,
-                    'sh','-c','exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1')
-        self.wait('cspark.ready',180,workload)
-        once=config.get('mode') in ('cspark-single-round', 'cspark-trace')
+                    'sh','-c','exec python3 /work/source/scripts/nightly/lemo_client.py > /work/logs/lemo.log 2>&1')
+        self.wait('lemo.ready',180,workload)
+        once=config.get('mode') in ('lemo-single-round', 'lemo-trace')
         if not once:
             sm=[(b,b,False),(s['dataset'],b+'/dataset',True),(s['spark'],'/spark',True),*java_mounts(s)]
             se={'JAVA_HOME':'/java','SPARK_HOME':'/spark','SPARK_CONF_DIR':b+'/conf','HADOOP_CONF_DIR':b+'/conf','SPARK_LOCAL_IP':s['host'],'SPARK_LOCAL_DIRS':b+'/spark-local','SPARK_WORKER_DIR':b+'/spark-work','SPARK_SCALA_VERSION':'2.12','SPARK_DAEMON_JAVA_OPTS':'-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1'}
@@ -810,16 +810,16 @@ class Deployment:
             raise ValueError('No installed deployment; run install_deploy.py first')
         s,r,b=self.site,self.site['resources'],self.base
         workload, mounts = runtime['workload'], runtime['mounts']
-        once=config.get('mode') in ('cspark-single-round', 'cspark-trace')
+        once=config.get('mode') in ('lemo-single-round', 'lemo-trace')
         for round_id in config['rounds']:
-            for engine in (['cspark'] if once else ['cspark','spark'] if round_id%2==0 else ['spark','cspark']):
+            for engine in (['lemo'] if once else ['lemo','spark'] if round_id%2==0 else ['spark','lemo']):
                 print('Nightly %s R%d'%(engine,round_id),flush=True)
                 self.remote.run(['touch',b+'/turn-'+engine+'-'+str(round_id)])
                 self.wait(engine+'-round'+str(round_id)+'.done',33000,workload)
         # Oracle runs only after both timed workloads. Free their resource reservations.
         for name in workload:self.docker('stop','--time','30',name)
         if not (config.get('trace_skip_oracle') or config.get('skip_oracle')):
-            oracle=self.launch('oracle',s['images']['cspark'],['python3','/work/source/scripts/nightly/oracle.py'],r['spark_worker_cpus'],'48g',mounts+[(s['oracle_python'],'/oracle-python',True)],{'PYTHONPATH':'/oracle-python'})
+            oracle=self.launch('oracle',s['images']['lemo'],['python3','/work/source/scripts/nightly/oracle.py'],r['spark_worker_cpus'],'48g',mounts+[(s['oracle_python'],'/oracle-python',True)],{'PYTHONPATH':'/oracle-python'})
             self.wait('oracle.done',33000,[oracle])
         data=self.remote.run(['tar','-czf','-','--exclude=results/frontend','--exclude=results/socket','--exclude=results/password','--exclude=oracle/temp','-C',b,'results','spark-results','oracle','logs'],binary=True,timeout=600)
         bundle=self.directory/'evidence.tar.gz';bundle.write_bytes(data)
@@ -830,12 +830,12 @@ class Deployment:
             archive.extractall(self.directory)
         write(self.directory/'nightly-config.json',config)
         if once:
-            from nightly_compare import assemble_cspark_once
-            report=assemble_cspark_once(self.directory,config)
+            from nightly_compare import assemble_lemo_once
+            report=assemble_lemo_once(self.directory,config)
         else:
             assemble(self.directory,config)
             report=preview(self.directory,config)
-        if config.get('mode') == 'cspark-trace':
+        if config.get('mode') == 'lemo-trace':
             return report
         (self.directory/'report.html').write_text((self.directory/'nightly.html').read_text())
         return report
@@ -861,7 +861,7 @@ class Progress:
         write(temporary, {'status': stage, 'time': datetime.now(timezone.utc).isoformat()})
         temporary.replace(self.directory/'state.json')
         path = self.directory/'nightly.html'
-        if not (self.directory/'nightly.json').exists() and not (self.directory/'cspark-single-round.json').exists() and (not terminal or not path.exists()):
+        if not (self.directory/'nightly.json').exists() and not (self.directory/'lemo-single-round.json').exists() and (not terminal or not path.exists()):
             path.write_text('<!doctype html><meta charset="utf-8"><h1>Nightly 状态</h1><p>'+html.escape(stage)+'</p><p>尚未归档；运行中页面不是最终 SQL 结论。</p>')
         print('Nightly: '+stage+' | Report: '+str(path), flush=True)
 
@@ -986,7 +986,7 @@ def prepared_input(root, path=None):
 
 
 def workflow(root=ROOT, *, downloads_dir=None, check_only=False, prepare_only=False,
-             build_jobs=None, site_path=None, prepared=None, deployed=None, cspark_once=False,
+             build_jobs=None, site_path=None, prepared=None, deployed=None, lemo_once=False,
              spark_baseline=None, trace_queries=None, shuffle_memory_bytes=None,
              shuffle_disk_bytes=None, runtime_filter=None, exclusive=False,
              parquet_diagnostics=False, parquet_experiment=None, trace_skip_oracle=False,
@@ -1003,8 +1003,8 @@ def workflow(root=ROOT, *, downloads_dir=None, check_only=False, prepare_only=Fa
     from run_tests import parser
     from nightly_stages import build_package, test_deployment
     args = parser().parse_args([])
-    args.nightly = not (cspark_once or trace_queries)
-    args.tpcds_cspark_once, args.tpcds_trace = cspark_once, trace_queries
+    args.nightly = not (lemo_once or trace_queries)
+    args.tpcds_lemo_once, args.tpcds_trace = lemo_once, trace_queries
     args.prepare_only = prepare_only
     args.nightly_site = Path(site_path) if site_path else None
     args.nightly_prepared = Path(prepared) if prepared else None

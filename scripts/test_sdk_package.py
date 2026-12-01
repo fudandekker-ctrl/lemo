@@ -54,7 +54,7 @@ class SDKPackages(unittest.TestCase):
                          {'/native-cache', '/cppgc-cache', '/metadata-cache', '/compiler-cache'})
         self.assertEqual(shared['environment']['CCACHE_DIR'], '/compiler-cache')
         flags = nightly_remote.cache_container_arguments(shared)
-        self.assertIn('type=bind,src=/owned/cspark-native-packages-v1,dst=/native-cache', flags)
+        self.assertIn('type=bind,src=/owned/lemo-native-packages-v1,dst=/native-cache', flags)
         self.assertIn('--metadata-dependency-cache', shared['arguments'])
         disabled = nightly_remote.build_cache_options(dict(site, compiler_cache=False))
         self.assertNotIn('--compiler-cache', disabled['arguments'])

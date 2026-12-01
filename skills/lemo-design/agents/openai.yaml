@@ -1,0 +1,4 @@
+interface:
+  display_name: "lemo Design"
+  short_description: "Form scoped lemo designs grounded in source and contracts"
+  default_prompt: "Use $lemo-design to form or review a minimal complete lemo design with source evidence, tradeoffs and a verification plan."

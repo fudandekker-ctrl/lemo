@@ -48,6 +48,6 @@ master/query 拥有 DAG 的依赖推进和 Coordinator 交接；master/schedulin
 
 最终 Debug 制品完整 CTest **50/50 通过**，耗时 602.14s；network_cluster 175.01s，通过真实 Worker 的重复提交、丢失回包、输出丢失、级联重算、SIGSTOP/SIGKILL、迟到结果和取消检查。模块归属检查通过（167 个源码/头文件），S01 文档链接与差异空白检查通过。
 
-详见 [机器可读验证记录](S01-validation.json)；原始日志与 JUnit 分别保存在 worktree 的 `runs/S01-final-ctest.log`、`runs/S01-final-ctest.xml`。最终回归前后核对 13 个改动代码/构建文件及 cspark 可执行程序 SHA-256，均未改变。没有执行无关的独立 Catalog/TM 服务回归，也未在完整回归后重复 quick 或追加 delivery。
+详见 [机器可读验证记录](S01-validation.json)；原始日志与 JUnit 分别保存在 worktree 的 `runs/S01-final-ctest.log`、`runs/S01-final-ctest.xml`。最终回归前后核对 13 个改动代码/构建文件及 lemo 可执行程序 SHA-256，均未改变。没有执行无关的独立 Catalog/TM 服务回归，也未在完整回归后重复 quick 或追加 delivery。
 
 该历史切片只验证基础正常执行链路，不外推为完整 Spark 调度实现、Linux 或物理多主机验证。

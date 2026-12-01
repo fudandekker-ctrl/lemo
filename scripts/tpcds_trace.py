@@ -12,10 +12,10 @@ from pathlib import Path
 
 def render_trace(directory):
     directory = Path(directory)
-    observation = json.loads((directory / 'cspark-single-round.json').read_text())
+    observation = json.loads((directory / 'lemo-single-round.json').read_text())
     records = []
     seen = set()
-    for path in sorted(directory.glob('cspark-nightly-*.log')):
+    for path in sorted(directory.glob('lemo-nightly-*.log')):
         for line in path.read_text(errors='replace').splitlines():
             try:
                 row = json.loads(line)
@@ -45,7 +45,7 @@ def render_trace(directory):
                     dispatched[row['query_id']].add((row['stage_id'], row['task_id'], row['attempt_id']))
     queries = []
     for item in observation['queries']:
-        query_id = item['cspark'].get('query_id')
+        query_id = item['lemo'].get('query_id')
         execution_ids = request_queries.get(query_id, set())
         tasks = {}
         for link in records:
@@ -100,14 +100,14 @@ def render_trace(directory):
         task_timings = [r for r in records if r['event'] == 'task_execution_timing' and r.get('query_id') in execution_ids]
         expected_tasks = set().union(*(dispatched[q] for q in execution_ids))
         queries.append({'query': item['query'], 'query_id': query_id, 'execution_query_ids': sorted(execution_ids),
-                        'seconds': item['cspark']['seconds'], 'execution_status': item['cspark']['status'],
+                        'seconds': item['lemo']['seconds'], 'execution_status': item['lemo']['status'],
                         'oracle_check': item['check'], 'linked_tasks': len(tasks), 'dispatched_attempts': len(expected_tasks),
                         'task_link_coverage_complete': bool(expected_tasks) and expected_tasks == set(tasks),
                         'stages': stages, 'tasks': list(tasks.values()), 'writer_breakdown': writers,
                         'store_breakdown': stores, 'parquet_breakdown': parquet,
                         'input_links': input_links, 'reader_breakdown': read_timings, 'input_io': input_io,
                         'fragment_timings': fragment_timings, 'task_timings': task_timings})
-    report = {'mode': 'cspark-trace', 'main_commit': observation['main_commit'],
+    report = {'mode': 'lemo-trace', 'main_commit': observation['main_commit'],
               'source_sha256': observation['source_sha256'], 'queries': queries,
               'span_count': len(spans), 'task_link_records': sum(r['event'] == 'rpc_task_link' for r in records),
               'unobserved_status_spans': sum(not r.get('status_observed') for r in spans.values()),

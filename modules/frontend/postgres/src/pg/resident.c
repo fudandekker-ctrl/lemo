@@ -207,7 +207,7 @@ Datum lemo_source_ddl(PG_FUNCTION_ARGS) {
             else appendStringInfoString(&ddl,format_type_be(lemo_pg_output_type(field.type)));
             if(!field.nullable)appendStringInfoString(&ddl," NOT NULL");
         }
-        appendStringInfo(&ddl,") SERVER cspark OPTIONS (source %s",quote_literal_cstr(source));
+        appendStringInfo(&ddl,") SERVER lemo OPTIONS (source %s",quote_literal_cstr(source));
         if(*lemo_pg_source_table_id(binding)) {
             char identity[96];if(!lemo_pg_new_identity(identity,sizeof(identity),&error))lemo_pg_abi_error(&error);
             appendStringInfo(&ddl,", table_id %s, mapping_id %s",quote_literal_cstr(lemo_pg_source_table_id(binding)),quote_literal_cstr(identity));
@@ -276,17 +276,6 @@ static bool admit_native_tablesample(Oid relation_id,Oid handler_id) {
 }
 void _PG_init(void){
     /* Reject obsolete placeholders before they can silently fall back to defaults. */
-    if (GetConfigOptionByName("cspark.master_endpoint",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.master_endpoint was renamed to lemo.frontend_pg_master_endpoint; update PostgreSQL configuration")));
-    if (GetConfigOptionByName("cspark.partitions",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.partitions was renamed to lemo.query_partitions; update PostgreSQL configuration")));
-    if (GetConfigOptionByName("cspark.batch_rows",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.batch_rows was renamed to lemo.query_result_batch_rows; update PostgreSQL configuration")));
-    if (GetConfigOptionByName("cspark.batch_bytes",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.batch_bytes was renamed to lemo.query_result_batch_bytes; update PostgreSQL configuration")));
-    if (GetConfigOptionByName("cspark.write_operation",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.write_operation was renamed to lemo.query_write_operation_id; update PostgreSQL configuration")));
-    if (GetConfigOptionByName("cspark.last_query_id",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.last_query_id was renamed to lemo.session_last_query_id; update PostgreSQL configuration")));
-    if (GetConfigOptionByName("cspark.last_write_operation",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.last_write_operation was renamed to lemo.session_last_write_operation; update PostgreSQL configuration")));
-    if (GetConfigOptionByName("cspark.last_ddl_operation",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.last_ddl_operation was renamed to lemo.session_last_ddl_operation; update PostgreSQL configuration")));
-    if (GetConfigOptionByName("cspark.ddl_database",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.ddl_database was renamed to lemo.frontend_pg_ddl_database; update PostgreSQL configuration")));
-    if (GetConfigOptionByName("cspark.ddl_role",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.ddl_role was renamed to lemo.frontend_pg_ddl_role; update PostgreSQL configuration")));
-    if (GetConfigOptionByName("cspark.ddl_library",NULL,true)) ereport(ERROR,(errmsg("parameter cspark.ddl_library was renamed to lemo.frontend_pg_ddl_library_path; update PostgreSQL configuration")));
     if (GetConfigOptionByName("lemo.master_endpoint",NULL,true)) ereport(ERROR,(errmsg("parameter lemo.master_endpoint was renamed to lemo.frontend_pg_master_endpoint; update PostgreSQL configuration")));
     if (GetConfigOptionByName("lemo.partitions",NULL,true)) ereport(ERROR,(errmsg("parameter lemo.partitions was renamed to lemo.query_partitions; update PostgreSQL configuration")));
     if (GetConfigOptionByName("lemo.batch_rows",NULL,true)) ereport(ERROR,(errmsg("parameter lemo.batch_rows was renamed to lemo.query_result_batch_rows; update PostgreSQL configuration")));
@@ -317,7 +306,6 @@ void _PG_init(void){
     lemo_pg_register_ddl();
     old_analyze=post_parse_analyze_hook;post_parse_analyze_hook=analyze;old_planner=planner_hook;planner_hook=plan_business;old_utility=ProcessUtility_hook;ProcessUtility_hook=utility;
     MarkGUCPrefixReserved("lemo");
-    MarkGUCPrefixReserved("cspark");
 }
 
 /* Signature-only compatibility aggregate. Business data must never enter PG's

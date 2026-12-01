@@ -1,4 +1,0 @@
-interface:
-  display_name: "lemo Documentation"
-  short_description: "Review lemo docs, completion status and stale claims"
-  default_prompt: "Use $cspark-documentation to review or update lemo documentation, separating implementation, verification and document validity before retaining, revising or retiring claims."

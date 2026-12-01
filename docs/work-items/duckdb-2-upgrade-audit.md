@@ -4,12 +4,12 @@
 
 ## 范围与固定基线
 
-- cspark：`3e55c3745ba3f1b7a7d158302f451105ad27acf8`，分支 `codex/main-work-20261028`。
+- lemo：`3e55c3745ba3f1b7a7d158302f451105ad27acf8`，分支 `codex/main-work-20261028`。
 - 升级前依赖：`scripts/bootstrap_duckdb.py` 固定 v1.4.3，官方源码包 SHA-256 为 `b6a2afd09d9cf07e50d5cd07077df7f7697b61cca2eb00754f5adf89a1ae6c64`。
 - 目标：官方 v2.0.0，GitHub tree API 返回提交 `d54cbbe3df17e8e5ce68312f483b4155836112aa`。首轮仅下载源码；后续制品准备及验证范围见下文，不以源码审计代替安装验收。
 - 审计及适配保留原依赖环境。保留既有执行架构、公共计划、错误边界和表提交权威，不扩展 SQL 支持范围。
 
-官方入口：[发布记录](https://github.com/duckdb/duckdb/releases/tag/v2.0.0)、[公告与迁移提示](https://duckdb.org/2026/10/21/announcing-duckdb-200)。原始下载及抓取结果临时保存在 `/tmp/cspark-duckdb-upgrade-audit-20261028/`，不是长期制品，也不是项目默认依赖目录。
+官方入口：[发布记录](https://github.com/duckdb/duckdb/releases/tag/v2.0.0)、[公告与迁移提示](https://duckdb.org/2026/10/21/announcing-duckdb-200)。原始下载及抓取结果临时保存在 `/tmp/lemo-duckdb-upgrade-audit-20261028/`，不是长期制品，也不是项目默认依赖目录。
 
 ## 已检查的项目调用链
 
@@ -44,7 +44,7 @@
 - Close 部分消费的只读 stream 后连接可用；写入语句提前关闭可能回滚或使事务失效，不能将只读行为推广到 COPY/RETURNING。
 - 流式 buffer cap、单线程消费和 buffered chunk 下的中断有专用断言。buffer cap 不是进程 RSS 上限。
 
-拟采用其 Submit → draining stream 的所有权和终止语义、取消/错误检查及 Close 生命周期；cspark 继续用自有 Cancelled、QueryStats、Task/Attempt 输出验收和表提交协议。尚未执行这些上游测试，也未证明新接口在 cspark 原生逻辑计划上可运行。
+拟采用其 Submit → draining stream 的所有权和终止语义、取消/错误检查及 Close 生命周期；lemo 继续用自有 Cancelled、QueryStats、Task/Attempt 输出验收和表提交协议。尚未执行这些上游测试，也未证明新接口在 lemo 原生逻辑计划上可运行。
 
 ## 数据、oracle 与回退
 
@@ -100,13 +100,13 @@
 
 ## 最终交付与验证结果
 
-机器可读摘要：[验证记录](duckdb-2-upgrade-validation.json)。基线为 `3e55c3745ba3f1b7a7d158302f451105ad27acf8`；实际 cspark/PG 模块/新动态库摘要和运行源码差异摘要均保存在该记录中。
+机器可读摘要：[验证记录](duckdb-2-upgrade-validation.json)。基线为 `3e55c3745ba3f1b7a7d158302f451105ad27acf8`；实际 lemo/PG 模块/新动态库摘要和运行源码差异摘要均保存在该记录中。
 
 | 阶段 | 实际结果 | 证据/解释 |
 |---|---|---|
 | 最终构建、注册与环境预检 | 构建通过，105 项注册及层级标签检查通过；模块边界、Python 语法、改动文档本地链接和 diff 检查通过 | `runs/duckdb-2-upgrade/build-final.log`、`final-registration.json`；预检漏掉的两项测试 ENVIRONMENT 问题在下一行独立记录，不归入产品失败 |
 | 一次完整 CTest | 105 项，76 通过、29 失败，859.29 秒 | `full-regression.log` / `full-regression.xml`。不是完整通过；本轮未重复已通过的全包 |
-| 失败项修复与聚焦复验 | 6 项中 4 通过、2 失败 | `repair-tests.log` / `repair-tests.xml`；执行器运行源码和 cspark/PG 模块制品未变化，仅修改 Python 消费 API、两处错误文本断言及两项测试环境注册 |
+| 失败项修复与聚焦复验 | 6 项中 4 通过、2 失败 | `repair-tests.log` / `repair-tests.xml`；执行器运行源码和 lemo/PG 模块制品未变化，仅修改 Python 消费 API、两处错误文本断言及两项测试环境注册 |
 | 旧版对照 | 最终剩余 25 项均复现相同首个失败 | `baseline-final-comparison.json`，来源为干净 git archive 源码 + 原 DuckDB 1.4.3 + 同一匹配 PG；SQL/错误或断言位置逐项比较，不只按错误类别猜测 |
 | 其他聚焦证据 | executor/native_plan/worker_local_plan/资源管理、profile local/Moto 探针及相关存储场景已有通过记录 | 实际范围见前文和原始日志；不把多次聚焦结果拼接成一次全包通过 |
 
@@ -114,7 +114,7 @@
 
 - Python 2.0 移除 `fetch_arrow_table`，改用 `to_arrow_table`，保留全结果 Arrow Table 语义；PG 计划测试和 S3 基准调用同步更新。Relation 不再支持 `fetchone`，S3 表写入 oracle 的单行聚合改用 `fetchall()[0][0]`。实际接口说明来自安装的 2.0.0 Python API；两项真实集成复验通过。
 - 网络聚合测试原来只接受项目 `exceeds declared DECIMAL precision` 文本，新版 SUM finalize 更早以 `Overflow in SUM of DECIMAL: the result does not fit in DECIMAL(38)` 拒绝。仅增加该明确原生错误，保留跨 partial state 溢出和隐藏聚合不得发布结果的断言；两项网络场景通过。
-- 原注册漏掉 pg_integer_series / pg_instant_range，错误注入 CSPARK_PRIVATE_PG_DEBUG=1，测试在入口退出。仅将这两个生产 resident 测试加入现有排除列表；前后仍为同样 105 项，注册 JSON 比较仅这两项 ENVIRONMENT 不同。正确环境复验进入正文后，暴露已有分区键校验失败；同 SQL/错误在旧版正确环境直接运行中也复现。
+- 原注册漏掉 pg_integer_series / pg_instant_range，错误注入 LEMO_PRIVATE_PG_DEBUG=1，测试在入口退出。仅将这两个生产 resident 测试加入现有排除列表；前后仍为同样 105 项，注册 JSON 比较仅这两项 ENVIRONMENT 不同。正确环境复验进入正文后，暴露已有分区键校验失败；同 SQL/错误在旧版正确环境直接运行中也复现。
 
 其余失败集中于已有全局匹配域/分区键检查、帧版本校验、Exchange/TopK 物理计划断言和 diamond producer selection 断言。没有修改 master 规划、放松这些 SQL/恢复断言或改动其数据量来获得通过。最终证据按每项最新结果汇总为 80 通过、25 个已复现基线失败，**不等于最终制品一次 105/105 通过**；失败场景后续未执行的断言仍未验证。
 
@@ -130,7 +130,7 @@
 ### 根因、源码依据与适配
 
 - **完整单任务域（16 个首错）**：`dataset.cpp::prepare_dataset_physical` 可因 Single satisfaction 省略 Gather，`compute_graph.cpp::collect_node` 将 source-less/共享生产者读取保存为 Narrow；`typed_execution.cpp` 原先只承认显式 Gather。现按单 Task 的实际生产者块集合与该 Stage/端口全部输出块核对完整域，Source 保留固定输入域；不改变分区要求、wire 或恢复权威。新增 VALUES→全局窗口保存图执行与以空输入替换生产块的拒绝反例。继续运行 resident 综合项时，Q49 暴露另一个同类边界：Single matching 节点在 Gather 消失后被 UNION 融入多 Task Stage。扩展 `collect_node` 现有全局融合保护，保留 Single matching 的单 Task 物化边界；新增窗口→重复 UNION 的行数与 Stage 契约检查。
-- 源码参照 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`**：实际检查 `partitioning.scala::Partitioning.satisfies0/SinglePartition`、`EnsureRequirements.scala::ensureDistributionAndOrdering`、`WindowExecBase.scala::requiredChildDistribution`（无 PARTITION BY 要求 AllTuples）与 `ExchangeSuite.scala` 的 SinglePartition 交换结果测试。采用“完整 Single 可满足 AllTuples/聚簇要求”的约束；cspark 用自身持久化块集合复核，不引入 Spark RDD 运行时。不宣称执行过 Spark 测试。
+- 源码参照 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`**：实际检查 `partitioning.scala::Partitioning.satisfies0/SinglePartition`、`EnsureRequirements.scala::ensureDistributionAndOrdering`、`WindowExecBase.scala::requiredChildDistribution`（无 PARTITION BY 要求 AllTuples）与 `ExchangeSuite.scala` 的 SinglePartition 交换结果测试。采用“完整 Single 可满足 AllTuples/聚簇要求”的约束；lemo 用自身持久化块集合复核，不引入 Spark RDD 运行时。不宣称执行过 Spark 测试。
 - **窗口帧（2 个首错）**：实际检查当前 pinned PG **17.4** 的 `planner.c::optimize_window_clauses`、`windowfuncs.c::window_ntile_support`、`nodeWindowAgg.c` offset 初始化及 `src/test/regress/sql/window.sql` 的帧优化回归。PG 仅改 frameOptions，保留旧 offset 指针；原 adapter 将旧指针误当有效边界。现使用 WindowAgg 的局部副本按 START_OFFSET/END_OFFSET 标志裁掉失效指针；不修改 PG 原计划。LocalPlan 仍保留全部约束，只拆分错误信息以标明失败条件。
 - **测试契约**：5 个类型用例检查共享 Hash Exchange 的两个逻辑输入和三桶读取；LIMIT 0 检查 Empty、无排序/输入初始化；恢复检查全部非结果 Stage 的精确任务集合而非旧固定数量。独立 Exchange-equivalence diamond 单测关闭 Hash satisfaction，以保留它要验证的交换边界；真实恢复仍使用默认优化。SIGKILL、Worker 重启、丢输出、预算与重复行比较保持。
 - 越过首错后检查到后续旧断言：NTILE 的 Filter/分区有限消费者已在现有前端与 Worker 需求掩码中实现，改验实际返回与未请求行错误隔离；相关来源见 SQL 基础闭环。DuckDB 2.0 为 joined-table alias 自动去重列名，与 PG 重复显示标签不同；仅移除 oracle 中未引用的 alias，保留原 SQL 和严格标签、类型、行袋检查。另将原生零 FOLLOWING peer 诊断更新为 2.0.0 已修复的完整 peer 计数；LAG 有效帧 offset 的窄化表达式按已有 v65 初始化能力检查运行时溢出与正常结果，不再期待“不支持”。

@@ -16,7 +16,7 @@ ParamExternData/paramFetch 和 DatumCopy 路径复制当前值，重新导出 ow
 Schema；Query 指针和 PG OID 不进入 master。首批参数为整数、布尔、text，保持 PG 原始
 类型检查、权限、缓存失效与 Describe。不支持的参数类型明确拒绝。
 
-原生值使用 `CSPARK_NATIVE_QUERY 2 "CSPARK_NATIVE_VALUES 1 ..."`，旧原生 v1 仍可读取，
+原生值使用 `LEMO_NATIVE_QUERY 2 "LEMO_NATIVE_VALUES 1 ..."`，旧原生 v1 仍可读取，
 内部头不能混用。旧 BoundPlan v1–v7 不变，旧 lowering 继续拒绝 native 标记。
 所有投影保守声明 nullable，避免实参 NULL 与非 NULL 改变缓存结果描述。
 常量折叠消去 Join 后的 LogicalEmptyResult 编译为同一 Task/Stage 协议下的单 Stage 空结果，

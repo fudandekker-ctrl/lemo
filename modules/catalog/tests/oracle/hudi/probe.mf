@@ -1,4 +1,4 @@
 Manifest-Version: 1.0
-Premain-Class: org.cspark.hudi.Probe
+Premain-Class: org.lemo.hudi.Probe
 Class-Path: byte-buddy.jar
 

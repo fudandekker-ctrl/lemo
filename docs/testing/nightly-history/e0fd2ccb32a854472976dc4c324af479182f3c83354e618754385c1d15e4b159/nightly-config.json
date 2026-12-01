@@ -111,7 +111,7 @@
     3
   ],
   "engines": [
-    "cspark",
+    "lemo",
     "spark"
   ],
   "nightly": {
@@ -122,7 +122,7 @@
       "topology": "single host, two Workers, two Spark Executors",
       "images": {
         "build": "sha256:87a60e298e6506a7bc70ee42500edfcb079b646aecde86265b19b696cb8a1ec7",
-        "cspark": "sha256:b727f9ea03ce4fe9af7266a1855250aa53a0e37ecebc6d5b6680301eeab44487",
+        "lemo": "sha256:b727f9ea03ce4fe9af7266a1855250aa53a0e37ecebc6d5b6680301eeab44487",
         "spark": "sha256:b7813c9eb1a8d2668ef563a5b28ad7ff8746e0ca3f28123abe4e502f8ca133f2"
       },
       "cpu_model": "Intel(R) Xeon(R) Silver 4214 CPU @ 2.20GHz",
@@ -159,7 +159,7 @@
       "snapshot current checkout including uncommitted source; verify prepared Release artifacts; build only when explicitly requested",
       "same read-only SF10 Parquet; repository SQL hashes verified",
       "alternate engine first each round; R0 warmup, R1–R3 formal; no cache clearing",
-      "cspark PG request through full receipt vs Spark spark.sql.collect; startup excluded",
+      "lemo PG request through full receipt vs Spark spark.sql.collect; startup excluded",
       "AQE on; 16 partitions; 300s query/task budget; exact numeric and duplicate-sensitive comparison; ORDER BY ties accepted only when proven",
       "DuckDB 2.0.0 same-file oracle; no numerical tolerance; failed attempts explicitly counted"
     ],

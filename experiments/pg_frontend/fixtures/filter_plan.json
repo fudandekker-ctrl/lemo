@@ -1,5 +1,5 @@
 {
-  "format": "cspark-p01",
+  "format": "lemo-p01",
   "version": 1,
   "catalog": {
     "table_id": "orders-fixture",

@@ -1,7 +1,7 @@
 // Keep the pinned upstream's cumulative backoff allowance and RPC error policy.
 // Only shorten the early polls. Native calls are never dropped on cancellation:
 // the owning actor must finish closing before it can report that IO is drained.
-pub(crate) async fn cspark_complete_with_backoff<F, Fut>(
+pub(crate) async fn lemo_complete_with_backoff<F, Fut>(
     handle: &tokio::runtime::Handle,
     mut complete: F,
 ) -> Result<()>

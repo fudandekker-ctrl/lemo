@@ -10,7 +10,7 @@ from nightly_report import preview, retain, validate_config, write
 class NightlyReport(unittest.TestCase):
     def setUp(self):
         from unittest.mock import patch
-        isolation = patch.dict('os.environ', {'CSPARK_DOWNLOADS_DIR': ''})
+        isolation = patch.dict('os.environ', {'LEMO_DOWNLOADS_DIR': ''})
         isolation.start()
         self.addCleanup(isolation.stop)
 
@@ -44,7 +44,7 @@ class NightlyReport(unittest.TestCase):
         from nightly_remote import compiler_cache_settings
         site = {'remote_parent': '/remote', 'images': {'build': 'sha256:abc'}, 'compiler_cache': True}
         settings = compiler_cache_settings(site)
-        self.assertEqual(settings['root'], '/remote/cspark-ccache-v1/abc')
+        self.assertEqual(settings['root'], '/remote/lemo-ccache-v1/abc')
         self.assertEqual(settings['mount'], (settings['root'], '/compiler-cache', False))
         self.assertEqual(settings['environment'], {'CCACHE_DIR': '/compiler-cache',
                                                    'CCACHE_STATSLOG': '/work/ccache-stats.log'})
@@ -75,20 +75,20 @@ class NightlyReport(unittest.TestCase):
 
 
     def test_trace_without_oracle_reports_unverified_results(self):
-        from nightly_compare import assemble_cspark_once
+        from nightly_compare import assemble_lemo_once
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             (directory/'results').mkdir()
             write(directory/'results/q22-r0-timing.json', {'status': 'succeeded'})
-            config = {'mode': 'cspark-trace', 'trace_skip_oracle': True, 'queries': [22],
+            config = {'mode': 'lemo-trace', 'trace_skip_oracle': True, 'queries': [22],
                       'main_commit': 'fixture', 'source_sha256': 'fixture'}
-            report = assemble_cspark_once(directory, config)
+            report = assemble_lemo_once(directory, config)
             self.assertEqual(report['succeeded'], 1)
             self.assertIsNone(report['oracle_matched'])
             self.assertEqual(report['queries'][0]['oracle_status'], 'skipped')
             self.assertIsNone(report['queries'][0]['check']['comparison_ok'])
-            config.update(mode='cspark-single-round', skip_oracle=True)
-            report = assemble_cspark_once(directory, config, render_preview=False)
+            config.update(mode='lemo-single-round', skip_oracle=True)
+            report = assemble_lemo_once(directory, config, render_preview=False)
             self.assertIsNone(report['oracle_matched'])
             self.assertEqual(report['queries'][0]['oracle_status'], 'skipped')
 
@@ -138,7 +138,7 @@ class NightlyReport(unittest.TestCase):
                 self.assertEqual(deployment.launch.call_args.args[4], '48g')
                 self.assertIn(('/shared/native', '/native-cache', False), mounts)
                 self.assertIn(('/shared/cppgc', '/cppgc-cache', False), mounts)
-                self.assertIn(('/remote/cspark-duckdb-packages-v1', '/duckdb-cache', True), mounts)
+                self.assertIn(('/remote/lemo-duckdb-packages-v1', '/duckdb-cache', True), mounts)
                 self.assertTrue(any('scala.tools.nsc.Main' in call.args for call in deployment.docker.call_args_list))
 
     def test_nightly_preflight_and_build_receive_the_same_preparation_arguments(self):
@@ -181,14 +181,14 @@ class NightlyReport(unittest.TestCase):
     def fixture(self, root):
         directory = root / 'runs/example'
         directory.mkdir(parents=True)
-        config = {'main_commit':'fixture', 'queries':list(range(1,100)), 'rounds':[0,1,2,3], 'engines':['cspark','spark'],
+        config = {'main_commit':'fixture', 'queries':list(range(1,100)), 'rounds':[0,1,2,3], 'engines':['lemo','spark'],
                   'nightly':{'time':'2026-11-04T12:00:00+08:00','series':'fixture','environment':{'host':'fixture'},'resources':{'cpu':2},'dataset':{'scale':10},'procedure':['fixture only'],
                              'cohorts':{str(n):list(range(1,n+1)) for n in (65,91,99)}}}
         items = []
         for q in range(1,100):
             item={'query':q}
-            for engine in ('cspark','spark'):
-                item[engine]=[{'round':r,'status':'failed' if q==99 else 'succeeded','seconds':100 if r==0 else (1 if engine=='cspark' else 2)} for r in range(4)]
+            for engine in ('lemo','spark'):
+                item[engine]=[{'round':r,'status':'failed' if q==99 else 'succeeded','seconds':100 if r==0 else (1 if engine=='lemo' else 2)} for r in range(4)]
             for key in ('checks','oracle_checks'):
                 item[key]=[{'round':r,'comparison_ok':q!=99} for r in range(4)]
             items.append(item)
@@ -201,7 +201,7 @@ class NightlyReport(unittest.TestCase):
             root=Path(temp);directory,config=self.fixture(root)
             report=preview(directory,config)
             self.assertFalse((root/'docs').exists())
-            self.assertEqual(report['totals'][0]['cspark'],65)
+            self.assertEqual(report['totals'][0]['lemo'],65)
             self.assertEqual(report['totals'][2]['failed_queries'],1)
             self.assertIn('<details>',(directory/'nightly.html').read_text())
             retain(root,directory)
@@ -295,7 +295,7 @@ class NightlyReport(unittest.TestCase):
             report = preview(directory, config)
             baseline = root / 'docs/testing/baselines/round-01'
             baseline.mkdir(parents=True)
-            write(baseline / 'report.json', dict(report, status='单轮 cspark；复用历史 Spark / oracle'))
+            write(baseline / 'report.json', dict(report, status='单轮 lemo；复用历史 Spark / oracle'))
             write(baseline / 'baseline-provenance.json', {
                 'baseline': 'round-01', 'time': {'start': '2026-11-04T17:25:38+08:00'}})
             (baseline / 'report.html').write_text('<html>historical report</html>')
@@ -305,7 +305,7 @@ class NightlyReport(unittest.TestCase):
             page = (archive / 'index.html').read_text()
             self.assertIn('第 1 次 · round-01', page)
             self.assertIn('../baselines/round-01/report.html', page)
-            self.assertIn('单轮 cspark；复用历史 Spark / oracle', page)
+            self.assertIn('单轮 lemo；复用历史 Spark / oracle', page)
             self.assertIn('round-01', (archive / 'README.md').read_text())
             self.assertIn('<svg', page)
             history = json.loads((archive / 'history.json').read_text())
@@ -348,7 +348,7 @@ class NightlyReport(unittest.TestCase):
             page = render_history(records)
             points = Points(); points.feed(page)
             self.assertEqual({p['data-record'] for p in points.values}, {'baseline', 'first', 'second'})
-            self.assertTrue(any(p['data-record'] == 'baseline' and p['data-metric'] == 'cspark' and p['data-value'] == '65' for p in points.values))
+            self.assertTrue(any(p['data-record'] == 'baseline' and p['data-metric'] == 'lemo' and p['data-value'] == '65' for p in points.values))
             self.assertFalse(any(p['data-record'] == 'second' and p['data-metric'] == '双引擎一致' for p in points.values))
             self.assertIn('未验证', page)
             self.assertIn('../baselines/round-01/report.html', page)
@@ -373,7 +373,7 @@ class NightlyReport(unittest.TestCase):
     def test_changed_preview_cannot_be_archived(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);directory,config=self.fixture(root)
-            report=preview(directory,config);report['totals'][0]['cspark']=0
+            report=preview(directory,config);report['totals'][0]['lemo']=0
             write(directory/'nightly.json',report)
             with self.assertRaises(ValueError):retain(root,directory)
             self.assertFalse((root/'docs').exists())
@@ -490,7 +490,7 @@ class NightlyReport(unittest.TestCase):
         from nightly_remote import site_config, ROOT
         config=site_config()
         self.assertEqual(config['host'],'172.18.128.194')
-        self.assertTrue(config['hdfs_dataset']['prefix'].startswith('hdfs://cspark-hdfs3/'))
+        self.assertTrue(config['hdfs_dataset']['prefix'].startswith('hdfs://lemo-hdfs3/'))
         self.assertNotIn('password',config)
         pin=json.loads((ROOT/'scripts/tpcds/query-manifest.json').read_text())['query_sha256']
         self.assertEqual(len(pin),99)
@@ -511,8 +511,8 @@ class NightlyReport(unittest.TestCase):
                 write(directory/'oracle'/('q%d.json'%q),ref)
                 for r in range(4):
                     prefix='q%d-r%d'%(q,r)
-                    for engine,folder in (('cspark','results'),('spark','spark-results')):
-                        write(directory/folder/(prefix+'-timing.json'),{'round':r,'status':'succeeded','seconds':100 if r==0 else 1 if engine=='cspark' else 2})
+                    for engine,folder in (('lemo','results'),('spark','spark-results')):
+                        write(directory/folder/(prefix+'-timing.json'),{'round':r,'status':'succeeded','seconds':100 if r==0 else 1 if engine=='lemo' else 2})
                         write(directory/folder/(prefix+'-actual.json'),[[str(q)]])
                     write(directory/'spark-results'/(prefix+'-schema.json'),{'fields':[{'name':'x','type':'long'}]})
                     description=struct.pack('!H',1)+b'x\0'+struct.pack('!IhIhih',0,0,20,8,-1,0)
@@ -546,7 +546,7 @@ class NightlyReport(unittest.TestCase):
                 deployment.base = '/remote/run'
                 deployment.site = {
                     'host': '192.0.2.10', 'ports': {'master': 33190, 'worker0': 33191, 'worker1': 33192},
-                    'images': {'cspark': 'compute'},
+                    'images': {'lemo': 'compute'},
                     'resources': {'control_cpus': '0', 'control_memory': '2g', 'worker_cpus': ['1', '2'],
                                   'worker_memory': '4g', 'slots': 3, 'threads': 5, 'worker_execution_bytes': 123456789},
                 }
@@ -564,7 +564,7 @@ class NightlyReport(unittest.TestCase):
                     deployment.site['extensions'] = '/extensions-cache'
                     mounts += [('/extensions-cache', '/extensions', True)]
                 config = {'runtime_filter': 'on'} if has_extensions else {}
-                env = {'HOME': '/home/bench', 'CSPARK_PG_RPC_TIMEOUT_MS': '360000'}
+                env = {'HOME': '/home/bench', 'LEMO_PG_RPC_TIMEOUT_MS': '360000'}
                 names = deployment.start_compute(config, mounts, env, object_source)
                 self.assertEqual(names, ['control', 'worker0', 'worker1'])
                 self.assertEqual([call[0] for call in events.mock_calls], ['upload'] * 3 + ['launch'] * 3)
@@ -660,14 +660,14 @@ class NightlyReport(unittest.TestCase):
         deployment.docker = Mock()
         deployment.wait = Mock(side_effect=RuntimeError('stop at PG readiness'))
         with self.assertRaisesRegex(RuntimeError, 'stop at PG readiness'):
-            deployment.install({'mode': 'cspark-trace', 'shuffle_output_budgets': {'memory': 0}})
+            deployment.install({'mode': 'lemo-trace', 'shuffle_output_budgets': {'memory': 0}})
         deployment.docker.assert_called_once_with(
             'exec', '-d', '-e', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS=360000',
             '-e', 'LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT=baseline', '-e', 'LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES=0',
             'control', 'sh', '-c',
-            'exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1',
+            'exec python3 /work/source/scripts/nightly/lemo_client.py > /work/logs/lemo.log 2>&1',
         )
-        deployment.wait.assert_called_once_with('cspark.ready', 180, ['control', 'worker0', 'worker1'])
+        deployment.wait.assert_called_once_with('lemo.ready', 180, ['control', 'worker0', 'worker1'])
 
     def test_object_trace_passes_the_mounted_extension_directory(self):
         from unittest.mock import Mock
@@ -679,7 +679,7 @@ class NightlyReport(unittest.TestCase):
         deployment.base = '/remote/run'
         deployment.start_compute = Mock(side_effect=RuntimeError('stop before launch'))
         with self.assertRaisesRegex(RuntimeError, 'stop before launch'):
-            deployment.install({'mode': 'cspark-trace'})
+            deployment.install({'mode': 'lemo-trace'})
         _, mounts, env, actual_source = deployment.start_compute.call_args.args
         self.assertEqual(actual_source, source)
         self.assertIn(('/pinned-extensions', '/extensions', True), mounts)
@@ -737,7 +737,7 @@ class NightlyReport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             deployment=object.__new__(Deployment)
             deployment.directory=Path(temp);deployment.run_id='fixture';deployment.owned=['owned-build']
-            state=[{'Config':{'Labels':{'cspark.nightly':'fixture'}}}]
+            state=[{'Config':{'Labels':{'lemo.nightly':'fixture'}}}]
             deployment.docker=Mock(side_effect=[json.dumps(state),RuntimeError('logs EOF'),'removed'])
             self.assertTrue(deployment.cleanup())
             self.assertEqual(deployment.docker.call_args.args,('rm','-f','owned-build'))
@@ -760,11 +760,11 @@ class NightlyReport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             directory=Path(temp)
             with Progress(directory,interval=.01) as progress:
-                progress.stage='等待 cspark R1'
+                progress.stage='等待 lemo R1'
                 deadline=time.monotonic()+1
-                while time.monotonic()<deadline and json.loads((directory/'state.json').read_text())['status']!='等待 cspark R1':
+                while time.monotonic()<deadline and json.loads((directory/'state.json').read_text())['status']!='等待 lemo R1':
                     time.sleep(.02)
-                self.assertEqual(json.loads((directory/'state.json').read_text())['status'],'等待 cspark R1')
+                self.assertEqual(json.loads((directory/'state.json').read_text())['status'],'等待 lemo R1')
                 progress.update('失败：fixture')
             self.assertIn('失败：fixture',(directory/'nightly.html').read_text())
             self.assertFalse((directory/'history.json').exists())
@@ -794,7 +794,7 @@ class NightlyReport(unittest.TestCase):
             path=directory/'comparison.json'
             raw=json.loads(path.read_text())
             items=raw['groups']['tpcds_sf10']
-            items[0]['cspark'][1]['status']='failed'
+            items[0]['lemo'][1]['status']='failed'
             items[1]['spark'][2]['status']='failed'
             for key in ('checks','oracle_checks'):
                 items[2][key][1]['comparison_ok']=False
@@ -802,9 +802,9 @@ class NightlyReport(unittest.TestCase):
             write(path,raw)
             preview(directory,config)
             page=(directory/'nightly.html').read_text()
-            self.assertIn('cspark 与 oracle 相同',page)
-            self.assertIn('执行失败（cspark / Spark）',page)
-            self.assertIn('oracle 相同（cspark / Spark）',page)
+            self.assertIn('lemo 与 oracle 相同',page)
+            self.assertIn('执行失败（lemo / Spark）',page)
+            self.assertIn('oracle 相同（lemo / Spark）',page)
             self.assertIn('2 / 2',page)
             self.assertIn(' / —',page)
             self.assertIn('双引擎结果一致',page)
@@ -815,7 +815,7 @@ class NightlyReport(unittest.TestCase):
 
 class SelectedTrace(unittest.TestCase):
     def test_selected_queries_oracle_and_same_process_task_intervals(self):
-        from nightly_compare import assemble_cspark_once
+        from nightly_compare import assemble_lemo_once
         from tpcds_trace import render_trace
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -833,8 +833,8 @@ class SelectedTrace(unittest.TestCase):
                 (root / 'results' / ('q%d-r0-description.hex' % q)).write_text('0000')
                 write(root / 'oracle' / ('q%d.json' % q),
                       {'status': 'succeeded', 'types': [], 'rows': [], 'ordered': False})
-            config = {'mode': 'cspark-trace', 'queries': queries, 'main_commit': 'fixture', 'source_sha256': 'digest'}
-            observation = assemble_cspark_once(root, config)
+            config = {'mode': 'lemo-trace', 'queries': queries, 'main_commit': 'fixture', 'source_sha256': 'digest'}
+            observation = assemble_lemo_once(root, config)
             self.assertEqual([q['query'] for q in observation['queries']], queries)
             self.assertEqual(observation['oracle_matched'], 3)
             self.assertFalse((root / 'spark-reuse').exists())
@@ -853,11 +853,11 @@ class SelectedTrace(unittest.TestCase):
             output_path = spans[-1]['output_path']
             spans.extend([dict(event='parquet_internal_timing', output_path=output_path, buffer_ns=200, prepare_ns=600, compress_ns=150),
                           dict(event='shuffle_store_timing', output_path=output_path, copy_ns=20, disk_write_ns=30)])
-            spans.extend([dict(event='shuffle_input_link', query_id='execution72', input_path='cspark-shuffle://fixture/1.parquet'),
-                          dict(event='parquet_reader_timing', input_path='cspark-shuffle://fixture/1.parquet', reader_id=1, stats_checks=4, bloom_rejects=1),
-                          dict(event='shuffle_input_io', input_path='cspark-shuffle://fixture/1.parquet', handle_id=1, read_bytes=256),
-                          dict(event='parquet_reader_timing', input_path='cspark-shuffle://foreign/1.parquet', reader_id=2, stats_checks=999)])
-            log = root / 'cspark-nightly-fixture-control.log'
+            spans.extend([dict(event='shuffle_input_link', query_id='execution72', input_path='lemo-shuffle://fixture/1.parquet'),
+                          dict(event='parquet_reader_timing', input_path='lemo-shuffle://fixture/1.parquet', reader_id=1, stats_checks=4, bloom_rejects=1),
+                          dict(event='shuffle_input_io', input_path='lemo-shuffle://fixture/1.parquet', handle_id=1, read_bytes=256),
+                          dict(event='parquet_reader_timing', input_path='lemo-shuffle://foreign/1.parquet', reader_id=2, stats_checks=999)])
+            log = root / 'lemo-nightly-fixture-control.log'
             log.write_text('\n'.join(json.dumps(r) for r in spans + spans))
             report = render_trace(root)
             self.assertEqual(report['span_count'], 3)
@@ -891,10 +891,10 @@ class SelectedTrace(unittest.TestCase):
             deployment.run_id = 'fixture'
             deployment.owned = ['container']
             deployment.trace = True
-            deployment.docker = Mock(side_effect=[json.dumps([{'Config': {'Labels': {'cspark.nightly': 'fixture'}}}]), 'all logs', ''])
+            deployment.docker = Mock(side_effect=[json.dumps([{'Config': {'Labels': {'lemo.nightly': 'fixture'}}}]), 'all logs', ''])
             self.assertTrue(deployment.cleanup())
             self.assertIn((('logs', 'container'), {}), deployment.docker.call_args_list)
-            deployment.docker = Mock(return_value=json.dumps([{'Config': {'Labels': {'cspark.nightly': 'other'}}}]))
+            deployment.docker = Mock(return_value=json.dumps([{'Config': {'Labels': {'lemo.nightly': 'other'}}}]))
             self.assertFalse(deployment.cleanup())
             self.assertEqual(deployment.docker.call_count, 1)
 
@@ -968,37 +968,37 @@ class DynamicResources(unittest.TestCase):
     def test_service_exemptions_require_exact_identity_and_role(self):
         from unittest.mock import patch
         from nightly_resources import foreign_containers
-        names=['cspark-hdfs','cspark-idle','cspark-worker','unrelated']
+        names=['lemo-hdfs','lemo-idle','lemo-worker','unrelated']
         request={'service_containers':{
-            'cspark-hdfs':{'id':'a'*64,'role':'hdfs'},
-            'cspark-idle':{'id':'b'*64,'role':'idle-tool'}}}
+            'lemo-hdfs':{'id':'a'*64,'role':'hdfs'},
+            'lemo-idle':{'id':'b'*64,'role':'idle-tool'}}}
         infos={
-            'cspark-hdfs':{'Id':'a'*64,'State':{'Running':True},'Config':{'Cmd':['/hadoop/bin/hdfs','datanode']}},
-            'cspark-idle':{'Id':'b'*64,'State':{'Running':True},'Config':{'Cmd':['sleep','infinity']}}}
+            'lemo-hdfs':{'Id':'a'*64,'State':{'Running':True},'Config':{'Cmd':['/hadoop/bin/hdfs','datanode']}},
+            'lemo-idle':{'Id':'b'*64,'State':{'Running':True},'Config':{'Cmd':['sleep','infinity']}}}
         processes=['PID COMMAND','1 sleep']
         def output(command,**_):
             if command[1]=='inspect':return json.dumps([infos[command[2]]])
             if command[1]=='top':return '\n'.join(processes)
             raise AssertionError(command)
         with patch('nightly_resources.containers',return_value=names), patch('nightly_resources.subprocess.check_output',side_effect=output):
-            self.assertEqual(foreign_containers(request),['cspark-worker'])
-            self.assertEqual(foreign_containers(request,owned=['cspark-worker']),[])
-            infos['cspark-hdfs']['Id']='c'*64
-            self.assertEqual(foreign_containers(request),['cspark-hdfs','cspark-worker'])
-            infos['cspark-hdfs']['Id']='a'*64
-            infos['cspark-hdfs']['Config']['Cmd']=['worker']
-            self.assertEqual(foreign_containers(request),['cspark-hdfs','cspark-worker'])
-            infos['cspark-hdfs']['Config']['Cmd']=['/hadoop/bin/hdfs','datanode']
-            processes.append('2 cspark')
-            self.assertEqual(foreign_containers(request),['cspark-idle','cspark-worker'])
+            self.assertEqual(foreign_containers(request),['lemo-worker'])
+            self.assertEqual(foreign_containers(request,owned=['lemo-worker']),[])
+            infos['lemo-hdfs']['Id']='c'*64
+            self.assertEqual(foreign_containers(request),['lemo-hdfs','lemo-worker'])
+            infos['lemo-hdfs']['Id']='a'*64
+            infos['lemo-hdfs']['Config']['Cmd']=['worker']
+            self.assertEqual(foreign_containers(request),['lemo-hdfs','lemo-worker'])
+            infos['lemo-hdfs']['Config']['Cmd']=['/hadoop/bin/hdfs','datanode']
+            processes.append('2 lemo')
+            self.assertEqual(foreign_containers(request),['lemo-idle','lemo-worker'])
         with patch('nightly_resources.containers',return_value=[]):
-            self.assertEqual(foreign_containers(request),['cspark-hdfs','cspark-idle'])
-        inactive={'service_containers':{'cspark-stopped':{'id':'a'*64,'role':'inactive'}}}
+            self.assertEqual(foreign_containers(request),['lemo-hdfs','lemo-idle'])
+        inactive={'service_containers':{'lemo-stopped':{'id':'a'*64,'role':'inactive'}}}
         state={'Id':'a'*64,'State':{'Running':False,'Status':'exited','Pid':0}}
-        with patch('nightly_resources.containers',return_value=['cspark-stopped']), patch('nightly_resources.subprocess.check_output',side_effect=lambda *a,**k:json.dumps([state])):
+        with patch('nightly_resources.containers',return_value=['lemo-stopped']), patch('nightly_resources.subprocess.check_output',side_effect=lambda *a,**k:json.dumps([state])):
             self.assertEqual(foreign_containers(inactive),[])
             state['State']['Running']=True
-            self.assertEqual(foreign_containers(inactive),['cspark-stopped'])
+            self.assertEqual(foreign_containers(inactive),['lemo-stopped'])
         with patch('nightly_resources.containers',return_value=names), patch('nightly_resources.subprocess.check_output',side_effect=RuntimeError('Docker unavailable')):
             with self.assertRaisesRegex(RuntimeError,'Docker unavailable'):foreign_containers(request)
 
@@ -1052,7 +1052,7 @@ class ResourceLeaseProcesses(unittest.TestCase):
         site={'remote_parent':'/mnt/fixture','resource_helper_image':'sha256:'+'a'*64}
         from nightly_remote import site_config
         default=site_config()
-        self.assertEqual(default['resource_helper_image'],default['images']['cspark'])
+        self.assertEqual(default['resource_helper_image'],default['images']['lemo'])
         self.assertEqual(resource_helper(default,'source',{})[0:2],['docker','run'])
         command=resource_helper(site,'source',{'run_id':'fixture'})
         self.assertIn('--pid=host',command)
@@ -1113,9 +1113,9 @@ n.serve(json.loads(sys.argv[1]))
                 self.assertIn('waiting',event(exclusive))
                 stop(exclusive)  # cancellation while queued leaves no lease
                 stop(b);stop(c)
-                state.write_text(json.dumps({'a':['cspark-nightly-a-worker']}))
+                state.write_text(json.dumps({'a':['lemo-nightly-a-worker']}))
                 stop(a)  # a disconnected owner does not release live containers
-                records=json.loads((Path(temp)/'cspark-nightly-resources/leases.json').read_text())
+                records=json.loads((Path(temp)/'lemo-nightly-resources/leases.json').read_text())
                 self.assertEqual([r['run_id'] for r in records],['a'])
                 waiter=start('waiter',count=12)
                 self.assertIn('waiting',event(waiter));stop(waiter)
@@ -1125,7 +1125,7 @@ n.serve(json.loads(sys.argv[1]))
                 shared=start('blocked')
                 self.assertIn('waiting',event(shared));stop(shared)
                 stop(alone)
-                self.assertEqual(json.loads((Path(temp)/'cspark-nightly-resources/leases.json').read_text()),[])
+                self.assertEqual(json.loads((Path(temp)/'lemo-nightly-resources/leases.json').read_text()),[])
             finally:
                 for child in children:
                     if child.poll() is None:
@@ -1137,7 +1137,7 @@ n.serve(json.loads(sys.argv[1]))
         from unittest.mock import patch
         from nightly_resources import guarded_launch, registry
         with tempfile.TemporaryDirectory() as temp:
-            base=Path(temp)/'cspark-nightly-resources';base.mkdir()
+            base=Path(temp)/'lemo-nightly-resources';base.mkdir()
             request=dict(remote_parent=temp,run_id='fixture',command=['run','fixture'])
             with patch('nightly_resources.subprocess.run') as run:
                 with self.assertRaisesRegex(RuntimeError,'lease lost'):guarded_launch(request)
@@ -1151,9 +1151,9 @@ n.serve(json.loads(sys.argv[1]))
                     guarded_launch(request)
                 self.assertEqual(run.call_args.args[0],['docker','run','fixture'])
                 with registry(base) as records:
-                    records[0].update(exclusive=True,service_containers={'cspark-hdfs':{'id':'a'*64,'role':'hdfs'}})
+                    records[0].update(exclusive=True,service_containers={'lemo-hdfs':{'id':'a'*64,'role':'hdfs'}})
                 run.reset_mock()
-                with patch('nightly_resources.identity',return_value='old'), patch('nightly_resources.containers',return_value=[]), patch('nightly_resources.foreign_containers',return_value=['cspark-hdfs']) as foreign:
+                with patch('nightly_resources.identity',return_value='old'), patch('nightly_resources.containers',return_value=[]), patch('nightly_resources.foreign_containers',return_value=['lemo-hdfs']) as foreign:
                     with self.assertRaisesRegex(RuntimeError,'changed service'):guarded_launch(request)
                     run.assert_not_called()
                     self.assertEqual(foreign.call_args.args[1],[])
@@ -1185,7 +1185,7 @@ class AllocationReporting(unittest.TestCase):
             self.assertIn('不作为性能提升或退化证据',page)
 
     def test_single_round_reuses_baseline_with_different_lease_identity(self):
-        from nightly_report import preview_cspark_once
+        from nightly_report import preview_lemo_once
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
             baseline,previous=NightlyReport().fixture(root/'baseline')
@@ -1194,15 +1194,15 @@ class AllocationReporting(unittest.TestCase):
             previous['nightly']['resources']['allocation']=allocation
             config['nightly']['resources']['allocation']=dict(allocation,run_id='new',pid=2,memory=56)
             for value in [config,previous]:
-                value['nightly']['environment'].update(host='fixture',images={'cspark':'fixed'})
-            config.update(mode='cspark-single-round',rounds=[0],source_sha256='fixture-source')
+                value['nightly']['environment'].update(host='fixture',images={'lemo':'fixed'})
+            config.update(mode='lemo-single-round',rounds=[0],source_sha256='fixture-source')
             write(baseline/'nightly-config.json',previous)
             write(current/'nightly-config.json',config)
             for directory in [baseline,current]:
                 write(directory/'source-manifest.json',{'scripts/tpcds/query-manifest.json':'fixed'})
             items=[]
             for q in range(1,100):
-                items.append(dict(query=q,cspark=dict(status='succeeded',seconds=1),check=dict(status='compared',comparison_ok=True)))
+                items.append(dict(query=q,lemo=dict(status='succeeded',seconds=1),check=dict(status='compared',comparison_ok=True)))
                 for directory in [current/'results',current/'oracle',baseline/'spark-results']:
                     directory.mkdir(exist_ok=True)
                 write(current/'oracle'/('q%d.json'%q),dict(status='succeeded',rows=[[str(q)]],types=['BIGINT'],ordered=False))
@@ -1212,15 +1212,15 @@ class AllocationReporting(unittest.TestCase):
                     write(baseline/'spark-results'/(prefix+'-timing.json'),dict(query=q,round=r,status='succeeded',seconds=2))
                     write(baseline/'spark-results'/(prefix+'-actual.json'),[[str(q)]])
                     write(baseline/'spark-results'/(prefix+'-schema.json'),dict(fields=[dict(name='x',type='long')]))
-            write(current/'cspark-single-round.json',dict(status='complete',main_commit=config['main_commit'],queries=items))
-            preview_cspark_once(current,baseline)
+            write(current/'lemo-single-round.json',dict(status='complete',main_commit=config['main_commit'],queries=items))
+            preview_lemo_once(current,baseline)
             self.assertTrue((current/'nightly.html').is_file())
             self.assertTrue((current/'spark-reuse/manifest.json').is_file())
             config['skip_oracle'] = True
             write(current/'nightly-config.json', config)
             for path in (current/'oracle').iterdir():
                 path.unlink()
-            report = preview_cspark_once(current, baseline)
+            report = preview_lemo_once(current, baseline)
             self.assertTrue(all(row['checks'] is None and row['oracle_checks'] is None
                                 and row['spark_oracle_checks'] is None for row in report['queries']))
             self.assertIn('跳过 oracle', (current/'nightly.html').read_text())
@@ -1233,29 +1233,29 @@ class AllocationReporting(unittest.TestCase):
             original_baseline = (baseline/'nightly-config.json').read_bytes()
             write(current/'nightly-config.json',config)
             with self.assertRaisesRegex(ValueError, 'environment differs: images'):
-                preview_cspark_once(current,baseline)
+                preview_lemo_once(current,baseline)
             config['spark_baseline_allow_build_image_difference'] = True
             write(current/'nightly-config.json',config)
-            report = preview_cspark_once(current,baseline)
+            report = preview_lemo_once(current,baseline)
             self.assertEqual(report['metadata']['spark_reuse']['environment_differences']['build_image']['current'],
                              'current-builder')
             self.assertIn('构建镜像不同', (current/'nightly.html').read_text())
             self.assertEqual((baseline/'nightly-config.json').read_bytes(), original_baseline)
-            config['nightly']['environment']['images']['cspark'] = 'different-runtime'
+            config['nightly']['environment']['images']['lemo'] = 'different-runtime'
             write(current/'nightly-config.json',config)
             with self.assertRaisesRegex(ValueError, 'environment differs: images'):
-                preview_cspark_once(current,baseline)
-            config['nightly']['environment']['images']['cspark'] = 'fixed'
+                preview_lemo_once(current,baseline)
+            config['nightly']['environment']['images']['lemo'] = 'fixed'
             config['nightly']['resources']['allocation']['cpus']=[2,3]
             previous['nightly']['resources'].update(control_cpus='0', worker_cpus=['1'], spark_worker_cpus='1')
             config['nightly']['resources'].update(control_cpus='2', worker_cpus=['3'], spark_worker_cpus='3')
             write(baseline/'nightly-config.json',previous)
             write(current/'nightly-config.json',config)
             with self.assertRaisesRegex(ValueError,'baseline differs: resources'):
-                preview_cspark_once(current,baseline)
+                preview_lemo_once(current,baseline)
             config['spark_baseline_allow_cpu_affinity_difference'] = True
             write(current/'nightly-config.json',config)
-            report = preview_cspark_once(current,baseline)
+            report = preview_lemo_once(current,baseline)
             self.assertIn('cpu_affinity', report['metadata']['spark_reuse']['environment_differences'])
             self.assertIn('CPU 亲和性不同', (current/'nightly.html').read_text())
             config['nightly']['resources']['worker_cpus'] = ['3,4']
@@ -1263,7 +1263,7 @@ class AllocationReporting(unittest.TestCase):
             config['nightly']['resources']['allocation']['cpus'] = [2,3,4]
             write(current/'nightly-config.json',config)
             with self.assertRaisesRegex(ValueError,'baseline differs: resources'):
-                preview_cspark_once(current,baseline)
+                preview_lemo_once(current,baseline)
 
 
 class PreparedExecution(unittest.TestCase):
@@ -1301,7 +1301,7 @@ class PreparedExecution(unittest.TestCase):
             write(root / 'release-manifest.json', {'files': {'bin/lemo': 'pinned'}})
             write(root / 'source-manifest.json', {'scripts/runtime.py': 'pinned'})
             site = {'host': 'host', 'remote_parent': '/runs', 'images': {'build': 'sha256:fixed'}}
-            state = {'host': 'host', 'status': 'prepared', 'remote': '/runs/cspark-nightly-ready'}
+            state = {'host': 'host', 'status': 'prepared', 'remote': '/runs/lemo-nightly-ready'}
             remote = Mock(); remote.run.return_value = json.dumps([{'Id': 'sha256:fixed', 'Architecture': 'amd64'}])
             with patch('nightly_readiness.capture', return_value={'files': 'old'}), patch('nightly_readiness.metadata', return_value={'binary': 'identity'}), patch('nightly_remote.preflight') as full:
                 result = verify(remote, root, site, root, state)

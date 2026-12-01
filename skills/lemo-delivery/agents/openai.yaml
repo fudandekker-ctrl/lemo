@@ -1,0 +1,4 @@
+interface:
+  display_name: "lemo Delivery"
+  short_description: "Integrate scoped changes and report verified delivery state"
+  default_prompt: "Use $lemo-delivery to prepare the requested lemo handoff or perform the authorized integration with accurate artifact, evidence and publication status."

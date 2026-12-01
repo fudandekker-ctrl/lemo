@@ -28,7 +28,7 @@ lemo::NativeQuery native_service(const lemo::SourceBinding &seed,const std::stri
     };
     const auto aggregate=[&](const std::string &function,DataType type,std::vector<Expression> arguments,bool nullable) {
         block.aggregates.push_back({function,type,std::move(arguments),false,{}});
-        BoundExpression reference{ExpressionKind::Scalar,type,nullable};reference.name="__cspark_native_aggregate";reference.integer=block.aggregates.size();
+        BoundExpression reference{ExpressionKind::Scalar,type,nullable};reference.name="__lemo_native_aggregate";reference.integer=block.aggregates.size();
         return std::make_shared<const BoundExpression>(std::move(reference));
     };
     if(shape!="service-global"){block.groups={key};emit("user_id",key,key->nullable);}

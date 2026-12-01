@@ -294,7 +294,7 @@ int main(){
             auto root=util::ThreadContext::bind_root();one_row_limits();for(size_t n:{size_t(0),size_t(1),size_t(17)})native_rows(n);
         });
         heap.collect();
-        std::string pattern=(fs::temp_directory_path()/"cspark-zero-column-XXXXXX").string();if(!mkdtemp(pattern.data()))throw std::runtime_error("fixture directory");
+        std::string pattern=(fs::temp_directory_path()/"lemo-zero-column-XXXXXX").string();if(!mkdtemp(pattern.data()))throw std::runtime_error("fixture directory");
         const fs::path directory=pattern;DuckDBExecutor writer((directory/"writer").string());const auto file=directory/"rows.parquet";
         writer.query("COPY (SELECT i::BIGINT k,i::BIGINT v FROM range(17)t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         auto fixed=discover_parquet_table({file});

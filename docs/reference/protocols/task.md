@@ -16,7 +16,7 @@ Master 在当前计划中按 Stage 和计算变体持有 `StageTaskBase`：公�
 
 ### Worker 公共计算定义复用
 
-定义指纹由 `cspark-task-definition-v1` 域及完整 NativeTaskFragment protobuf 值生成，包含原生版本、引擎/build、Schema、Region 与计算合同。Backend 为该查询派发域独立生成 owner，作为正式字段发送，不借用诊断 master_session。缓存键为 registration、owner、query、Stage 和指纹；incarnation 在每次 RPC 外围检查。相同内容的 variant 可共享，变化的内容必须换指纹。输入位置、完整 Exchange/Broadcast 证明、输出与表写合同仍逐 Task 传递和校验，最低 Task 能力按完整绑定推导。
+定义指纹由 `lemo-task-definition-v1` 域及完整 NativeTaskFragment protobuf 值生成，包含原生版本、引擎/build、Schema、Region 与计算合同。Backend 为该查询派发域独立生成 owner，作为正式字段发送，不借用诊断 master_session。缓存键为 registration、owner、query、Stage 和指纹；incarnation 在每次 RPC 外围检查。相同内容的 variant 可共享，变化的内容必须换指纹。输入位置、完整 Exchange/Broadcast 证明、输出与表写合同仍逐 Task 传递和校验，最低 Task 能力按完整绑定推导。
 
 首发完整请求仍直接沿原 Task 接纳执行；缓存额度拒绝不增加一次回退 RPC。后续引用必须先借用受检 base，再校验动态绑定并生成原 canonical；公共计算的外层转义字节可按[Worker精确重放凭据共享](../../design/worker.md#worker-精确重放凭据共享)惰性复用，动态字段及精确比较保留。重复完整定义必须逐字节匹配缓存中的protobuf表示，不能只凭definition_id命中。完整与引用请求最终交给同一 TaskRuntime；同 Attempt 不同内容仍拒绝，终态回执不改为只比较摘要。引用 miss 明确表示本次未新增接纳，不能覆盖先前发送未知；同身份、同目标完整回退一次后使用原重试/排空规则。坏指纹、非法绑定及围栏失败不是 miss。
 
@@ -32,7 +32,7 @@ Master 按精确 Worker 注册代与定义合并首发，等待者仍持有原�
 
 `SubmitDefinitionTask` 的 `metadata_id/metadata` 携带整份 Broadcast 描述包或其引用。包内保存完整 BroadcastObject、对应端口、按索引排序的 TaskInput/RemoteFile、全部选中摘要及空块证明；binding 保留完整输入槽位和端口，对被引用的输入/文件仅保留空占位，不能同时携带另一份值或摘要。专用恢复 codec 检查精确覆盖与信封形状，再由原完整 Task/Remote 合同检查 Schema、生产 Attempt/incarnation、版本和端口。完整 codec 不接受省略输入，规范重放和 TaskRuntime 仍只消费完整请求。
 
-原 `BroadcastObject.version` 是位置无关的内容身份，保持不变。`metadata_id` 是 `cspark-broadcast-metadata-v1\n` 加完整 protobuf 描述包的 SHA256，另覆盖主备 endpoint/key、输入路由和空块；位置改变产生新元信息身份，仍可复用同一内容版本的数据缓存。缓存按注册代、独立 owner、Query、消费 Stage 和 metadata_id 隔离；owner 不取自 advisory 日志。
+原 `BroadcastObject.version` 是位置无关的内容身份，保持不变。`metadata_id` 是 `lemo-broadcast-metadata-v1\n` 加完整 protobuf 描述包的 SHA256，另覆盖主备 endpoint/key、输入路由和空块；位置改变产生新元信息身份，仍可复用同一内容版本的数据缓存。缓存按注册代、独立 owner、Query、消费 Stage 和 metadata_id 隔离；owner 不取自 advisory 日志。
 
 Master 的请求工厂在创建时固定持有一代不可变选中输出快照。普通 Broadcast 按计算变体、完整端口路由、绝对输入索引和生产者坐标精确分组；同组首次串行物化完成描述构造、校验、公共 protobuf 编码和 `metadata_id` 计算，后续 Task 复制受检原生字段并只编码动态绑定。并行准备只读该描述，不增加加载等待、线程或 RPC。公共描述的复用不省略动态请求校验；客户端使用前精确核对身份、Schema、输入、位置、摘要和生产者证明，内容不一致明确拒绝，不能凭指针或摘要放行。完整 native 请求仍保留，完整 codec、旧节点和大信封回退不变。
 
@@ -239,7 +239,7 @@ HUGEINT 的 UUID 只作为内部存储载体，不生成 UUID 业务表达式；
 
 UHUGEINT 的 UINT128 与 UUID 的 INT128 对象类型不同，因此只在 Task I/O 局部引用上展平后整批复制固定宽度对象表示和 validity，不进行数值 cast 或逐值序列化。完整真实类型仍由 footer 校验，HUGEINT、UHUGEINT、业务 UUID 不能互相冒充。
 
-固定标量状态及 HUGEINT 的列缓冲区直接通过 `Vector::Reinterpret` 引用；NULL validity 与选择向量保留，不进行逐状态 BinarySerializer 编码。所有含私有类型的输出文件在现有 Parquet footer 的 `cspark.native_io.v1` 中写入版本、固定构建和完整原生列类型（上限 8 MiB）。读取端在列裁剪前校验每个文件的完整身份与物理 Schema，再按投影恢复原生状态；缺失、重复、NULL、错配、损坏或尾随元数据拒绝。空输出分区同样携带元数据，显式空输入没有文件或数据批次。固定构建已更新为 `lemo-native-13`，旧 Worker、native-3/native-4 文件不能混用，不新增 Task 字段、独立元数据文件或输出选择权威。
+固定标量状态及 HUGEINT 的列缓冲区直接通过 `Vector::Reinterpret` 引用；NULL validity 与选择向量保留，不进行逐状态 BinarySerializer 编码。所有含私有类型的输出文件在现有 Parquet footer 的 `lemo.native_io.v1` 中写入版本、固定构建和完整原生列类型（上限 8 MiB）。读取端在列裁剪前校验每个文件的完整身份与物理 Schema，再按投影恢复原生状态；缺失、重复、NULL、错配、损坏或尾随元数据拒绝。空输出分区同样携带元数据，显式空输入没有文件或数据批次。固定构建已更新为 `lemo-native-13`，旧 Worker、native-3/native-4 文件不能混用，不新增 Task 字段、独立元数据文件或输出选择权威。
 
 私有状态只允许无损原生列布局，不允许逐值单值 Vector、BinarySerializer/Deserializer 或 BLOB 信封。文件级完整类型/构建元数据保留，但不在每个值中重复携带。可选部分聚合在建立状态阶段前检查布局能力，不支持时继续原完整组聚合；显式要求不支持的私有列跨 Shuffle 时明确拒绝。
 
@@ -790,7 +790,7 @@ Worker重新推导路由键、直接输出来源和类型；缺映射、右侧�
 
 `TaskSpec.result_port` 为可选端口编号，protobuf 字段12保留 presence，端口0同样有效。它必须存在于输出端口集合，且不得与 table_output 同时出现。Master 从计划的 result_stage/result_port 赋值，不从 Single/Hash 布局、文件名或 Stage 编号推断结果用途。中间端口及旧任务无该字段，继续采用原编码与本地 Shuffle 语义。
 
-保存格式为 `CSPARK_TASK 75`、`result_port N`、`ordinary_task`，随后直接嵌入一份普通 Task，禁止递归包装；包含 Task76 计算时整体最低能力仍为76，不能以结果包装降级。不可变计算基底仍按原方式共享，身份、绑定、原生计算最低能力及16 MiB总预算继续校验；该意图要求 Worker Task75，Remote10不变。网络继续使用结构化 protobuf，不发送此文本信封。
+保存格式为 `LEMO_TASK 75`、`result_port N`、`ordinary_task`，随后直接嵌入一份普通 Task，禁止递归包装；包含 Task76 计算时整体最低能力仍为76，不能以结果包装降级。不可变计算基底仍按原方式共享，身份、绑定、原生计算最低能力及16 MiB总预算继续校验；该意图要求 Worker Task75，Remote10不变。网络继续使用结构化 protobuf，不发送此文本信封。
 
 结果端口只表达用途，不携带存储 URI、凭据或选中 Attempt；Worker 依部署配置选择候选存储，Master 仍是唯一选择权威。HDFS 候选与独立结果租约交接见 [结果存储参考](../result-storage.md)。
 
@@ -812,7 +812,7 @@ Worker 解码实际 LP 后重证 Inner/Cross 类型、两侧来源与精确端�
 
 `TaskInput.parquet_read_schema`（protobuf 字段6）仅由固定内表来源设置，完整携带真实 Iceberg 字段 ID/名字/类型/可空性，独立于计算中间列 ID。空值保持普通文件/Shuffle 原合同；同端口输入必须一致。Worker 原生按 ID 投影并检查文件 ID/类型，缺 optional 列补 NULL。
 
-保存文本 `CSPARK_TASK 77`、`read_schemas N`、逐输入 `mapped 0|1` 及非空 `read_schema`、`ordinary_task` 后嵌一份最高76的旧任务（可含75/76意图包装）；禁止内层77。总载荷预算及每 Schema 最多1000列保持生效。Protobuf、不可变快照和绑定比较都保留映射；最低 Worker Task77，旧 Worker 不能忽略后降级读取，Remote10不变。ExecutionPlan v20 仅用于含映射的计划，在每个输入范围之后保存 Schema，并纳入计划身份/计数预算；普通计划保持18/19。
+保存文本 `LEMO_TASK 77`、`read_schemas N`、逐输入 `mapped 0|1` 及非空 `read_schema`、`ordinary_task` 后嵌一份最高76的旧任务（可含75/76意图包装）；禁止内层77。总载荷预算及每 Schema 最多1000列保持生效。Protobuf、不可变快照和绑定比较都保留映射；最低 Worker Task77，旧 Worker 不能忽略后降级读取，Remote10不变。ExecutionPlan v20 仅用于含映射的计划，在每个输入范围之后保存 Schema，并纳入计划身份/计数预算；普通计划保持18/19。
 
 
 ### DuckDB 原生 Shuffle 块

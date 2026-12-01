@@ -36,7 +36,7 @@ class Recipe:
             prefix = Path(self.grpc)
             receipt = prefix / 'package.json'
             if not receipt.is_file():
-                receipt = prefix / 'cspark-build-receipt.json'
+                receipt = prefix / 'lemo-build-receipt.json'
             value['grpc'] = {'prefix': self.grpc, 'receipt_sha256': build_cache.sha(receipt)}
         if self.compiler:
             value['compiler'] = [str(self.compiler), build_cache.sha(self.compiler)]

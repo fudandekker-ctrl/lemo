@@ -20,7 +20,7 @@ Apache Spark v3.5.2：
 - sql/core/src/test/scala/org/apache/spark/sql/execution/CoalesceShufflePartitionsSuite.scala：先核对 aggregate/join 的结果，再核对实际合并分区数；不同最小并行度下不强求合并。
 - sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/Min.scala、Max.scala：NULL 初始状态，分别以 least/greatest 合并局部状态，结果 nullable。
 
-来源根：https://github.com/apache/spark/tree/v3.5.2 。采用“有效物化统计→输入读取分组→保持分布及完整覆盖→未执行图安装”和 MIN/MAX 局部状态合并语义。差异：本次目标是 cspark 已存在的 Narrow 局部 MIN/MAX 链，不是移植通用 Spark shuffle reader；保留本项目目标字节策略及严格形状门禁，不承诺全部 Shuffle/AQE 拓扑。未运行上游测试；未声称已迁移一般合并规则或新故障恢复能力。
+来源根：https://github.com/apache/spark/tree/v3.5.2 。采用“有效物化统计→输入读取分组→保持分布及完整覆盖→未执行图安装”和 MIN/MAX 局部状态合并语义。差异：本次目标是 lemo 已存在的 Narrow 局部 MIN/MAX 链，不是移植通用 Spark shuffle reader；保留本项目目标字节策略及严格形状门禁，不承诺全部 Shuffle/AQE 拓扑。未运行上游测试；未声称已迁移一般合并规则或新故障恢复能力。
 
 ## 验证计划与迭代证据
 
@@ -32,7 +32,7 @@ typed_execution：真实 Worker + Coordinator，在 AQE 开/关下核对普通�
 
 ## 最终证据与撤回
 
-试验 Linux Release cspark SHA256 `2bc3ca8ca1f10974d59f14dbd766719f0999c37d504bce7db35c651660b7ced0`。typed_execution 完整运行通过（57.41 秒）；dataset 的多消费者负测试初稿含不可达分支，在规则检查前失败。补成通过 UnionAll 汇合的合法多消费者图后，本地及 Linux dataset 完整入口通过（Linux 0.69 秒）。测试源在先前构建结束后上传，显式重建受影响的 dataset 测试；首次日志与修正日志均保留。没有将非法图拒绝冒充规则负测试通过。
+试验 Linux Release lemo SHA256 `2bc3ca8ca1f10974d59f14dbd766719f0999c37d504bce7db35c651660b7ced0`。typed_execution 完整运行通过（57.41 秒）；dataset 的多消费者负测试初稿含不可达分支，在规则检查前失败。补成通过 UnionAll 汇合的合法多消费者图后，本地及 Linux dataset 完整入口通过（Linux 0.69 秒）。测试源在先前构建结束后上传，显式重建受影响的 dataset 测试；首次日志与修正日志均保留。没有将非法图拒绝冒充规则负测试通过。
 
 同资源三机 SF10 原始 Q2，MapJoin/AQE 开启：
 

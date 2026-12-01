@@ -32,7 +32,7 @@ std::vector<Scenario> make_pipeline_aggregates_scenarios(const TableCatalog &tab
             block.grouping_sets = {{0}, {}, {0}, {}};
             const auto key = block.groups.front();
             BoundExpression grouping{ExpressionKind::Scalar, {TypeKind::Integer}, true};
-            grouping.name = "__cspark_native_grouping"; grouping.children = {key};
+            grouping.name = "__lemo_native_grouping"; grouping.children = {key};
             test::query_outputs(query, {{"k", key}, {"total", test::aggregate_reference({TypeKind::Double}, 1)},
                 {"g", std::make_shared<const BoundExpression>(grouping)}});
             NativePlanningOptions options;

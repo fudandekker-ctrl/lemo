@@ -522,7 +522,7 @@ def main():
         assert query('SHOW lemo.query_partitions')==initial
         _,obsolete,_,_=client.query('SET lemo.partitions=4')
         assert obsolete and obsolete[0]['C']=='42602',obsolete
-        _,obsolete,_,_=client.query('SET cspark.partitions=4')
+        _,obsolete,_,_=client.query('SET lemo.partitions=4')
         assert obsolete and obsolete[0]['C']=='42602',obsolete
         if args.case=='trace-contract' or os.environ.get('LEMO_QUERY_TRACE_ENABLED')=='1':
             query('SET trace = on')
@@ -1923,7 +1923,7 @@ print(json.dumps(result))
                 deadline=time.monotonic()+10
                 while True:
                     status=diagnostics();slots,running,queued=capacity()
-                    if 'CSPARK_QUERIES 1 0' in status and running==0 and queued==0:return
+                    if 'LEMO_QUERIES 1 0' in status and running==0 and queued==0:return
                     assert time.monotonic()<deadline,(status,slots,running,queued)
                     time.sleep(.02)
             def published():
@@ -2183,7 +2183,7 @@ print(json.dumps(result))
             def diagnostics():return rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics')
             def empty_registry(timeout=6):
                 deadline=time.monotonic()+timeout
-                while 'CSPARK_QUERIES 1 0' not in diagnostics():
+                while 'LEMO_QUERIES 1 0' not in diagnostics():
                     assert time.monotonic()<deadline,diagnostics();time.sleep(.02)
             def engine_stats():return {k:int(v) for k,v in (item.split('=') for item in query('SELECT pg_catalog.lemo_execution_stats()')[0][0].split())}
             query('BEGIN');failed('SELECT COUNT(*) FROM business.orders','25006');query('ROLLBACK')
@@ -2258,7 +2258,7 @@ print(json.dumps(result))
                 assert not c.query('SET lemo.query_result_batch_rows=4')[1]
                 parse=b'held\0SELECT id FROM business.items\0'+struct.pack('!H',0);bind=b'held_portal\0held\0'+struct.pack('!HHH',0,0,0)
                 c.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'E',b'held_portal\0'+struct.pack('!I',2))+packet(b'H'))
-                rows,errors,_,kind=c.read_until(b's');assert len(rows)==2 and not errors and kind==b's';assert 'CSPARK_QUERIES 1 1' in diagnostics();return c
+                rows,errors,_,kind=c.read_until(b's');assert len(rows)==2 and not errors and kind==b's';assert 'LEMO_QUERIES 1 1' in diagnostics();return c
             disconnected=suspended();disconnected.close();empty_registry(timeout=2)
             killed=suspended();os.kill(killed.key[0],signal.SIGKILL);killed.socket.close();empty_registry(timeout=6)
             deadline=time.monotonic()+10
@@ -4650,7 +4650,7 @@ print(json.dumps(result))
             check(shared_sql)
             replay_sql=shared_sql.replace('MOD(id,id)','MOD(id,CASE WHEN id=0 THEN 1 ELSE id END)').replace('MOD(id,0)','MOD(id,1)')
             expected=check(replay_sql);shared=query('SELECT pg_catalog.lemo_compile('+literal(replay_sql)+')')[0][0]
-            shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert shared.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(shared)[2].startswith('CSPARK_NATIVE_COMPOSITION ')
+            shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert shared.startswith('LEMO_NATIVE_QUERY ') and shlex.split(shared)[2].startswith('LEMO_NATIVE_COMPOSITION ')
             run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             expected=[tuple(None if v is None else int(v) for v in row) for row in expected]
@@ -4717,7 +4717,7 @@ print(json.dumps(result))
             for condition in ['false','id=22']:
                 sql='SELECT id,LAG(CAST(1 AS DOUBLE PRECISION)/(22-id),1,-9) OVER(ORDER BY id) FROM business.items WHERE '+condition+' ORDER BY id'
                 check_lazy(sql,[] if condition=='false' else [[22,-9]])
-            saved=query('SELECT pg_catalog.lemo_compile('+literal(mixed)+')')[0][0];assert saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),saved
+            saved=query('SELECT pg_catalog.lemo_compile('+literal(mixed)+')')[0][0];assert saved.startswith('LEMO_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('LEMO_NATIVE_COMPOSITION '),saved
             (root/'lazy-offset.bound').write_text(saved)
             (root/'lazy-offset-acceptance.json').write_text(json.dumps({'checks':evidence,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS lazy LAG/LEAD '+str(len(evidence))+' independent value/offset/default/error checks',flush=True)
@@ -4799,9 +4799,9 @@ print(json.dumps(result))
             frame_lazy('SELECT id,FIRST_VALUE(MOD(id,0)) OVER w,LAST_VALUE(MOD(id,0)) OVER w,NTH_VALUE(MOD(id,0),1) OVER w FROM business.items WINDOW w AS (ORDER BY active NULLS FIRST GROUPS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE GROUP) ORDER BY id',[[str(i),None,None,None] for i in range(23)])
             frame_lazy('SELECT NTH_VALUE(amount,MOD(id,0)) OVER(ORDER BY id) FROM business.items WHERE false',[])
             lazy_sql='SELECT id,FIRST_VALUE(CAST(100.0/id AS INTEGER)) OVER(ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM business.items ORDER BY id'
-            lazy_saved=query('SELECT pg_catalog.lemo_compile('+literal(lazy_sql)+')')[0][0];assert lazy_saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(lazy_saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),lazy_saved
+            lazy_saved=query('SELECT pg_catalog.lemo_compile('+literal(lazy_sql)+')')[0][0];assert lazy_saved.startswith('LEMO_NATIVE_QUERY ') and shlex.split(lazy_saved)[2].startswith('LEMO_NATIVE_COMPOSITION '),lazy_saved
             (root/'lazy-frame-values.bound').write_text(lazy_saved)
-            saved=query('SELECT pg_catalog.lemo_compile('+literal(requests[2])+')')[0][0];assert saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),saved
+            saved=query('SELECT pg_catalog.lemo_compile('+literal(requests[2])+')')[0][0];assert saved.startswith('LEMO_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('LEMO_NATIVE_COMPOSITION '),saved
             (root/'window-values.bound').write_text(saved)
             (root/'window-values-acceptance.json').write_text(json.dumps({'queries':evidence,'types':len(samples),'descriptions':descriptions,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS FIRST/LAST/NTH '+str(len(evidence))+' queries, 19 type identities, frames, NULLs, parameters, nested scopes and errors',flush=True)
@@ -4858,7 +4858,7 @@ print(json.dumps(result))
                 request='SELECT id,SUM(amount) OVER(ORDER BY id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP) FROM business.items WHERE '+condition+' ORDER BY id'
                 wanted=db.execute(request.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
                 assert [[int(row[0]),None if row[1] is None else Decimal(row[1])] for row in query(request)]==[list(row) for row in wanted];evidence.append(request)
-            saved=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0];assert saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),saved
+            saved=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0];assert saved.startswith('LEMO_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('LEMO_NATIVE_COMPOSITION '),saved
             (root/'window-frames.bound').write_text(saved)
             (root/'window-frames-acceptance.json').write_text(json.dumps({'queries':evidence,'independent_group_formulas':64,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS GROUPS/EXCLUDE '+str(len(evidence))+' SQL cases, independent peers, parameters, errors, mixed windows',flush=True)
@@ -4947,7 +4947,7 @@ print(json.dumps(result))
             assert [[int(r[0]),float(r[1]),float(r[2])] for r in query(nested)]==[list(r) for r in wanted],nested
             evidence.append(nested)
             saved=query('SELECT pg_catalog.lemo_compile('+literal(mixed)+')')[0][0]
-            assert saved.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('CSPARK_NATIVE_COMPOSITION '),saved
+            assert saved.startswith('LEMO_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('LEMO_NATIVE_COMPOSITION '),saved
             (root/'fractional-ranking.bound').write_text(saved)
             (root/'fractional-ranking-acceptance.json').write_text(json.dumps({'queries':evidence,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS PERCENT_RANK/CUME_DIST '+str(len(evidence))+' queries, peer/NULL/frame/empty/singleton/mixed/nested',flush=True)
@@ -5061,7 +5061,7 @@ print(json.dumps(result))
             query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE lemo_reader')
             failed('EXECUTE lag_acl','42501');query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC; DEALLOCATE lag_acl; DROP OWNED BY lemo_reader; DROP ROLE lemo_reader')
             bound=query('SELECT pg_catalog.lemo_compile('+literal(peer_sql)+')')[0][0];(root/'lag-lead.bound').write_text(bound)
-            assert bound.startswith('CSPARK_NATIVE_QUERY ') and shlex.split(bound)[2].startswith('CSPARK_NATIVE_COMPOSITION '),bound
+            assert bound.startswith('LEMO_NATIVE_QUERY ') and shlex.split(bound)[2].startswith('LEMO_NATIVE_COMPOSITION '),bound
             (root/'lag-lead-acceptance.json').write_text(json.dumps({'checks':evidence,'same_spec_peer_order':True,'describe_checks':schemas,'fallible_argument_errors':True,'function_acl_cached_revoke':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
 
             print('PASS resident LAG/LEAD: '+str(len(evidence))+' SQL comparisons, types, NULLs, dynamic offsets/defaults, shared peers, parameters, Describe and ACL',flush=True)
@@ -6015,7 +6015,7 @@ print(json.dumps(result))
                         if reference is None:assert value is None,(sql,value,reference)
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
                         else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
-                path=root/('cte-inline-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]);assert path.read_text().startswith('CSPARK_NATIVE_QUERY '),path
+                path=root/('cte-inline-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]);assert path.read_text().startswith('LEMO_NATIVE_QUERY '),path
                 explain_native(['--native-query',path,'--shared-table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
             query('PREPARE cte_inline_parameter(integer) AS WITH s AS (SELECT id FROM business.items WHERE id<$1) SELECT a.id,b.id FROM s a JOIN s b ON a.id=b.id ORDER BY a.id')
             assert query('EXECUTE cte_inline_parameter(NULL)')==[];assert query('EXECUTE cte_inline_parameter(3)')==[['0','0'],['1','1'],['2','2']];query('DEALLOCATE cte_inline_parameter')
@@ -6896,7 +6896,7 @@ print(json.dumps(result))
                 ]
                 for sql,extra in rows_from_ordinal_forms:
                     wire=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
-                    assert wire.startswith('LEMO_NATIVE_QUERY ') and 'input_additional_generators '+str(extra) in wire and '__cspark_native_series_value' not in wire,(sql,wire)
+                    assert wire.startswith('LEMO_NATIVE_QUERY ') and 'input_additional_generators '+str(extra) in wire and '__lemo_native_series_value' not in wire,(sql,wire)
                 for sql in [
                     'SELECT s.x FROM business.items a CROSS JOIN LATERAL (SELECT z.x FROM LATERAL ROWS FROM(generate_series(1,2),generate_series(1,a.id)) WITH ORDINALITY z(x,y,n)) s',
                     'SELECT * FROM ROWS FROM(generate_series(1,2),unnest(ARRAY[1,2])) WITH ORDINALITY s(x,y,n)',
@@ -7002,7 +7002,7 @@ print(json.dumps(result))
                 ]
                 for sql in ancestor_ordinal_forms:
                     wire=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
-                    assert wire.startswith('LEMO_NATIVE_QUERY ') and '__cspark_native_outer_ref' in wire,(sql,wire)
+                    assert wire.startswith('LEMO_NATIVE_QUERY ') and '__lemo_native_outer_ref' in wire,(sql,wire)
                 # Repeated Bind/Describe consumes the cached normalized Query but
                 # never Execute; varying/null controls must not shift capture levels.
                 for with_ordinality in [False,True]:

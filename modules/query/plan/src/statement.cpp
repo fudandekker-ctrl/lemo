@@ -61,7 +61,7 @@ std::vector<Expression> overwrite_scope_literals(const NativeQuery &query) {
         auto value = native_transparent_analysis_expression(row.front());
         while (value && value->kind == ExpressionKind::Cast && value->children.size() == 1)
             value = native_transparent_analysis_expression(value->children.front());
-        if (value && value->kind == ExpressionKind::Scalar && value->name == "__cspark_native_analysis_numeric") {
+        if (value && value->kind == ExpressionKind::Scalar && value->name == "__lemo_native_analysis_numeric") {
             require(value->children.size() == 1 && value->children.front()->kind == ExpressionKind::TextLiteral &&
                 value->children.front()->children.empty(), "overwrite numeric literal signature");
             validate_native_analysis_numeric(value->children.front()->name);

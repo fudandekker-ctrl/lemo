@@ -29,7 +29,7 @@ template<class F> void rejects(F action) {
 struct Directory {
     std::filesystem::path path;
     Directory() {
-        auto name = (std::filesystem::temp_directory_path()/"cspark-native-job-XXXXXX").string();
+        auto name = (std::filesystem::temp_directory_path()/"lemo-native-job-XXXXXX").string();
         if (!mkdtemp(name.data())) throw std::runtime_error("native Job fixture directory");
         path = name;
     }

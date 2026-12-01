@@ -11,7 +11,7 @@
 +#include <ctime>
 +namespace duckdb {
 +struct ParquetDiagnostic {
-+    const bool enabled=[] {const auto v=std::getenv("CSPARK_QUERY_TRACE");return v && std::strcmp(v,"1")==0;}();
++    const bool enabled=[] {const auto v=std::getenv("LEMO_QUERY_TRACE");return v && std::strcmp(v,"1")==0;}();
 +    std::atomic<uint64_t> buffer_ns{0}, prepare_ns{0}, prepare_cpu_ns{0}, flush_ns{0}, flush_lock_ns{0}, compress_ns{0};
 +    static uint64_t Now() {return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
 +    static uint64_t Cpu() {struct timespec ts{};return clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts)==0?uint64_t(ts.tv_sec)*1000000000ULL+ts.tv_nsec:0;}

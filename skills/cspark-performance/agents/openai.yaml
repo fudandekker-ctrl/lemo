@@ -1,4 +1,0 @@
-interface:
-  display_name: "lemo Performance"
-  short_description: "Assess comparable lemo measurements and optimization claims"
-  default_prompt: "Use $cspark-performance to analyze the performance evidence or plan the authorized comparison with explicit measurement boundaries and uncertainty."

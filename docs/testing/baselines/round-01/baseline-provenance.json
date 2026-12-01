@@ -4,15 +4,15 @@
   "historical_spark_commit": "1add9136dafa5fbb7ada8102d60a5bcfe3efa54e",
   "source_sha256": "a7d9bf3798f3695059fe76be00e3470a060b164182087a669701334813af9f26",
   "source_records": {
-    "runs/cspark-single-latest/comparison.json": "6d9e8a2e7bf73d14d76ae91fd9978654090535d6b876a10df2db0fc5dc2838eb",
-    "runs/cspark-single-latest/config.json": "117b37ae90cad6cb6d1c7df1f488f863ae108bd9080babdb6e86c9fc57a2b6a9",
-    "runs/cspark-single-latest/single-round-report.json": "1fc3b822bef5e9e66bf12fe18fd47f5a65edf0d1e351876b07da16aa0e75061a",
+    "runs/lemo-single-latest/comparison.json": "6d9e8a2e7bf73d14d76ae91fd9978654090535d6b876a10df2db0fc5dc2838eb",
+    "runs/lemo-single-latest/config.json": "117b37ae90cad6cb6d1c7df1f488f863ae108bd9080babdb6e86c9fc57a2b6a9",
+    "runs/lemo-single-latest/single-round-report.json": "1fc3b822bef5e9e66bf12fe18fd47f5a65edf0d1e351876b07da16aa0e75061a",
     "runs/nightly/20261104t064757z-eb84e384/comparison.json": "fc34a63da4166065a9a4d4542913a3db2f651ea34dfb13ac03a1b580589f0f31",
     "runs/nightly/20261104t064757z-eb84e384/nightly.json": "a47915da7236378796603f844dc3af247f8798c961f95fb491b727b5421235a5",
     "scripts/nightly/dataset.json": "20810262693218c7b7feacff101cac1a6c5a9d3a8523b95de8ab2afc0f66a781",
     "scripts/tpcds/query-manifest.json": "ce1b47d6dbc0dd0a421d49c4ec7c53020ab31bbf49eddc12f64953e6eabd3039"
   },
-  "note": "仅保存报告、逐查询计时/状态与来源摘要；不含查询行数据、完整日志或构建产物。历史 Spark 和 oracle 未重新运行。",
+  "note": "仅保存报告、逐查询计时/状态与来源摘要；不含查询行数据、完整日志或构建产物。历史 Spark 和 oracle 未重新运行。 产品名称及来源路径标签已归一为 Lemo；保留的提交与摘要仍指原始被测字节，归一后的标签不代表磁盘路径已迁移，本报告不构成新制品的验证。",
   "time": {
     "start": "2026-11-04T17:25:38.304358+08:00",
     "end": "2026-11-04T17:29:16.601771+08:00"

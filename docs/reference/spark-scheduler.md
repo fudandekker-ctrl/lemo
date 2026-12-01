@@ -17,7 +17,7 @@
 
 ## StageInfo、RDDInfo和TaskLocation
 
-[StageInfo](../../modules/query/scheduler/include/lemo/scheduler/stage_info.hpp)与[TaskLocation](../../modules/query/scheduler/include/lemo/scheduler/task_location.hpp)归标准库`cspark_scheduler_core`，只依赖`cspark_rdd`；[RDDInfo](../../modules/query/rdd/include/lemo/rdd/rdd_info.hpp)及[DeterministicLevel枚举](../../modules/query/rdd/include/lemo/rdd/deterministic_level.hpp)归`cspark_rdd`。源码/CMake禁止这些库引入全局规划、角色或DuckDB执行依赖。TaskMetrics/AccumulableInfo已有真实永久类型；[CallSite与RDDOperationScope值结构](rdd-core.md#rdd-provenance)已迁入；[创建捕获及RDDInfo工厂](rdd-core.md#rdd-info-factory)已接，JSON及生产来源/provider仍未接，不创建虚假对象填充缺失实现。
+[StageInfo](../../modules/query/scheduler/include/lemo/scheduler/stage_info.hpp)与[TaskLocation](../../modules/query/scheduler/include/lemo/scheduler/task_location.hpp)归标准库`lemo_scheduler_core`，只依赖`lemo_rdd`；[RDDInfo](../../modules/query/rdd/include/lemo/rdd/rdd_info.hpp)及[DeterministicLevel枚举](../../modules/query/rdd/include/lemo/rdd/deterministic_level.hpp)归`lemo_rdd`。源码/CMake禁止这些库引入全局规划、角色或DuckDB执行依赖。TaskMetrics/AccumulableInfo已有真实永久类型；[CallSite与RDDOperationScope值结构](rdd-core.md#rdd-provenance)已迁入；[创建捕获及RDDInfo工厂](rdd-core.md#rdd-info-factory)已接，JSON及生产来源/provider仍未接，不创建虚假对象填充缺失实现。
 
 | 源码 / 已接合同 | 保留差异与未接边界 |
 |---|---|
@@ -79,7 +79,7 @@ Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)�
 
 本提案只针对现唯一生产DAG承接一个native Result Job的源登记/Stage身份、成功交付及正常/终态cleanup义务；不另建只登记的scheduler，不自动扩为Spark application runtime或多Job提交宿主。前节已批准终态围栏后清理方向保持；用户已明确确认B及相应成功/清理边界，当前完整实现已整合且产品构建prepared（57.5s）；此前换账号交接时用户要求停止验证；恢复后已完成独立源码审查及15main加两项补验，具名报告见本节末尾。新增派发前取消排空、LocalFile末端fetch恢复及publication后重入取消已有独立实证；Remote retain故障已有后继独立实证；Worker运行中取消与完整application宿主仍未验，不能称全部运行合同闭合。
 
-当前实际链为NativeReadPlanningApplication::compile→lower_native_rdd_execution→原selector→CompiledQuery→NetworkCoordinator持有的cspark::DAGScheduler。CompiledQuery通过native_job附件携带真实RDD导出的source Stage映射和不可变provenance，不保留完整RDD图；query-owned NativeJobExecution在原DAG的准备/派发与发布边界接入源Stage/ResultStage/ShuffleMapStage/ActiveJob登记和清理。现DAG仍是唯一Stage推进/Attempt/恢复权威，该适配不等于完整Spark DAGScheduler应用宿主已经移植，也不建立第二份物化或输出权威。
+当前实际链为NativeReadPlanningApplication::compile→lower_native_rdd_execution→原selector→CompiledQuery→NetworkCoordinator持有的lemo::DAGScheduler。CompiledQuery通过native_job附件携带真实RDD导出的source Stage映射和不可变provenance，不保留完整RDD图；query-owned NativeJobExecution在原DAG的准备/派发与发布边界接入源Stage/ResultStage/ShuffleMapStage/ActiveJob登记和清理。现DAG仍是唯一Stage推进/Attempt/恢复权威，该适配不等于完整Spark DAGScheduler应用宿主已经移植，也不建立第二份物化或输出权威。
 
 关键差异是结果成功边界：现Coordinator在最后TaskSet选中manifest、OutputTracker commit且Stage Completed之后，还会prepare_result_files/download/retain；获取失败仍沿dag.output_lost补算。固定DAGScheduler.scala:1963–2000的Result完成则更新finished(outputId)，最后一项先cleanup/JobEnd再listener.taskSucceeded；3102–3109的map Job先listener.taskSucceeded(stats)后cleanup。这两种源通知顺序不能混用，manifest selected也不能直接当本项目Result Job已成功。候选方案保原Stage完成及输出权威，下载/retain成功还只表示已准备结果，只有原terminal publication围栏提交交付对象后才结算Result Job；receipt按原query/snapshot/Stage round/selected Attempt认证。listener在terminal_mutex外调用，其异常作为action/listener结果交付，不能撤销已发布execution结果或触发重算。固定源同样区分JobEnd与后续listener/JobWaiter resultHandler失败（DAGScheduler.scala:1993–2001、JobWaiter.scala:63–76）；本适配须明确保留哪一层错误，不吞异常，也不把它混为输出状态。发布后的消费故障继续归原结果服务，未发布的获取失败继续归原DAG恢复。
 
@@ -107,7 +107,7 @@ B不能造一个冒充原RDD的快照，不能仅补孤立登记helper，不能�
 <a id="event-loop"></a>
 ## EventLoop：源派发与 native 退出围栏
 
-[EventLoop<E>](../../modules/query/rdd/include/lemo/rdd/event_loop.hpp)对应固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`core/src/main/scala/org/apache/spark/util/EventLoop.scala`全文，测试依据`core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala`全文。保留util命名空间，归标准库`cspark_rdd`，不引入角色、DuckDB或第二份scheduler状态。已核读源实现与测试，未运行JVM suite。
+[EventLoop<E>](../../modules/query/rdd/include/lemo/rdd/event_loop.hpp)对应固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`core/src/main/scala/org/apache/spark/util/EventLoop.scala`全文，测试依据`core/src/test/scala/org/apache/spark/util/EventLoopSuite.scala`全文。保留util命名空间，归标准库`lemo_rdd`，不引入角色、DuckDB或第二份scheduler状态。已核读源实现与测试，未运行JVM suite。
 
 | 源职责 | C++合同与必要适配 |
 |---|---|
@@ -168,7 +168,7 @@ B不能造一个冒充原RDD的快照，不能仅补孤立登记helper，不能�
 <a id="stage-core"></a>
 ## 永久Stage节点、StageInfo工厂与attempt
 
-固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核读Stage、ResultStage、ShuffleMapStage、ActiveJob、JobListener、StageInfo全文及MapOutputTracker.scala:956–971，结合本页已有DAGSchedulerSuite的skipped/null-metrics、缺失分区与正常cleanup原文。实现归标准库`cspark_scheduler_core`，仍只依赖`cspark_rdd`；不引用旧master或DuckDB执行库。
+固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核读Stage、ResultStage、ShuffleMapStage、ActiveJob、JobListener、StageInfo全文及MapOutputTracker.scala:956–971，结合本页已有DAGSchedulerSuite的skipped/null-metrics、缺失分区与正常cleanup原文。实现归标准库`lemo_scheduler_core`，仍只依赖`lemo_rdd`；不引用旧master或DuckDB执行库。
 
 | 永久接口 | 已接机制与尚未接入边界 |
 |---|---|
@@ -183,7 +183,7 @@ B不能造一个冒充原RDD的快照，不能仅补孤立登记helper，不能�
 
 Spark根pom固定Scala 2.13.16。实际核读该版本[官方Constructors.scala:714–775](https://github.com/scala/scala/blob/v2.13.16/src/compiler/scala/tools/nsc/transform/Constructors.scala#L714-L775)：参数字段先于super调用初始化，因此正常ShuffleMapStage的**初始**StageInfo已有shuffle ID，不能按C++基类RTTI观察把它写成None。C++在基类构造中看不到完整派生类型；本实现将同一实际shuffleDep作为只用于构造的参数传入私有from_stage_impl，在源相同的RDDInfo求值之后读取shuffleId。构造后公开工厂仍按真实具体类型匹配，未新增可变kind或第二份shuffle身份。固定编译器源及SHA256保留于本任务source证据；这是源码静态机制核对，没有执行Scala或检查Spark bytecode。
 
-源类整体是Spark内部可见。C++将ResultStage/ShuffleMapStage回链写方法收为未来`cspark::scheduler::DAGScheduler`友元私有入口；当前没有可调用它们的生产宿主，旧master同名类也不是该友元。节点可持真实单向Job.finalStage，生产双向登记须随[既定正常/终态清理](#runtime-job-lifetime)同批接入，不能仅暴露add/set就启用半成品运行图。map job列表保留头插/重复项，remove按原对象删所有同对象项；getter返回拥有引用的列表快照。native容器沿既有元数据采用拥有的快照/标准容器，不承诺JVM容器或Scala Product反射。
+源类整体是Spark内部可见。C++将ResultStage/ShuffleMapStage回链写方法收为未来`lemo::scheduler::DAGScheduler`友元私有入口；当前没有可调用它们的生产宿主，旧master同名类也不是该友元。节点可持真实单向Job.finalStage，生产双向登记须随[既定正常/终态清理](#runtime-job-lifetime)同批接入，不能仅暴露add/set就启用半成品运行图。map job列表保留头插/重复项，remove按原对象删所有同对象项；getter返回拥有引用的列表快照。native容器沿既有元数据采用拥有的快照/标准容器，不承诺JVM容器或Scala Product反射。
 
 [stage_core_test](../../modules/query/rdd/tests/stage_core_test.cpp)验证非连续result分区[2,5]的output索引、真实ActiveJob域与初始状态、同jobId对象身份、map列表顺序/重复与移除、tracker None/Some(empty)/缺失域和pending独立、初始map shuffleId、Stage id相等、窄祖先求值/返回顺序、真实37项metrics注册、首次skip、注册失败和工厂失败的发布顺序、每attempt新对象及RDD不确定性。节点回链测试仅通过测试probe和RAII显式解除；不模拟DAGScheduler通知/取消/停服，也不声称已证明生产图回收。
 
@@ -416,7 +416,7 @@ Task.scala全文与TaskContext.scala:164-191、TaskContextSuite.scala:153-210/43
 | 原 TaskMetrics/accumulator 身份 | driver 的实际 metrics provider/注册元数据，之后由原 Task 结果消费者接纳 | 当前缺恢复/回传组合；Worker AttemptSummary 仍是独立诊断，不伪装成 source TaskMetrics |
 | 当前取消、连接停止、执行退出 | AttemptReceipt 的取消 token、TaskRuntime、实际 DuckDBExecutor、原 execution_exited_locked | 全部本地复用；不增加 wire，不新增取消/终态 ledger |
 
-**本次已采用的 API 适配：同一个 TaskContext 显式区分 SourceTask 与 NativeExecution 身份域。** `TaskContext::domain()` 与 `native_execution_identity()` 提供身份域及只读四元投影；源域保留原 getter 合同，native 域中没有映射的 stage/partition/taskAttemptId、properties、metrics、cpus/resources getter 明确 Unsupported，不能填 0、空 metrics 或 EP 数字。原 source TaskContextImpl 的构造和消费者继续按 source 域工作；Worker 不构造一个假 source Task。Worker 通过同一个 TaskContextImpl 的 native 构造消费取消观察、TLS、资源/监听器生命周期子合同；内部 source 元数据为真实缺失的 optional，不构造零值 source Context。它不等于完整 Spark Task.run，`Task.run` 仍需其真实 source Task/metrics 宿主。NativeExecutionIdentity 定义在 task_context.hpp，仅含标准库值；Worker 逐字段投影本次规范请求身份，PRIVATE 依赖 cspark_rdd，rdd 不依赖 protocol/Worker/transport。
+**本次已采用的 API 适配：同一个 TaskContext 显式区分 SourceTask 与 NativeExecution 身份域。** `TaskContext::domain()` 与 `native_execution_identity()` 提供身份域及只读四元投影；源域保留原 getter 合同，native 域中没有映射的 stage/partition/taskAttemptId、properties、metrics、cpus/resources getter 明确 Unsupported，不能填 0、空 metrics 或 EP 数字。原 source TaskContextImpl 的构造和消费者继续按 source 域工作；Worker 不构造一个假 source Task。Worker 通过同一个 TaskContextImpl 的 native 构造消费取消观察、TLS、资源/监听器生命周期子合同；内部 source 元数据为真实缺失的 optional，不构造零值 source Context。它不等于完整 Spark Task.run，`Task.run` 仍需其真实 source Task/metrics 宿主。NativeExecutionIdentity 定义在 task_context.hpp，仅含标准库值；Worker 逐字段投影本次规范请求身份，PRIVATE 依赖 lemo_rdd，rdd 不依赖 protocol/Worker/transport。
 
 **现消费者的安全限制（不能据 NativeExecution 类型存在放行所有回调）。** 当前 `NativeBatchRDD::compute`（`modules/query/spark_task/src/native_rdd.cpp`）读取 partition_id 校验真实分区；`ShuffleWriteProcessor::create_metrics_reporter` 读取 task_metrics；`Task::collect_accumulator_updates` 读取 task_metrics，`Task::kill` 的不可中断日志读取 task_attempt_id；`SQLExecutionRDD::compute` 查询 local properties。上述 source 路径不能改用不完整 native Context。`NativeTaskIterator` 自身只依赖 create_resource_uninterruptibly/中断检查/完成监听器，但其现 NativeBatchRDD 调用方仍需 source partition，不能仅因 iterator 可用就声称整条 RDD 路径兼容。
 
@@ -453,7 +453,7 @@ sidecar 在本轮 scope/结束诊断期间拥有异常；execute 的 Context/TLS
 
 若要求 round、source provenance、properties 或 metrics 描述成为 Worker 运行依据，则它们必须进入 canonical 请求、snapshot、重放一致性和能力协商；当前 RemoteTask.log_context 及 sender-local hold 均不合适。优先扩展 RemoteTask 的执行封套/对应 Remote 能力，不把每次 Attempt 元数据放入 TaskComputationBase 或使同一 Stage 计算缓存失效；此选择可以避免改变 TaskSpec 计算版本，但**仍是新的版本化 wire 合同**，不是“无需协议变更”。TaskSpec 直接执行入口若同样要求这些信息，则必须明确其本地 host 参数或共同封套，不能只改 Remote。仅本轮失败日志附件不需要 wire；结构化远程附件需按失败协议单独协商。具体版本号由统一协议 owner 决定，不在本提案分配。
 
-**现封套实际入口与版本成本。** `modules/cluster/protocol/src/remote_task.cpp::write_remote_task` 按功能选择 CSPARK_REMOTE 文本版本（当前最高14），decoder 只接受明确列出的版本，尾部 finish 拒绝额外正文；`make_task_replay` 复用同一 canonical writer，不能只加普通 encode 而遗漏共享 computation/replay 路径。`modules/cluster/protocol_wire/src/worker_wire.cpp::remote_from_wire` 则从 Protobuf RemoteTask 的已知字段重建，`proto/values.proto::RemoteTask` 没有同等文本版本头。生产 `WorkerServer::SubmitTask` 经 protobuf::from_wire→handle(Submit)→make_task_replay→TaskRuntime.admit；SubmitDefinitionTask 的绑定和 broadcast metadata 复用也必须保留新增运行字段。新字段若只加 Protobuf schema，不能证明旧 Worker 会拒绝：旧 receiver 并无本次所需字段的语义校验。
+**现封套实际入口与版本成本。** `modules/cluster/protocol/src/remote_task.cpp::write_remote_task` 按功能选择 LEMO_REMOTE 文本版本（当前最高14），decoder 只接受明确列出的版本，尾部 finish 拒绝额外正文；`make_task_replay` 复用同一 canonical writer，不能只加普通 encode 而遗漏共享 computation/replay 路径。`modules/cluster/protocol_wire/src/worker_wire.cpp::remote_from_wire` 则从 Protobuf RemoteTask 的已知字段重建，`proto/values.proto::RemoteTask` 没有同等文本版本头。生产 `WorkerServer::SubmitTask` 经 protobuf::from_wire→handle(Submit)→make_task_replay→TaskRuntime.admit；SubmitDefinitionTask 的绑定和 broadcast metadata 复用也必须保留新增运行字段。新字段若只加 Protobuf schema，不能证明旧 Worker 会拒绝：旧 receiver 并无本次所需字段的语义校验。
 
 当前可复用的能力门禁是 WorkerInventory.remote_protocol（server 当前报告14）、TaskSetManager 派发的 protocol_ok、NetworkClient::submit 的 inventory 检查及 async/definition 提交同类检查。若采用额外 Context 元数据，建议沿此机制增加 Remote 封套版本/能力，在全部正式 sender 路径选 Worker/发送前拒绝旧能力，更新文本 decoder、Protobuf 转换、snapshot 和 canonical replay；不是复用14而悄悄改变其语义，也无需把独立执行元数据挤进 Task82 Sort computation。成本包含 proto/values.proto、worker_wire.cpp、worker/client.cpp、worker/server.cpp 以及 master 门禁，而不只是 remote_task.cpp。
 
@@ -461,7 +461,7 @@ sidecar 在本轮 scope/结束诊断期间拥有异常；execute 的 Context/TLS
 
 #### 实现文件、关闭条件与必要验证
 
-本次实现涉及 `include/cspark/rdd/task_context.hpp` / `modules/query/rdd/src/task_context.cpp` 的身份域、只读 EP identity/原 helper 与错误附件；`modules/cluster/worker/src/server.cpp` 的实际 scope/body/发布边界；原 TaskRuntime/token 与 task_execution 直接复用，未修改这两处实现。原 TaskRuntime 状态转换和 Task execution RAII 不因接 Context 重写。若选择 source-only 或启用额外元数据，再涉及 `modules/query/runtime/master/src/query/native_job.cpp`、`modules/query/runtime/master/src/scheduling/task_set_manager.cpp`、`modules/query/plan/src/typed_execution.cpp`、`include/cspark/protocol/remote_task.hpp` / `modules/cluster/protocol/src/remote_task.cpp`、`modules/cluster/protocol/src/task_replay.hpp`、`modules/cluster/protocol_wire/src/worker_wire.cpp`、构建组装的 `values.proto`、`modules/cluster/worker/src/client.cpp` 及既有 snapshot/协商入口。只有 source Task 真有生产 host 时才改 `modules/query/scheduler/src/task.cpp`；TaskMetrics 恢复/driver 接纳另需原 metrics owner 的真实消费者，首个 native scope 不宣称完成。
+本次实现涉及 `include/lemo/rdd/task_context.hpp` / `modules/query/rdd/src/task_context.cpp` 的身份域、只读 EP identity/原 helper 与错误附件；`modules/cluster/worker/src/server.cpp` 的实际 scope/body/发布边界；原 TaskRuntime/token 与 task_execution 直接复用，未修改这两处实现。原 TaskRuntime 状态转换和 Task execution RAII 不因接 Context 重写。若选择 source-only 或启用额外元数据，再涉及 `modules/query/runtime/master/src/query/native_job.cpp`、`modules/query/runtime/master/src/scheduling/task_set_manager.cpp`、`modules/query/plan/src/typed_execution.cpp`、`include/lemo/protocol/remote_task.hpp` / `modules/cluster/protocol/src/remote_task.cpp`、`modules/cluster/protocol/src/task_replay.hpp`、`modules/cluster/protocol_wire/src/worker_wire.cpp`、构建组装的 `values.proto`、`modules/cluster/worker/src/client.cpp` 及既有 snapshot/协商入口。只有 source Task 真有生产 host 时才改 `modules/query/scheduler/src/task.cpp`；TaskMetrics 恢复/driver 接纳另需原 metrics owner 的真实消费者，首个 native scope 不宣称完成。
 
 以下列出首包断言与复用边界；具体通过项见本节报告，未包含的扩展仍是后续验证计划：
 
@@ -540,7 +540,7 @@ metrics_system测试使用实际类、MetricRegistry及直接TaskContextImpl；�
 
 **状态：2026-11-22，原Task字段、kill/collectAccumulatorUpdates及非空TaskSet/事件接缝已迁入并通过本批四项聚焦；完整run与metrics恢复不可用。** 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读scheduler/Task.scala全文、TaskContext.scala运行/中断原语与TaskContextSuite.scala:430-478的成功/失败外部指标过滤、resultSize=0与spill=10断言。固定完整Git tree中未找到专名TaskSuite.scala，不据此推断无间接覆盖；kill的本批期望来自实际方法原文，未认证完整Executor预取消/线程实验。
 
-[Task](../../modules/query/scheduler/include/lemo/scheduler/task.hpp)与[实现](../../modules/query/scheduler/src/task.cpp)归原cspark_scheduler_core，直接复用TaskContext/TaskMetrics/Accumulator及TaskLocation，未链接Worker或引擎。C++抽象类擦除源Task[T]，run_task只定义不透明结果/租约槽，不是值编解码或计算框架；实际ShuffleMapTask/ResultTask执行仍须交给完整DuckDB Task。source stageId/stageAttemptId/partitionId/numPartitions、artifacts、localProperties、serializedTaskMetrics、job/app IDs、barrier、epoch=-1、Context、memory manager与反序列化计时字段均有永久位置。Properties/bytes保留原共享对象；Source特殊peer仍前置，未造JobArtifactSet、PluginContainer或内存管理器替身。
+[Task](../../modules/query/scheduler/include/lemo/scheduler/task.hpp)与[实现](../../modules/query/scheduler/src/task.cpp)归原lemo_scheduler_core，直接复用TaskContext/TaskMetrics/Accumulator及TaskLocation，未链接Worker或引擎。C++抽象类擦除源Task[T]，run_task只定义不透明结果/租约槽，不是值编解码或计算框架；实际ShuffleMapTask/ResultTask执行仍须交给完整DuckDB Task。source stageId/stageAttemptId/partitionId/numPartitions、artifacts、localProperties、serializedTaskMetrics、job/app IDs、barrier、epoch=-1、Context、memory manager与反序列化计时字段均有永久位置。Properties/bytes保留原共享对象；Source特殊peer仍前置，未造JobArtifactSet、PluginContainer或内存管理器替身。
 
 | 原合同 | 本批实现 | 明确边界 |
 |---|---|---|

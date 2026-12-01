@@ -87,7 +87,7 @@ template<class F> void rejects(Phase phase,const std::string &diagnostic,F actio
 struct Directory {
     fs::path path; bool success=false;
     Directory() {
-        auto text=(fs::temp_directory_path()/"cspark-range-rdd-ep-XXXXXX").string();
+        auto text=(fs::temp_directory_path()/"lemo-range-rdd-ep-XXXXXX").string();
         if(!mkdtemp(text.data())) throw std::runtime_error("Range fixture directory");path=text;
     }
     ~Directory() {

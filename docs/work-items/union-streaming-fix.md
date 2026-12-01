@@ -4,7 +4,7 @@
 
 ## 最小复现与根因
 
-固定官方 DuckDB v1.4.3 动态库和匹配头文件，不依赖 cspark 的独立 C++ 复现：两份 4/3 行 Parquet 组成 `(A UNION ALL B) UNION ALL (A UNION ALL B)`，应为 14 行。默认插入顺序保留 + 流式读取稳定仅 11 行，无错误；同形 SQL SendQuery 也只返回 11 行。左结合 SQL 为 14 行；关闭插入顺序保留或完整物化均为 14 行。重复五次结果一致。复现源码、编译产物及日志在本地 `runs/union-stream-debug/repro.cpp` / `repro.log`，不是生产运行入口。
+固定官方 DuckDB v1.4.3 动态库和匹配头文件，不依赖 lemo 的独立 C++ 复现：两份 4/3 行 Parquet 组成 `(A UNION ALL B) UNION ALL (A UNION ALL B)`，应为 14 行。默认插入顺序保留 + 流式读取稳定仅 11 行，无错误；同形 SQL SendQuery 也只返回 11 行。左结合 SQL 为 14 行；关闭插入顺序保留或完整物化均为 14 行。重复五次结果一致。复现源码、编译产物及日志在本地 `runs/union-stream-debug/repro.cpp` / `repro.log`，不是生产运行入口。
 
 固定版本源码：
 
@@ -13,7 +13,7 @@
 - [BatchedBufferedData](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/buffered_data/batched_buffered_data.cpp) 以单调 min_batch 移动缓冲，读取队列空时结束。
 - [PhysicalResultCollector::GetResultCollector](https://github.com/duckdb/duckdb/blob/v1.4.3/src/execution/operator/helper/physical_result_collector.cpp) 按顺序保留和 batch index 能力选择有序流式或普通流式收集器。
 
-源码推导：右侧嵌套 Union 中，祖先的最后赋值使批次编号与执行次序不一致，有序流式收集器可在尚有分支数据未交付时结束。对照实验锁定该路径，不是 cspark 丢失 Exchange 引用或重复次数。未修改、重编译 DuckDB，也不声称修复其通用 SQL API。
+源码推导：右侧嵌套 Union 中，祖先的最后赋值使批次编号与执行次序不一致，有序流式收集器可在尚有分支数据未交付时结束。对照实验锁定该路径，不是 lemo 丢失 Exchange 引用或重复次数。未修改、重编译 DuckDB，也不声称修复其通用 SQL API。
 
 ## 当前修复
 
@@ -45,4 +45,4 @@ RDD/分区计算承诺袋语义，没有隐式输入行序要求；显式 ORDER 
 
 ## 边界
 
-当前修复只作用于 cspark 原生计划执行，不覆盖历史 SQL 兼容入口的任意右嵌套 Union，不升级或修补固定 DuckDB 库。仍以 macOS ARM64 本机/回环验证为限，未新增 Linux、物理多机或容量/吞吐结论。Union 的输入行序不再被隐式保留，必须通过显式排序表达所需顺序。
+当前修复只作用于 lemo 原生计划执行，不覆盖历史 SQL 兼容入口的任意右嵌套 Union，不升级或修补固定 DuckDB 库。仍以 macOS ARM64 本机/回环验证为限，未新增 Linux、物理多机或容量/吞吐结论。Union 的输入行序不再被隐式保留，必须通过显式排序表达所需顺序。

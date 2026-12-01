@@ -4,7 +4,7 @@
  	idx_t data_page_size_limit = PrimitiveColumnWriter::MAX_UNCOMPRESSED_PAGE_SIZE;
  
  	bool enable_bloom_filters = true;
-+	bool cspark_write_statistics = true;
++	bool lemo_write_statistics = true;
  	//! What false positive rate are we willing to accept for bloom filters
  	double bloom_filter_false_positive_ratio = 0.01;
  
@@ -12,7 +12,7 @@
  	copy_options["data_page_size_limit"] = CopyOption(LogicalType::UBIGINT, CopyOptionMode::WRITE_ONLY);
  	copy_options["bloom_filter_false_positive_ratio"] = CopyOption(LogicalType::DOUBLE, CopyOptionMode::WRITE_ONLY);
  	copy_options["debug_use_openssl"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::READ_WRITE);
-+	copy_options["cspark_write_statistics"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
++	copy_options["lemo_write_statistics"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
  	copy_options["write_bloom_filter"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
  	copy_options["compression_level"] = CopyOption(LogicalType::BIGINT, CopyOptionMode::WRITE_ONLY);
  	copy_options["parquet_version"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
@@ -20,8 +20,8 @@
  				                      PrimitiveColumnWriter::MAX_UNCOMPRESSED_PAGE_SIZE);
  			}
  			bind_data->data_page_size_limit = val;
-+		} else if (option_name == "cspark_write_statistics") {
-+			bind_data->cspark_write_statistics = BooleanValue::Get(option_values[0].DefaultCastAs(LogicalType::BOOLEAN));
++		} else if (option_name == "lemo_write_statistics") {
++			bind_data->lemo_write_statistics = BooleanValue::Get(option_values[0].DefaultCastAs(LogicalType::BOOLEAN));
  		} else if (option_name == "write_bloom_filter") {
  			bind_data->enable_bloom_filters = BooleanValue::Get(option_values[0].DefaultCastAs(LogicalType::BOOLEAN));
  		} else if (option_name == "bloom_filter_false_positive_ratio") {
@@ -29,7 +29,7 @@
  	}
  	options.open_flags = flags;
  	global_state->writer = make_uniq<ParquetWriter>(context, fs, std::move(options), parquet_bind.kv_metadata);
-+	global_state->writer->cspark_write_statistics = parquet_bind.cspark_write_statistics;
++	global_state->writer->lemo_write_statistics = parquet_bind.lemo_write_statistics;
  	return std::move(global_state);
  }
  
@@ -37,8 +37,8 @@
  static void ParquetCopySerialize(Serializer &serializer, const FunctionData &bind_data_p,
                                   const CopyFunction &function) {
  	auto &bind_data = bind_data_p.Cast<ParquetWriteBindData>();
-+	if(!bind_data.cspark_write_statistics)throw NotImplementedException("diagnostic statistics option is not a serialized COPY contract");
- 	if (!bind_data.cspark_exact_string_statistics_column.empty()) {
++	if(!bind_data.lemo_write_statistics)throw NotImplementedException("diagnostic statistics option is not a serialized COPY contract");
+ 	if (!bind_data.lemo_exact_string_statistics_column.empty()) {
  		throw NotImplementedException("Exact Parquet string statistics are only supported by the native table writer");
  	}
  	serializer.WriteProperty(100, "sql_types", bind_data.sql_types);
@@ -133,7 +133,7 @@
  class ParquetWriter {
  public:
  	ParquetDiagnostic diagnostic;
-+	bool cspark_write_statistics = true;
++	bool lemo_write_statistics = true;
  	ParquetWriter(ClientContext &context, FileSystem &fs, ParquetWriterOptions &&options,
  	              const vector<pair<string, string>> &kv_metadata);
  	~ParquetWriter();
@@ -203,7 +203,7 @@
  	}
  
  	unique_ptr<ColumnWriterStatistics> InitializeStatsState() override {
-+		if (!writer.cspark_write_statistics) {
++		if (!writer.lemo_write_statistics) {
 +			return nullptr;
 +		}
  		auto stats = OP::template InitializeStats<SRC, TGT>();
@@ -280,7 +280,7 @@
  	}
  
 -	if (!state.stats_state) {
-+	if (!writer.cspark_write_statistics || !state.stats_state) {
++	if (!writer.lemo_write_statistics || !state.stats_state) {
  		return;
  	}
  	// a NULL ancestor counts as a NULL of this column, the children count it once as a parent NULL
@@ -289,7 +289,7 @@
  		}
  	}
 -	if (HasDictionary(state)) {
-+	if (writer.cspark_write_statistics && HasDictionary(state)) {
++	if (writer.lemo_write_statistics && HasDictionary(state)) {
  		column_chunk.meta_data.statistics.distinct_count = UnsafeNumericCast<int64_t>(DictionarySize(state));
  		column_chunk.meta_data.statistics.__isset.distinct_count = true;
  		column_chunk.meta_data.__isset.statistics = true;

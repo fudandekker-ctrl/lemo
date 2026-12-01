@@ -54,7 +54,7 @@ class MembershipWire(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await load.rpc(node, heartbeat('stale-registration')), 'reregister')
                     from grpc_transport import method_descriptor, message_class
                     descriptor = method_descriptor('Cluster', 'HeartbeatReport')
-                    operation = node['channel'].unary_unary('/cspark.wire.Cluster/HeartbeatReport',
+                    operation = node['channel'].unary_unary('/lemo.wire.Cluster/HeartbeatReport',
                         request_serializer=message_class(descriptor.input_type).SerializeToString,
                         response_deserializer=message_class(descriptor.output_type).FromString)
                     invalid = load.messages.HeartbeatReportRequest(worker_id=node['id'],

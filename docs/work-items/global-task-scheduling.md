@@ -1,6 +1,6 @@
 # 全局 TaskSet 调度与资源 offers
 
-Stage 事实已统一到 `DAGScheduler::Stage`：保留父依赖、合法任务集合、单调轮次、当前 TaskSet 和运行状态，删除 `StageExecutionState` 的第二份表及空日志外壳。提交继续检查依赖/任务子集，事件继续按轮次和 TaskSet 拒绝迟到结果；AQE 在输出安装前预检且仅修改从未执行的 Stage。对照固定 Spark 4.0.1 的 `Stage.makeNewStageAttempt`、DAGScheduler 的 `submitMissingTasks` / 旧 attempt FetchFailed 拒绝，以及 `DAGSchedulerSuite` 的 extremely late fetch failures、ignore late map task completions。采用 Stage 保存 attempt 身份、DAG 串行裁决的分工；cspark 继续严格拒绝旧轮次输出，不引入 Spark 对 determinate 旧成功输出的复用，也不新增恢复能力。本批只编译和静态检查，未运行项目或上游功能测试。
+Stage 事实已统一到 `DAGScheduler::Stage`：保留父依赖、合法任务集合、单调轮次、当前 TaskSet 和运行状态，删除 `StageExecutionState` 的第二份表及空日志外壳。提交继续检查依赖/任务子集，事件继续按轮次和 TaskSet 拒绝迟到结果；AQE 在输出安装前预检且仅修改从未执行的 Stage。对照固定 Spark 4.0.1 的 `Stage.makeNewStageAttempt`、DAGScheduler 的 `submitMissingTasks` / 旧 attempt FetchFailed 拒绝，以及 `DAGSchedulerSuite` 的 extremely late fetch failures、ignore late map task completions。采用 Stage 保存 attempt 身份、DAG 串行裁决的分工；lemo 继续严格拒绝旧轮次输出，不引入 Spark 对 determinate 旧成功输出的复用，也不新增恢复能力。本批只编译和静态检查，未运行项目或上游功能测试。
 
 
 当前入口已统一为共享 `TaskSchedulerImpl`：`TaskSchedulerQuery` 构造只对宿主开放，Coordinator 必须注入宿主，TaskSet 只走事件/有界工作池推进。独立轮询模式、同步准备/派发/验收和独立旧轮次退出分支已删除；现有调度预算、取消 DispatchFence、结果选择和未知终止预留语义保留。测试后端迁到同一宿主；本次只完成源码、受影响目标编译及静态检查，功能/故障回归尚未执行，不外推历史制品证据。
@@ -12,7 +12,7 @@ Stage 事实已统一到 `DAGScheduler::Stage`：保留父依赖、合法任务�
 
 固定参考 Apache Spark **4.0.1**，commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际读取官方固定源码及下列测试，没有执行 Spark 测试，也不声明完整 Spark 调度器已迁移。
 
-| Spark 源码 | 实际核对与采用 | cspark 适配 |
+| Spark 源码 | 实际核对与采用 | lemo 适配 |
 |---|---|---|
 | [TaskSchedulerImpl.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala)：resourceOffers、resourceOfferSingleTaskSet、statusUpdate、cleanupTaskState | 有序 TaskSet 消费共享 offers；Task ID 直接定位 TaskSet/Executor；终态清理索引 | 常驻 master 的全局宿主先推进状态，再按查询优先级/Stage ID 分配；完整 Attempt 身份索引当前任务及历史 |
 | [Pool.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/Pool.scala)、[SchedulingAlgorithm.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/SchedulingAlgorithm.scala)：getSortedTaskSetQueue、FIFOSchedulingAlgorithm | priority 后按 Stage ID 排序；先序消费资源，不逐 Task 重建前序证明 | Query 接纳 ticket 为 priority；查询内按 Stage ID 排序。FifoTaskQueue 只保存优先级、TaskSet 摘要和诊断 |
@@ -21,11 +21,11 @@ Stage 事实已统一到 `DAGScheduler::Stage`：保留父依赖、合法任务�
 | [DAGScheduler.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)：submitMissingTasks | 根据缺失分区集合生成任务；先序列化/广播公共 RDD 与计算函数，再为分区创建 Task；公共序列化失败则终止 Stage | 保留原缺失任务身份及集合查找；Master 用 Stage/计算变体 base 共享公共描述，Task 绑定独立分区值，细节归 [Task 协议](../reference/protocols/task.md)。保留完整 Worker 请求和独立接纳，不移植 Spark 广播对象或 JVM 闭包 |
 | [TaskSetManagerSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskSetManagerSuite.scala)、[TaskSchedulerImplSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) | 连续无位置偏好 offers、本地性等待，以及 SPARK-45527 高优先级先分配、剩余资源交较低优先级 TaskSet | 本项目测试覆盖反向上下文挂接、反向 Stage 提交、容量耗尽与释放、去重记账及既有取消/重试/失联路径；不迁移 GPU 或本地性策略 |
 
-Stage base 的失败/恢复边界另核对同一 commit 的 `DAGSchedulerSuite` 中 late / extremely late fetch failures、ignore late map task completions；这些用例要求迟到失败和完成不能越过当前 Stage Attempt。描述共享不改变 cspark 的原轮次、取消和注册围栏；仍未执行上游测试或验证万节点吞吐。
+Stage base 的失败/恢复边界另核对同一 commit 的 `DAGSchedulerSuite` 中 late / extremely late fetch failures、ignore late map task completions；这些用例要求迟到失败和完成不能越过当前 Stage Attempt。描述共享不改变 lemo 的原轮次、取消和注册围栏；仍未执行上游测试或验证万节点吞吐。
 
-托管提交的能力复用另对照同一 commit 的 `CoarseGrainedSchedulerBackend.DriverEndpoint`：`RegisterExecutor` 把已注册 endpoint、资源和 ResourceProfile 存入 ExecutorData，`launchTasks` 使用该记录直接发送 LaunchTask，断连/移除撤销原 Executor；读取 `CoarseGrainedSchedulerBackendSuite` 的注册事件、extra resources from executor 及 StatusUpdate 归还断言。采用注册阶段建信息、派发复用的分工；cspark 继续由独立 Registry 核验固定 Task/Remote 能力，保留 incarnation/registration、提交确认、取消与未知预留围栏，独立客户端继续探测。未执行上游测试，不声称移植 Spark 全套 Executor 生命周期或验证万节点吞吐。
+托管提交的能力复用另对照同一 commit 的 `CoarseGrainedSchedulerBackend.DriverEndpoint`：`RegisterExecutor` 把已注册 endpoint、资源和 ResourceProfile 存入 ExecutorData，`launchTasks` 使用该记录直接发送 LaunchTask，断连/移除撤销原 Executor；读取 `CoarseGrainedSchedulerBackendSuite` 的注册事件、extra resources from executor 及 StatusUpdate 归还断言。采用注册阶段建信息、派发复用的分工；lemo 继续由独立 Registry 核验固定 Task/Remote 能力，保留 incarnation/registration、提交确认、取消与未知预留围栏，独立客户端继续探测。未执行上游测试，不声称移植 Spark 全套 Executor 生命周期或验证万节点吞吐。
 
-主查询流水线保留串行 TaskSet/Attempt 状态权威，采用独立生产、预算控制的就绪集合和异步发送。复核同一固定 commit 的 `TaskSetManager` 调度锁、`prepareLaunchingTask`、`DAGScheduler.submitMissingTasks`，以及 `TaskSetManagerSuite` 的 SPARK-13931（zombie 不重交）与 SPARK-19868（状态就绪后才通知）断言。另读取 [Outbox.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/rpc/netty/Outbox.scala) 的 send/drainOutbox、异步连接、sendRpc 回调、stop/网络失败，以及 `NettyRpcEnvSuite` 的请求序列化、端点不存在和客户端超时测试。采用发送与回复等待分离、退出后拒绝新发送、失败交回状态所有者的语义；Spark Outbox 队列本身无此处的条目/字节预算，cspark 为共享 master 增加全局/Query/完整 Worker 注册关系预算，不移植 Netty/JVM 或宣称 Spark 有相同并行准备实现。未运行上游测试。预算与调度入口归 [master 设计](../design/master.md)。
+主查询流水线保留串行 TaskSet/Attempt 状态权威，采用独立生产、预算控制的就绪集合和异步发送。复核同一固定 commit 的 `TaskSetManager` 调度锁、`prepareLaunchingTask`、`DAGScheduler.submitMissingTasks`，以及 `TaskSetManagerSuite` 的 SPARK-13931（zombie 不重交）与 SPARK-19868（状态就绪后才通知）断言。另读取 [Outbox.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/rpc/netty/Outbox.scala) 的 send/drainOutbox、异步连接、sendRpc 回调、stop/网络失败，以及 `NettyRpcEnvSuite` 的请求序列化、端点不存在和客户端超时测试。采用发送与回复等待分离、退出后拒绝新发送、失败交回状态所有者的语义；Spark Outbox 队列本身无此处的条目/字节预算，lemo 为共享 master 增加全局/Query/完整 Worker 注册关系预算，不移植 Netty/JVM 或宣称 Spark 有相同并行准备实现。未运行上游测试。预算与调度入口归 [master 设计](../design/master.md)。
 
 `master_dispatch_pipeline` 使用1万个逻辑Worker、256个Task和32个受阻回执验证实际共享调度宿主；覆盖慢独立准备不预留、发送预算背压、其他Query继续推进、结果完整与资源回收；另检查条目/字节预算及取消中纯准备排空。真实 Coordinator 回调测试设置两路发送预算，验证阻塞发送、目标能力检查、能力拒绝及取消围栏。逻辑规模测试不代表1万台物理机器吞吐，候选构造与成员扫描仍需后续测量。
 
@@ -33,7 +33,7 @@ Stage base 的失败/恢复边界另核对同一 commit 的 `DAGSchedulerSuite` 
 
 ## 保留差异与失败边界
 
-- cspark 在一个常驻 master 中管理多查询和共享 Worker；Query ticket 取代 Spark Driver 内的作业优先级，Registry 保持唯一容量权威。
+- lemo 在一个常驻 master 中管理多查询和共享 Worker；Query ticket 取代 Spark Driver 内的作业优先级，Registry 保持唯一容量权威。
 - 不导入 JVM、Spark API、本地性、推测执行、Barrier、FAIR、动态分配或 master 重启恢复。
 - 不改变 Worker 线协议、Attempt 预算、输出验收、固定输入、Stage 轮次、表发布及取消裁决。后台操作仍使用固定身份和有界池，所有查询统一使用显式独立准备回调及预算控制的生产流水线；独立结果读取最多2路，有状态确认串行。
 - 派发未知及退休任务的终止未知仍保留预留；心跳活跃记录与预留去重。旧注册的状态、释放和选中输出不能作用于新代次。

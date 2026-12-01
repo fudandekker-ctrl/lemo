@@ -33,7 +33,7 @@ void real_parquet_range_contract() {
         std::filesystem::path path;
         bool success = false;
         Temporary() {
-            auto pattern = (std::filesystem::temp_directory_path() / "cspark-fixed-domain-XXXXXX").string();
+            auto pattern = (std::filesystem::temp_directory_path() / "lemo-fixed-domain-XXXXXX").string();
             if (!mkdtemp(pattern.data())) throw std::runtime_error("cannot create fixed-domain fixture directory");
             path = pattern;
         }

@@ -100,13 +100,13 @@ def main():
             rows,errors,_,_=client.query(sql);assert not errors,(sql,errors,(frontend/'postgres.log').read_text());return rows
         def empty_registry(timeout=6):
             deadline=time.monotonic()+timeout
-            while 'CSPARK_QUERIES 1 0' not in rpc(master,6,'LEMO_CLUSTER 1 diagnostics'):
+            while 'LEMO_QUERIES 1 0' not in rpc(master,6,'LEMO_CLUSTER 1 diagnostics'):
                 assert time.monotonic()<deadline;time.sleep(.02)
         query('SET lemo.query_result_batch_rows=1; SET lemo.query_result_batch_bytes=512')
         assert Counter(map(tuple,query('SELECT amount,key,label FROM business.lake')))==Counter([('10','1','你好'),('20','2','two'),(None,None,'null')])
         wire=query("SELECT pg_catalog.lemo_compile('SELECT SUM(amount) AS total FROM business.lake')")[0][0]
         composition=shlex.split(wire)[2]
-        assert wire.startswith('CSPARK_NATIVE_QUERY ') and composition.startswith('CSPARK_NATIVE_COMPOSITION '),wire
+        assert wire.startswith('LEMO_NATIVE_QUERY ') and composition.startswith('LEMO_NATIVE_COMPOSITION '),wire
         assert 'field 2 "amount"' in composition and 'field 3 "key"' in composition and 'field 4 "label"' in composition and first_uri in composition
         (root/'compiled-fixed.bound').write_text(wire)
         query('PREPARE fixed AS SELECT SUM(amount) AS total FROM business.lake');assert query('EXECUTE fixed')==[['30']]

@@ -302,7 +302,7 @@ std::vector<OutputFile> finish_native_storage(DuckDBExecutor &executor, const Ta
     const fs::path &staging_path, ShuffleDatabase &database, const Schema &schema,
     std::vector<std::string> *hashes, std::vector<MaterializedShuffleBlock> *blocks) {
     std::vector<uint64_t> counts(port.buckets);
-    executor.query("SELECT __cspark_bucket, count(*) FROM " + staging + ".payload GROUP BY 1",
+    executor.query("SELECT __lemo_bucket, count(*) FROM " + staging + ".payload GROUP BY 1",
         [&](duckdb_data_chunk raw) {
             auto &chunk = *reinterpret_cast<d::DataChunk *>(raw);
             for (d::idx_t row = 0; row < chunk.size(); ++row)
@@ -324,7 +324,7 @@ std::vector<OutputFile> finish_native_storage(DuckDBExecutor &executor, const Ta
             const auto local = temporary / name;
             ShuffleDatabase file(executor, local, staging + "_out");
             executor.query("CREATE TABLE " + staging + "_out.payload AS SELECT " + columns +
-                " FROM " + staging + ".payload WHERE __cspark_bucket = " + std::to_string(bucket));
+                " FROM " + staging + ".payload WHERE __lemo_bucket = " + std::to_string(bucket));
             file.seal();
             if (fs::exists(local.string() + ".wal")) throw std::runtime_error("native Shuffle output has an open WAL");
             auto receipt = fingerprint_local_file(local, [&] { executor.check_stopped(); });
@@ -385,7 +385,7 @@ d::unique_ptr<d::LogicalOperator> native_shuffle_copy(d::Connection &connection,
     copy->partition_columns={schema.size()};
     copy->write_empty_file=true;
     copy->return_type=d::CopyFunctionReturnType::WRITTEN_FILE_STATISTICS;
-    names.emplace_back("__cspark_shuffle_bucket");
+    names.emplace_back("__lemo_shuffle_bucket");
     copy->names=std::move(names);
     copy->expected_types=route->types;
     copy->AddChild(std::move(route));
@@ -399,7 +399,7 @@ std::vector<OutputFile> finish_native_shuffle_copy(DuckDBExecutor &executor, con
     const std::map<fs::path,std::pair<uint64_t,uint64_t>> &receipts,
     std::vector<std::string> *hashes, std::vector<MaterializedShuffleBlock> *blocks) {
     std::vector<std::vector<fs::path>> by_bucket(port.buckets);
-    constexpr std::string_view prefix="__cspark_shuffle_bucket=";
+    constexpr std::string_view prefix="__lemo_shuffle_bucket=";
     if (fs::exists(directory)) for (const auto &entry : fs::directory_iterator(directory)) {
         if (!fs::is_directory(entry.symlink_status())) throw std::runtime_error("invalid native COPY bucket directory");
         const auto name=entry.path().filename().string();
@@ -706,9 +706,9 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         if (keys.empty()) throw std::invalid_argument("missing native Shuffle keys");
         const auto index = d::TableIndex(highest_table_index(*root) + 1);
         auto route = d::make_uniq<LogicalShuffleRoute>(index, std::move(root), std::move(keys), port.buckets, false);
-        names.emplace_back("__cspark_bucket");
+        names.emplace_back("__lemo_bucket");
         return native_create_table_statement(connection,
-            "CREATE TABLE " + staging + ".payload AS SELECT * FROM lemo_native_write_source() ORDER BY __cspark_bucket",
+            "CREATE TABLE " + staging + ".payload AS SELECT * FROM lemo_native_write_source() ORDER BY __lemo_bucket",
             std::move(route), std::move(names));
     };
     std::map<fs::path,std::pair<uint64_t,uint64_t>> copy_receipts;

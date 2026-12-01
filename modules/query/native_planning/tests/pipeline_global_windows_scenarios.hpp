@@ -9,7 +9,7 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
         NativeQueryWindow sum;sum.function="sum";sum.type={TypeKind::Decimal,38,0};sum.arguments={test::query_column(q,1,"v")};sum.end=NativeWindowBoundary::UnboundedFollowing;
         // Both calls use the same full frame and the same evaluated input.
         q.native_blocks[0].windows={count,sum};
-        BoundExpression n{ExpressionKind::Scalar,{},true};n.name="__cspark_native_window";n.integer=1;
+        BoundExpression n{ExpressionKind::Scalar,{},true};n.name="__lemo_native_window";n.integer=1;
         auto total=n;total.integer=2;total.type={TypeKind::Decimal,38,0};
         BoundExpression total_cast{ExpressionKind::Cast,total.type,true};total_cast.children={std::make_shared<const BoundExpression>(total)};
         test::query_outputs(q,{{"k",test::query_column(q,1,"k")},{"n",std::make_shared<const BoundExpression>(n)},{"total",std::make_shared<const BoundExpression>(total_cast)}});
@@ -42,7 +42,7 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
             if(ordered)w.order={{test::query_column(q,1,"v"),true,true},{test::query_column(q,1,"k"),false,false}};
             if(name=="ntile"){w.type={TypeKind::Integer};w.arguments={integer_expression(3)};}
             q.native_blocks[0].windows.push_back(w);
-            BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=q.native_blocks[0].windows.size();
+            BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__lemo_native_window";ref.integer=q.native_blocks[0].windows.size();
             outputs.push_back({name,std::make_shared<const BoundExpression>(ref)});
             sql+=","+name+"("+(name=="ntile"?"3":"")+") OVER ("+(ordered?"ORDER BY v DESC NULLS FIRST,k ASC NULLS LAST":"")+")";
         }
@@ -86,7 +86,7 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
             w.start=NativeWindowBoundary::Preceding;w.start_offset=1;
             w.end=NativeWindowBoundary::Following;w.end_offset=1;
             q.native_blocks[0].windows.push_back(w);
-            BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=q.native_blocks[0].windows.size();
+            BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__lemo_native_window";ref.integer=q.native_blocks[0].windows.size();
             outputs.push_back({name,std::make_shared<const BoundExpression>(ref)});
             sql+=","+name+"() OVER (ORDER BY v ASC NULLS LAST ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)";
         }
@@ -106,7 +106,7 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
             w.end=NativeWindowBoundary::Following;w.end_offset=1;
             if(function=="lag" || function=="lead")w.arguments.push_back(integer_expression(2));
             q.native_blocks[0].windows={w};
-            BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=1;
+            BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__lemo_native_window";ref.integer=1;
             Expression value=std::make_shared<const BoundExpression>(ref);
             if(function=="sum") {
                 BoundExpression cast{ExpressionKind::Cast,w.type,true};cast.children={value};
@@ -128,7 +128,7 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
         w.start=suffix?NativeWindowBoundary::CurrentRow:NativeWindowBoundary::UnboundedPreceding;
         w.end=suffix?NativeWindowBoundary::UnboundedFollowing:NativeWindowBoundary::CurrentRow;
         q.native_blocks[0].windows={w};
-        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=1;
+        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__lemo_native_window";ref.integer=1;
         BoundExpression cast{ExpressionKind::Cast,w.type,true};cast.children={std::make_shared<const BoundExpression>(ref)};
         test::query_outputs(q,{{"k",test::query_column(q,1,"k")},{"w",std::make_shared<const BoundExpression>(cast)}});
         const auto input=source=="allnull"?"(VALUES (1::BIGINT,NULL::BIGINT),(2::BIGINT,NULL::BIGINT)) t(k,v)":left;
@@ -148,7 +148,7 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
                 w.start = NativeWindowBoundary::UnboundedPreceding;
                 w.end = NativeWindowBoundary::UnboundedFollowing;
                 q.native_blocks[0].windows = {w};
-                BoundExpression ref{ExpressionKind::Scalar,w.type,true}; ref.name = "__cspark_native_window"; ref.integer = 1;
+                BoundExpression ref{ExpressionKind::Scalar,w.type,true}; ref.name = "__lemo_native_window"; ref.integer = 1;
                 test::query_outputs(q,{{"k",test::query_column(q,1,"k")},{"w",std::make_shared<const BoundExpression>(ref)}});
                 const auto input = source == "allnull" ? "(VALUES (1::BIGINT,NULL::BIGINT),(2::BIGINT,NULL::BIGINT)) t(k,v)" : left;
                 auto built = build_native_physical_query(q,tables);
@@ -197,7 +197,7 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
         else w.end_offset=variant>=6?uint64_t(INT64_MAX):2;
         auto count=w;count.function="count";count.type={TypeKind::BigInt};
         q.native_blocks[0].windows={w,count};
-        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=1;
+        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__lemo_native_window";ref.integer=1;
         BoundExpression cast{ExpressionKind::Cast,w.type,true};cast.children={std::make_shared<const BoundExpression>(ref)};
         auto n=ref;n.integer=2;n.type={TypeKind::BigInt};
         test::query_outputs(q,{{"k",test::query_column(q,1,"k")},{"s",std::make_shared<const BoundExpression>(cast)},{"n",std::make_shared<const BoundExpression>(n)}});
@@ -227,7 +227,7 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
             auto call=w;call.function=function;
             if(function=="nth_value")call.arguments.push_back(test::query_column(q,1,"k"));
             q.native_blocks[0].windows.push_back(call);
-            BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=q.native_blocks[0].windows.size();
+            BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__lemo_native_window";ref.integer=q.native_blocks[0].windows.size();
             output.push_back({function,std::make_shared<const BoundExpression>(ref)});
             sql+=","+function+"(v"+(function=="nth_value"?",k":"")+") OVER (ORDER BY k,v "+frame+")";
         }
@@ -239,7 +239,7 @@ std::vector<Scenario> make_pipeline_global_windows_scenarios(const TableCatalog 
         NativeQueryWindow w;w.function="ntile";w.type={TypeKind::Integer};w.arguments={test::query_column(q,1,"k")};
         w.order={{test::query_column(q,1,"k"),false,false},{test::query_column(q,1,"v"),false,false}};
         q.native_blocks[0].windows={w};
-        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=1;
+        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__lemo_native_window";ref.integer=1;
         test::query_outputs(q,{{"k",test::query_column(q,1,"k")},{"n",std::make_shared<const BoundExpression>(ref)}});
         NativePlanningOptions options;if(variant==3)options.global_windows=false;
         if(variant==1)q.native_blocks[0].windows[0].arguments[0]=test::query_column(q,1,"v");
@@ -336,7 +336,7 @@ std::vector<Scenario> make_pipeline_global_window_halo_scenarios(const TableCata
             (w.exclusion==NativeWindowExclusion::CurrentRow?" EXCLUDE CURRENT ROW":w.exclusion==NativeWindowExclusion::Ties?" EXCLUDE TIES":"");
         q.native_blocks[0].windows={w};
         std::vector<BoundProjection> output{{"k",key}};
-        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=1;
+        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__lemo_native_window";ref.integer=1;
         output.push_back({"n",std::make_shared<const BoundExpression>(ref)});
         // k is constant within peers, so the oracle is deterministic even when
         // the payload contains duplicates and no secondary order is legal.
@@ -428,7 +428,7 @@ std::vector<Scenario> make_pipeline_global_window_tail_scenarios(const TableCata
         // distinct distributed strategies. Their public output order must survive.
         auto nth=w;nth.function="nth_value";nth.arguments={test::query_column(q,1,"k"),literal(2)};
         q.native_blocks[0].windows={w,nth};
-        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=1;
+        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__lemo_native_window";ref.integer=1;
         auto second=ref;second.integer=2;
         test::query_outputs(q,{{"k",test::query_column(q,1,"k")},{"n",std::make_shared<const BoundExpression>(ref)},
             {"v",std::make_shared<const BoundExpression>(second)}});
@@ -508,7 +508,7 @@ std::vector<Scenario> make_pipeline_global_window_state_frame_scenarios(const Ta
         q.native_blocks[0].windows={w};
         auto second=w;second.function=ordered?"avg":"count";second.type=ordered?DataType{TypeKind::Double}:DataType{TypeKind::BigInt};
         q.native_blocks[0].windows.push_back(second);
-        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__cspark_native_window";ref.integer=1;
+        BoundExpression ref{ExpressionKind::Scalar,w.type,true};ref.name="__lemo_native_window";ref.integer=1;
         Expression value=std::make_shared<const BoundExpression>(ref);
         if(!ordered) {
             // The annotation is the public result type, not SUM(BIGINT)'s

@@ -264,7 +264,7 @@ void verify_window_hash_reuse(TableCatalog tables,const fs::path &root,
             if(tuple)call.partitions.push_back(v);
             call.end=NativeWindowBoundary::UnboundedFollowing;
             query.native_blocks.front().windows={call};
-            BoundExpression ref{ExpressionKind::Scalar,{},true};ref.name="__cspark_native_window";ref.integer=1;
+            BoundExpression ref{ExpressionKind::Scalar,{},true};ref.name="__lemo_native_window";ref.integer=1;
             const auto n=std::make_shared<const BoundExpression>(ref);
             const auto projected=shape==1?arithmetic_expression(ExpressionKind::Add,k,integer_expression(1)):k;
             test::query_outputs(query,{{"alias_k",projected},{"v",v},{"n",n}});
@@ -1091,11 +1091,11 @@ void verify_variable_size_broadcast(const fs::path &root, WorkerServer &first,
     inner.output_schema = {{1,"k",{TypeKind::BigInt},true}};
     owner.inputs.resize(1); owner.joins = {{1,0,0,NativeJoinKind::Inner,{}}}; owner.join_root = 1;
     BoundExpression rhs{ExpressionKind::Scalar,{TypeKind::BigInt},true};
-    rhs.name = "__cspark_native_subquery_column"; rhs.integer = 1;
+    rhs.name = "__lemo_native_subquery_column"; rhs.integer = 1;
     owner.subqueries = {{NativeQuerySubqueryKind::Any,1,comparison_expression("=",
         test::query_column(query,1,"k"),std::make_shared<const BoundExpression>(rhs))}};
     BoundExpression reference{ExpressionKind::Scalar,{TypeKind::Boolean},true};
-    reference.name = "__cspark_native_subquery"; reference.integer = 1;
+    reference.name = "__lemo_native_subquery"; reference.integer = 1;
     owner.filter = std::make_shared<const BoundExpression>(reference);
     query.native_blocks = {inner,owner}; query.native_root = 2;
     PhysicalBuildOptions options;
@@ -1288,7 +1288,7 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
         rank.order = {{outer.projections[1].expression,true,false}};
         outer.windows = {rank};
         BoundExpression reference{ExpressionKind::Scalar,rank.type,true};
-        reference.name = "__cspark_native_window"; reference.integer = 1;
+        reference.name = "__lemo_native_window"; reference.integer = 1;
         outer.projections.push_back({"rk",std::make_shared<const BoundExpression>(reference)});
         outer.output_schema.push_back({3,"rk",rank.type,true});
         NativeQueryBlock filtered;

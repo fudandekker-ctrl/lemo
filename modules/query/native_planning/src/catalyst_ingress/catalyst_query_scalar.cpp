@@ -183,10 +183,10 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
     // Their PG markers carry provisional return types, not instructions
     // to change the DuckDB calculation or narrow the slot for consumers.
     const bool bound_slot=value->kind==ExpressionKind::Column ||
-        (value->kind==ExpressionKind::Scalar && (value->name=="__cspark_native_aggregate" ||
-            value->name=="__cspark_native_subquery_column" || value->name=="__cspark_native_subquery" ||
-            value->name=="__cspark_native_outer_ref" ||
-            (value->name=="__cspark_native_window" && aggregate_window_slots_.count(size_t(value->integer)))));
+        (value->kind==ExpressionKind::Scalar && (value->name=="__lemo_native_aggregate" ||
+            value->name=="__lemo_native_subquery_column" || value->name=="__lemo_native_subquery" ||
+            value->name=="__lemo_native_outer_ref" ||
+            (value->name=="__lemo_native_window" && aggregate_window_slots_.count(size_t(value->integer)))));
     if (!bound_slot) {
         const auto declared = decode_duckdb_type(value->type);
         // PG describes an integer SUM consumer as NUMERIC. Preserve the
@@ -220,7 +220,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
     consume_entries(1);
     auto access = execution::CurrentAccess::get();
     require(bool(value),"Catalyst ingress missing expression");
-    if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_subquery_column") {
+    if(value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_subquery_column") {
         require(value->children.empty() && value->integer>0 && uint64_t(value->integer)<=quantified_output_.size(),
             "Catalyst ingress quantified output slot has no actual RHS scope");
         const auto &attribute=quantified_output_[size_t(value->integer)-1];
@@ -228,7 +228,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             "Catalyst ingress quantified output slot escapes its RHS");
         return attribute;
     }
-    if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_outer_ref") {
+    if (value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_outer_ref") {
         require(query_ && value->children.size()==1 && value->integer>0,
             "Catalyst ingress outer reference has no lexical owner");
         auto ancestor=block_id_;
@@ -245,7 +245,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             return c::NodeFactory<c::OuterReference>::make(access,attribute);
         throw std::invalid_argument("Catalyst ingress outer reference escapes its lexical input scope");
     }
-    if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_subquery") {
+    if (value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_subquery") {
         require(query_ && value->integer>0 && uint64_t(value->integer)<=query_->native_blocks[block_id_-1].subqueries.size(),
             "Catalyst ingress subquery slot is outside its owner");
         const auto &descriptor=query_->native_blocks[block_id_-1].subqueries[size_t(value->integer)-1];
@@ -284,7 +284,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             if(!ordered_equality)break;
             auto slot=test->children[1];
             while(slot && slot->kind==ExpressionKind::Cast && slot->children.size()==1)slot=slot->children[0];
-            ordered_equality=slot && slot->kind==ExpressionKind::Scalar && slot->name=="__cspark_native_subquery_column" &&
+            ordered_equality=slot && slot->kind==ExpressionKind::Scalar && slot->name=="__lemo_native_subquery_column" &&
                 slot->integer==int64_t(i+1);
         }
         if(!ordered_equality) {
@@ -400,7 +400,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
                 test->name==(negate?"<>":"="),"Catalyst ingress requires IN/NOT IN quantified equality");
             auto slot=test->children[1];
             while(slot && slot->kind==ExpressionKind::Cast && slot->children.size()==1)slot=slot->children[0];
-            require(slot && slot->kind==ExpressionKind::Scalar && slot->name=="__cspark_native_subquery_column" &&
+            require(slot && slot->kind==ExpressionKind::Scalar && slot->name=="__lemo_native_subquery_column" &&
                 slot->integer==int64_t(i+1),"Catalyst ingress IN requires ordered quantified output slots");
             auto left=scalar(test->children[0],visible);
             auto right=rhs_builder.scalar(test->children[1],plan->output());
@@ -425,7 +425,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
             c::NodeFactory<c::InSubquery>::make(access,values,list));
         return negate?c::Expression::Ptr(c::NodeFactory<c::Not>::make(access,in)):c::Expression::Ptr(in);
     }
-    if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_series_value") {
+    if(value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_series_value") {
         require(query_ && block_id_ && query_->native_blocks[block_id_-1].project_set && value->integer>0 && uint64_t(value->integer)<=series_slots_.size() &&
             value->children.empty() && !value->relation_id && !value->column_id &&
             value->type==query_->native_blocks[block_id_-1].series_at(size_t(value->integer-1)).type,
@@ -433,7 +433,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         for(const auto &attribute:visible)if(attribute->expr_id()==series_slots_.at(size_t(value->integer-1))->expr_id())return attribute;
         throw std::invalid_argument("Catalyst ingress ProjectSet marker escapes its actual input scope");
     }
-    if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_window") {
+    if (value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_window") {
         require(value->children.empty() && !value->relation_id && !value->column_id && value->qualifier.empty() &&
             value->integer>0 && uint64_t(value->integer)<=window_slots_.size(),
             "Catalyst ingress window slot is outside its scope or has forged metadata");
@@ -446,7 +446,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         for (const auto &candidate:visible) if (candidate->expr_id()==attribute->expr_id()) return candidate;
         throw std::invalid_argument("Catalyst ingress window slot escapes its input scope");
     }
-    if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_grouping") {
+    if (value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_grouping") {
         const auto found = std::find_if(grouping_outputs_.begin(),grouping_outputs_.end(),[&](const auto &entry) {
             return same_group_descriptor(value,entry.first);
         });
@@ -467,7 +467,7 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
             c::NodeFactory<c::Cast>::make(access,result,d::LogicalType::INTEGER));
     }
-    if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_aggregate") {
+    if (value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_aggregate") {
         require(value->children.empty() && !value->relation_id && !value->column_id && value->integer>0 &&
             uint64_t(value->integer)<=aggregate_slots_.size(),"Catalyst ingress aggregate slot is outside its scope");
         const auto slot=size_t(value->integer);const auto &attribute=aggregate_slots_.at(slot-1);

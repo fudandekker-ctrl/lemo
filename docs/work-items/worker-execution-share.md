@@ -66,7 +66,7 @@ Q93三次SQL为.344232/.845345/.364701s，执行占比11.23%–23.70%，说明�
 
 ## 原始证据、实现与验证
 
-`CSPARK_QUERY_TRACE=1`只增加本地诊断，不绕过校验、不影响输出权威或恢复协议。
+`LEMO_QUERY_TRACE=1`只增加本地诊断，不绕过校验、不影响输出权威或恢复协议。
 每个Attempt在Worker session的`execution-traces/*.intervals`保存attempt/fetch/execute/
 pipeline/pipeline_consume实际起止。诊断失败不能改变任务结果；分析脚本拒绝缺失、
 不完整、重复Task、倒退区间或与原计数不符的样本。文件位于Task可回收目录外，

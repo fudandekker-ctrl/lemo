@@ -45,7 +45,7 @@ def hudi_read_records(table, label, expect_files):
     run([args.hudi, 'read', table, receipt])
     wire = Path(str(receipt) + '.wire')
     tokens = shlex.split(wire.read_text())
-    assert tokens[:2] == ['CSPARK_HUDI_READ', '2']
+    assert tokens[:2] == ['LEMO_HUDI_READ', '2']
     # Two schemas precede the file count, each with six tokens per column.
     offset = 2
     for _ in range(2):
@@ -69,7 +69,7 @@ def hudi_read_records(table, label, expect_files):
         # Poison legacy inputs: retirement must precede schema parsing or projected-file access.
         text += 'schema=invalid-schema\nscan.0=/missing/projected.parquet\nscan.sha.0=invalid\n'
         old.write_text(text)
-        Path(str(old) + '.wire').write_text('CSPARK_HUDI_READ 1 retained historical evidence\n')
+        Path(str(old) + '.wire').write_text('LEMO_HUDI_READ 1 retained historical evidence\n')
         before = digest(records)
         run([args.hudi, 'read', table, old], ok=False, contains='retired Hudi v1/projected read record')
         assert digest(records) == before, 'old record rejection changed historical files'

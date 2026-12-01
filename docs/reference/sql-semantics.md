@@ -15,7 +15,7 @@
 
 外连接的 ON 决定匹配，WHERE 在补 NULL 后过滤；不能把保留侧 ON 条件当作普通过滤。Join 换边后按来源身份识别保留侧。按补 NULL 侧字段分组时，跨 Join 桶的未匹配行可能属于同一 NULL 组，不能直接套用 INNER 的等价键分布证明。
 
-既有外连接源码依据为固定 DuckDB 2.0.0 的 `physical_hash_join.cpp`（空 build 与 full outer 未匹配行输出）、`plan_joinref.cpp`（RIGHT 换边）、`pushdown_left_join.cpp`、`pushdown_outer_join.cpp` 和 `empty_result_pullup.cpp`；相关测试为 `test_left_join_filter_pushdown.test`、`hash_join_residual_predicates.test`、`test_full_outer_join.test`、`test_right_outer.test` 与 `right_join_complex_null.test`。PG 17.4 的 `parse_clause.c::markRelsAsNulledBy`、`parse_relation.c::markNullableIfNeeded`、`primnodes.h` 和 `join.sql` 提供绑定及可空性依据。采用原生匹配、重复次数和补 NULL 约束，不在 cspark 新建 Join 内核；当前分布与完整域资格见[物理计划](../design/physical-plan.md)。此处归位既有源码依据，未重新审计或运行上游测试。
+既有外连接源码依据为固定 DuckDB 2.0.0 的 `physical_hash_join.cpp`（空 build 与 full outer 未匹配行输出）、`plan_joinref.cpp`（RIGHT 换边）、`pushdown_left_join.cpp`、`pushdown_outer_join.cpp` 和 `empty_result_pullup.cpp`；相关测试为 `test_left_join_filter_pushdown.test`、`hash_join_residual_predicates.test`、`test_full_outer_join.test`、`test_right_outer.test` 与 `right_join_complex_null.test`。PG 17.4 的 `parse_clause.c::markRelsAsNulledBy`、`parse_relation.c::markNullableIfNeeded`、`primnodes.h` 和 `join.sql` 提供绑定及可空性依据。采用原生匹配、重复次数和补 NULL 约束，不在 lemo 新建 Join 内核；当前分布与完整域资格见[物理计划](../design/physical-plan.md)。此处归位既有源码依据，未重新审计或运行上游测试。
 
 Mark/IN/NOT IN 保留右侧全局空/NULL 域与 SQL 三值逻辑；非等值外连接仍须完整匹配域。USING/NATURAL 沿 PG 合并列和列序，FULL 合并键保留 COALESCE。
 
@@ -131,7 +131,7 @@ PG 已解析的排序表达式不应在 master 中重新解释为列序号，参
 
 ## 集合次数与分组集合的源码依据
 
-固定 DuckDB 2.0.0 `plan_set_operation.cpp` 以全列 NOT DISTINCT 比较实现 INTERSECT/EXCEPT；ALL 借内部行号保留重复次数，分别为 min(left_count,right_count) 和 max(left_count-right_count,0)，DISTINCT 则形成全列等价类。`logical_set_operation.cpp`、`serialize_logical_operator.cpp` 和 `bind_setop_node.cpp` 保留运算种类、ALL、输出绑定与分支类型；`test/sql/setops/test_setops.test` 提供嵌套、重复及 NULL 反例。Spark v4.0.1 `Optimizer.scala` 的 ReplaceIntersectWithSemiJoin/ReplaceExceptWithAntiJoin 和 RewriteIntersectAll/RewriteExceptAll 作为语义对照，cspark 复用 DuckDB 本地实现，不迁入 Spark 的复制行改写或 JVM。
+固定 DuckDB 2.0.0 `plan_set_operation.cpp` 以全列 NOT DISTINCT 比较实现 INTERSECT/EXCEPT；ALL 借内部行号保留重复次数，分别为 min(left_count,right_count) 和 max(left_count-right_count,0)，DISTINCT 则形成全列等价类。`logical_set_operation.cpp`、`serialize_logical_operator.cpp` 和 `bind_setop_node.cpp` 保留运算种类、ALL、输出绑定与分支类型；`test/sql/setops/test_setops.test` 提供嵌套、重复及 NULL 反例。Spark v4.0.1 `Optimizer.scala` 的 ReplaceIntersectWithSemiJoin/ReplaceExceptWithAntiJoin 和 RewriteIntersectAll/RewriteExceptAll 作为语义对照，lemo 复用 DuckDB 本地实现，不迁入 Spark 的复制行改写或 JVM。
 
 分组集合按组表达式位置描述，外层空列表表示普通 GROUP BY，含一个空集合表示显式全局组；重复集合及 GROUPING 参数顺序/重复必须保留。GROUPING 位图取决于该集合省略的键，不取决于数据是否为 NULL；最右参数为最低位。builder 构造原生 GROUPING_FUNCTION，再适配公开 INTEGER，不以同名普通函数替代 Binder 入口。
 

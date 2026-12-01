@@ -43,7 +43,7 @@
   "hdfs_timeout_cause": "not established; timing variability remains",
   "diagnostic_environment_error": "First extra diagnostic omitted private PG environment and used default Python; rejected at PG frontend entry and not counted as validation",
   "source_and_binary_unchanged": true,
-  "cspark_sha256": "01c9198a0d734310c9f1acc55d8828330b7e9daa5822dcfb73c202704b5f22db",
+  "lemo_sha256": "01c9198a0d734310c9f1acc55d8828330b7e9daa5822dcfb73c202704b5f22db",
   "spark_reference": {
     "version": "v4.0.1",
     "file": "core/src/main/scala/org/apache/spark/MapOutputTracker.scala",

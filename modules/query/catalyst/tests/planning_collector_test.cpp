@@ -1,7 +1,7 @@
 // Standalone cppgc public-API consumption contract.
 // V8 12.4.254.21 / 8ab91836885699b9ef686c3a30df4778501ef7d1.
 // This checks the dependency and its owner-thread lifetime contract, not the
-// completeness of tracing in cspark's LogicalPlan/PhysicalPlan families.
+// completeness of tracing in lemo's LogicalPlan/PhysicalPlan families.
 #include <cppgc/allocation.h>
 #include <cppgc/default-platform.h>
 #include <cppgc/garbage-collected.h>
@@ -99,7 +99,7 @@ public:
         // Only registered Persistents remain; no unmanaged pointer can be used
         // after this collection. In particular, this is not called from a
         // callback which resumes access to an unrooted managed object.
-        heap_->ForceGarbageCollectionSlow("cspark dependency contract", "root release",
+        heap_->ForceGarbageCollectionSlow("lemo dependency contract", "root release",
             cppgc::Heap::StackState::kNoHeapPointers);
     }
     unsigned destroyed() const { return facts_.destroyed; }

@@ -229,7 +229,7 @@ struct ProofBuilder {
         outputs.emplace(ref, std::nullopt);
         try {
             std::ostringstream out;
-            out << "cspark-exchange-proof-1/duckdb-v2.0.0 " << unsigned(node.kind()) << ' ';
+            out << "lemo-exchange-proof-1/duckdb-v2.0.0 " << unsigned(node.kind()) << ' ';
             schema(out, node.outputs().front().columns); bounded(out);
             out << node.inputs().size() << ' ';
             for (const auto &input : node.inputs()) {

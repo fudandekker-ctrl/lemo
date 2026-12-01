@@ -20,7 +20,7 @@
 - [TransportClientFactorySuite](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/test/java/org/apache/spark/network/client/TransportClientFactorySuite.java)：串行/并发复用上限、不同服务隔离、失效连接不归还及关闭生命周期。
 - [TransportResponseHandler](https://github.com/apache/spark/blob/v4.0.1/common/network-common/src/main/java/org/apache/spark/network/client/TransportResponseHandler.java)：channelInactive/exceptionCaught 将未完成请求报告失败，不把断流当作成功响应。
 
-采用活动连接复用及断流失效原则，沿用 cspark 既有每 peer 4 条/32 peers 上限和 CSPARK_RPC_REUSE 1 协商。下载独占池连接，文件正文仍按 64 KiB 流式写出；只有完整接收、关闭并重命名目标后才归还。长度不符、取消、半帧及本地 IO 失败关闭连接，不隐式重发。旧 peer 未协商复用时仍单次连接。
+采用活动连接复用及断流失效原则，沿用 lemo 既有每 peer 4 条/32 peers 上限和 LEMO_RPC_REUSE 1 协商。下载独占池连接，文件正文仍按 64 KiB 流式写出；只有完整接收、关闭并重命名目标后才归还。长度不符、取消、半帧及本地 IO 失败关闭连接，不隐式重发。旧 peer 未协商复用时仍单次连接。
 
 差异：保留 C++/CSP1 单连接单在途请求和完整 Parquet 文件，不引入 Spark Netty/JVM、请求多路复用、chunk 协议或 Spark 自动重试。未检查/迁移 Spark 的完整 Shuffle Reader、调度和恢复机制。
 

@@ -114,7 +114,7 @@ template<class F> void rejects(F action) {
 struct Directory {
     fs::path path; bool success=false;
     Directory() {
-        auto text=(fs::temp_directory_path()/"cspark-native-aqe-rdd-ep-XXXXXX").string();
+        auto text=(fs::temp_directory_path()/"lemo-native-aqe-rdd-ep-XXXXXX").string();
         if(!mkdtemp(text.data())) throw std::runtime_error("AQE fixture directory");path=text;
     }
     ~Directory() {

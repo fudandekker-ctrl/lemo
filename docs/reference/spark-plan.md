@@ -328,9 +328,9 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | basicPhysicalOperators.scala：BaseSubqueryExec | 实际抽象节点 | name/child 及 child 的 output、partitioning、ordering 委托；具体 SubqueryExec future、格式化子查询排除与收集尚待移植 |
 | execution/subquery.scala：ExecSubqueryExpression | [subquery.hpp](../../modules/query/execution/include/lemo/execution/subquery.hpp) | 实际 PlanExpression<BaseSubqueryExec>、抽象 updateResult、hasSubquery；[物理 ScalarSubquery](#scalar-subquery-execution) 沿原生结果交接，不引入 Spark Any 值单元或 C++ 计算内核 |
 
-execute/doExecute 与 executeColumnar/doExecuteColumnar 保留两条源调用路径，数据元素适配为 DuckDB 原生 DataChunk 批次；row-based 是源规划能力标记，不增加 C++ 逐行解释器。[RDD[T] 元数据主类与检查点状态](rdd-core.md)已接入，SparkPlan 单向依赖 cspark_rdd；Broadcast<T>、WriterCommitMessage 和 WriteFilesSpec 仍为对应角色的前置声明，具体计算、序列化或 Worker 交接尚未实现。它们不是 PhysicalRDDGraph 的别名。RDD 元数据组合测试已有真实对象，但仍不能宣称已有分布式数据计算。
+execute/doExecute 与 executeColumnar/doExecuteColumnar 保留两条源调用路径，数据元素适配为 DuckDB 原生 DataChunk 批次；row-based 是源规划能力标记，不增加 C++ 逐行解释器。[RDD[T] 元数据主类与检查点状态](rdd-core.md)已接入，SparkPlan 单向依赖 lemo_rdd；Broadcast<T>、WriterCommitMessage 和 WriteFilesSpec 仍为对应角色的前置声明，具体计算、序列化或 Worker 交接尚未实现。它们不是 PhysicalRDDGraph 的别名。RDD 元数据组合测试已有真实对象，但仍不能宣称已有分布式数据计算。
 
-当前实现不依赖旧 planner、master/worker/executor 或 DuckDB 绑定服务。新库 cspark_spark_execution 单向依赖永久 cspark_catalyst_plans、cspark_catalyst_optimizer 与 cspark_rdd；optimizer 依赖 plans，后两层不反向依赖 execution。HashJoin 复用 source optimizer.BuildSide 的归属，不在物理层复制另一份构建侧身份。现有端口图与 PhysicalRDDGraph 继续属于旧执行链；移入新的 RDD/Task backend 前须逐项核对源机制。
+当前实现不依赖旧 planner、master/worker/executor 或 DuckDB 绑定服务。新库 lemo_spark_execution 单向依赖永久 lemo_catalyst_plans、lemo_catalyst_optimizer 与 lemo_rdd；optimizer 依赖 plans，后两层不反向依赖 execution。HashJoin 复用 source optimizer.BuildSide 的归属，不在物理层复制另一份构建侧身份。现有端口图与 PhysicalRDDGraph 继续属于旧执行链；移入新的 RDD/Task backend 前须逐项核对源机制。
 
 ## PlanExpression 的子类型遍历
 
@@ -347,7 +347,7 @@ SQLExecution 的 Session/配置作用域、SQLMetric 与命令完成结果当前
 
 ## Exchange 公共层与复用包装
 
-固定 `execution/exchange/Exchange.scala` 已核读全文；[exchange.hpp](../../modules/query/execution/include/lemo/execution/exchange/exchange.hpp)及[实现](../../modules/query/execution/src/exchange/exchange.cpp)按原分层实现 Exchange 与 ReusedExchangeExec，归 cspark_spark_execution。Exchange 是真实 UnaryExecNode，output 委托普通 child，节点 pattern 固定 EXCHANGE，解释包含 plan_id；具体 Shuffle/Broadcast 子类仍未迁入。
+固定 `execution/exchange/Exchange.scala` 已核读全文；[exchange.hpp](../../modules/query/execution/include/lemo/execution/exchange/exchange.hpp)及[实现](../../modules/query/execution/src/exchange/exchange.cpp)按原分层实现 Exchange 与 ReusedExchangeExec，归 lemo_spark_execution。Exchange 是真实 UnaryExecNode，output 委托普通 child，节点 pattern 固定 EXCHANGE，解释包含 plan_id；具体 Shuffle/Broadcast 子类仍未迁入。
 
 ReusedExchangeExec 是真实 LeafExecNode：原始 Exchange 保存为构造字段而非普通 tree child，不递归复制或遍历它。output 保留调用方自己的属性；supportsColumnar 委托原 Exchange，canonicalized 直接返回原 Exchange 的 canonicalized。execute/executeColumnar/executeBroadcast 委托原 Exchange 的对应正式入口，继续使用原准备/等待/拒绝 canonicalized/独立 LazyTry 缓存；没有新增数据副本、单 task 执行器或物化边界。SparkPlan 增加 execute_broadcast_value 作为已有 std::any 广播擦除值的受控委托入口，强类型 execute_broadcast<T> 仍检查消费类型，不引入新的广播数据格式。
 
@@ -362,7 +362,7 @@ updateAttr 的惰性 AttributeMap 按原 Exchange.output 与新 output 的位置
 
 ## BaseJoinExec 与 ShuffledJoin 规划合同
 
-固定 `execution/joins/BaseJoinExec.scala` 与 `ShuffledJoin.scala` 已核读全文；对应 [base_join_exec.hpp](../../modules/query/execution/include/lemo/execution/joins/base_join_exec.hpp)、[shuffled_join.hpp](../../modules/query/execution/include/lemo/execution/joins/shuffled_join.hpp)及 [BaseJoin 实现](../../modules/query/execution/src/joins/base_join_exec.cpp)、[ShuffledJoin 实现](../../modules/query/execution/src/joins/shuffled_join.cpp)，归 cspark_spark_execution。它们是实际 BinaryExecNode 抽象类，使用永久 JoinType、Expression/Attribute、Distribution/Partitioning；具体 SortMerge/Hash Join 与完整 DuckDB Task backend 尚未实现。
+固定 `execution/joins/BaseJoinExec.scala` 与 `ShuffledJoin.scala` 已核读全文；对应 [base_join_exec.hpp](../../modules/query/execution/include/lemo/execution/joins/base_join_exec.hpp)、[shuffled_join.hpp](../../modules/query/execution/include/lemo/execution/joins/shuffled_join.hpp)及 [BaseJoin 实现](../../modules/query/execution/src/joins/base_join_exec.cpp)、[ShuffledJoin 实现](../../modules/query/execution/src/joins/shuffled_join.cpp)，归 lemo_spark_execution。它们是实际 BinaryExecNode 抽象类，使用永久 JoinType、Expression/Attribute、Distribution/Partitioning；具体 SortMerge/Hash Join 与完整 DuckDB Task backend 尚未实现。
 
 | 固定源码合同 | 已移植行为 |
 |---|---|
@@ -381,7 +381,7 @@ updateAttr 的惰性 AttributeMap 按原 Exchange.output 与新 output 的位置
 
 ## ValidateRequirements：物理要求的实际校验
 
-固定 `execution/exchange/ValidateRequirements.scala` 与 `execution/exchange/ValidateRequirementsSuite.scala` 已核读全文，对应 [校验入口](../../modules/query/execution/include/lemo/execution/exchange/validate_requirements.hpp)及 [实现](../../modules/query/execution/src/exchange/validate_requirements.cpp)，归 cspark_spark_execution。它消费真实 SparkPlan 的 requiredChildDistribution/Ordering、child outputPartitioning/Ordering 及永久 ShuffleSpec；不会改写计划、插入 Exchange/Sort、调整分区数或创建 Task。
+固定 `execution/exchange/ValidateRequirements.scala` 与 `execution/exchange/ValidateRequirementsSuite.scala` 已核读全文，对应 [校验入口](../../modules/query/execution/include/lemo/execution/exchange/validate_requirements.hpp)及 [实现](../../modules/query/execution/src/exchange/validate_requirements.cpp)，归 lemo_spark_execution。它消费真实 SparkPlan 的 requiredChildDistribution/Ordering、child outputPartitioning/Ordering 及永久 ShuffleSpec；不会改写计划、插入 Exchange/Sort、调整分区数或创建 Task。
 
 执行顺序保留固定源码：先按普通 children 自底向上短路校验；孩子全部通过后，读取当前节点两组 required 数组并断言长度与 children 一致；逐侧先检查分布，再检查 orderingSatisfies。单侧条件全部满足，且有多个孩子、所有孩子的要求都是 ClusteredDistribution 时，才为每侧创建 ShuffleSpec，并检查每个 tail spec 对首 spec 的 isCompatibleWith。不能用各侧满足分布、同样分区数或相同 hash 类型代替共分区兼容。混合要求列表不进入这个全孩子共分区分支，与 EnsureRequirements 中选择 clustered 子集的准备逻辑是两个不同合同，不能混为一谈。
 
@@ -392,7 +392,7 @@ validate(plan, requiredDistribution) 先完整执行普通树校验，通过后�
 
 ## 物理单输入节点的别名与属性传播
 
-固定 `execution/AliasAwareOutputExpression.scala` 已核读全文；[alias_aware_output_expression.hpp](../../modules/query/execution/include/lemo/execution/alias_aware_output_expression.hpp)移植 PartitioningPreservingUnaryExecNode 与 OrderPreservingUnaryExecNode，归 cspark_spark_execution。它复用既有 Catalyst AliasAwareOutputExpression/AliasAwareQueryOutputOrdering、真实 Expression/Attribute/ExprId 与 Partitioning；没有另一份别名模型或逐值执行器。
+固定 `execution/AliasAwareOutputExpression.scala` 已核读全文；[alias_aware_output_expression.hpp](../../modules/query/execution/include/lemo/execution/alias_aware_output_expression.hpp)移植 PartitioningPreservingUnaryExecNode 与 OrderPreservingUnaryExecNode，归 lemo_spark_execution。它复用既有 Catalyst AliasAwareOutputExpression/AliasAwareQueryOutputOrdering、真实 Expression/Attribute/ExprId 与 Partitioning；没有另一份别名模型或逐值执行器。
 
 outputPartitioning 保持源分支：有别名时递归展平 child 的 PartitioningCollection，逐个 Expression 型分区进行惰性 projectExpression，按 canonicalized 表达式在该原始分区内去重，再按 aliasCandidateLimit 截断，所有分区合并后的总数另受同一上限约束；非 Expression 候选也计入总数并保持原序。去重集合对每个原始分区重新创建，不能把不同来源候选额外合并。没有别名时按 outputExpressions.toAttribute 构建 outputSet，只保留引用全部可见的表达式分区和所有非表达式分区，不施加候选上限。两条路径均先展平嵌套集合；没有候选时返回 UnknownPartitioning(child.numPartitions)，一个候选直接返回，多个候选返回 PartitioningCollection。失去保证不会改变原并行宽度或创建 Gather。
 
@@ -423,7 +423,7 @@ Catalyst的[SupportsRead](../../modules/query/catalyst/include/lemo/catalyst/cat
 源码证据：固定 `V2ScanPartitioningAndOrdering.scala` 全文 SHA256 `80e963ffb2206ce5f2935278d85302cf40c1096bb1dbac7029c75f5dc8b5ab2e` 与 `TransformExpression.scala` 全文 SHA256 `6b94c5e725cc059070308d40fbf38d2cbb65ae6c693748fa4b9c3b7d0b6ed4d5` 已核 inventory；resolved `V2ExpressionUtils.scala:40–169` 迁入本规则帮助函数，unresolved/general-scalar/math 转换未迁。connector_expressions 仅本包 literal/field/sort/transform 相关段，parser/rewritable/DDL 家族未迁。固定 `BoundFunction.java` 及 DataSourceV2Relation 的 funCatalog 段已实读，不宣称重新核过各自 inventory 摘要；默认 canonicalName 仍每次生成 UUID。测试源码实读 `V2ExpressionUtilsSuite.scala` 全文的 SPARK-39313（已核 inventory），`KeyGroupedPartitioningSuite.scala:68–242` 的函数与 LP 属性主题（固定官方源码，本包未单核该项 inventory）；其后的物理 SPJ 场景未读，所有测试均未运行。未知报告的源 warning 尚未接日志，未新增日志框架。
 
 
-[spark_task/scan](../../modules/query/spark_task/include/lemo/spark_task/scan.hpp)在同Task Binder索引域绑定既有metadata proxy，按显式位置映射保列顺序/重复，交compile_native_task_region融合完整本地原生树。复用既有serialize/finalize/restore；路径和范围只在原PlanInput/Worker NativeFileInput，不放入计算payload、不另造codec或文件读取器。Worker原fixed-input读取仍由DuckDB完成。新增cspark_spark_task对纯cspark_duckdb_planning的依赖仅复用该接缝；execution公共层不依赖native/plan或服务角色。
+[spark_task/scan](../../modules/query/spark_task/include/lemo/spark_task/scan.hpp)在同Task Binder索引域绑定既有metadata proxy，按显式位置映射保列顺序/重复，交compile_native_task_region融合完整本地原生树。复用既有serialize/finalize/restore；路径和范围只在原PlanInput/Worker NativeFileInput，不放入计算payload、不另造codec或文件读取器。Worker原fixed-input读取仍由DuckDB完成。新增lemo_spark_task对纯lemo_duckdb_planning的依赖仅复用该接缝；execution公共层不依赖native/plan或服务角色。
 
 历史 ec00d62b 快照的固定依据实际核读Spark4.0.1的SupportsRead/ScanBuilder/Scan/Batch/InputPartition、DataSourceV2Relation/ScanRelation、V2ScanRelationPushDown/PushDownUtils、DataSourceV2Strategy/BatchScanExec及DataSourceV2Suite相关读/裁剪/残余过滤场景；DataSourceV2StrategySuite的翻译检查不当整链读取证明。metadata代理的父子Binder共享索引核对固定DuckDB2.0.0 binder.cpp:55–62、248–249。新增三组专属测试、ingress、默认Planner、必要准备及模块边界共七项通过本批检查；固定快照ec00d62b的独立审查未发现可操作finding。首轮新helper头缺Connection声明而编译失败，修正并去除直接protocol头依赖后重验；不将首轮当产品断言失败。当前仍未宣称生产Session/Stage/Worker贯通。
 
@@ -437,7 +437,7 @@ Catalyst的[SupportsRead](../../modules/query/catalyst/include/lemo/catalyst/cat
 
 ## SparkStrategy、PlanLater 与 SparkPlanner 公共路径
 
-固定 SparkStrategies.scala 的 SparkStrategy、PlanLater 与 SparkStrategies.plan 入口，以及 SparkPlanner.scala 全文已核读；对应 [spark_strategies.hpp](../../modules/query/execution/include/lemo/execution/spark_strategies.hpp)、[实现](../../modules/query/execution/src/spark_strategies.cpp)、[spark_planner.hpp](../../modules/query/execution/include/lemo/execution/spark_planner.hpp)及 [公共钩子实现](../../modules/query/execution/src/spark_planner.cpp)，归 cspark_spark_execution。它们直接消费永久 GenericStrategy/QueryPlanner、LogicalPlan 与 SparkPlan，使用已有单次候选 Iterator，没有增加第二个规划器或旧 DuckDB 全局规划 fallback。
+固定 SparkStrategies.scala 的 SparkStrategy、PlanLater 与 SparkStrategies.plan 入口，以及 SparkPlanner.scala 全文已核读；对应 [spark_strategies.hpp](../../modules/query/execution/include/lemo/execution/spark_strategies.hpp)、[实现](../../modules/query/execution/src/spark_strategies.cpp)、[spark_planner.hpp](../../modules/query/execution/include/lemo/execution/spark_planner.hpp)及 [公共钩子实现](../../modules/query/execution/src/spark_planner.cpp)，归 lemo_spark_execution。它们直接消费永久 GenericStrategy/QueryPlanner、LogicalPlan 与 SparkPlan，使用已有单次候选 Iterator，没有增加第二个规划器或旧 DuckDB 全局规划 fallback。
 
 SparkStrategy.planLater 创建真实 PlanLater。PlanLater 是 LeafExecNode，其 plan 是 owned LP 构造字段，output 原样委托 LP；它没有普通物理孩子或表达式字段，不把 LP 当作 PlanExpression 子查询。案例相等/hash 包含 LP，两个相等占位仍有不同物理对象身份；复制保留 LP 字段而刷新物理 id/生命周期。源 doExecute 的“不支持执行”在 C++ 以明确 logic_error 表达，不能当作可执行单 task；列式/广播路径也沿源基础拒绝合同。
 
@@ -456,7 +456,7 @@ SparkPlanner现可由不可变`SparkPlannerSettings`、typed `SparkPlannerBacken
 
 ## HashJoin 公共规划合同
 
-固定 execution/joins/HashJoin.scala 的 output、outputPartitioning/Ordering、simpleStringWithNodeId、buildPlan/streamedPlan、buildKeys/streamedKeys 与 buildOutput/streamedOutput 段已实际核读；[hash_join.hpp](../../modules/query/execution/include/lemo/execution/joins/hash_join.hpp)按原职责接入实际 BaseJoinExec 家族。它复用 optimizer.BuildSide，因此 cspark_spark_execution 的长期单向依赖包含 cspark_catalyst_optimizer；没有反向边或第二份 BuildSide 模型。
+固定 execution/joins/HashJoin.scala 的 output、outputPartitioning/Ordering、simpleStringWithNodeId、buildPlan/streamedPlan、buildKeys/streamedKeys 与 buildOutput/streamedOutput 段已实际核读；[hash_join.hpp](../../modules/query/execution/include/lemo/execution/joins/hash_join.hpp)按原职责接入实际 BaseJoinExec 家族。它复用 optimizer.BuildSide，因此 lemo_spark_execution 的长期单向依赖包含 lemo_catalyst_optimizer；没有反向边或第二份 BuildSide 模型。
 
 output 按原 HashJoin 支持的 JoinType 保留左右逻辑列顺序并执行所需 root null extension；FullOuter 在通用 HashJoin 上拒绝，不把 ShuffledHashJoin 的独立支持提前扩大到通用基类。buildSide=BuildLeft 时，InnerLike/RightOuter 的分区与排序来自右侧；BuildRight 时 InnerLike/LeftOuter/LeftSingle/LeftSemi/LeftAnti/Existence 来自左侧；不支持的组合明确抛错。requiredChildDistribution 仍由具体 Broadcast/Shuffled 物理类提供，通用 HashJoin 不增加 AllTuples 或假定所有输入已共分区。解释继续显示 JoinType、BuildSide 和 operator id。
 
@@ -469,7 +469,7 @@ C++ 模板 HashJoin<PlanBase=BaseJoinExec> 表达源 trait 线性组合，可用
 <a id="aggregate-exec"></a>
 ## BaseAggregateExec 与 SortAggregateExec 规划合同
 
-固定 Spark 4.0.1 `execution/aggregate/BaseAggregateExec.scala`、`SortAggregateExec.scala` 已实际核读全文，并核对 `AggregateCodegenSupport.scala` 的继承及本地 codegen 责任。[BaseAggregateExec](../../modules/query/execution/include/lemo/execution/aggregate/base_aggregate_exec.hpp) 保留公共字段/方法、输出及 producedAttributes、输入 buffer 属性重绑定、分布要求和 toSortAggregate；[SortAggregateExec](../../modules/query/execution/include/lemo/execution/aggregate/sort_aggregate_exec.hpp)与[实现](../../modules/query/execution/src/aggregate/sort_aggregate_exec.cpp)保留对应构造字段、排序要求、别名感知分区/排序、表达式字段复制与结构身份。归 cspark_spark_execution；没有新增角色依赖、执行阶段、状态 codec 或数据通路。
+固定 Spark 4.0.1 `execution/aggregate/BaseAggregateExec.scala`、`SortAggregateExec.scala` 已实际核读全文，并核对 `AggregateCodegenSupport.scala` 的继承及本地 codegen 责任。[BaseAggregateExec](../../modules/query/execution/include/lemo/execution/aggregate/base_aggregate_exec.hpp) 保留公共字段/方法、输出及 producedAttributes、输入 buffer 属性重绑定、分布要求和 toSortAggregate；[SortAggregateExec](../../modules/query/execution/include/lemo/execution/aggregate/sort_aggregate_exec.hpp)与[实现](../../modules/query/execution/src/aggregate/sort_aggregate_exec.cpp)保留对应构造字段、排序要求、别名感知分区/排序、表达式字段复制与结构身份。归 lemo_spark_execution；没有新增角色依赖、执行阶段、状态 codec 或数据通路。
 
 | 固定机制 | 当前 C++ 对应与边界 |
 |---|---|
@@ -493,7 +493,7 @@ JVM AggregateCodegenSupport、SortBasedAggregationIterator、MutableProjection�
 <a id="agg-utils-batch"></a>
 ## AggUtils 批处理分阶段编排
 
-固定 Spark 4.0.1 `execution/aggregate/AggUtils.scala` 的 `planAggregateWithoutDistinct`、`planAggregateWithOneDistinct`、`mayRemoveAggFilters` 全文已实际核读。[接口](../../modules/query/execution/include/lemo/execution/aggregate/agg_utils.hpp)与[实现](../../modules/query/execution/src/aggregate/agg_utils.cpp)移植这两个批处理计划构造路径及 FILTER 分 mode 处理，归 cspark_spark_execution；使用永久 SparkPlan、AggregateFunction/AggregateExpression、NamedExpression/ExprId 和 canonicalization，不经过旧小型 LP 或 DuckDB 全局关系规划。
+固定 Spark 4.0.1 `execution/aggregate/AggUtils.scala` 的 `planAggregateWithoutDistinct`、`planAggregateWithOneDistinct`、`mayRemoveAggFilters` 全文已实际核读。[接口](../../modules/query/execution/include/lemo/execution/aggregate/agg_utils.hpp)与[实现](../../modules/query/execution/src/aggregate/agg_utils.cpp)移植这两个批处理计划构造路径及 FILTER 分 mode 处理，归 lemo_spark_execution；使用永久 SparkPlan、AggregateFunction/AggregateExpression、NamedExpression/ExprId 和 canonicalization，不经过旧小型 LP 或 DuckDB 全局关系规划。
 
 记 G 为 grouping attributes、D 为 normalized DISTINCT attributes，N 为非 DISTINCT 函数。源码字段布局保持如下：
 
@@ -530,7 +530,7 @@ JVM AggregateCodegenSupport、SortBasedAggregationIterator、MutableProjection�
 <a id="native-aggregate-phase"></a>
 ## 原生聚合阶段编译
 
-[compile_native_aggregate_phase](../../modules/query/spark_task/include/lemo/spark_task/aggregate.hpp)及[实现](../../modules/query/spark_task/src/aggregate.cpp)消费已规划的 AggregateExecRequest 构造字段、原生 child 和整个 Task 分配的表索引，构造完整的原生 LogicalAggregate/Projection 树。源码归独立 cspark_spark_task，单向依赖 cspark_spark_execution 与 cspark_catalyst_duckdb；规划基础库不依赖该后端。该 helper 不新增另一种计划节点、数据 codec、调度阶段或全局规划权威，不在普通本地节点间强制物化。
+[compile_native_aggregate_phase](../../modules/query/spark_task/include/lemo/spark_task/aggregate.hpp)及[实现](../../modules/query/spark_task/src/aggregate.cpp)消费已规划的 AggregateExecRequest 构造字段、原生 child 和整个 Task 分配的表索引，构造完整的原生 LogicalAggregate/Projection 树。源码归独立 lemo_spark_task，单向依赖 lemo_spark_execution 与 lemo_catalyst_duckdb；规划基础库不依赖该后端。该 helper 不新增另一种计划节点、数据 codec、调度阶段或全局规划权威，不在普通本地节点间强制物化。
 
 实际核读固定 Spark 4.0.1 `AggregationIterator.scala` 全文以及 `SortAggregateExec.scala::doExecute`。保留 source mode 两族：仅 Partial/PartialMerge 或仅 Final/Complete，空函数列表合法；不能跨族混用。merge 输入属性按 BaseAggregateExec 替换 child 尾部 buffer 身份，实际状态列从 initialInputBufferOffset 按 merge 函数顺序读取；raw-update 函数不消耗这一 offset。原生 AggregateFunction 的每个 state 是一个完整引擎列，不能按 Spark 内部缓冲字段数解码。普通参数及 FILTER 通过永久 scalar compiler 绑定到原生 child，保留派生参数。
 
@@ -560,7 +560,7 @@ Project 保留 projectList/child 及 output=toAttribute，用与 SortAggregate �
 
 Sort 保存 sortOrder/global/child/testSpillFrequency。输出字段及分区不变，outputOrdering 为 sortOrder；global 的 requiredChildDistribution 是 OrderedDistribution，local 为 UnspecifiedDistribution。复制与表达式改写保留所有构造字段和具体表达式类型。JVM CodegenSupport/GeneratedPredicate、UnsafeExternalRowSorter/radix-prefix、指标和 spill/fallback 不迁为 C++计算；这些节点直接 RDD execute 仍明确要求完整 DuckDB Task backend，不能据永久描述宣称生产执行已接通。
 
-[compile_native_project/filter/sort](../../modules/query/spark_task/include/lemo/spark_task/unary.hpp)及[实现](../../modules/query/spark_task/src/unary.cpp)归 cspark_spark_task，消费上述节点和其精确 child 原生树，检查输入宽度/类型，复用永久标量编译及原生排序 key 绑定，生成连续 LogicalProjection/LogicalFilter/LogicalOrder。准备及执行依据固定 DuckDB v2.0.0 的 logical_projection.cpp、physical_projection.cpp、plan_projection.cpp / plan_filter.cpp / plan_order.cpp；内存与排序 spill 仍归引擎。普通节点间无强制导出、导入或物化。Project 表索引由 whole-Task 唯一分配者提供，helper 不自设分配器。
+[compile_native_project/filter/sort](../../modules/query/spark_task/include/lemo/spark_task/unary.hpp)及[实现](../../modules/query/spark_task/src/unary.cpp)归 lemo_spark_task，消费上述节点和其精确 child 原生树，检查输入宽度/类型，复用永久标量编译及原生排序 key 绑定，生成连续 LogicalProjection/LogicalFilter/LogicalOrder。准备及执行依据固定 DuckDB v2.0.0 的 logical_projection.cpp、physical_projection.cpp、plan_projection.cpp / plan_filter.cpp / plan_order.cpp；内存与排序 spill 仍归引擎。普通节点间无强制导出、导入或物化。Project 表索引由 whole-Task 唯一分配者提供，helper 不自设分配器。
 
 原生 Filter 仅保留 TRUE，FALSE/NULL 均过滤。Sort 在构造本地排序前检查 child 已满足声明的分布；不能在 Task 内补 Exchange 或把 global 偷换成单点排序。正数 testSpillFrequency 请求明确拒绝，不能把保存源字段当作 DuckDB 强制 spill 已实现。输入子树与物理 child 的真实对应关系、完整绑定环境、全局范围分区布局与跨 Task 排序仍是上游及 whole-Task builder 的合同。
 
@@ -571,7 +571,7 @@ Sort 保存 sortOrder/global/child/testSpillFrequency。输出字段及分区不
 
 ## 封闭 Task 区域编译
 
-[compile_native_task_region](../../modules/query/spark_task/include/lemo/spark_task/region.hpp)及[实现](../../modules/query/spark_task/src/region.cpp)在 cspark_spark_task 中消费永久 SparkPlan 及显式 Task 输入绑定，递归组合已移植的 Project/Filter/Sort/SortAggregate、[HashAggregate](#hash-aggregate-exec)、Expand 及[普通原生 Join](#native-shuffled-join)。它只构造一棵 DuckDB 原生树，不选择任务数/Exchange/Attempt，不执行用户 SQL、不搬运行数据、不在普通算子间添加导出导入/物化。其作用是后端 lowering，不能用作另一套 LP/PP 或全局关系规划入口。
+[compile_native_task_region](../../modules/query/spark_task/include/lemo/spark_task/region.hpp)及[实现](../../modules/query/spark_task/src/region.cpp)在 lemo_spark_task 中消费永久 SparkPlan 及显式 Task 输入绑定，递归组合已移植的 Project/Filter/Sort/SortAggregate、[HashAggregate](#hash-aggregate-exec)、Expand 及[普通原生 Join](#native-shuffled-join)。它只构造一棵 DuckDB 原生树，不选择任务数/Exchange/Attempt，不执行用户 SQL、不搬运行数据、不在普通算子间添加导出导入/物化。其作用是后端 lowering，不能用作另一套 LP/PP 或全局关系规划入口。
 
 输入边界由 Stage/Task 所有者按**物理对象身份**指定；provider 为扫描/Shuffle 输入构造新的原生子树，必须保留边界布局和已声明的分布/排序，不能作为未知算子的整段 SQL fallback。相等但不同实例不会误命中。重复绑定、未使用绑定、空 provider、布局/类型不符明确拒绝；PlanLater 无论是否有绑定都拒绝。未绑定的未知节点报告具体算子，不包单点区域。当前内部算子还支持 [Expand](#expand-basic-operators)，其余节点须按模块补齐。
 
@@ -697,7 +697,7 @@ Spark 4.0.1 原 ResolveGroupingAnalytics/ExpandExec 将分组集展开为 `(key,
 
 单键 ROLLUP/CUBE 接收真实 Catalyst Rollup/Cube 节点，先核验 raw grouping_sets 恰有一个单元、单元恰有一个字段，再调用原 `BaseGroupingSets::selected_group_by_exprs` 展开并核验结果为 `((key), ())`，复用同一必要原生语义适配。不在入口重新实现 rollup/cube 枚举，不在准入前展开多键 Cube 幂集；零字段、多分组单元、一个单元中的多字段及混合空单元均拒绝。现有 PG `expand_grouping_sets` 已将单键语法送为同一 NativeQuery 集合描述，因此不增加 wire 语法标记；本批用原始 Rollup/Cube 节点证明新增 Catalyst 入口，PG 文本到该描述的整链运行仍未验收。
 
-`GROUPING(key)` 仅允许引用该唯一实际分组列，在既定 `((key), ())` 两路分别 lowering 为 BIGINT 0/1；真实 NULL 键仍是普通分组的 0，总计为 1，不根据 key 的 NULL 值计算标志。原生 Grouping 节点类型沿 DuckDB 2.0.0 SelectBinder::BindGroupingFunction 的 BIGINT；不沿 Spark 的 TINYINT。NativeQuery 使用既有 `__cspark_native_grouping` INTEGER 描述，核验参数/分组上下文后先生成 BIGINT 分组标记槽，再用已绑定的 DuckDB BIGINT→INTEGER cast 保持 PG 输出合同，不修改 wire 或 PG 协议类型。read verifier 的通用已绑定 Cast 交接已由[原生 Cast owner](catalyst-expressions.md#bound-cast-admission)接续；此 GROUPING 入口仍只构造上述精确转换，不自行推导其它目标；Cast 现有 nullable 元数据仍保守为 true。错误列、多参数、其它分组集上下文继续拒绝。
+`GROUPING(key)` 仅允许引用该唯一实际分组列，在既定 `((key), ())` 两路分别 lowering 为 BIGINT 0/1；真实 NULL 键仍是普通分组的 0，总计为 1，不根据 key 的 NULL 值计算标志。原生 Grouping 节点类型沿 DuckDB 2.0.0 SelectBinder::BindGroupingFunction 的 BIGINT；不沿 Spark 的 TINYINT。NativeQuery 使用既有 `__lemo_native_grouping` INTEGER 描述，核验参数/分组上下文后先生成 BIGINT 分组标记槽，再用已绑定的 DuckDB BIGINT→INTEGER cast 保持 PG 输出合同，不修改 wire 或 PG 协议类型。read verifier 的通用已绑定 Cast 交接已由[原生 Cast owner](catalyst-expressions.md#bound-cast-admission)接续；此 GROUPING 入口仍只构造上述精确转换，不自行推导其它目标；Cast 现有 nullable 元数据仍保守为 true。错误列、多参数、其它分组集上下文继续拒绝。
 
 两路保留同一固定来源语义、输出顺序/ExprId/名称/metadata，并将 key 的总计 NULL 性传播至上层引用。原 Analyzer 继续处理重复来源/分支身份；Union 继承第一分支输出身份并合并 NULL 性。总计是全局 COUNT，不会把真实 NULL 键的分组与总计合并；无 GroupingID 输出时两行同为 NULL key 也保留 UNION ALL 的袋语义。两个普通聚合各走已有 Partial/Hash-or-Gather/Final；Union 的 Analyzer/Optimizer/QE/backend 接缝仅增加已认证普通 COUNT 结果分支，保持真实分区域及逐位置 schema。未新增算子类、Task 版本或中间行 codec。允许重复读取来源，不承诺共享扫描或性能收益。
 
@@ -743,7 +743,7 @@ EnsureRequirements 按固定 `232–290,314–374` 接入具体两类 Join 的�
 
 输入宽度/精确 native 类型、左右 ExprId 域和可见 table-index 冲突检查；key 必须是非空成对序列，类型/collation/annotations 一致且只引用自己的输入。类型不匹配要求前端 LP 完成原生转换/重绑，不生成 Gather。普通 equality 经现有 native comparison binder，包括 DuckDB PushCollation，再取其原生比较操作数形成 JoinCondition；不能只给原始字符串接一个裸 hash equality 而忽略 nocase。独立 helper 只检查两侧可见 table bindings；全部内部索引唯一性仍由封闭区域和输入 owner 保证。
 
-规划图迁移的 `native_join_rdd` 原夹具在 collector `d88922ce0` 出现段错误，系统 crash 栈定位 `compile_native_join_impl` 的 Expression Borrow 访问。`BaseJoinExec::left_keys/right_keys` 按值返回 vector，从临时 vector 的 `operator[]` 取得引用会在分号处悬垂；同函数从临时 condition optional 取引用也有相同生命周期问题。当前修复只在同 owner frame 保存两侧键列表及条件 Borrow 值，保原键顺序、ExprId/类型/引用域校验和 native 构造；未更改物理要求、分布或 Task 合同。重新核读固定 Spark `29434ea` 的 `ShuffledHashJoinExec.scala:34–42,113–126`（实际字段与 zipPartitions）、`JoinSuite.scala:48–54,222–250`（配对键/Join 结果）；C++ 仍沿本节既有 DuckDB 局部 Join 适配，不迁入 Spark 行计算。修复及夹具已在 collector `3edd57d7e` 通过三项原场景：`native_join_rdd`、`spark_native_join`、`native_read_planning`，实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261124-planning-graph-join-lifetime-r3/report.json`。原 `spark_native_join` 夹具完整迁移 Input 的 traced 属性/分区/排序、实际 HintHandler 与 JoinSelection backend 到 NodeFactory/Member，同 owner frame 执行；原43处check、24处expect、13处rejects文本计数及全部原字符串预期保留。随后同快照正式 PG `spark-read` 原场景整项通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261124-planning-graph-join-pg/report.json`），覆盖原Join的0A000拒绝与后续正常读；不能据此声称PG无hint Join生产支持或完整规划图族验收。首两轮回归因旧夹具构造及HintHandler const签名编译失败，报告保留，不记环境故障。作者自检未发现额外问题；依用户停止新增代理要求，本次新修复独立审查未执行，保留待审，不以自检替代。
+规划图迁移的 `native_join_rdd` 原夹具在 collector `d88922ce0` 出现段错误，系统 crash 栈定位 `compile_native_join_impl` 的 Expression Borrow 访问。`BaseJoinExec::left_keys/right_keys` 按值返回 vector，从临时 vector 的 `operator[]` 取得引用会在分号处悬垂；同函数从临时 condition optional 取引用也有相同生命周期问题。当前修复只在同 owner frame 保存两侧键列表及条件 Borrow 值，保原键顺序、ExprId/类型/引用域校验和 native 构造；未更改物理要求、分布或 Task 合同。重新核读固定 Spark `29434ea` 的 `ShuffledHashJoinExec.scala:34–42,113–126`（实际字段与 zipPartitions）、`JoinSuite.scala:48–54,222–250`（配对键/Join 结果）；C++ 仍沿本节既有 DuckDB 局部 Join 适配，不迁入 Spark 行计算。修复及夹具已在 collector `3edd57d7e` 通过三项原场景：`native_join_rdd`、`spark_native_join`、`native_read_planning`，实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261124-planning-graph-join-lifetime-r3/report.json`。原 `spark_native_join` 夹具完整迁移 Input 的 traced 属性/分区/排序、实际 HintHandler 与 JoinSelection backend 到 NodeFactory/Member，同 owner frame 执行；原43处check、24处expect、13处rejects文本计数及全部原字符串预期保留。随后同快照正式 PG `spark-read` 原场景整项通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/lemo/runs/test-runner/20261124-planning-graph-join-pg/report.json`），覆盖原Join的0A000拒绝与后续正常读；不能据此声称PG无hint Join生产支持或完整规划图族验收。首两轮回归因旧夹具构造及HintHandler const签名编译失败，报告保留，不记环境故障。作者自检未发现额外问题；依用户停止新增代理要求，本次新修复独立审查未执行，保留待审，不以自检替代。
 
 完整 ON 表达式作为 native arbitrary JoinCondition 保存，通过固定 DuckDB `LogicalComparisonJoin::CreateJoin(type,REGULAR,left,right,conditions)` 构造原生树；比较与 residual 都由引擎求值，外连接 FALSE/NULL 或单侧 ON 不成为 Join 后过滤。特别保留候选 pair 域：另一个 context-taking CreateJoin 重载会在 `plan_joinref.cpp:188–214` 按引用侧把单侧条件推到 child，且该处没有 volatility 门禁，会改变 volatile ON 的调用域。本适配复用原生 vector<JoinCondition> 重载 `242–342`，不调用该初始提取入口；但引擎后续 optimizer 也可能重新提取 ON，所以对原生 ExpressionBarrier::Required（CanThrow/IsVolatile/HasSubquery）的条件使用现有 native ExpressionBarrier 包裹，保留求值域，不关闭整个局部优化器或强制物化。已核读的 InnerJoin→CrossProduct 直接优化路径对 barrier 的保护链不能仅由局部静态判断确认，因此本节只登记下述实际执行证据，不宣称所有计划的 observable 求值次数闭合。该原生 barrier 的实现/相关下推入口已核读；不在 C++ 中实现谓词或复制一个 Join evaluator。Spark 相应 pair 内 condition 依据为 SMJ evaluator 与 HashJoin 的匹配分支。
 
@@ -906,7 +906,7 @@ hint 诊断复用既有 HintErrorHandler：hint-only 无可用 build side 时报
 <a id="query-execution"></a>
 ## QueryExecution：阶段权威与准备交接
 
-[永久接口](../../modules/query/execution/include/lemo/execution/query_execution.hpp)与[实现](../../modules/query/execution/src/query_execution.cpp)按固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `QueryExecution.scala:61–280,492–517,569–594,660–681` 接入阶段链。该类归既有 `cspark_spark_execution`，调用真实 Analyzer、Optimizer 和 SparkPlanner；不是旧 DuckDB 全局规划器的包装，也未切换生产入口。完整默认 Analyzer/Optimizer、默认物理准备及 RDD/backend 仍未完成。
+[永久接口](../../modules/query/execution/include/lemo/execution/query_execution.hpp)与[实现](../../modules/query/execution/src/query_execution.cpp)按固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `QueryExecution.scala:61–280,492–517,569–594,660–681` 接入阶段链。该类归既有 `lemo_spark_execution`，调用真实 Analyzer、Optimizer 和 SparkPlanner；不是旧 DuckDB 全局规划器的包装，也未切换生产入口。完整默认 Analyzer/Optimizer、默认物理准备及 RDD/backend 仍未完成。
 
 | 源码合同 | 当前C++交接 |
 |---|---|
@@ -1116,7 +1116,7 @@ QueryExecutionSession/NativeReadSessionOptions 向实际 V2Writes 提供受管 D
 
 ## 物理准备：Project、聚合替换与Sort清理
 
-[RemoveRedundantProjects](../../modules/query/execution/include/lemo/execution/remove_redundant_projects.hpp)、[ReplaceHashWithSortAgg](../../modules/query/execution/include/lemo/execution/replace_hash_with_sort_agg.hpp)及[RemoveRedundantSorts](../../modules/query/execution/include/lemo/execution/remove_redundant_sorts.hpp)归既有`cspark_spark_execution`；[实现](../../modules/query/execution/src/remove_redundant_projects.cpp)、[聚合替换实现](../../modules/query/execution/src/replace_hash_with_sort_agg.cpp)、[排序清理实现](../../modules/query/execution/src/remove_redundant_sorts.cpp)按固定Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的三个同名源文件迁入当前PP节点域。源QueryExecution.scala:531–563的相对位置为RemoveRedundantProjects→EnsureRequirements→InsertSortForLimitAndOffset→ReplaceHashWithSortAgg→RemoveRedundantSorts；当前测试只组合已具备的规则，未据此放行完整默认preparations。
+[RemoveRedundantProjects](../../modules/query/execution/include/lemo/execution/remove_redundant_projects.hpp)、[ReplaceHashWithSortAgg](../../modules/query/execution/include/lemo/execution/replace_hash_with_sort_agg.hpp)及[RemoveRedundantSorts](../../modules/query/execution/include/lemo/execution/remove_redundant_sorts.hpp)归既有`lemo_spark_execution`；[实现](../../modules/query/execution/src/remove_redundant_projects.cpp)、[聚合替换实现](../../modules/query/execution/src/replace_hash_with_sort_agg.cpp)、[排序清理实现](../../modules/query/execution/src/remove_redundant_sorts.cpp)按固定Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的三个同名源文件迁入当前PP节点域。源QueryExecution.scala:531–563的相对位置为RemoveRedundantProjects→EnsureRequirements→InsertSortForLimitAndOffset→ReplaceHashWithSortAgg→RemoveRedundantSorts；当前测试只组合已具备的规则，未据此放行完整默认preparations。
 
 | 原合同 | 当前实现与保护 |
 |---|---|
@@ -1144,7 +1144,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 <a id="reuse-exchange-and-subquery"></a>
 ## 主计划与子查询的统一复用
 
-固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`execution/reuse/ReuseExchangeAndSubquery.scala:38–76`与`basicPhysicalOperators.scala:901–916`分别对应[规则接口](../../modules/query/execution/include/lemo/execution/reuse/reuse_exchange_and_subquery.hpp)、[规则实现](../../modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp)及[ReusedSubqueryExec](../../modules/query/execution/include/lemo/execution/reused_subquery_exec.hpp)/[实现](../../modules/query/execution/src/reused_subquery_exec.cpp)，归既有cspark_spark_execution，不增加引擎/角色依赖。
+固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`execution/reuse/ReuseExchangeAndSubquery.scala:38–76`与`basicPhysicalOperators.scala:901–916`分别对应[规则接口](../../modules/query/execution/include/lemo/execution/reuse/reuse_exchange_and_subquery.hpp)、[规则实现](../../modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp)及[ReusedSubqueryExec](../../modules/query/execution/include/lemo/execution/reused_subquery_exec.hpp)/[实现](../../modules/query/execution/src/reused_subquery_exec.cpp)，归既有lemo_spark_execution，不增加引擎/角色依赖。
 
 | 源合同 | 本批采用与适配 |
 |---|---|
@@ -1405,7 +1405,7 @@ StatisticsOptions加入源SQLConf的histogram_enabled=false、histogram_num_bins
 
 ### Range显式分片的原生Task输入
 
-[compile_native_range](../../modules/query/spark_task/include/lemo/spark_task/range.hpp)与[实现](../../modules/query/spark_task/src/range.cpp)归cspark_spark_task；Stage/Task调用方必须指定partition id及共享index域内三个不同索引（DummyScan、参数Projection、输出Get）。沿RangeExec.partition_bounds取BigInt分片及饱和边界，不另选分区数；复用NativeTaskInputBinding接入完整Project/Filter/LocalLimit树，普通算子之间不导出或物化。未知schema、streaming、非法索引/切片数和全局空Range无Task路径明确拒绝。空片仍构造原生range，保持原分片集合。
+[compile_native_range](../../modules/query/spark_task/include/lemo/spark_task/range.hpp)与[实现](../../modules/query/spark_task/src/range.cpp)归lemo_spark_task；Stage/Task调用方必须指定partition id及共享index域内三个不同索引（DummyScan、参数Projection、输出Get）。沿RangeExec.partition_bounds取BigInt分片及饱和边界，不另选分区数；复用NativeTaskInputBinding接入完整Project/Filter/LocalLimit树，普通算子之间不导出或物化。未知schema、streaming、非法索引/切片数和全局空Range无Task路径明确拒绝。空片仍构造原生range，保持原分片集合。
 
 实际核读固定DuckDB2.0.0的range.cpp整数global/local init、in/out及cardinality：这些回调接受null bind_data；这里保留system.main.range的真实三BIGINT重载，不推广为通用表函数可省略绑定。原生LogicalGet设置一个BIGINT输出、column id 0、三BIGINT input_table_types及Projection(DummyScan)子树。常量只是分片参数，实际序列向量、批次、内存与执行均由DuckDB生成；不复用旧全局Planner、SQL或C++行生成器。
 
@@ -1425,7 +1425,7 @@ StatisticsOptions加入源SQLConf的histogram_enabled=false、histogram_num_bins
 规划图迁移分支已完整适配原spark_native_shuffle_output注册夹具：真实LP/Planner/Local数据走NodeFactory及受控Connection；native DuckDBPlan只捕获显式外部Root句柄，回调在owner frame借用实际Task/Scan，不保存Borrow，不改变TaskContext/RDD/Iterator/Writer权威。原25处check与全部字符串预期保持，三Task/四桶、空输出、callback/pull取消/失败、停止writer不发布收据、连接释放及同级已关闭输出不被删除均保原场景。未新建codec、Stage、协议或生产Worker PP依赖；collector3fe3b2921的剩余原生消费者四项记录四项构建及实际执行全部通过，保原三Task/四桶、空输出、callback/pull取消/失败、连接释放与同级输出隔离清理，未加全局PP到Worker；新独立审查未执行。
 
 
-该IT组合测试制品，**不修改Worker执行代码或生产入口**。Executor原生拉取接口的独立合同见[下一节](#native-query-stream)。仅测试制品组合cspark_spark_task、cspark_task_backend与既有cspark_worker/executor；Worker不因此消费全局PP、Analyzer或Optimizer。固定源依据为Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的ShuffleExchangeExec.prepareShuffleDependency及ShuffleWriteProcessor.write成功/失败关闭合同；本地适配实际读取Executor::query(DuckDBPlan)、region编译、DuckDBShuffleWriter及ParquetOutputWriter的native Hash/批次/关闭路径。没有移植JVM行序列化器。
+该IT组合测试制品，**不修改Worker执行代码或生产入口**。Executor原生拉取接口的独立合同见[下一节](#native-query-stream)。仅测试制品组合lemo_spark_task、lemo_task_backend与既有lemo_worker/executor；Worker不因此消费全局PP、Analyzer或Optimizer。固定源依据为Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的ShuffleExchangeExec.prepareShuffleDependency及ShuffleWriteProcessor.write成功/失败关闭合同；本地适配实际读取Executor::query(DuckDBPlan)、region编译、DuckDBShuffleWriter及ParquetOutputWriter的native Hash/批次/关闭路径。没有移植JVM行序列化器。
 
 | 交接场景 | 断言与能力边界 |
 |---|---|
@@ -1452,7 +1452,7 @@ StatisticsOptions加入源SQLConf的histogram_enabled=false、histogram_num_bins
 <a id="native-task-iterator"></a>
 ## 原生Task到标准Iterator及Task清理
 
-[NativeTaskIterator](../../modules/query/task_backend/include/lemo/task_backend/native_iterator.hpp)将完整DuckDBPlan接为Iterator<DataChunk>，归独立`cspark_task_backend`适配库，仅依赖cspark_rdd与cspark_executor。源码include与传递链接检查禁止其依赖全局LP/PP、Planner、master或Worker角色；Worker尚未安装该入口，不能因测试组合就声称生产Task已切换。
+[NativeTaskIterator](../../modules/query/task_backend/include/lemo/task_backend/native_iterator.hpp)将完整DuckDBPlan接为Iterator<DataChunk>，归独立`lemo_task_backend`适配库，仅依赖lemo_rdd与lemo_executor。源码include与传递链接检查禁止其依赖全局LP/PP、Planner、master或Worker角色；Worker尚未安装该入口，不能因测试组合就声称生产Task已切换。
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`对应为：DataSourceRDD.scala的PartitionIterator prepared-value协议（hasNext仅在无预备值时推进，next取走同一项、结束抛错）；InterruptibleIterator.scala全文的hasNext中断检查/next委托；TaskContextImpl.scala:317–340的createResourceUninterruptibly构造、注册完成回调、finally恢复并处理pending interruption。这里只移植本地计算reader的迭代/清理机制，不宣称DataSourceRDD全部扫描、metrics或分区逻辑已移植。JobCancellationSuite.scala:724–846的SPARK-50768打开/关闭oracle已核读；未运行JVM suite，未在固定tree找到专名DataSourceRDD suite。
 
@@ -1470,7 +1470,7 @@ open通过TaskContext的uninterruptible资源工厂创建cursor并注册关闭�
 
 固定Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/core/.../execution/SQLExecutionRDD.scala`全文、`QueryExecution.scala:252–254`、`SQLExecution.scala:39–42`已核读；对应专属suite未找到，实际核对ExecutorSideSQLConfSuite:120–130的SPARK-28939及QueryExecutionSuite原阶段/ready主题，不冒称JVM suite已运行。精确path/SHA256/Git blob。
 
-[永久接口](../../modules/query/execution/include/lemo/execution/sql_execution_rdd.hpp)/[实现](../../modules/query/execution/src/sql_execution_rdd.cpp)归既有cspark_spark_execution，复用RDD原父构造器、OneToOneDependency、SQLConf和TaskContext。元素角色沿现有SparkPlan.BatchRDD使用DuckDB DataChunk，替代JVM InternalRow；没有新行codec、计算器或数据物化。构造时复制getAllConfs显式值，保留独立的原public var sqlRDD引用；partitioner按源val捕获，get_partitions返回父分区描述。C++已有RDD的vector快照适配复制容器但共享原Partition对象，不重编号/缩减分区，不增加Gather/Shuffle/Stage。
+[永久接口](../../modules/query/execution/include/lemo/execution/sql_execution_rdd.hpp)/[实现](../../modules/query/execution/src/sql_execution_rdd.cpp)归既有lemo_spark_execution，复用RDD原父构造器、OneToOneDependency、SQLConf和TaskContext。元素角色沿现有SparkPlan.BatchRDD使用DuckDB DataChunk，替代JVM InternalRow；没有新行codec、计算器或数据物化。构造时复制getAllConfs显式值，保留独立的原public var sqlRDD引用；partitioner按源val捕获，get_partitions返回父分区描述。C++已有RDD的vector快照适配复制容器但共享原Partition对象，不重编号/缩减分区，不增加Gather/Shuffle/Stage。
 
 executorConf是普通lazy：首次需要时创建新SQLConf并逐项setConfString，只成功后发布；失败可重试，区别于QueryExecution.lazy_to_rdd的失败缓存。compute仅检查所传TaskContext的EXECUTION_ID_KEY是否缺失：缺失才with_existing_conf包装父iterator取得，empty string也算已存在，root ID不能代替execution ID；存在时直接沿父iterator。scope在取得iterator后即恢复，不覆盖其后has_next/next，也不替代TaskContext TLS安装。父iterator、缓存/checkpoint路径及失败按原RDD.iterator交接，不自行遍历、缓冲或修改输出批次。
 
@@ -1561,7 +1561,7 @@ DuckDB 固定 v2.0.0 源归档实读 `modules/query/execution/src/operator/join/
 
 `catalyst_optimizer_read` 增加 LeftOuter 已绑定逻辑域，`QueryExecution` 的 native-ready 同步接纳普通双输入 LeftOuter SHJ，保留非 skew 与递归子节点资格校验；`NativeJoinPlanningRDD` 和输入边界遍历保留普通双 Hash/同 family/同键序/同 reducer 的校验。`lower_native_rdd_execution` 从实际 SHJ 类型生成原有 `JoinSpec::Left`，复用既有 HashJoin codec、双 CoPartitioned 输入和同 Task 融合；没有新增 Stage、公共协议、数据 codec 或全局 Join 选型规则。既有输出映射在右列 nullable 改变时分配新物理 ValueId，不把可空结果复用成非空输入事实；左侧值身份及公开 ExprId 沿原合同保留。
 
-构建前置修正仅恢复名称迁移后的既有声明一致性：gRPC 配方使用实际的 `LEMO_GRPC_INSTALL/SOURCE`，PG 构建兼容目标/文件名恢复为独立的 `cspark_pg` / `cspark_pg.so`；物理节点目录宏与消费者对齐为 `LEMO_PHYSICAL_NODE`，33 个编号/spec/元数保持；ResultCursor/Worker client 的消息前置声明指向实际 `cspark::wire`，保留 `lemo::wire` 别名和原 Protobuf 包/字段。
+构建前置修正仅恢复名称迁移后的既有声明一致性：gRPC 配方使用实际的 `LEMO_GRPC_INSTALL/SOURCE`，PG 构建兼容目标/文件名恢复为独立的 `lemo_pg` / `lemo_pg.so`；物理节点目录宏与消费者对齐为 `LEMO_PHYSICAL_NODE`，33 个编号/spec/元数保持；ResultCursor/Worker client 的消息前置声明指向实际 `lemo::wire`，保留 `lemo::wire` 别名和原 Protobuf 包/字段。
 
 完整 C++/PG 产品构建仍有已记录的阻塞：`modules/frontend/postgres/src/pg/resident.c:317–324` 的 legacy 包装入口重复定义。Join 中间层与 PG 产品构建分别验证；此处保留原 PG 源码及该缺口，不宣称完整产品制品已准备完成，无 hint PG Join 验收仍待完成。
 

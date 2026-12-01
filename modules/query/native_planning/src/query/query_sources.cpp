@@ -36,7 +36,7 @@ d::unique_ptr<d::TableRef> logical_source(d::Connection &connection,uint32_t por
     const auto sources=connection.context->registered_state->Get<QuerySourceState>(query_sources_key);
     require(sources && sources->projections.count(port),"native query source not registered");
     const auto &projection=sources->projections.at(port);
-    const auto input_alias=d::Identifier("__cspark_source_input_"+std::to_string(port));
+    const auto input_alias=d::Identifier("__lemo_source_input_"+std::to_string(port));
     auto function=d::make_uniq<d::FunctionExpression>(d::Identifier(native_source_function(port)),
         d::vector<d::unique_ptr<d::ParsedExpression>>{});
     function->SetQualifiedName(d::QualifiedName("system","main",d::Identifier(native_source_function(port))));

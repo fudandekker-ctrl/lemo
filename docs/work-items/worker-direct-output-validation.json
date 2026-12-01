@@ -27,7 +27,7 @@
     "modules/cluster/worker/tests/worker_test.cpp"
   ],
   "production_source_and_binary_unchanged": true,
-  "cspark_sha256": "4e72d19f3604657a34d53e38744cd0ccbed9386c469fdebefe0a3ce7275edff5",
+  "lemo_sha256": "4e72d19f3604657a34d53e38744cd0ccbed9386c469fdebefe0a3ce7275edff5",
   "focused": {
     "passed": 4,
     "total": 4

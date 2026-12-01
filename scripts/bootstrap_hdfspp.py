@@ -20,7 +20,7 @@ def verified(root,destination,grpc_prefix=None,compiler=None):
   d=Path(destination);r=json.loads((d/'receipt.json').read_text())
   required={'install/lib/libhdfspp_static.a','install/include/hdfspp/hdfspp.h'}
   if compiler is None:
-   required.update({'install/bin/cspark_hdfspp_'+name for name in ['rpc','reader','connect']})
+   required.update({'install/bin/lemo_hdfspp_'+name for name in ['rpc','reader','connect']})
    required.add('install/python/datatransfer_pb2.py')
   return required <= set(r.get('outputs',{})) and r.get('platform')==[platform.system(),platform.machine()] and (grpc_prefix is None or r.get('grpc_prefix')==str(grpc_prefix)) and (compiler is None or r.get('compiler') == [str(compiler), sha(compiler)]) and r['source_sha256']==fingerprint(root,SOURCES) and r.get('boost_sha256')==fingerprint(d,['boost/include','boost/lib']) and bool(r.get('outputs')) and all((d/n).is_file() and sha(d/n)==h for n,h in r['outputs'].items())
  except (OSError,ValueError,KeyError):return False
@@ -61,7 +61,7 @@ def main():
   run('./bootstrap.sh','--with-libraries=date_time','--prefix='+str(boost_install),cwd=boost)
   run('./b2','-j'+str(a.jobs),'variant=release','link=static','threading=multi','cxxflags=-fPIC','install',cwd=boost)
  hadoop=source/'hadoop-rel-release-3.4.2';native=hadoop/'hadoop-hdfs-project/hadoop-hdfs-native-client/src/main/native';sdk=native/'libhdfspp'
- patch=ROOT/'patches/hdfspp/0001-terminal-rpc-cancellation.patch';marker=sdk/'cspark-patch.json';identity={'sha256':sha(patch)}
+ patch=ROOT/'patches/hdfspp/0001-terminal-rpc-cancellation.patch';marker=sdk/'lemo-patch.json';identity={'sha256':sha(patch)}
  if marker.exists():
   if json.loads(marker.read_text())!=identity:raise RuntimeError('SDK source has another patch; preserve it and select a fresh destination')
  else:
@@ -73,23 +73,23 @@ def main():
  if a.compiler:
   # TM's pinned Abseil package uses C++23 types in installed headers.
   text=text.replace('set(CMAKE_CXX_STANDARD 17)', 'set(CMAKE_CXX_STANDARD 23)')
- if 'add_subdirectory(cspark_contracts)' not in text:text=text.replace(needle,'add_subdirectory(cspark_contracts)\n'+needle)
+ if 'add_subdirectory(lemo_contracts)' not in text:text=text.replace(needle,'add_subdirectory(lemo_contracts)\n'+needle)
  if 'cmake_push_check_state(RESET)' not in text:
   text=text.replace('check_symbol_exists(explicit_bzero "string.h" HAVE_EXPLICIT_BZERO)', 'include(CMakePushCheckState)\ncmake_push_check_state(RESET)\ncheck_symbol_exists(explicit_bzero "string.h" HAVE_EXPLICIT_BZERO)\ncmake_pop_check_state()')
  write_changed(cmake,text)
- fixtures=sdk/'cspark_contracts';fixtures.mkdir(exist_ok=True)
- (fixtures/'CMakeLists.txt').write_text('set(CSPARK_CONNECT_CONTRACT \"'+str(ROOT/'modules/storage/files/tests/hdfspp_connect_contract.cpp')+'\")\n'+'''include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../tests ${CMAKE_CURRENT_BINARY_DIR})
+ fixtures=sdk/'lemo_contracts';fixtures.mkdir(exist_ok=True)
+ (fixtures/'CMakeLists.txt').write_text('set(LEMO_CONNECT_CONTRACT \"'+str(ROOT/'modules/storage/files/tests/hdfspp_connect_contract.cpp')+'\")\n'+'''include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../tests ${CMAKE_CURRENT_BINARY_DIR})
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   target_compile_options(gmock PRIVATE -Wno-error=deprecated-copy)
 endif()
-add_library(cspark_hdfspp_test_common ../tests/mock_connection.cc)
+add_library(lemo_hdfspp_test_common ../tests/mock_connection.cc)
 protobuf_generate_cpp(CONTRACT_PROTO_SRC CONTRACT_PROTO_HDR ${PROTO_HADOOP_TEST_DIR}/test.proto ${PROTO_HADOOP_TEST_DIR}/test_rpc_service.proto)
-add_executable(cspark_hdfspp_rpc ../tests/rpc_engine_test.cc ${CONTRACT_PROTO_SRC} ${CONTRACT_PROTO_HDR})
-target_link_libraries(cspark_hdfspp_rpc cspark_hdfspp_test_common rpc proto common ${PROTOBUF_LIBRARIES} ${OPENSSL_LIBRARIES} ${SASL_LIBRARIES} gmock_main ${CMAKE_THREAD_LIBS_INIT} ${Boost_LIBRARIES})
-add_executable(cspark_hdfspp_connect ${CSPARK_CONNECT_CONTRACT})
-target_link_libraries(cspark_hdfspp_connect cspark_hdfspp_test_common rpc proto common ${PROTOBUF_LIBRARIES} ${OPENSSL_LIBRARIES} ${SASL_LIBRARIES} gmock_main ${CMAKE_THREAD_LIBS_INIT} ${Boost_LIBRARIES})
-add_executable(cspark_hdfspp_reader ../tests/remote_block_reader_test.cc)
-target_link_libraries(cspark_hdfspp_reader cspark_hdfspp_test_common reader proto common connection ${PROTOBUF_LIBRARIES} ${OPENSSL_LIBRARIES} gmock_main ${CMAKE_THREAD_LIBS_INIT})
+add_executable(lemo_hdfspp_rpc ../tests/rpc_engine_test.cc ${CONTRACT_PROTO_SRC} ${CONTRACT_PROTO_HDR})
+target_link_libraries(lemo_hdfspp_rpc lemo_hdfspp_test_common rpc proto common ${PROTOBUF_LIBRARIES} ${OPENSSL_LIBRARIES} ${SASL_LIBRARIES} gmock_main ${CMAKE_THREAD_LIBS_INIT} ${Boost_LIBRARIES})
+add_executable(lemo_hdfspp_connect ${LEMO_CONNECT_CONTRACT})
+target_link_libraries(lemo_hdfspp_connect lemo_hdfspp_test_common rpc proto common ${PROTOBUF_LIBRARIES} ${OPENSSL_LIBRARIES} ${SASL_LIBRARIES} gmock_main ${CMAKE_THREAD_LIBS_INIT} ${Boost_LIBRARIES})
+add_executable(lemo_hdfspp_reader ../tests/remote_block_reader_test.cc)
+target_link_libraries(lemo_hdfspp_reader lemo_hdfspp_test_common reader proto common connection ${PROTOBUF_LIBRARIES} ${OPENSSL_LIBRARIES} gmock_main ${CMAKE_THREAD_LIBS_INIT})
 ''')
  for fixture in ['rpc_engine_test.cc','remote_block_reader_test.cc']:
   file=sdk/'tests'/fixture;text=re.sub(r'\bpb::', 'hdfs_pb::', file.read_text().replace('namespace pb =', 'namespace hdfs_pb ='));write_changed(file,text)
@@ -103,7 +103,7 @@ target_link_libraries(cspark_hdfspp_reader cspark_hdfspp_test_common reader prot
  if platform.system()=='Darwin' and Path('/opt/homebrew/opt/openssl@3').exists():command+=['-DOPENSSL_ROOT_DIR=/opt/homebrew/opt/openssl@3']
  run(*command)
  targets=['hdfspp_static']
- if a.compiler is None:targets+=['cspark_hdfspp_rpc','cspark_hdfspp_reader','cspark_hdfspp_connect']
+ if a.compiler is None:targets+=['lemo_hdfspp_rpc','lemo_hdfspp_reader','lemo_hdfspp_connect']
  run('cmake','--build',build,'--target',*targets,'-j',a.jobs)
  run('cmake','--install',build)
  if a.compiler is None:
@@ -117,7 +117,7 @@ target_link_libraries(cspark_hdfspp_reader cspark_hdfspp_test_common reader prot
   for name in ['ClientNamenodeProtocol.proto','RpcHeader.proto','ProtobufRpcEngine.proto','datatransfer.proto']:add_protocol(name)
   run(a.grpc_prefix/'bin/protoc', *['-I'+str(p) for p in protocols], '--python_out='+str(install/'python'), *selected.values())
   (install/'bin').mkdir(exist_ok=True)
-  for name in ['rpc','reader','connect']:shutil.copy2(build/'cspark_contracts'/('cspark_hdfspp_'+name),install/'bin'/('cspark_hdfspp_'+name))
+  for name in ['rpc','reader','connect']:shutil.copy2(build/'lemo_contracts'/('lemo_hdfspp_'+name),install/'bin'/('lemo_hdfspp_'+name))
  licenses=install/'share/hdfspp';licenses.mkdir(parents=True,exist_ok=True)
  for src,name in [(hadoop/'LICENSE.txt','LICENSE.txt'),(hadoop/'NOTICE.txt','NOTICE.txt'),(boost/'LICENSE_1_0.txt','BOOST_LICENSE_1_0.txt')]:shutil.copy2(src,licenses/name)
  outputs={str(p.relative_to(d)):sha(p) for p in install.rglob('*') if p.is_file()}

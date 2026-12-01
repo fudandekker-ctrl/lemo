@@ -12,7 +12,7 @@ def internal_binding(binary, endpoint, table, storage, extensions, source):
                            str(extensions), source], text=True, capture_output=True, check=True).stdout
     lines = wire.splitlines()
     header = shlex.split(lines[0]) if lines else []
-    if len(header) != 4 or header[:2] != ['CSPARK_SOURCE_BINDING','1'] or header[2] != source:
+    if len(header) != 4 or header[:2] != ['LEMO_SOURCE_BINDING','1'] or header[2] != source:
         raise ValueError('unsupported Catalog source binding')
     count = int(header[3])
     if not 1 <= count <= 1600 or len(lines) != count + 2:

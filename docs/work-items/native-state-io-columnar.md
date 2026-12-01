@@ -12,7 +12,7 @@
 
 - `src/function/aggregate/distributive/count.cpp::GetCountStateType`：COUNT 导出为 BIGINT。
 - `extension/core_functions/aggregate/algebraic/avg.cpp::AvgState`：均值原生状态为 count/value 的 STRUCT，状态组合继续由引擎实现。
-- `src/function/aggregate_state_serialization.cpp::SerializeField`：引擎将状态批量导出为原生标量、STRUCT 或 LIST 向量；这是引擎自身的状态执行责任，不需要再套 cspark 逐值信封。
+- `src/function/aggregate_state_serialization.cpp::SerializeField`：引擎将状态批量导出为原生标量、STRUCT 或 LIST 向量；这是引擎自身的状态执行责任，不需要再套 lemo 逐值信封。
 - `src/include/duckdb/function/aggregate_function.hpp::BoundAggregateFunction::GetStateType` 和 `aggregate_state_layout.hpp`：状态导出布局由已绑定原生函数提供。
 - `modules/foundation/common/src/types/vector.cpp::Reinterpret`：共享向量缓冲区，并保留 dictionary 表示。
 - `test/sql/aggregate/aggregate_state_export/count_export_state.test`：导出、合并、NULL 与状态身份的场景。

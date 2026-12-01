@@ -4,7 +4,7 @@
 
 ## 实现
 
-- `plan_adapter.c` 的分析入口导出纯 C 描述，调用 `pg_operator_graph.cpp` 的共享类型推导；用合法 PG coercion 节点将结果映射到 OID/NUMERIC typmod，修正 sort/group 元数据。转换后的算术/聚合/CAST 按实际参数类型重解 PG 函数签名，取消仅改顶层 SUM Aggref OID 的特判。输出签名随现有 externalBindings 缓存（内部 CSPARK_ORDER 2），最终公共投影恢复该签名，防止 PG 常量折叠改变声明精度。
+- `plan_adapter.c` 的分析入口导出纯 C 描述，调用 `pg_operator_graph.cpp` 的共享类型推导；用合法 PG coercion 节点将结果映射到 OID/NUMERIC typmod，修正 sort/group 元数据。转换后的算术/聚合/CAST 按实际参数类型重解 PG 函数签名，取消仅改顶层 SUM Aggref OID 的特判。输出签名随现有 externalBindings 缓存（内部 LEMO_ORDER 2），最终公共投影恢复该签名，防止 PG 常量折叠改变声明精度。
 - Portal 使用公共结果 Schema 映射同一 OID/typmod；Parse/Describe 不调度 Task，外部参数的值仍在各 Portal 独立固定。内部 INSERT 的输入 SELECT 也走 converter，仍受原事务和精确目标类型限制。
 - 公共 DOUBLE（float8）、Parquet 来源识别、BoundPlan/LocalPlan/Task/结果与保存计划类型读写、结果写出及 PG 文本/二进制映射。新增枚举保持旧值，wire 上界集中到 Last，未知节点/算术操作明确拒绝。
 - 新 SQL 数值四则、正负号、CASE（searched/simple）、COALESCE、INTEGER/BIGINT/DOUBLE/DECIMAL(p,s) CAST。推导和构造集中在 common；协议做类型/元数/NULL 校验，Worker 构建 DuckDB 原生表达式。历史直接计划的扩宽助手保持兼容。
@@ -25,7 +25,7 @@
 
 ## 开发中修正与证据边界
 
-开发曾发现：合法 PG cast 在参数类型归一化后需要重解，不能保留旧签名；AVG 与 SUM 重复状态会触发 native chunk width 不符，改为转换层状态复用；typed NULL、COUNT 推导占位不能改变 CASE 分支类型；常量折叠后必须从缓存输出签名恢复 DECIMAL 精度。修复后定向验证，日志保留 `/tmp/cspark-expressions-*` 与各 `runs/pg-resident-*`，不把中间失败当作最终制品失败。
+开发曾发现：合法 PG cast 在参数类型归一化后需要重解，不能保留旧签名；AVG 与 SUM 重复状态会触发 native chunk width 不符，改为转换层状态复用；typed NULL、COUNT 推导占位不能改变 CASE 分支类型；常量折叠后必须从缓存输出签名恢复 DECIMAL 精度。修复后定向验证，日志保留 `/tmp/lemo-expressions-*` 与各 `runs/pg-resident-*`，不把中间失败当作最终制品失败。
 
 自定义 fixture 起初使用 `DOUBLE` 拼写，PG 拒绝；改为两引擎都接受的 `DOUBLE PRECISION`。仅改自定义测试，原始 TPC-DS 无此修改。
 
@@ -35,7 +35,7 @@ Q7/Q26 的 PG `20` / DuckDB `20.0` 为 DOUBLE 显示差异：比较器核对实�
 
 预检：模块边界 206 文件通过；Python 编译、diff whitespace 检查通过。注册集合主 CTest 68 项、独立元信息 2 项。独立元信息构建/测试 **2/2**（0.86 秒）；全新 frontend-only 构建及 pg_adapter **1/1**（0.58 秒），保持前端不依赖 DuckDB/master/worker。
 
-最终原始 99 条报告：`runs/expression-types-final/report.json`，逐条状态 `query-status.md`。DuckDB oracle 99/99 完成；cspark **10/99** 执行且精确顺序一致：Q3、Q7、Q25、Q26、Q42、Q43、Q50、Q52、Q55、Q96；相比上轮新增 Q7/Q26（AVG）、Q43/Q50（条件聚合）。其余 **89 条明确拒绝**，无已接纳后的执行失败或结果差异。通过查询额外逐条核对实际/参考列数和行宽一致。
+最终原始 99 条报告：`runs/expression-types-final/report.json`，逐条状态 `query-status.md`。DuckDB oracle 99/99 完成；lemo **10/99** 执行且精确顺序一致：Q3、Q7、Q25、Q26、Q42、Q43、Q50、Q52、Q55、Q96；相比上轮新增 Q7/Q26（AVG）、Q43/Q50（条件聚合）。其余 **89 条明确拒绝**，无已接纳后的执行失败或结果差异。通过查询额外逐条核对实际/参考列数和行宽一致。
 
 首个拒绝分桶：复杂业务形状 37、来源/RTE 26、表达式节点 10、内部参数 9、普通函数 3、不支持聚合 1、外 Join 2、比较/运算符 1；首错遮蔽深层缺口，不能把数量当成独立功能需求数。
 
@@ -45,6 +45,6 @@ Q7/Q26 的 PG `20` / DuckDB `20.0` 为 DOUBLE 显示差异：比较器核对实�
 
 ## 保留限制
 
-独立差异文档：[PG/cspark/DuckDB 类型和数值语义](../reference/type-semantics-differences.md)。保留 PG 常量折叠/错误和部分舍入差异、既有有界 SUM、38 位共同精度限制、unconstrained NUMERIC 参数整值契约、一般函数/非数值转换缺口；没有完全 PG 或 DuckDB SQL 兼容声明。
+独立差异文档：[PG/lemo/DuckDB 类型和数值语义](../reference/type-semantics-differences.md)。保留 PG 常量折叠/错误和部分舍入差异、既有有界 SUM、38 位共同精度限制、unconstrained NUMERIC 参数整值契约、一般函数/非数值转换缺口；没有完全 PG 或 DuckDB SQL 兼容声明。
 
 CTE/子查询、窗口、外 Join、DISTINCT、IN 等剩余表达式/查询结构仍有缺口；全局排序单任务 Gather、多键聚合完整行 Hash 的性能限制未变化。仅 macOS ARM64 单机多进程/loopback；物理多机、Linux、混合版本升级及大规模性能未验证。

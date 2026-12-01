@@ -8,7 +8,7 @@
 
 ## 开源依据及差异
 
-实际读取 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala` 及对应 `ShuffleBlockFetcherIteratorSuite.scala`：损坏块有界重试、缓冲释放及重复损坏最终失败。采用验证后接受数据、重试有界及失败释放约束；保留 cspark 既有主/备用文件地址和 SHA256、许可及 FetchFailed 协议，不移植 Spark block/网络布局。上游测试仅阅读，未执行。
+实际读取 Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala` 及对应 `ShuffleBlockFetcherIteratorSuite.scala`：损坏块有界重试、缓冲释放及重复损坏最终失败。采用验证后接受数据、重试有界及失败释放约束；保留 lemo 既有主/备用文件地址和 SHA256、许可及 FetchFailed 协议，不移植 Spark block/网络布局。上游测试仅阅读，未执行。
 
 ## 验证与证据复用
 

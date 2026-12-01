@@ -73,7 +73,7 @@ C++排序使用已有结构hash，不要求数值与JVM hashCode一致；hash碰
 | 非空LocalRelation / DuckDB + normalization | 当前拒绝；需要原生可比较数据投影及MAP等值验证，不引入通用行serde或自行计算 |
 | HybridAnalyzer / analysis | 已由[HybridAnalyzer](catalyst-rules.md#hybrid-analyzer)消费：当前节点域的schema比较、双路选择、Resolver/Runner/Guard和bridge已有组合；默认Analyzer和生产分析入口仍未接。不能用sameResult/canonicalized替代NormalizePlan |
 
-构建适配：NormalizePlan及其共享ReplaceExpressions随 `cspark_catalyst_plans` 构建，保留源目录及Rule身份；optimizer库依赖plans，不反向引入optimizer库环。源Spark统一Catalyst模块没有该C++链接拆分。
+构建适配：NormalizePlan及其共享ReplaceExpressions随 `lemo_catalyst_plans` 构建，保留源目录及Rule身份；optimizer库依赖plans，不反向引入optimizer库环。源Spark统一Catalyst模块没有该C++链接拆分。
 
 
 `QueryPlanNode`为源`QueryPlan[_]`提供C++存在类型视图：as_tree_node返回原对象的AnyTreeNode视图，LP/PP继续继承相同QueryPlan模板，没有第二棵树、复制或执行状态。[LogicalQueryStage](spark-aqe.md)借此在Catalyst侧声明typed physical-plan角色，由execution侧持有实际SparkPlan，避免反向模块依赖。

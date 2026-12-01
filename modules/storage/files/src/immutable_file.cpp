@@ -59,7 +59,7 @@ static LocalFileReceipt publish(const std::filesystem::path &source,
     std::random_device random;
     int staging = -1;
     for (int attempt = 0; attempt < 32; ++attempt) {
-        const auto candidate = ".cspark-publish-" + std::to_string(random()) + "-" + std::to_string(random());
+        const auto candidate = ".lemo-publish-" + std::to_string(random()) + "-" + std::to_string(random());
         staging = ::openat(directory.get(), candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (staging >= 0) { temporary.name = candidate; break; }
         if (errno != EEXIST) fail("create immutable staging file");

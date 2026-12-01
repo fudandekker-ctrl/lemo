@@ -50,6 +50,6 @@
 
 这是七个逐项最终成功证据，不是同一轮 7/7 CTest。没有当前负载受控的旧版本整轮对照，不将单项历史差值相加承诺全量提速。
 
-首次三组 Python 验收中 pg_bound_plan 在 fixture 准备阶段失败：固定 DuckDB Python **1.4.3** 无 to_arrow_table，提供 fetch_arrow_table。检查实际安装接口并验证 SELECT 1 的 Arrow 输出后，只改该脚本单处调用，修正后仅重跑失败项及另一个新改动 catalog_frontend；已通过两项不重复。首次为测试 fixture API 兼容问题，不是 cspark 引擎查询失败，也没有升级依赖。
+首次三组 Python 验收中 pg_bound_plan 在 fixture 准备阶段失败：固定 DuckDB Python **1.4.3** 无 to_arrow_table，提供 fetch_arrow_table。检查实际安装接口并验证 SELECT 1 的 Arrow 输出后，只改该脚本单处调用，修正后仅重跑失败项及另一个新改动 catalog_frontend；已通过两项不重复。首次为测试 fixture API 兼容问题，不是 lemo 引擎查询失败，也没有升级依赖。
 
 证据 runs/planning-contracts：configure.log、build.log、build-bound-plan.log、build-network.log、module-boundaries.log、registration.json、selected.txt、final.log/final.xml、network-selected.txt、network.log/network.xml、removed-network-restrictions.txt；runs/planner-test-audit：selected.txt、final.log/final.xml（首次）、final-repair.log/final-repair.xml。artifacts.json 保存本片源码/二进制摘要。纯文档收尾不再触发测试。未提交、未 push。

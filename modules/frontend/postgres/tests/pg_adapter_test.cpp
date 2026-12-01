@@ -17,7 +17,7 @@ int main(){
     try {
         {
             LemoPgExpr one{LEMO_PG_INTEGER,0,0,0,0,"1",nullptr},three=one;three.value="3";
-            LemoPgExpr previous{LEMO_PG_SCALAR,0,0,1,0,"__cspark_native_series_value",nullptr},last=previous;last.slot=2;
+            LemoPgExpr previous{LEMO_PG_SCALAR,0,0,1,0,"__lemo_native_series_value",nullptr},last=previous;last.slot=2;
             LemoPgNativeProjectSet first{},second{};first.phase=second.phase=2;
             first.generator={0,&one,&three,&one,0};second.generator={0,&one,&previous,&one,0};
             LemoPgField field{1,0,0,0,0,"v"};LemoPgOutput target{"v",&last};LemoPgNativeBlock block{};
@@ -242,7 +242,7 @@ int main(){
                 !lemo_pg_native_signature(wire.c_str(),null.get(),&error),"LIKE ABI/cache signature merged empty and NULL ESCAPE");
         }
         {
-            const LemoPgExpr *args[]={&id};LemoPgExpr captured{LEMO_PG_SCALAR,5,0,1,1,"__cspark_native_outer_ref",args};
+            const LemoPgExpr *args[]={&id};LemoPgExpr captured{LEMO_PG_SCALAR,5,0,1,1,"__lemo_native_outer_ref",args};
             LemoPgField output_field{1,5,0,0,1,"copy"};LemoPgOutput child_output{"copy",&captured};
             LemoPgNativeBlock blocks[2]{};blocks[0].parent=2;blocks[0].outputs=1;blocks[0].schema=&output_field;blocks[0].target=&child_output;
             LemoPgNativeInput inputs[]={{1,0,2,"s1",source_fields.data()},{0,1,1,"s2",&output_field}};inputs[1].lateral=1;
@@ -266,7 +266,7 @@ int main(){
             Handle values(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(values),error.message);
             const std::string values_wire=lemo_pg_plan_wire(values.get());const auto decoded_values=decode_native_query(values_wire);
             check(decoded_values.native_blocks[0].inputs[0].rows.size()==2 &&
-                decoded_values.native_blocks[0].inputs[0].rows[0][0]->name=="__cspark_native_outer_ref" &&
+                decoded_values.native_blocks[0].inputs[0].rows[0][0]->name=="__lemo_native_outer_ref" &&
                 lemo_pg_native_signature(values_wire.c_str(),values.get(),&error),"lateral VALUES ABI rows/captures/signature lost");
         }
         LemoPgField joined_schema[]={{1,5,0,0,1,"left_id"},{2,5,0,0,1,"right_id"}};
@@ -476,7 +476,7 @@ int main(){
             }
             {
                 rank.function="count_star";rank.type=0;reference.type=0;rank_output.type=0;rank.arguments=0;rank.argument=nullptr;rank.frame_unit=1;rank.start=1;rank.end=2;rank.start_offset=0;
-                LemoPgExpr lexeme{LEMO_PG_TEXT,3,0,0,0,"",nullptr};const LemoPgExpr *lexeme_args[]={&lexeme};LemoPgExpr numeric{LEMO_PG_SCALAR,1,0,0,1,"__cspark_native_range_numeric",lexeme_args};numeric.precision=38;rank.start_expression=&numeric;
+                LemoPgExpr lexeme{LEMO_PG_TEXT,3,0,0,0,"",nullptr};const LemoPgExpr *lexeme_args[]={&lexeme};LemoPgExpr numeric{LEMO_PG_SCALAR,1,0,0,1,"__lemo_native_range_numeric",lexeme_args};numeric.precision=38;rank.start_expression=&numeric;
                 Handle range_template(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(range_template),error.message);const auto range_wire=std::string(lemo_pg_plan_wire(range_template.get()));check(current_layout_roundtrips(decode_native_query(range_wire)),"typed RANGE ABI version");
                 for(const auto &value:{"1.500","0.125",""}){lexeme.value=value;Handle bound(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(bound) && lemo_pg_native_signature(range_wire.c_str(),bound.get(),&error),"numeric RANGE scale/NULL changed signature");}
                 lexeme.value="100000000000000000000000000000000000000";Handle too_wide(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(!too_wide,"overwide numeric RANGE accepted");
@@ -493,9 +493,9 @@ int main(){
             derived.query=2;Handle invalid(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(!invalid,"cyclic native scope accepted");lemo_pg_plan_free(binding);
         }
         {
-            LemoPgError analysis_error{};LemoPgExpr lexeme{LEMO_PG_TEXT,3,0,0,0,"1.250",nullptr};const LemoPgExpr *lexeme_args[]={&lexeme};LemoPgExpr numeric{LEMO_PG_SCALAR,1,0,0,1,"__cspark_native_analysis_numeric",lexeme_args};numeric.precision=38;const LemoPgExpr *cells[]={&numeric};
+            LemoPgError analysis_error{};LemoPgExpr lexeme{LEMO_PG_TEXT,3,0,0,0,"1.250",nullptr};const LemoPgExpr *lexeme_args[]={&lexeme};LemoPgExpr numeric{LEMO_PG_SCALAR,1,0,0,1,"__lemo_native_analysis_numeric",lexeme_args};numeric.precision=38;const LemoPgExpr *cells[]={&numeric};
             LemoPgField hint{1,1,38,0,1,"v"};uint32_t infer[]={0};LemoPgNativeInput input{};input.kind=1;input.fields=1;input.alias="v";input.schema=&hint;input.rows=1;input.values=cells;input.infer_numeric_columns=1;input.infer_numeric_column=infer;
-            LemoPgExpr column{LEMO_PG_COLUMN,1,1,1,0,nullptr,nullptr};column.precision=38;const LemoPgExpr *children[]={&column};LemoPgExpr observer{LEMO_PG_SCALAR,1,0,7,1,"__cspark_native_analysis_expression",children};observer.precision=38;LemoPgOutput target{"v",&observer};LemoPgNativeJoin leaf{};leaf.source=1;
+            LemoPgExpr column{LEMO_PG_COLUMN,1,1,1,0,nullptr,nullptr};column.precision=38;const LemoPgExpr *children[]={&column};LemoPgExpr observer{LEMO_PG_SCALAR,1,0,7,1,"__lemo_native_analysis_expression",children};observer.precision=38;LemoPgOutput target{"v",&observer};LemoPgNativeJoin leaf{};leaf.source=1;
             LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=1;block.schema=&hint;block.target=&target;
             LemoPgQuery query{};query.native_blocks=query.native_root=1;query.native_block=&block;
             Handle analysis(lemo_pg_adapt_native_analysis(&query,&analysis_error),lemo_pg_plan_free);check(bool(analysis),analysis_error.message);const auto wire=std::string(lemo_pg_plan_wire(analysis.get()));check(decode_native_analysis(wire).query.native_analysis_only && lemo_pg_field_count(analysis.get())==0,"analysis handle is not isolated");
@@ -580,7 +580,7 @@ int main(){
             LemoPgNativeInput input{};input.kind=1;input.fields=1;input.alias="s1";input.schema=&number;input.rows=1;input.values=cells;
             LemoPgNativeJoin leaf{};leaf.source=1;LemoPgExpr column{LEMO_PG_COLUMN,0,1,1,0,nullptr,nullptr};LemoPgOutput rhs_target{"v",&column};
             LemoPgNativeBlock blocks[2]{};blocks[0].inputs=1;blocks[0].input=&input;blocks[0].joins=blocks[0].join_root=1;blocks[0].join=&leaf;blocks[0].outputs=1;blocks[0].schema=&number;blocks[0].target=&rhs_target;blocks[0].parent=2;
-            LemoPgExpr reference{LEMO_PG_SCALAR,0,0,1,0,"__cspark_native_subquery",nullptr};LemoPgOutput target{"v",&reference};
+            LemoPgExpr reference{LEMO_PG_SCALAR,0,0,1,0,"__lemo_native_subquery",nullptr};LemoPgOutput target{"v",&reference};
             LemoPgNativeSubquery subquery{};subquery.query=1;
             blocks[1].outputs=1;blocks[1].schema=&number;blocks[1].target=&target;blocks[1].subqueries=1;blocks[1].subquery=&subquery;
             LemoPgQuery query{};query.native_blocks=query.native_root=2;query.native_block=blocks;
@@ -591,12 +591,12 @@ int main(){
             Handle scoped_insert(lemo_pg_insert_plan(lemo_pg_plan_wire(scalar.get()),scoped_binding.c_str(),nullptr,&error),lemo_pg_plan_free);check(bool(scoped_insert),error.message);
             const auto scoped_statement=decode_statement(lemo_pg_plan_wire(scoped_insert.get()));check(scoped_statement.query.native_root==2 && scoped_statement.query.native_blocks.size()==2 && statement_query_schema(scoped_statement.query)==scoped_target.schema,"scoped native INSERT lost root schema");
             subquery.kind=1;reference.type=2;blocks[1].schema=&boolean;Handle exists(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(exists),error.message);
-            LemoPgExpr rhs_column{LEMO_PG_SCALAR,0,0,1,0,"__cspark_native_subquery_column",nullptr};const LemoPgExpr *predicate_args[]={&one,&rhs_column};LemoPgExpr predicate{LEMO_PG_COMPARE,2,0,0,2,"=",predicate_args};
+            LemoPgExpr rhs_column{LEMO_PG_SCALAR,0,0,1,0,"__lemo_native_subquery_column",nullptr};const LemoPgExpr *predicate_args[]={&one,&rhs_column};LemoPgExpr predicate{LEMO_PG_COMPARE,2,0,0,2,"=",predicate_args};
             subquery.kind=2;subquery.test=&predicate;Handle any(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(any),error.message);
             const std::string any_wire=lemo_pg_plan_wire(any.get());one.value="2";Handle rebound(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(rebound) && lemo_pg_native_signature(any_wire.c_str(),rebound.get(),&error),"quantified parameter value changed cached signature");
             subquery.kind=3;Handle all(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(all) && !lemo_pg_native_signature(any_wire.c_str(),all.get(),&error),"ANY/ALL semantics changed cached signature silently");
             blocks[1].inputs=1;blocks[1].input=&input;blocks[1].joins=blocks[1].join_root=1;blocks[1].join=&leaf;
-            const LemoPgExpr *outer_args[]={&column};LemoPgExpr outer{LEMO_PG_SCALAR,0,0,1,1,"__cspark_native_outer_ref",outer_args};const LemoPgExpr *correlation_args[]={&column,&outer};LemoPgExpr correlation{LEMO_PG_COMPARE,2,0,0,2,"=",correlation_args};blocks[0].filter=&correlation;
+            const LemoPgExpr *outer_args[]={&column};LemoPgExpr outer{LEMO_PG_SCALAR,0,0,1,1,"__lemo_native_outer_ref",outer_args};const LemoPgExpr *correlation_args[]={&column,&outer};LemoPgExpr correlation{LEMO_PG_COMPARE,2,0,0,2,"=",correlation_args};blocks[0].filter=&correlation;
             Handle correlated(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(correlated),error.message);
             outer.slot=2;Handle invalid(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!invalid,"invalid lexical outer depth accepted by ABI");
         }
@@ -641,7 +641,7 @@ int main(){
             Handle scalar_control(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(scalar_control),error.message);
             const std::string scalar_wire=lemo_pg_plan_wire(scalar_control.get());check(decode_native_query(scalar_wire).native_blocks[0].inputs[0].generator->end->name=="abs","fixed scalar argument lost its canonical function");
             absolute.value="random";Handle volatile_control(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!volatile_control,"unknown generator function accepted");generator.end=&end;
-            LemoPgNativeProjectSet set{generator,3};LemoPgExpr generated{LEMO_PG_SCALAR,5,0,1,0,"__cspark_native_series_value",nullptr};output.expression=&generated;block.inputs=0;block.input=nullptr;block.joins=block.join_root=0;block.join=nullptr;block.project_set=&set;
+            LemoPgNativeProjectSet set{generator,3};LemoPgExpr generated{LEMO_PG_SCALAR,5,0,1,0,"__lemo_native_series_value",nullptr};output.expression=&generated;block.inputs=0;block.input=nullptr;block.joins=block.join_root=0;block.join=nullptr;block.project_set=&set;
             Handle project(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(project),error.message);const auto project_wire=std::string(lemo_pg_plan_wire(project.get()));check(decode_native_query(project_wire).native_blocks[0].project_set->phase==NativeQueryProjectSetPhase::AfterOrder,"ProjectSet late phase lost");
             set.phase=2;Handle early(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(bool(early) && !lemo_pg_native_signature(project_wire.c_str(),early.get(),&error),"ProjectSet phase changed cache signature silently");set.phase=4;Handle invalid_phase(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!invalid_phase,"invalid ProjectSet phase accepted");set.phase=3;
             const LemoPgExpr *wrapped_args[]={&generated,&start};LemoPgExpr wrapped{LEMO_PG_ARITHMETIC,5,0,0,2,"+",wrapped_args};output.expression=&wrapped;
@@ -745,7 +745,7 @@ int main(){
             sample.method=2;Handle invalid(lemo_pg_adapt_native_query(&query,&error),lemo_pg_plan_free);check(!invalid,"custom/SYSTEM sampling method accepted");
         }
         {
-            LemoPgExpr one{LEMO_PG_INTEGER,5,0,0,0,"1",nullptr},generated{LEMO_PG_SCALAR,5,0,1,0,"__cspark_native_series_value",nullptr};
+            LemoPgExpr one{LEMO_PG_INTEGER,5,0,0,0,"1",nullptr},generated{LEMO_PG_SCALAR,5,0,1,0,"__lemo_native_series_value",nullptr};
             LemoPgNativeGenerator generator{5,&one,&id,&one,0};LemoPgNativeProjectSet set{generator,2};
             LemoPgNativeInput input{};input.source=1;input.alias="s";input.fields=source_fields.size();input.schema=source_fields.data();
             LemoPgNativeJoin leaf{};leaf.source=1;LemoPgField output{1,5,0,0,0,"v"};LemoPgOutput target{"v",&generated};
@@ -783,7 +783,7 @@ int main(){
         {
             LemoPgExpr one{LEMO_PG_INTEGER,5,0,0,0,"1",nullptr},big{LEMO_PG_INTEGER,0,0,0,0,"10",nullptr};
             LemoPgNativeGenerator generator{5,&one,&id,&one,0},extra{0,&big,&big,&big,0};LemoPgNativeProjectSet set{generator,2,1,&extra};
-            LemoPgExpr first{LEMO_PG_SCALAR,5,0,1,0,"__cspark_native_series_value",nullptr},second{LEMO_PG_SCALAR,0,0,2,0,"__cspark_native_series_value",nullptr};
+            LemoPgExpr first{LEMO_PG_SCALAR,5,0,1,0,"__lemo_native_series_value",nullptr},second{LEMO_PG_SCALAR,0,0,2,0,"__lemo_native_series_value",nullptr};
             LemoPgNativeInput input{};input.source=1;input.alias="s";input.fields=source_fields.size();input.schema=source_fields.data();LemoPgNativeJoin leaf{};leaf.source=1;
             LemoPgField fields[]={{1,5,0,0,1,"v"},{2,0,0,0,1,"w"}};LemoPgOutput outputs[]={{"v",&first},{"w",&second}};
             LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;block.outputs=2;block.schema=fields;block.target=outputs;block.project_set=&set;

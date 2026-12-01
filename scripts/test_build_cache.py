@@ -49,7 +49,7 @@ class Contracts(unittest.TestCase):
             old = cache / 'old'; grpc = old / 'grpc'; grpc.mkdir(parents=True)
             (grpc / 'lib.a').write_bytes(b'old fixed binary')
             recorded = {'compiler': 'fixed'}
-            (grpc / 'cspark-build-receipt.json').write_text(json.dumps({
+            (grpc / 'lemo-build-receipt.json').write_text(json.dumps({
                 'identity': recorded, 'files': {'lib.a': build_cache.sha(grpc / 'lib.a')}}))
             (old / 'pg').mkdir(); (old / 'pg/unused').write_text('unrelated component')
             native_package.seal(old, {'format': 1, 'grpc': recorded})
@@ -631,14 +631,14 @@ class Contracts(unittest.TestCase):
             artifact = prefix / 'lib.a'; artifact.write_bytes(b'archive')
             identity = {'compiler': 'fixed'}
             receipt = {'identity': identity, 'files': {'lib.a': build_cache.sha(artifact)}}
-            (prefix / 'cspark-build-receipt.json').write_text(json.dumps(receipt))
+            (prefix / 'lemo-build-receipt.json').write_text(json.dumps(receipt))
             self.assertTrue(build_cache.verified(prefix, identity))
             self.assertFalse(build_cache.verified(prefix, {'compiler': 'other'}))
             artifact.write_bytes(b'changed')
             self.assertFalse(build_cache.verified(prefix, identity))
             outside = prefix.parent / 'outside'; outside.write_bytes(b'archive')
             receipt['files'] = {'../outside': build_cache.sha(outside)}
-            (prefix / 'cspark-build-receipt.json').write_text(json.dumps(receipt))
+            (prefix / 'lemo-build-receipt.json').write_text(json.dumps(receipt))
             self.assertFalse(build_cache.verified(prefix, identity))
 
     def test_verified_install_reused_without_building(self):
@@ -710,7 +710,7 @@ class Contracts(unittest.TestCase):
             prefix.mkdir(parents=True)
             artifact = prefix / 'lib.a'
             artifact.write_bytes(b'fixed binary')
-            receipt = prefix / 'cspark-build-receipt.json'
+            receipt = prefix / 'lemo-build-receipt.json'
             receipt.write_text(json.dumps({'identity': recorded, 'files': {'lib.a': build_cache.sha(artifact)}}))
             receipt_bytes = receipt.read_bytes()
             with patch.object(build_cache, 'identity', return_value=expected):
@@ -745,9 +745,8 @@ class Contracts(unittest.TestCase):
         self.assertIn('if(LEMO_GRPC_INSTALL)', entry)
         self.assertIn('set(gRPC_INSTALL ${LEMO_GRPC_INSTALL}', entry)
         frontend = (root / 'cmake/Frontend.cmake').read_text()
-        self.assertNotIn('add_custom_target(cspark_pg DEPENDS lemo_pg)', frontend)
         self.assertNotIn('add_custom_target(lemo_pg DEPENDS lemo_pg)', frontend)
-        self.assertNotIn('$<TARGET_FILE_DIR:lemo_pg>/cspark_pg.so', frontend)
+        self.assertNotIn('$<TARGET_FILE_DIR:lemo_pg>/lemo_pg.so', frontend)
         self.assertEqual(recipe['configure'], ['cmake', '-S', '{project}', '-B', '{build}', '-G', 'Ninja',
                          '-DCMAKE_BUILD_TYPE={build_type}', '-DCMAKE_INSTALL_PREFIX={prefix}',
                          '-DLEMO_GRPC_SOURCE={source}', '-DCMAKE_C_COMPILER={cc}', '-DCMAKE_CXX_COMPILER={cxx}',
@@ -790,7 +789,7 @@ class Contracts(unittest.TestCase):
             for prefix, identity in [(first, {'compiler': 'old'}), (second, {'compiler': 'current'})]:
                 prefix.mkdir(parents=True)
                 (prefix / 'lib.a').write_bytes(b'compiled')
-                (prefix / 'cspark-build-receipt.json').write_text(json.dumps({
+                (prefix / 'lemo-build-receipt.json').write_text(json.dumps({
                     'identity': identity, 'files': {'lib.a': build_cache.sha(prefix / 'lib.a')}}))
             with patch.object(build_cache, 'identity', return_value={'compiler': 'current'}):
                 self.assertEqual(dependency_reuse.grpc_install(root, [root], 'Debug'), second)

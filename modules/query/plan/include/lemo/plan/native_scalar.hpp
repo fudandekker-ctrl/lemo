@@ -6,7 +6,7 @@ namespace lemo {
 // The native builder accepts public value functions only; private markers are
 // handled by their owning NativeQuery contracts.
 inline ScalarContract native_scalar_contract(const std::string &name, size_t arguments) {
-    if(name.rfind("__cspark_",0)==0)throw std::invalid_argument("private scalar in native Query");
+    if(name.rfind("__lemo_",0)==0)throw std::invalid_argument("private scalar in native Query");
     const auto contract=name=="round_even"?
         ScalarContract{"round_even","round_even",1,1,ScalarFamily::Round}:scalar_contract(name);
     if(arguments<contract.min_args || arguments>contract.max_args)

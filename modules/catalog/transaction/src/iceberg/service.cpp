@@ -631,7 +631,7 @@ std::pair<ice::int128_t, ice::int128_t> decimal_bounds(const ::parquet::Statisti
 template <class T>
 ice::Literal float_partition_value(const ::parquet::ColumnChunkMetaData &chunk) {
     const auto &metadata = chunk.key_value_metadata();
-    const auto result = metadata ? metadata->Get("cspark.identity.float_bits")
+    const auto result = metadata ? metadata->Get("lemo.identity.float_bits")
                                  : arrow::Result<std::string>(arrow::Status::Invalid("missing column metadata"));
     require(result.ok(), "floating-point partition row group lacks exact identity statistics");
     const auto &encoded = *result;

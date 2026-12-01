@@ -68,7 +68,7 @@ void identity_contracts() {
     check(a->state_type().IsAggregateState() && a->state_type().EqualsIncludingCollation(count->definition()->state_type()) &&
         a->carrier_type().EqualsIncludingCollation(lemo::native_boundary_storage_type(a->state_type())) &&
         a->engine_version()==d::DuckDB::LibraryVersion() &&
-        a->codec_identity()==std::string("CSPARK_NATIVE_IO_1:")+lemo::native_engine_build_id,"state/carrier/codec does not reuse actual native owner facts");
+        a->codec_identity()==std::string("LEMO_NATIVE_IO_1:")+lemo::native_engine_build_id,"state/carrier/codec does not reuse actual native owner facts");
     const auto &identity=a->function_identity();
     check(identity.size()>128 && identity.find('\0')==std::string::npos &&
         identity.find("native-aggregate-state-identity:1:")==0,"binary metadata identity is incomplete or unsafe text");

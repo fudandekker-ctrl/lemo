@@ -74,7 +74,7 @@ with_ties 之前追加 `additional_generators N`，随后顺序携 N 个既有 g
 描述；N 为 0..31，没有 project_set 时必须为 0。原主项加额外项最多 32 个，全部共用同一 phase，不允许 target 项输出
 ordinality。
 
-既有 `__cspark_native_series_value` marker 的 integer/ABI slot 扩为 1..N+1，
+既有 `__lemo_native_series_value` marker 的 integer/ABI slot 扩为 1..N+1，
 逐槽匹配类型；多项输出保 NULL padding 的可空性。每项参数仍沿现有受限纯
 INTEGER/BIGINT grammar、实际阶段和词法 scope 校验，只能引用更早完整层，不能引用同层生成槽。
 PG C ABI ProjectSet 追加 additional_generators count / additional_generator pointer，
@@ -193,13 +193,13 @@ PG 权限检查、RLS/security barrier 拒绝保持原合同。双方仍要求�
 
 ## 来源元数据编码
 
-SourceBinding 的文本 magic 为 `CSPARK_SOURCE_BINDING 1`，顺序携带引用来源名、Schema 字段数、各字段 ID/名称/类型/precision/scale/NULL 性，以及可选 table_id、catalog_revision、metadata_uri、snapshot_id。名称、Schema 和快照使用来源描述校验；解码最多 10000 字段，文本预算 512 KiB，拒绝 NUL、截断和尾随内容。
+SourceBinding 的文本 magic 为 `LEMO_SOURCE_BINDING 1`，顺序携带引用来源名、Schema 字段数、各字段 ID/名称/类型/precision/scale/NULL 性，以及可选 table_id、catalog_revision、metadata_uri、snapshot_id。名称、Schema 和快照使用来源描述校验；解码最多 10000 字段，文本预算 512 KiB，拒绝 NUL、截断和尾随内容。
 
 网络使用独立 `SourceBinding` 消息。来源固定身份不等于物理文件绑定；master 按固定 Schema/快照解析实际输入，重试不追随 latest。来源与 INSERT 目标的元数据读者不制造查询树。
 
 ## Statement 编码
 
-SELECT 直接使用 NativeQuery 编码。INSERT 使用 `CSPARK_STATEMENT 2 INSERT "NATIVE_QUERY" "SOURCE_BINDING"`，整体不超过 512 KiB。输入结果宽度/类型必须匹配目标 Schema，目标须有有效固定快照。旧 Statement v1 不再受支持。
+SELECT 直接使用 NativeQuery 编码。INSERT 使用 `LEMO_STATEMENT 2 INSERT "NATIVE_QUERY" "SOURCE_BINDING"`，整体不超过 512 KiB。输入结果宽度/类型必须匹配目标 Schema，目标须有有效固定快照。旧 Statement v1 不再受支持。
 
 ## 测试隔离
 

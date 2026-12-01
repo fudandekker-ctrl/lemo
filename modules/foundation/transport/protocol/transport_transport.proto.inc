@@ -1,9 +1,9 @@
 service Transport {
-  rpc Health(.cspark.wire.Empty) returns (.cspark.wire.HealthResponse);
-  rpc Stats(.cspark.wire.Empty) returns (.cspark.wire.TransportStats);
-  rpc ProcessInfo(.cspark.wire.Empty) returns (.cspark.wire.ProcessInfoResponse);
-  rpc Download(.cspark.wire.ArtifactRequest) returns (stream .cspark.wire.ArtifactChunk);
-  rpc DownloadBatch(.cspark.wire.ArtifactBatchRequest) returns (stream .cspark.wire.ArtifactBatchChunk);
+  rpc Health(.lemo.wire.Empty) returns (.lemo.wire.HealthResponse);
+  rpc Stats(.lemo.wire.Empty) returns (.lemo.wire.TransportStats);
+  rpc ProcessInfo(.lemo.wire.Empty) returns (.lemo.wire.ProcessInfoResponse);
+  rpc Download(.lemo.wire.ArtifactRequest) returns (stream .lemo.wire.ArtifactChunk);
+  rpc DownloadBatch(.lemo.wire.ArtifactBatchRequest) returns (stream .lemo.wire.ArtifactBatchChunk);
 }
 message HealthResponse { string incarnation = 1; }
 message TransportStats { uint64 files_sent = 1; uint64 bytes_sent = 2; uint64 executions = 3; }

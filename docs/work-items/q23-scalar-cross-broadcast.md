@@ -30,7 +30,7 @@ Q23 单次44.7071秒；历史 Spark 热轮中位数14.2310秒。Stage14仅一个
 - [JoinSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala)：
   build侧与显式hint反例。
 - [Optimizer.scala ColumnPruning](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala)：
-  消费者与算子引用并集决定输入投影。采用这一需求传播机制，保留cspark更保守的checked求值边界。
+  消费者与算子引用并集决定输入投影。采用这一需求传播机制，保留lemo更保守的checked求值边界。
 
 另外检查同一提交的 `ColumnPruningSuite.scala` 无条件Inner Join裁列与冗余Project反例。
 

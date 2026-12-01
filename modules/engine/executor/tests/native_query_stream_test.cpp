@@ -15,7 +15,7 @@ namespace fs=std::filesystem;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 struct Directory {
     fs::path path;
-    Directory() { auto name=(fs::temp_directory_path()/"cspark-native-stream-XXXXXX").string();auto p=mkdtemp(name.data());if (!p) throw std::runtime_error("private cursor directory");path=p; }
+    Directory() { auto name=(fs::temp_directory_path()/"lemo-native-stream-XXXXXX").string();auto p=mkdtemp(name.data());if (!p) throw std::runtime_error("private cursor directory");path=p; }
     ~Directory() { std::error_code error;fs::remove_all(path,error); }
 };
 d::unique_ptr<d::LogicalOperator> bind(d::Connection &connection,const std::string &sql) {
@@ -95,7 +95,7 @@ void errors(const Directory &directory) {
     check(original && executor->query("SELECT 42").rows==1,"cancellation closes cursor and releases one-query guard");inspect(batch);
     d::shared_ptr<EndFailure> hook;
     lemo::DuckDBPlan with_hook{[&](d::Connection &connection) {
-        hook=connection.context->registered_state->GetOrCreate<EndFailure>("cspark-stream-fault");
+        hook=connection.context->registered_state->GetOrCreate<EndFailure>("lemo-stream-fault");
         return bind(connection,rows);
     }};
     auto closing=lemo::NativeQueryStream::open(executor,with_hook);auto retained=closing->fetch();hook->armed=true;

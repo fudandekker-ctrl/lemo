@@ -229,7 +229,7 @@ void exercise(const TableDefinition &fixed,bool grouped) {
 int main(){
     try{
         auto root=util::ThreadContext::bind_root();
-        std::string pattern=(fs::temp_directory_path()/"cspark-aggregate-rdd-XXXXXX").string();
+        std::string pattern=(fs::temp_directory_path()/"lemo-aggregate-rdd-XXXXXX").string();
         if(!mkdtemp(pattern.data()))throw std::runtime_error("aggregate fixture directory");
         const fs::path directory=pattern;
         DuckDBExecutor writer((directory/"writer").string());

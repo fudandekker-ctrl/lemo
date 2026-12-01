@@ -23,17 +23,6 @@ import xml.etree.ElementTree as ET
 from bootstrap_provenance import fingerprint
 from test_environment import Environment, EnvironmentError, default_jobs, digest, local_path
 
-def normalize_environment():
-    for key, value in list(os.environ.items()):
-        if key.startswith(('LEMO_', 'CSPARK_')):
-            suffix = key[5:] if key.startswith('LEMO_') else key[7:]
-            for alias in ('LEMO_' + suffix, 'CSPARK_' + suffix):
-                if alias in os.environ and os.environ[alias] != value:
-                    raise ValueError('conflicting environment settings: ' + key + ' and ' + alias)
-                os.environ[alias] = value
-
-
-normalize_environment()
 ROOT = Path(__file__).resolve().parents[1]
 TIERS = {'ut': 'ut', 'it': 'it', 'e2e': 'e2e', 'tooling': 'engineering'}
 SCRIPT_ONLY_MAIN = {'module_boundaries', 'console_diagnostics'}
@@ -243,7 +232,7 @@ def test_environment(base, extensions):
         if key.lower() in ('http_proxy', 'https_proxy', 'all_proxy'):
             env.pop(key)
     env.pop('LEMO_PRIVATE_PG_DEBUG', None)
-    env.pop('CSPARK_PRIVATE_PG_DEBUG', None)
+    env.pop('LEMO_PRIVATE_PG_DEBUG', None)
     env['NO_PROXY'] = env['no_proxy'] = 'localhost,127.0.0.1,::1'
     env['LEMO_EXTENSION_DIRECTORY'] = str(extensions)
     return env
@@ -293,7 +282,7 @@ class ExplicitBuildJobs(argparse.Action):
 def parser():
     jobs, build_jobs = default_jobs()
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument('--render-lemo-once', '--render-cspark-once', dest='render_cspark_once', type=Path, help='Render existing lemo single-round evidence with the nightly template; no SQL')
+    result.add_argument('--render-lemo-once', dest='render_lemo_once', type=Path, help='Render existing lemo single-round evidence with the nightly template; no SQL')
     result.add_argument('--spark-baseline', type=Path, help='Existing complete nightly evidence directory supplying reused Spark samples')
     result.add_argument('--tpcds-trace', type=int, nargs='+', metavar='Q', help='Trace selected SF10 queries once on lemo with oracle; no Spark or archive')
     result.add_argument('--trace-skip-oracle', action='store_true', help='Collect selected SQL execution and trace without running the DuckDB oracle')
@@ -302,7 +291,7 @@ def parser():
     result.add_argument('--trace-shuffle-parquet', choices=['baseline','no-bloom','no-dictionary','no-statistics'], help='Trace-only partitioned Shuffle Parquet experiment; defaults remain unchanged')
     result.add_argument('--trace-shuffle-memory-bytes', type=int, help='Trace-only output block memory budget; 0 keeps the file baseline')
     result.add_argument('--trace-shuffle-disk-bytes', type=int, help='Trace-only output block spill budget')
-    result.add_argument('--tpcds-lemo-once', '--tpcds-cspark-once', dest='tpcds_cspark_once', action='store_true', help='SF10 Q01-Q99 once on lemo with oracle; no Spark, no nightly archive')
+    result.add_argument('--tpcds-lemo-once', dest='tpcds_lemo_once', action='store_true', help='SF10 Q01-Q99 once on lemo with oracle; no Spark, no nightly archive')
     result.add_argument('--nightly', action='store_true', help='Fixed SF10 Q01-Q99 preview via tpcds_remote; never archives')
     result.add_argument('--nightly-exclusive', action='store_true', help='Request exclusive remote resources for performance measurement; default shared')
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
@@ -334,7 +323,7 @@ def parser():
     modes.add_argument('--prepare-materials-only', action='store_true', help='Explicitly fetch and register fixed cppgc source materials; never compile')
     modes.add_argument('--execute-only', action='store_true', help='Execute tests using verified existing dependencies and build')
     result.add_argument('--pg-source-archive', type=Path, help='Read-only PostgreSQL source archive for offline preparation')
-    result.add_argument('--prepare-target', action='append', type=lambda value: {'cspark': 'lemo', 'cspark_pg': 'lemo_pg'}.get(value, value), choices=['lemo', 'lemo_pg', 'cspark', 'cspark_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark'], default=[],
+    result.add_argument('--prepare-target', action='append', choices=['lemo', 'lemo_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark'], default=[],
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
     result.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast', help='Apple Debug identical-function folding policy; full debug info is retained')
@@ -346,7 +335,7 @@ def parser():
     result.add_argument('--cppgc-root', type=Path, help='Read-only verified standalone cppgc package')
     result.add_argument('--cppgc-dependency-cache', type=Path, help='Immutable standalone cppgc cache outside worktrees')
     result.add_argument('--duckdb-dependency-cache', type=Path, help='Shared immutable DuckDB install cache')
-    result.add_argument('--dependency-cache', type=Path, help='Independent native package cache (default ~/.cache/cspark/native-v1)')
+    result.add_argument('--dependency-cache', type=Path, help='Independent native package cache (default ~/.cache/lemo/native-v1)')
     result.add_argument('--dependency-archive', type=Path, help='Import a matching relocatable dependency archive on a cache miss')
     result.add_argument('--metadata-dependency-cache', type=Path, help='Independent C++23 dependency cache')
     result.add_argument('--metadata-dependency-archive', type=Path, help='Import a matching C++23 dependency archive')
@@ -404,7 +393,7 @@ def console_ui_tool():
 class Runner:
     def __init__(self, root, args):
         self.root, self.args = Path(root).resolve(), args
-        built_in_remote = (args.tpcds_cspark_once or args.tpcds_trace or
+        built_in_remote = (args.tpcds_lemo_once or args.tpcds_trace or
                            (args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')))
         if built_in_remote and (args.nightly_check_tests or args.prepare_only or args.deploy_only or args.list) and not getattr(args, 'build_jobs_explicit', False):
             from nightly_remote import site_config, build_parallelism
@@ -427,7 +416,7 @@ class Runner:
         self.report = {'version': 1, 'root': str(self.root), 'suite': args.suite,
                        'jobs': args.jobs, 'build_jobs': args.build_jobs,
                        'status': 'preparing', 'commands': [], 'results': []}
-        if not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace):
+        if not (args.nightly or args.tpcds_lemo_once or args.tpcds_trace):
             from repository_downloads import directory
             self.report['downloads_dir'] = str(directory(self.root))
 
@@ -558,7 +547,7 @@ class Runner:
             environment.grpc_prefix = dependency_prefix
         compiler_arguments = []
         if dependency_prefix:
-            toolchain = json.loads((Path(dependency_prefix) / 'cspark-build-receipt.json').read_text())['identity']['compilers']
+            toolchain = json.loads((Path(dependency_prefix) / 'lemo-build-receipt.json').read_text())['identity']['compilers']
             compiler_arguments = ['-DCMAKE_C_COMPILER=' + toolchain['CC'][0],
                                   '-DCMAKE_CXX_COMPILER=' + toolchain['CXX'][0]]
         cache_arguments = ['-DCMAKE_C_COMPILER_LAUNCHER=' + cache_launcher,
@@ -697,9 +686,9 @@ class Runner:
 
     def execute(self, environment, selection):
         env = test_environment(os.environ, environment.extensions)
-        env['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = env['CSPARK_GRPC_PYTHON'] = str(self.build / 'generated')
+        env['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = env['LEMO_GRPC_PYTHON'] = str(self.build / 'generated')
         if 'hudi' in self.report['features']:
-            env['LEMO_STORAGE_HUDI_BRIDGE_PATH'] = env['CSPARK_HUDI_BRIDGE'] = str(environment.hudi / 'run')
+            env['LEMO_STORAGE_HUDI_BRIDGE_PATH'] = env['LEMO_HUDI_BRIDGE'] = str(environment.hudi / 'run')
         for namespace, build in [('main', self.build), ('metadata', environment.metadata)]:
             names = selection[namespace]
             if not names:
@@ -765,12 +754,12 @@ class Runner:
         if self.args.list:
             print(json.dumps(self.report, indent=2))
             return 0
-        if (self.args.preflight_only or self.args.prepare_materials_only or self.args.export_cppgc_package_only) and (self.args.nightly or self.args.tpcds_trace or self.args.tpcds_cspark_once):
+        if (self.args.preflight_only or self.args.prepare_materials_only or self.args.export_cppgc_package_only) and (self.args.nightly or self.args.tpcds_trace or self.args.tpcds_lemo_once):
             raise EnvironmentError('Native preflight/material modes cannot run remote SQL workflows')
         if self.args.nightly_check_tests:
             from nightly_native_tests import workflow
             return workflow(self.root, self.args, selection, features)
-        if self.args.tpcds_trace or self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
+        if self.args.tpcds_trace or self.args.tpcds_lemo_once or (self.args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
             from nightly_stages import build_package, install_deploy, test_deployment
             if self.args.check_only:
                 raise EnvironmentError('No separate nightly precheck: build_package.py, install_deploy.py, then run_tests.py --nightly-deployment')
@@ -915,35 +904,35 @@ def _main(args):
         print('--cleanup-deployment requires a deployed environment and cannot build or deploy', file=sys.stderr)
         return 2
     if (args.nightly_site or args.nightly_deployment or args.planning_engine or args.worker_count) and not (
-            args.nightly or args.tpcds_cspark_once or args.tpcds_trace):
+            args.nightly or args.tpcds_lemo_once or args.tpcds_trace):
         print('nightly site/deployment/planning/worker options require a built-in SQL workflow', file=sys.stderr)
         return 2
-    if args.deploy_only and (not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace)
+    if args.deploy_only and (not (args.nightly or args.tpcds_lemo_once or args.tpcds_trace)
                              or args.nightly_check_tests or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
         print('--deploy-only requires the built-in SQL deployment workflow', file=sys.stderr)
         return 2
-    if args.render_cspark_once:
-        if not args.spark_baseline or args.nightly or args.tpcds_cspark_once or args.tpcds_trace or args.retain_nightly or args.tests or args.list or args.check_only or args.prepare_only or args.environment_only or args.build_only or args.execute_only:
+    if args.render_lemo_once:
+        if not args.spark_baseline or args.nightly or args.tpcds_lemo_once or args.tpcds_trace or args.retain_nightly or args.tests or args.list or args.check_only or args.prepare_only or args.environment_only or args.build_only or args.execute_only:
             print('report rendering requires --spark-baseline and cannot execute tests or builds', file=sys.stderr)
             return 2
-        from nightly_report import preview_cspark_once
+        from nightly_report import preview_lemo_once
         try:
-            target = args.render_cspark_once.resolve()
+            target = args.render_lemo_once.resolve()
             if not target.is_relative_to(ROOT / 'runs'):
                 raise ValueError('report evidence must belong to this checkout runs/')
-            report = preview_cspark_once(target, args.spark_baseline)
+            report = preview_lemo_once(target, args.spark_baseline)
             print('Report: ' + str(target / 'nightly.html'))
             print('lemo execution %d/99; oracle %d/99; Spark reused, no SQL executed' % (
-                sum(q['cspark']['success'] for q in report['queries']), sum(q['oracle_checks'] is True for q in report['queries'])))
+                sum(q['lemo']['success'] for q in report['queries']), sum(q['oracle_checks'] is True for q in report['queries'])))
             return 0
         except (OSError, ValueError, KeyError) as error:
             print('Report rendering error: ' + str(error), file=sys.stderr)
             return 2
-    if args.nightly_exclusive and (not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace) or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
+    if args.nightly_exclusive and (not (args.nightly or args.tpcds_lemo_once or args.tpcds_trace) or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
         print('--nightly-exclusive requires the built-in nightly/single-round/trace workflow', file=sys.stderr)
         return 2
     if args.retain_nightly:
-        if args.nightly or args.tpcds_cspark_once or args.tpcds_trace or args.tests or args.list or args.check_only or args.prepare_only:
+        if args.nightly or args.tpcds_lemo_once or args.tpcds_trace or args.tests or args.list or args.check_only or args.prepare_only:
             print('retain-nightly cannot be combined with execution/selection modes', file=sys.stderr)
             return 2
         from nightly_report import retain
@@ -957,7 +946,7 @@ def _main(args):
         print('Runtime filter comparison requires --tpcds-trace', file=sys.stderr); return 2
     if args.trace_skip_oracle and not args.tpcds_trace:
         print('--trace-skip-oracle requires --tpcds-trace', file=sys.stderr); return 2
-    if args.skip_oracle and not args.tpcds_cspark_once:
+    if args.skip_oracle and not args.tpcds_lemo_once:
         print('--skip-oracle requires --tpcds-lemo-once', file=sys.stderr); return 2
     if args.trace_shuffle_parquet and (not args.tpcds_trace or not args.duckdb_parquet_diagnostics):
         print('Shuffle Parquet experiments require --tpcds-trace and --duckdb-parquet-diagnostics', file=sys.stderr); return 2
@@ -968,16 +957,16 @@ def _main(args):
             return 2
     if args.tpcds_trace:
         if (len(set(args.tpcds_trace)) != len(args.tpcds_trace) or any(q < 1 or q > 99 for q in args.tpcds_trace)
-                or args.nightly or args.tpcds_cspark_once or args.spark_baseline or args.prepare_only
+                or args.nightly or args.tpcds_lemo_once or args.spark_baseline or args.prepare_only
                 or args.environment_only or args.build_only or args.execute_only
                 or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
             print('trace requires unique query IDs 1..99 and prepared artifacts; cannot combine with nightly, single-round, Spark baseline, builds or external driver', file=sys.stderr)
             return 2
-    if args.tpcds_cspark_once and (args.nightly or args.prepare_only or args.environment_only or args.build_only or args.execute_only or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
+    if args.tpcds_lemo_once and (args.nightly or args.prepare_only or args.environment_only or args.build_only or args.execute_only or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
         print('lemo single-round mode consumes prepared artifacts and cannot be combined with nightly, build or an external driver', file=sys.stderr)
         return 2
     if args.nightly_check_tests:
-        if (not args.nightly or args.tpcds_trace or args.tpcds_cspark_once or args.spark_baseline
+        if (not args.nightly or args.tpcds_trace or args.tpcds_lemo_once or args.spark_baseline
                 or args.tests or args.case or args.rerun_failed or args.prepare_target
                 or args.environment_only or args.build_only or args.preflight_only
                 or args.prepare_materials_only or args.export_cppgc_package_only
@@ -985,7 +974,7 @@ def _main(args):
             print('--nightly-check-tests selects native remote tests; use --prepare-only or --execute-only, without SQL workflows or extra targets', file=sys.stderr)
             return 2
         args.tests = list(args.nightly_check_tests)
-    if (args.nightly and not args.nightly_check_tests) or args.tpcds_cspark_once or args.tpcds_trace:
+    if (args.nightly and not args.nightly_check_tests) or args.tpcds_lemo_once or args.tpcds_trace:
         if args.tests or args.case or args.rerun_failed or args.suite not in ('all', 'e2e'):
             print('nightly owns the full test selection', file=sys.stderr)
             return 2
@@ -998,7 +987,7 @@ def _main(args):
                 print('Nightly configuration error: ' + str(error), file=sys.stderr)
                 return 2
         if args.nightly:
-            os.environ['LEMO_NIGHTLY_PREVIEW'] = os.environ['CSPARK_NIGHTLY_PREVIEW'] = '1'
+            os.environ['LEMO_NIGHTLY_PREVIEW'] = '1'
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
         return Runner(ROOT, args).run()
@@ -1012,8 +1001,8 @@ def _main(args):
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    previous = {name: os.environ.get(name) for name in ('LEMO_DOWNLOADS_DIR', 'CSPARK_DOWNLOADS_DIR')}
-    local_override = args.downloads_dir and not (args.nightly or args.tpcds_cspark_once or args.tpcds_trace)
+    previous = {name: os.environ.get(name) for name in ('LEMO_DOWNLOADS_DIR',)}
+    local_override = args.downloads_dir and not (args.nightly or args.tpcds_lemo_once or args.tpcds_trace)
     if local_override:
         for name in previous:
             os.environ[name] = str(args.downloads_dir.expanduser().resolve())

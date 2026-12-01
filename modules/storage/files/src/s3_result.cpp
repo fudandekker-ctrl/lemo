@@ -26,7 +26,7 @@ class PublicationOpener final : public duckdb::ClientContextFileOpener {
 public:
     PublicationOpener(duckdb::ClientContext &context, const std::string &token)
         : ClientContextFileOpener(context), headers_(duckdb::Value::MAP(duckdb::LogicalType::VARCHAR,
-            duckdb::LogicalType::VARCHAR, {duckdb::Value("If-None-Match"), duckdb::Value("x-amz-meta-cspark-publication")},
+            duckdb::LogicalType::VARCHAR, {duckdb::Value("If-None-Match"), duckdb::Value("x-amz-meta-lemo-publication")},
             {duckdb::Value("*"), duckdb::Value(token)})) {}
     duckdb::SettingLookupResult TryGetCurrentSetting(const duckdb::Identifier &key, duckdb::Value &result) override {
         if (key == "extra_http_headers") result = headers_;

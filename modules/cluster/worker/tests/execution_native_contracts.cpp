@@ -107,11 +107,11 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 TableDefinition fixed_right({},schema);query.relational->relations.push_back({2,"mark_right","s",fixed_right});
                 auto rhs=test::scan_query_fixture("mark_right",right_source).native_blocks.front();rhs.inputs.front().source=2;rhs.parent=2;
                 auto owner=query.native_blocks.front();
-                BoundExpression rhs_column{ExpressionKind::Scalar,{},true};rhs_column.name="__cspark_native_subquery_column";rhs_column.integer=1;
+                BoundExpression rhs_column{ExpressionKind::Scalar,{},true};rhs_column.name="__lemo_native_subquery_column";rhs_column.integer=1;
                 owner.subqueries={{NativeQuerySubqueryKind::Any,1,comparison_expression(op,
                     lhs==0?bind_column(1,"s",schema,"v"):lhs==1?integer_expression(1):null_expression({}),
                     std::make_shared<const BoundExpression>(rhs_column))}};
-                BoundExpression matched{ExpressionKind::Scalar,{TypeKind::Boolean},true};matched.name="__cspark_native_subquery";matched.integer=1;
+                BoundExpression matched{ExpressionKind::Scalar,{TypeKind::Boolean},true};matched.name="__lemo_native_subquery";matched.integer=1;
                 owner.projections.push_back({"matched",std::make_shared<const BoundExpression>(matched)});
                 owner.output_schema.push_back({2,"matched",{TypeKind::Boolean},true});
                 query.native_blocks={std::move(rhs),std::move(owner)};
@@ -343,7 +343,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
                     if(mode==3){window.start=NativeWindowBoundary::Preceding;window.end=NativeWindowBoundary::Following;window.start_offset=1;window.end_offset=1;}
                     if(mode==4){window.start=NativeWindowBoundary::Following;window.end=NativeWindowBoundary::Following;window.start_offset=2;window.end_offset=3;}
                     block.windows.push_back(std::move(window));
-                    BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__cspark_native_window";reference.integer=i+1;
+                    BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__lemo_native_window";reference.integer=i+1;
                     block.projections.push_back({names[i],std::make_shared<const BoundExpression>(reference)});
                     block.output_schema.push_back({static_cast<uint32_t>(block.output_schema.size()+1),names[i],{},false});
                 }
@@ -391,7 +391,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 }
                 const auto reference=[&](uint32_t slot)->Expression {
                     if(!moving)return test::aggregate_reference({TypeKind::Double},slot);
-                    BoundExpression value{ExpressionKind::Scalar,{TypeKind::Double},true};value.name="__cspark_native_window";value.integer=slot;
+                    BoundExpression value{ExpressionKind::Scalar,{TypeKind::Double},true};value.name="__lemo_native_window";value.integer=slot;
                     return std::make_shared<const BoundExpression>(value);
                 };
                 projections.push_back({"mx",reference(1)});projections.push_back({"my",reference(2)});
@@ -439,7 +439,7 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 }
                 const auto reference=[&](uint32_t slot)->Expression {
                     if(!moving)return test::aggregate_reference({TypeKind::Double},slot);
-                    BoundExpression value{ExpressionKind::Scalar,{TypeKind::Double},true};value.name="__cspark_native_window";value.integer=slot;
+                    BoundExpression value{ExpressionKind::Scalar,{TypeKind::Double},true};value.name="__lemo_native_window";value.integer=slot;
                     return std::make_shared<const BoundExpression>(value);
                 };
                 const auto nan=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"NaN",0,{}});
@@ -508,14 +508,14 @@ void native_execution_contract(const std::filesystem::path &directory) {
                 auto owner=query.native_blocks.front();owner.inputs.front().source=right?2:1;
                 auto inner=owner;inner.inputs.front().source=right?1:2;inner.parent=2;
                 const auto outer=[&](const std::string &name) {
-                    BoundExpression reference{ExpressionKind::Scalar,{},true};reference.name="__cspark_native_outer_ref";reference.integer=1;
+                    BoundExpression reference{ExpressionKind::Scalar,{},true};reference.name="__lemo_native_outer_ref";reference.integer=1;
                     reference.children={bind_column(1,"s",schema,name)};return std::make_shared<const BoundExpression>(reference);
                 };
                 inner.filter=boolean_expression(ExpressionKind::And,{
                     comparison_expression("=",outer("k"),bind_column(1,"s",schema,"k")),
                     comparison_expression(">",bind_column(1,"s",schema,"v"),outer("v"))});
                 owner.subqueries={{NativeQuerySubqueryKind::Exists,1,{}}};
-                BoundExpression exists{ExpressionKind::Scalar,{TypeKind::Boolean},false};exists.name="__cspark_native_subquery";exists.integer=1;
+                BoundExpression exists{ExpressionKind::Scalar,{TypeKind::Boolean},false};exists.name="__lemo_native_subquery";exists.integer=1;
                 const auto matched=std::make_shared<const BoundExpression>(exists);
                 owner.filter=semi?matched:scalar_expression("not",{matched});
                 query.native_blocks={std::move(inner),std::move(owner)};

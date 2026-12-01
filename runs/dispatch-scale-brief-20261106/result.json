@@ -13,7 +13,7 @@
       "submitted_unix": 1793961196.170905,
       "state": "succeeded",
       "status": [
-        "CSPARK_QUERY",
+        "LEMO_QUERY",
         "1",
         "succeeded",
         "",
@@ -62,7 +62,7 @@
       "submitted_unix": 1793961200.0642452,
       "state": "succeeded",
       "status": [
-        "CSPARK_QUERY",
+        "LEMO_QUERY",
         "1",
         "succeeded",
         "",
@@ -111,7 +111,7 @@
       "submitted_unix": 1793961204.4993684,
       "state": "succeeded",
       "status": [
-        "CSPARK_QUERY",
+        "LEMO_QUERY",
         "1",
         "succeeded",
         "",
@@ -160,7 +160,7 @@
       "submitted_unix": 1793961217.3091526,
       "state": "succeeded",
       "status": [
-        "CSPARK_QUERY",
+        "LEMO_QUERY",
         "1",
         "succeeded",
         "",
@@ -209,7 +209,7 @@
       "submitted_unix": 1793961306.238685,
       "state": "succeeded",
       "status": [
-        "CSPARK_QUERY",
+        "LEMO_QUERY",
         "1",
         "succeeded",
         "",
@@ -258,7 +258,7 @@
       "submitted_unix": 1793961310.5369961,
       "state": "succeeded",
       "status": [
-        "CSPARK_QUERY",
+        "LEMO_QUERY",
         "1",
         "succeeded",
         "",
@@ -313,7 +313,7 @@
       ],
       "state": "failed",
       "status": [
-        "CSPARK_QUERY",
+        "LEMO_QUERY",
         "1",
         "failed",
         "attempt limit reached for task 196",
@@ -361,7 +361,7 @@
       "submitted_unix": 1793961352.9885786,
       "state": "succeeded",
       "status": [
-        "CSPARK_QUERY",
+        "LEMO_QUERY",
         "1",
         "succeeded",
         "",

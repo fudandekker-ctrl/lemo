@@ -2,7 +2,7 @@
 +++ b/extension/parquet/parquet_extension.cpp
 @@ -303,8 +303,13 @@
  			// deprecated, ignore setting
- 		} else if (option_name == "cspark_exact_string_statistics_column") {
+ 		} else if (option_name == "lemo_exact_string_statistics_column") {
  			const auto column = option_values[0].GetValue<idx_t>();
 -			if (column >= sql_types.size() || sql_types[column].id() != LogicalTypeId::VARCHAR) {
 -				throw BinderException("Exact Parquet string statistics require a top-level VARCHAR column");
@@ -14,7 +14,7 @@
 +			    type != LogicalTypeId::DOUBLE) {
 +				throw BinderException("Exact Parquet partition statistics require a byte or floating-point column");
  			}
- 			bind_data->cspark_exact_string_statistics_column = names[column].GetIdentifierName();
+ 			bind_data->lemo_exact_string_statistics_column = names[column].GetIdentifierName();
  		} else if (option_name == "dictionary_size_limit") {
 --- a/extension/parquet/include/writer/parquet_write_operators.hpp
 +++ b/extension/parquet/include/writer/parquet_write_operators.hpp
@@ -103,7 +103,7 @@
 +	const auto exact_identity = state.stats_state->ExactFloatIdentity();
 +	if (!exact_identity.empty()) {
 +		duckdb_parquet::KeyValue evidence;
-+		evidence.key = "cspark.identity.float_bits";
++		evidence.key = "lemo.identity.float_bits";
 +		evidence.__set_value(exact_identity);
 +		column_chunk.meta_data.key_value_metadata.push_back(std::move(evidence));
 +		column_chunk.meta_data.__isset.key_value_metadata = true;

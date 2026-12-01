@@ -1,6 +1,6 @@
 # 旧自有格式内部表 transaction
 
-本页规定旧 `CSPARK_INTERNAL_TABLE` 格式的兼容读取、提交、恢复与回收，不再作为新内部表的格式发展方向。新内部表采用标准 Iceberg v2，由独立元信息服务管理，职责见[元信息设计](../managed-tables.md#内部事务表与外部表访问)，接口及恢复见[Iceberg 指南](../../guides/tables/internal.md)。旧库、快照和操作记录不自动迁移，两条路径不双写表头。操作入口见[使用说明](../../guides/tables/compatibility/internal-tables.md)，测试选择及验证要求见[测试规则](../../testing/README.md)。
+本页规定旧 `LEMO_INTERNAL_TABLE` 格式的兼容读取、提交、恢复与回收，不再作为新内部表的格式发展方向。新内部表采用标准 Iceberg v2，由独立元信息服务管理，职责见[元信息设计](../managed-tables.md#内部事务表与外部表访问)，接口及恢复见[Iceberg 指南](../../guides/tables/internal.md)。旧库、快照和操作记录不自动迁移，两条路径不双写表头。操作入口见[使用说明](../../guides/tables/compatibility/internal-tables.md)，测试选择及验证要求见[测试规则](../../testing/README.md)。
 
 ## 存储与事务模型
 
@@ -14,13 +14,13 @@
 
 ## manifest 分层与复用
 
-新写入采用 `CSPARK_INTERNAL_TABLE 2`，身份、Schema、父版本不变，文件清单替换为内嵌 manifest-list。每项包含 kind（仅 manifest）、绝对路径、元信息字节数和 SHA-256、文件数、总行数和数据字节数。列表完整描述本快照的有效集合，不沿 parent 链合并差量。尚未拆出独立的 manifest-list 对象，不做多级树索引。
+新写入采用 `LEMO_INTERNAL_TABLE 2`，身份、Schema、父版本不变，文件清单替换为内嵌 manifest-list。每项包含 kind（仅 manifest）、绝对路径、元信息字节数和 SHA-256、文件数、总行数和数据字节数。列表完整描述本快照的有效集合，不沿 parent 链合并差量。尚未拆出独立的 manifest-list 对象，不做多级树索引。
 
-`CSPARK_INTERNAL_MANIFEST 1` 包含 table ID 和完整 Parquet 文件描述（path/rows/bytes/SHA-256）。新写入以最多 512 个文件分片，在本操作目录生成 `manifest-N.txt`。格式解码器单 manifest 最多 10000 个文件，v2 索引最多 10000 项、声明文件总数最多 1000000，单对象 8 MiB。**这些是格式防护上限，不是运行容量承诺**。分层索引将 10000 项/1 MiB 限制应用于快照直接根集合和每个 manifest 成员集合，而非全表数据文件并集；直接根包含 metadata、parent 与 manifest。本次写入的所有权登记仍受原 10000 对象/1 MiB 上限约束，RPC 帧仍为 8 MiB。
+`LEMO_INTERNAL_MANIFEST 1` 包含 table ID 和完整 Parquet 文件描述（path/rows/bytes/SHA-256）。新写入以最多 512 个文件分片，在本操作目录生成 `manifest-N.txt`。格式解码器单 manifest 最多 10000 个文件，v2 索引最多 10000 项、声明文件总数最多 1000000，单对象 8 MiB。**这些是格式防护上限，不是运行容量承诺**。分层索引将 10000 项/1 MiB 限制应用于快照直接根集合和每个 manifest 成员集合，而非全表数据文件并集；直接根包含 metadata、parent 与 manifest。本次写入的所有权登记仍受原 10000 对象/1 MiB 上限约束，RPC 帧仍为 8 MiB。
 
 prepare 通过确定性编码计算新 manifest 指纹，将描述写入不可变 operation.txt；不用先生成未预留对象。seal 在 reserve 后发布数据和新 manifest，确认真实指纹，最后发布候选快照并 seal 完整引用。append 只增加本次 manifest，候选重试保留同一路径/内容，不重写已有 manifest；overwrite 不引用旧集合。创建空表是零 manifest，零行写入仍产生一个包含零行数据文件的 manifest。
 
-内部快照编解码仅支持 `CSPARK_INTERNAL_TABLE 2`，每项仅允许 `manifest`。旧 `CSPARK_INTERNAL_TABLE 1`、v2 中的 `legacy-v1` 引用，以及 operation.txt 或 retry-N.txt 内的 v1 候选都在快照解码时拒绝；不降级、桥接、迁移或删除原文件。现行 `CSPARK_INTERNAL_MANIFEST 1` 与 `CSPARK_INTERNAL_WRITE 1` 是独立格式，其版本号和 v2 候选的日志/回执语义保持不变。读取和 append/overwrite 准备均核对受支持的固定基准，旧日志也不能通过 prepare、seal、commit、status、abort 或 reclaim 重新接纳。
+内部快照编解码仅支持 `LEMO_INTERNAL_TABLE 2`，每项仅允许 `manifest`。旧 `LEMO_INTERNAL_TABLE 1`、v2 中的 `legacy-v1` 引用，以及 operation.txt 或 retry-N.txt 内的 v1 候选都在快照解码时拒绝；不降级、桥接、迁移或删除原文件。现行 `LEMO_INTERNAL_MANIFEST 1` 与 `LEMO_INTERNAL_WRITE 1` 是独立格式，其版本号和 v2 候选的日志/回执语义保持不变。读取和 append/overwrite 准备均核对受支持的固定基准，旧日志也不能通过 prepare、seal、commit、status、abort 或 reclaim 重新接纳。
 
 读规划逐 manifest 检查指纹、表身份、摘要与真实清单的一致性，并拒绝跨 manifest 的重复数据路径、缺失对象及溢出；失败不能降级为空表。引用收集仅在注册新 manifest 或一次性导入旧 manifest 时展开文件，完整关系通过分层索引保留；根集合按原规则去重。历史快照继续永久保留；显式 reclaim 仅删除本操作拥有且获确认、已围栏的 manifest/metadata/数据，复用的旧 manifest 归原操作并受历史引用保护。
 

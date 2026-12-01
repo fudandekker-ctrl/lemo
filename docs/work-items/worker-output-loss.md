@@ -4,7 +4,7 @@
 
 ## 采用的成熟机制与适配
 
-参照 [Spark 3.5.3 DAGScheduler](https://github.com/apache/spark/blob/v3.5.3/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 的 executor/worker lost、输出撤销与依赖重提原则。不是逐行移植：cspark 使用常驻 Master、Registry registration/incarnation 和任务级完整 Parquet 输出，当前默认没有外部 Shuffle 数据副本。
+参照 [Spark 3.5.3 DAGScheduler](https://github.com/apache/spark/blob/v3.5.3/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 的 executor/worker lost、输出撤销与依赖重提原则。不是逐行移植：lemo 使用常驻 Master、Registry registration/incarnation 和任务级完整 Parquet 输出，当前默认没有外部 Shuffle 数据副本。
 
 - 注册服务路径：Backend 在事件泵 refresh 时用 Registry valid 检查已知注册。过期/代次替换触发输出所有者失效；Drain 只停止 offer，valid 仍为真，不撤销输出。节点暂时被任务传输隔离不等于确认输出丢失。
 - direct endpoint 路径：没有 Registry 租约，增加独立周期健康探测，每秒最多启动一轮；连续三次健康 RPC 失败后声明本实例失效，发现 incarnation 改变立即撤销旧实例并发现新实例。单次 task/file 超时不触发整批撤销。超时判断不证明旧进程已停止，不因此释放未知终止的预留；已经声明失效的同一 incarnation 不重新准入。

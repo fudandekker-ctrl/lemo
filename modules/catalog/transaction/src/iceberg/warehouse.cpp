@@ -92,7 +92,7 @@ std::shared_ptr<Warehouse> Warehouse::independent_reader(bool maintenance_cache)
 }
 void Warehouse::require_gc_namespace(std::string_view token) const {
     require(remote() && namespace_token(token), "invalid HDFS GC namespace identity");
-    const auto marker = location_ + "/.cspark-gc-namespace-" + std::string(token);
+    const auto marker = location_ + "/.lemo-gc-namespace-" + std::string(token);
     require(range(marker, 0, token.size()) == token, "HDFS GC namespace marker differs");
 }
 std::string Warehouse::gc_namespace() const {
@@ -113,7 +113,7 @@ std::string Warehouse::gc_namespace() const {
     }
     auto token = durable_metadata::read(pending);
     require(namespace_token(token), "invalid pending HDFS GC namespace identity");
-    const auto marker = location_ + "/.cspark-gc-namespace-" + token;
+    const auto marker = location_ + "/.lemo-gc-namespace-" + token;
     const auto source = root_ / "hdfs-gc-namespace.payload";
     if (!exists(marker)) {
         // A prior interrupted bootstrap can leave this private staging file.

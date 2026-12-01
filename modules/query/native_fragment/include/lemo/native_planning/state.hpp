@@ -12,7 +12,7 @@ bool native_routing_value_type(const duckdb::LogicalType &type);
 // as a lossless 16-byte I/O carrier (reference/batch copy respectively).
 // Supported STRUCTs recursively use native nested columns; unsupported layouts throw.
 duckdb::LogicalType native_boundary_storage_type(const duckdb::LogicalType &type);
-inline constexpr const char *native_boundary_metadata_key = "cspark.native_io.v1";
+inline constexpr const char *native_boundary_metadata_key = "lemo.native_io.v1";
 std::string native_boundary_metadata(const std::vector<duckdb::LogicalType> &types);
 // Reuses wrapper/type descriptors only. Each owned conversion buffer is fresh;
 // previously referenced batches keep their original buffers.

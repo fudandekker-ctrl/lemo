@@ -560,7 +560,7 @@ Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件�
 
 驻留本地租约的退出触发由 `native_global_window_dynamic_tails`、[worker_input_budget](../../modules/cluster/worker/tests/input_budget_test.cpp) 和 [worker_publication_cleanup](../../modules/cluster/worker/tests/publication_cleanup_test.cpp) 保护。终态诊断夹具只统计 `terminal_diagnostic`，不将 listener 附属事件混入同一 attempt 的唯一终态计数；phase/type、重放、取消及成功统计断言保持。上述范围不等于所有 Worker 或整图迁移验收，也不包含新增独立审查。
 
-r5 native_fragment_network 的诊断读取夹具在相同 attempt_key 下返回第一条日志；TaskContext listener 附属诊断先于终态，因此读到了 phase=task_context_listeners，而实际后一条 failed 日志已有 engine_phase=prepare、engine_error_code=9（Serialization）、完整身份和原错误。现 diagnostic_line 明确等待同一 attempt 的 attempt_diagnostic 终态 failed/cancelled/succeeded，保原 phase/type、失败重放、取消无engine错误、成功timing/output totals等全部断言，不改Worker日志、错误或wire。两条实际证据取自原失败留存 `cspark-native-network-18043/second/logs/worker.log`；修正未重验。
+r5 native_fragment_network 的诊断读取夹具在相同 attempt_key 下返回第一条日志；TaskContext listener 附属诊断先于终态，因此读到了 phase=task_context_listeners，而实际后一条 failed 日志已有 engine_phase=prepare、engine_error_code=9（Serialization）、完整身份和原错误。现 diagnostic_line 明确等待同一 attempt 的 attempt_diagnostic 终态 failed/cancelled/succeeded，保原 phase/type、失败重放、取消无engine错误、成功timing/output totals等全部断言，不改Worker日志、错误或wire。两条实际证据取自原失败留存 `lemo-native-network-18043/second/logs/worker.log`；修正未重验。
 
 读取与计数现复用同一 terminal_diagnostic 筛选，仍严格 count==1；不降低事件保留或改变生产诊断，补验待执行。
 

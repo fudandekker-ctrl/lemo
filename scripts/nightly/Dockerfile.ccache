@@ -2,4 +2,4 @@
 FROM sha256:87a60e298e6506a7bc70ee42500edfcb079b646aecde86265b19b696cb8a1ec7
 COPY ccache-4.10.2-linux-x86_64.tar.xz install_ccache.py /tmp/
 RUN python3 /tmp/install_ccache.py && /usr/local/bin/ccache --version && rm /tmp/ccache-4.10.2-linux-x86_64.tar.xz /tmp/install_ccache.py
-LABEL cspark.ccache.version="4.10.2" cspark.ccache.archive-sha256="80cab87bd510eca796467aee8e663c398239e0df1c4800a0b5dff11dca0b4f18"
+LABEL lemo.ccache.version="4.10.2" lemo.ccache.archive-sha256="80cab87bd510eca796467aee8e663c398239e0df1c4800a0b5dff11dca0b4f18"

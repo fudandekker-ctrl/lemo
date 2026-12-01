@@ -21,14 +21,14 @@ int main() {
         check(nth && last && navigation, "shared window validators must link without Catalyst binding");
         auto runtime = lemo::NativePlanningRuntime::create_native_safe();
         duckdb::Connection connection(runtime->database());
-        auto result = connection.Query("SELECT __cspark_public_sum_result(42::HUGEINT), __cspark_bigint_to_text(42::BIGINT)");
+        auto result = connection.Query("SELECT __lemo_public_sum_result(42::HUGEINT), __lemo_bigint_to_text(42::BIGINT)");
         check(result && !result->HasError(), "shared runtime did not register its existing functions");
         check(result->GetTypes().size() == 2 && result->GetTypes()[0] == duckdb::LogicalType::DECIMAL(38, 0) &&
               result->GetTypes()[1] == duckdb::LogicalType::VARCHAR, "shared runtime changed result types");
         auto chunk = result->Fetch();
         check(chunk && chunk->size() == 1 && chunk->GetValue(0, 0).ToString() == "42" &&
               chunk->GetValue(1, 0).GetValue<std::string>() == "42", "shared runtime changed result values");
-        auto invalid = connection.Query("SELECT __cspark_bigint_to_text('invalid')");
+        auto invalid = connection.Query("SELECT __lemo_bigint_to_text('invalid')");
         check(invalid && invalid->HasError(), "shared runtime lost the original argument rejection");
         lemo::native_physical::NativeHashContract first({duckdb::LogicalType::BIGINT});
         lemo::native_physical::NativeHashContract same({duckdb::LogicalType::BIGINT});

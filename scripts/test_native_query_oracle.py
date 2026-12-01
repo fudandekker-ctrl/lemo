@@ -114,8 +114,8 @@ class NativeNumericOracleTests(unittest.TestCase):
         wire='LEMO_NATIVE_QUERY '+shlex.quote(payload)
         self.assertEqual(check(wire),payload.splitlines())
         for invalid in [wire+' trailing',
-                        wire.replace('LEMO_NATIVE_QUERY','CSPARK_NATIVE_QUERY'),
-                        'LEMO_NATIVE_QUERY '+shlex.quote(payload.replace('LEMO_NATIVE_COMPOSITION','CSPARK_NATIVE_COMPOSITION')),
+                        wire.replace('LEMO_NATIVE_QUERY','UNKNOWN_NATIVE_QUERY'),
+                        'LEMO_NATIVE_QUERY '+shlex.quote(payload.replace('LEMO_NATIVE_COMPOSITION','UNKNOWN_NATIVE_COMPOSITION')),
                         'LEMO_NATIVE_QUERY '+shlex.quote(''),
                         'LEMO_NATIVE_QUERY '+shlex.quote(payload.replace('blocks 1 1','blocks 1 2'))]:
             with self.subTest(invalid=invalid):

@@ -79,11 +79,11 @@ void reject_retired_rpc(const Endpoint &endpoint, const char *method, const Requ
 void reject_retired_queries(const Endpoint &endpoint, const CatalogCommit &write) {
     wire::CatalogId request;
     request.set_request_id(write.request_id);
-    reject_retired_rpc(endpoint, "/cspark.wire.Catalog/References", request);
+    reject_retired_rpc(endpoint, "/lemo.wire.Catalog/References", request);
     wire::CatalogRevisionRequest snapshot;
     snapshot.set_table_id(write.table_id);
     snapshot.set_revision(1);
-    reject_retired_rpc(endpoint, "/cspark.wire.Catalog/SnapshotReferences", snapshot);
+    reject_retired_rpc(endpoint, "/lemo.wire.Catalog/SnapshotReferences", snapshot);
 }
 void reject_retired_recovery_cli(const std::string &executable, const fs::path &root) {
     const auto files = root / "protected";

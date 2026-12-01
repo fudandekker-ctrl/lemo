@@ -111,7 +111,7 @@
     3
   ],
   "engines": [
-    "cspark",
+    "lemo",
     "spark"
   ],
   "nightly": {
@@ -122,7 +122,7 @@
       "topology": "single host, two Workers, two Spark Executors",
       "images": {
         "build": "sha256:84f3984d215744f38f2303c4d41d82c0ed278544eddfa81380e21f113af8ecf5",
-        "cspark": "sha256:b727f9ea03ce4fe9af7266a1855250aa53a0e37ecebc6d5b6680301eeab44487",
+        "lemo": "sha256:b727f9ea03ce4fe9af7266a1855250aa53a0e37ecebc6d5b6680301eeab44487",
         "spark": "sha256:b7813c9eb1a8d2668ef563a5b28ad7ff8746e0ca3f28123abe4e502f8ca133f2"
       },
       "cpu_model": "Intel(R) Xeon(R) Silver 4214 CPU @ 2.20GHz",
@@ -209,7 +209,7 @@
     },
     "dataset": {
       "scale": 10,
-      "path": "hdfs://cspark-hdfs3/benchmarks/tpcds/sf10-20261028-4aa323d5/",
+      "path": "hdfs://lemo-hdfs3/benchmarks/tpcds/sf10-20261028-4aa323d5/",
       "manifest_sha256": "4aa323d574f8d53125b494d6ba7ee29cd07dea3dd2013b4e0aaab03bd346f156",
       "query_manifest_sha256": "ce1b47d6dbc0dd0a421d49c4ec7c53020ab31bbf49eddc12f64953e6eabd3039",
       "tables": 24,
@@ -219,9 +219,9 @@
     },
     "procedure": [
       "snapshot current checkout including uncommitted source; verify prepared Release artifacts; build only when explicitly requested",
-      "cspark and Spark scan fixed HDFS files; local oracle copy and SQL hashes verified",
+      "lemo and Spark scan fixed HDFS files; local oracle copy and SQL hashes verified",
       "alternate engine first each round; R0 warmup, R1–R3 formal; no cache clearing",
-      "cspark PG request through full receipt vs Spark spark.sql.collect; startup excluded",
+      "lemo PG request through full receipt vs Spark spark.sql.collect; startup excluded",
       "AQE on; 16 partitions; 300s query/task budget; exact numeric and duplicate-sensitive comparison; ORDER BY ties accepted only when proven",
       "DuckDB 2.0.0 same-file oracle; no numerical tolerance; failed attempts explicitly counted"
     ],

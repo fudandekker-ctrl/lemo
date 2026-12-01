@@ -35,7 +35,7 @@ decode_task_spec 验证内部任务，再检查外层，删除以完整重新编
 
 ## 验证
 
-cspark、相关测试目标构建成功，cspark_pg 依赖检查无待构建项；模块依赖检查通过。
+lemo、相关测试目标构建成功，lemo_pg 依赖检查无待构建项；模块依赖检查通过。
 选择 task_protocol、worker_local_plan、master_control、stage_statistics、
 network_resume_mirror，5/5 通过（9.71s）。选择覆盖协议/真实 Worker/取消与故障调度、
 新增计时交叠和 Coordinator SIGKILL 后恢复，不运行无关 system 或原始 99 条。

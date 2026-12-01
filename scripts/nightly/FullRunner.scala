@@ -18,7 +18,7 @@ object FullRunner {
     val mapper = new ObjectMapper()
     val config = mapper.readTree(Files.readAllBytes(Paths.get(root, "run.json")))
     val parquetPrefix = config.path("spark_parquet_prefix").asText("")
-    val spark = SparkSession.builder.appName("cspark-nightly-" + config.get("run_id").asText()).getOrCreate()
+    val spark = SparkSession.builder.appName("lemo-nightly-" + config.get("run_id").asText()).getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     val timer = Executors.newSingleThreadScheduledExecutor()
     try {

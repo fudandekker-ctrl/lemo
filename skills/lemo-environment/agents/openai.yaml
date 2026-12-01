@@ -1,0 +1,4 @@
+interface:
+  display_name: "lemo Environment"
+  short_description: "Prepare scoped lemo dependencies and project artifacts"
+  default_prompt: "Use $lemo-environment to assess or prepare the requested lemo environment and report the actual completed stage."

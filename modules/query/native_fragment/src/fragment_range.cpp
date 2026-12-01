@@ -45,7 +45,7 @@ size_t range_functions(d::LogicalOperator &root) {
     size_t count=0;
     d::LogicalOperatorVisitor::EnumerateExpressions(root,[&](d::unique_ptr<d::Expression> *expression){
         d::ExpressionIterator::VisitExpression<d::BoundFunctionExpression>(**expression,[&](const auto &call){
-            if(call.Function().GetName().GetIdentifierName().find("__cspark_native_range_bucket_")==0){++count;}
+            if(call.Function().GetName().GetIdentifierName().find("__lemo_native_range_bucket_")==0){++count;}
         });
     });
     for(auto &child:root.children)count+=range_functions(*child);return count;

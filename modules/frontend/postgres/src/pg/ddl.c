@@ -168,7 +168,7 @@ static void create_mapping(const char *schema,const char *name,const char *sourc
         appendStringInfo(&sql,"%s%s %s%s",i?", ":"",quote_identifier(field->name),column_type(field),
                          field->nullable?"":" NOT NULL");
     }
-    appendStringInfo(&sql,") SERVER cspark OPTIONS (source %s, table_id %s, mapping_id %s)",
+    appendStringInfo(&sql,") SERVER lemo OPTIONS (source %s, table_id %s, mapping_id %s)",
         quote_literal_cstr(source),quote_literal_cstr(table),quote_literal_cstr(mapping));
     PG_TRY();{
         event_triggers=false;

@@ -23,7 +23,7 @@ void verify_window_group_limit(DuckDBExecutor &db,const fs::path &root,
         window.order={{test::query_column(query,1,"v"),true,nulls_first}};
         if(function=="row_number")window.order.push_back({test::query_column(query,1,"id"),false,false});
         inner.windows={window};
-        BoundExpression ref{ExpressionKind::Scalar,{},true};ref.name="__cspark_native_window";ref.integer=1;
+        BoundExpression ref{ExpressionKind::Scalar,{},true};ref.name="__lemo_native_window";ref.integer=1;
         inner.projections.push_back({"rk",std::make_shared<const BoundExpression>(ref)});
         inner.output_schema.push_back({5,"rk",{},true});
         if(!mixed && function=="dense_rank" && nulls_first) {

@@ -38,7 +38,7 @@ int main(){
             auto query=test::layered_project_set_query_fixture();auto child=query.native_blocks[0];child.parent=2;
             NativeQueryBlock owner;owner.projections={{"value",integer_expression(42)}};owner.output_schema={{1,"value",{TypeKind::BigInt},false}};
             owner.has_slice=true;owner.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
-            BoundExpression count{ExpressionKind::Scalar,{TypeKind::BigInt},true};count.name="__cspark_native_subquery";count.integer=1;
+            BoundExpression count{ExpressionKind::Scalar,{TypeKind::BigInt},true};count.name="__lemo_native_subquery";count.integer=1;
             owner.limit_expression=std::make_shared<const BoundExpression>(count);query.native_blocks={child,owner};query.native_root=2;
             const auto wire=encode_native_query(query);
             check(encode_native_query(decode_native_query(wire))==wire); // Local SRF slots are not lexical capture depths.
@@ -59,7 +59,7 @@ int main(){
             check(encode_native_query(decode_native_query(wire))==wire);
             auto unknown=query;BoundExpression call{ExpressionKind::Scalar,query.native_blocks[0].project_set->generator.type,true};call.name="random";
             unknown.native_blocks[0].project_set->generator.end=std::make_shared<const BoundExpression>(call);rejects([&]{encode_native_query(unknown);});
-            call.name="__cspark_native_subquery";call.integer=1;unknown.native_blocks[0].project_set->generator.end=std::make_shared<const BoundExpression>(call);rejects([&]{encode_native_query(unknown);});
+            call.name="__lemo_native_subquery";call.integer=1;unknown.native_blocks[0].project_set->generator.end=std::make_shared<const BoundExpression>(call);rejects([&]{encode_native_query(unknown);});
             auto fixed=query;auto &block=fixed.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;fixed.relational->relations.clear();rejects([&]{encode_native_query(fixed);});
         }
         {
@@ -67,11 +67,11 @@ int main(){
             later.end=scalar_expression("abs",{later.end});check(encode_native_query(decode_native_query(encode_native_query(query)))==encode_native_query(query));
             auto future=std::make_shared<BoundExpression>(*later.end->children[0]);future->integer=2;later.end=scalar_expression("abs",{future});rejects([&]{encode_native_query(query);});
         }
-        for (const char *name : {"__cspark_bound_subquery", "__cspark_bound_exists",
-             "__cspark_bound_mark", "__cspark_bound_mark_true", "__cspark_bound_mark_output",
-             "__cspark_bound_series_value", "__cspark_bound_parameter", "__cspark_regr_pair",
-             "__cspark_range_bucket", "__cspark_partition_hash", "__cspark_scalar_value",
-             "__cspark_slice_bounds", "__cspark_deferred_error"}) {
+        for (const char *name : {"__lemo_bound_subquery", "__lemo_bound_exists",
+             "__lemo_bound_mark", "__lemo_bound_mark_true", "__lemo_bound_mark_output",
+             "__lemo_bound_series_value", "__lemo_bound_parameter", "__lemo_regr_pair",
+             "__lemo_range_bucket", "__lemo_partition_hash", "__lemo_scalar_value",
+             "__lemo_slice_bounds", "__lemo_deferred_error"}) {
             rejects([&] { scalar_contract(name); });
         }
         {
@@ -133,7 +133,7 @@ int main(){
             auto self=query;self.native_blocks[0].inputs[1].generator->end=bind_column(2,"g",self.native_blocks[0].inputs[1].schema,"v");rejects([&]{encode_native_query(self);});
             auto forward=query;forward.native_blocks[0].joins[0].source=2;forward.native_blocks[0].joins[1].source=1;rejects([&]{encode_native_query(forward);});
             for(auto kind:{NativeJoinKind::Right,NativeJoinKind::Full}){auto bad=query;bad.native_blocks[0].joins.back().kind=kind;rejects([&]{encode_native_query(bad);});}
-            auto ancestor=query;BoundExpression outer{ExpressionKind::Scalar,type,true};outer.name="__cspark_native_outer_ref";outer.integer=1;outer.children={ancestor.native_blocks[0].inputs[1].generator->end};ancestor.native_blocks[0].inputs[1].generator->end=std::make_shared<const BoundExpression>(outer);rejects([&]{encode_native_query(ancestor);});
+            auto ancestor=query;BoundExpression outer{ExpressionKind::Scalar,type,true};outer.name="__lemo_native_outer_ref";outer.integer=1;outer.children={ancestor.native_blocks[0].inputs[1].generator->end};ancestor.native_blocks[0].inputs[1].generator->end=std::make_shared<const BoundExpression>(outer);rejects([&]{encode_native_query(ancestor);});
             auto analysis=query;analysis.native_analysis_only=true;check(current_layout_roundtrips(decode_native_analysis(encode_native_analysis({analysis})).query));
             auto fixed=query;auto number=std::make_shared<BoundExpression>(*integer_expression(3));number->type=type;fixed.native_blocks[0].inputs[1].generator->end=number;fixed.native_blocks[0].inputs[1].lateral=false;
             check(current_layout_roundtrips(decode_native_query(encode_native_query(fixed)))); // Existing independent ordinal input remains legal.
@@ -147,7 +147,7 @@ int main(){
             const auto wire=encode_native_query(query);check(encode_native_query(decode_native_query(wire))==wire);
             auto unauthorized=query;unauthorized.native_blocks[1].inputs[1].lateral=false;rejects([&]{encode_native_query(unauthorized);});
             auto self=query;auto &generator=*self.native_blocks[0].inputs[1].generator;
-            BoundExpression outer{ExpressionKind::Scalar,generator.type,true};outer.name="__cspark_native_outer_ref";outer.integer=1;
+            BoundExpression outer{ExpressionKind::Scalar,generator.type,true};outer.name="__lemo_native_outer_ref";outer.integer=1;
             // Parent input 2 is the derived input itself, not its legal prefix.
             outer.children={bind_column(2,"d",self.native_blocks[1].inputs[1].schema,"v")};
             generator.end=std::make_shared<const BoundExpression>(outer);rejects([&]{encode_native_query(self);});
@@ -228,10 +228,10 @@ int main(){
             check(decode_native_query(encode_native_query(lateral)).native_blocks.back().inputs[1].lateral);
             NativeQueryBlock rhs;rhs.parent=2;rhs.projections={{"n",integer_expression(3)}};rhs.output_schema={{1,"n",{TypeKind::BigInt},false}};
             auto root=query.native_blocks[0];root.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
-            BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__cspark_native_subquery";marker.integer=1;
+            BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},true};marker.name="__lemo_native_subquery";marker.integer=1;
             root.limit_expression=std::make_shared<const BoundExpression>(marker);query.native_blocks={rhs,root};query.native_root=2;
             check(encode_native_query(decode_native_query(encode_native_query(query)))==encode_native_query(query));
-            BoundExpression outer{ExpressionKind::Scalar,{TypeKind::BigInt},false};outer.name="__cspark_native_outer_ref";outer.integer=1;
+            BoundExpression outer{ExpressionKind::Scalar,{TypeKind::BigInt},false};outer.name="__lemo_native_outer_ref";outer.integer=1;
             outer.children={bind_column(1,"s1",root.inputs[0].schema,"k")};query.native_blocks[0].projections[0].expression=std::make_shared<const BoundExpression>(outer);
             rejects([&]{encode_native_query(query);});
         }
@@ -392,7 +392,7 @@ int main(){
                     auto aggregated=composed;aggregated.native_blocks={leaf};aggregated.native_root=1;
                     auto &block=aggregated.native_blocks[0];block.materialized=false;block.aggregation=true;
                     block.output_schema={{1,"__pg_col_1",{},true}};
-                    BoundExpression reference{ExpressionKind::Scalar,{},true};reference.name="__cspark_native_aggregate";reference.integer=1;
+                    BoundExpression reference{ExpressionKind::Scalar,{},true};reference.name="__lemo_native_aggregate";reference.integer=1;
                     block.projections={{"__pg_col_1",std::make_shared<const BoundExpression>(reference)}};
                     NativeQueryAggregate call;call.function="count";call.type={};call.arguments={left};call.distinct=true;
                     call.filter=comparison_expression(">",left,integer_expression(0));block.aggregates={call};
@@ -402,7 +402,7 @@ int main(){
                         encode_native_query(decode_native_query(aggregate_wire))==aggregate_wire);
                     auto misplaced=aggregated;misplaced.native_blocks[0].filter=block.projections[0].expression;rejects([&]{encode_native_query(misplaced);});
                     auto nested=aggregated;nested.native_blocks[0].aggregates[0].arguments={block.projections[0].expression};rejects([&]{encode_native_query(nested);});
-                    auto window_arg=aggregated;auto win=reference;win.name="__cspark_native_window";
+                    auto window_arg=aggregated;auto win=reference;win.name="__lemo_native_window";
                     window_arg.native_blocks[0].aggregates[0].arguments={std::make_shared<const BoundExpression>(win)};rejects([&]{encode_native_query(window_arg);});
                     auto bad_filter=aggregated;bad_filter.native_blocks[0].aggregates[0].filter=integer_expression(1);rejects([&]{encode_native_query(bad_filter);});
                     auto bad_function=aggregated;bad_function.native_blocks[0].aggregates[0].function="regr_count";rejects([&]{encode_native_query(bad_function);});
@@ -414,7 +414,7 @@ int main(){
                     const auto grouping_wire=encode_native_query(grouping);check(grouping_wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos && encode_native_query(decode_native_query(grouping_wire))==grouping_wire);
                     auto invalid_group=grouping;invalid_group.native_blocks[0].grouping_sets={{1}};rejects([&]{encode_native_query(invalid_group);});
                     invalid_group=grouping;invalid_group.native_blocks[0].grouping_sets={{0,0}};rejects([&]{encode_native_query(invalid_group);});
-                    BoundExpression grouping_call{ExpressionKind::Scalar,{TypeKind::Integer},false};grouping_call.name="__cspark_native_grouping";grouping_call.children={left};
+                    BoundExpression grouping_call{ExpressionKind::Scalar,{TypeKind::Integer},false};grouping_call.name="__lemo_native_grouping";grouping_call.children={left};
                     gb.aggregates.clear();gb.grouping_sets.clear();gb.projections={{"__pg_col_1",std::make_shared<const BoundExpression>(grouping_call)}};gb.output_schema[0].type={TypeKind::Integer};
                     check(encode_native_query(decode_native_query(encode_native_query(grouping)))==encode_native_query(grouping));
                     auto misplaced_group=grouping;misplaced_group.native_blocks[0].filter=gb.projections[0].expression;rejects([&]{encode_native_query(misplaced_group);});
@@ -460,7 +460,7 @@ int main(){
                 auto windowed=composed;windowed.native_blocks={leaf};windowed.native_root=1;
                 auto &block=windowed.native_blocks[0];block.materialized=false;
                 NativeQueryWindow rank;rank.function="row_number";rank.type={TypeKind::BigInt};rank.partitions={left};rank.order={{left,false,true}};
-                block.windows.push_back(rank);BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},false};reference.name="__cspark_native_window";reference.integer=1;
+                block.windows.push_back(rank);BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},false};reference.name="__lemo_native_window";reference.integer=1;
                 auto ref=std::make_shared<const BoundExpression>(reference);block.projections.push_back({"rn",ref});block.output_schema.push_back({2,"rn",{TypeKind::BigInt},false});
                 const auto window_wire=encode_native_query(windowed);check(window_wire.rfind("LEMO_NATIVE_QUERY ",0)==0 && encode_native_query(decode_native_query(window_wire))==window_wire);
                 {
@@ -495,7 +495,7 @@ int main(){
                     check(encode_native_query(decode_native_query(encode_native_query(ranged)))==encode_native_query(ranged));
                     w.start_calendar->infinity=1;rejects([&]{encode_native_query(ranged);});w.start_calendar={};
                     BoundExpression lexeme{ExpressionKind::TextLiteral,{TypeKind::Varchar},false};lexeme.name="0.125";
-                    BoundExpression numeric{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};numeric.name="__cspark_native_range_numeric";numeric.children={std::make_shared<const BoundExpression>(lexeme)};w.start_expression=std::make_shared<const BoundExpression>(numeric);
+                    BoundExpression numeric{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};numeric.name="__lemo_native_range_numeric";numeric.children={std::make_shared<const BoundExpression>(lexeme)};w.start_expression=std::make_shared<const BoundExpression>(numeric);
                     check(encode_native_query(decode_native_query(encode_native_query(ranged)))==encode_native_query(ranged));
                     bad=ranged;bad.native_blocks[0].windows[0].start_expression={};rejects([&]{encode_native_query(bad);});
                     bad=ranged;bad.native_blocks[0].windows[0].start_expression={};bad.native_blocks[0].windows[0].start=NativeWindowBoundary::UnboundedPreceding;bad.native_blocks[0].filter=comparison_expression("=",w.start_expression,w.start_expression);rejects([&]{encode_native_query(bad);});
@@ -504,9 +504,9 @@ int main(){
                 {
                     NativeAnalysisRequest request;auto &q=request.query;q.native_analysis_only=true;q.relational=LogicalPlan{};q.native_root=1;
                     NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";input.schema={{1,"v",{TypeKind::Decimal,38,0},true}};input.infer_numeric_columns={0};
-                    BoundExpression numeric{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};numeric.name="__cspark_native_analysis_numeric";numeric.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"1.250",0,{}})};input.rows={{std::make_shared<const BoundExpression>(numeric)}};
+                    BoundExpression numeric{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};numeric.name="__lemo_native_analysis_numeric";numeric.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"1.250",0,{}})};input.rows={{std::make_shared<const BoundExpression>(numeric)}};
                     NativeQueryBlock b;b.inputs={input};b.joins={{1,0,0,NativeJoinKind::Inner,{}}};b.join_root=1;b.output_schema={{1,"v",{TypeKind::Decimal,38,0},true}};
-                    auto c=bind_column(1,"v",input.schema,"v");BoundExpression observer{ExpressionKind::Scalar,c->type,true};observer.name="__cspark_native_analysis_expression";observer.integer=1;observer.children={c};auto observed=std::make_shared<const BoundExpression>(observer);b.projections={{"v",observed}};b.aggregation=true;b.groups={observed};q.native_blocks={b};
+                    auto c=bind_column(1,"v",input.schema,"v");BoundExpression observer{ExpressionKind::Scalar,c->type,true};observer.name="__lemo_native_analysis_expression";observer.integer=1;observer.children={c};auto observed=std::make_shared<const BoundExpression>(observer);b.projections={{"v",observed}};b.aggregation=true;b.groups={observed};q.native_blocks={b};
                     const auto wire=encode_native_analysis(request);check(encode_native_analysis(decode_native_analysis(wire))==wire && wire.find("LEMO_NATIVE_COMPOSITION")!=std::string::npos);
                     rejects([&]{encode_native_query(q);});rejects([&]{validate_statement({q,{}});});rejects([&]{decode_native_query(wire);});rejects([&]{decode_statement(wire);});rejects([&]{decode_native_analysis(wire+" trailing");});
                     auto invalid_structure = request;

@@ -57,7 +57,7 @@ template<class Function> void rejects(Function function, const std::string &expe
 struct Directory {
     fs::path path;
     Directory() {
-        auto name = (fs::temp_directory_path()/"cspark-spark-scan-XXXXXX").string();
+        auto name = (fs::temp_directory_path()/"lemo-spark-scan-XXXXXX").string();
         auto created = mkdtemp(name.data()); if (!created) throw std::runtime_error("private scan directory"); path = created;
     }
     ~Directory() { std::error_code error; fs::remove_all(path, error); }

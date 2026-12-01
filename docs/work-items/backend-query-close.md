@@ -1,6 +1,6 @@
 # SchedulerBackend 查询关闭边界
 
-日期：2026-10-23。基线：`134459e`；分支：`codex/master-dag-boundaries`；worktree：`/Users/dekker/.codex/worktrees/73cc/cspark`。
+日期：2026-10-23。基线：`134459e`；分支：`codex/master-dag-boundaries`；worktree：`/Users/dekker/.codex/worktrees/73cc/lemo`。
 
 ## 范围与实现
 

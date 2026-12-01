@@ -36,7 +36,7 @@ PG 正常入口仍未接入；这不是所有 DuckDB 原生图的通用分布式
    返回值不含 DuckDB 对象，规划数据库销毁后仍可跨进程执行。
 
 没有新增 wire 字段、运行时依赖或模块方向。`split.cpp` 属于现有
-`cspark_duckdb_planning`，仍只依赖 plan/值合同及固定 DuckDB，不让 frontend/master 基础库
+`lemo_duckdb_planning`，仍只依赖 plan/值合同及固定 DuckDB，不让 frontend/master 基础库
 反向链接 DuckDB。现有 Task v7、ExecutionPlan v13、Worker、调度、AQE 准入和发布实现不变。
 
 ## 实际读取的源码与采用差异

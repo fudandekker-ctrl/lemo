@@ -43,7 +43,7 @@ class Contracts(unittest.TestCase):
 
     def setUp(self):
         from unittest.mock import patch
-        isolation = patch.dict('os.environ', {'LEMO_DOWNLOADS_DIR': '', 'CSPARK_DOWNLOADS_DIR': ''})
+        isolation = patch.dict('os.environ', {'LEMO_DOWNLOADS_DIR': ''})
         isolation.start()
         self.addCleanup(isolation.stop)
 
@@ -339,11 +339,11 @@ class Contracts(unittest.TestCase):
             deployment.site.pop('hdfs_dataset', None)  # Exercise explicit source selection below.
             for source, expected in [
                 ({'prefix': 'hdfs://cluster/data/'}, True),
-                ({'prefix': 'hdfs://cluster/data/', 'environment': {'CSPARK_HDFS_READ_BACKEND': ''}}, True),
-                ({'prefix': 'hdfs://cluster/data/', 'environment': {'CSPARK_HDFS_READ_BACKEND': 'webhdfs'}}, False),
-                ({'prefix': 's3://bucket/data/', 'environment': {'CSPARK_RESULT_ROOT': 'hdfs://cluster/results'}}, True),
+                ({'prefix': 'hdfs://cluster/data/', 'environment': {'LEMO_HDFS_READ_BACKEND': ''}}, True),
+                ({'prefix': 'hdfs://cluster/data/', 'environment': {'LEMO_HDFS_READ_BACKEND': 'webhdfs'}}, False),
+                ({'prefix': 's3://bucket/data/', 'environment': {'LEMO_RESULT_ROOT': 'hdfs://cluster/results'}}, True),
                 ({'prefix': 's3://bucket/data/'}, False),
-                ({'prefix': 'hdfs://cluster/data/', 'environment': {'CSPARK_HDFS_READ_BACKEND': 'libhdfspp'}}, True),
+                ({'prefix': 'hdfs://cluster/data/', 'environment': {'LEMO_HDFS_READ_BACKEND': 'libhdfspp'}}, True),
             ]:
                 with self.subTest(source=source):
                     deployment.site['object_source'] = source

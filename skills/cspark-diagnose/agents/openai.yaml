@@ -1,4 +1,0 @@
-interface:
-  display_name: "lemo Diagnose"
-  short_description: "Trace lemo failures and distinguish evidence from hypotheses"
-  default_prompt: "Use $cspark-diagnose to investigate the reported lemo failure within the authorized scope and identify the smallest evidence-based next step."

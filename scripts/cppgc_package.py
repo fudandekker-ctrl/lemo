@@ -148,7 +148,7 @@ def acquire(environment, prepare):
             raise PackageError('Checkout cppgc source/toolchain/build identity mismatch after preparation')
         environment.cppgc_package_info = {'status': 'checkout', 'path': str(directory), 'identity': expected}
         return directory
-    cache = Path(getattr(args, 'cppgc_dependency_cache', None) or '~/.cache/cspark/cppgc-v1').expanduser().resolve()
+    cache = Path(getattr(args, 'cppgc_dependency_cache', None) or '~/.cache/lemo/cppgc-v1').expanduser().resolve()
     if any(cache.is_relative_to(checkout) for checkout in checkouts(root)):
         raise PackageError('cppgc package cache must be outside all worktrees')
     key = key_for(expected)

@@ -1,0 +1,4 @@
+interface:
+  display_name: "lemo Fix"
+  short_description: "Repair recorded lemo issues and close their evidence gaps"
+  default_prompt: "Use $lemo-fix to repair the selected existing lemo todo, or choose one bounded issue, and complete necessary verification, review and owner updates within the authorized scope."

@@ -69,7 +69,7 @@ template<class F> void rejects(F action) {
 struct Directory {
     fs::path path; bool success=false;
     Directory() {
-        auto text=(fs::temp_directory_path()/"cspark-gather-rdd-ep-XXXXXX").string();
+        auto text=(fs::temp_directory_path()/"lemo-gather-rdd-ep-XXXXXX").string();
         if(!mkdtemp(text.data())) throw std::runtime_error("Gather fixture directory");path=text;
     }
     ~Directory() {

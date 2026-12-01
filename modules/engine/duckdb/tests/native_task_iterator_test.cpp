@@ -22,7 +22,7 @@ public:
 };
 struct Directory {
     fs::path path;
-    Directory() { auto name=(fs::temp_directory_path()/"cspark-task-iterator-XXXXXX").string();auto p=mkdtemp(name.data());if (!p) throw std::runtime_error("private Task directory");path=p; }
+    Directory() { auto name=(fs::temp_directory_path()/"lemo-task-iterator-XXXXXX").string();auto p=mkdtemp(name.data());if (!p) throw std::runtime_error("private Task directory");path=p; }
     ~Directory() { std::error_code error;fs::remove_all(path,error); }
 };
 d::unique_ptr<d::LogicalOperator> bind(d::Connection &connection,const std::string &sql) {

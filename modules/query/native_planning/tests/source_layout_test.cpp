@@ -59,7 +59,7 @@ void direct_source_contracts(const TableCatalog &fixed,const NativeQuery &query,
     check(first.get()!=second.get(),"mutable parsed nodes were shared between bindings");
     connection.context->RunFunctionInTransaction([&] {
         const auto view=d::Catalog::GetEntry<d::ViewCatalogEntry>(*connection.context,
-            d::QualifiedName("temp","main","__cspark_logical_source_1"),d::OnEntryNotFound::RETURN_NULL);
+            d::QualifiedName("temp","main","__lemo_logical_source_1"),d::OnEntryNotFound::RETURN_NULL);
         check(!view,"source registration created a temporary view");
     });
     auto statement=d::make_uniq<d::SelectStatement>();statement->node=std::move(first);

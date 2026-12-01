@@ -171,7 +171,7 @@ void verify_composite_window_execution(const fs::path &root,WorkerServer &first,
         call.order={{seq,shape==1,true}};
         if(shape==1){call.start=NativeWindowBoundary::Preceding;call.start_offset=2;}
         query.native_blocks.front().windows={call};
-        BoundExpression reference{ExpressionKind::Scalar,{},true};reference.name="__cspark_native_window";reference.integer=1;
+        BoundExpression reference{ExpressionKind::Scalar,{},true};reference.name="__lemo_native_window";reference.integer=1;
         auto outputs=query.native_blocks.front().projections;outputs.push_back({"n",std::make_shared<const BoundExpression>(reference)});
         test::query_outputs(query,outputs);
         auto plan=compile_native_query(query,tables,7);
@@ -227,7 +227,7 @@ void verify_composite_window_execution(const fs::path &root,WorkerServer &first,
         call.partitions={country,user};call.order={{seq,true,true}};
         query.native_blocks.front().windows={call};
         BoundExpression reference{ExpressionKind::Scalar,call.type,true};
-        reference.name="__cspark_native_window";reference.integer=1;
+        reference.name="__lemo_native_window";reference.integer=1;
         const auto ranking=std::make_shared<const BoundExpression>(reference);
         auto outputs=query.native_blocks.front().projections;outputs.push_back({"n",ranking});
         test::query_outputs(query,outputs);

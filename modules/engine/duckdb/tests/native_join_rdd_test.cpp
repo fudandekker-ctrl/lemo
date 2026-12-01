@@ -581,7 +581,7 @@ int main() {
     fs::path directory;
     try {
         auto binding = lemo::util::ThreadContext::bind_root();
-        auto pattern = (fs::temp_directory_path()/"cspark-native-join-rdd-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path()/"lemo-native-join-rdd-XXXXXX").string();
         if (!mkdtemp(pattern.data())) throw std::runtime_error("fixture directory"); directory = pattern;
         DuckDBExecutor writer((directory/"writer").string());
         auto a = directory/"a.parquet", b = directory/"b.parquet";

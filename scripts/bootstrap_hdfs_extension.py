@@ -169,7 +169,7 @@ def apply_native_drain_patch(root, destination):
             if not target.resolve().is_relative_to(destination.resolve()) or (target.read_bytes() not in (original,patched) and not previous):
                 raise RuntimeError('native lifecycle source differs from pinned patch')
             target.write_bytes(patched)
-    helper=checkout/'rust/src/cspark_complete_retry.rs'
+    helper=checkout/'rust/src/lemo_complete_retry.rs'
     if not helper.resolve().is_relative_to(destination.resolve()):raise RuntimeError('native completion helper escapes private cache')
     helper.write_bytes((root/'patches/hdfs-extension/complete_retry.rs').read_bytes())
     return checkout
@@ -195,8 +195,8 @@ def main():
         (tool/'complete.json').write_text(json.dumps({'version':RUST_VERSION,'target':triple}))
     archive=d/'hdfs-extension.tar.gz';download('https://codeload.github.com/casperhart/duckdb-hdfs/tar.gz/'+REF,archive,ARCHIVE_SHA);extract(archive,d)
     source=d/('duckdb-hdfs-'+REF)/'hdfs-bridge'
-    shutil.copy2(root/'patches/hdfs-extension/cspark_writer.rs',source/'src/cspark_writer.rs')
-    client=source/'src/client.rs';client.write_text(client.read_text().replace('.new_multi_thread()', '.new_multi_thread()').replace('Builder::new_multi_thread()\n', 'Builder::new_multi_thread()\n        .worker_threads(2)\n')+'\ninclude!("cspark_writer.rs");\n')
+    shutil.copy2(root/'patches/hdfs-extension/lemo_writer.rs',source/'src/lemo_writer.rs')
+    client=source/'src/client.rs';client.write_text(client.read_text().replace('.new_multi_thread()', '.new_multi_thread()').replace('Builder::new_multi_thread()\n', 'Builder::new_multi_thread()\n        .worker_threads(2)\n')+'\ninclude!("lemo_writer.rs");\n')
     vendor_registry(source,d,args.jobs)
     env=dict(os.environ,PATH=str(tool/'bin')+os.pathsep+os.environ.get('PATH',''),CARGO_NET_GIT_FETCH_WITH_CLI='true',CARGO_HTTP_MULTIPLEXING='false',CARGO_HTTP_TIMEOUT='60',CARGO_REGISTRIES_CRATES_IO_PROTOCOL='sparse',CARGO_HOME=str(d/'cargo-home'),CARGO_TARGET_DIR=str(d/'target'))
     if downloads_manifest(root) is not None:
@@ -224,14 +224,14 @@ def main():
     block=(native/'rust/src/hdfs/block_writer.rs').read_text()
     first=block.index('    async fn abort_and_join(self) {')
     last=block.index('    async fn drain_queue',first)
-    contract=(root/'patches/hdfs-extension/pipeline_contract.rs').read_text().replace('// CSPARK_EXACT_PIPELINE_METHODS',block[first:last])
+    contract=(root/'patches/hdfs-extension/pipeline_contract.rs').read_text().replace('// LEMO_EXACT_PIPELINE_METHODS',block[first:last])
     native_file=(native/'rust/src/file.rs').read_text()
     constants='\n'.join(line for line in native_file.splitlines() if line.startswith(('const COMPLETE_RETRY_DELAY_MS:', 'const COMPLETE_RETRIES:')))
-    contract=contract.replace('// CSPARK_EXACT_COMPLETE_METHODS', constants+'\n'+(native/'rust/src/cspark_complete_retry.rs').read_text())
-    (source/'src/cspark_pipeline_contract.rs').write_text(contract)
+    contract=contract.replace('// LEMO_EXACT_COMPLETE_METHODS', constants+'\n'+(native/'rust/src/lemo_complete_retry.rs').read_text())
+    (source/'src/lemo_pipeline_contract.rs').write_text(contract)
     manifest=source/'Cargo.toml'
     manifest.write_text(manifest.read_text().replace('"io-util", "time", "macros"', '"io-util", "time", "macros", "test-util"'))
-    with (source/'src/lib.rs').open('a') as output:output.write('\n#[cfg(test)] mod cspark_pipeline_contract;\n')
+    with (source/'src/lib.rs').open('a') as output:output.write('\n#[cfg(test)] mod lemo_pipeline_contract;\n')
     # Git dependencies are otherwise treated as immutable by Cargo. Force the
     # patched package to rebuild; retain all other verified package artifacts.
     subprocess.run([str(tool/'bin/cargo'),'clean','--release','--package','hdfs-native','--manifest-path',str(source/'Cargo.toml'),'--locked'],env=env,check=True)

@@ -15,16 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class RemoteTpcds(unittest.TestCase):
     def test_observation(self):
-        self.assertIn('CSPARK_TPCDS_REMOTE_CONFIG', os.environ,
+        self.assertIn('LEMO_TPCDS_REMOTE_CONFIG', os.environ,
                       'explicit remote configuration required')
-        config = json.loads(Path(os.environ['CSPARK_TPCDS_REMOTE_CONFIG']).read_text())
-        engines = config.get('engines', ['cspark', 'spark'])
-        self.assertTrue(engines and len(engines) == len(set(engines)) and set(engines) <= {'cspark', 'spark'})
+        config = json.loads(Path(os.environ['LEMO_TPCDS_REMOTE_CONFIG']).read_text())
+        engines = config.get('engines', ['lemo', 'spark'])
+        self.assertTrue(engines and len(engines) == len(set(engines)) and set(engines) <= {'lemo', 'spark'})
         directory = (ROOT / config['output']).resolve()
         self.assertTrue(directory.is_relative_to((ROOT / 'runs').resolve()))
         driver = (directory / config['driver']).resolve()
         self.assertTrue(driver.is_relative_to(directory))
-        if os.environ.get('CSPARK_NIGHTLY_PREVIEW') == '1':
+        if os.environ.get('LEMO_NIGHTLY_PREVIEW') == '1':
             from nightly_report import validate_config
             validate_config(config)
             self.assertFalse((directory / 'comparison.json').exists(), 'nightly output must be fresh')
@@ -43,7 +43,7 @@ class RemoteTpcds(unittest.TestCase):
                 self.assertEqual({row['round'] for row in item[engine]}, rounds)
         self.assertTrue((directory / 'report.html').is_file())
 
-        if os.environ.get('CSPARK_NIGHTLY_PREVIEW') == '1':
+        if os.environ.get('LEMO_NIGHTLY_PREVIEW') == '1':
             from nightly_report import preview, write
             write(directory / 'nightly-config.json', config)
             preview(directory, config)

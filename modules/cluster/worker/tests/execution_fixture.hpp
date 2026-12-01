@@ -57,7 +57,7 @@ inline void write_native_query_fixture(lemo::NativeQuery query,const std::string
     executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
 }
 inline lemo::Expression native_window_reference(const lemo::DataType &type,uint32_t slot,bool nullable) {
-    lemo::BoundExpression value{lemo::ExpressionKind::Scalar,type,nullable};value.name="__cspark_native_window";value.integer=slot;
+    lemo::BoundExpression value{lemo::ExpressionKind::Scalar,type,nullable};value.name="__lemo_native_window";value.integer=slot;
     return std::make_shared<const lemo::BoundExpression>(value);
 }
 

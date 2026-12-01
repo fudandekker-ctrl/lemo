@@ -10,7 +10,7 @@
 
 核对 master `semantic_demand.cpp::limit_scalar_projections/limit_deferred_values`、`subquery_lowering.cpp::independent`，确认生产代码已保留该合同，无需增加物化或修改Worker。实际读取本机固定PG17.4 `src/backend/executor/nodeLimit.c::ExecLimit` 的ExecProcNode逐行消费直到超过offset、`nodeValuesscan.c::ValuesNext` 的每个被消费VALUES模板表达式求值，以及`src/test/regress/sql/subselect.sql`的子查询/CASE测试段落。未运行上游全套。
 
-将两条原SQL恢复到精确基数错误检查集合，不删除测试或接受任意失败；CASE/OFFSET场景沿现有独立真实PG oracle要求21000，cspark要求XX000且明确标量多行错误。VALUES仍检查零LIMIT、NULL、未请求尾部、排序和共享物化边界；与普通未使用算术可由DuckDB裁剪的合同分开。生产实现、SQLSTATE与公共协议均未改，没有新机制迁移。
+将两条原SQL恢复到精确基数错误检查集合，不删除测试或接受任意失败；CASE/OFFSET场景沿现有独立真实PG oracle要求21000，lemo要求XX000且明确标量多行错误。VALUES仍检查零LIMIT、NULL、未请求尾部、排序和共享物化边界；与普通未使用算术可由DuckDB裁剪的合同分开。生产实现、SQLSTATE与公共协议均未改，没有新机制迁移。
 
 ## 目录连接错误与观测补齐
 
@@ -32,10 +32,10 @@ CASE/OFFSET的独立PG错误对照实际通过；目录测试完整执行固定�
 
 ```sh
 caffeinate -i -s python3 scripts/run_tests.py --suite all --jobs 8 --build-jobs 4 \
-  --duckdb-root /Users/dekker/code/ai/cspark/.deps/duckdb \
-  --pg-deps /Users/dekker/code/ai/cspark/.deps/pg-test-20261028-91a68f1e \
-  --extensions-dir /Users/dekker/code/ai/cspark/.deps/duckdb_extensions \
-  --cache-from /Users/dekker/code/ai/cspark/.deps
+  --duckdb-root /Users/dekker/code/ai/lemo/.deps/duckdb \
+  --pg-deps /Users/dekker/code/ai/lemo/.deps/pg-test-20261028-91a68f1e \
+  --extensions-dir /Users/dekker/code/ai/lemo/.deps/duckdb_extensions \
+  --cache-from /Users/dekker/code/ai/lemo/.deps
 ```
 
 8个测试资源槽位、4个构建并发，沿CTest PROCESSORS计费与原RUN_SERIAL约束；不是同时运行8个重测试。依赖按runner收据复用、增量准备，未修改其他checkout的依赖。

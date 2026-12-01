@@ -10,7 +10,7 @@ int main() {
     for (const auto &entry : lemo_environment_names) {
         std::vector<std::string> names;
         for (const auto *suffix : {entry.name, entry.old_name})
-            for (const auto *prefix : {"LEMO_", "LEMO_"}) {
+            for (const auto *prefix : {"LEMO_"}) {
                 const auto name = std::string(prefix) + suffix;
                 if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
             }
@@ -23,6 +23,7 @@ int main() {
             if (!read || std::string(read)!=value) throw std::runtime_error("alias not readable: " + name);
             unsetenv(name.c_str());
         }
+        if (names.size() == 1) continue;
         setenv(names.front().c_str(), *entry.style ? "true" : "123", 1);
         setenv(names.back().c_str(), *entry.style ? (std::string(entry.style)=="word" ? "false" : "0") : "456", 1);
         bool rejected=false;
