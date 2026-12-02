@@ -52,7 +52,16 @@ public:
     }
     const Domain &domain(const ProducerPartition &producer) const {
         const auto found = domains_.find({producer.stage_id,producer.port});
-        require(found != domains_.end(),"shared read has no producing Exchange");
+        if (found == domains_.end()) {
+            std::string detail="shared Shuffle: shared read has no producing Exchange: stage="+
+                std::to_string(producer.stage_id)+" port="+std::to_string(producer.port)+" domains=";
+            size_t shown=0;
+            for (const auto &entry:domains_) {
+                if (shown++==8) {detail+="...";break;}
+                detail+="("+std::to_string(entry.first.first)+","+std::to_string(entry.first.second)+")";
+            }
+            throw std::invalid_argument(detail);
+        }
         return found->second;
     }
     template<class Input> const Domain &check(const Input &input) const {

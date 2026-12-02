@@ -28,6 +28,24 @@ void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("typed execution plan: ") + message);
 }
 using Block = std::tuple<uint32_t, uint32_t, uint32_t>; // Task, port, partition.
+// A general Range action preserves its child's transport ports. Qualify only
+// the actual external port of a checked Cartesian child; the complete child
+// pair-domain proof still runs in validate_general_range_inputs.
+bool checked_cartesian_input(const TaskComputationBase &computation,uint32_t port) {
+    const auto &fragment=computation.fragment();
+    if(fragment.format_version==53)
+        return fragment.partition_pairs && fragment.partitioning.broadcast &&
+            (port==fragment.partitioning.broadcast->probe_port || port==fragment.partitioning.broadcast->build_port);
+    if(!computation.region())return false;
+    bool found=false;
+    for(size_t i=0;i<computation.region()->nodes.size();++i)
+        for(const auto &input:computation.region()->nodes[i].inputs)
+            if(!input.node && input.nodes.empty() && input.external==port) {
+                if(!checked_cartesian_input(*computation.children().at(i),input.port))return false;
+                found=true;
+            }
+    return found;
+}
 // One interval per producing Task/output, never one entry per logical block.
 class BlockDomain {
 public:
@@ -115,7 +133,7 @@ private:
 using BlockInterval = std::pair<uint64_t,uint64_t>;
 // A sweep over logical block intervals proves the product domain. It stores
 // Task read specs only, never one record per left-block/right-block pair.
-template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan &plan,const Stage &stage, const PlanShuffleDomains &shared) {
+template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan &plan,const Stage &stage, const PlanShuffleDomains &shared, bool selected_cartesian) {
     const auto &fragment=*stage.native_fragment;
     const bool cartesian=fragment.format_version==53;
     require(fragment.partition_pairs && stage.native_variants.empty() && !stage.tasks.empty(),"unqualified shared partition pairs");
@@ -184,7 +202,7 @@ template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan
         }
         groups[cartesian?0:*bucket].push_back(std::move(pair));
     }
-    require(groups.size()==(cartesian?1:domains[0].buckets),"missing shared pair bucket domain");
+    require(selected_cartesian || groups.size()==(cartesian?1:domains[0].buckets),"missing shared pair bucket domain");
     for(auto &group:groups) {
         auto &pairs=group.second;std::map<std::vector<BlockInterval>,size_t> left_groups;
         struct Event {uint64_t point;bool add;size_t pair;};std::vector<Event> events;
@@ -198,7 +216,14 @@ template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan
         std::map<uint64_t,uint64_t> active;std::map<size_t,size_t> owners;uint64_t previous=0,covered=0;
         for(const auto &event:events) {
             require(event.point<=rows,"shared pair left interval outside domain");
-            if(event.point!=previous){require(covered==columns && owners.size()==1,"incomplete/overlapping shared pair domain");previous=event.point;}
+            if(event.point!=previous) {
+                // A Range re-sample selects whole Cartesian partitions. Gaps
+                // are intentional; foreign blocks and overlapping pairs are
+                // still rejected by the same interval checks below.
+                require(selected_cartesian ? covered<=columns && owners.size()<=1 :
+                    covered==columns && owners.size()==1,"incomplete/overlapping shared pair domain");
+                previous=event.point;
+            }
             const auto &pair=pairs[event.pair];
             for(const auto &interval:pair.right) {
                 require(interval.first<interval.second && interval.second<=columns,"shared pair right interval outside domain");
@@ -211,13 +236,14 @@ template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan
             }
             if(event.add)++owners[pair.group];else if(!--owners.at(pair.group))owners.erase(pair.group);
         }
-        require(previous==rows && !covered && active.empty() && owners.empty(),"incomplete shared pair coverage");
+        require((selected_cartesian ? previous<=rows : previous==rows) && !covered && active.empty() && owners.empty(),"incomplete shared pair coverage");
     }
 }
-template<class Plan,class Stage> void validate_partition_pairs(const Plan &plan, const Stage &stage, const PlanShuffleDomains &shared) {
+template<class Plan,class Stage> void validate_partition_pairs(const Plan &plan, const Stage &stage, const PlanShuffleDomains &shared, bool selected_domain) {
+    const bool selected_cartesian=selected_domain && stage.native_fragment->format_version==53;
     if (std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task) {
         return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) {return bool(input.shuffle);});
-    })) {validate_shared_partition_pairs(plan,stage,shared);return;}
+    })) {validate_shared_partition_pairs(plan,stage,shared,selected_cartesian);return;}
     const auto &fragment=*stage.native_fragment;
     if(fragment.format_version==53) {
         require(fragment.partition_pairs && stage.native_variants.empty() && !stage.tasks.empty(),"unqualified Cartesian pairs");
@@ -260,8 +286,9 @@ template<class Plan,class Stage> void validate_partition_pairs(const Plan &plan,
             auto &right=pairs[selected[0]];
             for(const auto &ref:selected[1])require(right.insert(ref).second,"duplicate Cartesian pair");
         }
-        require(complete[0].matches_refs(producer_stages[0],seen_left),"incomplete Cartesian left coverage");
-        for(const auto &pair:pairs)require(complete[1].matches_refs(producer_stages[1],pair.second),"incomplete Cartesian right coverage");
+        require(selected_cartesian || complete[0].matches_refs(producer_stages[0],seen_left),"incomplete Cartesian left coverage");
+        if(!selected_cartesian)for(const auto &pair:pairs)
+            require(complete[1].matches_refs(producer_stages[1],pair.second),"incomplete Cartesian right coverage");
         return;
     }
     require(fragment.partition_pairs && fragment.partitioning.keys.size()==2 && stage.native_variants.empty(),"unqualified partition pairs");
@@ -1606,6 +1633,10 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     (range_route && port.port==plan_native_fragment(stage, task).range->data_port) ||
                     complete_partition_reads(stage,task));
                 const bool general_range=is_native_range_general(plan_native_fragment(stage,task));
+                const bool range_cartesian_pair=general_range && port.kind==PartitionReadKind::PartitionPairs && [&] {
+                    const auto &action=stage.definition.computations.at(task.native_variant);
+                    return action->children().size()==1 && checked_cartesian_input(*action->children().front(),port.port);
+                }();
                 const bool broadcast=(general_range || build || (probe && stage.tasks.size()==1) || (range_route && port.port==plan_native_fragment(stage, task).range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;
                 // Concatenated branch tasks share one row-local identity
                 // fragment. Each read group remains a separate parent dataset
@@ -1657,7 +1688,8 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                         (((port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::PartitionPairs || port.kind == PartitionReadKind::MapRange) && partitioned_exchange(domain.kind)) ||
                         (port.kind == PartitionReadKind::Broadcast && (domain.kind == ExchangeKind::Broadcast || domain.kind == ExchangeKind::Hash)) ||
                         (port.kind == PartitionReadKind::Gather && domain.kind == ExchangeKind::Gather) ||
-                        (port.kind == PartitionReadKind::PartitionPairs && plan_native_fragment(stage,task).format_version==53)),"shared read/Exchange kind mismatch");
+                        (port.kind == PartitionReadKind::PartitionPairs && (plan_native_fragment(stage,task).format_version==53 ||
+                            (range_cartesian_pair && domain.kind==ExchangeKind::Gather)))),"shared read/Exchange kind mismatch");
                     auto binding = parent_ports.emplace(logical_port,std::make_pair(ref.stage_id,ref.port));
                     require(binding.second || binding.first->second == std::make_pair(ref.stage_id,ref.port),"shared input port mixes datasets");
                     dependencies[stage.id].insert(ref.stage_id);
@@ -1680,7 +1712,8 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     require(((port.kind == PartitionReadKind::Shuffle || port.kind==PartitionReadKind::PartitionPairs || port.kind==PartitionReadKind::MapRange) && partitioned_exchange(kind)) ||
                         (port.kind == PartitionReadKind::Broadcast && (kind == ExchangeKind::Broadcast || kind == ExchangeKind::Hash)) ||
                         (port.kind == PartitionReadKind::Gather && kind == ExchangeKind::Gather) ||
-                        (port.kind==PartitionReadKind::PartitionPairs && plan_native_fragment(stage,task).format_version==53), "read/exchange kind mismatch");
+                        (port.kind==PartitionReadKind::PartitionPairs && (plan_native_fragment(stage,task).format_version==53 ||
+                            (range_cartesian_pair && kind==ExchangeKind::Gather))), "read/exchange kind mismatch");
                     if (port.kind == PartitionReadKind::Shuffle) {
                         auto owner = bucket_owners.emplace(std::make_pair(logical_port,ref.partition),task.id);
                         require(owner.second || owner.first->second == task.id, "shuffle bucket split across consumers");
@@ -1715,7 +1748,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 require(inserted || (port.kind != PartitionReadKind::Shuffle && port.kind != PartitionReadKind::Narrow && port.kind!=PartitionReadKind::MapRange), "repeated narrow/shuffle block");
             }
         }
-        if(stage.native_fragment && stage.native_fragment->partition_pairs)validate_partition_pairs(plan,stage,shared_domains);
+        if(stage.native_fragment && stage.native_fragment->partition_pairs)validate_partition_pairs(plan,stage,shared_domains,selected_domains.count(stage.id)!=0);
         for (const auto &kind : read_kinds) if ((stage.native_fragment && kind.second == PartitionReadKind::Narrow) || kind.second == PartitionReadKind::Shuffle || kind.second==PartitionReadKind::MapRange) {
             const auto parent = parent_ports.at(kind.first);
             if (shared_modes[kind.first]) {

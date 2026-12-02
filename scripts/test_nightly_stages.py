@@ -1,6 +1,7 @@
 """Three-stage contracts; isolated fixtures never connect to SSH or Docker."""
 import contextlib
 import io
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -52,6 +53,35 @@ class StageContracts(unittest.TestCase):
             self.assertEqual(deployment.prepare.call_args.args[1]['build_type'], 'Debug')
             self.assertEqual(read(result / 'state.json')['phase'], 'package')
             lease.close.assert_called_once_with()
+
+    def test_failed_build_cleanup_checks_owner_and_idle_work(self):
+        for failure in (None, 'active_owner', 'busy', 'wrong_checkout'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                root=Path(temp).resolve();directory=root/'runs/nightly/fixture';directory.mkdir(parents=True)
+                allocation={'run_id':'fixture','build_key':hashlib.sha256(str(root).encode()).hexdigest(),
+                    'host':'fixture','remote_parent':'/remote','pid':42,'process_identity':'boot:old'}
+                if failure=='wrong_checkout':allocation['build_key']='foreign'
+                write(directory/'resource-allocation.json',allocation)
+                write(directory/'nightly-config.json',{'phase':'package'})
+                write(directory/'state.json',{'status':'original failure'})
+                write(directory/'owned.json',['lemo-nightly-fixture-build'])
+                args=parser().parse_args(['--nightly','--nightly-deployment',str(directory),'--cleanup-deployment'])
+                deployment=Mock();deployment.cleanup.return_value=True
+                deployment.remote.run.return_value='active' if failure=='active_owner' else 'inactive'
+                deployment.docker.side_effect=['lemo-nightly-fixture-build',
+                    'PID PPID COMMAND\n1 0 '+('cmake --build x' if failure=='busy' else 'sleep infinity')]
+                with patch.object(stages,'Deployment',return_value=deployment), \
+                     patch.object(stages,'site_config',return_value={'host':'fixture','remote_parent':'/remote'}), \
+                     patch.object(stages,'read_container',return_value={'State':{'Running':True}}):
+                    if failure:
+                        with self.assertRaises((RuntimeError,ValueError)):stages.test_deployment(root,args)
+                        deployment.cleanup.assert_not_called()
+                    else:
+                        self.assertEqual(stages.test_deployment(root,args),directory)
+                        deployment.cleanup.assert_called_once_with()
+                        self.assertEqual(read(directory/'build-cleanup.json')['status'],'complete')
+                        self.assertEqual(read(directory/'state.json')['status'],'original failure')
+                deployment.prepare.assert_not_called();deployment.install.assert_not_called();deployment.execute.assert_not_called()
 
     def installed(self, root):
         directory = root / 'runs/nightly/fixture'

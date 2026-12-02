@@ -8,6 +8,8 @@
 #pragma once
 // Codec contracts retained on the current PP pipeline test entry point.
 #include "lemo/native_planning/state.hpp"
+#include "lemo/native_planning/query_binding.hpp"
+#include <duckdb.hpp>
 #include "lemo/native_planning/distribution.hpp"
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/parser/query_node/select_node.hpp>

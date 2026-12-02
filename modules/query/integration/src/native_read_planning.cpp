@@ -1,3 +1,4 @@
+#include "native_preparation_result_read.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
@@ -260,11 +261,11 @@ class NativeRangeSamplingInput final : public rdd::RangePartitionerInput<std::st
 public:
     NativeRangeSamplingInput(CompiledQuery query,std::shared_ptr<NativeBatchRDD> source,
             std::vector<NativeTopNKey> keys,std::shared_ptr<sql::internal::SQLConf> conf,
-            std::shared_ptr<NativePlanningRuntime> runtime,PlanningRequestContext request,
+            PlanningRequestContext request,
             PlanningJobExecutor &jobs,PlanningCheck check,std::vector<NativeFixedInputUris> inputs,
             NativeJobCaptures captures,bool general)
         : query_(std::move(query)),source_(std::move(source)),keys_(std::move(keys)),conf_(std::move(conf)),
-          runtime_(std::move(runtime)),request_(std::move(request)),jobs_(jobs),check_(std::move(check)),inputs_(std::move(inputs)),
+          request_(std::move(request)),jobs_(jobs),check_(std::move(check)),inputs_(std::move(inputs)),
           captures_(std::move(captures)),general_(general) {
         const auto result=std::find_if(query_.stages.begin(),query_.stages.end(),[&](const auto &stage){return stage.id==query_.result_stage;});
         require_range(result!=query_.stages.end() && result->native_fragment && result->exchanges.empty() &&
@@ -337,9 +338,8 @@ private:
         job.native_job=capture_native_job_compilation(sql_rdd,job,captures_.shuffles,captures_.broadcasts);
         auto result=jobs_.run_job(std::move(job));check_();
         require_range(!result.sealed_empty && !result.artifact.empty(),"nonzero Range sample domain has no result artifact");
-        duckdb::Connection connection(runtime_->database());
-        auto rows=connection.Query("SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")");
-        if(rows->HasError())throw std::runtime_error(rows->GetError());
+        native_preparation_detail::ResultReader reader(result);
+        auto rows=reader.read();
         require_range(rows->GetTypes()==duckdb::vector<duckdb::LogicalType>{duckdb::LogicalType::INTEGER,duckdb::LogicalType::BLOB,duckdb::LogicalType::BIGINT},
             "Range sample result metadata types differ");
         const std::set<uint32_t> wanted(selected.begin(),selected.end());
@@ -358,7 +358,6 @@ private:
     std::shared_ptr<NativeBatchRDD> source_;
     std::vector<NativeTopNKey> keys_;
     std::shared_ptr<sql::internal::SQLConf> conf_;
-    std::shared_ptr<NativePlanningRuntime> runtime_;
     PlanningRequestContext request_;
     PlanningJobExecutor &jobs_;
     PlanningCheck check_;
@@ -376,15 +375,15 @@ std::shared_ptr<const NativeLocalRelationData> read_subquery_preparation(
         const DeliveredQueryResult &result,const PendingSubqueryInput &pending,
         const std::shared_ptr<NativePlanningRuntime> &runtime,const PlanningCheck &check) {
     check();
-    auto connection=NativePlanningConnection::create(std::make_unique<duckdb::Connection>(runtime->database()));
+    native_preparation_detail::ResultReader reader(result);
+    // Collected vectors retain their original managed planning allocator;
+    // the isolated file-reading instance ends when this consumer returns.
+    const auto connection=NativePlanningConnection::create(std::make_unique<duckdb::Connection>(runtime->database()));
     std::vector<duckdb::unique_ptr<duckdb::DataChunk>> chunks;
     std::vector<std::reference_wrapper<duckdb::DataChunk>> views;
     uint64_t count=0;
     if(!result.sealed_empty) {
-        if(result.artifact.empty() || !result.remote_files.empty())
-            throw std::invalid_argument("subquery preparation requires its actual local delivered result");
-        auto rows=connection.get()->Query("SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")");
-        if(rows->HasError())rows->ThrowError();
+        auto rows=reader.read();
         while(auto batch=rows->Fetch()) {
             check();
             auto selected=duckdb::make_uniq<duckdb::DataChunk>();
@@ -749,7 +748,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             try { (void)e::CurrentAccess::get();on_owner=true; } catch(const std::logic_error &) {}
             require_range(!on_owner,"Range sampling must execute outside the planning owner");
             NativeRangeSamplingInput input(std::move(pending->query),pending->source,std::move(pending->keys),
-                query_conf,runtime_,request,*jobs,check_execution,std::move(pending->inputs),std::move(pending->captures),pending->general);
+                query_conf,request,*jobs,check_execution,std::move(pending->inputs),std::move(pending->captures),pending->general);
             constexpr const char *hint_key="spark.sql.execution.rangeExchange.sampleSizePerPartition";
             const auto hint=lemo::diagnose_compilation("preparation.config",__FILE__,__LINE__,[&] {return std::string("key=")+hint_key;},[&] {return internal::config::ConfigHelpers::to_int(query_conf->get_conf_string(hint_key,std::string("100")).value(),hint_key);});
             NativeRangeShuffleFacts facts=lemo::diagnose_compilation("preparation.range",__FILE__,__LINE__,[&] {return "requested_partitions="+std::to_string(pending->requested);},[&] {return NativeRangeShuffleFacts(rdd::RangePartitioner<std::string>(pending->requested,input,true,hint));});

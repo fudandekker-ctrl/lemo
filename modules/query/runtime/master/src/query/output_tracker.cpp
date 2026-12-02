@@ -111,7 +111,7 @@ bool SelectedTaskOutput::is_compact_empty(uint32_t port, uint32_t partition) con
 }
 SelectedTaskOutput OutputTracker::prepare_selected(const TaskSpec &spec, SelectedTaskOutput value) {
     if (!spec.sparse_shuffle) return value;
-    validate_result_layout(spec, value.local);
+    validate_result_receipt(spec, value.local);
     validate_locations(value, false);
     auto empty = std::make_shared<EmptyShuffleBuckets>();
     std::vector<size_t> payload;
@@ -173,7 +173,7 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     require(task!=nullptr,"unknown task");
     const auto spec = materializations_.plan_->task_base(planned.id,task->native_variant)->bind(*task,id,"/validate");
     if (value.empty_) value.empty_->validate_layout(spec, value.local);
-    else validate_result_layout(spec, value.local);
+    else validate_result_receipt(spec, value.local);
     validate_locations(value);
     const auto key=std::make_pair(id.stage_id,id.task_id);
     const auto prior=latest_.find(key);

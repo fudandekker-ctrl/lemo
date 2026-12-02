@@ -6,6 +6,7 @@
 #include "lemo/execution/joins/native_broadcast_join.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -505,6 +506,12 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             if (sides.supports(join->join_type()) && build) {
                 visit(join->children()[sides.stream_index]);visit(build->child());return;
             }
+        }
+
+        if (const auto product=plan_cast<const joins::CartesianProductExec>(node)) {
+            // The native backend authenticates both actual inputs and their
+            // complete M x N domain. Admission must still qualify each child.
+            visit(product->left());visit(product->right());return;
         }
 
         if (plan_cast<const EmptyRelationExec>(node) || plan_cast<const RDDScanExec>(node)) return;

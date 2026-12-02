@@ -381,6 +381,9 @@ NativeLogicalPlan native_range_keys(duckdb::Connection &connection,std::shared_p
         auto binder=d::Binder::CreateBinder(*connection.context);
         auto bound=binder->Bind(*parser.statements.front());
         result.root=std::move(bound.plan);result.types=std::move(bound.types);result.names=std::move(bound.names);
+        // Binder returns output metadata, but its operator type caches are
+        // unresolved. Source replacement compares the actual LogicalGet types.
+        result.root->ResolveOperatorTypes();
         NativeFragmentInput binding;binding.source=source;binding.logical=std::move(input);
         std::map<uint32_t,const NativeFragmentInput *> by_port{{1,&binding}};
         rebind_owned_sources(connection,result.root,by_port,std::vector<d::LogicalType>(result.types.begin(),result.types.end()));

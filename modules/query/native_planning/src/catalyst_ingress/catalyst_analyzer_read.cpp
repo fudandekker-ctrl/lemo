@@ -1,3 +1,4 @@
+#include "catalyst_cte_read.hpp"
 #include "catalyst_integer_series.hpp"
 #include "catalyst_lateral_read.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
@@ -679,10 +680,12 @@ void check_source(const execution::PlanningBorrow<const c::DataSourceV2Relation>
 void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP &plan) {
     require(bool(plan), "null native read analysis input");
     SubqueryReadScope subqueries{{},{}};
+    native_read_detail::CTEReadScope ctes;
     std::function<void(const LP &)> visit;
     visit = [&](const LP &node) {
     return lemo::diagnose_compilation("lp.analysis.validate",__FILE__,__LINE__,[&] { return lemo::compilation_node_summary(node); },[&]() -> void {
         require(bool(node), "null native read analysis node");
+        if (ctes.visit(node, true, visit, [](bool valid, const char *message) { require(valid, message); })) return;
         check_composition_consumer(node);
         if(const auto lateral=c::CurrentAccess::get().cast<const c::LateralJoin>(node)) {
             require(lateral->resolved() && lateral->duplicate_resolved() && lateral->right()->join_cond().empty(),

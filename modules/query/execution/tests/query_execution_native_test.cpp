@@ -3,6 +3,7 @@
 #include "../../rdd/tests/context_fixture.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
@@ -139,14 +140,14 @@ class Session final : public e::QueryExecutionSession {
         c::QualifiedNative<std::shared_ptr<Services>>, cppgc::Member<const SplitCounter>,
         cppgc::Member<const e::SparkPlanRDDBackend>, e::NativeBatchPreparationOptions::Stored>;
     using GCArgs = Stored;
-    static GCArgs prepare(e::PlanningOwnerAccess &access, const fs::path &root) {
+    static GCArgs prepare(e::PlanningOwnerAccess &access, const fs::path &root, bool with_shuffle=false) {
         d::DuckDB database(nullptr);
         auto connection = NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(database));
         auto conf = c::NativeSQLConfLease::create(); configure_exclusions(conf.get());
         sql::internal::SQLConf::ExistingScope active(conf.get());
         auto catalog = make<MetadataCatalog>();
         auto manager = make<c::CatalogManager>(make<Plugin>(), catalog);
-        auto services = Services::create(root);
+        auto services = Services::create(root,with_shuffle);
         auto backend = make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
         NativeReadSessionOptions options; options.planner.join_selection.join_selection.num_shuffle_partitions = 2;
         auto actual = NativeReadSession::create(access, connection, manager, make<Hints>(), conf,
@@ -292,6 +293,35 @@ void actual_query(const Directory &directory,const TableDefinition &fixed) {
     check(rows==expected && session->splits()->value==1 && session->trace()->compilations==1 && session->trace()->live_leases==0 &&
         !session->trace()->lease_closed_while_active,"real Analyzer/Optimizer/Planner/QueryExecution to native Task changed rows/NULLs/duplicates or lease lifetime");
 }
+void cartesian_query(const Directory &directory,const TableDefinition &fixed) {
+    for(bool conditional:{false,true}) {
+        auto session=make<Session>(directory.path/(conditional?"cartesian-condition":"cartesian"),true);
+        const auto left=session->read(fixed),right=session->read(fixed);
+        std::optional<c::Expression::Ptr> condition;
+        if(conditional)condition=make<c::Or>(make<c::IsNull>(left->output()[0]),make<c::IsNull>(right->output()[0]));
+        const c::JoinHint hint{c::HintInfo{c::SHUFFLE_REPLICATE_NL},std::nullopt};
+        auto logical=make<c::Join>(left,right,make<c::Cross>(),condition,hint);
+        auto query=make<e::QueryExecution>(session,logical);
+        const auto physical=e::CurrentAccess::get().cast<const e::joins::CartesianProductExec>(query->executed_plan());
+        check(physical && bool(physical->condition())==conditional,
+            "actual planner must retain Cartesian with its optional cross-input condition");
+        const auto planned=query->to_rdd();
+        const auto wrapper=e::CurrentAccess::get().cast<const e::SQLPlanningRDD>(planned);
+        const auto product=wrapper?e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(wrapper->sql_rdd()):nullptr;
+        std::cerr<<"Cartesian admission conditional="<<conditional<<" native="<<bool(product);
+        if(product)std::cerr<<" equivalent_region="<<product->region()->fast_equals(*physical)
+            <<" left="<<product->input(0)->get_num_partitions()<<" right="<<product->input(1)->get_num_partitions()
+            <<" partitions="<<product->get_num_partitions()<<" dependencies="<<product->dependencies()->size()
+            <<" partition_objects="<<product->partitions()->size();
+        std::cerr<<" splits="<<session->splits()->value<<" executors="<<session->trace()->executors
+            <<" same_cached="<<(query->to_rdd()==planned)<<'\n';
+        check(product && product->region()->fast_equals(*physical) && product->input(0)->get_num_partitions()==3 &&
+            product->input(1)->get_num_partitions()==3 && product->get_num_partitions()==9 &&
+            product->dependencies()->size()==2 && product->partitions()->size()==9 &&
+            session->splits()->value==2 && session->trace()->executors==0 && query->to_rdd()==planned,
+            "QueryExecution Cartesian admission must preserve actual inputs, M x N domain, lazy data execution and cached RDD");
+    }
+}
 void failure_boundaries(const Directory &directory,const TableDefinition &fixed) {
     auto missing=make<Session>(directory.path/"missing");missing->clear_backend();
     auto query = make<e::QueryExecution>(missing,missing->read(fixed));
@@ -305,7 +335,7 @@ void failure_boundaries(const Directory &directory,const TableDefinition &fixed)
     const auto scope_error=failure([&]{inactive_query->to_rdd();});
     check(failure([&]{inactive_query->to_rdd();})==scope_error && inactive->conf_calls==0 && inactive->splits()->value==0,
         "native execution construction did not retain its failed active-scope LazyTry boundary");
-    rejects([&]{inactive_query->to_rdd();},"session activation scope unavailable");
+    rejects([&]{inactive_query->to_rdd();},"actual query Session activation unavailable");
     auto bad_conf=make<Session>(directory.path/"conf");
     auto expected_conf_error = std::make_exception_ptr(std::runtime_error("actual SQLConf provider failure"));
     auto access = e::CurrentAccess::get();
@@ -345,7 +375,7 @@ int main() {
         e::PlanningHeapHost host;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
-            actual_query(directory,fixed);failure_boundaries(directory,fixed);
+            actual_query(directory,fixed);cartesian_query(directory,fixed);failure_boundaries(directory,fixed);
         });
         directory.success=true;std::cout<<"native QueryExecution read chain passed\n";return 0;
     } catch (const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

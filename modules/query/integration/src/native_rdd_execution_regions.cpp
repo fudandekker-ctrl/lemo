@@ -147,7 +147,7 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
         "native Shuffle physical/registered reducer count differs");
     if(range_binding) {
         range_binding->validate();
-        require(!binding && physical && physical==range_binding->actual() &&
+        require(!binding && physical && physical->fast_equals(*range_binding->actual()) &&
             range_binding->parent()->native_core()==parent->native_core() &&
             dependency->partitioner()==range_binding->native_partitioner(),
             "native Range requires its completed actual partitioner and producer");
@@ -325,7 +325,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
     std::unordered_set<const NativeBatchPlanningRDD *> seen;
     uint64_t next_evaluation_scope=1;
     std::unordered_map<const NativeBatchPlanningRDD *,uint64_t> numbered_scopes;
-    std::unordered_map<const NativeShuffledPlanningRDD *,uint64_t> join_shuffle_scopes;
+    std::unordered_map<const NativeShuffledPlanningRDD *,uint64_t> shuffle_producer_scopes;
     std::function<size_t(e::PlanningBorrow<const NativeBatchPlanningRDD>,uint64_t)> visit;
     visit=[&](e::PlanningBorrow<const NativeBatchPlanningRDD> current,uint64_t scope)->size_t {
         if(const auto full=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(current->region());
@@ -337,6 +337,12 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         const EvaluationKey key{scope,(current ? &*current : nullptr)};
         if (const auto found=completed.find(key);found!=completed.end()) return found->second;
         const auto scoped_visit=[&](const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent) { return visit(parent,scope); };
+        const auto shuffle_producer=[&](e::PlanningBorrow<const NativeShuffledPlanningRDD> reader) {
+            // Consumption occurrences may have distinct Union/Broadcast scopes,
+            // but one actual materialized Shuffle owns one map computation.
+            const auto entry=shuffle_producer_scopes.emplace(&*reader,scope);
+            return visit(reader->parent(),entry.first->second);
+        };
         Region region;region.root=current;
         auto boundary=current;auto physical=current->region();
         std::vector<EvaluationKey> path;
@@ -485,7 +491,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 require(region.steps.empty(),"WindowGroupLimit body acquired unrelated local steps");
                 const auto reader=candidate->hash_reader();
                 if(reader)validate_shuffle(reader);
-                region.parents={scoped_visit(reader?reader->parent():candidate->parent())};
+                region.parents={reader?shuffle_producer(reader):scoped_visit(candidate->parent())};
             }
         } else if (const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(boundary)) {
             require(native_window_input(*current)==window,
@@ -510,7 +516,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // Hash Window compiles its actual Sort inside the same native
                 // computation, so its runtime input is the original explicit
                 // Shuffle bucket. Single keeps the original immediate Sort cut.
-                region.parents={scoped_visit(hash_reader?hash_reader->parent():window->parent())};
+                region.parents={hash_reader?shuffle_producer(hash_reader):scoped_visit(window->parent())};
             }
         } else if (const auto united=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(boundary)) {
             require(native_union_input(*current)==united,
@@ -553,7 +559,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         } else if (const auto source=e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(boundary)) {
             require(source->dependencies()->empty(),"native Source has unexpected dependencies");
         } else if (const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(boundary)) {
-            validate_shuffle(shuffle);region.parents={scoped_visit(shuffle->parent())};
+            validate_shuffle(shuffle);region.parents={shuffle_producer(shuffle)};
         } else if (const auto topk=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(boundary)) {
             one_to_one(topk,topk->parent());
             const auto actual=e::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(topk->region());
@@ -575,7 +581,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // As with FinalAggregate, the actual Shuffle RDD supplies the
                 // read contract; it is not an extra identity computation between
                 // the Candidate Gather and its paired Global TopN consumer.
-                region.parents={scoped_visit(reader->parent())};
+                region.parents={shuffle_producer(reader)};
             } else if(!find_native_partition_input(*topk->parent()))region.parents={scoped_visit(topk->parent())};
         } else if (const auto tail=e::CurrentAccess::get().cast<const NativeCollectTailPlanningRDD>(boundary)) {
             one_to_one(tail, tail->parent());
@@ -631,14 +637,8 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // is a genuine local region that the existing selector may fuse.
                 gray.erase({scope,(join ? &*join : nullptr)});path.pop_back();region.parents={scoped_visit(join)};
             } else {
-                const auto producer = [&](e::PlanningBorrow<const NativeShuffledPlanningRDD> reader) {
-                    // Union arms evaluate independently, but an identical
-                    // materialized Hash reader still owns one producer cut.
-                    const auto entry = join_shuffle_scopes.emplace(&*reader,scope);
-                    return visit(reader->parent(),entry.first->second);
-                };
-                region.parents={join->computed_input(false)?scoped_visit(join->left_input()):producer(join->left()),
-                    join->computed_input(true)?scoped_visit(join->right_input()):producer(join->right())};
+                region.parents={join->computed_input(false)?scoped_visit(join->left_input()):shuffle_producer(join->left()),
+                    join->computed_input(true)?scoped_visit(join->right_input()):shuffle_producer(join->right())};
             }
         } else if(const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(boundary)) {
             validate_aggregate(aggregate);
@@ -647,7 +647,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             } else if(aggregate->phase_binding()->phase()==c::AggregateMode::Final &&
                     e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(aggregate->parent())) {
                 const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(aggregate->parent());
-                region.parents={scoped_visit(shuffle->parent())};
+                region.parents={shuffle_producer(shuffle)};
             } else region.parents={scoped_visit(aggregate->parent())};
         } else if(e::CurrentAccess::get().cast<const e::SortExec>(boundary->region()) ||
                   e::CurrentAccess::get().cast<const e::BaseLimitExec>(boundary->region()) ||

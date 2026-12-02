@@ -41,6 +41,8 @@ public:
     OutputTracker(const ExecutionPlan &plan, std::string query, std::string plan_sha256);
     OutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string plan_sha256);
     // Validate the full receipt before replacing fileless Shuffle records with a bitmap.
+    // Consumes an admitted immutable Task/plan binding; checks result contents,
+    // locations and empty-block proofs, without reauthorizing computation.
     static SelectedTaskOutput prepare_selected(const TaskSpec &spec, SelectedTaskOutput selected);
     // Idempotent for identical metadata. A valid selection cannot be replaced.
     bool register_selected(SelectedTaskOutput selected);

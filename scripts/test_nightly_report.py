@@ -499,6 +499,31 @@ class NightlyReport(unittest.TestCase):
         for path in (ROOT/'scripts/tpcds/queries').glob('*.sql'):
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),pin[path.name])
 
+    def test_evidence_hardlinks_are_copied_and_unsafe_entries_rejected(self):
+        import io
+        import tarfile
+        from nightly_remote import extract_evidence
+        for kind in ('valid', 'escape', 'missing', 'cycle', 'symlink', 'alias', 'ancestor'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temp:
+                root=Path(temp);bundle=root/'evidence.tar.gz';output=root/'output';output.mkdir()
+                with tarfile.open(bundle,'w:gz') as archive:
+                    entry=tarfile.TarInfo('results/original.log');entry.size=3;archive.addfile(entry,io.BytesIO(b'log'))
+                    if kind in ('alias','ancestor'):
+                        conflict=tarfile.TarInfo('results/./original.log' if kind=='alias' else 'results/original.log/child')
+                        conflict.size=1;archive.addfile(conflict,io.BytesIO(b'x'))
+                    link=tarfile.TarInfo('results/copy.log');link.type=tarfile.SYMTYPE if kind=='symlink' else tarfile.LNKTYPE
+                    link.linkname={'valid':'results/original.log','escape':'../outside','missing':'results/missing',
+                                   'cycle':'results/copy.log','symlink':'results/original.log',
+                                   'alias':'results/original.log','ancestor':'results/original.log'}[kind]
+                    archive.addfile(link)
+                if kind=='valid':
+                    extract_evidence(bundle,output)
+                    self.assertEqual((output/'results/copy.log').read_bytes(),b'log')
+                    self.assertNotEqual((output/'results/copy.log').stat().st_ino,(output/'results/original.log').stat().st_ino)
+                else:
+                    with self.assertRaises(ValueError):extract_evidence(bundle,output)
+                    self.assertFalse((output/'results/original.log').exists())
+
     def test_raw_evidence_to_preview_without_publishing(self):
         import struct
         from nightly_compare import assemble
@@ -814,6 +839,23 @@ class NightlyReport(unittest.TestCase):
 
 
 class SelectedTrace(unittest.TestCase):
+    def test_auxiliary_explain_preserves_sql_errors_and_transport_failures(self):
+        import runpy
+        from unittest.mock import Mock, patch
+        with patch.object(Path, 'read_text', return_value=json.dumps({'master_endpoint': 'fixture'})):
+            client_module = runpy.run_path(str(Path(__file__).parent / 'nightly/lemo_client.py'))
+        collect = client_module['collect_explain']
+        errors = [{'C': '0A000', 'M': 'preparation executor unavailable'}]
+        client = Mock()
+        client.query.return_value = ([], errors, None, None)
+        self.assertEqual(collect(client, 'SELECT 1'), {'status': 'failed', 'errors': errors})
+        client.query.assert_called_once_with('EXPLAIN SELECT 1')
+        client.query.return_value = ([['plan']], [], None, None)
+        self.assertEqual(collect(client, 'SELECT 1'), [['plan']])
+        client.query.side_effect = TimeoutError('transport timeout')
+        with self.assertRaises(TimeoutError):
+            collect(client, 'SELECT 1')
+
     def test_selected_queries_oracle_and_same_process_task_intervals(self):
         from nightly_compare import assemble_lemo_once
         from tpcds_trace import render_trace
@@ -857,9 +899,16 @@ class SelectedTrace(unittest.TestCase):
                           dict(event='parquet_reader_timing', input_path='lemo-shuffle://fixture/1.parquet', reader_id=1, stats_checks=4, bloom_rejects=1),
                           dict(event='shuffle_input_io', input_path='lemo-shuffle://fixture/1.parquet', handle_id=1, read_bytes=256),
                           dict(event='parquet_reader_timing', input_path='lemo-shuffle://foreign/1.parquet', reader_id=2, stats_checks=999)])
+            spans.append(dict(event='task_result_confirmation_timing', query_id='execution72', receipt_validation_ns=10, confirmation_ns=20))
             log = root / 'lemo-nightly-fixture-control.log'
             log.write_text('\n'.join(json.dumps(r) for r in spans + spans))
+            explain_failure = {'status': 'failed', 'errors': [{'C': '0A000', 'M': 'fixture diagnostic'}]}
+            write(root / 'results/q72-r0-explain.json', explain_failure)
             report = render_trace(root)
+            self.assertEqual(report['queries'][0]['explain_diagnostic_failure'], explain_failure)
+            self.assertEqual(report['queries'][0]['result_confirmation_timings'][0]['receipt_validation_ns'], 10)
+            self.assertTrue(report['queries'][0]['oracle_check']['comparison_ok'])
+            self.assertIn('EXPLAIN diagnostic failed', (root / 'nightly.html').read_text())
             self.assertEqual(report['span_count'], 3)
             self.assertEqual(report['queries'][0]['writer_breakdown'][0]['hash_ns'], 100)
             self.assertEqual(len(report['queries'][0]['parquet_breakdown']), 1)
@@ -1267,6 +1316,26 @@ class AllocationReporting(unittest.TestCase):
 
 
 class PreparedExecution(unittest.TestCase):
+    def test_delta_package_contains_all_manifested_sources(self):
+        import hashlib
+        from nightly_remote import complete_package_source
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); workspace = root / 'workspace'; package = root / 'package'
+            (workspace / 'source/scripts').mkdir(parents=True); (package / 'source/scripts').mkdir(parents=True)
+            values = {'scripts/kept.py': 'unchanged', 'scripts/changed.py': 'new'}
+            manifest = {name: hashlib.sha256(value.encode()).hexdigest() for name, value in values.items()}
+            for name, value in values.items(): (workspace / 'source' / name).write_text(value)
+            (package / 'source/scripts/changed.py').write_text('new')
+            for directory in (workspace, package): write(directory / 'source-manifest.json', manifest)
+            complete_package_source(workspace, package)
+            self.assertEqual({name: (package / 'source' / name).read_text() for name in manifest}, values)
+            (workspace / 'source/scripts/kept.py').write_text('corrupt')
+            with self.assertRaisesRegex(ValueError, 'package source checksum mismatch'):
+                complete_package_source(workspace, package)
+            write(workspace / 'source-manifest.json', {})
+            with self.assertRaisesRegex(ValueError, 'manifest differs'):
+                complete_package_source(workspace, package)
+
     def test_delta_source_reuses_unchanged_files_and_rejects_corruption(self):
         import hashlib
         from nightly_remote import sync_build_source

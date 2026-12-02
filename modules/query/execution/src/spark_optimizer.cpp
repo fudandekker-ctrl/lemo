@@ -198,6 +198,6 @@ SparkOptimizer::Batch SparkOptimizer::user_provided_optimizers_batch() const {
 }
 SparkOptimizer::Batch SparkOptimizer::replace_cte_with_repartition_batch() const {
     auto access = catalyst::CurrentAccess::get();
-    return Batch{"Replace CTE with Repartition", once, {catalyst::NodeFactory<catalyst::ReplaceCTERefWithRepartition>::make(access, services().partition_expression_options)}};
+    return Batch{"Replace CTE with Repartition", once, {catalyst::NodeFactory<catalyst::ReplaceCTERefWithRepartition>::make(access, services().partition_expression_options, has_read_profile())}};
 }
 } // namespace lemo::execution

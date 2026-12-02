@@ -4,10 +4,51 @@
 #include <duckdb/main/relation.hpp>
 #include <duckdb/main/relation/table_function_relation.hpp>
 #include <duckdb/parser/parser.hpp>
+#include <duckdb/parser/statement/select_statement.hpp>
+#include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <stdexcept>
+#include <set>
 
 namespace lemo::test {
+inline void verify_native_range_key_contracts() {
+    namespace d=duckdb;
+    d::DuckDB database(nullptr);
+    const std::string rows="(VALUES (2::BIGINT),(NULL),(1),(1)) t(k)";
+    const auto collect=[](d::QueryResult &result) {
+        if(result.HasError())result.ThrowError();
+        std::multiset<std::vector<std::string>> values;
+        while(auto chunk=result.Fetch())for(d::idx_t row=0;row<chunk->size();++row) {
+            std::vector<std::string> fields;
+            for(d::idx_t col=0;col<chunk->ColumnCount();++col) {
+                const auto value=chunk->GetValue(col,row);
+                fields.push_back(value.IsNull()?"<NULL>":value.ToString());
+            }
+            values.insert(std::move(fields));
+        }
+        return values;
+    };
+    for(bool retain:{false,true})for(bool resample:{false,true}) {
+        if(retain && resample)continue;
+        d::Connection connection(database);
+        d::Parser parser(*connection.context);parser.ParseQuery("SELECT k FROM "+rows);
+        auto input=std::make_shared<NativeLogicalPlan>(plan_native_query(connection,std::move(parser.statements[0])));
+        NativeLogicalPlan planned;
+        if(retain) {
+            NativeRangeMapSpec map;map.input_partitions=1;map.buckets=1;map.keys={{0,false,true}};
+            planned=native_range_map_plan(connection,std::move(input),map);
+        } else {
+            NativeRangeSampleSpec sample;sample.partitions=1;sample.keys={{0,false,true}};
+            sample.resample=resample;sample.sample_size=resample?0:4;sample.fraction=resample?1:0;
+            planned=native_range_sample_plan(connection,std::move(input),sample,0);
+        }
+        auto actual=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(planned.root)));
+        auto expected=connection.Query("SELECT "+std::string(retain?"k,":"")+
+            "create_sort_key(k,'ASC NULLS FIRST',''::VARCHAR,'ASC NULLS LAST') FROM "+rows);
+        if(collect(*actual)!=collect(*expected))
+            throw std::runtime_error("Range key binding changed DuckDB keys, NULLs or duplicate rows");
+    }
+}
 inline void verify_fragment_port_contracts() {
     namespace d = duckdb;
     const auto check = [](bool valid, const char *message) {
@@ -75,7 +116,10 @@ inline void verify_fragment_port_contracts() {
         auto final_type = sources; final_type.front().types.front() = d::LogicalType::BOOLEAN;
         rejects_final(std::move(final_type));
         NativeLogicalPlan forged_scan; forged_scan.names=owned.names; forged_scan.types=owned.types;
-        encoding.context->RunFunctionInTransaction([&] { forged_scan.root=owned.root->Copy(*encoding.context); });
+        encoding.context->RunFunctionInTransaction([&] {
+            forged_scan.root=owned.root->Copy(*encoding.context);
+            forged_scan.root->ResolveOperatorTypes();
+        });
         bool changed_scan=false;
         const auto forge=[&](const auto &self,d::LogicalOperator &op)->void {
             if(!changed_scan && op.type==d::LogicalOperatorType::LOGICAL_GET) {
@@ -91,6 +135,17 @@ inline void verify_fragment_port_contracts() {
         try { validate_native_fragment_inputs(encoding,forged_scan,sources); }
         catch(const std::invalid_argument &) { rejected_scan=true; }
         check(rejected_scan,"final source validation accepted a forged scan type");
+        std::vector<NativeFragmentInput> restore_inputs;
+        for(const auto &source:sources)
+            restore_inputs.push_back({source,encoding.TableFunction(native_source_function(source.port))->GetQueryNode()});
+        bool detailed=false;std::string observed="<no rejection>";
+        try {rebind_native_fragment_inputs(encoding,forged_scan,restore_inputs);}
+        catch(const std::invalid_argument &error) {
+            const std::string message=error.what();observed=message;
+            detailed=message.find("native fragment projected schema mismatch: port=")!=std::string::npos &&
+                message.find("expected=BOOLEAN")!=std::string::npos && message.find("actual=")!=std::string::npos;
+        }
+        check(detailed,("projected schema rejection must identify the source port and expected/actual types: "+observed).c_str());
         const auto rejects = [&](std::vector<NativeFragmentInput> invalid) {
             auto fresh = copy(); bool rejected = false;
             try { rebind_native_fragment_inputs(encoding, fresh, invalid); }
@@ -106,5 +161,45 @@ inline void verify_fragment_port_contracts() {
         auto identity = inputs(); identity[0].source.identity = "forged"; rejects(std::move(identity));
         auto schema = inputs(); schema[0].source.names[0] = "forged"; rejects(std::move(schema));
     }
+    // Heterogeneous inputs expose column ordinal mistakes that homogeneous
+    // single-column port remapping cannot detect. Execute the restored plan,
+    // retaining NULL and duplicate rows through pruning and reordering.
+    for(const auto &sql : std::vector<std::string>{
+            "SELECT amount,tag,amount AS again FROM " + native_source_function(301) + "() WHERE k>0",
+            "SELECT tag FROM " + native_source_function(301) + "() WHERE k>0"}) {
+        d::Connection sender(database),receiver(database);
+        NativeFragmentSource source{301,"mixed-projection",{"k","tag","amount"},
+            {d::LogicalType::BIGINT,d::LogicalType::VARCHAR,d::LogicalType::DOUBLE}};
+        register_native_fragment_source(sender,source);
+        register_native_fragment_source(receiver,source);
+        d::Parser parser(*sender.context);parser.ParseQuery(sql);
+        auto plan=plan_native_query(sender,std::move(parser.statements[0]));
+        auto fragment=serialize_native_fragment(sender,plan);
+        d::Parser input(*receiver.context);
+        input.ParseQuery("SELECT * FROM (VALUES (1::BIGINT,'a'::VARCHAR,1.5::DOUBLE),"
+            "(1,'a',1.5),(2,NULL,NULL),(-1,'skip',9)) t(k,tag,amount)");
+        auto query=std::move(input.statements[0]->Cast<d::SelectStatement>().node);
+        std::vector<NativeFragmentInput> replacements;replacements.push_back({source,std::move(query)});
+        auto restored=restore_native_fragment(receiver,fragment,replacements);
+        auto result=receiver.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(restored)));
+        check(result && !result->HasError(),"pruned/reordered fragment must execute");
+        const bool repeated=fragment.types.size()==3;
+        size_t rows=0,nonnull=0,nulls=0;
+        while(auto chunk=result->Fetch())for(d::idx_t row=0;row<chunk->size();++row) {
+            ++rows;
+            const auto tag=chunk->GetValue(repeated?1:0,row);
+            if(tag.IsNull()) {
+                ++nulls;
+                if(repeated)check(chunk->GetValue(0,row).IsNull() && chunk->GetValue(2,row).IsNull(),
+                    "reordered fragment changed NULL fields");
+            } else {
+                ++nonnull;check(tag.ToString()=="a","pruned fragment changed field mapping");
+                if(repeated)check(chunk->GetValue(0,row).GetValue<double>()==1.5 &&
+                    chunk->GetValue(2,row).GetValue<double>()==1.5,"reordered heterogeneous fragment changed values");
+            }
+        }
+        check(rows==3 && nonnull==2 && nulls==1,"pruned fragment changed the filtered row bag");
+    }
+    verify_native_range_key_contracts();
 }
 } // namespace lemo::test

@@ -19,9 +19,10 @@ class SDKPackages(unittest.TestCase):
         import run_tests
         from test_environment import Environment
         from unittest.mock import Mock
-        for explicit, expected in [('duckdb-root', ['grpc', 'pg']),
-                                   ('pg-deps', ['grpc', 'duckdb'])]:
-            with self.subTest(explicit=explicit), tempfile.TemporaryDirectory() as temporary:
+        for explicit, expected, preparing in [(name, components, preparing)
+                for name, components in [('duckdb-root', ['grpc', 'pg']), ('pg-deps', ['grpc', 'duckdb'])]
+                for preparing in (True, False)]:
+            with self.subTest(explicit=explicit, prepare=preparing), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 args = run_tests.parser().parse_args(['--' + explicit, '/readonly/install'])
                 env = SimpleNamespace(root=root, args=args, deps=root / '.deps', base=root / '.deps/test-runner',
@@ -29,12 +30,15 @@ class SDKPackages(unittest.TestCase):
                     boost=root / '.deps/boost', diagnostic_source=None, cache_archives=Mock(), command=Mock())
                 with patch('component_package.acquire', side_effect=lambda e, c, n, p: Path('/cache') / n) as acquire, \
                      patch('component_package.cache_root', return_value=Path('/cache')), \
-                     patch('sdk_package.acquire', return_value=Path('/cache/boost')), \
+                     patch('sdk_package.acquire', return_value=Path('/cache/boost')) as acquire_sdk, \
                      patch('test_environment.verify_duckdb', return_value=True), \
                      patch('test_environment.verify_pg', return_value=True), \
+                     patch('test_environment.verify_boost', return_value=True), \
                      patch('test_environment.load_module', return_value=SimpleNamespace(verified=lambda *a: True)):
-                    Environment.ensure(env, {'native'}, prepare=True)
+                    Environment.ensure(env, {'native'}, prepare=preparing)
                 self.assertEqual([call.args[2] for call in acquire.call_args_list], expected)
+                self.assertEqual(env.boost, Path('/cache/boost'))
+                acquire_sdk.assert_called_once_with(env, 'boost', preparing)
 
     def test_lookup_rejects_symlinked_cache_even_when_package_is_missing(self):
         with tempfile.TemporaryDirectory() as temporary:

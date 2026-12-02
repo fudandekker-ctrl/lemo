@@ -3,6 +3,7 @@
 #include "../../rdd/tests/context_fixture.hpp"
 #include "lemo/spark_task/native_rdd_services.hpp"
 #include "lemo/rdd/task_context.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/storage/storage.hpp"
 #include "lemo/executor/executor.hpp"
 #include <duckdb.hpp>
@@ -62,8 +63,8 @@ private:
 // callers cannot substitute a deleter, a Context or an opaque callback.
 class Services final : public NativeRDDTaskServices {
 public:
-    static std::shared_ptr<Services> create(std::filesystem::path root) {
-        auto result = std::shared_ptr<Services>(new Services(std::move(root)));
+    static std::shared_ptr<Services> create(std::filesystem::path root, bool with_shuffle=false) {
+        auto result = std::shared_ptr<Services>(new Services(std::move(root),with_shuffle));
         result->owner_ = result;
         return result;
     }
@@ -92,11 +93,17 @@ public:
         return std::make_unique<Lease>(uris, std::move(executor), trace_);
     }
 private:
-    explicit Services(std::filesystem::path root)
-        : root_(std::move(root)), trace_(std::make_shared<Trace>()), context_(std::make_shared<SparkHost>()) {}
+    static std::shared_ptr<SparkContext> context(bool with_shuffle) {
+        if(!with_shuffle)return std::make_shared<SparkHost>();
+        return NativeSparkContext::create_native_safe(
+            +[] {return util::CallSite{"native query fixture","Cartesian admission fixture"};},
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},nullptr));
+    }
+    explicit Services(std::filesystem::path root,bool with_shuffle)
+        : root_(std::move(root)), trace_(std::make_shared<Trace>()), context_(context(with_shuffle)) {}
     const std::filesystem::path root_;
     const std::shared_ptr<Trace> trace_;
-    const std::shared_ptr<SparkHost> context_;
+    const std::shared_ptr<SparkContext> context_;
     std::weak_ptr<Services> owner_;
 };
 } // namespace lemo::test::native_query
@@ -124,7 +131,6 @@ inline void check_services_backing(const std::filesystem::path &root) {
 } // namespace lemo::test::native_query
 
 #include "lemo/native_planning/runtime.hpp"
-#include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/catalyst/trees/planning_callable.hpp"
 namespace lemo::test::native_query {
 // Planning-only provider preserves the exact certified Runtime/Context. All

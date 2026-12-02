@@ -42,6 +42,14 @@ def write(path, data):
     tmp.replace(path)
 
 
+def collect_explain(client, sql):
+    # An auxiliary EXPLAIN has its own SQL status. Preserve it without losing
+    # the already recorded timed result or preventing the independent oracle.
+    # Transport/driver exceptions still fail the harness normally.
+    rows, errors, _, _ = client.query('EXPLAIN ' + sql)
+    return {'status': 'failed', 'errors': errors} if errors else rows
+
+
 def main():
     front, sock = OUT / 'frontend', OUT / 'socket'
     password = OUT / 'password'
@@ -91,7 +99,7 @@ def main():
                 if description:
                     Path(str(prefix) + '-description.hex').write_text(description.hex())
                 if CONFIG.get('trace') and not errors:
-                    write(Path(str(prefix) + '-explain.json'), query('EXPLAIN ' + sql))
+                    write(Path(str(prefix) + '-explain.json'), collect_explain(client, sql))
                 print(q, round_id, status, elapsed, flush=True)
             idle()
             (P / ('lemo-round%d.done' % round_id)).write_text('complete')

@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -79,6 +80,10 @@ void combined_and_fixed_point(duckdb::Connection &connection) {
     const auto protected_plan=as<WithCTE>(make<PushdownPredicatesAndPruneColumnsForCTEDef>()->apply(with(filtered,{fenced})));
     check(protected_plan->cte_defs()[0]->child()==fenced->child() && protected_plan->cte_defs()[0]->output().size()==3,
         "PG materialization fence blocks reference predicate/column pushdown");
+    check(protected_plan->plan()==filtered && reference->output().size()==fenced->output().size(),
+        "materialization fence preserves reference width together with the definition");
+    check(make<PushdownPredicatesAndPruneColumnsForCTEDef>()->apply(protected_plan)->fast_equals(*protected_plan),
+        "repeated CTE optimization cannot encounter a pruned reference against a full fenced definition");
     const auto temporary=make<CTERelationDef>(fenced->child(),fenced->id(),
         CTERelationDef::OriginalPlanWithPredicates{fenced->child(),{}},false,true);
     const auto cleaned=as<CTERelationDef>(make<CleanUpTempCTEInfo>()->apply(temporary));
@@ -197,6 +202,6 @@ void subquery_precedence(duckdb::Connection &connection) {
 }
 int main(){try{
     duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
-    lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){combined_and_fixed_point(connection);pruning_and_true(connection);boundaries(connection);subquery_precedence(connection);});
+    lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){lemo::test::initialize_planner_conf();combined_and_fixed_point(connection);pruning_and_true(connection);boundaries(connection);subquery_precedence(connection);});
     std::cout<<"CTE pushdown and cleanup source contracts passed\n";return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

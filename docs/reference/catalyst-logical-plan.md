@@ -2373,3 +2373,5 @@ code/JSON 补完整 cacheBuilder 五个源构造字段；Session/runtime/counter
 最终验证选择：包含本次全部20个受改测试文件对应的23个正式入口，以及对象 callable/optimizer 交接、集合 projection、属性解析、SQLConf、module_boundaries 和 documentation，共32项；测试映射按当前 CMake 注册核对。保留此前各批聚焦证据，不把不同制品拼成全仓通过。合入远端 Lemo 命名整理后运行该集合，不增加 nightly、远端部署或执行新 PP。
 
 用户最终交付指令：停止编译并直接发布。32项最终集合在准备/编译阶段由用户要求中断，报告 `runs/test-runner/20261202T052830Z-a8f4c847/report.json` 为 interrupted，测试未执行；未将本批7项改成已验证，也未将历史聚焦结果外推为合并后制品通过。独立静态审查快照133无可操作问题，403项文件hash及12项删除核对通过，但不是运行证据。当前发布保留268个具体/46个抽象的历史已闭合证据、本批7项验证缺口及其余18具体/5抽象未完成状态；复杂Project provider未集成的限制继续保留。
+
+发布时另合入远端 `fb8008454`（shared CTE/Q2验收修复）；两个测试选择/注册冲突保留双方的scan-description与cte-boundary入口及所需链接依赖。按用户“不编译、直接push”的明确要求，没有为该整合重启构建或测试，不声明整合后运行验证通过。

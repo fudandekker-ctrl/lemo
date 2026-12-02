@@ -22,8 +22,14 @@ uint32_t ReadDomainBinder::attach_exchange(const e::PlanningBorrow<const NativeS
     const auto &eligible_shuffle = analysis_.eligible_shuffle;
     auto &next_exchange = next_exchange_;
 
-    if(const auto found=exchanges.find((shuffle ? &*shuffle : nullptr));found!=exchanges.end()) return found->second;
     auto &maps=graph.computations.at(outputs.at(parent).computation);
+    if(const auto found=exchanges.find((shuffle ? &*shuffle : nullptr));found!=exchanges.end()) {
+        require(maps.exchanges.size()==1 && maps.exchanges.front().id==found->second &&
+            maps.exchanges.front().port==0 && maps.request.output_schema==shuffle->input_schema() &&
+            maps.partitions.size()==size_t(shuffle->parent()->get_num_partitions()),
+            "cached native Shuffle belongs to another producer computation");
+        return found->second;
+    }
     require(maps.exchanges.empty() && maps.request.output_schema==shuffle->input_schema() &&
         maps.partitions.size()==size_t(shuffle->parent()->get_num_partitions()),
         "native Shuffle producer has conflicting declarations or sealed domain");

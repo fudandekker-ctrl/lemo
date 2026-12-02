@@ -1,4 +1,5 @@
 #include "lemo/common/environment.hpp"
+#include "table_attempt_observation.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/storage/uri.hpp"
 #include "lemo/common/log_record.hpp"
@@ -216,17 +217,14 @@ struct NetworkCoordinator::Impl {
             auto result=NetworkClient(worker.endpoint,std::max(3000,options.rpc_timeout_ms))
                 .fetch_task_result(worker.incarnation,request.spec.identity,cancelled);
             if (!result.use_legacy) {
-                validate_output_candidate(request,*result.result);
-                if (table_attempt && request.spec.table_output)
-                    table_attempt(request.spec,worker,&*result.result,{},std::max(3000,options.rpc_timeout_ms),
-                                  cancelled.with(result_cancellation.token()));
+                master_detail::observe_table_result(table_attempt,request,worker,*result.result,
+                    std::max(3000,options.rpc_timeout_ms),cancelled.with(result_cancellation.token()));
             }
             return result;
         };
         callbacks.read_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
-            validate_output_candidate(request, result);
-            if (table_attempt && request.spec.table_output) table_attempt(request.spec,worker,&result,{},std::max(3000,options.rpc_timeout_ms),
-                              CancellationContext{}.with(result_cancellation.token()));
+            master_detail::observe_table_result(table_attempt,request,worker,result,std::max(3000,options.rpc_timeout_ms),
+                CancellationContext{}.with(result_cancellation.token()));
             return NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).output_hashes(worker.incarnation, result);
         };
         callbacks.confirm_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result,
@@ -334,13 +332,7 @@ struct NetworkCoordinator::Impl {
 
     void validate_output_candidate(const RemoteTask &request, const ResultManifest &result) const {
         check_cancelled();
-        const auto &spec = request.spec;
-        check(result.identity == spec.identity, "result identity/operation mismatch");
-        validate_result_layout(spec, result);
-        for (const auto &file : result.outputs) {
-            check(file.path.parent_path() == "/objects" && file.path.filename().string() ==
-                  remote_task_key(spec.identity) + output_suffix(file.port, file.partition), "unexpected artifact key");
-        }
+        master_detail::validate_result_locations(request.spec,result);
     }
     Selected select_output(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
         validate_output_candidate(request, result);

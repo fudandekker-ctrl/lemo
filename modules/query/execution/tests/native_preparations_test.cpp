@@ -1,3 +1,4 @@
+#include "../../catalyst/tests/planner_conf_fixture.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -256,7 +257,8 @@ void capability_failures() {
     rejects([&] { prepare(project); }, "subquery preparation");
     // Only the source-lowered ordinary scalar descriptor is admitted. This
     // is a structural preparation assertion, not a completed execution claim.
-    auto collected=e::SubqueryExec::create_for_scalar_subquery(c::CurrentAccess::get(),"native-scalar",scan);
+    auto access=c::CurrentAccess::get();
+    auto collected=e::SubqueryExec::create_for_scalar_subquery(access,"native-scalar",scan);
     auto executable=make<e::ScalarSubquery>(collected,c::ExprId::new_expr_id());
     auto bound_scalar=make<e::ProjectExec>(e::ProjectExec::NamedList{make<c::Alias>(executable,"scalar")},scan);
     check(bool(prepare(bound_scalar)),"ordinary bounded scalar preparation remains distinct from logical/foreign plans");
@@ -289,6 +291,11 @@ void capability_failures() {
         if (requested == 0) options.adaptive_execution = true;
         if (requested == 1) options.exchange_reuse = true;
         if (requested == 2) options.subquery_reuse = true;
+        if (requested == 1) {
+            check(!e::build_native_batch_preparations(options).empty(),"optional exchange reuse retains the complete preparation chain");
+            e::validate_native_batch_preparation_input(scan,options);
+            continue;
+        }
         rejects([&] { e::build_native_batch_preparations(options); }, "not installed");
         rejects([&] { e::validate_native_batch_preparation_input(scan, options); }, "not installed");
     }
@@ -301,6 +308,7 @@ void capability_failures() {
 int main() {
     try {
         lemo::test::physical::owner_run([] {
+            lemo::test::initialize_planner_conf();
             source_order_and_required_preparation();
             join_and_limit_requirements();
             capability_failures();

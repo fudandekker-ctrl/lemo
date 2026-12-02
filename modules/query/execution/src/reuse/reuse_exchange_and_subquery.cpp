@@ -24,6 +24,7 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/optimizer/replace_cte_ref_with_repartition.hpp"
 #include <unordered_map>
 #include <algorithm>
 namespace lemo::execution::reuse {
@@ -105,7 +106,8 @@ SparkPlan::Ptr reuse_native_join_shuffle(PlanningOwnerAccess &access, SparkPlan:
 SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
     auto access = c::CurrentAccess::get();
     if (!plan) throw std::invalid_argument("null reuse preparation input");
-    if (!exchange_reuse_enabled() && !subquery_reuse_enabled()) return plan;
+    if (!fields_.get<2>() && !exchange_reuse_enabled() && !subquery_reuse_enabled()) return plan;
+    std::unordered_map<int64_t, Exchange> cte_producers;
     std::unordered_map<Ptr, PlanningBorrow<const exchange::Exchange>, PlanHash, PlanEqual> exchanges;
     std::unordered_map<Ptr, PlanningBorrow<const BaseSubqueryExec>, PlanHash, PlanEqual> subqueries;
     const auto has_plan_expression = [](const c::TreePatternBits &bits) {
@@ -117,6 +119,25 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
             return bits.contains_pattern(c::TreePattern::EXCHANGE) ||
                 bits.contains_pattern(c::TreePattern::PLAN_EXPRESSION);
         }, c::unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
+            // Required sharing is keyed by the lexical CTE definition, never by
+            // structural equivalence or the optional exchange-reuse switch.
+            if (fields_.get<2>()) if (auto occurrence = access.cast<const exchange::ShuffleExchangeExec>(node)) {
+                const auto logical = occurrence->logical_link();
+                const auto id = logical ? logical->get_tag_value(c::ReplaceCTERefWithRepartition::NATIVE_CTE_ID) : std::nullopt;
+                if (id) {
+                    const auto gather = access.cast<const c::Repartition>(logical);
+                    if (!gather || !gather->shuffle() || gather->num_partitions() != 1 ||
+                            !access.cast<const c::SinglePartition>(occurrence->output_partitioning()))
+                        throw std::invalid_argument("native CTE lost its materialized Gather boundary");
+                    auto producer = cte_producers.emplace(*id, occurrence).first->second;
+                    if (producer == occurrence) return node;
+                    if (!producer->canonicalized()->fast_equals(*occurrence->canonicalized()))
+                        throw std::invalid_argument("native CTE definition changed between references");
+                    auto view = project_occurrence(access, producer, occurrence, logical);
+                    if (!view) throw std::invalid_argument("native CTE reference output differs from its producer");
+                    return view;
+                }
+            }
             if (exchange_reuse_enabled()) {
                 const bool native_hash = fields_.get<2>();
                 if (native_hash) if (auto joined = reuse_native_join_shuffle(access, node, join_producers)) return joined;

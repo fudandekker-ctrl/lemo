@@ -157,9 +157,6 @@ d::unique_ptr<d::Expression> bind_binary_template(d::Connection &connection, c::
                 return d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
                     d::QualifiedName("system", "main", d::Identifier(binary_name(kind)))).functions;
             case c::BinaryArithmeticKind::Divide:
-                if (!type_only && (d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context) ||
-                    !d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context)))
-                    throw std::invalid_argument("native Divide requires ieee_floating_point_ops=false and error_on_division_by_zero=true");
                 return d::OperatorFloatDivideFun::GetFunctions();
             case c::BinaryArithmeticKind::IntegralDivide:
                 if (!type_only && !d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context))
@@ -275,10 +272,11 @@ public:
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()) ^ (static_cast<size_t>(stored_mode()) << 8) ^ (static_cast<size_t>(fields_.get<10>())<<16) ^ (static_cast<size_t>(fields_.get<11>())<<17); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
-        if(stored_kind()==c::BinaryArithmeticKind::Remainder &&
+        if((stored_kind()==c::BinaryArithmeticKind::Remainder || stored_kind()==c::BinaryArithmeticKind::Divide) &&
                 (d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context)!=fields_.get<10>() ||
                  d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context)!=fields_.get<11>()))
-            throw std::invalid_argument("Remainder native settings changed; rebinding required");
+            throw std::invalid_argument(stored_kind()==c::BinaryArithmeticKind::Divide ?
+                "Divide native settings changed; rebinding required" : "Remainder native settings changed; rebinding required");
         d::vector<d::unique_ptr<d::Expression>> probes;
         for (const auto &snapshot : stored_probes()) probes.push_back(restore_native_expression(connection, snapshot));
         auto current = bind_binary_template(connection, stored_kind(), std::move(probes));
@@ -395,8 +393,8 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
     normalize_binary(*native, arguments);
     auto definition = c::NodeFactory<BinaryDefinition>::make(access, expression->kind(), arguments, std::move(original_types), std::move(literals), std::move(probe_snapshots),
         snapshot_native_expression(connection, *native), native->PropagatesNullValues(), expression->eval_mode(),
-        expression->kind()==c::BinaryArithmeticKind::Remainder && d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context),
-        expression->kind()==c::BinaryArithmeticKind::Remainder && d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context));
+        (expression->kind()==c::BinaryArithmeticKind::Remainder || expression->kind()==c::BinaryArithmeticKind::Divide) && d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context),
+        (expression->kind()==c::BinaryArithmeticKind::Remainder || expression->kind()==c::BinaryArithmeticKind::Divide) && d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context));
     auto prepared = access.cast<const c::BinaryArithmetic>(expression->with_new_children(children));
     return prepared->with_native_definition(std::move(definition));
 }

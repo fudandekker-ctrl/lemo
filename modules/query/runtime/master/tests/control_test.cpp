@@ -976,6 +976,71 @@ void capability_snapshot_query(const fs::path &root) {
     fixture->nodes[0].schedulable = true; fixture->nodes[0].alive = false;
     check(!query.supports_task_locked(native), "lost Worker counted as eligible");
 }
+class UnknownSubmitBackend final : public AsyncBackend {
+public:
+    std::set<size_t> unknown_workers;
+    std::atomic<unsigned> cancelled{0};
+    UnknownSubmitBackend() {
+        nodes={{{"127.0.0.1",1},"one",true,4,"generation-one"},
+               {{"127.0.0.1",2},"two",true,4,"generation-two"}};
+    }
+    std::future<int> submit_async(size_t worker,const RemoteTask &task,
+            std::function<std::shared_ptr<void>()> acquire,std::function<void()> done) override {
+        auto credit=acquire();check(bool(credit),"unknown submit fixture lost send credit");
+        const bool unknown=unknown_workers.insert(worker).second;
+        std::promise<int> result;auto future=result.get_future();result.set_value(unknown?2:0);
+        credit.reset();if(done)done();return future;
+    }
+    void cancel(size_t,const TaskIdentity &) override {++cancelled;}
+};
+void registered_unknown_submission() {
+    TaskSchedulerImpl owner;auto backend=std::make_unique<UnknownSubmitBackend>();auto *remote=backend.get();
+    std::mutex mutex;std::map<std::string,std::string> reservations;
+    std::set<std::string> unknown_keys;std::atomic<unsigned> selected{0};bool completed=false;
+    SchedulingHooks hooks;hooks.resource_domain=&reservations;
+    hooks.discover=[&] {std::vector<SchedulingWorker> result;for(const auto &node:remote->nodes)result.push_back(node.descriptor());return result;};
+    hooks.valid=[](const auto &){return true;};hooks.accept=[](const auto &,const auto &action){action();return true;};
+    hooks.reserve=[&](const SchedulingWorker &worker,const TaskIdentity &task) {
+        std::lock_guard<std::mutex> guard(mutex);const auto key=remote_task_key(task);
+        if(reservations.count(key))return true;
+        size_t used=0;for(const auto &entry:reservations)if(entry.second==worker.endpoint.str())++used;
+        if(used>=worker.slots)return false;
+        reservations.emplace(key,worker.endpoint.str());return true;
+    };
+    hooks.release=[&](const auto &,const TaskIdentity &task) {
+        std::lock_guard<std::mutex> guard(mutex);
+        check(!unknown_keys.count(remote_task_key(task)),"unknown submission reservation released without termination proof");
+        reservations.erase(remote_task_key(task));
+    };
+    hooks.finish_query=[](const auto &,const auto &,bool){};
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.prepare_task=[](RemoteTask task){return make_remote_task_snapshot(std::move(task));};
+    callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &action){action();};
+    callbacks.event=[](const auto &){};
+    callbacks.event=[&](const RemoteAttempt &attempt) {
+        if(attempt.state=="lost") {std::lock_guard<std::mutex> guard(mutex);unknown_keys.insert(remote_task_key(attempt.identity));}
+    };
+    callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
+    callbacks.confirm_result=[&](const auto &,const auto &,const auto &,const auto &){return PreparedTaskResult{[&]{++selected;}};};
+    NetworkOptions options;options.max_attempts=3;options.admission_timeout_ms=1000;options.task_timeout_ms=1000;
+    auto query=owner.create_query("registered-unknown",options,hooks,lemo::test::with_dispatch(callbacks),std::move(backend));
+    query->initialize();std::vector<RemoteTask> tasks;
+    for(uint32_t i=0;i<12;++i)tasks.push_back(simulated_task("registered-unknown",1,i));
+    query->submit_tasks({1,1},std::move(tasks));
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+    while(!completed && std::chrono::steady_clock::now()<deadline) {
+        for(const auto &event:lemo::test::observe_scheduler(*query)) {
+            check(event.kind==TaskSetEventKind::Completed,"unknown submission failed the registered TaskSet");completed=true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    query->detach();
+    check(completed && selected==12 && remote->unknown_workers.size()==2,
+        "two live registered Workers became permanently ineligible after unknown submits");
+    std::lock_guard<std::mutex> guard(mutex);
+    check(unknown_keys.size()==2 && reservations.size()==2,"unknown reservations were lost or successful retries leaked capacity");
+    for(const auto &key:unknown_keys)check(reservations.count(key),"unknown Attempt no longer charged");
+}
 class CallbackBackend final : public AsyncBackend {
 public:
     std::promise<int> pending;
@@ -2585,7 +2650,7 @@ int main(int argc,char **argv) {
     if (argc == 2 && std::string(argv[1]) == "--task-status-only") group = "pushed-status";
     else if (argc == 3 && std::string(argv[1]) == "--group") group = argv[2];
     else if (argc != 1) { std::cerr << "expected --group scheduling|callbacks|status|recovery|pipeline|busy|result-cost|offer-alignment|dispatch-timing|batch-finalization|result-progress\n"; return 1; }
-    if (group != "events" && group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline" && group != "busy" && group != "result-cost" && group != "offer-alignment" && group != "dispatch-timing" && group != "batch-finalization" && group != "result-progress") {
+    if (group != "submit-unknown" && group != "events" && group != "scheduling" && group != "callbacks" && group != "status" && group != "recovery" && group != "pushed-status" && group != "pipeline" && group != "busy" && group != "result-cost" && group != "offer-alignment" && group != "dispatch-timing" && group != "batch-finalization" && group != "result-progress") {
         std::cerr << "unknown control-plane group\n"; return 1;
     }
     const auto root = fs::temp_directory_path() / ("lemo-control-" + std::to_string(getpid()));

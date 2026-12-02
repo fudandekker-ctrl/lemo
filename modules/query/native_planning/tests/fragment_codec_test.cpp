@@ -952,7 +952,9 @@ void full_outer_stage_contracts() {
         }
     }
     for(const auto &input:{std::string("SELECT * FROM (VALUES (7::BIGINT),(7),(NULL)) t(k)"),std::string("SELECT NULL::BIGINT WHERE false")}) {
-        auto rows=run(receiver,numbered,{{native_source_definition(source),query(receiver,input)}});
+        std::vector<NativeFragmentInput> inputs;
+        inputs.push_back({native_source_definition(source),query(receiver,input)});
+        auto rows=run(receiver,numbered,inputs);
         require(rows.size()==(input.find("false")==std::string::npos?3u:0u),"numbering lost empty/duplicate row instances");
         std::set<std::string> ids;for(const auto &row:rows)require(row.size()==2 && row[1]!="NULL" && ids.insert(row[1]).second,
             "numbering reused an identity for distinct build occurrences");
@@ -967,14 +969,20 @@ void full_outer_stage_contracts() {
     const auto match_task=native_task_fragment(matchset,{source},match_schema);
     require(match_task.format_version==96 && native_task_protocol(match_task)==106,"Full match set lost exact qualification");
     (void)restore_native_task_plan(receiver,match_task);
-    auto rows=run(receiver,matchset,{{native_source_definition(source),query(receiver,"SELECT * FROM (VALUES (9::BIGINT),(9),(NULL),(2)) t(k)")}});
+    std::vector<NativeFragmentInput> match_inputs;
+    match_inputs.push_back({native_source_definition(source),query(receiver,"SELECT * FROM (VALUES (9::BIGINT),(9),(NULL),(2)) t(k)")});
+    auto rows=run(receiver,matchset,match_inputs);
     std::sort(rows.begin(),rows.end());require(rows==Rows{{"2"},{"9"}},"match set lost global DISTINCT or NULL-marker removal");
-    require(run(receiver,matchset,{{native_source_definition(source),query(receiver,"SELECT NULL::BIGINT WHERE false")}}).empty(),
+    std::vector<NativeFragmentInput> empty_inputs;
+    empty_inputs.push_back({native_source_definition(source),query(receiver,"SELECT NULL::BIGINT WHERE false")});
+    require(run(receiver,matchset,empty_inputs).empty(),
         "empty stream created a spurious matched build identity");
     auto missing_filter=plan_native_query(owner,parse(owner,"SELECT k FROM "+scan+" GROUP BY k"));
     fails([&]{serialize_native_full_outer_stage_fragment(owner,missing_filter,2);},"Full BNLJ match set requires NULL-marker removal");
     auto cross=numbered;cross.full_outer_stage=2;
-    fails([&]{restore_native_fragment(receiver,cross,{{native_source_definition(source),query(receiver,"SELECT 1::BIGINT")}});},"Full BNLJ phase mixed capabilities");
+    std::vector<NativeFragmentInput> cross_inputs;
+    cross_inputs.push_back({native_source_definition(source),query(receiver,"SELECT 1::BIGINT")});
+    fails([&]{restore_native_fragment(receiver,cross,cross_inputs);},"Full BNLJ phase mixed capabilities");
 }
 
 void partial_group_contracts() {

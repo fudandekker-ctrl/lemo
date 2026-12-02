@@ -136,6 +136,7 @@ LogicalPlan::Ptr PushdownPredicatesAndPruneColumnsForCTEDef::push_down(const Ptr
             }
         } else if (const auto ref = CurrentAccess::get().cast<const CTERelationRef>(p)) {
             const auto &info = map.at(ref->cte_id());
+            if (info.definition->materialized()) return {}; // Definition and references retain the same fenced layout.
             if (needs_pruning(info.definition->child(), info.attributes)) {
                 const auto definition_output = info.definition->output(), output = ref->output();
                 LogicalPlan::Attributes next;

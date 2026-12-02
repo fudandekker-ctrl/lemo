@@ -6,6 +6,9 @@ Testing consumes that reservation; it never builds, installs or admits a new run
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
+import hashlib
+import inspect
+import json
 import re
 from pathlib import Path
 import shutil
@@ -236,6 +239,54 @@ def read_container(deployment, name):
     return info
 
 
+def cleanup_build(root, args, directory):
+    """Retry only an owned, abandoned and idle package container's cleanup."""
+    from nightly_remote import resource_helper
+    from nightly_resources import identity
+    allocation = read(directory / 'resource-allocation.json')
+    config = read(directory / 'nightly-config.json')
+    run_id = directory.name
+    if (not re.fullmatch(r'[a-zA-Z0-9_-]+', run_id) or config.get('phase') != 'package'
+            or allocation.get('run_id') != run_id
+            or allocation.get('build_key') != hashlib.sha256(str(root).encode()).hexdigest()):
+        raise ValueError('build cleanup belongs to another checkout or phase')
+    site = site_config(args.nightly_site)
+    if any(allocation.get(key) != site[key] for key in ('host', 'remote_parent')):
+        raise ValueError('build cleanup site differs from recorded allocation')
+    names = read(directory / 'owned.json')
+    if names != ['lemo-nightly-' + run_id + '-build']:
+        raise ValueError('build cleanup requires its one exact owned container')
+    deployment = Deployment(site, directory, run_id)
+    deployment.owned = names
+    probe = ('import os, sys, json\nfrom pathlib import Path\n' + inspect.getsource(identity)
+             + '\nr=json.loads(sys.argv[1]); print("active" if identity(r["pid"]) == r["process_identity"] else "inactive")\n')
+    owner = deployment.remote.run(resource_helper(site, probe, allocation), timeout=30).strip()
+    if owner != 'inactive':
+        raise RuntimeError('build resource owner is still active; refusing cleanup')
+    # Inspect through the existing exact-name/label guard. A stopped or absent
+    # container is also safe; Docker/SSH uncertainty is never treated as absence.
+    present = deployment.docker('ps', '-a', '--filter', 'name=^/' + names[0] + '$', '--format', '{{.Names}}').splitlines()
+    if present:
+        info = read_container(deployment, names[0])
+        if info['State']['Running']:
+            processes = deployment.docker('top', names[0], '-eo', 'pid,ppid,args').splitlines()[1:]
+            if len(processes) != 1 or processes[0].split(None, 2)[-1] != 'sleep infinity':
+                raise RuntimeError('build container has active work; refusing cleanup')
+    cleanup_directory = directory / ('build-cleanup-' + uuid.uuid4().hex[:8])
+    cleanup_directory.mkdir()
+    deployment.directory = cleanup_directory
+    with Progress(cleanup_directory) as progress:
+        progress.update('清理已失去资源 owner 的空闲构建容器')
+        if not deployment.cleanup():
+            progress.update('构建清理失败；资源状态仍未确认', terminal=True)
+            raise RuntimeError('build cleanup failed; see cleanup.json')
+        progress.update('构建容器已清理；未执行 SQL', terminal=True)
+    # Registry reconciliation remains owned by nightly_resources.prune.
+    write(directory / 'build-cleanup.json', {'status': 'complete', 'run_id': run_id, 'sql_executed': False,
+          'report': str(cleanup_directory / 'nightly.html')})
+    return directory
+
+
 def test_deployment(root, args):
     if not args.nightly_deployment:
         raise ValueError('No installed environment; run scripts/install_deploy.py first, then pass --nightly-deployment')
@@ -243,6 +294,8 @@ def test_deployment(root, args):
     if not directory.is_relative_to(root / 'runs/nightly'):
         raise ValueError('deployment must belong to this checkout runs/nightly')
     with deployment_lock(directory):
+        if args.cleanup_deployment and not (directory / 'deployment.json').exists():
+            return cleanup_build(root, args, directory)
         saved = read(directory / 'deployment.json')
         cleanup_retry = args.cleanup_deployment and saved.get('status') == 'cleanup-failed'
         if saved.get('root') != str(root) or (saved.get('status') != 'installed' and not cleanup_retry):

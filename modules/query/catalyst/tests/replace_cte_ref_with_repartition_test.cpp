@@ -1,3 +1,6 @@
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/rdd_scan_exec.hpp"
+#include "lemo/execution/native_preparations.hpp"
 #include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/replace_cte_ref_with_repartition.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -85,6 +88,48 @@ void skip_existing_and_restore_identity() {
     check(duplicate_result->same_output(*dr) && duplicate_result->output().size()==2,"duplicate output positions survive identity repair");
     check(duplicate_result->output()[0]->expr_id()==duplicate_result->output()[1]->expr_id(),"repeated target identity remains repeated");
 }
+void native_materialized_sharing() {
+    auto data=leaf();
+    auto definition=make<c::CTERelationDef>(data,c::CTERelationDef::new_id(),std::nullopt,false,true);
+    auto refs=with(make<c::Union>(c::LogicalPlan::Children{cte_ref(definition),fresh_ref(definition)}),{definition});
+    auto rule=make<c::ReplaceCTERefWithRepartition>(c::PartitionExpressionOptions{8},true);
+    auto logical=rule->apply(refs);
+    auto first=cast<const c::Repartition>(logical->children()[0]);
+    check(first && first->num_partitions()==1 && first->shuffle() &&
+        first->get_tag_value(c::ReplaceCTERefWithRepartition::NATIVE_CTE_ID)==definition->id(),
+        "native CTE uses the existing Gather with lexical definition identity");
+    for(bool optional_reuse:{false,true}) {
+        auto physical=make<Planner>()->plan(logical).next();
+        e::NativeBatchPreparationOptions options; options.exchange_reuse=optional_reuse;
+        auto reused=e::prepare_native_batch_plan(physical,options);
+        std::vector<e::SparkPlan::Ptr> producers;
+        reused->foreach([&](const e::SparkPlan::Ptr &node){
+            if(cast<const e::exchange::ShuffleExchangeExec>(node))producers.push_back(node);
+        });
+        check(producers.size()==2 && producers[0]==producers[1],
+            "both CTE references consume one physical producer even when optional reuse is off");
+        check(reused->output().size()==physical->output().size(),"CTE occurrence mapping preserves public output");
+    }
+    // A corrupt definition identity must fail the whole preparation, and the
+    // next apply starts from an empty per-query producer map.
+    auto original_physical=make<Planner>()->plan(logical).next();
+    auto original_gather=cast<const e::exchange::ShuffleExchangeExec>(original_physical->children()[0]);
+    auto changed_logical=make<c::Repartition>(1,true,make<c::OneRowRelation>());
+    changed_logical->set_tag_value(c::ReplaceCTERefWithRepartition::NATIVE_CTE_ID,definition->id());
+    auto changed=make<e::exchange::ShuffleExchangeExec>(make<c::SinglePartition>(),make<e::RDDScanExec>());
+    changed->set_logical_link(changed_logical);
+    auto conflict=make<e::UnionExec>(e::SparkPlan::Children{original_gather,changed});
+    auto reuse=make<e::reuse::ReuseExchangeAndSubquery>(false,false,true);
+    bool refused=false;
+    try { reuse->apply(conflict); } catch(const std::invalid_argument &) {refused=true;}
+    check(refused,"one CTE identity cannot silently share conflicting producer plans");
+    check(bool(reuse->apply(original_physical)),"failed CTE preparation leaves no producer cache for the next query");
+    auto independent=make<c::CTERelationDef>(data,c::CTERelationDef::new_id(),std::nullopt,false,true);
+    auto independent_plan=rule->apply(with(make<c::Union>(c::LogicalPlan::Children{cte_ref(definition),cte_ref(independent)}),{definition,independent}));
+    auto physical=make<Planner>()->plan(independent_plan).next();
+    auto separated=make<e::reuse::ReuseExchangeAndSubquery>(true,false,true)->apply(physical);
+    check(separated->children()[0]!=separated->children()[1],"different definitions never share a required producer by equivalence");
+}
 void original_batch_and_real_planning() {
     auto data=leaf();auto d=make<c::CTERelationDef>(data);auto r1=cte_ref(d);auto r2=fresh_ref(d);
     auto original=with(make<c::Union>(c::LogicalPlan::Children{r1,r2}),{d});c::OptimizerSettings settings;settings.rule_executor.testing=true;
@@ -108,4 +153,4 @@ void original_batch_and_real_planning() {
     auto enabled=make<Optimizer>(8,true);auto inlined=enabled->execute(original);check(!inlined->tree_pattern_bits().contains_pattern(c::TreePattern::CTE) && !inlined->tree_pattern_bits().contains_pattern(c::TreePattern::REPARTITION_OPERATION),"deterministic inline path remains legal with no forced shared shuffle");
 }
 }
-int main(){ lemo::test::initialize_planner_conf();try{e::PlanningHeapHost heap;heap.invoke([&](e::PlanningOwnerAccess &){lowering_and_scope();skip_existing_and_restore_identity();original_batch_and_real_planning();});}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){ lemo::test::initialize_planner_conf();try{e::PlanningHeapHost heap;heap.invoke([&](e::PlanningOwnerAccess &){lowering_and_scope();skip_existing_and_restore_identity();original_batch_and_real_planning();native_materialized_sharing();});}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
